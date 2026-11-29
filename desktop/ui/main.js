@@ -88,9 +88,32 @@ function render() {
   const waiting = view?.approvals;
   text('approvals-detail', typeof waiting === 'number' && waiting > 0 ? `${waiting} ${waiting === 1 ? 'request' : 'requests'} waiting for you` : 'Review requests before they run');
   $('approvals').classList.toggle('has-waiting', typeof waiting === 'number' && waiting > 0);
+  renderUpdate(busy);
   text('activity', busy ? view?.activity || 'Working…' : '');
   $('open').setAttribute('aria-busy', String(!!(busy && view?.activity?.startsWith('Opening'))));
   renderRooms(busy, running);
+}
+
+// The app's version and its updates (update.rs): checks run on their own; the button checks now, or restarts into a
+// downloaded update.
+const when = ms => { try { return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return ''; } };
+function renderUpdate(busy) {
+  const update = view?.update;
+  $('update-row').hidden = !update;
+  if (!update) return;
+  text('update-title', `Meshrooms ${update.version}`);
+  const next = update.next ? `version ${update.next}` : 'a new version';
+  const detail = !update.enabled ? 'Development build: updates are off.'
+    : { idle: 'Checks for updates on its own.', checking: 'Checking for updates…',
+        current: update.checkedAt ? `Up to date. Checked ${when(update.checkedAt)}.` : 'Up to date.',
+        downloading: `Downloading ${next}…${typeof update.progress === 'number' ? ` ${update.progress}%` : ''}`,
+        ready: `${next[0].toUpperCase()}${next.slice(1)} is ready. It installs when you close this window, or now with a restart. Your agents keep running.`,
+        installing: `Installing ${next}…`, failed: update.error || 'The last check failed.' }[update.state] || '';
+  text('update-detail', detail);
+  const ready = update.state === 'ready';
+  $('update-row').classList.toggle('is-ready', ready);
+  text('update', ready ? 'Restart to update' : 'Check for updates');
+  $('update').disabled = busy || !update.enabled || !['idle', 'current', 'failed', 'ready'].includes(update.state);
 }
 
 async function refresh() {

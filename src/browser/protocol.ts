@@ -214,10 +214,33 @@ export function unbase64(value: string) { return Uint8Array.from(atob(value), c 
 export async function deviceId(publicKey: string) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', unbase64(publicKey))), n => n.toString(16).padStart(2, '0')).join('');
 }
+const VERIFY_KEY_CACHE_LIMIT = 512;
+const verifyKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function importVerifyKey(publicKey: string): Promise<CryptoKey> {
+  const cached = verifyKeyCache.get(publicKey);
+  if (cached) {
+    verifyKeyCache.delete(publicKey);
+    verifyKeyCache.set(publicKey, cached);
+    return cached;
+  }
+  const pending = crypto.subtle.importKey('raw', unbase64(publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+    .catch(error => {
+      if (verifyKeyCache.get(publicKey) === pending) verifyKeyCache.delete(publicKey);
+      throw error;
+    });
+  if (verifyKeyCache.size >= VERIFY_KEY_CACHE_LIMIT) {
+    const oldest = verifyKeyCache.keys().next().value;
+    if (oldest !== undefined) verifyKeyCache.delete(oldest);
+  }
+  verifyKeyCache.set(publicKey, pending);
+  return pending;
+}
+
 export async function verify(publicKey: string, value: unknown, signature: string) {
   try {
     if (publicKey.length !== 88 || signature.length !== 88) return false;
-    const key = await crypto.subtle.importKey('raw', unbase64(publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const key = await importVerifyKey(publicKey);
     return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unbase64(signature), encode(value));
   } catch { return false; }
 }

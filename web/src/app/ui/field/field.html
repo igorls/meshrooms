@@ -1,0 +1,14 @@
+<div class="mr-field mr-stack-tight">
+  <label class="mr-field__label" [attr.for]="controlId()">{{ label() }}</label>
+  <ng-content />
+  @if (hint(); as hintCopy) {
+    <p class="mr-field__hint" [attr.id]="hintId">{{ hintCopy }}</p>
+  }
+  @if (errorMessages().length > 0) {
+    <p class="mr-field__error" [attr.id]="errorId" role="alert">
+      @for (msg of errorMessages(); track $index) {
+        <span>{{ msg }}</span>
+      }
+    </p>
+  }
+</div>

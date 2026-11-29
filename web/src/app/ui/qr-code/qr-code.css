@@ -1,0 +1,6 @@
+:host {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--radius-label);
+}

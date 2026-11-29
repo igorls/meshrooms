@@ -1,0 +1,45 @@
+@for (entry of renderedFiles(); track entry.item.key) {
+  <li
+    class="mr-pending-file"
+    [class.is-uploading]="entry.item.status === 'uploading'"
+    [class.is-failed]="entry.item.status === 'failed'"
+  >
+    @if (entry.item.previewUrl) {
+      <img class="mr-pending-file__preview" [src]="entry.item.previewUrl" alt="" />
+    } @else {
+      <span class="mr-pending-file__icon" aria-hidden="true">
+        <svg mrIcon name="file" [size]="18" />
+      </span>
+    }
+
+    <span class="mr-pending-file__copy">
+      <strong class="mr-truncate">{{ entry.item.name }}</strong>
+      <span class="mr-pending-file__status" role="status">{{ entry.statusText }}</span>
+    </span>
+
+    @if (entry.item.status === 'failed') {
+      <button
+        mrButton
+        type="button"
+        variant="text"
+        size="compact"
+        class="mr-pending-file__retry"
+        (click)="retry.emit(entry.item.key)"
+      >
+        {{ effectiveRetryLabel() }}
+      </button>
+    }
+
+    <button
+      mrButton
+      type="button"
+      variant="icon"
+      size="compact"
+      class="mr-pending-file__remove"
+      [attr.aria-label]="entry.removeAriaLabel"
+      (click)="remove.emit(entry.item.key)"
+    >
+      <svg mrIcon name="close" [size]="14" />
+    </button>
+  </li>
+}

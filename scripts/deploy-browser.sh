@@ -32,6 +32,9 @@ HOST=${MESHROOMS_DEPLOY_HOST:-}
 ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.wormdb.dev}
 CANDIDATE_PORT=${MESHROOMS_CANDIDATE_PORT:-4329}
 REMOTE=${MESHROOMS_DEPLOY_REMOTE:-origin}
+# Production serves the Angular app (web/) since the cutover; MESHROOMS_UI=react builds the legacy one.
+UI_MODE=${MESHROOMS_UI:-angular}
+UI_LOCALES=${MESHROOMS_LOCALES:-en,pt-BR}
 BRANCH=main
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15)
 
@@ -54,6 +57,7 @@ while (($#)); do
   shift
 done
 [[ -n $sha ]] || usage 2
+[[ $UI_MODE == react || $UI_MODE == angular ]] || die "MESHROOMS_UI must be react or angular (got '$UI_MODE')"
 [[ $ORIGIN =~ ^https://[a-z0-9.-]+$ ]] || die "MESHROOMS_PUBLIC_ORIGIN must look like https://host"
 [[ $mode != deploy || -n $HOST ]] || die "set MESHROOMS_DEPLOY_HOST to the SSH target, e.g. root@<deploy-host>"
 [[ $CANDIDATE_PORT =~ ^[0-9]+$ && $CANDIDATE_PORT != 4320 ]] || die "MESHROOMS_CANDIDATE_PORT must be a port other than 4320"
@@ -102,6 +106,7 @@ Deploy plan for $full
   host:            ${HOST:-<set MESHROOMS_DEPLOY_HOST>}
   public origin:   $ORIGIN
   pinned bun:      $pin (local: $(bun --version))
+  ui build:        $UI_MODE (locales: $UI_LOCALES)
   release:         /opt/meshrooms/releases/$full
   site release:    /var/www/meshrooms/releases/$full
   candidate:       127.0.0.1:$CANDIDATE_PORT, data in /run/meshrooms-candidate-${full:0:12}/data
@@ -113,7 +118,7 @@ Plus: dist/ (bun run build && bun run build:agent), website/, deploy/, .bun-vers
       release.env (MESHROOMS_REVISION=$full), SHA256SUMS.
 
 Steps:
-   1. export $full, bun install --frozen-lockfile, bun run build, bun run build:agent
+   1. export $full, bun install --frozen-lockfile, $([[ $UI_MODE == angular ]] && echo 'check Node + bun install --cwd web --frozen-lockfile, ')bun run build (MESHROOMS_UI=$UI_MODE), bun run build:agent
    2. package, sha256 locally, scp to $HOST:/opt/meshrooms/incoming/
    3. host: verify the tarball sha256 and every file in SHA256SUMS, check bun == $pin
    4. host: unpack to /opt/meshrooms/releases/$full, copy website/ to the site release
@@ -145,11 +150,20 @@ fi
 local_bun=$(bun --version)
 [[ $local_bun == "$pin" ]] || die "local bun is $local_bun but $full pins $pin"
 
-log "building $full in a clean export"
+log "building $full in a clean export (MESHROOMS_UI=$UI_MODE)"
 (
   cd "$src"
   bun install --frozen-lockfile
-  bun run build
+  if [[ $UI_MODE == angular ]]; then
+    [[ -f web/package.json ]] || die "MESHROOMS_UI=angular requires web/package.json in $full"
+    if [[ -f web/tools/check-node.ts ]]; then
+      bun run web/tools/check-node.ts
+    else
+      command -v node >/dev/null || die "Node.js is required to build the Angular UI (MESHROOMS_UI=angular)"
+    fi
+    bun install --cwd web --frozen-lockfile
+  fi
+  MESHROOMS_UI="$UI_MODE" MESHROOMS_LOCALES="$UI_LOCALES" bun run build
   bun run build:agent
 ) >&2
 [[ -f $src/dist/index.html && -f $src/dist/agent/meshrooms-agent.js ]] || die "build did not produce dist/ and dist/agent/"
@@ -221,7 +235,7 @@ public_ok() {
   done
   [[ $health == *'"ok":true'* && $health == *"\"revision\":\"$full\""* ]] || { log "public health: ${health:-no reply}"; return 1; }
   log "public health ok, revision $full"
-  for path in /rooms /; do
+  for path in /rooms /devices /; do
     status=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$ORIGIN$path" 2>/dev/null || echo 000)
     [[ $status == 200 ]] || { log "public GET $path returned $status"; return 1; }
     log "public GET $path -> 200"

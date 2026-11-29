@@ -69,6 +69,45 @@ describe('messages for you', () => {
     const seen = msg('sam', '@Alex seen'), gone = msg('sam', '@Alex gone', { retracted: true }), old = msg('sam', '@Alex old', { at: NOW - MESSAGE_WINDOW_MS - 1 });
     expect(attentionOf(input({ messages: [seen, gone, old], seen: new Set([messageMark(seen.id)]) })).messages).toEqual([]);
   });
+
+  test('needs-human in a thread stays open for human viewers until a human replies in that thread', () => {
+    const tid = 'task:11111111-2222-3333-4444-555555555555';
+    const asked = msg('bot', 'Need approval to deploy', { threadId: tid, surface: 'needs-human' });
+    const unrelatedRoomMsg = msg('me', 'unrelated room note');
+    const a = attentionOf(input({ messages: [asked, unrelatedRoomMsg] }));
+    expect(a.messages).toEqual([{ id: asked.id, memberId: 'bot', how: 'needs-human', threadId: tid }]);
+
+    // Agents are never asked for needs-human.
+    expect(attentionOf(input({ memberId: 'bot', messages: [asked] })).messages).toEqual([]);
+
+    // Another human replying in that thread resolves it for all humans.
+    const humanReply = msg('sam', 'Approved', { threadId: tid });
+    expect(attentionOf(input({ messages: [asked, humanReply] })).messages).toEqual([]);
+
+    // A retracted human reply does not resolve it.
+    const retractedHuman = msg('sam', '', { threadId: tid, retracted: true });
+    expect(attentionOf(input({ messages: [asked, retractedHuman] })).messages).toEqual([
+      { id: asked.id, memberId: 'bot', how: 'needs-human', threadId: tid },
+    ]);
+
+    // A viewer reaction or seen mark clears it.
+    expect(attentionOf(input({ messages: [asked], reactions: [{ messageId: asked.id, memberIds: ['me'] }] })).messages).toEqual([]);
+    expect(attentionOf(input({ messages: [asked], seen: new Set([messageMark(asked.id)]) })).messages).toEqual([]);
+  });
+
+  test('mentions and replies inside threads keep their threadId and do not duplicate with needs-human', () => {
+    const tid = 'task:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const mine = msg('me', 'starting thread', { threadId: tid });
+    const mentionInThread = msg('bot', '@Alex check this', { threadId: tid });
+    const replyInThread = msg('sam', 'looks good', { threadId: tid, replyTo: mine.id });
+    const needsHumanMention = msg('bot', '@Alex please confirm', { threadId: tid, surface: 'needs-human' });
+    const a = attentionOf(input({ messages: [mine, mentionInThread, replyInThread, needsHumanMention] }));
+    expect(a.messages).toEqual([
+      { id: mentionInThread.id, memberId: 'bot', how: 'mention', threadId: tid },
+      { id: replyInThread.id, memberId: 'sam', how: 'reply', threadId: tid },
+      { id: needsHumanMention.id, memberId: 'bot', how: 'needs-human', threadId: tid },
+    ]);
+  });
 });
 
 describe('decisions', () => {

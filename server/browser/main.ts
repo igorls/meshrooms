@@ -50,7 +50,7 @@ if (config.relayEnabled) {
   });
   control = new ControlService({ lobby, log: line => console.log(line) });
 }
-const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve('dist'), {
+const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve(process.env.MESHROOMS_BROWSER_DIST_DIR || 'dist'), {
   trustLoopbackProxy: config.trustLoopbackProxy,
   apiLimit: config.apiLimit,
   revision: config.revision,

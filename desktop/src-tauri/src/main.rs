@@ -18,6 +18,7 @@ mod notify;
 mod review;
 mod runtime;
 mod text;
+mod update;
 
 use bridge::Bridge;
 use login::LoginState;
@@ -65,6 +66,8 @@ struct Shell {
     start: MenuItem<Wry>,
     stop: MenuItem<Wry>,
     login: CheckMenuItem<Wry>,
+    /// "Check for updates" or "Restart to update" (update.rs).
+    update: MenuItem<Wry>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -525,6 +528,7 @@ fn menu_action(app: &AppHandle, id: &str) {
         "approvals" => approvals::show(app),
         "remote" => remote::show(app),
         "refresh" => act(app, "Checking the background connection…", |_| Ok(())),
+        "update" => update::act(app),
         "quit" => app.exit(0),
         _ => if let Some(room) = id.strip_prefix("room:") {
             if let Err(error) = open_owned_room(app, room) { notify(app, &error); }
@@ -534,6 +538,10 @@ fn menu_action(app: &AppHandle, id: &str) {
 
 fn main() {
     let background = env::args().any(|arg| arg == BACKGROUND);
+    let context = tauri::generate_context!();
+    // The restart after an update (update.rs) carries the first launch's arguments, a deep link among them: it never
+    // opens that link again, and comes back in the tray or with its window as the update decided.
+    let restart = update::restarted_after_update(&context.package_info().version.to_string());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Development builds: `--dev-action=<menu id>` from a second launch runs that tray item, for checks without a mouse.
@@ -621,7 +629,7 @@ fn main() {
         }))
         // BEGIN M3 links: Windows/Linux forwarding also needs the owner's scheme config.
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri::plugin::Builder::<Wry, ()>::new("meshrooms-links").setup(|app, _| {
+        .plugin(tauri::plugin::Builder::<Wry, ()>::new("meshrooms-links").setup(move |app, _| {
             use tauri_plugin_deep_link::DeepLinkExt;
             let dispatcher = links::Dispatcher::new(app.clone());
             let live = dispatcher.clone();
@@ -633,13 +641,18 @@ fn main() {
                 // AppImage runs without package-manager .desktop installation; register meshrooms:// on launch.
                 let _ = app.deep_link().register_all();
             }
-            if let Ok(Some(urls)) = app.deep_link().get_current() {
-                for url in urls { dispatcher.offer(url.as_str()); }
+            if restart.is_none() {
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls { dispatcher.offer(url.as_str()); }
+                }
             }
             Ok(())
         }).build())
         // END M3 links. macOS cold/live delivery uses the plugin's RunEvent::Opened.
         .plugin(tauri_plugin_opener::init())
+        // In-app updates (update.rs), driven from Rust only: no window's capability grants any of its commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Mutex::new(update::Updating::default()))
         // Posted from Rust only (notify.rs): no window's capability grants any of its commands.
         .plugin(tauri_plugin_notification::init())
         // The pairing window's commands (pair.rs), the join window's (join.rs), the Review window's (review.rs) and the
@@ -673,6 +686,7 @@ fn main() {
             let stop = MenuItem::with_id(app, "stop", "Stop background service", false, None::<&str>)?;
             let login = CheckMenuItem::with_id(app, "login", "Start at login", false, false, None::<&str>)?;
             let approvals_item = MenuItem::with_id(app, "approvals", approvals::tray_label(0), true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "update", "Check for updates", false, None::<&str>)?;
             let menu = Menu::with_items(app, &[
                 &status,
                 &personal_rooms,
@@ -689,6 +703,7 @@ fn main() {
                 &MenuItem::with_id(app, "logs", "Open logs folder", true, None::<&str>)?,
                 &MenuItem::with_id(app, "unpair", "Unpair this computer…", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
+                &update_item,
                 &MenuItem::with_id(app, "quit", "Quit (the daemon keeps running)", true, None::<&str>)?,
             ])?;
             app.manage(Shell {
@@ -709,6 +724,7 @@ fn main() {
                 start,
                 stop,
                 login,
+                update: update_item,
             });
             // macOS uses a monochrome template icon; Linux and Windows taskbars ignore template inversion and are
             // often dark, so they use the full-color tray mark for reliable contrast on both light and dark bars.
@@ -725,8 +741,13 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| menu_action(app, event.id.as_ref()))
                 .build(app)?;
-            // Started by a deep link, the link's own window is what the person sees.
-            if !background && !env::args().any(|arg| arg.starts_with("meshrooms:")) {
+            // Started by a deep link, the link's own window is what the person sees. After an update (update.rs), a
+            // quiet one comes back in the tray, and one the person asked for with its window.
+            let show = match restart {
+                Some(quietly) => !quietly,
+                None => !background && !env::args().any(|arg| arg.starts_with("meshrooms:")),
+            };
+            if show {
                 show_window(app.handle());
             }
             let handle = app.handle().clone();
@@ -740,6 +761,7 @@ fn main() {
             });
             // The notification feed, and the "agents live" notice on start and whenever the daemon comes back.
             notify::start(app.handle());
+            update::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -791,7 +813,7 @@ fn main() {
                 tray_only(window);
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Meshrooms desktop app failed to start")
         .run(|app, event| {
             // A tray app: closing its last window (a pairing or join window, when nothing else is open) must not quit it.

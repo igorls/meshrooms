@@ -1,0 +1,101 @@
+:host {
+  display: block;
+}
+
+.mr-device-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.mr-device-card__identity {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  flex: 1 1 240px;
+}
+
+.mr-device-card__name {
+  font-size: var(--text-title);
+  font-weight: 700;
+}
+
+.mr-device-card__meta {
+  font-size: var(--text-meta);
+}
+
+.mr-device-card__harness-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  border-block: 1px solid var(--color-border);
+}
+
+.mr-device-card__select {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.mr-device-card__session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-device-card__session.is-selected {
+  border-color: var(--color-accent-line);
+  background: var(--color-accent-soft);
+}
+
+.mr-device-card__session-body {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  flex: 1 1 220px;
+}
+
+.mr-device-card__session-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+}
+
+.mr-device-card__session-title {
+  font-size: var(--text-ui);
+}
+
+.mr-pill--online {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  border-color: var(--color-agent-line);
+}
+
+.mr-pill--trusted {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  border-color: var(--color-accent-line);
+}
+
+.mr-pill--warn {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+  border-color: var(--color-warn-border);
+}

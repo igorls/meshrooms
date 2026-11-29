@@ -1,0 +1,131 @@
+<div class="mr-composer">
+  <ng-content select="[above]" />
+
+  @if (deciding()) {
+    @defer (when deciding()) {
+      <mr-decision-form
+        [agentsCount]="agentsCount()"
+        [busy]="decisionBusy()"
+        (submitDecision)="onSubmitDecision($event)"
+        (cancelled)="deciding.set(false)"
+      />
+    }
+  }
+
+  @if (replyTarget(); as rt) {
+    <mr-reply-draft
+      [targetName]="rt.authorName"
+      [isSelf]="rt.isSelf"
+      [resolved]="rt.resolved"
+      (cancelled)="cancelReply()"
+    />
+  }
+
+  <input
+    #fileInput
+    type="file"
+    multiple
+    hidden
+    (change)="onFileInputChange($event)"
+  />
+
+  <mr-composer-core
+    [text]="draftText()"
+    (textChange)="onTextChange($event)"
+    [participants]="participants()"
+    [viewerId]="memberId()"
+    [mentionLabels]="mentionLabels()"
+    [mentionListLabel]="text().composer.mentionListLabel"
+    [inputLabel]="inputLabel()"
+    [placeholder]="placeholder()"
+    [sendLabel]="sendInFlight() ? text().composer.sending : text().composer.send"
+    [sendAriaLabel]="text().composer.send"
+    [rows]="layout.compact() ? 1 : 2"
+    [disabled]="signInRequired()"
+    [busy]="sendInFlight()"
+    [canSend]="canSend()"
+    (send)="send()"
+    (filesChosen)="addFiles($event)"
+    (escapePressed)="onEscapePressed()"
+  >
+    <ul
+      ngProjectAs="[files]"
+      mrPendingFiles
+      [files]="pendingFileViews()"
+      [listLabel]="text().composer.pendingListLabel"
+      [uploadingLabel]="text().composer.uploading"
+      [failedLabel]="text().composer.uploadFailed"
+      [removePrefix]="text().composer.removeFilePrefix"
+      (remove)="removeFile($event)"
+      (retry)="retryFile($event)"
+    ></ul>
+
+    <ng-container tools>
+      @if (layout.compact()) {
+        @defer (when layout.compact()) {
+          <mr-compose-menu
+            [deciding]="deciding()"
+            [disabled]="signInRequired()"
+            (attach)="openFilePicker()"
+            (toggleDecide)="toggleDecide()"
+          />
+        }
+      } @else {
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          class="mr-composer__tool-btn"
+          [title]="text().composer.attachTitle"
+          [disabled]="signInRequired()"
+          (click)="openFilePicker()"
+        >
+          <svg mrIcon name="attach" [size]="16" />
+          <span>{{ text().composer.attach }}</span>
+        </button>
+
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          class="mr-composer__tool-btn"
+          [attr.aria-expanded]="deciding()"
+          [title]="text().composer.decideTitle"
+          [disabled]="signInRequired()"
+          (click)="toggleDecide()"
+        >
+          <svg mrIcon name="vote" [size]="16" />
+          <span>{{ text().composer.decide }}</span>
+        </button>
+      }
+
+      @if (!layout.compact()) {
+        <span class="mr-composer__key-hint mr-muted">
+          {{ layout.coarse() ? text().composer.keyHintTouch : text().composer.keyHintKeyboard }}
+        </span>
+      }
+    </ng-container>
+  </mr-composer-core>
+
+  <mr-visibility-note [visible]="historyForNewcomers()" />
+
+  @if (draftSaveFailed()) {
+    <p class="mr-composer__draft-problem" role="status">
+      {{ text().composer.draftSaveFailed }}
+    </p>
+  } @else if (draftNotice(); as savedText) {
+    <p class="mr-composer__draft-saved mr-muted">
+      {{ savedText }}
+    </p>
+  }
+
+  <mr-connection-line
+    [connectedCount]="connectedCount()"
+    [deviceCount]="devices().length"
+    [connectionProblem]="connectionProblem()"
+    [signInRequired]="signInRequired()"
+    [upgradeRequired]="upgradeRequired()"
+  />
+</div>

@@ -1,0 +1,102 @@
+:host {
+  display: block;
+}
+
+.mr-mesh-detail {
+  min-block-size: 152px;
+  margin-block-start: var(--space-5);
+  padding-block: var(--space-6) var(--space-7);
+  padding-inline: var(--space-7);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-mesh-detail__hint {
+  margin-block-start: var(--space-2);
+  max-inline-size: 62ch;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  line-height: 1.6;
+}
+
+.mr-mesh-detail__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.mr-mesh-detail__identity {
+  min-inline-size: 0;
+}
+
+.mr-mesh-detail__name {
+  display: block;
+  font-size: var(--text-body);
+  line-height: 1.35;
+}
+
+.mr-mesh-detail__kind {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+
+.mr-mesh-detail__doing {
+  margin-block: var(--space-4) var(--space-5);
+  font-size: var(--text-ui);
+  line-height: 1.5;
+}
+
+.mr-mesh-detail__doing.is-working {
+  color: var(--color-working-ink);
+  font-weight: 600;
+}
+
+.mr-mesh-detail__path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-block: 0 var(--space-5);
+  font-size: var(--text-label);
+  color: var(--color-text-subtle);
+}
+
+.mr-mesh-detail__path.is-direct {
+  color: var(--color-success-text);
+  font-weight: 600;
+}
+
+.mr-mesh-swatch {
+  display: inline-block;
+  inline-size: 18px;
+  block-size: 3px;
+  border-radius: var(--radius-label);
+  background: var(--color-path-relay);
+}
+
+.is-direct > .mr-mesh-swatch {
+  background: var(--color-path-direct);
+}
+
+.is-turn > .mr-mesh-swatch {
+  background: var(--color-path-turn);
+}
+
+.is-none > .mr-mesh-swatch {
+  background: none;
+  border: 1px solid var(--color-border-control);
+  block-size: 5px;
+}
+
+.mr-mesh-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+@media (max-width: 760px) {
+  .mr-mesh-detail {
+    padding-block: var(--space-5) max(var(--space-6), env(safe-area-inset-bottom));
+    padding-inline: var(--space-6);
+  }
+}

@@ -1,0 +1,51 @@
+@let item = decision();
+@let tw = t().thisWork;
+
+<div class="mr-decision-detail">
+  <article
+    mrDecisionCard
+    idBase="work-decision"
+    [decision]="item"
+    [viewerId]="viewerId()"
+    [ownerId]="ownerId()"
+    [members]="members()"
+    [participants]="participants()"
+    [now]="now()"
+    [taskCreated]="hasTaskCreated()"
+    [busy]="busy()"
+    [error]="error()"
+    [avatarUrls]="avatarUrls()"
+    (voted)="voted.emit($event)"
+    (optionAdded)="optionAdded.emit($event)"
+    (closed)="closed.emit()"
+    (withdrawn)="withdrawn.emit()"
+    (toTask)="toTask.emit()"
+  ></article>
+
+  @if (madeTask(); as made) {
+    <p class="mr-decision-detail__made">
+      <span>{{ tw.becameTheTask }}</span>
+      <button
+        type="button"
+        class="mr-decision-detail__link mr-focus-ring"
+        (click)="openMadeTask()"
+      >
+        <mr-work-glyph [kind]="made.status" [size]="14" />
+        <span>{{ made.title }}</span>
+      </button>
+    </p>
+  }
+
+  <mr-work-thread
+    [threadId]="threadId()"
+    [disabled]="busy()"
+    [avatarUrls]="avatarUrls()"
+  />
+
+  <div class="mr-decision-detail__actions">
+    <button mrButton variant="secondary" type="button" (click)="showInConversation.emit(item.key)">
+      <mr-work-glyph kind="chat" />
+      <span>{{ tw.showInConversation }}</span>
+    </button>
+  </div>
+</div>

@@ -1,22 +1,27 @@
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from 'react';
 import { AGENT_CHAIN_LIMIT, AGENT_ROOM_LIMIT, chainRoot, loopGuard, mentionedIds, type Task, type TaskStatus } from '../collab';
-import { FloorControl, MAX_MESSAGE_FILES, MAX_UPLOAD_BYTES, MentionText, MessageAttachments, PendingFiles, TaskBoard, formatBytes, uploadName, useAutoGrow, useMentions, useStickToBottom, type AttachmentSource, type PendingFile } from '../prototype/Collaboration';
+import { FloorControl, MAX_MESSAGE_FILES, MAX_UPLOAD_BYTES, MentionText, MessageAttachments, PendingFiles, TaskBoard, useAutoGrow, useMentions, useStickToBottom, type AttachmentSource, type PendingFile } from '../prototype/Collaboration';
 import { Wordmark } from '../prototype/RoomPrototype';
 import type { Attachment, Participant, RoomSnapshot, TaskDraft } from '../room';
 import { deriveActivity, duration, type ActivityRecord, type AgentActivity } from './activity';
+import { activityText, agentTitle as formatAgentTitle, rosterState as formatRosterState, stateText, stripSummary as computeStripSummary } from './agent-presence';
+import { formatBytes, uploadName } from './attachments-view';
 import { MAX_TIME, issueLabel, mentionedRepositories, repositoryFrom, taskTimeline, type TaskBody, type TaskEvent } from './board';
 import type { ApiError } from './client';
 import { AttentionStrip } from './AttentionStrip';
 import { attentionAt, decisionMark, loadSeen, markSeen, messageMark, messagesForYou, taskMark } from './attention';
 import { WorkPane } from './WorkPane';
-import { MeshDialog, type MeshNode, type MeshPath } from './MeshDialog';
+import { MeshDialog } from './MeshDialog';
+import { buildMeshNodes, type MeshNode } from './mesh';
 import type { PeerPath } from './peers';
 import { resolveWork, taskFromDecision, workList, type WorkRef } from './work-pane';
 import { DecisionCard, DecisionForm, DecisionList } from './DecisionViews';
 import { roomDrafts } from './drafts';
 import { DesktopPairing } from './DesktopPairing';
 import { joinLink, pairedHere } from './desktop-join';
-import { LocalAgentsSection, identityOfMember, useLocalAgents, wakeLabel } from './LocalAgents';
+import { LocalAgentsSection, useLocalAgents } from './LocalAgents';
+import { identityOfMember, wakeLabel } from './local-agents';
+import { readAnnouncedRequests, readRailCollapsed, readSidePanel, readTimelineZoom, saveAnnouncedRequests, saveRailCollapsed, saveSidePanel, saveTimelineZoom } from './prefs';
 import { AgentApps } from './AgentApps';
 import { RoomNotificationControls } from './RoomNotificationControls';
 import { decisionTaskTitle, due, foldDecisions, type Decision, type DecisionBody, type VoteBody } from './decisions';
@@ -190,13 +195,8 @@ function RoomBadges({ count }: { count?: UnreadCount }) {
   </span>;
 }
 const roomLabel = (count: UnreadCount | undefined) => [unreadLabel(count), waitingLabel(count?.waiting?.length || 0)].filter(Boolean).join(', ');
-/** Request ids this tab has announced; kept for the tab's session, so moving between rooms doesn't announce them again. */
-function announcedRequests() {
-  try { return new Set<string>(JSON.parse(sessionStorage.getItem('meshrooms:announced') || '[]')); } catch { return new Set<string>(); }
-}
-function saveAnnounced(ids: Set<string>) {
-  try { sessionStorage.setItem('meshrooms:announced', JSON.stringify([...ids].slice(-200))); } catch { /* Announced again after a reload. */ }
-}
+const announcedRequests = () => readAnnouncedRequests();
+const saveAnnounced = (ids: Set<string>) => saveAnnouncedRequests(ids);
 
 const isAgent = (member: BrowserMember | undefined) => member?.role === 'agent';
 /** Room members in the shape the shared mention helpers expect. Members from before agents existed are people. */
@@ -276,20 +276,13 @@ function mergeTranscriptItems(
 const NO_REPOSITORIES: string[] = [];
 /** Where the side pane sits beside the conversation; below it (max-width:1150px in browser.css) it covers it. */
 const PANE_BESIDE = '(min-width: 1151px)';
-/** Which side panel was open when the person left a room: `details:<tab>`, `work`, `tasks`, `decisions`, or empty. */
-const SIDE_PANEL_KEY = 'meshrooms:side-panel';
 /**
  * The side panel to reopen in this room. Opening a room loads a new page, so without this every room started with its
  * panels closed. Only on screens wide enough to keep the conversation beside the panel: below that the panel replaces it.
  */
 function savedSidePanel(): { panel?: 'details' | 'work' | 'tasks' | 'decisions'; tab?: DetailsTab } {
-  try {
-    if (!matchMedia(PANE_BESIDE).matches) return {};
-    const [panel, tab] = (localStorage.getItem(SIDE_PANEL_KEY) || '').split(':');
-    if (panel === 'tasks' || panel === 'decisions' || panel === 'work') return { panel };
-    if (panel === 'details') return { panel, ...(DETAILS_TABS.some(t => t.id === tab) ? { tab: tab as DetailsTab } : {}) };
-  } catch { /* storage or matchMedia unavailable */ }
-  return {};
+  try { return readSidePanel(matchMedia(PANE_BESIDE).matches); }
+  catch { return {}; }
 }
 /** Faces the agent strip's stack shows before "+N". */
 const STRIP_FACES = 5;
@@ -347,10 +340,8 @@ function Rooms({ source }: { source: RoomSource }) {
   const memberMenuFocus = useRef<'first' | 'last'>('first');
   const [renamingAgent, setRenamingAgent] = useState<string>();
   const [focusedMessageId, setFocusedMessageId] = useState<string>();
-  const [timelineZoom, setTimelineZoom] = useState<TimelineZoom>(() => {
-    try { return localStorage.getItem('meshrooms:timeline-zoom') === 'full' ? 'full' : 'focused'; } catch { return 'focused'; }
-  });
-  useEffect(() => { try { localStorage.setItem('meshrooms:timeline-zoom', timelineZoom); } catch { /* storage may be unavailable */ } }, [timelineZoom]);
+  const [timelineZoom, setTimelineZoom] = useState<TimelineZoom>(() => readTimelineZoom());
+  useEffect(() => { saveTimelineZoom(timelineZoom); }, [timelineZoom]);
   const [expandedStacks, setExpandedStacks] = useState<Set<string>>(() => new Set());
   const [expandedEvents, setExpandedEvents] = useState<Set<string>>(() => new Set());
   const latestZoom = useRef<TimelineZoom>(timelineZoom);
@@ -392,8 +383,8 @@ function Rooms({ source }: { source: RoomSource }) {
   const [boardOpen, setBoardOpen] = useState(restoredPanel.panel === 'tasks');
   const [boardWidth, setBoardWidth] = useState(savedBoardWidth);
   const workspace = useRef<HTMLDivElement>(null);
-  const [railCollapsed, setRailCollapsed] = useState(() => { try { return localStorage.getItem('meshrooms:rail') === 'collapsed'; } catch { return false; } });
-  useEffect(() => { try { localStorage.setItem('meshrooms:rail', railCollapsed ? 'collapsed' : 'open'); } catch { /* storage may be unavailable */ } }, [railCollapsed]);
+  const [railCollapsed, setRailCollapsed] = useState(() => readRailCollapsed());
+  useEffect(() => { saveRailCollapsed(railCollapsed); }, [railCollapsed]);
   const [avatarFor, setAvatarFor] = useState<string>();
   const avatarInput = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<Record<string, FileView>>({});
@@ -424,7 +415,7 @@ function Rooms({ source }: { source: RoomSource }) {
     const panel = detailsOpen ? paneTab === 'work' ? 'work' : `details:${detailsTab}` : boardOpen ? 'tasks' : decisionsOpen ? 'decisions' : '';
     if (shownPanel.current === undefined || shownPanel.current === panel) { shownPanel.current = panel; return; }
     shownPanel.current = panel;
-    try { localStorage.setItem(SIDE_PANEL_KEY, panel); } catch { /* Not remembered. */ }
+    saveSidePanel(panel);
   }, [detailsOpen, paneTab, detailsTab, boardOpen, decisionsOpen]);
   const [deciding, setDeciding] = useState(false);
   const [reactions, setReactions] = useState<ReactionChip[]>([]);
@@ -955,20 +946,7 @@ function Rooms({ source }: { source: RoomSource }) {
   // compact chrome the agents at work join the stack too, first, with their working dot.
   const stripCards = compactChrome ? [] : present.filter(atWork);
   const stripStack = [...present.filter(agent => !stripCards.includes(agent)), ...agents.filter(agent => activities.get(agent.id)!.state === 'offline')];
-  const stripSummary = (() => {
-    // The same words as each face's tooltip: a quiet idle agent is "not listening", a quiet busy one "busy, no check-in".
-    const count = { working: 0, idle: 0, online: 0, quiet: 0, stale: 0, offline: 0 };
-    for (const agent of stripStack) {
-      const a = activities.get(agent.id)!;
-      count[a.state === 'offline' || a.state === 'online' ? a.state : a.quiet === undefined ? a.state : a.state === 'idle' ? 'quiet' : 'stale']++;
-    }
-    const parts = [count.working && `${count.working} working`, count.idle && `${count.idle} idle`, count.online && `${count.online} online`, count.quiet && `${count.quiet} not listening`,
-      count.stale && `${count.stale} busy, no check-in`, count.offline && `${count.offline} offline`].filter((p): p is string => !!p);
-    const all = `${stripStack.length} agent${stripStack.length === 1 ? '' : 's'}`;
-    const label = stripCards.length ? parts.join(' · ') : parts.length === 1 ? `${all} ${parts[0].replace(/^\d+ /, '')}` : `${all} · ${parts.join(' · ')}`;
-    // Compact chrome has room for one fact beside the faces: who is working, or how many there are.
-    return { label, text: compactChrome ? count.working ? `${count.working} working` : all : label };
-  })();
+  const stripSummary = computeStripSummary(stripStack, activities, stripCards.length, compactChrome);
   const { people: sortedPeople, agents: sortedAgents } = sortRoomMembers(status?.members, activities, status?.ownerId, status?.memberId);
   /** Task id → names of agents working on it right now, for markers on the board. */
   const workingOn: Record<string, string[]> = {};
@@ -992,67 +970,35 @@ function Rooms({ source }: { source: RoomSource }) {
     const latest = woke.at(-1)!;
     return <span className="agent-activity is-working">Replying to <button className="agent-activity-link" title="Show the message" onClick={() => showMessage(latest.id)}>{authors.length > 1 ? `${authors.slice(0, -1).join(', ')} and ${authors.at(-1)}` : authors[0]}</button>{age}</span>;
   }
-  /** An agent's state as plain text, for tooltips: "Idle · 9 min", "Working · just now", "Not listening". */
-  function stateText(a: AgentActivity) {
-    if (a.state === 'offline' || a.state === 'online') return a.state === 'offline' ? 'Offline' : 'Online';
-    if (a.quiet !== undefined) return a.state === 'idle' ? 'Not listening' : 'Busy, no check-in';
-    return `${a.state === 'idle' ? 'Idle' : 'Working'} · ${duration(now - a.since)}`;
-  }
   /** "Ash · Claude Code · claude-opus-5-5 · operated by you · Wakes when addressed". */
   function agentTitle(agent: BrowserMember, state?: string) {
     const wakes = wakeOf(agent);
-    return `${agent.name}${state ? ` · ${state}` : ''} · ${runtimeOf(agent) || 'agent'} · operated by ${operatorOf(agent)}${wakes ? ` · ${wakeLabel(wakes.room.binding)}` : ''}`;
-  }
-  /** What an agent is doing, as text: "Replying to you · 1 min", "Working on “Fix header” · 4 min", "Idle · 3 h". */
-  function activityText(a: AgentActivity) {
-    if (a.state === 'offline' || a.state === 'online') return a.state === 'offline' ? 'Offline' : 'Online';
-    if (a.quiet !== undefined) return `${a.state === 'idle' ? 'Not listening' : 'Busy'} · no check-in for ${duration(a.quiet)}`;
-    const age = ` · ${duration(now - a.since)}`;
-    if (a.state === 'idle') return `Idle${age}`;
-    const task = a.on.tasks?.map(id => tasks.find(t => t.id === id)).find(Boolean);
-    if (task) return `Working on “${task.title}”${age}`;
-    const authors = [...new Set(answeringOf(a).map(id => id === status?.memberId ? 'you' : nameOf(id)))];
-    return authors.length ? `Replying to ${authors.length > 1 ? `${authors.slice(0, -1).join(', ')} and ${authors.at(-1)}` : authors[0]}${age}` : `Working${age}`;
-  }
-  /** The people whose messages an agent at work is answering. */
-  function answeringOf(a: AgentActivity) {
-    if (a.state !== 'working' || a.quiet !== undefined) return [];
-    return [...new Set((a.on.messages || []).map(id => canonicalById.get(id)?.packet.body.memberId).filter((m): m is string => !!m))];
+    return formatAgentTitle(agent, { state, runtime: runtimeOf(agent), operator: operatorOf(agent), wake: wakes ? wakeLabel(wakes.room.binding) : undefined });
   }
   /** The mesh's members, read only while it is open. */
   const meshNodes = useMemo((): MeshNode[] => {
     if (!meshOpen || !status?.members) return [];
-    const lastWrote = new Map<string, number>();
-    for (const m of canonicalById.values()) lastWrote.set(m.packet.body.memberId, Math.max(lastWrote.get(m.packet.body.memberId) ?? 0, m.packet.body.at));
-    const RANK: Record<PeerPath, number> = { direct: 0, turn: 1, relay: 2 };
-    /** The best path to any of a member's devices; an agent that is offline isn't reached, whatever the relay says. */
-    const pathTo = (memberId: string, offline: boolean): MeshPath | undefined => {
-      if (!meshPaths) return undefined;
-      const found = (status.devices ?? []).filter(d => d.memberId === memberId).map(d => meshPaths[d.id]).filter((p): p is PeerPath => !!p)
-        .sort((a, b) => RANK[a] - RANK[b])[0];
-      return !found || (offline && found === 'relay') ? 'none' : found;
-    };
-    return status.members.map(member => {
-      const you = member.id === status.memberId;
-      if (member.role !== 'agent') {
-        const devices = status.devices?.filter(d => d.memberId === member.id).length ?? 0, at = lastWrote.get(member.id);
-        return { id: member.id, name: member.name, role: 'human' as const, you, answering: [], ...(you ? {} : { path: pathTo(member.id, false) }),
-          kind: `Person${member.id === status.ownerId ? ' · host' : ''}${devices > 1 ? ` · ${devices} devices` : ''}`,
-          // Only the messages loaded here count: with earlier ones still to load, "not yet" may not be true.
-          doing: at ? (now - at < 60_000 ? 'Wrote just now' : `Last wrote ${duration(now - at)} ago`) : olderAvailable ? 'Hasn’t written in the messages loaded here' : 'Hasn’t written here yet' };
-      }
-      const a = activities.get(member.id) ?? { state: 'offline' as const };
-      const quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
-      return { id: member.id, name: member.name, role: 'agent' as const, operatorId: member.operatorId, you, state: a.state, quiet, answering: answeringOf(a), path: pathTo(member.id, a.state === 'offline'),
-        kind: `Agent · ${runtimeOf(member) || 'agent'} · run by ${operatorOf(member) ?? 'nobody here'}`, doing: activityText(a) };
+    return buildMeshNodes({
+      members: status.members,
+      devices: status.devices,
+      memberId: status.memberId,
+      ownerId: status.ownerId,
+      canonicalById,
+      activities,
+      meshPaths,
+      tasks,
+      now,
+      olderAvailable,
+      runtimeOf,
+      operatorOf,
+      nameOf,
     });
   }, [meshOpen, meshPaths, status?.members, status?.devices, status?.memberId, status?.ownerId, canonicalById, activity, connected, now, tasks, olderAvailable]);
   /** The roster's short state beside an agent's name: "Idle · 9 min", "Working · just now", "Not listening". */
   function rosterState(a: AgentActivity) {
-    if (a.state === 'offline' || a.state === 'online') return <span className="browser-person-state">{a.state === 'offline' ? 'Offline' : 'Online'}</span>;
-    const quiet = a.quiet !== undefined ? `No check-in for ${duration(a.quiet)}` : undefined;
-    const text = a.state === 'idle' ? quiet ? 'Not listening' : `Idle · ${duration(now - a.since)}` : quiet ? 'Busy' : `Working · ${duration(now - a.since)}`;
-    return <span className={`browser-person-state${a.state === 'working' && !quiet ? ' is-working' : ''}`} title={quiet}>{text}</span>;
+    const view = formatRosterState(a, now);
+    if (a.state === 'offline' || a.state === 'online') return <span className="browser-person-state">{view.text}</span>;
+    return <span className={`browser-person-state${view.isWorking ? ' is-working' : ''}`} title={view.quietTitle}>{view.text}</span>;
   }
   /** One line under a working agent saying what it works on, linked to the task or message; nothing otherwise. */
   function rosterDetail(a: AgentActivity) {
@@ -1508,7 +1454,7 @@ function Rooms({ source }: { source: RoomSource }) {
                 {stripStack.slice(0, STRIP_FACES).map((agent, i) => {
                   const a = activities.get(agent.id)!;
                   // Each face sits over the next, so every face keeps its state dot in view.
-                  return <span key={agent.id} className={`browser-agent-face is-${a.state}`} style={{ zIndex: STRIP_FACES - i }} title={agentTitle(agent, stateText(a))}>
+                  return <span key={agent.id} className={`browser-agent-face is-${a.state}`} style={{ zIndex: STRIP_FACES - i }} title={agentTitle(agent, stateText(a, now))}>
                     <MemberAvatar member={agent} roomId={urlRoom} fallback={agent.name} />
                     <span className={`agent-dot is-${a.state}${a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined ? ' is-quiet' : ''}`} aria-hidden="true" /></span>;
                 })}

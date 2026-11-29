@@ -1,0 +1,26 @@
+:host {
+  display: block;
+}
+
+.mr-recent-rooms__heading {
+  font-size: var(--text-title);
+  line-height: 1.5;
+  margin-block-end: var(--space-5);
+}
+
+.mr-recent-rooms__link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-block-size: var(--control-height);
+  padding-block: var(--space-3);
+  color: var(--color-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+
+.mr-recent-rooms__title {
+  min-inline-size: 0;
+}

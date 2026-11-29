@@ -1,0 +1,58 @@
+<div
+  class="mr-mesh-stage"
+  role="group"
+  [class.is-agents]="mode() === 'agents'"
+  [class.is-links]="mode() === 'links'"
+  [class.has-lit]="!!litId()"
+  [class.is-hidden]="visibility.hidden()"
+  [attr.aria-label]="mode() === 'agents' ? t().stageAgentsLabel : t().stageLinksLabel"
+>
+  <svg class="mr-mesh-lines" [attr.viewBox]="viewBox" aria-hidden="true">
+    @for (line of lines(); track line.key) {
+      @if (line.kind === 'path') {
+        <svg:path
+          [attr.d]="line.d"
+          pathLength="1"
+          [class]="'mr-mesh-path is-' + line.path + (line.lit ? ' is-lit' : '')"
+        />
+      } @else if (line.kind === 'share') {
+        <svg:path
+          [attr.d]="line.d"
+          pathLength="1"
+          [class]="'mr-mesh-share' + (line.lit ? ' is-lit' : '')"
+        />
+      } @else if (line.kind === 'operates') {
+        <svg:path
+          mrMeshOperates
+          [delayMs]="line.delayMs"
+          [attr.d]="line.d"
+          pathLength="1"
+          [class]="'mr-mesh-operates' + (line.lit ? ' is-lit' : '')"
+        />
+      } @else {
+        <svg:path
+          [attr.d]="line.d"
+          [class]="'mr-mesh-live' + (line.lit ? ' is-lit' : '')"
+        />
+      }
+    }
+  </svg>
+
+  @for (node of nodes(); track node.id) {
+    <button
+      type="button"
+      mrMeshNode
+      [attr.aria-label]="node.accessibleLabel"
+      [node]="node"
+      [mode]="mode()"
+      [selected]="selectedId() === node.id"
+      [dimmed]="isDimmed(node)"
+      (picked)="pick.emit(node.id)"
+      (hoverChange)="onHoverChange(node.id, $event)"
+    ></button>
+  }
+
+  @if (peopleCount() === 0) {
+    <p class="mr-mesh-empty">{{ t().empty }}</p>
+  }
+</div>

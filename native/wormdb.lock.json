@@ -25,13 +25,18 @@
       "wormdb_set",
       "wormdb_get",
       "wormdb_free",
-      "wormdb_delete"
+      "wormdb_delete",
+      "wormdb_get_meta",
+      "wormdb_scan_prefix"
+    ],
+    "optionalSymbols": [
+      "wormdb_checkpoint_sync"
     ]
   },
   "upstreamStatus": {
     "visibility": "public",
     "license": "MIT",
     "syncBranchPublished": true,
-    "notes": "Integrated source includes the priority security fixes, exact-byte event reauthorization, persistent accepted replication sessions, wormdb_open_sync, fail-closed direct WAL sync errors and pre-commit live-state reservation. The native artifact is qualified separately from the standalone network server."
+    "notes": "Integrated source includes the priority security fixes, exact-byte event reauthorization, persistent accepted replication sessions, wormdb_open_sync, wormdb_get_meta, wormdb_scan_prefix, fail-closed direct WAL sync errors and pre-commit live-state reservation. wormdb_checkpoint_sync (landed in wormdb PR #103 commit 3a298e2 on Zig 0.17) is listed as optional and feature-detected at runtime via probeWormDbCapabilities until all platform pins bump together. The native artifact is qualified separately from the standalone network server."
   }
 }

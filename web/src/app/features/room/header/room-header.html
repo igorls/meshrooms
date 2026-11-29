@@ -1,0 +1,131 @@
+<header class="mr-room-header__bar">
+  @if (compact()) {
+    <a
+      class="mr-room-header__back mr-touch-target mr-focus-ring"
+      routerLink="/rooms"
+      [attr.aria-label]="text().header.backToRooms"
+    >
+      <svg mrIcon name="chevron-right" [size]="18" class="mr-room-header__back-icon"></svg>
+    </a>
+  }
+
+  <div class="mr-room-header__heading">
+    <h1 class="mr-room-header__title" [attr.title]="title() || null">{{ title() }}</h1>
+    <p class="mr-room-header__subtitle mr-muted">
+      {{ compact() ? shortSubtitle() : fullSubtitle() }}
+    </p>
+  </div>
+
+  <div class="mr-room-header__actions">
+    @if (!compact()) {
+      <button
+        #decisionsBtn
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [class.is-active]="decisionsOpen()"
+        [attr.aria-expanded]="decisionsOpen()"
+        aria-controls="browser-decisions"
+        (click)="toggleDecisions()"
+      >
+        <svg mrIcon name="check" [size]="16"></svg>
+        <span>{{ text().header.decisions }}</span>
+        @if (openDecisions() > 0) {
+          <span class="mr-room-header__count mr-tabular">{{ openDecisions() }}</span>
+        }
+      </button>
+
+      <button
+        #tasksBtn
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [class.is-active]="tasksOpen()"
+        [attr.aria-expanded]="tasksOpen()"
+        aria-controls="task-board"
+        (click)="toggleTasks()"
+      >
+        <svg mrIcon name="info" [size]="16"></svg>
+        <span>{{ text().header.tasks }}</span>
+        @if (openTasks() > 0) {
+          <span class="mr-room-header__count mr-tabular">{{ openTasks() }}</span>
+        }
+      </button>
+
+      <button
+        #detailsBtn
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [class.is-active]="detailsOpen()"
+        [attr.aria-expanded]="detailsOpen()"
+        aria-controls="browser-room-details"
+        (click)="toggleDetails()"
+      >
+        <svg mrIcon name="menu" [size]="16"></svg>
+        <span>{{ text().header.roomDetails }}</span>
+      </button>
+
+      @if (!isLocal()) {
+        @if (appPaired() && !desktopPairingActive()) {
+          <a
+            mrButton
+            variant="secondary"
+            size="compact"
+            class="mr-room-header__desktop"
+            [href]="appJoinHref()"
+          >
+            {{ text().header.openInApp }}
+          </a>
+        } @else {
+          <button
+            mrButton
+            [variant]="desktopPairingActive() ? 'primary' : 'quiet'"
+            size="compact"
+            type="button"
+            class="mr-room-header__desktop"
+            (click)="openDesktopPairing()"
+          >
+            {{ desktopPairingActive() ? text().header.finishDesktopPairing : text().header.haveDesktopApp }}
+          </button>
+        }
+      }
+    }
+
+    <button
+      mrButton
+      variant="primary"
+      size="compact"
+      type="button"
+      aria-haspopup="dialog"
+      [attr.title]="text().header.inviteTitle"
+      [attr.aria-label]="compact() ? text().header.invite : null"
+      (click)="inviteRequested.emit('person')"
+    >
+      <svg mrIcon name="plus" [size]="16"></svg>
+      @if (!compact()) {
+        <span>{{ text().header.invite }}</span>
+      }
+    </button>
+
+    @if (compact()) {
+      <mr-room-actions-menu
+        [roomId]="roomId()"
+        [isLocal]="isLocal()"
+        [appPaired]="appPaired()"
+        [desktopPairingActive]="desktopPairingActive()"
+        [agentsCount]="agentsCount()"
+        [openDecisions]="openDecisions()"
+        [openTasks]="openTasks()"
+        [workOpen]="workOpen()"
+        [decisionsOpen]="decisionsOpen()"
+        [tasksOpen]="tasksOpen()"
+        [detailsOpen]="detailsOpen()"
+        (actionPicked)="onMenuAction($event)"
+      />
+    }
+  </div>
+</header>

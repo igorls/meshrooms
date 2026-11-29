@@ -1,0 +1,86 @@
+<section class="mr-lobby mr-stack">
+  <h1 class="mr-lobby__title">{{ title() || text().lobby.joinTitleFallback }}</h1>
+
+  @if (pendingRequest(); as pending) {
+    <mr-join-waiting
+      [request]="pending"
+      [hostOnline]="hostOnline()"
+      [busy]="busy()"
+      (cancelPending)="onCancelPending()"
+    />
+  } @else {
+    <p class="mr-muted">{{ promptCopy() }}</p>
+
+    @if (hasStatus() && !hostOnline()) {
+      <p mrNotice tone="warn" live="status">{{ text().lobby.hostOfflineNotice }}</p>
+    }
+
+    <form class="mr-lobby__form mr-stack" (submit)="onAskPerson($event)" novalidate>
+      <mr-field [label]="text().lobby.yourNameLabel">
+        <input
+          class="mr-field-control"
+          autocomplete="name"
+          [formField]="joinForm.name"
+        />
+      </mr-field>
+      <div class="mr-lobby__submit">
+        <button
+          mrButton
+          variant="primary"
+          type="submit"
+          [busy]="busy()"
+          [disabled]="busy() || !hasStatus()"
+        >
+          {{ busy() ? text().lobby.sendingRequest : text().lobby.askToJoin }}
+        </button>
+      </div>
+    </form>
+
+    <div>
+      <button
+        mrButton
+        variant="link"
+        type="button"
+        [disabled]="busy() || !hasStatus()"
+        (click)="onAskCompanion()"
+      >
+        {{ text().lobby.useExistingIdentity }}
+      </button>
+    </div>
+
+    <p class="mr-lobby__note mr-muted">{{ disclosureNote() }}</p>
+
+    @if (!isLocal()) {
+      @if (appPaired()) {
+        <div class="mr-lobby__actions mr-lobby__desktop">
+          <a mrButton variant="secondary" [href]="appJoinHref()">{{ text().lobby.openInApp }}</a>
+          <span class="mr-lobby__note mr-muted">{{ text().lobby.openInAppNote }}</span>
+        </div>
+      } @else {
+        <p class="mr-lobby__note mr-muted mr-lobby__desktop">
+          @if (hasRecentRooms()) {
+            <span mrRichText [text]="text().lobby.haveDesktopAppPair">
+              <ng-template mrRichSlot="link">
+                <a routerLink="/rooms" fragment="desktop-app">{{ text().lobby.useDesktopAppLink }}</a>
+              </ng-template>
+            </span>
+          } @else {
+            <span mrRichText [text]="text().lobby.haveDesktopAppFirst"></span>
+          }
+        </p>
+      }
+    }
+  }
+
+  <footer class="mr-lobby__prefs">
+    @let c = common();
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ c.locale.label }}</span>
+      <mr-locale-picker size="regular" />
+    </div>
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ c.theme.label }}</span>
+      <mr-theme-picker size="regular" />
+    </div>
+  </footer>
+</section>

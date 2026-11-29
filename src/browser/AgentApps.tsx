@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgentAppListing } from '../../server/harness-apps';
+import type { AgentAppListing } from './agent-app-listing';
 import type { HarnessId, LocalAgents } from './source';
 import { Wordmark } from '../prototype/RoomPrototype';
 import './agent-apps.css';

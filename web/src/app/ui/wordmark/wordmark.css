@@ -1,0 +1,18 @@
+:host {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-wordmark);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:host(.mr-wordmark--compact) {
+  gap: 0;
+}
+
+.mr-wordmark__glyph {
+  flex-shrink: 0;
+}

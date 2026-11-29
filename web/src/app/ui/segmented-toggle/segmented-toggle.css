@@ -1,0 +1,107 @@
+:host {
+  display: inline-block;
+  min-inline-size: 0;
+}
+
+.mr-segmented-toggle__group {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-soft);
+}
+
+.mr-segmented-toggle__group--compact {
+  border-radius: var(--radius-pill);
+}
+
+.mr-segmented-toggle__group--wrap {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.mr-segmented-toggle__group--wrap .mr-segmented-toggle__btn {
+  flex: 1 1 auto;
+}
+
+.mr-segmented-toggle__btn {
+  position: relative;
+  min-block-size: var(--control-height-compact);
+  min-inline-size: 0;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-segmented-toggle__group--compact .mr-segmented-toggle__btn {
+  border-radius: var(--radius-pill);
+  font-size: var(--text-micro);
+}
+
+.mr-segmented-toggle__btn:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.mr-segmented-toggle__group:not(.mr-segmented-toggle__group--glider)
+  .mr-segmented-toggle__btn[aria-pressed='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 700;
+  box-shadow: var(--shadow-tab);
+}
+
+.mr-segmented-toggle__group--glider .mr-segmented-toggle__btn[aria-pressed='true'] {
+  color: var(--color-text);
+  font-weight: 700;
+}
+
+.mr-segmented-toggle__btn[aria-pressed='true'][data-tone='doing'] {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-segmented-toggle__btn[aria-pressed='true'][data-tone='done'] {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.mr-segmented-toggle__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .mr-segmented-toggle__btn {
+    min-block-size: var(--target-min);
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-segmented-toggle__group {
+    border-color: CanvasText;
+  }
+
+  .mr-segmented-toggle__btn[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-segmented-toggle__btn {
+    transition: none;
+  }
+}

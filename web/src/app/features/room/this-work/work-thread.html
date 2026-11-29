@@ -1,0 +1,90 @@
+@let tw = t().thisWork;
+@let items = messages();
+
+<section class="mr-work-thread" [attr.aria-labelledby]="headingId">
+  <header class="mr-work-thread__header">
+    <h4 [attr.id]="headingId" class="mr-work-thread__heading">
+      <span>{{ tw.threadHeading }}</span>
+      <span class="mr-work-thread__count mr-tabular">{{ items.length }}</span>
+    </h4>
+  </header>
+
+  @if (items.length > 0) {
+    <ol class="mr-work-thread__list">
+      @for (item of items; track item.row.key) {
+        <li class="mr-work-thread__item" [class.is-needs-human]="item.surfaceBadge === 'needs-human'" [class.is-outcome]="item.surfaceBadge === 'outcome'">
+          <div class="mr-work-thread__avatar">
+            <mr-avatar [member]="item.avatar" size="xs" />
+          </div>
+          <div class="mr-work-thread__content">
+            <div class="mr-work-thread__meta">
+              <strong class="mr-work-thread__author"><bdi>{{ item.authorName }}</bdi></strong>
+              @if (item.surfaceBadge === 'needs-human') {
+                <span class="mr-work-thread__badge is-needs-human">{{ tw.threadBadgeNeedsHuman }}</span>
+              } @else if (item.surfaceBadge === 'outcome') {
+                <span class="mr-work-thread__badge is-outcome">{{ tw.threadBadgeOutcome }}</span>
+              }
+              <time mrTimeAgo [at]="item.row.at" cadence="halfMinute" class="mr-work-thread__time"></time>
+            </div>
+            @if (item.row.retracted) {
+              <p class="mr-work-thread__deleted">{{ tw.threadDeleted }}</p>
+            } @else if (item.row.blocks.length > 0) {
+              <div
+                mrMarkdown
+                class="mr-work-thread__body"
+                [blocks]="item.row.blocks"
+                [participants]="participants()"
+                [viewerId]="viewerId()"
+              ></div>
+            } @else {
+              <p class="mr-work-thread__body" dir="auto">{{ item.row.text }}</p>
+            }
+          </div>
+        </li>
+      }
+    </ol>
+  } @else {
+    <p class="mr-work-thread__empty">{{ tw.threadEmpty }}</p>
+  }
+
+  <form class="mr-work-thread__composer" (submit)="submit($event)">
+    <label class="sr-only" [attr.for]="inputId">{{ tw.threadInputLabel }}</label>
+    <textarea
+      [id]="inputId"
+      class="mr-work-thread__input mr-field-control"
+      rows="2"
+      [value]="draft()"
+      [placeholder]="tw.threadPlaceholder"
+      [disabled]="disabled() || sending()"
+      (input)="onDraftInput($event)"
+      (keydown)="onKeyDown($event)"
+    ></textarea>
+
+    <div class="mr-work-thread__controls">
+      <mr-segmented-toggle
+        class="mr-work-thread__surface"
+        [options]="surfaceOptions()"
+        [(value)]="surface"
+        [ariaLabel]="tw.threadSurfaceToolbar"
+        [groupLabel]="tw.threadSurfaceGroup"
+        [compact]="true"
+        [wrap]="true"
+      />
+      <button
+        mrButton
+        variant="primary"
+        size="compact"
+        type="submit"
+        class="mr-work-thread__send"
+        [disabled]="!canSend()"
+      >
+        <span>{{ sending() ? tw.threadSending : tw.threadSend }}</span>
+        <svg mrIcon name="send" [size]="14" />
+      </button>
+    </div>
+
+    @if (sendError(); as err) {
+      <p mrNotice tone="error" live="alert" class="mr-work-thread__error">{{ err }}</p>
+    }
+  </form>
+</section>

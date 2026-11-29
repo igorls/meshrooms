@@ -1,0 +1,98 @@
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { shapeOutput } from './shape-output';
+
+const webRoot = resolve(import.meta.dir, '..');
+
+function hashTree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (folder: string, prefix: string) => {
+    for (const name of readdirSync(folder).sort()) {
+      const full = join(folder, name);
+      const rel = `${prefix}${name}`;
+      if (name === 'assets') {
+        walk(full, `${rel}/`);
+      } else {
+        out[rel] = createHash('sha256').update(readFileSync(full)).digest('hex');
+      }
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+describe('output contract & double-build determinism', () => {
+  test('shapeOutput passes all gates and produces byte-identical consecutive builds', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'mr-output-contract-'));
+    try {
+      const outA = join(tmp, 'out-a');
+      const outB = join(tmp, 'out-b');
+      const licA = join(tmp, 'lic-a.txt');
+      const licB = join(tmp, 'lic-b.txt');
+
+      const build1 = spawnSync('bun', ['run', 'ng', 'build', '--configuration', 'production'], {
+        cwd: webRoot,
+        encoding: 'utf8',
+        shell: process.platform === 'win32',
+      });
+      expect(build1.status).toBe(0);
+      const shapedA = shapeOutput({
+        buildDir: join(webRoot, 'dist'),
+        outDir: outA,
+        publicDir: join(webRoot, 'public'),
+        licensesOut: licA,
+      });
+
+      const build2 = spawnSync('bun', ['run', 'ng', 'build', '--configuration', 'production'], {
+        cwd: webRoot,
+        encoding: 'utf8',
+        shell: process.platform === 'win32',
+      });
+      expect(build2.status).toBe(0);
+      const shapedB = shapeOutput({
+        buildDir: join(webRoot, 'dist'),
+        outDir: outB,
+        publicDir: join(webRoot, 'public'),
+        licensesOut: licB,
+      });
+
+      expect(hashTree(outA)).toEqual(hashTree(outB));
+      expect(Object.keys(shapedA.manifest).some(k => /^assets\/favicon-[a-f0-9]{8}\.svg$/.test(k))).toBe(true);
+      expect(Object.keys(shapedA.manifest).some(k => /^assets\/worker-[A-Za-z0-9_-]+\.js$/.test(k))).toBe(true);
+      expect(existsSync(licA)).toBe(true);
+      expect(shapedB.size.initialJsGzip).toBeLessThanOrEqual(230 * 1024);
+      expect(shapedB.size.initialCssGzip).toBeLessThanOrEqual(30 * 1024);
+
+      // Gate check: pseudo marker ⟦ in production asset must fail
+      const outBad = join(tmp, 'out-bad');
+      const firstJs = Object.keys(shapedA.manifest).find(k => k.endsWith('.js'))!;
+      shapeOutput({
+        buildDir: join(webRoot, 'dist'),
+        outDir: outBad,
+        publicDir: join(webRoot, 'public'),
+        licensesOut: join(tmp, 'lic-bad.txt'),
+      });
+      const rawJsPath = join(webRoot, 'dist', 'browser', firstJs.replace('assets/', ''));
+      const originalJs = readFileSync(rawJsPath, 'utf8');
+      writeFileSync(rawJsPath, `${originalJs}\n/* \u27e6 */\n`, 'utf8');
+      try {
+        expect(() =>
+          shapeOutput({
+            buildDir: join(webRoot, 'dist'),
+            outDir: outBad,
+            publicDir: join(webRoot, 'public'),
+            licensesOut: join(tmp, 'lic-bad2.txt'),
+          })
+        ).toThrow(/pseudo-locale marker/);
+      } finally {
+        writeFileSync(rawJsPath, originalJs, 'utf8');
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

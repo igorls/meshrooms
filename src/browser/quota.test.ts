@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { MAX_LIVE_TASKS_PER_MEMBER, MAX_REVISION_JUMP, capLiveTasks, foldBoard, mayAddTask, taskBody, withinRevisionJump, type TaskPacket } from './board';
-import { QUOTA_BURST, QUOTA_QUIET_MS, QuotaDrops, ReceiveQuota } from './quota';
+import {
+  QUOTA_BURST,
+  QUOTA_QUIET_MS,
+  QuotaDrops,
+  ReceiveQuota,
+  VFS_SERVE_BURST_UNITS,
+  VfsServeCostLimiter,
+} from './quota';
+import { estimatePaddedRelayWireBytes } from './peers';
 import { MAX_REACTION_KEYS_PER_MEMBER, capReactions, foldReactions, type ReactionBody, type ReactionPacket } from './reactions';
 
 const roomId = crypto.randomUUID(), alice = crypto.randomUUID(), bob = crypto.randomUUID();
@@ -169,5 +177,59 @@ describe('reaction cap', () => {
       return JSON.stringify(foldReactions(held.map(p => p.body)).sort((a, b) => a.messageId < b.messageId ? -1 : 1));
     });
     expect(new Set(chips).size).toBe(1);
+  });
+});
+
+describe('VFS serve cost limiter (B1) and post-padding relay byte estimator (M4)', () => {
+  test('VfsServeCostLimiter charges proportional response cost and imposes bounded cooldown on heavy floods', () => {
+    let now = 0;
+    const limiter = new VfsServeCostLimiter(() => now, 120, VFS_SERVE_BURST_UNITS);
+
+    // Serving 4 heavy 14 KB / 64-record pages (~15 units each) exhausts the 48-unit burst quickly.
+    let served = 0;
+    for (let i = 0; i < 6; i++) {
+      if (limiter.admit('spammer', 1)) {
+        served++;
+        limiter.charge('spammer', VfsServeCostLimiter.responseExtraCost(14_000, 64));
+      }
+    }
+    expect(served).toBeLessThanOrEqual(4);
+    expect(limiter.admit('spammer', 1)).toBe(false);
+    const waitMs = limiter.retryAfterMs('spammer', 1);
+    expect(waitMs).toBeGreaterThanOrEqual(250);
+    expect(waitMs).toBeLessThanOrEqual(30_000);
+
+    // Another peer is completely isolated from the spammer's debt.
+    expect(limiter.admit('honest-peer', 1)).toBe(true);
+
+    // After waiting out the cooldown, spammer is admitted again.
+    now += waitMs + 1000;
+    expect(limiter.admit('spammer', 1)).toBe(true);
+
+    // R2-M3: Empty replies that scanned large room history still charge proportional scan units!
+    expect(VfsServeCostLimiter.responseExtraCost(0, 0, 0)).toBe(0);
+    expect(VfsServeCostLimiter.responseExtraCost(0, 0, 256)).toBe(8);
+    expect(VfsServeCostLimiter.responseExtraCost(2048, 8, 64)).toBe(4);
+    const scanLimiter = new VfsServeCostLimiter(() => now, 120, 20);
+    expect(scanLimiter.admit('scanner', 1)).toBe(true);
+    scanLimiter.charge('scanner', VfsServeCostLimiter.responseExtraCost(0, 0, 640)); // 20 scan units
+    expect(scanLimiter.admit('scanner', 1)).toBe(false);
+  });
+
+  test('estimatePaddedRelayWireBytes accounts for relay padding buckets, AES-GCM tag, base64, and recipient wraps', () => {
+    const tiny = { kind: 'vfs-have', v: 1, roomId: 'r', deviceId: 'd', frontierHash: '0'.repeat(64), latestEpoch: 1, heads: {} };
+    const tinyEstimate = estimatePaddedRelayWireBytes(tiny, 1);
+    // Tiny packet pads to 1024 B bucket -> +16 B tag -> 1388 B base64 + ~615 B envelope = ~2003 B (NOT ~130 B!).
+    expect(tinyEstimate).toBeGreaterThan(1_800);
+    expect(tinyEstimate).toBeLessThan(2_600);
+
+    // 5 KB packet jumps to 16 KiB padding bucket -> ~22.5 KiB on the wire.
+    const med = { kind: 'vfs-ops', payload: 'x'.repeat(5_000) };
+    const medEstimate = estimatePaddedRelayWireBytes(med, 1);
+    expect(medEstimate).toBeGreaterThan(22_000);
+    expect(medEstimate).toBeLessThan(24_000);
+
+    // More recipients add per-recipient key-wrap bytes.
+    expect(estimatePaddedRelayWireBytes(tiny, 4)).toBeGreaterThan(tinyEstimate + 400);
   });
 });

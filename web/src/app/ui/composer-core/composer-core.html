@@ -1,0 +1,56 @@
+<form class="mr-composer-core__form" (submit)="onSubmit($event)">
+  @let m = mention();
+  @if (m.open()) {
+    <ul
+      mrMentionList
+      [options]="m.filteredOptions()"
+      [activeIndex]="m.activeIndex()"
+      [listId]="listId"
+      [ariaLabel]="mentionListLabel()"
+      (picked)="m.choose($event)"
+    ></ul>
+  }
+
+  <label class="sr-only" [attr.for]="inputId">{{ inputLabel() }}</label>
+  <textarea
+    #textareaEl
+    mrMentionAutocomplete
+    class="mr-composer-core__input"
+    [id]="inputId"
+    [options]="effectiveOptions()"
+    [listId]="listId"
+    [disabled]="disabled()"
+    [value]="text()"
+    [placeholder]="placeholder()"
+    [attr.maxlength]="maxLength()"
+    [rows]="rows()"
+    (input)="onInput($event)"
+    (draftChange)="text.set($event)"
+    (chose)="mentionChosen.emit($event)"
+    (keydown)="onKeyDown($event)"
+    (paste)="onPaste($event)"
+  ></textarea>
+
+  <div class="mr-composer-core__files">
+    <ng-content select="[files]" />
+  </div>
+
+  <div class="mr-composer-core__tools">
+    <ng-content select="[tools]" />
+  </div>
+
+  <button
+    mrButton
+    type="submit"
+    variant="primary"
+    size="compact"
+    class="mr-composer-core__send"
+    [disabled]="!effectiveCanSend()"
+    [busy]="busy()"
+    [attr.aria-label]="sendAriaLabel() ?? sendLabel()"
+    [attr.title]="sendLabel()"
+  >
+    <span class="mr-composer-core__send-label">{{ sendLabel() }}</span>
+    <svg mrIcon name="send" [size]="16" />
+  </button>
+</form>

@@ -1,0 +1,34 @@
+<div
+  ngToolbar
+  orientation="horizontal"
+  class="mr-segmented-toggle__toolbar"
+  [attr.aria-label]="ariaLabel()"
+>
+  <div
+    ngToolbarWidgetGroup
+    role="group"
+    class="mr-segmented-toggle__group"
+    [class.mr-segmented-toggle__group--glider]="glider()"
+    [class.mr-segmented-toggle__group--compact]="compact()"
+    [class.mr-segmented-toggle__group--wrap]="wrap()"
+    [attr.aria-label]="groupLabel()"
+  >
+    @if (glider()) {
+      <span mrGlider [index]="activeIndex()" [count]="items().length"></span>
+    }
+    @for (item of items(); track item.key) {
+      <button
+        ngToolbarWidget
+        type="button"
+        class="mr-segmented-toggle__btn"
+        [class.is-busy]="busy() && item.selected"
+        [attr.data-tone]="item.option.tone ?? null"
+        [attr.aria-pressed]="item.selected"
+        [disabled]="!!item.option.disabled"
+        (click)="select(item.option.value)"
+      >
+        {{ item.option.label }}
+      </button>
+    }
+  </div>
+</div>

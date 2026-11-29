@@ -1,0 +1,39 @@
+@if (agents().length > 0 || hasAgentMessages()) {
+  <section class="mr-agent-strip" [attr.aria-label]="t().sectionLabel">
+    @if (workingCards().length > 0) {
+      <div class="mr-agent-strip__lane">
+        @for (card of workingCards(); track card.id) {
+          <mr-agent-card
+            [card]="card"
+            [compact]="isCompact()"
+            (openTask)="openTask.emit($event)"
+            (openMessage)="openMessage.emit($event)"
+          />
+        }
+      </div>
+    }
+
+    @if (stackMembers().length > 0) {
+      <button
+        type="button"
+        class="mr-agent-strip__roster mr-focus-ring"
+        aria-haspopup="dialog"
+        [attr.aria-label]="stackAccessibleLabel()"
+        [attr.title]="stackFaceTitles()[0] ?? summary().label"
+        (click)="openMesh.emit()"
+      >
+        <mr-avatar-stack
+          [members]="stackMembers()"
+          [max]="5"
+          [overlap]="true"
+          [size]="isCompact() ? 'xs' : 'sm'"
+        />
+        <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
+      </button>
+    }
+
+    @if (hasAgentMessages()) {
+      <mr-zoom-switch [(value)]="timelineZoom" [compact]="isCompact()" />
+    }
+  </section>
+}

@@ -102,7 +102,7 @@ impl Home {
 }
 
 fn allowed(action: &str) -> bool {
-    matches!(action, "open" | "room" | "start" | "stop" | "login" | "logs" | "review" | "approvals" | "remote" | "refresh")
+    matches!(action, "open" | "room" | "start" | "stop" | "login" | "logs" | "review" | "approvals" | "remote" | "refresh" | "update")
 }
 
 fn trusted(label: &str, url: &tauri::Url, origin: &tauri::Url) -> bool {
@@ -123,7 +123,10 @@ fn ours(window: &WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub fn home_view(window: WebviewWindow) -> Result<Value, String> {
     ours(&window)?;
-    Ok(crate::lock(&window.state::<crate::Shell>().home).view())
+    let phase = crate::lock(window.state::<std::sync::Mutex<crate::update::Updating>>().inner()).phase.clone();
+    let mut view = crate::lock(&window.state::<crate::Shell>().home).view();
+    view["update"] = crate::update::view(&phase, &window.app_handle().package_info().version.to_string(), crate::update::enabled());
+    Ok(view)
 }
 
 #[tauri::command]

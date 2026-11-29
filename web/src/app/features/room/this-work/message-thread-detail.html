@@ -1,0 +1,55 @@
+@let tw = t().thisWork;
+@let root = rootMessage();
+
+<article class="mr-message-thread" [attr.aria-labelledby]="'work-msg-thread-' + messageId()">
+  <h3 [attr.id]="'work-msg-thread-' + messageId()" class="mr-message-thread__heading">
+    {{ root ? tw.messageThreadHeading : fallbackHeading() }}
+  </h3>
+
+  @if (root) {
+    <div class="mr-message-thread__root">
+      <header class="mr-message-thread__root-header">
+        @if (rootAvatar(); as av) {
+          <mr-avatar [member]="av" size="xs" />
+        }
+        <strong class="mr-message-thread__author"><bdi>{{ rootAuthor() }}</bdi></strong>
+        <time mrTimeAgo [at]="root.at" cadence="halfMinute" class="mr-message-thread__time"></time>
+      </header>
+
+      @if (root.retracted) {
+        <p class="mr-message-thread__quiet">{{ tw.threadDeleted }}</p>
+      } @else if (root.blocks.length > 0) {
+        <div
+          mrMarkdown
+          class="mr-message-thread__body"
+          [blocks]="root.blocks"
+          [participants]="participants()"
+          [viewerId]="viewerId()"
+        ></div>
+      } @else {
+        <p class="mr-message-thread__body" dir="auto">{{ root.text }}</p>
+      }
+    </div>
+  } @else {
+    <p class="mr-message-thread__quiet">{{ tw.messageThreadUnavailable }}</p>
+  }
+
+  <div class="mr-message-thread__actions">
+    <button
+      mrButton
+      variant="secondary"
+      size="compact"
+      type="button"
+      (click)="showInConversation.emit(messageId())"
+    >
+      <mr-work-glyph kind="chat" />
+      <span>{{ tw.showInConversation }}</span>
+    </button>
+  </div>
+
+  <mr-work-thread
+    [threadId]="threadId()"
+    [disabled]="disabled()"
+    [avatarUrls]="avatarUrls()"
+  />
+</article>

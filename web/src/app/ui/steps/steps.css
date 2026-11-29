@@ -1,0 +1,100 @@
+:host {
+  display: grid;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+.mr-steps__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding-block: var(--space-3);
+  font-size: var(--text-label);
+  color: var(--color-text);
+}
+
+.mr-steps__item + .mr-steps__item {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-steps__dot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  inline-size: 22px;
+  block-size: 22px;
+  border-radius: var(--radius-round);
+  border: 2px solid var(--color-border-control);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.mr-steps__item.is-done .mr-steps__dot {
+  background: var(--color-agent);
+  border-color: var(--color-agent);
+  color: var(--color-text-on-accent);
+}
+
+.mr-steps__item.is-now .mr-steps__dot {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.mr-steps__item.is-now .mr-steps__dot::after {
+  content: '';
+  position: absolute;
+  inset: calc(var(--space-2) * -1);
+  border-radius: var(--radius-round);
+  border: 2px solid var(--color-accent-line);
+  animation-name: mr-step-pulse;
+  animation-duration: var(--dur-highlight);
+  animation-iteration-count: infinite;
+}
+
+.mr-steps__item.is-bad .mr-steps__dot {
+  background: var(--color-error-bg);
+  border-color: var(--color-error-text);
+  color: var(--color-error-text);
+}
+
+.mr-steps__item.is-todo {
+  color: var(--color-text-muted);
+}
+
+.mr-steps__note {
+  margin-inline-start: auto;
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  text-align: end;
+}
+
+.mr-steps__item.is-now .mr-steps__note {
+  color: var(--color-accent-ink);
+}
+
+:host(.mr-steps--paused) .mr-steps__item.is-now .mr-steps__dot::after {
+  animation-play-state: paused;
+}
+
+@keyframes mr-step-pulse {
+  0% {
+    transform: scale(0.8);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-steps__item.is-now .mr-steps__dot::after {
+    animation: none;
+  }
+}

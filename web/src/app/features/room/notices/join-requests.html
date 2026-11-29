@@ -1,0 +1,57 @@
+<p class="sr-only" role="status">{{ liveText() }}</p>
+
+@if (isHost() && requests().length > 0) {
+  <section class="mr-room-requests" [attr.aria-label]="text().requests.sectionLabel">
+    <h2 class="mr-room-requests__heading">
+      {{ text().requests.heading }}
+      <span class="mr-muted mr-tabular">{{ requests().length }}</span>
+    </h2>
+    @for (req of requests(); track req.id) {
+      <div class="mr-room-requests__row">
+        <div class="mr-room-requests__info">
+          <strong class="mr-room-requests__name"><bdi>{{ displayName(req) }}</bdi></strong>
+          <span class="mr-room-requests__detail mr-muted">
+            {{ kindLabel(req) }} · {{ req.device.label }} ·
+            <code mrCode kind="fingerprint" [attr.title]="keyTitle(req)">
+              {{ keyLabel(req) }}
+            </code>
+          </span>
+        </div>
+        <div class="mr-room-requests__actions">
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            [disabled]="busy()"
+            (click)="decide.emit({ requestId: req.id, admit: false })"
+          >
+            {{ text().requests.decline }}
+          </button>
+          <button
+            mrButton
+            variant="danger"
+            size="compact"
+            type="button"
+            [disabled]="busy()"
+            (click)="decide.emit({ requestId: req.id, admit: false, block: true })"
+          >
+            {{ text().requests.declineAndBlock }}
+          </button>
+          @if (req.kind !== 'companion' || req.linkedMemberId) {
+            <button
+              mrButton
+              variant="primary"
+              size="compact"
+              type="button"
+              [disabled]="busy()"
+              (click)="decide.emit({ requestId: req.id, admit: true })"
+            >
+              {{ text().requests.admit }}
+            </button>
+          }
+        </div>
+      </div>
+    }
+  </section>
+}

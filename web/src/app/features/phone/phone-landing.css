@@ -1,0 +1,74 @@
+:host {
+  display: block;
+}
+
+.mr-phone-landing {
+  max-inline-size: 520px;
+}
+
+.mr-phone-landing__title {
+  font-size: var(--text-display);
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+.mr-phone-landing__origin {
+  justify-self: start;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-soft);
+  font-size: var(--text-meta);
+  font-weight: 650;
+}
+
+.mr-phone-landing__wait {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.mr-phone-landing__rooms {
+  list-style: none;
+  margin: 0;
+  padding-block: 2px;
+  padding-inline: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sheet);
+  background: var(--color-surface);
+  display: grid;
+}
+
+.mr-phone-landing__room {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+  font-size: var(--text-ui);
+  font-weight: 600;
+}
+
+.mr-phone-landing__room + .mr-phone-landing__room {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-phone-landing__room > small {
+  margin-inline-start: auto;
+  text-align: end;
+}
+
+.mr-phone-landing__actions {
+  display: grid;
+  gap: var(--space-4);
+  margin-block-start: var(--space-1);
+}
+
+.mr-phone-landing__actions > button,
+.mr-phone-landing__actions > a {
+  min-block-size: 48px;
+  border-radius: var(--radius-sheet);
+}

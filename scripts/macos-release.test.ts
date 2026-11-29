@@ -171,6 +171,12 @@ contractTest('shell component: genuine clean provenance, private target through 
   expect(dmg.target).toBe(target);
   expect(dmg.appExists).toBe(true);
   expect(readFileSync(output, 'utf8')).toBe('component-only DMG fixture\n');
+  // The update archive installed apps update from: the app alone, with its bridge, and no AppleDouble entries.
+  const listed = spawnSync('/usr/bin/tar', ['-tzf', join(f.root, '.release/Meshrooms_1.2.3_aarch64.app.tar.gz')], { encoding: 'utf8' });
+  expect(listed.status).toBe(0);
+  const entries = listed.stdout.trim().split('\n');
+  expect(entries.every(entry => entry.startsWith('Meshrooms.app/') && !entry.includes('/._'))).toBe(true);
+  expect(entries).toContain('Meshrooms.app/Contents/Resources/bridge/meshrooms.js');
   expect(readFileSync(f.shared, 'utf8')).toBe('concurrent-uncommitted-build');
   expect(result.events.filter(e => ['xcrun', 'ditto', 'spctl', 'security'].includes(e.command))).toEqual([]);
   expect(existsSync(work)).toBe(false);

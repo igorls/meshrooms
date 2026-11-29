@@ -1,0 +1,19 @@
+:host {
+  display: block;
+  min-inline-size: 0;
+}
+
+.mr-chip-strip__track {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-1);
+}
+
+@container conversation (max-width: 600px) {
+  .mr-chip-strip__track {
+    mask-image: linear-gradient(90deg, black calc(100% - var(--space-8)), transparent);
+    padding-inline-end: var(--space-8);
+  }
+}

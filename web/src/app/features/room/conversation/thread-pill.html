@@ -1,0 +1,26 @@
+@let s = summary();
+@if (s.count > 0) {
+  <button
+    type="button"
+    class="mr-thread-pill mr-focus-ring"
+    [class.has-needs-human]="s.needsHumanCount > 0"
+    [class.has-outcome]="s.hasOutcome && s.needsHumanCount === 0"
+    [attr.aria-label]="ariaLabel()"
+    (click)="openThread.emit(s.threadId)"
+  >
+    <svg mrIcon name="reply" [size]="13" class="mr-thread-pill__icon" />
+    <span class="mr-thread-pill__count mr-tabular">{{ replyLabel() }}</span>
+
+    @if (s.needsHumanCount > 0) {
+      <span class="mr-thread-pill__badge is-needs-human">{{ text().rows.threadNeedsHuman }}</span>
+    } @else if (s.hasOutcome) {
+      <span class="mr-thread-pill__badge is-outcome">{{ text().rows.threadOutcome }}</span>
+    }
+
+    @if (s.lastAt > 0) {
+      <span class="mr-thread-pill__sep" aria-hidden="true">·</span>
+      <time mrTimeAgo [at]="clampedLastAt()" cadence="halfMinute" class="mr-thread-pill__time"></time>
+    }
+    <svg mrIcon name="chevron-right" [size]="13" class="mr-thread-pill__chevron" />
+  </button>
+}

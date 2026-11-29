@@ -1,0 +1,85 @@
+@let b = t().board;
+@if (task().issue; as issue) {
+  <div class="mr-task-issue mr-task-issue--linked">
+    <span class="mr-task-issue__label">
+      {{ b.linkedTo }}
+      <mr-issue-chip [link]="issue" />
+    </span>
+    <button
+      mrButton
+      variant="text"
+      size="compact"
+      type="button"
+      [disabled]="disabled()"
+      (click)="linkChanged.emit(null)"
+    >
+      {{ b.unlinkIssue }}
+    </button>
+  </div>
+} @else {
+  <div class="mr-task-issue">
+    @if (targetRepo(); as target) {
+      <div class="mr-task-issue__open">
+        @if (repositories().length > 1) {
+          <div class="mr-task-issue__repo-pick">
+            <span class="mr-task-issue__field-label">{{ b.openAsIssueIn }}</span>
+            <mr-select
+              size="compact"
+              [options]="repoOptions()"
+              [value]="target"
+              [ariaLabel]="b.openAsIssueIn"
+              [disabled]="disabled()"
+              (valueChange)="onRepoSelect($event)"
+            />
+          </div>
+        } @else {
+          <span class="mr-task-issue__repo-label">
+            {{ b.openAsIssueIn }} <strong>{{ target }}</strong>
+          </span>
+        }
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          [disabled]="disabled()"
+          (click)="openOnGithub()"
+        >
+          {{ b.openOnGithub }}
+        </button>
+      </div>
+    } @else {
+      <p class="mr-task-issue__hint mr-muted">{{ b.pinRepoHint }}</p>
+    }
+
+    <form class="mr-task-issue__form" (submit)="submitLink($event)">
+      <div class="mr-task-issue__field">
+        <label class="mr-task-issue__field-label" [attr.for]="inputId()">
+          {{ opened() ? b.pasteIssueLinkLabel : b.linkIssueLabel }}
+        </label>
+        <input
+          #draftInput
+          class="mr-field-control mr-task-issue__input"
+          [attr.id]="inputId()"
+          [value]="draft()"
+          [placeholder]="b.linkIssuePlaceholder"
+          maxlength="300"
+          (input)="draft.set($any($event.target).value)"
+        />
+      </div>
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="submit"
+        [disabled]="disabled() || !pastedIssue()"
+      >
+        {{ b.linkIssueButton }}
+      </button>
+    </form>
+
+    @if (opened()) {
+      <p class="mr-task-issue__hint mr-muted">{{ b.submitOnGithubHint }}</p>
+    }
+  </div>
+}

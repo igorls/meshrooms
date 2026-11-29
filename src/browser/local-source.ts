@@ -7,6 +7,7 @@
  * What changes reaches the page through the API's events long poll; the open room is then read again (its view).
  */
 import { foldBoard, type TaskBody } from './board';
+import { domainError, type DomainErrorCode } from './errors';
 import type { DecisionBody, VoteBody } from './decisions';
 import type { ActivityRecord } from './activity';
 import { autoFetchFiles, retainedFiles } from './files';
@@ -74,17 +75,17 @@ export class LocalSource implements RoomSource {
   private async exchange(ticket: string) {
     let response: Response;
     try { response = await fetch('/api/local/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }), signal: AbortSignal.timeout(10_000) }); }
-    catch { throw Object.assign(new Error(`This sign-in link could not be used. ${SIGN_IN}`), { status: 401 }); }
+    catch { throw domainError('local-sign-in-link-failed', `This sign-in link could not be used. ${SIGN_IN}`, { status: 401 }); }
     const result = await response.json().catch(() => ({})) as { token?: string; error?: string };
     // A link already used (a reload of it) is fine while this tab still holds its session.
-    if (!response.ok || typeof result.token !== 'string') { if (this.token) return; throw Object.assign(new Error(SIGN_IN), { status: 401 }); }
+    if (!response.ok || typeof result.token !== 'string') { if (this.token) return; throw domainError('local-session-expired', SIGN_IN, { status: 401 }); }
     this.token = result.token;
     try { sessionStorage.setItem(TOKEN_KEY, result.token); } catch { /* Kept in memory: a reload signs in again from the app. */ }
   }
   /** One request to the local API, with the session token; JSON in and out unless `raw`. */
   private async call<T>(path: string, init: RequestInit & { json?: unknown; timeout?: number } = {}): Promise<T> {
     await this.signIn;
-    if (!this.token) throw Object.assign(new Error(SIGN_IN), { status: 401 });
+    if (!this.token) throw domainError('local-session-expired', SIGN_IN, { status: 401 });
     const { json, timeout = 15_000, ...rest } = init;
     let response: Response;
     try {
@@ -92,27 +93,34 @@ export class LocalSource implements RoomSource {
         ...(json !== undefined ? { body: JSON.stringify(json) } : {}) });
     } catch (error) {
       if ((error as DOMException)?.name === 'AbortError' && rest.signal?.aborted) throw error;
-      throw new Error('Meshrooms on this computer does not answer. Check that the app is running.');
+      throw domainError('local-daemon-unreachable', 'Meshrooms on this computer does not answer. Check that the app is running.');
     }
     if (response.status === 401) {
       this.token = undefined; try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* Not kept. */ }
-      const error = Object.assign(new Error(SIGN_IN), { status: 401 });
+      const error = domainError('local-session-expired', SIGN_IN, { status: 401 });
       for (const listener of [...this.listeners]) listener.failed?.(error);
     }
     const result = await response.json().catch(() => ({})) as T & { error?: string; code?: unknown; approval?: unknown };
     // `code`: a room service's reason (an invite code it wants), passed on by the local API. `approval`: the request
     // was filed for the person to approve in the app (binding an existing session), which the page shows as waiting.
-    if (!response.ok) throw Object.assign(new Error(response.status === 401 ? SIGN_IN : result.error || 'Meshrooms on this computer could not do that.'),
-      { status: response.status, ...(typeof result.code === 'string' ? { code: result.code } : {}), ...(result.approval === 'pending' ? { approval: 'pending' } : {}) });
+    if (!response.ok) {
+      const code = response.status === 401
+        ? ('local-session-expired' satisfies DomainErrorCode)
+        : typeof result.code === 'string'
+          ? result.code
+          : ('local-request-failed' satisfies DomainErrorCode);
+      throw Object.assign(new Error(response.status === 401 ? SIGN_IN : result.error || 'Meshrooms on this computer could not do that.'),
+        { status: response.status, code, ...(result.approval === 'pending' ? { approval: 'pending' } : {}) });
+    }
     // Another request can reject the session while this answer is in flight. A late success must not restore a stale
     // green connection after the event poll has stopped for sign-in.
-    if (!this.token) throw Object.assign(new Error(SIGN_IN), { status: 401 });
+    if (!this.token) throw domainError('local-session-expired', SIGN_IN, { status: 401 });
     return result;
   }
   private async blob(path: string) {
     await this.signIn;
     const response = await fetch(path, { headers: { Authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error('Not available.');
+    if (!response.ok) throw domainError('local-blob-unavailable', 'Not available.');
     return response.blob();
   }
 
@@ -173,7 +181,7 @@ export class LocalSource implements RoomSource {
       await this.loadRooms().catch(() => {});
       return made;
     }
-    if (action === 'status') throw new Error('The person device on this computer polls its rooms itself.');
+    if (action === 'status') throw domainError('local-status-unsupported', 'The person device on this computer polls its rooms itself.');
     return this.call<Record<string, unknown>>(`/api/local/rooms/${roomId}/command`, { method: 'POST', json: { action, payload } });
   }
   async forget(roomId: string) { this.revokeRoomAvatars(roomId); await this.loadRooms().catch(() => {}); return this.recent().filter(r => r.id !== roomId); }
@@ -181,15 +189,51 @@ export class LocalSource implements RoomSource {
     return Object.fromEntries(this.rooms.map(r => [r.roomId, { unread: r.unread, mentions: r.mentions, ...(r.waiting?.length ? { waiting: r.waiting } : {}) } satisfies UnreadCount]));
   }
   watch(_deviceId: string, _openRoom: string, on: { counts(counts: Record<string, UnreadCount>): void; recent(rooms: RecentRoom[]): void }) {
-    let timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, dirtyWhileHidden = false;
+    let lastRecentJson = '', lastCountsJson = '';
+    const emitIfChanged = (rooms: RecentRoom[]) => {
+      const nextRecentJson = JSON.stringify(rooms);
+      if (nextRecentJson !== lastRecentJson) {
+        lastRecentJson = nextRecentJson;
+        on.recent(rooms);
+      }
+      const nextCounts = this.counts();
+      const nextCountsJson = JSON.stringify(nextCounts);
+      if (nextCountsJson !== lastCountsJson) {
+        lastCountsJson = nextCountsJson;
+        on.counts(nextCounts);
+      }
+    };
     const refresh = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => void this.loadRooms().then(rooms => { if (!stopped) { on.recent(rooms); on.counts(this.counts()); } }).catch(() => {}), 300);
+      timer = setTimeout(() => void this.loadRooms().then(rooms => { if (!stopped) emitIfChanged(rooms); }).catch(() => {}), 300);
     };
-    on.counts(this.counts());
+    const onVisible = () => {
+      if (stopped || document.visibilityState !== 'visible' || !dirtyWhileHidden) return;
+      dirtyWhileHidden = false;
+      refresh();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    const initialCounts = this.counts();
+    lastCountsJson = JSON.stringify(initialCounts);
+    on.counts(initialCounts);
     // Any room's change can change its badge: the list is read again, at most every 300 ms.
-    const stop = this.subscribe(() => refresh());
-    return () => { stopped = true; clearTimeout(timer); stop(); };
+    // While hidden, defer non-message/room-list ticks until the tab is visible again.
+    const stop = this.subscribe((list, reset) => {
+      const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms');
+      if (!urgent && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        dirtyWhileHidden = true;
+        return;
+      }
+      dirtyWhileHidden = false;
+      refresh();
+    });
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      stop();
+    };
   }
   /** The daemon holds the rooms: nothing to hand over. */
   leave() {}
@@ -379,23 +423,42 @@ export class LocalSource implements RoomSource {
     };
     const soon = () => { clearTimeout(timer); timer = setTimeout(() => void read(), 120); };
     let stopEvents: () => void = () => {};
+    let dirtyWhileHidden = false;
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && dirtyWhileHidden && !disposed) {
+        dirtyWhileHidden = false;
+        soon();
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
       clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       stopEvents();
       revokeAllFiles();
       this.revokeRoomAvatars(roomId);
       resolveDone();
     };
     const session: RoomSession = {
-      send: async (text, replyTo, chosen = []) => {
+      send: async (text, replyTo, chosen = [], thread) => {
         const attachments = [];
         for (const { ref, bytes } of chosen) {
           const stored = await this.call<{ sha256: string; name: string }>(`${base}/files?name=${encodeURIComponent(ref.name)}`, { method: 'POST', body: bytes as BodyInit, headers: { 'Content-Type': 'application/octet-stream' }, timeout: 60_000 });
           attachments.push({ sha256: stored.sha256, name: stored.name });
         }
-        await this.call(`${base}/send`, { method: 'POST', json: { text, ...(replyTo ? { replyTo } : {}), requestId: crypto.randomUUID(), ...(attachments.length ? { attachments } : {}) } });
+        await this.call(`${base}/send`, {
+          method: 'POST',
+          json: {
+            text,
+            ...(replyTo ? { replyTo } : {}),
+            ...(thread?.threadId ? { threadId: thread.threadId } : {}),
+            ...(thread?.surface ? { surface: thread.surface } : {}),
+            requestId: crypto.randomUUID(),
+            ...(attachments.length ? { attachments } : {}),
+          },
+        });
         soon();
       },
       react: async (messageId, emoji) => { await this.changed(`${base}/react`, { messageId, emoji, requestId: crypto.randomUUID() }); soon(); },
@@ -447,7 +510,14 @@ export class LocalSource implements RoomSource {
       stop: cleanup,
     };
     events.ready(session);
-    stopEvents = this.subscribe((list, reset) => { if (reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId))) soon(); },
+    stopEvents = this.subscribe((list, reset) => {
+      if (!(reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId)))) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        dirtyWhileHidden = true;
+      } else {
+        soon();
+      }
+    },
       error => { if (!disposed) events.network(error.message, error.status === 401); });
     void read();
     return { done, dispose: cleanup };
@@ -455,7 +525,7 @@ export class LocalSource implements RoomSource {
   /** A change the person device signs: its answer says whether it was made (`dropped`: it no longer applied). */
   private async changed(path: string, json: Record<string, unknown>) {
     const result = await this.call<{ status: string; decisionId?: string }>(path, { method: 'POST', json, timeout: 15_000 });
-    if (result.status === 'dropped') throw new Error('This change no longer applied by the time it was signed (someone changed it first). Look again and retry.');
+    if (result.status === 'dropped') throw domainError('local-change-dropped', 'This change no longer applied by the time it was signed (someone changed it first). Look again and retry.');
     return result;
   }
 }

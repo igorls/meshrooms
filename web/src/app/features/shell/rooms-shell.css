@@ -1,0 +1,201 @@
+:host {
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  min-block-size: 100dvh;
+  background: var(--color-page);
+  color: var(--color-text);
+  font-size: var(--text-ui);
+}
+
+:host(.is-joined) {
+  grid-template-rows: minmax(0, 1fr);
+  block-size: var(--vvh, 100dvh);
+  margin-block-start: var(--vv-offset, 0px);
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+:host(.is-rail-collapsed) {
+  grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr);
+}
+
+.mr-shell__rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding-block: var(--space-8) var(--space-7);
+  padding-inline: var(--space-6);
+  background: var(--color-rail);
+  color: var(--color-rail-text);
+}
+
+:host(.is-joined) .mr-shell__rail {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:host(.is-rail-collapsed) .mr-shell__rail {
+  align-items: center;
+  padding-inline: var(--space-4);
+}
+
+.mr-shell__rail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+:host(.is-rail-collapsed) .mr-shell__rail-top {
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.mr-shell__brand {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--control-height);
+  color: var(--color-rail-text);
+  text-decoration: none;
+  padding-inline: var(--space-1);
+}
+
+:host .skip-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--control-height);
+}
+
+.mr-shell__rail-toggle {
+  min-block-size: var(--control-height);
+  min-inline-size: var(--control-height);
+  color: var(--color-rail-secondary);
+  flex-shrink: 0;
+}
+
+.mr-shell__rail-toggle:hover:not(:disabled) {
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
+}
+
+.mr-shell__intro {
+  color: var(--color-rail-secondary);
+  max-inline-size: 24ch;
+}
+
+.mr-shell__rail-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin-block-start: auto;
+  min-inline-size: 0;
+}
+
+:host(.is-rail-collapsed) .mr-shell__rail-bottom {
+  align-items: center;
+}
+
+.mr-shell__footer {
+  min-inline-size: 0;
+  padding-inline: var(--space-1);
+  color: var(--color-rail-secondary);
+  font-size: var(--text-micro);
+  line-height: 1.4;
+  opacity: 0.8;
+  white-space: pre-line;
+}
+
+:host(.is-rail-collapsed) .mr-shell__footer {
+  display: none;
+}
+
+.mr-shell__main {
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: var(--main-max);
+  margin-inline: auto;
+  padding-block: var(--space-9);
+  padding-inline: var(--room-gutter);
+}
+
+.mr-shell__main:focus {
+  outline: none;
+}
+
+:host(.is-joined) .mr-shell__main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  max-inline-size: none;
+  margin-inline: 0;
+  padding: 0;
+  container: room-pane / inline-size;
+}
+
+@media (max-width: 760px) {
+  :host {
+    display: block;
+  }
+
+  :host(.is-joined) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mr-shell__rail {
+    padding-block: var(--space-6);
+    padding-inline: var(--space-7);
+    gap: var(--space-6);
+  }
+
+  :host(.is-joined) .mr-shell__rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    padding-block: var(--space-3);
+    padding-inline: var(--space-4);
+    gap: var(--space-3);
+  }
+
+  .mr-shell__rail-top {
+    display: contents;
+  }
+
+  .mr-shell__rail-toggle,
+  .mr-shell__intro,
+  .mr-shell__rail-bottom {
+    display: none;
+  }
+
+  .mr-shell__main {
+    padding-block: var(--space-8);
+    padding-inline: var(--space-7);
+  }
+
+  :host(.is-joined) .mr-shell__main {
+    padding: 0;
+  }
+}
+
+@media (max-height: 600px) and (max-width: 760px) {
+  :host(.is-joined) .mr-shell__rail {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :host,
+  .mr-shell__rail,
+  .mr-shell__brand,
+  .mr-shell__intro,
+  .mr-shell__footer,
+  .mr-shell__rail-toggle {
+    background: Canvas;
+    color: CanvasText;
+  }
+}

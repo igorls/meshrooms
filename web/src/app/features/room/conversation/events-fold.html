@@ -1,0 +1,14 @@
+<div class="mr-events-fold">
+  <button
+    type="button"
+    class="mr-events-fold__toggle mr-focus-ring"
+    [attr.aria-expanded]="row().expanded"
+    (click)="toggled.emit(row().foldId)"
+  >
+    <svg mrIcon name="fold" [size]="15" />
+    <span>{{ countLabel() }}</span>
+    <span class="mr-events-fold__action">
+      {{ row().expanded ? text().rows.foldHide : text().rows.foldShow }}
+    </span>
+  </button>
+</div>

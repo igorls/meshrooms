@@ -1,0 +1,41 @@
+<span class="mr-agent-card__avatar">
+  <mr-avatar [member]="card().member" [size]="compact() ? 'xs' : 'sm'" />
+  <span mrStatusDot state="working" class="mr-agent-card__dot"></span>
+</span>
+<span class="mr-agent-card__text">
+  <strong class="mr-agent-card__name mr-truncate"><bdi>{{ card().name }}</bdi></strong>
+  @if (!compact()) {
+    <span class="mr-agent-card__activity mr-truncate">
+      @if (card().taskId && card().taskTitle) {
+        {{ t().activity.workingOn }}
+        <button
+          mrButton
+          variant="link"
+          size="compact"
+          type="button"
+          class="mr-agent-card__link"
+          [attr.title]="t().activity.openTaskTitle"
+          (click)="openTask.emit(card().taskId!)"
+        >
+          “{{ card().taskTitle }}”
+        </button>
+      } @else if (card().replyMessageId && card().replyAuthorsText) {
+        {{ t().activity.replyingTo }}
+        <button
+          mrButton
+          variant="link"
+          size="compact"
+          type="button"
+          class="mr-agent-card__link"
+          [attr.title]="t().activity.showMessageTitle"
+          (click)="openMessage.emit(card().replyMessageId!)"
+        >
+          {{ card().replyAuthorsText }}
+        </button>
+      } @else {
+        {{ t().activity.working }}
+      }
+      <span class="mr-agent-card__age"> · {{ card().age }}</span>
+    </span>
+  }
+</span>

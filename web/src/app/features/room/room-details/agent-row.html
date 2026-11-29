@@ -1,0 +1,110 @@
+@let m = member();
+@let rm = t().roomDetails.members;
+@let st = stateView();
+
+<div class="mr-agent-row">
+  <span class="mr-agent-row__avatar">
+    <mr-avatar [member]="avatarView()" size="sm" />
+    <span [class]="dotClass()" aria-hidden="true"></span>
+  </span>
+
+  <div class="mr-agent-row__main">
+    <div class="mr-agent-row__line">
+      <div class="mr-agent-row__title">
+        <strong [attr.title]="m.name"><bdi>{{ m.name }}</bdi></strong>
+      </div>
+
+      <span
+        class="mr-agent-row__state mr-tabular"
+        [class.is-working]="st.isWorking"
+        [attr.title]="st.quietTitle"
+      >
+        {{ st.text }}
+      </span>
+
+      @if (menuActions().length > 0) {
+        <mr-member-menu
+          [member]="menuTarget()"
+          [actions]="menuActions()"
+          [actionAriaLabel]="actionsAriaLabel()"
+          [disabled]="busy()"
+          (chose)="onMenuChose($event)"
+        />
+      } @else {
+        <span class="mr-agent-row__menu-slot" aria-hidden="true"></span>
+      }
+    </div>
+
+    <span class="mr-agent-row__meta" [attr.title]="runtimeTooltip()">{{ runtimeLabel() }}</span>
+
+    @if (activeTask(); as task) {
+      <span class="mr-agent-row__detail">
+        <span>{{ rm.workingOnTask }}</span>
+        <button
+          type="button"
+          class="mr-agent-row__link mr-focus-ring"
+          [attr.title]="openTaskTitle(task.title)"
+          (click)="openTask.emit(task.id)"
+        >
+          {{ task.title }}
+        </button>
+      </span>
+    } @else if (replyAuthors().length > 0) {
+      <span class="mr-agent-row__detail">
+        <span>{{ rm.replyingTo }}</span>
+        @for (reply of replyAuthors(); track reply.messageId) {
+          <button
+            type="button"
+            class="mr-agent-row__link mr-focus-ring"
+            [attr.title]="rm.showMessageTitle"
+            (click)="showMessage.emit(reply.messageId)"
+          >
+            {{ reply.name }}
+          </button>
+        }
+      </span>
+    }
+
+    @if (activeNote(); as note) {
+      <span class="mr-agent-row__note" [attr.title]="note">{{ note }}</span>
+    }
+
+    @if (wakesText(); as wakes) {
+      <span class="mr-agent-row__wakes">
+        <span>{{ wakes }} · </span>
+        <button
+          type="button"
+          class="mr-agent-row__link mr-focus-ring"
+          (click)="openSessions.emit(managedAgent()!.id)"
+        >
+          {{ rm.sessionsLink }}
+        </button>
+      </span>
+    }
+
+    @if (renaming() && renameable()) {
+      <mr-agent-rename
+        [member]="m"
+        [members]="members()"
+        [reserved]="reservedNames()"
+        [disabled]="busy()"
+        [startOpen]="true"
+        [submitting]="renameSubmitting()"
+        [submitError]="renamingError()"
+        (renameRequested)="onRenameSubmitted($event)"
+        (closed)="onRenameClosed()"
+      />
+    }
+
+    @if (confirmingRemove() && removable()) {
+      <mr-inline-confirm
+        [message]="confirmRemoveMessage()"
+        [confirmLabel]="rm.removePerson"
+        [busy]="busy()"
+        tone="danger"
+        (confirmed)="onConfirmRemove()"
+        (cancelled)="onCancelRemove()"
+      />
+    }
+  </div>
+</div>

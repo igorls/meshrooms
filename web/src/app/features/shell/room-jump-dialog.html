@@ -1,0 +1,47 @@
+@let t = text().shell;
+<h2 class="sr-only" id="mr-room-jump-title">{{ t.jumpTitle }}</h2>
+<div class="mr-room-jump__search">
+  <svg mrIcon name="search" [size]="16"></svg>
+  <input
+    #queryInput
+    class="mr-room-jump__input"
+    type="text"
+    role="combobox"
+    aria-autocomplete="list"
+    aria-expanded="true"
+    aria-controls="mr-room-jump-list"
+    autocomplete="off"
+    spellcheck="false"
+    [attr.aria-activedescendant]="activeId()"
+    [attr.aria-label]="t.jumpTitle"
+    [placeholder]="t.jumpPlaceholder"
+    [value]="query()"
+    (input)="setQuery($event)"
+    (keydown)="onKeydown($event)"
+  />
+</div>
+<ul id="mr-room-jump-list" class="mr-room-jump__list" role="listbox" [attr.aria-label]="t.jumpTitle">
+  @for (room of filtered(); track room.id; let i = $index) {
+    <li
+      role="option"
+      class="mr-room-jump__option"
+      [id]="'mr-room-jump-opt-' + room.id"
+      [class.is-active]="i === active()"
+      [attr.aria-selected]="i === active()"
+      [attr.aria-current]="room.current ? 'page' : null"
+      (mousedown)="pick($event, room)"
+      (pointermove)="moveTo(i)"
+    >
+      <span class="mr-room-jump__mono" [attr.data-tone]="room.tone" aria-hidden="true">{{ room.mono }}</span>
+      <span class="mr-room-jump__title" dir="auto">{{ room.title }}</span>
+      @if (room.current) {
+        <span class="mr-room-jump__meta">{{ t.jumpCurrent }}</span>
+      } @else if (room.meta) {
+        <span class="mr-room-jump__meta mr-tabular" [class.is-attention]="room.attention">{{ room.meta }}</span>
+      }
+    </li>
+  } @empty {
+    <li class="mr-room-jump__empty" role="presentation">{{ t.jumpEmpty }}</li>
+  }
+</ul>
+<p class="mr-room-jump__hint" aria-hidden="true">{{ t.jumpHint }}</p>

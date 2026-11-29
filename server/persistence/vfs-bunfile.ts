@@ -24,6 +24,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   VFS_MAX_KV_KEY_BYTES,
@@ -273,24 +274,97 @@ export function destroyRoomDirectory(baseRealDir: string, roomId: string): void 
 // ---------------------------------------------------------------------------
 
 export const VFS_ROOM_LOCK_FILE = '.vfs.lock';
+export const VFS_LOCK_HEARTBEAT_MS = 15_000;
+/** Default heartbeat staleness window (10 min) so laptop sleep never triggers live-lock theft (R2-H4). */
+export const VFS_LOCK_STALE_HEARTBEAT_MS = 10 * 60_000;
+/** Tolerance (+/- 5 min) for uptime-derived non-Linux boot IDs so NTP clock steps never look like a reboot (R2-H4). */
+export const VFS_LOCK_BOOT_TOLERANCE_MS = 5 * 60_000;
 const ROOM_LOCKED_MESSAGE = 'Room VFS directory is locked by another handle/process';
+const ROOM_LOCK_LOST_MESSAGE = 'Room VFS lock was lost to another handle/process';
 
-type RoomLockRecord = {
+export type RoomLockRecord = {
   pid: number;
-  acquiredAt: number;
+  nonce: string;
+  /** Backwards-compatible alias of `nonce` for legacy readers. */
   token: string;
+  bootId?: string;
+  procStartId?: string | null;
+  acquiredAt: number;
+  heartbeatAt: number;
+};
+
+export type RoomLockEnv = {
+  now?: () => number;
+  pid?: number;
+  getBootId?: () => string;
+  getProcStartId?: (pid: number) => string | null;
+  isPidDead?: (pid: number) => boolean;
+  heartbeatIntervalMs?: number;
+  staleHeartbeatMs?: number;
+  bootToleranceMs?: number;
+  onLockLost?: (reason: string) => void;
 };
 
 export type RoomDirectoryLock = {
   readonly roomId: string;
   readonly lockPath: string;
   readonly token: string;
+  readonly nonce: string;
+  readonly bootId: string;
+  readonly procStartId: string | null;
+  readonly isLost: boolean;
+  verifyOwnership(): boolean;
+  assertHeld(): void;
+  refreshHeartbeat(): boolean;
   release(): void;
 };
 
-function isPidDead(pid: number): boolean {
+let cachedLinuxBootId: string | undefined;
+
+/**
+ * Returns an identifier for the current host boot:
+ * - Linux: `/proc/sys/kernel/random/boot_id` (UUID regenerated on every kernel boot).
+ * - Other OSes: 1-minute quantized boot epoch derived from `Date.now() - os.uptime() * 1000`.
+ */
+export function readHostBootId(now: () => number = () => Date.now()): string {
+  if (process.platform === 'linux') {
+    if (cachedLinuxBootId) return cachedLinuxBootId;
+    try {
+      const id = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim();
+      if (id.length > 0) {
+        cachedLinuxBootId = id;
+        return id;
+      }
+    } catch {
+      // Fall through to uptime-based boot bucket if procfs is unavailable.
+    }
+  }
+  const bootEpochMinute = Math.round((now() - os.uptime() * 1000) / 60_000);
+  return `uptime-${bootEpochMinute}`;
+}
+
+/**
+ * Returns the process start-time token for `pid` on Linux (`/proc/<pid>/stat` field 22 `starttime`),
+ * distinguishing PID reuse across processes within the same boot; returns `null` when unavailable.
+ */
+export function readProcStartId(pid: number): string | null {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    const closeParen = raw.lastIndexOf(')');
+    if (closeParen < 0) return null;
+    // Fields after `)` begin at field 3 (`state`), so field 22 (`starttime`) is index 19.
+    const rest = raw.slice(closeParen + 1).trim().split(/\s+/);
+    const startTicks = rest[19];
+    return startTicks && /^\d+$/.test(startTicks) ? startTicks : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultIsPidDead(pid: number, selfPid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return false;
+  if (pid === selfPid) return false;
   try {
     process.kill(pid, 0);
     return false;
@@ -306,100 +380,469 @@ function parseRoomLockRecord(raw: Uint8Array): RoomLockRecord | null {
     const obj = parsed as Record<string, unknown>;
     if (typeof obj.pid !== 'number' || !Number.isInteger(obj.pid) || obj.pid <= 0) return null;
     if (typeof obj.acquiredAt !== 'number' || !Number.isFinite(obj.acquiredAt)) return null;
-    if (typeof obj.token !== 'string' || obj.token.length === 0) return null;
-    return { pid: obj.pid, acquiredAt: obj.acquiredAt, token: obj.token };
+    const rawNonce = typeof obj.nonce === 'string' && obj.nonce.length > 0
+      ? obj.nonce
+      : typeof obj.token === 'string' && obj.token.length > 0
+        ? obj.token
+        : null;
+    if (!rawNonce) return null;
+    const heartbeatAt = typeof obj.heartbeatAt === 'number' && Number.isFinite(obj.heartbeatAt)
+      ? obj.heartbeatAt
+      : obj.acquiredAt;
+    const bootId = typeof obj.bootId === 'string' && obj.bootId.length > 0 ? obj.bootId : undefined;
+    const procStartId = typeof obj.procStartId === 'string' && obj.procStartId.length > 0
+      ? obj.procStartId
+      : obj.procStartId === null
+        ? null
+        : undefined;
+    return {
+      pid: obj.pid,
+      nonce: rawNonce,
+      token: rawNonce,
+      ...(bootId !== undefined ? { bootId } : {}),
+      ...(procStartId !== undefined ? { procStartId } : {}),
+      acquiredAt: obj.acquiredAt,
+      heartbeatAt,
+    };
   } catch {
     return null;
   }
 }
 
+function parseUptimeBootMs(bootId: string): number | null {
+  const msMatch = /^uptime-ms-(-?\d+)$/.exec(bootId);
+  if (msMatch) {
+    const val = Number(msMatch[1]);
+    return Number.isFinite(val) ? val : null;
+  }
+  const minMatch = /^uptime-(-?\d+)$/.exec(bootId);
+  if (minMatch) {
+    const val = Number(minMatch[1]);
+    return Number.isFinite(val) ? val * 60_000 : null;
+  }
+  return null;
+}
+
 /**
- * Acquires an atomic `O_EXCL` lockfile (`<baseRealDir>/<roomId>/.vfs.lock`, `0o600`)
- * containing `{ pid, acquiredAt, token }`. Automatically reclaims ONLY if the recorded
- * PID is confirmed dead (`process.kill(pid, 0)` throws `ESRCH`); if alive (including
- * same-PID double-open without closing) or unreadable, fails closed with `VFS_STORAGE_FENCED`.
+ * Compares two host boot identifiers:
+ * - On Linux (`/proc/sys/kernel/random/boot_id` UUIDs), any exact mismatch signals a kernel reboot.
+ * - On non-Linux uptime-derived boot IDs (`uptime-<minute>` / `uptime-ms-<ms>`), tolerates
+ *   `+/- toleranceMs` (default 5 min) so NTP clock steps or drift never steal a live lock (R2-H4).
  */
-export function acquireRoomLock(baseRealDir: string, roomId: string): RoomDirectoryLock {
+export function isBootIdStale(
+  existingBootId: string | undefined,
+  currentBootId: string,
+  toleranceMs = VFS_LOCK_BOOT_TOLERANCE_MS,
+): boolean {
+  if (existingBootId === undefined || existingBootId === currentBootId) return false;
+  const existingMs = parseUptimeBootMs(existingBootId);
+  const currentMs = parseUptimeBootMs(currentBootId);
+  if (existingMs !== null && currentMs !== null) {
+    return Math.abs(currentMs - existingMs) > toleranceMs;
+  }
+  return true;
+}
+
+function isRoomLockStale(
+  existing: RoomLockRecord,
+  resolved: {
+    now: () => number;
+    bootId: string;
+    getProcStartId: (pid: number) => string | null;
+    isPidDead: (pid: number) => boolean;
+    staleHeartbeatMs: number;
+    bootToleranceMs: number;
+  },
+): { stale: boolean; reason?: 'pid-dead' | 'boot-id-mismatch' | 'proc-start-mismatch' | 'heartbeat-stale' } {
+  if (resolved.isPidDead(existing.pid)) {
+    return { stale: true, reason: 'pid-dead' };
+  }
+  if (isBootIdStale(existing.bootId, resolved.bootId, resolved.bootToleranceMs)) {
+    return { stale: true, reason: 'boot-id-mismatch' };
+  }
+  if (typeof existing.procStartId === 'string' && existing.procStartId.length > 0) {
+    const liveStartId = resolved.getProcStartId(existing.pid);
+    if (liveStartId !== null && liveStartId !== existing.procStartId) {
+      return { stale: true, reason: 'proc-start-mismatch' };
+    }
+  }
+  if (resolved.now() - existing.heartbeatAt > resolved.staleHeartbeatMs) {
+    return { stale: true, reason: 'heartbeat-stale' };
+  }
+  return { stale: false };
+}
+
+function resolveLockEnv(env?: RoomLockEnv) {
+  const now = env?.now ?? (() => Date.now());
+  const selfPid = env?.pid ?? process.pid;
+  const getBootId = env?.getBootId ?? (() => readHostBootId(now));
+  const getProcStartId = env?.getProcStartId ?? readProcStartId;
+  const isPidDead = env?.isPidDead ?? ((pid: number) => defaultIsPidDead(pid, selfPid));
+  const heartbeatIntervalMs = env?.heartbeatIntervalMs ?? VFS_LOCK_HEARTBEAT_MS;
+  const staleHeartbeatMs = env?.staleHeartbeatMs ?? VFS_LOCK_STALE_HEARTBEAT_MS;
+  const bootToleranceMs = env?.bootToleranceMs ?? VFS_LOCK_BOOT_TOLERANCE_MS;
+  const onLockLost = env?.onLockLost;
+  return {
+    now,
+    selfPid,
+    getBootId,
+    getProcStartId,
+    isPidDead,
+    heartbeatIntervalMs,
+    staleHeartbeatMs,
+    bootToleranceMs,
+    onLockLost,
+  };
+}
+
+function encodeRoomLockRecord(rec: RoomLockRecord): Uint8Array {
+  const buf = Buffer.from(JSON.stringify(rec), 'utf-8');
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+/**
+ * Acquires an atomic `O_EXCL` lockfile (`<baseRealDir>/<roomId>/.vfs.lock`, `0o600`) carrying
+ * `{ pid, nonce, token, bootId, procStartId, acquiredAt, heartbeatAt }` and starts an `unref()`'d
+ * heartbeat timer while open.
+ *
+ * Detects staleness on: dead PID (`ESRCH`), host `bootId` mismatch (reboot + PID reuse),
+ * `procStartId` mismatch (same-boot PID reuse), or stale `heartbeatAt` beyond grace window.
+ * Eliminates check-then-unlink TOCTOU races by atomically renaming the stale lockfile to a
+ * unique `.vfs.lock.reclaim.<nonce>` path, verifying the stale `nonce` before unlinking, and
+ * restoring cleanly if a live contender slipped in concurrently.
+ */
+export function acquireRoomLock(
+  baseRealDir: string,
+  roomId: string,
+  env?: RoomLockEnv,
+): RoomDirectoryLock {
   validateVfsRoomId(roomId);
+  const resolved = resolveLockEnv(env);
   const roomDir = ensureSafeDir(baseRealDir, [roomId]);
   const lockSegments = [roomId, VFS_ROOM_LOCK_FILE];
   const lockPath = path.join(roomDir, VFS_ROOM_LOCK_FILE);
-  const token = randomUUID();
-  const payload = Buffer.from(
-    JSON.stringify({ pid: process.pid, acquiredAt: Date.now(), token } satisfies RoomLockRecord),
-    'utf-8',
-  );
-  const payloadBytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+  const nonce = randomUUID();
+  const bootId = resolved.getBootId();
+  const procStartId = resolved.getProcStartId(resolved.selfPid);
+  const acquiredAt = resolved.now();
+  const initialRecord: RoomLockRecord = {
+    pid: resolved.selfPid,
+    nonce,
+    token: nonce,
+    bootId,
+    procStartId,
+    acquiredAt,
+    heartbeatAt: acquiredAt,
+  };
+  const payloadBytes = encodeRoomLockRecord(initialRecord);
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    assertNoSymlinkComponents(baseRealDir, lockSegments, 'file');
-    let fd: number;
+  const staleCheckCtx = {
+    now: resolved.now,
+    bootId,
+    getProcStartId: resolved.getProcStartId,
+    isPidDead: resolved.isPidDead,
+    staleHeartbeatMs: resolved.staleHeartbeatMs,
+    bootToleranceMs: resolved.bootToleranceMs,
+  };
+
+  const reclaimGuardName = `${VFS_ROOM_LOCK_FILE}.reclaiming`;
+  const reclaimGuardPath = path.join(roomDir, reclaimGuardName);
+  const reclaimGuardSegments = [roomId, reclaimGuardName];
+  const stageName = `${VFS_ROOM_LOCK_FILE}.new.${nonce}`;
+  const stagePath = path.join(roomDir, stageName);
+
+  const writeStagedLock = (): void => {
+    const stageFd = fs.openSync(
+      stagePath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW,
+      0o600,
+    );
+    let stageClosed = false;
     try {
-      fd = fs.openSync(
-        lockPath,
+      writeAllSync(stageFd, payloadBytes);
+      fs.fsyncSync(stageFd);
+      fs.closeSync(stageFd);
+      stageClosed = true;
+    } catch (err) {
+      if (!stageClosed) {
+        try { fs.closeSync(stageFd); } catch { /* Best effort. */ }
+      }
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      throw err;
+    }
+  };
+
+  let acquired = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    assertNoSymlinkComponents(baseRealDir, lockSegments, 'file');
+    // Write complete lock record to a private staged file, then hard-link atomically onto `.vfs.lock`
+    // (`linkSync` is POSIX-atomic fail-if-exists AND never exposes a 0-byte partial lock file).
+    writeStagedLock();
+    let linkErr: NodeJS.ErrnoException | null = null;
+    try {
+      fs.linkSync(stagePath, lockPath);
+    } catch (err) {
+      linkErr = err as NodeJS.ErrnoException;
+    }
+
+    if (!linkErr) {
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      syncDirectory(roomDir);
+      acquired = true;
+      break;
+    }
+
+    if (linkErr.code === 'EPERM' || linkErr.code === 'ENOTSUP' || linkErr.code === 'EXDEV') {
+      // Fallback for filesystems without hard-link support: O_EXCL direct create.
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      let fd: number;
+      try {
+        fd = fs.openSync(
+          lockPath,
+          fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW,
+          0o600,
+        );
+      } catch (openErr) {
+        if ((openErr as NodeJS.ErrnoException)?.code !== 'EEXIST') throw openErr;
+        linkErr = openErr as NodeJS.ErrnoException;
+        fd = -1;
+      }
+      if (fd >= 0) {
+        let closed = false;
+        try {
+          writeAllSync(fd, payloadBytes);
+          fs.fsyncSync(fd);
+          fs.closeSync(fd);
+          closed = true;
+          syncDirectory(roomDir);
+          acquired = true;
+          break;
+        } catch (writeErr) {
+          if (!closed) {
+            try { fs.closeSync(fd); } catch { /* Best effort. */ }
+          }
+          try { fs.unlinkSync(lockPath); } catch { /* Best effort. */ }
+          throw writeErr;
+        }
+      }
+    }
+
+    if (linkErr.code !== 'EEXIST') {
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      throw linkErr;
+    }
+
+    const existingBytes = readFileSafeSync(baseRealDir, lockSegments);
+    if (!existingBytes) {
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      continue;
+    }
+    const existing = parseRoomLockRecord(existingBytes);
+    if (!existing || !isRoomLockStale(existing, staleCheckCtx).stale) {
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, {
+        details: { roomId, holderPid: existing?.pid },
+      });
+    }
+
+    // TOCTOU-free stale lock reclaim serialized by `.vfs.lock.reclaiming` (O_EXCL):
+    // ONLY the single holder of `.vfs.lock.reclaiming` re-checks `.vfs.lock` and atomically replaces
+    // it via `renameSync(stagePath, lockPath)` — a live winner's `.vfs.lock` is NEVER moved or unlinked!
+    assertNoSymlinkComponents(baseRealDir, reclaimGuardSegments, 'file');
+    let guardFd = -1;
+    try {
+      guardFd = fs.openSync(
+        reclaimGuardPath,
         fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW,
         0o600,
       );
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-        throw err;
+      writeAllSync(guardFd, payloadBytes);
+      fs.fsyncSync(guardFd);
+      fs.closeSync(guardFd);
+      guardFd = -1;
+    } catch (guardErr) {
+      if (guardFd >= 0) {
+        try { fs.closeSync(guardFd); } catch { /* Best effort. */ }
       }
-      // Existing lockfile present: inspect PID and reclaim ONLY if confirmed dead (ESRCH).
-      const existingBytes = readFileSafeSync(baseRealDir, lockSegments);
-      if (!existingBytes) {
-        // Lockfile disappeared concurrently; retry atomic creation.
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      if ((guardErr as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+        throw guardErr;
+      }
+      const guardBytes = readFileSafeSync(baseRealDir, reclaimGuardSegments);
+      const guardRec = guardBytes ? parseRoomLockRecord(guardBytes) : null;
+      const guardStale = guardRec !== null && (
+        resolved.isPidDead(guardRec.pid)
+        || isBootIdStale(guardRec.bootId, bootId, resolved.bootToleranceMs)
+        || resolved.now() - guardRec.acquiredAt > 10_000
+      );
+      if (guardStale) {
+        try { fs.unlinkSync(reclaimGuardPath); } catch { /* Best effort. */ }
         continue;
       }
-      const existing = parseRoomLockRecord(existingBytes);
-      if (!existing || !isPidDead(existing.pid)) {
+      // Another live contender is actively reclaiming `.vfs.lock` right now -> fence cleanly!
+      throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, {
+        details: { roomId, holderPid: guardRec?.pid ?? existing.pid },
+      });
+    }
+
+    try {
+      const recheckBytes = readFileSafeSync(baseRealDir, lockSegments);
+      if (!recheckBytes) {
+        // Lock disappeared cleanly before we replaced it; link our staged file atomically.
+        fs.linkSync(stagePath, lockPath);
+        try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+        syncDirectory(roomDir);
+        acquired = true;
+        break;
+      }
+      const recheck = parseRoomLockRecord(recheckBytes);
+      if (!recheck || !isRoomLockStale(recheck, staleCheckCtx).stale) {
+        try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
         throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, {
-          details: { roomId, holderPid: existing?.pid },
+          details: { roomId, holderPid: recheck?.pid },
         });
       }
-      // Verify the lockfile still carries the same dead-PID token before unlinking, then retry O_EXCL.
-      const recheckBytes = readFileSafeSync(baseRealDir, lockSegments);
-      const recheck = recheckBytes ? parseRoomLockRecord(recheckBytes) : null;
-      if (recheck && recheck.pid === existing.pid && recheck.token === existing.token) {
-        try {
-          fs.unlinkSync(lockPath);
-          syncDirectory(roomDir);
-        } catch (unlinkErr) {
-          if ((unlinkErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-            throw unlinkErr;
-          }
-        }
-      }
-      continue;
-    }
-
-    let closed = false;
-    try {
-      writeAllSync(fd, payloadBytes);
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      closed = true;
+      // Atomic in-place replacement: `.vfs.lock` transitions directly from stale -> our live record!
+      fs.renameSync(stagePath, lockPath);
       syncDirectory(roomDir);
-    } catch (err) {
-      if (!closed) {
-        try { fs.closeSync(fd); } catch { /* Best effort. */ }
+      acquired = true;
+      break;
+    } catch (replaceErr) {
+      try { fs.unlinkSync(stagePath); } catch { /* Best effort. */ }
+      if (replaceErr instanceof VfsError) throw replaceErr;
+      if ((replaceErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        continue;
       }
-      try { fs.unlinkSync(lockPath); } catch { /* Best effort. */ }
-      throw err;
+      throw replaceErr;
+    } finally {
+      try { fs.unlinkSync(reclaimGuardPath); } catch { /* Best effort. */ }
+      syncDirectory(roomDir);
+    }
+  }
+
+  if (!acquired) {
+    throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, { details: { roomId } });
+  }
+
+  let released = false;
+  let lost = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
+  const markLost = (reason: string): void => {
+    if (lost) return;
+    lost = true;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+    try {
+      resolved.onLockLost?.(reason);
+    } catch {
+      // Best-effort fencing notification.
+    }
+  };
+
+  const verifyOwnership = (): boolean => {
+      if (released || lost) return false;
+      try {
+        const currentBytes = readFileSafeSync(baseRealDir, lockSegments);
+        const current = currentBytes ? parseRoomLockRecord(currentBytes) : null;
+        if (!current || current.nonce !== nonce) {
+          markLost(
+            current
+              ? `${ROOM_LOCK_LOST_MESSAGE} (owner pid=${current.pid})`
+              : `${ROOM_LOCK_LOST_MESSAGE} (lockfile missing)`,
+          );
+          return false;
+        }
+        return true;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        markLost(`${ROOM_LOCK_LOST_MESSAGE} (${detail})`);
+        return false;
+      }
+    };
+
+    const assertHeld = (): void => {
+      if (!verifyOwnership()) {
+        throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCK_LOST_MESSAGE, { details: { roomId } });
+      }
+    };
+
+    const refreshHeartbeat = (): boolean => {
+      if (released || lost) return false;
+      if (!verifyOwnership()) return false;
+      try {
+        const nextBytes = encodeRoomLockRecord({
+          ...initialRecord,
+          heartbeatAt: resolved.now(),
+        });
+        const tmpName = `.vfs.lock.hb.${nonce}.${randomUUID()}.tmp`;
+        const tmpPath = path.join(roomDir, tmpName);
+        const tmpFd = fs.openSync(
+          tmpPath,
+          fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW,
+          0o600,
+        );
+        let tmpClosed = false;
+        try {
+          writeAllSync(tmpFd, nextBytes);
+          fs.fsyncSync(tmpFd);
+          fs.closeSync(tmpFd);
+          tmpClosed = true;
+          // Re-verify ownership right before swapping in refreshed heartbeat.
+          if (!verifyOwnership()) {
+            try { fs.unlinkSync(tmpPath); } catch { /* Best effort. */ }
+            return false;
+          }
+          fs.renameSync(tmpPath, lockPath);
+          syncDirectory(roomDir);
+          return true;
+        } catch {
+          if (!tmpClosed) {
+            try { fs.closeSync(tmpFd); } catch { /* Best effort. */ }
+          }
+          try { fs.unlinkSync(tmpPath); } catch { /* Best effort. */ }
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    };
+
+    if (resolved.heartbeatIntervalMs > 0) {
+      heartbeatTimer = setInterval(() => {
+        refreshHeartbeat();
+      }, resolved.heartbeatIntervalMs);
+      heartbeatTimer.unref?.();
     }
 
-    let released = false;
     return {
       roomId,
       lockPath,
-      token,
+      token: nonce,
+      nonce,
+      bootId,
+      procStartId,
+      get isLost() {
+        return lost;
+      },
+      verifyOwnership,
+      assertHeld,
+      refreshHeartbeat,
       release(): void {
         if (released) return;
         released = true;
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = undefined;
+        }
+        if (lost) return;
         try {
           const currentBytes = readFileSafeSync(baseRealDir, lockSegments);
           if (!currentBytes) return;
           const current = parseRoomLockRecord(currentBytes);
-          if (!current || current.token !== token) return;
+          if (!current || current.nonce !== nonce) return;
           fs.unlinkSync(lockPath);
           syncDirectory(roomDir);
         } catch {
@@ -407,20 +850,32 @@ export function acquireRoomLock(baseRealDir: string, roomId: string): RoomDirect
         }
       },
     };
-  }
-
-  throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, { details: { roomId } });
 }
 
 /** Rejects `destroyRoom` if another live handle/process holds `<roomDir>/.vfs.lock`. */
-export function assertRoomNotLockedByOther(baseRealDir: string, roomId: string): void {
+export function assertRoomNotLockedByOther(
+  baseRealDir: string,
+  roomId: string,
+  env?: RoomLockEnv,
+): void {
   validateVfsRoomId(roomId);
   const st = assertNoSymlinkComponents(baseRealDir, [roomId], 'dir');
   if (!st) return;
   const existingBytes = readFileSafeSync(baseRealDir, [roomId, VFS_ROOM_LOCK_FILE]);
   if (!existingBytes) return;
   const existing = parseRoomLockRecord(existingBytes);
-  if (!existing || !isPidDead(existing.pid)) {
+  const resolved = resolveLockEnv(env);
+  if (
+    !existing
+    || !isRoomLockStale(existing, {
+      now: resolved.now,
+      bootId: resolved.getBootId(),
+      getProcStartId: resolved.getProcStartId,
+      isPidDead: resolved.isPidDead,
+      staleHeartbeatMs: resolved.staleHeartbeatMs,
+      bootToleranceMs: resolved.bootToleranceMs,
+    }).stale
+  ) {
     throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCKED_MESSAGE, {
       details: { roomId, holderPid: existing?.pid },
     });
@@ -866,6 +1321,7 @@ type BunFileRoomEngine = {
 export type BunFileVfsStoreOptions = {
   baseDir: string;
   ioHooks?: FsIoHooks;
+  lockEnv?: RoomLockEnv;
 };
 
 export class BunFileVfsRoomStore implements VfsRoomStore {
@@ -887,14 +1343,29 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   get isFenced(): boolean {
-    return this.fence.fenced;
+    return this.fence.fenced || this.engine.lock.isLost;
   }
 
   private assertUsable(): void {
     if (this.closed) {
       throw new VfsError('VFS_STORAGE_CLOSED', `VFS room store for ${this.roomId} is closed.`);
     }
+    if (this.engine.lock.isLost && !this.fence.fenced) {
+      this.fence.trip(ROOM_LOCK_LOST_MESSAGE);
+    }
     this.fence.assertOpen();
+  }
+
+  /** Verifies `.vfs.lock` still holds our nonce before any mutating write; fences permanently on loss (R2-H4). */
+  private assertLockHeldForWrite(): void {
+    this.assertUsable();
+    if (!this.engine.lock.verifyOwnership()) {
+      this.fence.trip(ROOM_LOCK_LOST_MESSAGE);
+      this.onEngineFault(this.roomId, ROOM_LOCK_LOST_MESSAGE);
+      throw new VfsError('VFS_STORAGE_FENCED', ROOM_LOCK_LOST_MESSAGE, {
+        details: { roomId: this.roomId },
+      });
+    }
   }
 
   /** Internal helper for `destroyRoom` / `store.close()`. */
@@ -934,7 +1405,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async kvPut(key: string, value: Uint8Array): Promise<void> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     validateVfsKvKey(this.roomId, key);
     if (!(value instanceof Uint8Array)) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'KV value must be a Uint8Array.');
@@ -958,7 +1429,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async kvPutIfAbsent(key: string, value: Uint8Array): Promise<boolean> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     validateVfsKvKey(this.roomId, key);
     if (!(value instanceof Uint8Array)) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'KV value must be a Uint8Array.');
@@ -982,7 +1453,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async kvDelete(key: string): Promise<boolean> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     validateVfsKvKey(this.roomId, key);
     const existing = this.engine.kv.get(key);
     if (!existing) return false;
@@ -1016,7 +1487,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async putBlock(cid: string, bytes: Uint8Array, opts?: VfsPutBlockOptions): Promise<boolean> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     try {
       return await this.engine.cas.putBlock(cid, bytes, this.quotas, opts);
     } catch (err) {
@@ -1046,7 +1517,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async deleteBlock(cid: string): Promise<boolean> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     try {
       return this.engine.cas.deleteBlock(cid);
     } catch (err) {
@@ -1058,7 +1529,7 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
   }
 
   async checkpoint(): Promise<void> {
-    this.assertUsable();
+    this.assertLockHeldForWrite();
     const baseRealDir = path.dirname(this.engine.roomDir);
     try {
       const snapBytes = encodeSnapshot(this.engine.kv);
@@ -1080,13 +1551,18 @@ export class BunFileVfsRoomStore implements VfsRoomStore {
     if (this.closed) {
       throw new VfsError('VFS_STORAGE_CLOSED', `VFS room store for ${this.roomId} is closed.`);
     }
+    const fenced = this.isFenced;
     return {
       hotKvBytes: this.engine.hotKvBytes,
       hotKvKeys: this.engine.kv.size,
       coldCasBytes: this.engine.cas.coldCasBytes,
       coldCasBlocks: this.engine.cas.coldCasBlocks,
-      fenced: this.fence.fenced,
-      ...(this.fence.reason !== undefined ? { fencedReason: this.fence.reason } : {}),
+      fenced,
+      ...(this.fence.reason !== undefined
+        ? { fencedReason: this.fence.reason }
+        : fenced
+          ? { fencedReason: ROOM_LOCK_LOST_MESSAGE }
+          : {}),
     };
   }
 
@@ -1101,12 +1577,14 @@ export class BunFileVfsStore implements VfsStore {
   readonly kind: VfsStoreKind = 'bun-file';
   readonly baseDir: string;
   private readonly ioHooks?: FsIoHooks;
+  private readonly lockEnv?: RoomLockEnv;
   private closed = false;
   private readonly engines = new Map<string, BunFileRoomEngine>();
 
   constructor(options: BunFileVfsStoreOptions) {
     this.baseDir = prepareBaseDir(options.baseDir);
     this.ioHooks = options.ioHooks;
+    this.lockEnv = options.lockEnv;
   }
 
   private loadSnapshotInto(roomId: string, kv: Map<string, Uint8Array<ArrayBuffer>>): void {
@@ -1282,7 +1760,19 @@ export class BunFileVfsStore implements VfsStore {
     }
 
     const roomDir = ensureSafeDir(this.baseDir, [roomId]);
-    const lock = acquireRoomLock(this.baseDir, roomId);
+    const lock = acquireRoomLock(this.baseDir, roomId, {
+      ...this.lockEnv,
+      onLockLost: reason => {
+        this.lockEnv?.onLockLost?.(reason);
+        const live = this.engines.get(roomId);
+        if (live) {
+          for (const h of live.handles) {
+            h.fence.trip(reason);
+          }
+          this.closeEngine(roomId);
+        }
+      },
+    });
     let walFd: number | undefined;
 
     try {
@@ -1379,7 +1869,7 @@ export class BunFileVfsStore implements VfsStore {
       engine.handles.clear();
       this.closeEngine(roomId);
     } else {
-      assertRoomNotLockedByOther(this.baseDir, roomId);
+      assertRoomNotLockedByOther(this.baseDir, roomId, this.lockEnv);
     }
     destroyRoomDirectory(this.baseDir, roomId);
   }

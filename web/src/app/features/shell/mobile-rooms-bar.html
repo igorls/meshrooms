@@ -1,0 +1,9 @@
+<nav class="mr-mobile-rooms-bar__nav" [attr.aria-label]="text().nav.rooms">
+  <a routerLink="/rooms" class="mr-mobile-rooms-bar__link mr-focus-ring">
+    <span>{{ text().shell.yourRooms }}</span>
+    <mr-room-badges [count]="count()" [inline]="true" />
+  </a>
+  <a routerLink="/devices" class="mr-mobile-rooms-bar__link mr-focus-ring">
+    <span>{{ text().nav.devices }}</span>
+  </a>
+</nav>

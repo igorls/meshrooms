@@ -1,0 +1,55 @@
+:host {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-5);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-ui);
+}
+
+:host(.mr-notice--error) {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+  border-color: var(--color-error-text);
+}
+
+:host(.mr-notice--success) {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  border-color: var(--color-success-text);
+}
+
+:host(.mr-notice--warn) {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+  border-color: var(--color-warn-border);
+}
+
+:host(.mr-notice--recovery) {
+  background: var(--color-recovery-bg);
+  color: var(--color-recovery-text);
+  border-color: var(--color-recovery-line);
+}
+
+:host(.mr-notice--upgrade),
+:host(.mr-notice--info) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  border-color: var(--color-accent-line);
+}
+
+.mr-notice__body {
+  flex: 1 1 auto;
+}
+
+.mr-notice__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}

@@ -49,7 +49,7 @@ Every package includes a Schema 1 integrity manifest:
   "platform": "win32",
   "arch": "x64",
   "version": "0.1.0-alpha.2",
-  "bun": { "version": "1.4.2", "bundled": false },
+  "bun": { "version": "1.4.5", "bundled": false },
   "git": {
     "commit": "<40-hex commit>",
     "dirty": false,

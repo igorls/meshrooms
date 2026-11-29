@@ -497,7 +497,7 @@ test('the local API serves remote control to the app only, and runs a turn to it
   const session = await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string };
   const page = await call('policy', 'GET', undefined, { Authorization: `Bearer ${session.token}`, Origin: base });
   expect(page.status).toBe(403);
-  expect(await page.json()).toEqual({ error: 'This is for the Meshrooms app only.' });
+  expect(await page.json()).toEqual({ error: 'This is for the Meshrooms app only.', code: 'control-token-required' });
   expect((await call('policy', 'PUT', { enabled: true }, { Authorization: `Bearer ${session.token}`, Origin: base })).status).toBe(403);
   expect(await (await call('policy')).json()).toEqual({ enabled: false, harnesses: [], trusted: [] });
   expect((await call('policy', 'PUT', { enabled: true, harnesses: ['exec'], trusted: [] })).status).toBe(400);

@@ -1,0 +1,96 @@
+@let tw = t().thisWork;
+@let current = resolved();
+
+<div class="mr-this-work">
+  @if (showCoveringBack()) {
+    <button
+      type="button"
+      class="mr-this-work__covering-back mr-focus-ring"
+      (click)="onBackToConversation()"
+    >
+      <mr-work-glyph kind="back" />
+      <span>{{ coveringBackLabel() }}</span>
+    </button>
+  }
+
+  @if (effectiveLoading()) {
+    <div class="mr-this-work__loading" aria-busy="true">
+      <mr-skeleton [rows]="4" [estimate]="56" kind="list" />
+    </div>
+  } @else if (current) {
+    <div class="mr-this-work__view">
+      <button type="button" class="mr-this-work__back mr-focus-ring" (click)="onBackToList()">
+        <mr-work-glyph kind="back" />
+        <span>{{ tw.allWork }}</span>
+      </button>
+
+      @if (current.kind === 'task') {
+        <mr-task-detail
+          [task]="current.task"
+          [tasks]="tasks()"
+          [decisions]="decisions()"
+          [events]="events()"
+          [members]="members()"
+          [viewerId]="viewerId()"
+          [disabled]="effectiveDisabled()"
+          [pendingStatus]="pendingStatus()"
+          [statusError]="statusError()"
+          [avatarUrls]="avatarUrls()"
+          (selectWork)="onSelectWork($event)"
+          (statusRequested)="onStatusRequested($event)"
+          (showOnBoard)="onShowOnBoard($event)"
+        />
+      } @else {
+        <mr-decision-detail
+          [decision]="current.decision"
+          [tasks]="tasks()"
+          [decisions]="decisions()"
+          [viewerId]="viewerId()"
+          [ownerId]="ownerId()"
+          [members]="members()"
+          [participants]="[]"
+          [now]="now()"
+          [busy]="decisionBusy()"
+          [error]="decisionError()"
+          [avatarUrls]="avatarUrls()"
+          [extraTaskCreated]="extraTaskCreated()"
+          (voted)="onDecisionVote(current.decision, $event)"
+          (optionAdded)="onDecisionOptionAdded(current.decision, $event)"
+          (closed)="onDecisionClosed(current.decision)"
+          (withdrawn)="onDecisionWithdrawn(current.decision)"
+          (toTask)="onDecisionToTask(current.decision)"
+          (selectWork)="onSelectWork($event)"
+          (showInConversation)="showInConversation.emit($event)"
+        />
+      }
+    </div>
+  } @else if (activeMessageId(); as msgId) {
+    <div class="mr-this-work__view">
+      <button type="button" class="mr-this-work__back mr-focus-ring" (click)="onBackToList()">
+        <mr-work-glyph kind="back" />
+        <span>{{ tw.allWork }}</span>
+      </button>
+
+      <mr-message-thread-detail
+        [messageId]="msgId"
+        [disabled]="effectiveDisabled()"
+        [avatarUrls]="avatarUrls()"
+        (showInConversation)="showInConversation.emit($event)"
+      />
+    </div>
+  } @else {
+    <mr-work-list
+      [list]="list()"
+      [totalTasks]="tasks().length"
+      [members]="members()"
+      [viewerId]="viewerId()"
+      [viewerIsPerson]="viewerIsPerson()"
+      [now]="now()"
+      [threadSummaries]="threadSummaries()"
+      [returnTo]="leftKey()"
+      [focusFirstTrigger]="removalFocusCounter()"
+      (selectWork)="onSelectWork($event)"
+      (openBoard)="onOpenBoardFromList()"
+    />
+  }
+</div>

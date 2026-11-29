@@ -17,7 +17,7 @@ const DELIM = 'MESHROOMS_EOF_abc12345';
 
 test('evaluateAgyHook auto-approves exact bridge wake subcommands for this room and heredoc sends', () => {
   const wake = folder();
-  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM };
+  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM, vfsEnabled: true };
 
   expect(evaluateAgyHook({
     toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" listen --room ${ROOM} --wait-seconds 5` } },
@@ -63,7 +63,7 @@ test('evaluateAgyHook denies shell injection, wrong rooms, non-wake subcommands,
   writeFileSync(secret, '{"privateKey":"secret"}');
   writeFileSync(join(wake, '.agents', 'hooks.json'), '{}');
 
-  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM };
+  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM, vfsEnabled: true };
 
   const badCommands = [
     'echo hi',
@@ -152,7 +152,7 @@ test('a Windows path in double quotes passes on Windows, and is still refused wh
   expect(checkAgyCommand(`bun "${policy.launcher}" attachment --room ${ROOM} --id 11111111-2222-4333-8444-555555555555 --out "${join(wake, 'downloads')}"`, policy).ok).toBe(true);
 });
 
-test('Room VFS confinement: allows all 8 vfs-* commands for this room and strictly denies direct <roomDir>/vfs reads and --patch-file/--text-file escapes', () => {
+test('Room VFS confinement: allows all 8 vfs-* commands with canonical §7.1 flags and strictly denies direct <roomDir>/vfs reads and --content-file/--edits-file escapes', () => {
   const roomDir = folder();
   const wake = join(roomDir, 'wake');
   const vfsDir = join(roomDir, 'vfs');
@@ -161,25 +161,25 @@ test('Room VFS confinement: allows all 8 vfs-* commands for this room and strict
   const vfsWal = join(vfsDir, 'wormdb.wal');
   writeFileSync(vfsWal, 'sealed-room-keys-and-ops');
   const wakeDraft = join(wake, 'draft.md');
-  const wakePatch = join(wake, 'hunks.json');
+  const wakeEdits = join(wake, 'edits.json');
   writeFileSync(wakeDraft, '# draft');
-  writeFileSync(wakePatch, '[]');
+  writeFileSync(wakeEdits, '[]');
 
-  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM };
+  const policy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM, vfsEnabled: true };
   const reqId = '11111111-2222-4333-8444-555555555555';
   const commitId = '22222222-3333-4444-8555-666666666666';
 
   const allowedVfsCommands = [
-    `bun "${LAUNCHER}" vfs-list --room ${ROOM}`,
-    `bun "${LAUNCHER}" vfs-read --room ${ROOM} --path notes.md`,
-    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --text-file "${wakeDraft}"`,
-    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --text - <<'${DELIM}'\n# Hello\n${DELIM}`,
-    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --patch-file "${wakePatch}"`,
-    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --patch - <<'${DELIM}'\n[{"op":"append","text":"ok"}]\n${DELIM}`,
-    `bun "${LAUNCHER}" vfs-history --room ${ROOM} --path notes.md --limit 10`,
-    `bun "${LAUNCHER}" vfs-diff --room ${ROOM} --path notes.md --from ${commitId} --to head`,
-    `bun "${LAUNCHER}" vfs-revert --room ${ROOM} --request-id ${reqId} --path notes.md --commit ${commitId}`,
-    `bun "${LAUNCHER}" vfs-delete --room ${ROOM} --request-id ${reqId} --path notes.md`,
+    `bun "${LAUNCHER}" vfs-list --room ${ROOM} --prefix specs/`,
+    `bun "${LAUNCHER}" vfs-read --room ${ROOM} --path notes.md --start-line 1 --end-line 50 --max-bytes 4096`,
+    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --create-only --content-file "${wakeDraft}"`,
+    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --content - <<'${DELIM}'\n# Hello\n${DELIM}`,
+    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --edits-file "${wakeEdits}"`,
+    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --edits - <<'${DELIM}'\n[{"op":"append","text":"ok"}]\n${DELIM}`,
+    `bun "${LAUNCHER}" vfs-history --room ${ROOM} --path notes.md --limit 10 --before ${commitId}`,
+    `bun "${LAUNCHER}" vfs-diff --room ${ROOM} --path notes.md --from prev --to head --context-lines 3`,
+    `bun "${LAUNCHER}" vfs-revert --room ${ROOM} --request-id ${reqId} --path notes.md --to-rev ${commitId} --base-rev f:0123456789abcdef`,
+    `bun "${LAUNCHER}" vfs-delete --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef`,
   ];
   for (const cmd of allowedVfsCommands) {
     expect(evaluateAgyHook({ toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, policy), `expected auto_approve for: ${cmd}`)
@@ -190,10 +190,10 @@ test('Room VFS confinement: allows all 8 vfs-* commands for this room and strict
   const deniedVfsCommands = [
     `bun "${LAUNCHER}" vfs-list --room ${OTHER_ROOM}`,
     `bun "${LAUNCHER}" vfs-read --path notes.md`,
-    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --text-file "${vfsWal}"`,
-    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --text-file="${vfsWal}"`,
-    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --patch-file "${vfsWal}"`,
-    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --patch-file="${vfsWal}"`,
+    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --content-file "${vfsWal}"`,
+    `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --content-file="${vfsWal}"`,
+    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --edits-file "${vfsWal}"`,
+    `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --edits-file="${vfsWal}"`,
   ];
   for (const cmd of deniedVfsCommands) {
     expect(evaluateAgyHook({ toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, policy).decision, `expected deny for: ${cmd}`)
@@ -204,13 +204,63 @@ test('Room VFS confinement: allows all 8 vfs-* commands for this room and strict
   expect(evaluateAgyHook({ toolCall: { name: 'view_file', args: { AbsolutePath: vfsDir } } }, policy).decision).toBe('deny');
   expect(evaluateAgyHook({ toolCall: { name: 'view_file', args: { AbsolutePath: vfsWal } } }, policy).decision).toBe('deny');
 
-  // Symlink inside wakeDir pointing into <roomDir>/vfs is denied for both view_file and --patch-file.
+  // Symlink inside wakeDir pointing into <roomDir>/vfs is denied for both view_file and --edits-file/--content-file.
   if (process.platform !== 'win32') {
     const link = join(wake, 'vfs-escape.wal');
     symlinkSync(vfsWal, link);
     expect(evaluateAgyHook({ toolCall: { name: 'view_file', args: { AbsolutePath: link } } }, policy).decision).toBe('deny');
     expect(evaluateAgyHook({
-      toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --patch-file "${link}"` } },
+      toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-patch --room ${ROOM} --request-id ${reqId} --path notes.md --base-rev f:0123456789abcdef --edits-file "${link}"` } },
+    }, policy).decision).toBe('deny');
+    expect(evaluateAgyHook({
+      toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-write --room ${ROOM} --request-id ${reqId} --path notes.md --content-file "${link}"` } },
     }, policy).decision).toBe('deny');
   }
+});
+
+test('R2-B6: when vfsEnabled is false, agy hook denies all vfs-* commands and writeAgyWakeHooks emits --no-vfs', async () => {
+  const wake = folder();
+  const disabledPolicy = { roomId: ROOM, launcher: LAUNCHER, wakeDir: wake, delimiter: DELIM, vfsEnabled: false };
+
+  // Non-VFS wake commands remain approved.
+  expect(evaluateAgyHook({
+    toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" listen --room ${ROOM}` } },
+  }, disabledPolicy)).toEqual({ decision: 'auto_approve' });
+
+  // All 8 vfs-* commands are denied when VFS is disabled.
+  for (const sub of ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete']) {
+    expect(evaluateAgyHook({
+      toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" ${sub} --room ${ROOM}` } },
+    }, disabledPolicy).decision, `expected deny for ${sub} when VFS disabled`).toBe('deny');
+  }
+
+  // writeAgyWakeHooks includes --no-vfs when vfsEnabled: false (and --vfs when true), and runAgyHookCli enforces both.
+  const hooksPath = writeAgyWakeHooks(wake, { bun: '/usr/bin/bun', launcher: LAUNCHER, roomId: ROOM, delimiter: DELIM, vfsEnabled: false, platform: 'linux' });
+  const hooksJson = JSON.parse(readFileSync(hooksPath, 'utf8'));
+  expect(hooksJson.hooks.PreToolUse[0].hooks[0].command).toContain('--no-vfs');
+
+  const hooksOnPath = writeAgyWakeHooks(wake, { bun: '/usr/bin/bun', launcher: LAUNCHER, roomId: ROOM, delimiter: DELIM, vfsEnabled: true, platform: 'linux' });
+  const hooksOnJson = JSON.parse(readFileSync(hooksOnPath, 'utf8'));
+  expect(hooksOnJson.hooks.PreToolUse[0].hooks[0].command).toContain('--vfs');
+
+  expect(await runAgyHookCli(
+    { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake, '--no-vfs': 'true' },
+    async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-list --room ${ROOM}` } } }),
+  )).toMatchObject({ decision: 'deny' });
+
+  // Default (neither --vfs nor --no-vfs) stays opt-in off.
+  expect(await runAgyHookCli(
+    { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake },
+    async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-list --room ${ROOM}` } } }),
+  )).toMatchObject({ decision: 'deny' });
+
+  expect(await runAgyHookCli(
+    { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake, '--vfs': 'true' },
+    async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-list --room ${ROOM}` } } }),
+  )).toEqual({ decision: 'auto_approve' });
+
+  expect(await runAgyHookCli(
+    { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake, '--no-vfs': 'true' },
+    async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" listen --room ${ROOM}` } } }),
+  )).toEqual({ decision: 'auto_approve' });
 });

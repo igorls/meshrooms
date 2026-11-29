@@ -1,0 +1,19 @@
+<div class="mr-segmented-radio__group" role="radiogroup" [attr.aria-label]="ariaLabel()">
+  @for (item of items(); track item.key) {
+    <label
+      class="mr-segmented-radio__option"
+      [class.is-checked]="item.checked"
+      [class.is-disabled]="!!item.option.disabled"
+    >
+      <input
+        class="mr-segmented-radio__input"
+        type="radio"
+        [name]="name()"
+        [checked]="item.checked"
+        [disabled]="!!item.option.disabled"
+        (change)="select(item.option.value)"
+      />
+      <span>{{ item.option.label }}</span>
+    </label>
+  }
+</div>

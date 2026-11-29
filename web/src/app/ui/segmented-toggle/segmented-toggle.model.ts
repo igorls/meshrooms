@@ -1,0 +1,8 @@
+export type SegmentedToggleTone = 'default' | 'todo' | 'doing' | 'done';
+
+export interface SegmentedToggleOption<T = string> {
+  readonly value: T;
+  readonly label: string;
+  readonly tone?: SegmentedToggleTone;
+  readonly disabled?: boolean;
+}

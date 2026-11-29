@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { fakeStorage, installFakeIndexedDB } from './test-indexeddb';
-import { BACKGROUND_POLL_MS, BACKGROUND_ROOMS, BackgroundRoom, BackgroundRooms, RESTART_MAX_MS, Restarts, backgroundRooms, connectionLock, holdConnection } from './background';
+import { BACKGROUND_POLL_MS, BACKGROUND_ROOMS, BackgroundRoom, BackgroundRooms, RECONCILE_MS, RESTART_MAX_MS, Restarts, announceRooms, backgroundRooms, connectionLock, holdConnection, recordOpened, roomLock } from './background';
 import { claimFence, write } from './storage';
 import { FALLBACK_POLL_MS } from './source';
 
@@ -147,5 +147,88 @@ describe('background rooms and their claims', () => {
     await room.stop();
     expect(seenSignal!.aborted).toBe(true);
     expect(await connectionHeld()).toBe(false);
+  });
+
+  test('setForeground keeps leader lock and moves old foreground to background after its room lock releases', async () => {
+    const doc = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+    const R1 = '11111111-1111-4111-8111-111111111111';
+    const R2 = '22222222-2222-4222-8222-222222222222';
+    const R3 = '33333333-3333-4333-8333-333333333333';
+    const lockHeld = async (name: string) => (await navigator.locks.query()).held!.some(l => l.name === name);
+    fakeStorage.records.set('recent-rooms', [{ id: R1, title: 'One' }, { id: R2, title: 'Two' }, { id: R3, title: 'Three' }]);
+
+    let releaseR1RoomLock!: () => void;
+    const r1RoomLock = new Promise<void>(resolve => { releaseR1RoomLock = resolve; });
+    const r1RoomHeld = navigator.locks.request(roomLock(R1), () => r1RoomLock);
+
+    const leader = new BackgroundRooms(dev, R1, 50);
+    try {
+      await until(() => lockHeld('meshrooms-background'), 'leader lock');
+      await until(() => lockHeld(connectionLock(R2)), 'R2 background lock');
+      await until(() => lockHeld(connectionLock(R3)), 'R3 background lock');
+      expect(await lockHeld(connectionLock(R1))).toBe(false);
+
+      // Observe that meshrooms-background is never released across setForeground.
+      let leaderRequeued = false;
+      const watcher = navigator.locks.request('meshrooms-background', { ifAvailable: true }, lock => {
+        if (lock) leaderRequeued = true;
+      });
+      await watcher;
+      expect(leaderRequeued).toBe(false);
+
+      // Switch foreground to R2 while R1's room lock is still held.
+      leader.setForeground(R2);
+      await until(async () => !(await lockHeld(connectionLock(R2))), 'R2 released from background');
+      // R3 stays connected; R1 must wait until meshrooms-room:R1 releases.
+      expect(await lockHeld(connectionLock(R3))).toBe(true);
+      expect(await lockHeld(connectionLock(R1))).toBe(false);
+
+      // Release R1's room lock -> R1 becomes a background candidate and is picked up.
+      releaseR1RoomLock();
+      await r1RoomHeld;
+      // Trigger reconcile via setForeground/poke or natural reconcile.
+      leader.setForeground(R2);
+      await until(() => lockHeld(connectionLock(R1)), 'R1 promoted to background');
+      expect(await lockHeld('meshrooms-background')).toBe(true);
+      expect(await lockHeld(connectionLock(R3))).toBe(true);
+    } finally {
+      releaseR1RoomLock();
+      await r1RoomHeld.catch(() => {});
+      leader.dispose();
+      await until(async () => !(await lockHeld('meshrooms-background')), 'leader release');
+      await until(async () => !(await lockHeld(connectionLock(R1))), 'R1 stop');
+      await until(async () => !(await lockHeld(connectionLock(R3))), 'R3 stop');
+      delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
+  test('C19: leader uses a 30 s safety tick and wakes immediately on BroadcastChannel rooms/opened/claim/release events', async () => {
+    expect(RECONCILE_MS).toBe(30_000);
+    const doc = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+    const R1 = '11111111-1111-4111-8111-111111111111';
+    const R2 = '22222222-2222-4222-8222-222222222222';
+    const lockHeld = async (name: string) => (await navigator.locks.query()).held!.some(l => l.name === name);
+    fakeStorage.records.set('recent-rooms', [{ id: R1, title: 'One' }]);
+
+    const leader = new BackgroundRooms(dev, '', 50);
+    try {
+      await until(() => lockHeld(connectionLock(R1)), 'R1 held');
+      // Add R2 to recent-rooms and announceRooms() -> wakes reconcile immediately without waiting 30 s!
+      fakeStorage.records.set('recent-rooms', [{ id: R1, title: 'One' }, { id: R2, title: 'Two' }]);
+      announceRooms();
+      await until(() => lockHeld(connectionLock(R2)), 'R2 started on rooms event');
+
+      // recordOpened() wakes reconcile too.
+      await recordOpened(R2);
+      expect(await lockHeld(connectionLock(R2))).toBe(true);
+    } finally {
+      leader.dispose();
+      await until(async () => !(await lockHeld('meshrooms-background')), 'leader release');
+      await until(async () => !(await lockHeld(connectionLock(R1))), 'R1 stop');
+      await until(async () => !(await lockHeld(connectionLock(R2))), 'R2 stop');
+      delete (globalThis as { document?: unknown }).document;
+    }
   });
 });

@@ -1,0 +1,131 @@
+:host {
+  display: block;
+}
+
+.mr-shared-tab__sections {
+  display: grid;
+  gap: var(--space-7);
+}
+
+.mr-shared-tab__section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mr-shared-tab__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.mr-shared-tab__empty,
+.mr-shared-tab__desc {
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.mr-shared-tab__file-list,
+.mr-shared-tab__repo-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mr-shared-tab__file {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.mr-shared-tab__thumb,
+.mr-shared-tab__badge {
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--radius-control);
+  object-fit: cover;
+}
+
+.mr-shared-tab__badge {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.mr-shared-tab__file-meta {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.mr-shared-tab__file-meta > strong,
+.mr-shared-tab__file-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-shared-tab__file-meta > strong {
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-shared-tab__file-meta > span {
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+}
+
+.mr-shared-tab__repo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.mr-shared-tab__repo-link {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--color-accent-ink);
+}
+
+.mr-shared-tab__mentioned {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-shared-tab__mentioned-label {
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.mr-shared-tab__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mr-shared-tab__repo-form {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.mr-shared-tab__repo-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}

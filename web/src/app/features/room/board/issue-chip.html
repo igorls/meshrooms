@@ -1,0 +1,12 @@
+@let b = t().board;
+<a
+  class="mr-issue-chip mr-focus-ring"
+  [href]="link()"
+  target="_blank"
+  rel="noopener noreferrer"
+  [attr.title]="isPull() ? b.issueChipTitlePr : b.issueChipTitleIssue"
+>
+  <svg mrIcon [name]="isPull() ? 'ref-pull' : 'ref-issue'" [size]="12" [stroke]="1.6" />
+  <span class="mr-truncate">{{ label() }}</span>
+  <span class="sr-only">{{ b.opensGithubSr }}</span>
+</a>

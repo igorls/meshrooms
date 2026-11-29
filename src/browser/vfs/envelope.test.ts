@@ -819,6 +819,25 @@ describe('VFS P-256 signed op/commit helpers & device seal key', () => {
       'VFS_LIMIT_EXCEEDED',
     );
 
+    // Legacy 12 KiB hydrate override clamps strictly at 12 KiB (rejecting 12 KiB + 1 even if caller passes 64 KiB!)
+    const fakeOverLegacy = new Uint8Array(VFS_ENVELOPE_OVERHEAD_BYTES + 12 * 1024 + 1);
+    await expectVfsError(
+      openSignedVfsOp({
+        bytes: fakeOverLegacy,
+        roomId: ROOM_A,
+        epoch: 1,
+        objKind: VfsObjKind.DocOp,
+        nodeId: NODE_A,
+        deviceId: alice.id,
+        seq: 1,
+        opId: OP_ID_1,
+        roomKey: rk,
+        maxPlaintextBytes: 64 * 1024,
+        resolvePublicKey: () => alice.publicKey,
+      }),
+      'VFS_LIMIT_EXCEEDED',
+    );
+
     // 2. Normal snapshot deflate-raw round-trip succeeds, while zip-bomb (> 10x ratio) fails closed!
     const normalPayload = utf8Bytes(JSON.stringify({ v: 1, runs: Array.from({ length: 20 }, (_, i) => [i, `text-${i}-${(i * 7919) % 997}`]) }));
     const compressed = await deflateSnapPayload(normalPayload);

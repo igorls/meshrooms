@@ -1,0 +1,279 @@
+<mr-rooms-shell
+  [joined]="roomStore.admitted()"
+  [openRoomId]="id()"
+  [roomTitle]="displayTitle()"
+  [selfMember]="selfMember()"
+  [isHost]="roomStore.isHost()"
+  [roomLost]="roomStore.lost()"
+  [hasStatus]="roomStore.hasStatus()"
+  [roomBusy]="effectiveBusy()"
+  [roomNotice]="effectiveNotice()"
+  [roomError]="effectiveError()"
+  [connectionProblem]="connectionProblem()"
+  [openingError]="!!openFailure()"
+  [upgradeRequired]="upgradeRequired()"
+  [signInRequired]="signInRequired()"
+  [activeAgents]="railAgents()"
+  (dismissError)="clearError()"
+  (dismissNotice)="clearNotice()"
+  (retryConnection)="retryOpen()"
+  (connectPhone)="openInvite('phone')"
+  (openMesh)="openMesh()"
+>
+  <p class="sr-only" role="status" aria-live="polite">{{ joinAnnouncement() }}</p>
+  @if (effectiveClosed(); as closedWhy) {
+    <section class="mr-room-entry mr-stack">
+      <h1 class="mr-room-entry__title">{{ displayTitle() || text().closedFallbackTitle }}</h1>
+      <h2 class="mr-room-entry__subheading">{{ text().closedSubheading }}</h2>
+      <p>{{ closedWhy }}</p>
+      <p class="mr-muted">{{ text().closedBody }}</p>
+      <div class="mr-room-entry__actions">
+        <a mrButton variant="link" routerLink="/rooms">{{ common().actions.backToRooms }}</a>
+      </div>
+    </section>
+  } @else if (!ready()) {
+    <section class="mr-room-entry mr-stack" aria-busy="true">
+      <h1 class="mr-room-entry__title">{{ text().openingHeading }}</h1>
+    </section>
+  } @else if (connectionProblem() && !roomStore.hasStatus()) {
+    <section class="mr-room-entry mr-stack" role="alert">
+      <h1 class="mr-room-entry__title">{{ unavailableHeading() }}</h1>
+      <p>{{ unavailableDetail() }}</p>
+      @if (!upgradeRequired() && isLocal && !signInRequired()) {
+        <p class="mr-muted">{{ text().localStorageHint }}</p>
+      }
+      <div class="mr-room-entry__actions">
+        @if (upgradeRequired()) {
+          <button mrButton variant="primary" type="button" (click)="reload()">
+            {{ common().actions.reloadPage }}
+          </button>
+        } @else if (!signInRequired()) {
+          <button mrButton variant="primary" type="button" (click)="retryOpen()">
+            {{ common().actions.tryAgain }}
+          </button>
+        }
+        <a mrButton variant="link" routerLink="/rooms">{{ common().actions.backToRooms }}</a>
+      </div>
+    </section>
+    @if (otherRooms().length > 0) {
+      <mr-recent-rooms
+        class="mr-room-entry mr-room-entry__rooms"
+        [rooms]="otherRooms()"
+        [counts]="rooms.counts()"
+        [heading]="common().shell.yourRooms"
+      />
+    }
+  } @else if (!roomStore.admitted()) {
+    @defer (on immediate) {
+      <mr-lobby
+        [roomId]="id()"
+        [title]="displayTitle()"
+        [hostOnline]="roomStore.hostOnline()"
+        [hasStatus]="roomStore.hasStatus()"
+        [request]="roomStore.request()"
+        [everJoined]="everJoined()"
+        [historyForNewcomers]="historyForNewcomers()"
+        [isLocal]="isLocal"
+        [busy]="effectiveBusy()"
+        [initialName]="rooms.name()"
+        [hasRecentRooms]="rooms.recent().length > 0"
+        [appPaired]="prefs.paired()"
+        (askJoin)="onAskJoin($event)"
+        (cancelJoin)="onCancelJoin($event)"
+      />
+    } @error {
+      <mr-defer-error />
+    }
+  } @else {
+    <mr-room-header
+      [roomId]="id()"
+      [title]="displayTitle()"
+      [peopleCount]="peopleCount()"
+      [agentsCount]="agentsList().length"
+      [workingCount]="workingCount()"
+      [historyForNewcomers]="historyForNewcomers()"
+      [openDecisions]="decisionsStore.openCount()"
+      [openTasks]="boardStore.openCount()"
+      [isLocal]="isLocal"
+      [appPaired]="prefs.paired()"
+      [desktopPairingActive]="desktopPairingActive()"
+      (inviteRequested)="openInvite($event)"
+      (meshRequested)="openMesh()"
+    />
+
+    <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
+    <mr-pause-banner />
+    <mr-agent-cta
+      [roomId]="id()"
+      [admitted]="roomStore.admitted()"
+      [selfIsHuman]="selfIsHuman()"
+      [hasAgentInvite]="hasAgentInvite()"
+      [hasOwnAgent]="hasOwnAgent()"
+      (connectAgent)="openInvite('agent')"
+    />
+    <mr-join-requests
+      [isHost]="roomStore.isHost()"
+      [requests]="roomStore.requests()"
+      [members]="roomStore.members()"
+      [busy]="effectiveBusy()"
+      (decide)="decideJoin($event)"
+    />
+
+    <div
+      #workspaceEl
+      class="mr-room-workspace"
+      [class.is-panel-covering]="!layout.paneBeside() && (sidePanel.kind() === 'decisions' || sidePanel.kind() === 'tasks')"
+    >
+      <section
+        class="mr-room-workspace__conversation"
+        [attr.aria-label]="text().workspace.conversationLabel"
+      >
+        <mr-agent-strip
+          [agents]="agentsList()"
+          [activity]="presenceStore.activity()"
+          [connected]="presenceStore.connected()"
+          [devices]="roomStore.devices()"
+          [tasks]="boardStore.tasks()"
+          [messages]="messageSummaries()"
+          [members]="roomStore.members()"
+          [viewerId]="roomStore.memberId()"
+          [hasAgentMessages]="hasAgentMessages()"
+          [wakeLabels]="wakeLabels()"
+          [timelineZoom]="prefs.timelineZoom()"
+          (timelineZoomChange)="onTimelineZoomChange($event)"
+          (openMesh)="openMesh()"
+          (openTask)="openTask($event)"
+          (openMessage)="onOpenMessage($event)"
+        />
+        <mr-needs-you
+          (openMessage)="onOpenMessage($event)"
+          (openThread)="openThread($event)"
+          (openDecision)="openDecisionWork($event.key)"
+          (openTask)="openTask($event.id)"
+        />
+        @defer (on immediate) {
+          <mr-conversation
+            [roomId]="id()"
+            [jumpLatestTick]="jumpLatestTick()"
+            [jumpToKeyRequest]="jumpToKeyRequest()"
+            (replyRequested)="onReplyRequested($event)"
+            (openTaskRequested)="openTask($event)"
+            (openThreadRequested)="openThread($event)"
+            (invitePersonRequested)="openInvite('person')"
+            (connectAgentRequested)="openInvite('agent')"
+            (filesDropped)="onFilesDropped($event)"
+          />
+        } @error {
+          <mr-defer-error />
+        }
+        @defer (on immediate) {
+          <mr-composer
+            [roomId]="id()"
+            [title]="displayTitle()"
+            [(replyToId)]="replyToId"
+            [droppedFiles]="droppedFiles()"
+            [mentionRequest]="mentionRequest()"
+            [signInRequired]="signInRequired()"
+            [upgradeRequired]="upgradeRequired()"
+            [connectionProblem]="!!connectionProblem()"
+            (sent)="onComposerSent()"
+            (decisionOpened)="onComposerSent()"
+          />
+        } @error {
+          <mr-defer-error />
+        }
+      </section>
+
+      @if (!layout.paneBeside() && (sidePanel.kind() === 'work' || sidePanel.kind() === 'details')) {
+        <div
+          class="mr-side-pane-backdrop"
+          aria-hidden="true"
+          (click)="sidePanel.close()"
+        ></div>
+      }
+
+      @defer (when (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') && paneI18nReady()) {
+        @if (paneI18nReady()) {
+          <mr-side-pane
+            [roomIdInput]="id()"
+            [needsYouOverride]="attentionStore.count()"
+            [avatarUrls]="avatarUrls()"
+            [replyAuthorsByMember]="replyAuthorsByMember()"
+            (inviteRequested)="openInvite('person')"
+            (connectAgent)="openInvite('agent')"
+            (connectPhone)="openInvite('phone')"
+            (desktopPairingActiveChange)="desktopPairingActive.set($event)"
+            (openBoard)="openTaskBoardFromWork()"
+            (openTask)="openTask($event)"
+            (showMessage)="onOpenMessage($event)"
+            (openSessions)="openLocalSessions($event)"
+            (notice)="onChildNotice($event)"
+          >
+            @if (isLocal) {
+              <mr-local-agents
+                localAgents
+                [roomId]="id()"
+                [selfName]="selfMember()?.name"
+                [active]="sidePanel.kind() === 'details' && (sidePanel.panel().tab ?? 'members') === 'members'"
+                [focusRequest]="localAgentFocusRequest()"
+                (openAgentApps)="openAgentApps()"
+                (notice)="onChildNotice($event)"
+              />
+            } @else {
+              <mr-desktop-pairing
+                desktopPairing
+                [rooms]="rooms.recent()"
+                [name]="selfMember()?.name || rooms.name() || ''"
+                [device]="roomStore.deviceId()"
+                (activeChange)="desktopPairingActive.set($event)"
+              />
+            }
+          </mr-side-pane>
+        }
+      } @error {
+        <mr-defer-error />
+      }
+
+      @defer (when sidePanel.kind() === 'decisions' && paneI18nReady()) {
+        @if (paneI18nReady()) {
+          <mr-decision-list
+            [open]="sidePanel.kind() === 'decisions'"
+            (showDecision)="openDecisionWork($event)"
+            (closed)="sidePanel.close()"
+          />
+        }
+      } @error {
+        <mr-defer-error />
+      }
+
+      @defer (when sidePanel.kind() === 'tasks' && paneI18nReady()) {
+        @if (paneI18nReady()) {
+          @if (sidePanel.kind() === 'tasks') {
+            <div
+              mrResizeHandle
+              [value]="prefs.boardWidth()"
+              [min]="boardMin"
+              [max]="boardMax()"
+              [step]="boardStep"
+              [defaultValue]="boardDefault"
+              controls="task-board"
+              cssVar="--board-width"
+              [ariaLabel]="boardResizeLabel()"
+              [target]="workspaceEl"
+              (committed)="prefs.setBoardWidth($event)"
+            ></div>
+          }
+          <mr-task-board
+            [open]="sidePanel.kind() === 'tasks'"
+            [paired]="prefs.paired()"
+            [highlight]="highlightedTaskId()"
+            [avatarUrls]="avatarUrls()"
+            (closed)="sidePanel.close()"
+          />
+        }
+      } @error {
+        <mr-defer-error />
+      }
+    </div>
+  }
+</mr-rooms-shell>

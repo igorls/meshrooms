@@ -1,0 +1,62 @@
+@let t = text();
+
+<details mrDisclosure [(open)]="open" class="mr-disclosure mr-new-agent-form">
+  <summary>{{ t.newAgentSummary }}</summary>
+
+  <form class="mr-new-agent-form__fields" (submit)="submit($event)">
+    <mr-field [label]="t.agentNameLabel">
+      <input
+        class="mr-field-control"
+        type="text"
+        required
+        [value]="name()"
+        (input)="onNameInput($event)"
+        [placeholder]="t.agentNamePlaceholder"
+        maxlength="40"
+        autocomplete="off"
+      />
+    </mr-field>
+
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ t.harnessLabel }}</span>
+      <mr-select
+        [options]="selectOptions()"
+        [value]="effectiveHarness()"
+        (valueChange)="onHarnessChange($event)"
+        [ariaLabel]="t.harnessLabel"
+        [placeholder]="selectPlaceholder()"
+        [disabled]="harnesses().length === 0 || !hasSelectableHarness()"
+      />
+    </div>
+
+    @if (hasExecHint()) {
+      <p class="mr-new-agent-form__hint mr-muted">{{ t.execHint }}</p>
+    }
+    @if (harnesses().length > 0 && !hasSelectableHarness()) {
+      <p class="mr-new-agent-form__hint mr-muted">{{ t.noUsableHarnesses }}</p>
+    }
+
+    <mr-field [label]="modelFieldLabel()">
+      <input
+        class="mr-field-control"
+        type="text"
+        [value]="model()"
+        (input)="onModelInput($event)"
+        [placeholder]="t.modelPlaceholder"
+        autocomplete="off"
+      />
+    </mr-field>
+
+    <div class="mr-new-agent-form__actions">
+      <button
+        type="submit"
+        mrButton
+        variant="secondary"
+        [busy]="busy()"
+        [disabled]="busy() || !canSubmit()"
+      >
+        {{ t.createAgentButton }}
+      </button>
+    </div>
+  </form>
+</details>

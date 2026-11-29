@@ -1,0 +1,15 @@
+:host {
+  display: block;
+}
+
+.mr-pause-banner {
+  margin-block: var(--space-3) 0;
+  margin-inline: var(--room-gutter);
+}
+
+@media (max-height: 500px) {
+  .mr-pause-banner {
+    margin-block: var(--space-1) 0;
+    padding-block: var(--space-2);
+  }
+}

@@ -1,0 +1,82 @@
+@let rd = t().roomDetails;
+
+<div ngTabs class="mr-room-details">
+  <div
+    ngTabList
+    class="mr-room-details__tabs"
+    orientation="horizontal"
+    selectionMode="follow"
+    [attr.aria-label]="rd.tabsLabel"
+    [selectedTab]="activeTab()"
+    (selectedTabChange)="onTabChange($event)"
+  >
+    @for (tab of tabs(); track tab.id) {
+      <button
+        ngTab
+        type="button"
+        class="mr-room-details__tab mr-focus-ring"
+        [class.is-active]="activeTab() === tab.id"
+        [value]="tab.id"
+      >
+        {{ tab.label }}
+      </button>
+    }
+  </div>
+
+  <div ngTabPanel value="members" class="mr-room-details__panel">
+    <ng-template ngTabContent>
+      <section
+        mrMembersTab
+        [roomIdInput]="roomIdInput()"
+        [avatarUrls]="avatarUrls()"
+        [replyAuthorsByMember]="replyAuthorsByMember()"
+        (connectAgent)="connectAgent.emit()"
+        (openTask)="openTask.emit($event)"
+        (showMessage)="showMessage.emit($event)"
+        (openSessions)="openSessions.emit($event)"
+        (notice)="notice.emit($event)"
+      >
+        <ng-content ngProjectAs="[localAgents]" select="[localAgents]" />
+      </section>
+    </ng-template>
+  </div>
+
+  <div ngTabPanel value="shared" class="mr-room-details__panel">
+    <ng-template ngTabContent>
+      <section
+        mrSharedTab
+        [roomIdInput]="roomIdInput()"
+        [active]="active() && activeTab() === 'shared'"
+        [messagesOverride]="sharedMessagesOverride()"
+        (showMessage)="showMessage.emit($event)"
+        (notice)="notice.emit($event)"
+      ></section>
+    </ng-template>
+  </div>
+
+  <div ngTabPanel value="rules" class="mr-room-details__panel">
+    <ng-template ngTabContent>
+      <section
+        mrRulesTab
+        [roomIdInput]="roomIdInput()"
+        (notice)="notice.emit($event)"
+      ></section>
+    </ng-template>
+  </div>
+
+  <div ngTabPanel value="you" [preserveContent]="true" class="mr-room-details__panel">
+    <ng-template ngTabContent>
+      <section
+        mrYouTab
+        [roomIdInput]="roomIdInput()"
+        [active]="active() && activeTab() === 'you'"
+        [avatarUrls]="avatarUrls()"
+        (connectPhone)="connectPhone.emit()"
+        (desktopPairingActiveChange)="desktopPairingActiveChange.emit($event)"
+        (notice)="notice.emit($event)"
+      >
+        <ng-content ngProjectAs="[desktopPairing]" select="[desktopPairing]" />
+      </section>
+    </ng-template>
+  </div>
+</div>

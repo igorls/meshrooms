@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { Task } from '../collab';
 import type { TaskEvent } from './board';
 import type { Decision } from './decisions';
-import { RECENT_DONE_MS, ago, decisionOfTask, resolveWork, taskFromDecision, taskHistory, workCount, workList } from './work-pane';
+import { RECENT_DONE_MS, ago, decisionOfTask, resolveWork, taskFromDecision, taskHistory, workCount, workList, workRefToThreadId } from './work-pane';
 
 const NOW = Date.parse('2026-11-27T15:00:00Z');
 let serial = 0;
@@ -42,7 +42,11 @@ describe('the selected work', () => {
     expect(resolveWork({ kind: 'task', id: t.id }, [t], [d])).toEqual({ kind: 'task', task: t });
     expect(resolveWork({ kind: 'decision', key: d.key }, [t], [d])).toEqual({ kind: 'decision', decision: d });
     expect(resolveWork({ kind: 'task', id: 'gone' }, [t], [d])).toBeUndefined();
+    expect(resolveWork({ kind: 'message', id: 'm1' }, [t], [d])).toBeUndefined();
     expect(resolveWork(undefined, [t], [d])).toBeUndefined();
+    expect(workRefToThreadId({ kind: 'task', id: t.id })).toBe(`task:${t.id}`);
+    expect(workRefToThreadId({ kind: 'decision', key: d.key })).toBe(`decision:${d.key}`);
+    expect(workRefToThreadId({ kind: 'message', id: 'm1' })).toBe('message:m1');
   });
 
   test('a task keeps only its own history', () => {

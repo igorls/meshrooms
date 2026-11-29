@@ -25,8 +25,13 @@
       "wormdb_set",
       "wormdb_get",
       "wormdb_free",
-      "wormdb_delete"
+      "wormdb_delete",
+      "wormdb_get_meta",
+      "wormdb_scan_prefix"
+    ],
+    "optionalSymbols": [
+      "wormdb_checkpoint_sync"
     ]
   },
-  "notes": "Linux candidate built with std.crypto so it matches the Windows pin and does not link libsodium. Qualified on Ubuntu 26.04 x86_64 with bun test ./server ./scripts (92 pass, 13 skip, 0 fail). Does not replace the Windows artifact in wormdb.lock.json."
+  "notes": "Linux candidate built with std.crypto so it matches the Windows pin and does not link libsodium. Exports wormdb_get_meta and wormdb_scan_prefix; wormdb_checkpoint_sync (wormdb PR #103 commit 3a298e2) is listed as optional and probed non-throwingly via probeWormDbCapabilities until all platform pins bump together. Qualified on Ubuntu 26.04 x86_64 with bun test ./server ./scripts (92 pass, 13 skip, 0 fail). Does not replace the Windows artifact in wormdb.lock.json."
 }

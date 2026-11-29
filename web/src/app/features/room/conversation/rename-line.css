@@ -1,0 +1,22 @@
+:host {
+  display: block;
+}
+
+.mr-rename-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  padding-block: var(--space-2);
+  font-size: var(--text-meta);
+}
+
+.mr-rename-line__text {
+  overflow-wrap: anywhere;
+}
+
+.mr-rename-line__time {
+  font-size: var(--text-micro);
+}

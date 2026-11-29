@@ -1,0 +1,137 @@
+@let item = task();
+@let tw = t().thisWork;
+
+<article class="mr-task-detail" [attr.aria-labelledby]="'work-title-' + item.id">
+  <h3 [attr.id]="'work-title-' + item.id" class="mr-task-detail__title">{{ item.title }}</h3>
+
+  <p class="mr-task-detail__meta">
+    <span class="mr-task-detail__updated">
+      {{ tw.updatedBy.split('{ago}')[0] }}<time mrTimeAgo [at]="updatedAtMs()" cadence="halfMinute"></time>{{ tw.updatedBy.split('{ago}')[1]?.replace('{name}', updatedActorName()) }}
+    </span>
+  </p>
+
+  <div class="mr-task-detail__status">
+    <mr-segmented-toggle
+      [options]="statusOptions()"
+      [(value)]="toggleStatus"
+      (valueChange)="onSelectStatus($event)"
+      [ariaLabel]="tw.moveTaskToolbar"
+      [groupLabel]="tw.moveTaskGroup"
+      [busy]="pendingStatus() !== null"
+      [compact]="true"
+    />
+    @if (statusError(); as error) {
+      <p mrNotice tone="error" live="alert" class="mr-task-detail__error">{{ error }}</p>
+    }
+  </div>
+
+  <dl mrFacts class="mr-task-detail__facts">
+    <div>
+      <dt>{{ tw.facts.owner }}</dt>
+      <dd>
+        @if (ownerView(); as owner) {
+          <span class="mr-task-detail__person">
+            <mr-avatar [member]="owner.avatar" size="xs" />
+            <span>{{ owner.name }}</span>
+          </span>
+        } @else {
+          <span class="mr-task-detail__none">{{ tw.unassigned }}</span>
+        }
+      </dd>
+    </div>
+
+    <div>
+      <dt>{{ tw.facts.createdBy }}</dt>
+      <dd>
+        <span class="mr-task-detail__person">
+          <mr-avatar [member]="creatorView().avatar" size="xs" />
+          <span>{{ creatorView().name }}</span>
+        </span>
+      </dd>
+    </div>
+
+    @if (assignerView(); as assigner) {
+      <div>
+        <dt>{{ tw.facts.assignedBy }}</dt>
+        <dd>
+          <span class="mr-task-detail__person">
+            <mr-avatar [member]="assigner.avatar" size="xs" />
+            <span>{{ assigner.name }}</span>
+          </span>
+        </dd>
+      </div>
+    }
+
+    @if (createdAtMs(); as createdAt) {
+      <div>
+        <dt>{{ tw.facts.created }}</dt>
+        <dd><time mrTimeAgo [at]="createdAt" cadence="halfMinute"></time></dd>
+      </div>
+    }
+
+    @if (item.issue; as issue) {
+      <div class="mr-task-detail__wide-fact">
+        <dt>{{ tw.facts.linked }}</dt>
+        <dd><mr-issue-chip [link]="issue" /></dd>
+      </div>
+    }
+
+    @if (sourceDecision(); as decision) {
+      <div class="mr-task-detail__wide-fact">
+        <dt>{{ tw.facts.decidedIn }}</dt>
+        <dd>
+          <button
+            type="button"
+            class="mr-task-detail__link mr-focus-ring"
+            (click)="openSourceDecision()"
+          >
+            <mr-work-glyph kind="decision" [size]="14" />
+            <span>{{ decision.question }}</span>
+          </button>
+        </dd>
+      </div>
+    }
+  </dl>
+
+  @if (item.notes) {
+    <section class="mr-task-detail__section" [attr.aria-labelledby]="'work-notes-' + item.id">
+      <h4 [attr.id]="'work-notes-' + item.id">{{ tw.notesHeading }}</h4>
+      <p class="mr-task-detail__notes">{{ item.notes }}</p>
+    </section>
+  }
+
+  <mr-work-thread
+    [threadId]="threadId()"
+    [disabled]="disabled()"
+    [avatarUrls]="avatarUrls()"
+  />
+
+  <section class="mr-task-detail__section" [attr.aria-labelledby]="'work-history-' + item.id">
+    <h4 [attr.id]="'work-history-' + item.id">
+      {{ tw.historyHeading }}
+      <span class="mr-tabular">{{ historyRows().length }}</span>
+    </h4>
+    @if (historyRows().length > 0) {
+      <ol mrHistoryRail class="mr-task-detail__history">
+        @for (entry of historyRows(); track entry.id) {
+          <li>
+            <span class="mr-task-detail__history-avatar">
+              <mr-avatar [member]="entry.avatar" size="xs" />
+            </span>
+            <p class="mr-task-detail__history-copy">{{ entry.description }}</p>
+            <time mrTimeAgo [at]="entry.at" cadence="halfMinute" class="mr-task-detail__history-time"></time>
+          </li>
+        }
+      </ol>
+    } @else {
+      <p class="mr-task-detail__quiet">{{ tw.historyCompacted }}</p>
+    }
+  </section>
+
+  <div class="mr-task-detail__actions">
+    <button mrButton variant="secondary" type="button" (click)="showOnBoard.emit(item.id)">
+      <mr-work-glyph kind="board" />
+      <span>{{ tw.showOnTaskBoard }}</span>
+    </button>
+  </div>
+</article>

@@ -1,0 +1,194 @@
+import { DOCUMENT } from '@angular/common';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { joinLink } from '@domain/browser/desktop-join';
+import { Copy } from '../../../platform/i18n/copy';
+import { LayoutState } from '../../../platform/layout-state';
+import { SidePanelStore } from '../../../state/prefs/side-panel-store';
+import { Button } from '../../../ui/button/button';
+import { Icon } from '../../../ui/icon/icon';
+import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
+
+@Component({
+  selector: 'mr-room-header',
+  imports: [RouterLink, Button, Icon, RoomActionsMenu],
+  templateUrl: './room-header.html',
+  styleUrl: './room-header.css',
+  host: {
+    class: 'mr-room-header',
+    '[class.is-compact]': 'compact()',
+  },
+})
+export class RoomHeader {
+  private readonly doc = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
+  private readonly copy = inject(Copy);
+  private readonly layout = inject(LayoutState);
+  protected readonly sidePanel = inject(SidePanelStore);
+
+  protected readonly text = this.copy.select('room');
+
+  private readonly decisionsBtn = viewChild<ElementRef<HTMLButtonElement>>('decisionsBtn');
+  private readonly tasksBtn = viewChild<ElementRef<HTMLButtonElement>>('tasksBtn');
+  private readonly detailsBtn = viewChild<ElementRef<HTMLButtonElement>>('detailsBtn');
+
+  readonly roomId = input.required<string>();
+  readonly title = input<string>('');
+  readonly peopleCount = input<number>(0);
+  readonly agentsCount = input<number>(0);
+  readonly workingCount = input<number>(0);
+  readonly historyForNewcomers = input<boolean>(false);
+  readonly openDecisions = input<number>(0);
+  readonly openTasks = input<number>(0);
+  readonly isLocal = input<boolean>(false);
+  readonly appPaired = input<boolean>(false);
+  readonly desktopPairingActive = input<boolean>(false);
+
+  readonly inviteRequested = output<'person' | 'phone'>();
+  readonly meshRequested = output();
+
+  /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */
+  protected readonly compact = this.layout.compact;
+
+  protected readonly decisionsOpen = computed(
+    () => this.sidePanel.kind() === 'decisions'
+  );
+  protected readonly workOpen = computed(() => this.sidePanel.kind() === 'work');
+  protected readonly tasksOpen = computed(() => this.sidePanel.kind() === 'tasks');
+  protected readonly detailsOpen = computed(
+    () => this.sidePanel.kind() === 'details'
+  );
+
+  protected readonly appJoinHref = computed(() =>
+    joinLink(this.doc.location.origin, this.roomId())
+  );
+
+  protected readonly fullSubtitle = computed(() => {
+    const h = this.text().header;
+    const people = this.copy.plural(h.peopleCount, this.peopleCount());
+    const agents = this.agentsCount();
+    const base =
+      agents > 0
+        ? `${people} + ${this.copy.plural(h.agentsCount, agents)} ${h.inThisRoom}`
+        : `${people} ${h.inThisRoom}`;
+    const working = this.workingCount();
+    const workingPart =
+      working > 0
+        ? ` \u00b7 ${this.copy.format(h.workingCount, { n: working })}`
+        : '';
+    const historyPart = this.historyForNewcomers()
+      ? ` \u00b7 ${h.historyNewcomersOn}`
+      : '';
+    return `${base}${workingPart}${historyPart}`;
+  });
+
+  protected readonly shortSubtitle = computed(() => {
+    const h = this.text().header;
+    const people = this.copy.plural(h.peopleCount, this.peopleCount());
+    const agents = this.agentsCount();
+    const agentsPart =
+      agents > 0 ? ` \u00b7 ${this.copy.plural(h.agentsCount, agents)}` : '';
+    const working = this.workingCount();
+    const workingPart =
+      working > 0
+        ? ` \u00b7 ${this.copy.format(h.workingCount, { n: working })}`
+        : '';
+    const historyPart = this.historyForNewcomers()
+      ? ` \u00b7 ${h.historyOnShort}`
+      : '';
+    return `${people}${agentsPart}${workingPart}${historyPart}`;
+  });
+
+  private wasPanelOpen = false;
+  private lastOpener: string | undefined;
+
+  constructor() {
+    effect(() => {
+      const panel = this.sidePanel.panel();
+      const open = panel.kind !== 'none';
+      if (open) {
+        this.lastOpener = panel.opener;
+      } else if (this.wasPanelOpen && this.lastOpener) {
+        const target = this.lastOpener;
+        this.lastOpener = undefined;
+        afterNextRender(() => {
+          if (target === 'decisions') {
+            this.decisionsBtn()?.nativeElement.focus({ preventScroll: true });
+          } else if (target === 'tasks') {
+            this.tasksBtn()?.nativeElement.focus({ preventScroll: true });
+          } else if (target === 'details') {
+            this.detailsBtn()?.nativeElement.focus({ preventScroll: true });
+          }
+        }, { injector: this.injector });
+      }
+      this.wasPanelOpen = open;
+    });
+  }
+
+  protected toggleDecisions(): void {
+    if (this.decisionsOpen()) {
+      this.sidePanel.close();
+      return;
+    }
+    this.sidePanel.openDecisions('decisions');
+  }
+
+  protected toggleTasks(): void {
+    if (this.tasksOpen()) {
+      this.sidePanel.close();
+      return;
+    }
+    this.sidePanel.openTasks('tasks');
+  }
+
+  protected toggleDetails(): void {
+    if (this.detailsOpen()) {
+      this.sidePanel.close();
+      return;
+    }
+    this.sidePanel.openDetails('members', 'details');
+  }
+
+  protected toggleWork(): void {
+    if (this.workOpen()) {
+      this.sidePanel.close();
+      return;
+    }
+    this.sidePanel.openWork(undefined, 'work');
+  }
+
+  protected openDesktopPairing(): void {
+    this.sidePanel.openDetails('you', 'details');
+  }
+
+  protected onMenuAction(action: RoomMenuAction): void {
+    if (action === 'invite') {
+      this.inviteRequested.emit('person');
+    } else if (action === 'phone') {
+      this.inviteRequested.emit('phone');
+    } else if (action === 'work') {
+      this.toggleWork();
+    } else if (action === 'decisions') {
+      this.toggleDecisions();
+    } else if (action === 'tasks') {
+      this.toggleTasks();
+    } else if (action === 'details') {
+      this.toggleDetails();
+    } else if (action === 'mesh') {
+      this.meshRequested.emit();
+    } else {
+      this.openDesktopPairing();
+    }
+  }
+}

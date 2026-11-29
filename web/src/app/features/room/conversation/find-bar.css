@@ -1,0 +1,61 @@
+:host {
+  display: block;
+}
+
+.mr-find-bar {
+  padding-block: var(--space-2);
+  padding-inline: var(--room-gutter);
+  border-block-end: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+}
+
+.mr-find-bar__inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  inline-size: 100%;
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+}
+
+.mr-find-bar__icon {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.mr-find-bar__input {
+  flex: 1 1 auto;
+  min-inline-size: 8rem;
+  max-inline-size: 26rem;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-3);
+  appearance: none;
+}
+
+.mr-find-bar__input:focus-visible {
+  border-color: var(--color-border-field);
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+.mr-find-bar__count {
+  margin-inline-start: var(--space-1);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+}
+
+.mr-find-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
+
+@media (max-width: 760px) {
+  .mr-find-bar {
+    padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+      max(var(--space-5), env(safe-area-inset-right, 0px));
+  }
+}

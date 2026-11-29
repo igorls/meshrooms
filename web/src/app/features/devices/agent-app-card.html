@@ -1,0 +1,81 @@
+@let copy = t();
+@let entry = app();
+<article class="mr-card mr-stack" [attr.aria-labelledby]="'mr-app-' + entry.id">
+  <header class="mr-agent-app__head">
+    <div class="mr-row">
+      <div class="mr-agent-app__glyph" aria-hidden="true">{{ glyph() }}</div>
+      <div class="mr-stack-tight">
+        <h3 class="mr-agent-app__title" [id]="'mr-app-' + entry.id">{{ entry.label }}</h3>
+        <span class="mr-muted">{{ subtitle() }}</span>
+      </div>
+    </div>
+    <span class="mr-pill" [class.mr-pill--ready]="isDetected() && entry.enabled">
+      {{ statusLabel() }}
+    </span>
+  </header>
+
+  <p class="mr-muted">{{ entry.description }}</p>
+
+  <dl mrFacts>
+    <div>
+      <dt>{{ copy.localMachine.messagesArriveLabel }}</dt>
+      <dd>
+        @if (isDesktopCodex()) {
+          {{ copy.localMachine.desktopChatValue }}
+        } @else if (entry.id === 'codex') {
+          {{ copy.localMachine.cliWakeValue }}
+        } @else {
+          {{ entry.delivery }}
+        }
+      </dd>
+    </div>
+    <div>
+      <dt>{{ copy.localMachine.connectAgentLabel }}</dt>
+      <dd>{{ entry.setup }}</dd>
+    </div>
+  </dl>
+
+  @if (isDesktopCodex()) {
+    <p class="mr-muted">{{ copy.localMachine.desktopNote }}</p>
+  }
+
+  @if (isDesktopCodex() && !entry.desktop?.available && entry.desktop?.reason) {
+    <div mrNotice tone="warn" live="status">
+      <span>{{ entry.desktop?.reason }}</span>
+    </div>
+  }
+
+  @if (entry.scan?.detected && !entry.scan?.sessionsAvailable && entry.id !== 'exec') {
+    <div mrNotice tone="warn" live="status">
+      <span>{{ copy.machines.sessionsUnavailable }}</span>
+    </div>
+  }
+
+  <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+  <label
+    mrCheckboxRow
+    [checked]="entry.enabled"
+    [disabled]="busy()"
+    (checkedChange)="onToggleEnabled($event)"
+  >
+    <span>{{ enableAriaLabel() }}</span>
+  </label>
+
+  @if (entry.id === 'codex') {
+    <details mrDisclosure>
+      <summary>{{ copy.localMachine.deliveryOptionsTitle }}</summary>
+      <div class="mr-agent-app__disclosure-body mr-stack-tight">
+        <span class="mr-eyebrow">{{ copy.localMachine.deliveryModeLabel }}</span>
+        <mr-select
+          [options]="deliveryOptions()"
+          [value]="entry.codexDelivery ?? 'desktop'"
+          [ariaLabel]="copy.localMachine.deliveryModeLabel"
+          [disabled]="busy()"
+          size="compact"
+          (valueChange)="onCodexDeliveryChange($event)"
+        />
+        <p class="mr-muted">{{ copy.localMachine.deliveryModeHint }}</p>
+      </div>
+    </details>
+  }
+</article>

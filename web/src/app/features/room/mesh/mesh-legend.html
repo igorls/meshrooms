@@ -1,0 +1,12 @@
+<ul class="mr-mesh-legend" [attr.aria-label]="t().legendLabel">
+  @for (entry of entries(); track entry.path) {
+    <li [class]="'mr-mesh-legend__item is-' + entry.path">
+      <span class="mr-mesh-legend__swatch" aria-hidden="true"></span>
+      <span>{{ entry.label }}</span>
+    </li>
+  } @empty {
+    <li class="mr-mesh-legend__empty">
+      {{ !hasOthers() ? t().nobodyElse : t().checkingConnections }}
+    </li>
+  }
+</ul>

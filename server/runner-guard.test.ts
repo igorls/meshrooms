@@ -129,3 +129,57 @@ test('doctor lists, and only with --reap stops the orphans: never a managed runn
   const none = await doctorCommand({ '--room': crypto.randomUUID() }, deps({ ps: () => table }) as never) as { runners: unknown[] };
   expect(none.runners).toEqual([]);
 });
+
+test('R2-B6: findRunners, isRunnerCommand, and doctor match runners spawned with --no-vfs and --vfs flags', async () => {
+  const noVfsPs = [
+    `  101     1 ${BUN} --no-env-file ${SCRIPT} run --room ${room} --no-vfs`,
+    `  202    53 ${BUN} --no-env-file ${SCRIPT} run --room ${room} --vfs`,
+    `  303    53 ${BUN} ${SCRIPT} run --room ${room} --parent 77 --no-vfs`,
+    `  404    53 ${BUN} ${SCRIPT} run --room ${room} --no-vfs --parent 88`,
+    `  505     1 ${BUN} --no-env-file ${SCRIPT} watch-run --room ${room}`,
+  ].join('\n');
+  const table = parsePsTable(noVfsPs);
+  expect(table).toHaveLength(5);
+  const found = findRunners(table, isRunnerCommand, new Set([101]));
+  expect(found.map(r => [r.pid, r.status])).toEqual([
+    [101, 'managed'],
+    [202, 'orphan'],
+    [303, 'orphan'],
+    [404, 'orphan'],
+  ]);
+  expect(isRunnerCommand(`${BUN} --no-env-file ${SCRIPT} person-run --room ${room} --no-vfs`, room, 'person-run')).toBe(true);
+  expect(isRunnerCommand(`${BUN} --no-env-file ${SCRIPT} person-run --room ${room} --vfs`, room, 'person-run')).toBe(true);
+
+  const s = setup();
+  writeFileSync(join(s.roomDir, 'runner.pid'), String(process.pid));
+  const managedTable = noVfsPs.replace('  101 ', `  ${process.pid} `);
+  const killed: number[] = [];
+  const listed = await doctorCommand({}, {
+    ps: () => managedTable,
+    homes: () => [join(s.base, 'home')],
+    registryDir: s.registryDir,
+    env: () => undefined,
+    self: [process.pid],
+    inspect: (pid: number) => ({ command: `${BUN} --no-env-file ${SCRIPT} run --room ${room} --no-vfs`, started: String(pid) }),
+    kill: (pid: number, same: () => boolean) => { if (!same()) return false; killed.push(pid); return true; },
+  } as never) as { runners: { pid: number; status: string }[]; orphans: number };
+  expect(listed.runners.map(r => [r.pid, r.status])).toEqual([
+    [process.pid, 'managed'],
+    [202, 'orphan'],
+    [303, 'orphan'],
+    [404, 'orphan'],
+  ]);
+  expect(listed.orphans).toBe(3);
+
+  const reaped = await doctorCommand({ '--reap': 'true' }, {
+    ps: () => managedTable,
+    homes: () => [join(s.base, 'home')],
+    registryDir: s.registryDir,
+    env: () => undefined,
+    self: [process.pid],
+    inspect: (pid: number) => ({ command: `${BUN} --no-env-file ${SCRIPT} run --room ${room} --no-vfs`, started: String(pid) }),
+    kill: (pid: number, same: () => boolean) => { if (!same()) return false; killed.push(pid); return true; },
+  } as never) as { reaped: number };
+  expect(killed).toEqual([202, 303, 404]);
+  expect(reaped.reaped).toBe(3);
+});

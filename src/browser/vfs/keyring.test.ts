@@ -20,6 +20,7 @@ import {
   VFS_GRANT_WRAP_DOMAIN,
   VFS_KEY_COMMIT_DOMAIN,
   VFS_KEY_GRANT_SIG_DOMAIN,
+  VFS_KEY_PACKET_MAX_BYTES,
   VFS_KEY_WRAP_SIG_DOMAIN,
   VfsError,
   VfsObjKind,
@@ -38,13 +39,16 @@ import {
 } from './envelope';
 import {
   VfsKeyring,
+  computeRevocationPrefixCidDigest,
   computeVfsKeyCommit,
   hashEpochHeaderBody,
+  isRecordAllowedByRevocationCutoff,
   openEpochRecordFromStorage,
   sealEpochRecordForStorage,
   verifyKeyEpochHeader,
   type VfsKeyWrapChunk,
   type VfsKeyWrapChunkBody,
+  type VfsRevocationCutoff,
 } from './keyring';
 
 const ROOM_ID = '11111111-1111-4111-8111-111111111111';
@@ -754,5 +758,285 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     // Issuing a key grant to removed Eve even with rosterV2 MUST also fail!
     await expectVfsError(aliceKr.createKeyGrant({ recipient: eveEntry, roster: rosterV2 }), 'VFS_EPOCH_UNAUTHORIZED');
+  });
+
+  test('H1: signs, verifies, persists, and queries per-device revocationCutoffs in VfsKeyEpochHeaderBody', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const alice = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const eve = await makePeer({ memberId: 'eeee5555-5555-4555-8555-555555555555' });
+    const bob = await makePeer({ memberId: 'cccc3333-3333-4333-8333-333333333333' });
+
+    const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve] });
+    const hostKr = makeKeyring(host);
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
+    await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
+
+    // Non-revocation header omits revocationCutoffs completely
+    expect(ep1.header.body.revocationCutoffs).toBeUndefined();
+    expect(hostKr.getRevocationCutoff(eve.id)).toBeUndefined();
+
+    // Rotate to epoch 2 revoking Eve with signed revocation cutoff { seq: 12, lamport: 44 }
+    const rosterV2 = await buildSignedRoster({
+      version: 2,
+      prev: rosterV1,
+      host,
+      peers: [host, alice, bob],
+      removed: [{ id: eve.id, at: 1_750_000_020_000, revoked: true }],
+    });
+    const ep2 = await hostKr.rotateEpoch(rosterV2, {
+      revocationCutoffs: {
+        [eve.id]: { seq: 12, lamport: 44 },
+      },
+    });
+    expect(ep2.header.body.revocationCutoffs).toEqual({ [eve.id]: { seq: 12, lamport: 44 } });
+
+    // Tampering with revocationCutoffs invalidates the host signature!
+    const tamperedHeader = {
+      ...ep2.header,
+      body: {
+        ...ep2.header.body,
+        revocationCutoffs: { [eve.id]: { seq: 999, lamport: 44 } },
+      },
+    };
+    await expectVfsError(
+      aliceKr.acceptEpochBroadcast({ header: tamperedHeader, wrapChunks: ep2.wrapChunks, roster: rosterV2 }),
+      'VFS_INVALID_SIGNATURE',
+    );
+
+    // Authentic header installs cleanly and exposes cutoff on host, peer, and delegated grant recipient!
+    await aliceKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: rosterV2 });
+    expect(aliceKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
+    expect(aliceKr.getAllRevocationCutoffs()).toEqual({ [eve.id]: { epoch: 2, seq: 12, lamport: 44 } });
+
+    const bobKr = makeKeyring(bob, host.id.slice(0, 16));
+    const bobEntry = await toRosterEntry(bob);
+    const grants = await aliceKr.createKeyGrantPackets({ recipient: bobEntry, roster: rosterV2 });
+    for (const g of grants) {
+      await bobKr.acceptKeyGrant({ grant: g, roster: rosterV2 });
+    }
+    expect(bobKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
+
+    // Later epoch cannot loosen an earlier revocation cutoff (earliest epoch & min bounds win!)
+    const rosterV3 = await buildSignedRoster({
+      version: 3,
+      prev: rosterV2,
+      host,
+      peers: [host, alice, bob],
+      removed: [{ id: eve.id, at: 1_750_000_020_000, revoked: true }],
+    });
+    const ep3 = await hostKr.rotateEpoch(rosterV3, {
+      revocationCutoffs: { [eve.id]: { seq: 50, lamport: 100 } },
+    });
+    await aliceKr.acceptEpochBroadcast({ header: ep3.header, wrapChunks: ep3.wrapChunks, roster: rosterV3 });
+    expect(aliceKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
+
+    // Persists & re-verifies cleanly across K_device_seal storage round-trip
+    const sealKey = await deriveVfsDeviceSealKey(alice.encKeys.privateKey, { roomId: ROOM_ID, deviceId: alice.id });
+    const sealed2 = await sealEpochRecordForStorage(ROOM_ID, aliceKr.getRecord(2)!, sealKey);
+    const opened2 = await openEpochRecordFromStorage(ROOM_ID, 2, sealed2.bytes, sealKey);
+    const hydratedKr = makeKeyring(alice, host.id.slice(0, 16));
+    await hydratedKr.hydrate([opened2]);
+    expect(hydratedKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
+  });
+
+  test('H4: createKeyGrantPackets splits 35+ epochs into <= 18KB packets accepted in forward & reverse order + sync state persistence', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const alice = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const newcomerFwd = await makePeer({ memberId: 'cccc3333-3333-4333-8333-333333333333' });
+    const newcomerRev = await makePeer({ memberId: 'dddd4444-4444-4444-8444-444444444444' });
+
+    const rosterV1 = await buildSignedRoster({
+      version: 1,
+      host,
+      peers: [host, alice, newcomerFwd, newcomerRev],
+    });
+    const hostKr = makeKeyring(host);
+    await hostKr.bootstrapEpoch1(rosterV1);
+
+    // Mint 35 total epochs (1..35) so a single VfsKeyGrantPacket would exceed 18,000 bytes!
+    for (let ep = 2; ep <= 35; ep++) {
+      await hostKr.rotateEpoch(rosterV1);
+    }
+    expect(hostKr.activeEpoch).toBe(35);
+
+    const fwdEntry = await toRosterEntry(newcomerFwd);
+    const revEntry = await toRosterEntry(newcomerRev);
+
+    const fwdPackets = await hostKr.createKeyGrantPackets({ recipient: fwdEntry, roster: rosterV1 });
+    expect(fwdPackets.length).toBeGreaterThanOrEqual(2);
+
+    const grantedEpochs: number[] = [];
+    for (const pkt of fwdPackets) {
+      const wireBytes = utf8Bytes(
+        JSON.stringify({ kind: 'vfs-key-grant', v: 1, roomId: ROOM_ID, grant: pkt }),
+      ).byteLength;
+      expect(wireBytes).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+      grantedEpochs.push(...pkt.body.entries.map(e => e.header.body.epoch));
+    }
+    expect(grantedEpochs).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
+
+    // Forward-order installation recovers all 35 epoch keys cleanly
+    const fwdKr = makeKeyring(newcomerFwd, host.id.slice(0, 16));
+    for (const pkt of fwdPackets) {
+      await fwdKr.acceptKeyGrant({ grant: pkt, roster: rosterV1 });
+    }
+    expect(fwdKr.listEpochs().length).toBe(35);
+    expect(fwdKr.activeEpoch).toBe(35);
+    for (let ep = 1; ep <= 35; ep++) {
+      expect(constantTimeEqual(fwdKr.getKey(ep)!, hostKr.getKey(ep)!)).toBe(true);
+    }
+
+    // Reverse-order installation also chains and recovers all 35 epoch keys cleanly!
+    const revPackets = await hostKr.createKeyGrantPackets({ recipient: revEntry, roster: rosterV1 });
+    expect(revPackets.length).toBeGreaterThanOrEqual(2);
+    const revKr = makeKeyring(newcomerRev, host.id.slice(0, 16));
+    for (const pkt of [...revPackets].reverse()) {
+      await revKr.acceptKeyGrant({ grant: pkt, roster: rosterV1 });
+    }
+    expect(revKr.listEpochs().length).toBe(35);
+    expect(revKr.activeEpoch).toBe(35);
+    for (let ep = 1; ep <= 35; ep++) {
+      expect(constantTimeEqual(revKr.getKey(ep)!, hostKr.getKey(ep)!)).toBe(true);
+    }
+
+    // Keyring sync-state persistence helpers (rotatedRevokedIds & grantedDevices)
+    const revokedDev = 'e'.repeat(64);
+    hostKr.markRevokedRotated([revokedDev]);
+    expect(hostKr.hasRotatedRevoked(revokedDev)).toBe(true);
+    expect(hostKr.needsKeyGrant(fwdEntry.id, 1)).toBe(true);
+    hostKr.markDeviceGranted(fwdEntry.id, 35, 1);
+    expect(hostKr.needsKeyGrant(fwdEntry.id, 1)).toBe(false);
+    expect(hostKr.needsKeyGrant(fwdEntry.id, 2)).toBe(true); // encVersion rotated!
+    expect(hostKr.needsKeyGrant(fwdEntry.id, 1, 36)).toBe(true); // newer epoch!
+
+    const exported = hostKr.exportSyncState();
+    expect(exported.rotatedRevokedIds).toEqual([revokedDev]);
+    expect(exported.grantedDevices[fwdEntry.id]).toEqual({ epoch: 35, encVersion: 1 });
+
+    const reloadedKr = makeKeyring(host);
+    reloadedKr.importSyncState(exported);
+    expect(reloadedKr.hasRotatedRevoked(revokedDev)).toBe(true);
+    expect(reloadedKr.getGrantedDevice(fwdEntry.id)).toEqual({ epoch: 35, encVersion: 1 });
+    await expectVfsError(() => reloadedKr.importSyncState({ rotatedRevokedIds: ['not-hex'] }), 'VFS_INVALID_ENVELOPE');
+  });
+
+  test('R2-B3 & R2-B5: CID-committed revocation cutoffs block seq-hole/equivocation writes and scale > 128 cumulative revoked devices', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const alice = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const eve = await makePeer({ memberId: 'eeee5555-5555-4555-8555-555555555555' });
+    const frank = await makePeer({ memberId: 'ffff6666-6666-4666-8666-666666666666' });
+
+    const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve, frank] });
+    const hostKr = makeKeyring(host);
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
+    await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
+
+    // 1. R2-B3 Exact CID allowlist mode (<= 128 ops): Eve pushed seq 1 and seq 5 (holes at seq 2, 3, 4!)
+    const cidSeq1 = '1'.repeat(64);
+    const cidSeq5 = '5'.repeat(64);
+    const forgedHoleCid = '2'.repeat(64);
+    const forgedEquivCid = '9'.repeat(64);
+
+    // Also test digest mode (> 128 ops) for Frank with contiguous prefix 1..150 + extraCids at seq 152
+    const frankPrefixCids = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(64, 'a'));
+    const frankDigest = await computeRevocationPrefixCidDigest(frankPrefixCids);
+    const frankDigestReversed = await computeRevocationPrefixCidDigest([...frankPrefixCids].reverse());
+    expect(frankDigest).toBe(frankDigestReversed);
+    const frankExtraCid = 'f'.repeat(64);
+    const frankForgedExtraCid = 'e'.repeat(64);
+
+    const rosterV2 = await buildSignedRoster({
+      version: 2,
+      prev: rosterV1,
+      host,
+      peers: [host, alice],
+      removed: [
+        { id: eve.id, at: 1_750_000_020_000, revoked: true },
+        { id: frank.id, at: 1_750_000_020_000, revoked: true },
+      ],
+    });
+    const ep2 = await hostKr.rotateEpoch(rosterV2, {
+      revocationCutoffs: {
+        [eve.id]: { seq: 1, lamport: 10, exactCids: [cidSeq5, cidSeq1] }, // unsorted input -> normalized sorted!
+        [frank.id]: { seq: 150, lamport: 200, contiguousCidDigest: frankDigest, extraCids: [frankExtraCid] },
+      },
+    });
+    await aliceKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: rosterV2 });
+
+    const eveCutoff = aliceKr.getRevocationCutoff(eve.id)!;
+    expect(eveCutoff).toEqual({ epoch: 2, seq: 1, lamport: 10, exactCids: [cidSeq1, cidSeq5] });
+
+    // Exact allowlist allows cidSeq1 & cidSeq5, BLOCKS unused seq hole (seq 2), BLOCKS equivocation at seq 5, BLOCKS epoch >= 2 & lamport > 10!
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 1, seq: 1, lamport: 2, cid: cidSeq1 })).toBe(true);
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 1, seq: 5, lamport: 10, cid: cidSeq5 })).toBe(true);
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 1, seq: 2, lamport: 3, cid: forgedHoleCid })).toBe(false);
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 1, seq: 5, lamport: 10, cid: forgedEquivCid })).toBe(false);
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 2, seq: 1, lamport: 2, cid: cidSeq1 })).toBe(false);
+    expect(isRecordAllowedByRevocationCutoff(eveCutoff, { epoch: 1, seq: 1, lamport: 11, cid: cidSeq1 })).toBe(false);
+
+    // Digest mode allows 1..150 provisionally & exact extraCids for seq > 150, blocks unapproved seq > 150
+    const frankCutoff = aliceKr.getRevocationCutoff(frank.id)!;
+    expect(frankCutoff).toEqual({
+      epoch: 2,
+      seq: 150,
+      lamport: 200,
+      contiguousCidDigest: frankDigest,
+      extraCids: [frankExtraCid],
+    });
+    expect(isRecordAllowedByRevocationCutoff(frankCutoff, { epoch: 1, seq: 42, lamport: 100, cid: frankPrefixCids[41]! })).toBe(true);
+    expect(isRecordAllowedByRevocationCutoff(frankCutoff, { epoch: 1, seq: 152, lamport: 200, cid: frankExtraCid })).toBe(true);
+    expect(isRecordAllowedByRevocationCutoff(frankCutoff, { epoch: 1, seq: 152, lamport: 200, cid: frankForgedExtraCid })).toBe(false);
+    expect(isRecordAllowedByRevocationCutoff(frankCutoff, { epoch: 2, seq: 42, lamport: 100, cid: frankPrefixCids[41]! })).toBe(false);
+
+    // Reject mutually exclusive exactCids + contiguousCidDigest and > 128 exactCids
+    await expectVfsError(
+      hostKr.rotateEpoch(rosterV2, {
+        revocationCutoffs: {
+          ['d'.repeat(64)]: { seq: 1, lamport: 1, exactCids: [cidSeq1], contiguousCidDigest: frankDigest },
+        },
+      }),
+      'VFS_INVALID_ENVELOPE',
+    );
+    await expectVfsError(
+      hostKr.rotateEpoch(rosterV2, {
+        revocationCutoffs: {
+          ['d'.repeat(64)]: {
+            seq: 129,
+            lamport: 129,
+            exactCids: Array.from({ length: 129 }, (_, i) => i.toString(16).padStart(64, '0')),
+          },
+        },
+      }),
+      'VFS_LIMIT_EXCEEDED',
+    );
+
+    // 2. R2-B5: > 128 cumulative revoked devices across epochs (80 in Epoch 3 + 80 in Epoch 4 = 162 total!)
+    const batch1: Record<string, VfsRevocationCutoff> = {};
+    const batch2: Record<string, VfsRevocationCutoff> = {};
+    for (let i = 0; i < 80; i++) {
+      batch1[`1${i.toString(16).padStart(63, '0')}`] = { seq: 0, lamport: 0, exactCids: [] };
+      batch2[`2${i.toString(16).padStart(63, '0')}`] = { seq: 1, lamport: 5, exactCids: [i.toString(16).padStart(64, 'c')] };
+    }
+    const ep3 = await hostKr.rotateEpoch(rosterV2, { revocationCutoffs: batch1 });
+    await aliceKr.acceptEpochBroadcast({ header: ep3.header, wrapChunks: ep3.wrapChunks, roster: rosterV2 });
+    const ep4 = await hostKr.rotateEpoch(rosterV2, { revocationCutoffs: batch2 });
+    await aliceKr.acceptEpochBroadcast({ header: ep4.header, wrapChunks: ep4.wrapChunks, roster: rosterV2 });
+
+    const allCutoffs = aliceKr.getAllRevocationCutoffs();
+    expect(Object.keys(allCutoffs).length).toBe(162); // eve + frank + 80 + 80!
+    expect(aliceKr.getRevocationCutoff(`1${(0).toString(16).padStart(63, '0')}`)).toEqual({
+      epoch: 3,
+      seq: 0,
+      lamport: 0,
+      exactCids: [],
+    });
+    expect(aliceKr.getRevocationCutoff(`2${(79).toString(16).padStart(63, '0')}`)).toEqual({
+      epoch: 4,
+      seq: 1,
+      lamport: 5,
+      exactCids: [(79).toString(16).padStart(64, 'c')],
+    });
   });
 });

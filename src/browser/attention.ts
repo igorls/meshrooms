@@ -18,14 +18,14 @@ export const DECISION_WINDOW_MS = 3 * 24 * 60 * 60_000;
 /** How many seen marks a room keeps: enough for a busy day, small enough for localStorage. */
 export const MAX_SEEN = 300;
 
-export type AttentionMessage = { id: string; memberId: string; text: string; at: number; replyTo?: string; retracted?: boolean };
+export type AttentionMessage = { id: string; memberId: string; text: string; at: number; replyTo?: string; threadId?: string; surface?: string; retracted?: boolean };
 type Viewer = { memberId: string; participants: Pick<Participant, 'id' | 'name' | 'role'>[] };
 export type MessagesInput = Viewer & {
   /** In arrival order, as the room stores them; one copy per id (the canonical one). */
   messages: AttentionMessage[];
   reactions: { messageId: string; memberIds: string[] }[];
 };
-export type ForYou = { id: string; memberId: string; how: 'mention' | 'reply'; at: number };
+export type ForYou = { id: string; memberId: string; how: 'mention' | 'reply' | 'needs-human'; at: number; threadId?: string };
 export type WindowInput = Viewer & { decisions: Decision[]; tasks: Task[]; seen: ReadonlySet<string>; now: number };
 export type AttentionInput = MessagesInput & WindowInput;
 export type Attention = {
@@ -47,16 +47,41 @@ export const decisionMark = (decision: Pick<Decision, 'key'>) => `decision:${dec
  */
 export function messagesForYou({ memberId, participants, messages, reactions }: MessagesInput): ForYou[] {
   const authorOf = new Map(messages.map(m => [m.id, m.memberId]));
+  const roleOf = new Map(participants.map(p => [p.id, p.role]));
+  const viewerIsHuman = roleOf.get(memberId) === 'human';
   const repliedTo = new Set<string>();
+  const lastHumanIndexByThread = new Map<string, number>();
+  const humanRepliedTo = new Set<string>();
   let lastOwn = -1;
-  messages.forEach((m, i) => { if (m.memberId === memberId) { lastOwn = i; if (m.replyTo) repliedTo.add(m.replyTo); } });
+  messages.forEach((m, i) => {
+    if (m.memberId === memberId) {
+      lastOwn = i;
+      if (m.replyTo) repliedTo.add(m.replyTo);
+    }
+    if (!m.retracted && roleOf.get(m.memberId) === 'human') {
+      if (m.threadId) lastHumanIndexByThread.set(m.threadId, i);
+      if (m.replyTo) humanRepliedTo.add(m.replyTo);
+    }
+  });
   const reacted = new Set(reactions.filter(r => r.memberIds.includes(memberId)).map(r => r.messageId));
   const forYou: ForYou[] = [];
-  for (let i = lastOwn + 1; i < messages.length; i++) {
+  for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (m.memberId === memberId || m.retracted || repliedTo.has(m.id) || reacted.has(m.id)) continue;
-    if (mentionedIds(m.text, participants, { broadcast: false }).includes(memberId)) forYou.push({ id: m.id, memberId: m.memberId, how: 'mention', at: m.at });
-    else if (m.replyTo && authorOf.get(m.replyTo) === memberId) forYou.push({ id: m.id, memberId: m.memberId, how: 'reply', at: m.at });
+    if (m.memberId === memberId || m.retracted || reacted.has(m.id)) continue;
+    const thread = m.threadId ? { threadId: m.threadId } : {};
+    if (viewerIsHuman && m.surface === 'needs-human' && m.threadId) {
+      const resolvedByHuman = (lastHumanIndexByThread.get(m.threadId) ?? -1) > i || humanRepliedTo.has(m.id);
+      if (!resolvedByHuman) {
+        forYou.push({ id: m.id, memberId: m.memberId, how: 'needs-human', at: m.at, threadId: m.threadId });
+        continue;
+      }
+    }
+    if (i <= lastOwn || repliedTo.has(m.id)) continue;
+    if (mentionedIds(m.text, participants, { broadcast: false }).includes(memberId)) {
+      forYou.push({ id: m.id, memberId: m.memberId, how: 'mention', at: m.at, ...thread });
+    } else if (m.replyTo && authorOf.get(m.replyTo) === memberId) {
+      forYou.push({ id: m.id, memberId: m.memberId, how: 'reply', at: m.at, ...thread });
+    }
   }
   return forYou;
 }

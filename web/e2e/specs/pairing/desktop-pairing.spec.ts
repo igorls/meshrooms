@@ -1,0 +1,43 @@
+import { expectAccessible } from '../../fixtures/a11y';
+import { attachGuards } from '../../fixtures/guards';
+import { expectNoHorizontalOverflow } from '../../fixtures/layout';
+import { expect, test } from '../../fixtures/test';
+import { PhonePairingPageObject } from '../../pages/phone.page';
+import { RoomDetailsPage } from '../../pages/room-details.page';
+import { RoomPageObject } from '../../pages/room.page';
+import { RoomsHomePage } from '../../pages/rooms-home.page';
+
+test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', () => {
+  test('renders pairing phrase, meshrooms://pair open hook, and [data-desktop-pairing-confirm]', async ({
+    page,
+    coordinator,
+  }) => {
+    const guards = await attachGuards(page, coordinator.origin);
+    const home = new RoomsHomePage(page);
+    const room = new RoomPageObject(page);
+    const details = new RoomDetailsPage(page);
+    const pairing = new PhonePairingPageObject(page);
+
+    try {
+      await home.goto(coordinator.origin);
+      await home.createRoom('Alice', 'Desktop Pairing Suite');
+
+      await room.openDetails();
+      await details.tab('You').click();
+      await details.root().locator('summary', { hasText: /Use the desktop app|Usar o aplicativo/i }).click();
+      const startBtn = pairing.desktopPairingRoot().getByRole('button', { name: /Use the desktop app|Usar aplicativo/i });
+      await startBtn.click();
+
+      await expect(pairing.desktopPairingRoot().locator('code.browser-pairing-phrase')).toBeVisible();
+      await expect(pairing.desktopPairingRoot().locator('a.browser-pairing-open')).toHaveAttribute(
+        'href',
+        /^meshrooms:\/\/pair/
+      );
+      await expect(pairing.desktopPairingRoot().locator('[data-desktop-pairing-confirm]')).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      await expectAccessible(page);
+    } finally {
+      await guards.assertClean();
+    }
+  });
+});

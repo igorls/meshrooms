@@ -1,3 +1,4 @@
+import { domainError, type DomainErrorCode } from './errors';
 import { base64, deviceId, encode } from './protocol';
 import {
   decryptRelayEnvelope,
@@ -19,7 +20,10 @@ export type Identity = {
 };
 
 /** Local saving failed (out of space, evicted or closed storage). The room shows it until a later save succeeds. */
-export class StorageError extends Error { override name = 'StorageError'; }
+export class StorageError extends Error {
+  override name = 'StorageError';
+  constructor(message: string, readonly code: DomainErrorCode = 'storage-write-failed') { super(message); }
+}
 type StorageListener = (problem: string | undefined) => void;
 const listeners = new Set<StorageListener>();
 let problem: string | undefined;
@@ -33,9 +37,9 @@ function report(next: string | undefined) {
   problem = next; for (const listener of listeners) listener(problem);
 }
 function failure(error: DOMException | null | undefined) {
-  return new StorageError(error?.name === 'QuotaExceededError'
-    ? 'This browser is out of space for Meshrooms: new messages and changes are not being saved here. Free some site storage.'
-    : 'Could not save in this browser. Free some site storage and retry.');
+  return error?.name === 'QuotaExceededError'
+    ? new StorageError('This browser is out of space for Meshrooms: new messages and changes are not being saved here. Free some site storage.', 'storage-quota-exceeded')
+    : new StorageError('Could not save in this browser. Free some site storage and retry.', 'storage-write-failed');
 }
 
 let database: Promise<IDBDatabase> | undefined;
@@ -54,8 +58,8 @@ function db() {
       handle.onversionchange = () => { handle.close(); forget(); };
       resolve(handle);
     };
-    open.onerror = () => { forget(); reject(new Error('Browser storage is unavailable. Allow site storage and reload.')); };
-    open.onblocked = () => { forget(); reject(new Error('Close other Meshrooms tabs and reload to update storage.')); };
+    open.onerror = () => { forget(); reject(domainError('storage-unavailable', 'Browser storage is unavailable. Allow site storage and reload.')); };
+    open.onblocked = () => { forget(); reject(domainError('storage-blocked', 'Close other Meshrooms tabs and reload to update storage.')); };
   });
   return database = opening;
 }
@@ -113,7 +117,10 @@ export async function readRecord<T>(key: string, valid: (value: unknown, entryKe
  */
 export type Fence = { key: string; epoch: number };
 /** A fenced write found that another owner holds the room now; nothing was written. */
-export class FenceError extends Error { override name = 'FenceError'; }
+export class FenceError extends Error {
+  override name = 'FenceError';
+  readonly code: DomainErrorCode = 'storage-fenced';
+}
 /** Several puts and deletes in one transaction; a failure is reported to onStorageProblem and rejects with StorageError. */
 async function save(puts: [string, unknown][], deletes: string[] = [], fence?: Fence) {
   let tx: IDBTransaction;
@@ -191,7 +198,7 @@ export function resetIdentityCache() {
 }
 export function identity(): Promise<Identity> {
   return current ||= (async () => {
-    if (!crypto.subtle || !navigator.locks) throw new Error('Open this room over HTTPS in a browser with Web Crypto and Web Locks support.');
+    if (!crypto.subtle || !navigator.locks) throw domainError('browser-capabilities-missing', 'Open this room over HTTPS in a browser with Web Crypto and Web Locks support.');
     return navigator.locks.request('meshrooms-identity', async () => {
       const existing = await read<BaseIdentity>('identity', isBaseIdentity);
       if (existing && hasEncIdentity(existing)) return existing;

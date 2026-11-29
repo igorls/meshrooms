@@ -1,0 +1,59 @@
+@let rm = t().roomDetails.members;
+
+@if (!open()) {
+  <button
+    mrButton
+    variant="text"
+    size="compact"
+    type="button"
+    [disabled]="disabled()"
+    [attr.aria-label]="buttonAriaLabel()"
+    (click)="beginRename()"
+  >
+    {{ rm.renameAgent }}
+  </button>
+} @else {
+  <form class="mr-agent-rename" (submit)="onSubmit($event)">
+    <label class="sr-only" [attr.for]="'agent-rename-input-' + member().id">{{ fieldLabel() }}</label>
+    <input
+      #nameInput
+      [attr.id]="'agent-rename-input-' + member().id"
+      class="mr-input mr-agent-rename__input"
+      type="text"
+      [value]="draft()"
+      [maxLength]="maxLen + 8"
+      [disabled]="disabled() || submitting()"
+      [attr.aria-invalid]="displayError() ? 'true' : null"
+      [attr.aria-describedby]="displayError() ? errorId() + ' ' + hintId() : hintId()"
+      autocomplete="off"
+      spellcheck="false"
+      (input)="onDraftInput($event)"
+    />
+    <p [attr.id]="hintId()" class="mr-agent-rename__hint">{{ hintText() }}</p>
+    @if (displayError(); as err) {
+      <p [attr.id]="errorId()" class="mr-agent-rename__error" role="alert">{{ err }}</p>
+    }
+    <div class="mr-agent-rename__actions">
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="submit"
+        [busy]="submitting()"
+        [disabled]="disabled() || submitting()"
+      >
+        {{ submitting() ? rm.rename.submitting : rm.rename.submit }}
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [disabled]="submitting()"
+        (click)="closeForm()"
+      >
+        {{ common().actions.cancel }}
+      </button>
+    </div>
+  </form>
+}

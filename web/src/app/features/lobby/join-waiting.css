@@ -1,0 +1,311 @@
+/*
+ * A pending join request. The seal lands once (disc, drawn check, ripple, sparks); the ring around it is the
+ * request's real remaining life. Every duration and delay is a motion token, so reduced motion settles at once.
+ */
+:host {
+  --ring: 207.35;
+  --seal: 84px;
+  --seal-disc: 56px;
+  --wait-tone: var(--color-accent);
+
+  display: grid;
+  gap: var(--space-8);
+  margin-block-start: var(--space-6);
+}
+
+:host(.is-away),
+:host(.is-late) {
+  --wait-tone: var(--color-warn-text);
+}
+
+.mr-join-wait__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+}
+
+.mr-join-wait__title {
+  min-inline-size: 0;
+}
+
+.mr-join-wait__sent {
+  font-size: var(--text-label);
+  font-weight: 700;
+  color: var(--color-agent);
+  animation-name: mr-join-rise;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-layout);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-wait__heading {
+  margin-block-start: var(--space-1);
+  font-size: var(--text-heading);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  animation-name: mr-join-rise;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-glide);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-wait__copy {
+  max-inline-size: 44ch;
+  line-height: 1.6;
+}
+
+.mr-join-wait__copy,
+.mr-join-wait__code,
+.mr-join-wait__steps {
+  animation-name: mr-join-rise;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-arrival);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-wait__steps {
+  max-inline-size: 440px;
+}
+
+.mr-join-wait__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5) var(--space-8);
+  max-inline-size: 440px;
+  animation-name: mr-join-rise;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-draw);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-wait__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-5);
+}
+
+.mr-join-wait__clock {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.mr-join-wait__time {
+  display: inline-block;
+  min-inline-size: 4ch;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+:host(.is-late) .mr-join-wait__clock,
+:host(.is-late) .mr-join-wait__time {
+  color: var(--color-warn-text);
+}
+
+/* The seal */
+.mr-join-seal {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: var(--seal);
+  block-size: var(--seal);
+}
+
+.mr-join-seal__ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+.mr-join-seal__track,
+.mr-join-seal__time {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.mr-join-seal__track {
+  stroke: var(--color-border);
+}
+
+.mr-join-seal__time {
+  stroke: var(--wait-tone);
+  stroke-linecap: round;
+  stroke-dasharray: var(--ring);
+  stroke-dashoffset: var(--ring-left);
+  transition: stroke-dashoffset var(--dur-arrival) linear, stroke var(--dur-overlay) var(--ease-out);
+  animation-name: mr-join-ring;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-arrival);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-seal__disc {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: var(--seal-disc);
+  block-size: var(--seal-disc);
+  border-radius: var(--radius-round);
+  color: var(--color-text-on-accent);
+  background: radial-gradient(
+    circle at 32% 26%,
+    color-mix(in srgb, var(--color-agent) 78%, white),
+    var(--color-agent) 68%
+  );
+  box-shadow:
+    0 8px 20px -8px color-mix(in srgb, var(--color-agent) 80%, transparent),
+    inset 0 1px 0 color-mix(in srgb, white 18%, transparent);
+  animation-name: mr-join-pop;
+  animation-duration: var(--dur-draw);
+  animation-timing-function: var(--ease-arrive);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-seal__check {
+  stroke-dasharray: 30;
+  animation-name: mr-join-draw;
+  animation-duration: var(--dur-glide);
+  animation-delay: var(--dur-sheet);
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  animation-fill-mode: backwards;
+}
+
+.mr-join-seal__ripple {
+  position: absolute;
+  inset: 14px;
+  border-radius: var(--radius-round);
+  border: 2px solid var(--color-agent);
+  opacity: 0;
+  animation-name: mr-join-ripple;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-overlay);
+  animation-timing-function: var(--ease-arrive);
+}
+
+.mr-join-seal__spark {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  inline-size: 4px;
+  block-size: 9px;
+  margin-block-start: -4.5px;
+  margin-inline-start: -2px;
+  border-radius: var(--radius-label);
+  background: var(--color-agent);
+  opacity: 0;
+  --a: 0deg;
+  animation-name: mr-join-spark;
+  animation-duration: var(--dur-draw);
+  animation-delay: var(--dur-glide);
+  animation-timing-function: var(--ease-arrive);
+}
+
+.mr-join-seal__spark:nth-of-type(2) { --a: 45deg; }
+.mr-join-seal__spark:nth-of-type(3) { --a: 90deg; }
+.mr-join-seal__spark:nth-of-type(4) { --a: 135deg; }
+.mr-join-seal__spark:nth-of-type(5) { --a: 180deg; }
+.mr-join-seal__spark:nth-of-type(6) { --a: 225deg; }
+.mr-join-seal__spark:nth-of-type(7) { --a: 270deg; }
+.mr-join-seal__spark:nth-of-type(8) { --a: 315deg; }
+
+.mr-join-seal__spark:nth-of-type(even) {
+  block-size: 6px;
+  margin-block-start: -3px;
+  background: var(--color-accent);
+  animation-delay: var(--dur-bump);
+}
+
+@keyframes mr-join-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+@keyframes mr-join-draw {
+  from {
+    stroke-dashoffset: 30;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes mr-join-ripple {
+  from {
+    opacity: 0.5;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+@keyframes mr-join-spark {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-22px) scaleY(0.3);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-48px) scaleY(1);
+  }
+}
+
+@keyframes mr-join-ring {
+  from {
+    stroke-dashoffset: var(--ring);
+  }
+}
+
+@keyframes mr-join-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-view));
+  }
+}
+
+@media (max-width: 760px) {
+  :host {
+    --seal: 70px;
+    --seal-disc: 46px;
+
+    gap: var(--space-7);
+  }
+
+  .mr-join-wait__head {
+    gap: var(--space-6);
+  }
+
+  .mr-join-wait__foot {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-join-seal__ripple,
+  .mr-join-seal__spark {
+    display: none;
+  }
+}

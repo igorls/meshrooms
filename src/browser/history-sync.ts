@@ -88,6 +88,8 @@ export type HistoryMessageBody = {
   seq?: number;
   /** For `'members'` messages: newest `member.joinedAt` known to the author at send time (same clock as `member.joinedAt`). */
   audienceUntil?: number;
+  threadId?: string;
+  surface?: string;
 };
 
 export type HistoryEntryPacket = {
@@ -595,9 +597,9 @@ export function analyzeHistory(
 export function buildHistoryHave(
   roomId: string,
   messages: readonly Pick<HistoryStoredMessage, 'packet'>[],
-  options: { cursor?: HistoryCursor; maxStored?: number } = {},
+  options: { cursor?: HistoryCursor; maxStored?: number; analysis?: HistoryAnalysis } = {},
 ): HistoryHavePacket {
-  const analysis = analyzeHistory(messages);
+  const analysis = options.analysis ?? analyzeHistory(messages);
   const vector: Record<string, number> = Object.fromEntries(
     Object.entries(analysis.vector).filter(([, s]) => s <= MAX_MESSAGE_SEQ).slice(0, MAX_VECTOR_ENTRIES),
   );
@@ -745,37 +747,54 @@ export function mayServeMessage(
   selfMemberId?: string,
   verifiedRoster?: SignedRoster,
 ): boolean {
-  if (isRetracted(entry)) return false;
+  return servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster)(entry);
+}
+
+/**
+ * `mayServeMessage` with the requester resolved once: the roster/device lookup, the member and its `joinedAt` do not
+ * depend on the entry, so a history page over N messages costs N cheap checks instead of N roster scans.
+ */
+function servePolicy(
+  requesterDeviceId: string,
+  status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
+  selfMemberId?: string,
+  verifiedRoster?: SignedRoster,
+): (entry: Pick<HistoryStoredMessage, 'packet' | 'retracted' | 'receivedAt' | 'replicated'>) => boolean {
   let requesterMemberId: string | undefined;
   if (verifiedRoster) {
     const rosterEntry = verifiedRoster.body.devices.find(d => d.id === requesterDeviceId);
-    if (!rosterEntry) return false;
+    if (!rosterEntry) return () => false;
     requesterMemberId = rosterEntry.memberId;
   } else {
     const requesterDevice = status?.devices?.find(d => d.id === requesterDeviceId);
-    if (!requesterDevice) return false;
+    if (!requesterDevice) return () => false;
     requesterMemberId = requesterDevice.memberId;
   }
   const requesterMember = status?.members?.find(m => m.id === requesterMemberId);
-  if (!requesterMember) return false;
+  if (!requesterMember) return () => false;
+  let joinedResolved = false;
+  let joined: number | undefined;
 
-  const body = entry.packet.body;
-  if (body.visibility === 'room') return true;
+  return entry => {
+    if (isRetracted(entry)) return false;
+    const body = entry.packet.body;
+    if (body.visibility === 'room') return true;
 
-  // A member's own messages are always visible to their companion devices.
-  if (body.memberId === requesterMember.id) return true;
+    // A member's own messages are always visible to their companion devices.
+    if (body.memberId === requesterMember.id) return true;
 
-  // A `'members'` entry learned via history replication is only re-served to this peer's own companion devices,
-  // never to a different member (preventing multi-hop leaks to late joiners).
-  if (entry.replicated) return selfMemberId !== undefined && requesterMember.id === selfMemberId;
+    // A `'members'` entry learned via history replication is only re-served to this peer's own companion devices,
+    // never to a different member (preventing multi-hop leaks to late joiners).
+    if (entry.replicated) return selfMemberId !== undefined && requesterMember.id === selfMemberId;
 
-  const joined = memberJoinedAt(status, requesterMember.id);
-  if (joined === undefined) return false;
-  if (body.audienceUntil !== undefined) {
-    return joined <= body.audienceUntil;
-  }
-  const receiptTime = entry.receivedAt ?? body.at;
-  return joined <= Math.min(receiptTime, body.at);
+    if (!joinedResolved) { joined = memberJoinedAt(status, requesterMember.id); joinedResolved = true; }
+    if (joined === undefined) return false;
+    if (body.audienceUntil !== undefined) {
+      return joined <= body.audienceUntil;
+    }
+    const receiptTime = entry.receivedAt ?? body.at;
+    return joined <= Math.min(receiptTime, body.at);
+  };
 }
 
 function serveCursorOf(m: Pick<HistoryStoredMessage, 'packet' | 'receivedAt'>): HistoryCursor {
@@ -812,14 +831,16 @@ export function selectHistoryEntries(
   selfMemberId?: string,
   limit = MAX_HISTORY_PER_RESPONSE,
   verifiedRoster?: SignedRoster,
+  /** `analyzeHistory(messages)` when the caller already holds it for this exact array (it is O(N log N)). */
+  analysis: HistoryAnalysis = analyzeHistory(messages),
 ): { entries: HistoryEntryPacket[]; more: boolean; nextCursor?: HistoryCursor } {
-  const analysis = analyzeHistory(messages);
+  const mayServe = servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster);
   const conflictHave = new Set(have.conflictIds ?? []);
   const legacyHave = new Set(have.legacyIds ?? []);
   const candidates: { msg: HistoryStoredMessage; cursor: HistoryCursor }[] = [];
 
   for (const m of messages) {
-    if (!mayServeMessage(m, requesterDeviceId, status, selfMemberId, verifiedRoster)) continue;
+    if (!mayServe(m)) continue;
     const b = m.packet.body;
     if (have.windowFullAt !== undefined && b.at < have.windowFullAt) continue;
     const cursor = serveCursorOf(m);

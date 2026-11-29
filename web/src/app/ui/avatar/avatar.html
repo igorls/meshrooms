@@ -1,0 +1,5 @@
+@if (imageSrc()) {
+  <img class="mr-avatar__img" [src]="imageSrc()!" alt="" (error)="markFailed()" />
+} @else {
+  <span class="mr-avatar__initial" [attr.data-initial]="initial()"></span>
+}

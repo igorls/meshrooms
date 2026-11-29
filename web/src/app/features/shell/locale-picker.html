@@ -1,0 +1,7 @@
+<mr-select
+  [options]="options()"
+  [value]="selected()"
+  (valueChange)="onSelect($event)"
+  [ariaLabel]="ariaLabel() ?? text().locale.label"
+  [size]="size()"
+/>

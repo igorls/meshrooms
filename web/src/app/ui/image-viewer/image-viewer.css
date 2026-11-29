@@ -1,0 +1,182 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-image-viewer__title-wrap {
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-image-viewer__meta {
+  font-size: var(--text-meta);
+  margin-block-start: var(--space-1);
+}
+
+.mr-image-viewer__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.mr-image-viewer__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.mr-image-viewer__stage {
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 240px;
+  max-block-size: 72dvh;
+  inline-size: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  padding: var(--space-3);
+}
+
+.mr-image-viewer__img {
+  flex: none;
+  margin: auto;
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  display: block;
+}
+
+.mr-image-viewer__img--fit {
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  block-size: auto;
+}
+
+.mr-image-viewer__img--width {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.mr-image-viewer__img--actual {
+  max-inline-size: none;
+  max-block-size: none;
+}
+
+.mr-image-viewer__img--zoom-in {
+  cursor: zoom-in;
+}
+
+.mr-image-viewer__img--zoom-out {
+  cursor: zoom-out;
+}
+
+/* Stepping through a message's images: round buttons on the stage, a counter under it. */
+.mr-image-viewer__frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.mr-image-viewer__img {
+  animation-name: mr-image-viewer-in;
+  animation-duration: var(--dur-base);
+  animation-timing-function: var(--ease-out);
+}
+
+.mr-image-viewer__step {
+  position: absolute;
+  inset-block-start: 50%;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  margin-block-start: -22px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, white 18%, transparent);
+  border-radius: var(--radius-round);
+  color: var(--color-text-on-accent);
+  background: color-mix(in srgb, black 52%, transparent);
+  box-shadow: var(--shadow-float);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-quick) var(--ease-out),
+    transform var(--dur-quick) var(--ease-out);
+}
+
+.mr-image-viewer__step:hover {
+  background: color-mix(in srgb, black 70%, transparent);
+}
+
+.mr-image-viewer__step:active {
+  transform: scale(0.94);
+}
+
+.mr-image-viewer__step:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-image-viewer__step--prev {
+  inset-inline-start: var(--space-5);
+}
+
+.mr-image-viewer__step--next {
+  inset-inline-end: var(--space-5);
+}
+
+/* Chevrons point the way the step goes, in either writing direction. */
+:host-context([dir='rtl']) .mr-image-viewer__step-icon {
+  transform: scaleX(-1);
+}
+
+.mr-image-viewer__count {
+  align-self: center;
+  margin-block-start: var(--space-3);
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+}
+
+@keyframes mr-image-viewer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* On a phone the name keeps its row: the actions turn to icons (their labels stay as their names). */
+@media (max-width: 760px) {
+  .mr-image-viewer__action-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .mr-image-viewer__zoom-btn,
+  .mr-image-viewer__download {
+    min-inline-size: var(--target-min, 44px);
+    justify-content: center;
+  }
+
+  .mr-image-viewer__meta {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mr-image-viewer__step--prev {
+    inset-inline-start: var(--space-3);
+  }
+
+  .mr-image-viewer__step--next {
+    inset-inline-end: var(--space-3);
+  }
+}

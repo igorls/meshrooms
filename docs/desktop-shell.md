@@ -1,6 +1,6 @@
 # Desktop app
 
-Status: development preview (0.1.0-alpha.9). Windows x64 builds an NSIS installer; macOS arm64 builds an app and DMG; Linux x64/arm64 builds `.deb` and AppImage bundles.
+Status: development preview (0.1.0-alpha.10). Windows x64 builds an NSIS installer; macOS arm64 builds an app and DMG; Linux x64/arm64 builds `.deb` and AppImage bundles.
 
 `desktop/` is a small Tauri 2 tray app that keeps the agent bridge's machine daemon running, so the daemon no longer
 lives inside individual agent sessions. It follows the one-owner rule of the machine daemon: the app never runs the
@@ -127,11 +127,20 @@ follows it, so the bridge, the daemon and its registry all live under it. `MESHR
 `MESHROOMS_DEV_LOGIN_VALUE` renames the app's Run key value so a check never touches an installed app's entry, and a
 second launch with `--dev-action=<start|stop|login|logs|window|quit>` runs that tray item.
 
+## Updates
+
+Release builds update themselves: they check the Meshrooms site a minute after starting and every six hours, download a
+newer version in the background, check its signature against the key built into the app, and install it while no
+window is open (or on **Restart to update**). The daemon and its agents keep running through an update. See
+[desktop-updates.md](desktop-updates.md) for how releases are built, signed and published, and for the Microsoft Store.
+
 ## Code signing
 
-Windows builds are **not code signed**: no signing certificate is available yet. Windows SmartScreen warns on the
+Windows builds are **not code signed** yet: no signing certificate is available. Windows SmartScreen warns on the
 installer and on first launch ("Windows protected your PC"; *More info*, then *Run anyway*). The installer is
 per-user (no administrator prompt). Check its SHA-256 against the published one before running it.
+[`scripts/windows-release.sh`](../scripts/windows-release.sh) signs once `MESHROOMS_WINDOWS_SIGN_COMMAND` names a
+signing command, and the Microsoft Store build requires it.
 
 ## Signed macOS release
 
@@ -143,7 +152,8 @@ bun run desktop:release
 `notarytool` Keychain profile named `meshrooms-notary` by default (create it with `xcrun notarytool
 store-credentials meshrooms-notary`, or set `APPLE_NOTARY_KEYCHAIN_PROFILE` to the name of an existing profile). It
 strips Apple credential variables from the environment, builds from a temporary worktree of a commit (`--ref`,
-default `HEAD`), signs, notarizes and staples the app and the DMG.
+default `HEAD`), signs, notarizes and staples the app and the DMG, and writes the update archive
+(`Meshrooms_<version>_aarch64.app.tar.gz`) that installed apps update from.
 
 ## Not yet done
 

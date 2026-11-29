@@ -1,0 +1,38 @@
+<button
+  mrButton
+  mrMenuTrigger
+  #trigger="mrMenuTrigger"
+  [menu]="menuPanel()?.ariaMenu"
+  variant="secondary"
+  size="compact"
+  type="button"
+  class="mr-compose-menu__trigger"
+  aria-haspopup="menu"
+  [attr.aria-expanded]="trigger.expanded()"
+  [attr.aria-label]="text().composer.menuTriggerLabel"
+  [attr.title]="text().composer.menuTriggerLabel"
+  [disabled]="disabled()"
+>
+  <svg mrIcon name="plus" [size]="16" />
+</button>
+
+<ng-template
+  cdkConnectedOverlay
+  [cdkConnectedOverlayOrigin]="trigger.origin"
+  [cdkConnectedOverlayOpen]="trigger.expanded()"
+  [cdkConnectedOverlayUsePopover]="'inline'"
+  [cdkConnectedOverlayHasBackdrop]="false"
+  (overlayOutsideClick)="trigger.close()"
+  (detach)="trigger.close()"
+>
+  <div mrMenu (picked)="onPicked($event)" class="mr-compose-menu__panel">
+    <button mrMenuItem value="attach" type="button">
+      <svg mrIcon name="attach" [size]="16" />
+      <span>{{ text().composer.attach }}</span>
+    </button>
+    <button mrMenuItem value="decide" type="button" [attr.aria-expanded]="deciding()">
+      <svg mrIcon name="vote" [size]="16" />
+      <span>{{ text().composer.decide }}</span>
+    </button>
+  </div>
+</ng-template>

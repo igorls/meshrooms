@@ -1,0 +1,90 @@
+@let d = text().desktop;
+@let current = run();
+
+@if (!current) {
+  <div class="mr-desktop-pairing mr-stack-tight">
+    <p class="mr-desktop-pairing__intro mr-muted">{{ introText() }}</p>
+    <div class="mr-desktop-pairing__actions">
+      <button
+        type="button"
+        mrButton
+        variant="secondary"
+        [disabled]="rooms().length === 0"
+        (click)="start()"
+      >
+        {{ d.startButton }}
+      </button>
+    </div>
+  </div>
+} @else {
+  <div class="mr-desktop-pairing mr-stack-tight" aria-live="polite">
+    @if (current.outcome === 'paired') {
+      <h3 class="mr-desktop-pairing__heading">{{ d.pairedHeading }}</h3>
+      <p class="mr-desktop-pairing__intro mr-muted">{{ d.pairedBody }}</p>
+    } @else if (current.outcome === 'expired') {
+      <p mrNotice tone="error" live="alert">{{ d.expiredNotice }}</p>
+    } @else {
+      <p class="mr-desktop-pairing__prompt">{{ d.phrasePrompt }}</p>
+      <code
+        mrCode
+        kind="phrase"
+        class="browser-pairing-phrase"
+        [attr.aria-label]="d.phraseWordsLabel"
+      >{{ current.phrase }}</code>
+
+      <p class="mr-desktop-pairing__prompt mr-muted">
+        <span mrRichText [text]="d.openAppPrompt">
+          <ng-template mrRichSlot="open">
+            <a [href]="current.href" class="browser-pairing-open mr-desktop-pairing__link">{{ d.openAppLink }}</a>
+          </ng-template>
+          <ng-template mrRichSlot="download">
+            <a
+              [href]="downloadUrl"
+              target="_blank"
+              rel="noreferrer"
+              class="mr-desktop-pairing__link"
+            >{{ d.downloadAppLink }}</a>
+          </ng-template>
+        </span>
+      </p>
+
+      <p class="mr-desktop-pairing__hint mr-muted">{{ d.confirmHint }}</p>
+      @if (waiting()) {
+        <div class="mr-desktop-pairing__actions">
+          <button
+            type="button"
+            mrButton
+            variant="primary"
+            data-desktop-pairing-confirm
+            [busy]="current.linking"
+            [disabled]="current.linking"
+            (click)="confirm()"
+          >
+            {{ current.linking ? d.confirmingButton : d.confirmButton }}
+          </button>
+        </div>
+      }
+    }
+
+    @if (current.problem; as problem) {
+      <p mrNotice tone="error" live="alert">{{ problem }}</p>
+    }
+
+    <ul class="mr-desktop-pairing__rooms" [attr.aria-label]="text().phone.roomsListLabel">
+      @for (row of current.rooms; track row.id) {
+        <li class="mr-desktop-pairing__room">
+          <span class="mr-truncate">{{ row.title }}</span>
+          <span [class]="'mr-desktop-pairing__state is-' + row.state">
+            {{ row.problem ?? d.roomState[row.state] }}
+          </span>
+        </li>
+      }
+    </ul>
+
+    <div class="mr-desktop-pairing__actions">
+      <button type="button" mrButton variant="text" (click)="cancel()">
+        {{ current.outcome ? d.doneButton : d.cancelButton }}
+      </button>
+    </div>
+  </div>
+}

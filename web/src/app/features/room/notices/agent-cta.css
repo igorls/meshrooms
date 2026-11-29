@@ -1,0 +1,42 @@
+:host {
+  display: block;
+}
+
+.mr-agent-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-6);
+  margin-block: var(--space-3) 0;
+  margin-inline: var(--room-gutter);
+}
+
+.mr-agent-cta__copy {
+  min-inline-size: 0;
+  flex: 1 1 20rem;
+}
+
+.mr-agent-cta__title {
+  display: block;
+  font-size: var(--text-ui);
+}
+
+.mr-agent-cta__body {
+  font-size: var(--text-meta);
+  margin-block-start: var(--space-1);
+}
+
+.mr-agent-cta__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+@media (max-height: 500px) {
+  :host {
+    display: none;
+  }
+}

@@ -17,7 +17,20 @@ import { compareUtf8Lex, kvEntryBytes } from '../../src/browser/vfs/store.ts';
 import { runVfsStoreConformanceSuite } from '../../src/browser/vfs/store-conformance.ts';
 import { defaultOptions } from '../daemon.ts';
 import { testDirectory } from '../test-directory.ts';
-import { BunFileVfsStore, VFS_ROOM_LOCK_FILE, type FsIoHooks } from './vfs-bunfile.ts';
+import {
+  BunFileVfsStore,
+  VFS_LOCK_BOOT_TOLERANCE_MS,
+  VFS_LOCK_STALE_HEARTBEAT_MS,
+  VFS_ROOM_LOCK_FILE,
+  acquireRoomLock,
+  assertRoomNotLockedByOther,
+  isBootIdStale,
+  prepareBaseDir,
+  readHostBootId,
+  readProcStartId,
+  type FsIoHooks,
+  type RoomLockRecord,
+} from './vfs-bunfile.ts';
 import { WormDbFfiVfsStore } from './vfs-wormdb.ts';
 import {
   openWormDbBinary,
@@ -1059,6 +1072,299 @@ describe.skipIf(!HAS_WORMDB_VFS_API)('WormDbFfiVfsStore & openWormDbBinary — R
       fs.writeFileSync(blockPath, raw);
       await expectVfsError(roomB.getBlock(cid), 'VFS_INVALID_ENVELOPE');
       await roomB.close();
+    } finally {
+      await store.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. N5 Hardened Room Lock (bootId, procStartId, heartbeat, atomic reclaim) & N7 Native Lockfiles
+// ---------------------------------------------------------------------------
+
+describe('Hardened .vfs.lock fencing (N5) and native lockfile ABI symbols (N7)', () => {
+  test('reclaims stale locks on live-PID reuse (wrong bootId, wrong procStartId, or stale heartbeat) while refusing valid live locks', () => {
+    const baseDir = prepareBaseDir(makeTempDir('vfs-lock-n5'));
+    const roomDir = path.join(baseDir, ROOM_A);
+    fs.mkdirSync(roomDir, { recursive: true, mode: 0o700 });
+    const lockPath = path.join(roomDir, VFS_ROOM_LOCK_FILE);
+
+    let clock = 1_700_000_000_000;
+    const liveBoot = 'boot-live-uuid-1111';
+    const liveStart = '987654321';
+    const env = {
+      now: () => clock,
+      pid: process.pid,
+      getBootId: () => liveBoot,
+      getProcStartId: () => liveStart,
+      isPidDead: () => false,
+      heartbeatIntervalMs: 0,
+      staleHeartbeatMs: 60_000,
+    };
+
+    // 1. Live lock with matching pid + bootId + procStartId + fresh heartbeat refuses takeover.
+    const held = acquireRoomLock(baseDir, ROOM_A, env);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf-8')) as RoomLockRecord;
+      expect(parsed.pid).toBe(process.pid);
+      expect(parsed.nonce).toBe(held.nonce);
+      expect(parsed.token).toBe(held.nonce);
+      expect(parsed.bootId).toBe(liveBoot);
+      expect(parsed.procStartId).toBe(liveStart);
+      expect(parsed.heartbeatAt).toBe(clock);
+
+      expect(() => acquireRoomLock(baseDir, ROOM_A, env)).toThrow(VfsError);
+      expect(() => assertRoomNotLockedByOther(baseDir, ROOM_A, env)).toThrow(VfsError);
+
+      // Heartbeat refresh updates heartbeatAt atomically and keeps lock live past initial staleHeartbeatMs.
+      clock += 45_000;
+      expect(held.refreshHeartbeat()).toBe(true);
+      clock += 45_000; // 90s since acquire, only 45s since last heartbeat -> still live!
+      expect(() => acquireRoomLock(baseDir, ROOM_A, env)).toThrow(VfsError);
+    } finally {
+      held.release();
+    }
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // 2. Post-reboot PID reuse: same live PID, DIFFERENT bootId -> reclaimed cleanly!
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        nonce: 'old-boot-nonce',
+        token: 'old-boot-nonce',
+        bootId: 'boot-previous-reboot-0000',
+        procStartId: liveStart,
+        acquiredAt: clock,
+        heartbeatAt: clock,
+      }),
+      { mode: 0o600 },
+    );
+    expect(() => assertRoomNotLockedByOther(baseDir, ROOM_A, env)).not.toThrow();
+    const afterBootReclaim = acquireRoomLock(baseDir, ROOM_A, env);
+    expect(afterBootReclaim.nonce).not.toBe('old-boot-nonce');
+    afterBootReclaim.release();
+
+    // 3. Same-boot PID reuse: same live PID, same bootId, DIFFERENT procStartId -> reclaimed cleanly!
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        nonce: 'old-proc-nonce',
+        token: 'old-proc-nonce',
+        bootId: liveBoot,
+        procStartId: '111111111',
+        acquiredAt: clock,
+        heartbeatAt: clock,
+      }),
+      { mode: 0o600 },
+    );
+    const afterProcReclaim = acquireRoomLock(baseDir, ROOM_A, env);
+    expect(afterProcReclaim.nonce).not.toBe('old-proc-nonce');
+    afterProcReclaim.release();
+
+    // 4. Non-procfs fallback (procStartId: null): stale heartbeatAt beyond grace window -> reclaimed cleanly!
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        nonce: 'stale-hb-nonce',
+        token: 'stale-hb-nonce',
+        bootId: liveBoot,
+        procStartId: null,
+        acquiredAt: clock - 120_000,
+        heartbeatAt: clock - 90_000,
+      }),
+      { mode: 0o600 },
+    );
+    const afterHbReclaim = acquireRoomLock(baseDir, ROOM_A, { ...env, getProcStartId: () => null });
+    expect(afterHbReclaim.nonce).not.toBe('stale-hb-nonce');
+    afterHbReclaim.release();
+
+    // Real OS probes return non-empty bootId (and numeric procStartId on Linux).
+    expect(readHostBootId().length).toBeGreaterThan(0);
+    if (process.platform === 'linux') {
+      const selfStart = readProcStartId(process.pid);
+      expect(selfStart).not.toBeNull();
+      expect(/^\d+$/.test(selfStart!)).toBe(true);
+    }
+  });
+
+  test('parallel multi-process contention on a stale lock yields exactly one winner and never deletes an active lock', async () => {
+    const baseDir = prepareBaseDir(makeTempDir('vfs-lock-race'));
+    const roomDir = path.join(baseDir, ROOM_A);
+    fs.mkdirSync(roomDir, { recursive: true, mode: 0o700 });
+    const lockPath = path.join(roomDir, VFS_ROOM_LOCK_FILE);
+
+    // Plant a stale lock from a previous boot.
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        nonce: 'stale-race-seed',
+        token: 'stale-race-seed',
+        bootId: 'boot-stale-previous',
+        procStartId: '1',
+        acquiredAt: Date.now() - 10_000,
+        heartbeatAt: Date.now() - 10_000,
+      }),
+      { mode: 0o600 },
+    );
+
+    const modulePath = path.resolve(import.meta.dir, 'vfs-bunfile.ts');
+    const workerScript = `
+      import { acquireRoomLock } from ${JSON.stringify(modulePath)};
+      const baseDir = process.env.TEST_BASE_DIR!;
+      const roomId = process.env.TEST_ROOM_ID!;
+      try {
+        const lock = acquireRoomLock(baseDir, roomId, { heartbeatIntervalMs: 0 });
+        console.log(JSON.stringify({ won: true, nonce: lock.nonce, pid: process.pid }));
+        await Bun.sleep(400);
+        // Keep lock alive briefly while contenders finish so losers cannot delete it!
+        lock.release();
+      } catch (err) {
+        console.log(JSON.stringify({ won: false, code: err?.code ?? String(err) }));
+      }
+    `;
+
+    // Launch 5 real OS processes simultaneously racing to reclaim the exact same stale lock.
+    const procs = Array.from({ length: 5 }, () =>
+      Bun.spawn([process.execPath, '-e', workerScript], {
+        env: { ...process.env, TEST_BASE_DIR: baseDir, TEST_ROOM_ID: ROOM_A },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    );
+
+    const outputs = await Promise.all(
+      procs.map(async proc => {
+        const out = await new Response(proc.stdout).text();
+        await proc.exited;
+        return JSON.parse(out.trim()) as { won: boolean; nonce?: string; pid?: number; code?: string };
+      }),
+    );
+
+    const winners = outputs.filter(o => o.won);
+    const losers = outputs.filter(o => !o.won);
+    expect(winners.length).toBe(1);
+    expect(losers.length).toBe(4);
+    for (const loser of losers) {
+      expect(loser.code).toBe('VFS_STORAGE_FENCED');
+    }
+    // No leftover reclaim/heartbeat temp files in room directory after winner released cleanly.
+    const remaining = fs.readdirSync(roomDir).filter(f => f.startsWith('.vfs.lock'));
+    expect(remaining).toEqual([]);
+  });
+
+  test('native WormDB lockfiles declare required VFS ABI symbols and optional checkpoint symbol (N7)', () => {
+    const repoRoot = path.resolve(import.meta.dir, '..', '..');
+    const lockFiles = ['wormdb.lock.json', 'linux-x64.lock.json', 'darwin-arm64.lock.json'];
+    const requiredAbi = [
+      'wormdb_open',
+      'wormdb_open_sync',
+      'wormdb_close',
+      'wormdb_set',
+      'wormdb_get',
+      'wormdb_free',
+      'wormdb_delete',
+      'wormdb_get_meta',
+      'wormdb_scan_prefix',
+    ];
+
+    for (const file of lockFiles) {
+      const fullPath = path.join(repoRoot, 'native', file);
+      const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as {
+        artifact: { sha256: string; requiredSymbols: string[]; optionalSymbols?: string[] };
+      };
+      expect(parsed.artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
+      for (const sym of requiredAbi) {
+        expect(parsed.artifact.requiredSymbols).toContain(sym);
+      }
+      const allDeclared = [...parsed.artifact.requiredSymbols, ...(parsed.artifact.optionalSymbols ?? [])];
+      expect(allDeclared).toContain('wormdb_checkpoint_sync');
+    }
+  });
+
+  test('R2-H4: non-Linux 2-minute NTP boot-id clock step and 90s laptop sleep do NOT steal a live lock, while >5m reboot still reclaims', () => {
+    expect(VFS_LOCK_BOOT_TOLERANCE_MS).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(VFS_LOCK_STALE_HEARTBEAT_MS).toBeGreaterThanOrEqual(10 * 60_000);
+
+    // Pure boot-id tolerance checks on uptime-derived tokens (non-Linux).
+    expect(isBootIdStale('uptime-28333333', 'uptime-28333335')).toBe(false); // +2 min NTP step
+    expect(isBootIdStale('uptime-28333333', 'uptime-28333331')).toBe(false); // -2 min NTP step
+    expect(isBootIdStale('uptime-28333333', 'uptime-28333338')).toBe(false); // +5 min boundary
+    expect(isBootIdStale('uptime-28333333', 'uptime-28333339')).toBe(true); // +6 min genuine reboot
+    expect(isBootIdStale('linux-boot-uuid-1', 'linux-boot-uuid-2')).toBe(true); // Linux UUID mismatch
+
+    const baseDir = prepareBaseDir(makeTempDir('vfs-lock-r2-h4-ntp'));
+    const roomDir = path.join(baseDir, ROOM_A);
+    fs.mkdirSync(roomDir, { recursive: true, mode: 0o700 });
+
+    let clock = 1_700_000_000_000;
+    let bootBucket = 28_333_333;
+    const nonLinuxEnv = {
+      now: () => clock,
+      pid: process.pid,
+      getBootId: () => `uptime-${bootBucket}`,
+      getProcStartId: () => null,
+      isPidDead: () => false,
+      heartbeatIntervalMs: 0,
+    };
+
+    const held = acquireRoomLock(baseDir, ROOM_A, nonLinuxEnv);
+    try {
+      // Simulate a +2 minute NTP clock step AND a 90s laptop sleep -> live lock MUST NOT be stolen!
+      bootBucket += 2;
+      clock += 90_000;
+      expect(() => acquireRoomLock(baseDir, ROOM_A, nonLinuxEnv)).toThrow(VfsError);
+      expect(() => assertRoomNotLockedByOther(baseDir, ROOM_A, nonLinuxEnv)).toThrow(VfsError);
+
+      // Simulate a genuine reboot (> 5 min boot-epoch jump) -> stale lock IS reclaimed cleanly!
+      bootBucket += 10;
+      expect(() => assertRoomNotLockedByOther(baseDir, ROOM_A, nonLinuxEnv)).not.toThrow();
+      const reclaimed = acquireRoomLock(baseDir, ROOM_A, nonLinuxEnv);
+      expect(reclaimed.nonce).not.toBe(held.nonce);
+      reclaimed.release();
+    } finally {
+      held.release();
+    }
+  });
+
+  test('R2-H4: BunFileVfsRoomStore immediately fences writes with VFS_STORAGE_FENCED on lock loss and preserves new owner lock', async () => {
+    const baseDir = makeTempDir('vfs-lock-r2-h4-loss');
+    const store = new BunFileVfsStore({
+      baseDir,
+      lockEnv: { heartbeatIntervalMs: 0 },
+    });
+    try {
+      const room = await store.openRoom(ROOM_A);
+      const k1 = vfsMetaKey(ROOM_A);
+      await room.kvPut(k1, utf8Bytes('before-loss'));
+
+      // Simulate another owner taking over `.vfs.lock` with a different nonce.
+      const lockPath = path.join(store.baseDir, ROOM_A, VFS_ROOM_LOCK_FILE);
+      const replacement = JSON.stringify({
+        pid: process.pid,
+        nonce: 'new-owner-nonce-9999',
+        token: 'new-owner-nonce-9999',
+        bootId: readHostBootId(),
+        procStartId: readProcStartId(process.pid),
+        acquiredAt: Date.now(),
+        heartbeatAt: Date.now(),
+      });
+      fs.writeFileSync(lockPath, replacement, { mode: 0o600 });
+
+      // Next mutating write MUST fail closed with VFS_STORAGE_FENCED and leave the new owner's lock intact!
+      await expectVfsError(room.kvPut(k1, utf8Bytes('stale-writer-must-fail')), 'VFS_STORAGE_FENCED');
+      expect(room.isFenced).toBe(true);
+      expect((await room.stats()).fenced).toBe(true);
+      await expectVfsError(room.kvDelete(k1), 'VFS_STORAGE_FENCED');
+      await expectVfsError(room.checkpoint(), 'VFS_STORAGE_FENCED');
+
+      await room.close();
+      // New owner's `.vfs.lock` MUST NOT have been unlinked by the fenced holder!
+      const persistedLock = JSON.parse(fs.readFileSync(lockPath, 'utf-8')) as RoomLockRecord;
+      expect(persistedLock.nonce).toBe('new-owner-nonce-9999');
     } finally {
       await store.close();
     }

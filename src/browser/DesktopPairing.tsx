@@ -11,10 +11,9 @@ import type { ApiError } from './client';
 import type { RecentRoom } from './background';
 import { PAIRING_NOT_FOUND } from './protocol';
 import { PAIRING_TTL_MS, encodeSecret, newSecret, pairLink, pairingPhrase } from './pairing';
-import { PAIRED_FLAG } from './desktop-join';
+import { DOWNLOAD_URL, PAIRED_FLAG } from './desktop-join';
 
-export { PAIRED_FLAG };
-export const DOWNLOAD_URL = 'https://github.com/igorls/meshrooms/releases';
+export { DOWNLOAD_URL, PAIRED_FLAG };
 /** Links per room for one confirmation, a few seconds apart (the app may still be asking in later rooms). */
 const TRIES = 3, BETWEEN_MS = 3_000;
 

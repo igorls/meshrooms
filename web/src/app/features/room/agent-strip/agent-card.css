@@ -1,0 +1,60 @@
+:host {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  min-inline-size: 0;
+  max-inline-size: 300px;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-2) var(--space-6);
+  border: 1px solid var(--color-secret);
+  border-radius: var(--radius-surface);
+  background: var(--color-secret-soft);
+}
+
+.mr-agent-card__avatar {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.mr-agent-card__dot {
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  border: 2px solid var(--color-secret-soft);
+}
+
+.mr-agent-card__text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  line-height: 1.3;
+}
+
+.mr-agent-card__name {
+  font-size: var(--text-label);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.mr-agent-card__activity {
+  font-size: var(--text-meta);
+  color: var(--color-text);
+}
+
+.mr-agent-card__link {
+  display: inline;
+  min-block-size: 0;
+  padding: 0;
+  font-size: var(--text-meta);
+  font-weight: 600;
+  vertical-align: baseline;
+}
+
+.mr-agent-card__age {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}

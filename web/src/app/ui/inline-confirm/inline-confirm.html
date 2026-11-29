@@ -1,0 +1,26 @@
+@let t = text();
+<span class="mr-inline-confirm__message">{{ message() }}</span>
+<div class="mr-inline-confirm__actions">
+  <button
+    #cancelBtn
+    mrButton
+    type="button"
+    variant="secondary"
+    size="compact"
+    [disabled]="busy()"
+    (click)="onCancel()"
+  >
+    {{ cancelLabel() ?? t.actions.cancel }}
+  </button>
+  <button
+    mrButton
+    type="button"
+    [variant]="tone() === 'danger' ? 'danger' : 'primary'"
+    size="compact"
+    [busy]="busy()"
+    [disabled]="busy()"
+    (click)="onConfirm()"
+  >
+    {{ confirmLabel() ?? t.actions.confirm }}
+  </button>
+</div>

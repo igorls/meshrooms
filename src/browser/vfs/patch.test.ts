@@ -1,16 +1,26 @@
 import { describe, expect, test } from 'bun:test';
-import { VfsError } from './constants';
-import { FugueMaxDoc, fugueIdKey, VfsInvalidOpError, type FugueLocalOpMeta } from './fuguemax';
+import { VFS_OP_MAX_PLAINTEXT_BYTES, VfsError, VfsObjKind } from './constants';
+import { encodeSignedVfsPayload, generateVfsKey, opBindingKey, sealVfsEnvelope } from './envelope';
+import {
+  canonicalJson,
+  FugueMaxDoc,
+  fugueIdKey,
+  VfsInvalidOpError,
+  type FugueLocalOpMeta,
+} from './fuguemax';
 import {
   buildPatchOp,
+  buildPatchOps,
   buildRevertOp,
   detectConcurrentEditsDuringRevert,
   diffCodePoints,
   isOpConcurrentWithRevert,
+  VFS_PATCH_OP_MAX_BODY_BYTES,
   VfsConflictError,
   type VfsConflictReason,
   type VfsEditHunk,
 } from './patch';
+import { utf8ByteLength } from './path';
 
 const COMMIT_V1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -713,5 +723,91 @@ describe('Patch DoS resistance & bounded linear-space Myers diff (patch.ts)', ()
     expect(segs[2]?.t).toBe('ins');
     expect(segs[2]?.t === 'ins' ? segs[2].text.length : 0).toBe(256 * 1024);
     expect(segs[3]).toEqual({ t: 'eq', baseStart: prefix.length + 256 * 1024, len: suffix.length });
+  });
+
+  test('R2-M8: buildPatchOps chunks 11 KiB patch cleanly under 9 KiB per-op & signed-envelope caps with sequential parents', async () => {
+    const ROOM_ID = '11111111-1111-4111-8111-111111111111';
+    const NODE_ID = '33333333-3333-4333-8333-333333333333';
+    const DEV_A = 'a'.repeat(64);
+    const DEV_B = 'b'.repeat(64);
+
+    const peerA = new FugueMaxDoc({ roomId: ROOM_ID, nodeId: NODE_ID });
+    const peerB = new FugueMaxDoc({ roomId: ROOM_ID, nodeId: NODE_ID });
+    const metaA = makeMetaFactory(DEV_A, 'alice', ROOM_ID, NODE_ID);
+    const metaB = makeMetaFactory(DEV_B, 'bob', ROOM_ID, NODE_ID);
+
+    const seed = peerA.localInsert(0, '# Header\nPLACEHOLDER\n# Footer\n', metaA());
+    peerB.applyOp(seed.op, seed.opHash);
+    const baseRev = peerA.frontierRev();
+
+    // Concurrent disjoint edit by peer B at footer (tests rebase + multi-op chunking together!)
+    const concurrentB = peerB.localInsert(peerB.getText().length, 'Concurrent tail\n', metaB());
+    peerA.applyOp(concurrentB.op, concurrentB.opHash);
+
+    // 11 KiB replacement containing newlines, quotes, and multi-byte emoji (surrogate pairs in UTF-16)
+    const bigLine = 'Line "quoted" 🚀 payload 0123456789abcdef\n';
+    const bigReplacement = bigLine.repeat(260); // > 11 KiB UTF-8
+    expect(utf8ByteLength(bigReplacement)).toBeGreaterThan(11 * 1024);
+
+    // Single-op buildPatchOp fails cleanly with op-too-large instructing callers to use buildPatchOps()
+    expect(() =>
+      buildPatchOp(peerA, {
+        baseRev,
+        hunks: [{ op: 'replace', old: 'PLACEHOLDER', new: bigReplacement }],
+        meta: metaA(),
+      }),
+    ).toThrow(VfsInvalidOpError);
+
+    // Multi-op buildPatchOps chunks under VFS_PATCH_OP_MAX_BODY_BYTES (8,960 B) so signed envelopes fit <= 9,216 B!
+    const baseMeta = metaA({ seq: 10, lamport: 10 });
+    const res = buildPatchOps(peerA, {
+      baseRev,
+      hunks: [{ op: 'replace', old: 'PLACEHOLDER', new: bigReplacement }],
+      meta: baseMeta,
+      apply: true,
+    });
+
+    expect(res.rebased).toBe(true);
+    expect(res.ops.length).toBeGreaterThanOrEqual(2);
+    expect(res.opHashes.length).toBe(res.ops.length);
+    const expectedText = `# Header\n${bigReplacement}\n# Footer\nConcurrent tail\n`;
+    expect(res.nextText).toBe(expectedText);
+    expect(peerA.getText()).toBe(expectedText);
+
+    const rk = generateVfsKey();
+    for (let i = 0; i < res.ops.length; i++) {
+      const op = res.ops[i]!;
+      const bodyBytes = utf8ByteLength(canonicalJson(op));
+      expect(bodyBytes).toBeLessThanOrEqual(VFS_PATCH_OP_MAX_BODY_BYTES);
+      expect(bodyBytes).toBeLessThanOrEqual(VFS_OP_MAX_PLAINTEXT_BYTES);
+
+      // Verify sequential parents, seq, lamport, and counterStart chaining
+      if (i > 0) {
+        expect(op.parents).toEqual([res.opHashes[i - 1]!]);
+        expect(op.seq).toBe(baseMeta.seq + i);
+        expect(op.lamport).toBe(baseMeta.lamport + i);
+        expect(op.counterStart).toBeGreaterThanOrEqual(res.ops[i - 1]!.counterStart);
+      }
+
+      // Verify signed payload seals cleanly under VFS_OP_MAX_PLAINTEXT_BYTES (9,216 B)!
+      const signedPlain = encodeSignedVfsPayload({ body: op, signature: 'S'.repeat(88) });
+      expect(signedPlain.byteLength).toBeLessThanOrEqual(VFS_OP_MAX_PLAINTEXT_BYTES);
+      const sealed = await sealVfsEnvelope({
+        roomId: ROOM_ID,
+        epoch: 1,
+        objKind: VfsObjKind.DocOp,
+        key: rk,
+        plaintext: signedPlain,
+        bindingKey: opBindingKey(op.deviceId, op.seq, op.opId),
+      });
+      expect(sealed.bytes.byteLength).toBeLessThanOrEqual(VFS_OP_MAX_PLAINTEXT_BYTES + 56);
+
+      // Deliver chunk to Peer B
+      const appliedB = peerB.applyOp(op, res.opHashes[i]!, { roomSeq: op.seq, roomLamport: op.lamport });
+      expect(appliedB.applied).toBe(true);
+    }
+
+    expect(peerB.getText()).toBe(expectedText);
+    expect(peerB.frontierRev()).toBe(peerA.frontierRev());
   });
 });

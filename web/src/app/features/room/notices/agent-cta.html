@@ -1,0 +1,29 @@
+@if (shown()) {
+  <section class="mr-agent-cta mr-card" [attr.aria-label]="text().notices.agentCtaLabel">
+    <div class="mr-agent-cta__copy">
+      <strong class="mr-agent-cta__title">{{ text().notices.agentCtaTitle }}</strong>
+      <p class="mr-agent-cta__body mr-muted">{{ text().notices.agentCtaBody }}</p>
+    </div>
+    <div class="mr-agent-cta__actions">
+      <button
+        mrButton
+        variant="primary"
+        size="compact"
+        type="button"
+        aria-haspopup="dialog"
+        (click)="connectAgent.emit()"
+      >
+        {{ text().notices.agentCtaAction }}
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        (click)="dismiss()"
+      >
+        {{ text().notices.agentCtaDismiss }}
+      </button>
+    </div>
+  </section>
+}

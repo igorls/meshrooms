@@ -16,7 +16,7 @@ import { bundledUiManifest, uiFolders, verifiedUi, type UiManifest } from './loc
 /** The version of this bridge: the npm package's version, inlined when the bundle is built. */
 export const BRIDGE_VERSION: string = packageVersion;
 /** The oldest Bun the bridge is tested on (the repository's pinned Bun); packages/meshrooms declares the same in engines. */
-export const MIN_BUN_VERSION = '1.4.2';
+export const MIN_BUN_VERSION = '1.4.5';
 export const LAUNCHER = 'meshrooms.js';
 
 /** ~/.meshrooms/bin, or MESHROOMS_BIN_DIR. It holds bridge code only; agents' keys and messages stay in MESHROOMS_AGENT_HOME. */
@@ -43,7 +43,7 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Bun reports versions like 1.4.2 or 1.4.2-canary.1+abc; only the release part is compared. */
+/** Bun reports versions like 1.4.5 or 1.4.5-canary.1+abc; only the release part is compared. */
 export function bunTooOld(version: string, minimum = MIN_BUN_VERSION) {
   const release = /^(\d+\.\d+\.\d+)/.exec(version)?.[1];
   return !!release && compareVersions(release, minimum) < 0;

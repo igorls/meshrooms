@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { TASK_STATUSES, type Task, type TaskStatus } from '../collab';
 import { IssueChip, statusLabels } from '../prototype/Collaboration';
 import type { TaskEvent } from './board';
-import type { Decision } from './decisions';
-import { decisionSummary, timeLeft } from './DecisionViews';
+import { decisionSummary, timeLeft, type Decision } from './decisions';
 import { TODO_PREVIEW, ago, decisionOfTask, taskFromDecision, taskHistory, workCount, type WorkList, type WorkRef } from './work-pane';
 
 type Glyph = TaskStatus | 'decision' | 'back' | 'board' | 'chat';
@@ -20,7 +19,8 @@ export const WorkGlyph = ({ kind, size = 16 }: { kind: Glyph; size?: number }) =
   <svg className={`work-glyph is-${kind}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{GLYPHS[kind]}</svg>;
 
 type ViewProps = Omit<WorkPaneProps, 'work'>;
-const refKey = (ref: WorkRef) => ref.kind === 'task' ? `task:${ref.id}` : `decision:${ref.key}`;
+const refKey = (ref: WorkRef) =>
+  ref.kind === 'task' ? `task:${ref.id}` : ref.kind === 'message' ? `message:${ref.id}` : `decision:${ref.key}`;
 
 export type WorkPaneProps = {
   /** The selected work as the room holds it now; undefined shows the list. */

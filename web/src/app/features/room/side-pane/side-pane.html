@@ -1,0 +1,66 @@
+@let sp = t().sidePane;
+
+<header class="mr-side-pane__header">
+  <h2 #headingEl class="sr-only" tabindex="-1">{{ heading() }}</h2>
+  <div class="mr-side-pane__switch">
+    <mr-pane-switch [value]="activePaneTab()" (valueChange)="onPaneTabChange($event)" />
+  </div>
+  <div class="mr-side-pane__actions">
+    @if (activePaneTab() === 'room' && admitted()) {
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        (click)="inviteRequested.emit()"
+      >
+        {{ sp.inviteButton }}
+      </button>
+    }
+    <button
+      mrButton
+      variant="close"
+      type="button"
+      [attr.aria-label]="closeLabel()"
+      (click)="dismissPane()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </div>
+</header>
+
+<div class="mr-side-pane__body mr-scroll-y">
+  <div id="pane-panel-work" [hidden]="activePaneTab() !== 'work'">
+    <mr-this-work
+      [selected]="selectedWorkOverride()"
+      [covering]="coveringOverride()"
+      [needsYouCount]="needsYouOverride()"
+      [avatarUrls]="avatarUrls()"
+      (workSelected)="workSelected.emit($event)"
+      (openBoard)="openBoard.emit($event)"
+      (showInConversation)="showMessage.emit($event)"
+      (backToConversation)="dismissPane()"
+    />
+  </div>
+
+  <div id="pane-panel-room" [hidden]="activePaneTab() !== 'room'">
+    <mr-room-details
+      [roomIdInput]="roomIdInput()"
+      [tabOverride]="detailsTabOverride()"
+      [active]="isOpen() && activePaneTab() === 'room'"
+      [avatarUrls]="avatarUrls()"
+      [replyAuthorsByMember]="replyAuthorsByMember()"
+      [sharedMessagesOverride]="sharedMessagesOverride()"
+      (connectAgent)="connectAgent.emit()"
+      (connectPhone)="connectPhone.emit()"
+      (desktopPairingActiveChange)="desktopPairingActiveChange.emit($event)"
+      (openTask)="onRoomTaskOpen($event)"
+      (showMessage)="showMessage.emit($event)"
+      (openSessions)="openSessions.emit($event)"
+      (notice)="notice.emit($event)"
+    >
+      <ng-content ngProjectAs="[localAgents]" select="[localAgents]" />
+      <ng-content ngProjectAs="[desktopPairing]" select="[desktopPairing]" />
+    </mr-room-details>
+  </div>
+</div>

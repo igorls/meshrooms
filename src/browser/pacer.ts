@@ -18,6 +18,26 @@ export const SYNC_REQUEST = 'sync-request';
 export type SyncRequest = { kind: typeof SYNC_REQUEST; roomId: string };
 export const isSyncRequest = (packet: unknown, roomId: string): packet is SyncRequest =>
   !!packet && typeof packet === 'object' && (packet as SyncRequest).kind === SYNC_REQUEST && (packet as SyncRequest).roomId === roomId;
+
+/** Outer packet `kind`s handled by every build (plus VFS kinds when VFS is active). */
+export const HANDLED_CORE_OUTER_KINDS = new Set<string>([
+  'files', 'file-want', 'file-chunk', 'file-done', 'file-missing',
+  'activity',
+  SYNC_REQUEST,
+  'board', 'decisions', 'reactions', 'retractions',
+  'history-have', 'history',
+]);
+
+/**
+ * True when an incoming packet's outer `kind` is a string this build does not handle (such as a future feature's
+ * wire packet or a VFS packet when VFS is disabled), so callers drop it before `IncomingGate` and acknowledge its
+ * relay cursor. Signed-body packets carry no outer `kind` and return false.
+ */
+export function isUnknownOuterPacketKind(kind: unknown, vfsActive: boolean, isVfsKind: (k: unknown) => boolean): kind is string {
+  if (typeof kind !== 'string') return false;
+  if (isVfsKind(kind)) return !vfsActive;
+  return !HANDLED_CORE_OUTER_KINDS.has(kind);
+}
 /** A peer gets a full resend at most this often, however often it asks. */
 export const RESYNC_INTERVAL_MS = 10_000;
 

@@ -63,6 +63,7 @@ export const VFS_OBJ_HKDF_DOMAIN = 'meshrooms-vfs-obj-v1|';
 export const VFS_EPOCH_WRAP_DOMAIN = 'meshrooms-vfs-epoch-v1|';
 export const VFS_GRANT_WRAP_DOMAIN = 'meshrooms-vfs-grant-v1|';
 export const VFS_KEY_COMMIT_DOMAIN = 'vfs-rk-commit-v1|';
+export const VFS_REVOCATION_PREFIX_DIGEST_DOMAIN = 'vfs-revocation-prefix-v1|';
 export const VFS_DEVICE_SEAL_SALT_DOMAIN = 'meshrooms-vfs-device-seal-salt-v1|';
 export const VFS_DEVICE_SEAL_INFO_DOMAIN = 'meshrooms-vfs-device-seal-v1|';
 export const VFS_SIG_DOMAIN = 'meshrooms-vfs-sig-v1';
@@ -82,8 +83,15 @@ export const VFS_DOC_SOFT_LIMIT_BYTES = 256 * 1024;
 /** Hard protocol text CRDT document ceiling (1 MiB; enforced by `FugueMaxDoc`). */
 export const VFS_DOC_HARD_LIMIT_BYTES = 1024 * 1024;
 
-/** Pre-parse anti-DoS bounds on signed op payloads (enforced by `envelope.ts` & `FugueMaxDoc`). */
-export const VFS_OP_MAX_PLAINTEXT_BYTES = 12 * 1024;
+/**
+ * Pre-parse anti-DoS bounds on signed op payloads (enforced by `envelope.ts` & `FugueMaxDoc`).
+ * Capped at `9 KiB` (`9,216 B`) so even the worst-case binary `VfsEnvelopeV1` (`9,216 + 56 = 9,272 B`,
+ * `12,364` base64 chars) plus full `VfsRecordPacket` + `VfsOpsPacket` JSON overhead (`<= 914 B`)
+ * stays strictly below `VFS_WIRE_CHUNK_CHARS` (`14,000 B`) with >700 B safety margin.
+ */
+export const VFS_OP_MAX_PLAINTEXT_BYTES = 9 * 1024;
+/** Legacy pre-beta.13 signed op plaintext ceiling (`12 KiB`) tolerated ONLY during local storage hydration. */
+export const VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES = 12 * 1024;
 export const VFS_OP_MAX_SUBOPS = 64;
 export const VFS_OP_MAX_PARENTS = 16;
 
@@ -94,14 +102,18 @@ export const VFS_MAX_FRONTIER_MAP = 256;
 export const VFS_MAX_SEQ = 10_000_000;
 export const VFS_MAX_SEQ_JUMP = 50_000;
 export const VFS_MAX_COUNTER_JUMP = 100_000;
+export const VFS_MAX_LAMPORT = 1_000_000_000;
 export const VFS_MAX_LAMPORT_JUMP = 10_000;
 export const VFS_MAX_DEL_RUN_LEN = 65_536;
 export const VFS_MAX_PENDING_OPS_PER_MEMBER = 64;
 export const VFS_MAX_PENDING_OPS_GLOBAL = 512;
 export const VFS_PENDING_OP_TTL_MS = 5 * 60_000;
 
-/** Key-epoch recipient chunking cap (enforced by `VfsKeyring`). */
+/** Key-epoch recipient chunking, revocation cutoff, and packet size caps (enforced by `VfsKeyring` & `wire.ts`). */
 export const VFS_KEY_WRAP_MAX_RECIPIENTS_PER_CHUNK = 64;
+export const VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS = 128;
+export const VFS_REVOCATION_CUTOFF_MAX_CIDS = 128;
+export const VFS_KEY_PACKET_MAX_BYTES = 18_000;
 
 // ---------------------------------------------------------------------------
 // Cross-layer protocol quotas & pacing (enforced by VFS store, tree, sync & Phase 2 CAS layers)
@@ -178,6 +190,7 @@ export type VfsErrorCode =
   | 'VFS_ANCHOR_AMBIGUOUS'
   | 'VFS_OVERLAPPING_HUNKS'
   | 'VFS_CONFLICT'
+  | 'VFS_REQUEST_ID_CONFLICT'
   | 'VFS_LIMIT_EXCEEDED'
   | 'VFS_NO_ONLINE_PEER'
   | 'VFS_STORAGE_FAILED'

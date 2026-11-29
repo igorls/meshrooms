@@ -28,7 +28,7 @@ export const opKey = (body: Pick<RetractBody, 'deviceId' | 'id'>) => `${body.dev
 
 /** A stored message of either store (browser or bridge). `retracted` sits beside the packet, so it is never signed. */
 type Stored = {
-  packet: { body: { kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number; replyTo?: string; attachments?: { sha256: string }[] }; signature: string };
+  packet: { body: { kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number; replyTo?: string; threadId?: string; surface?: string; attachments?: { sha256: string }[] }; signature: string };
   targets: string[]; receipts: string[]; retracted?: true;
 };
 
@@ -55,8 +55,9 @@ export function mayRetract(op: RetractBody, message: Stored['packet']['body']) {
 export const isRetracted = (message: { retracted?: true }) => message.retracted === true;
 
 /**
- * The message with its content gone: text, attachments and signature. A stub is never sent, so its empty signature is
- * never checked, and with no targets it no longer holds back the window or waits for receipts.
+ * The message with its content gone: text, attachments and signature. `threadId` and `surface` stay on the stub so
+ * thread ordering and root linkage remain intact. A stub is never sent, so its empty signature is never checked, and
+ * with no targets it no longer holds back the window or waits for receipts.
  */
 export function retractedStub<T extends Stored>(message: T): T & { retracted: true } {
   const { attachments: _attachments, ...body } = message.packet.body;

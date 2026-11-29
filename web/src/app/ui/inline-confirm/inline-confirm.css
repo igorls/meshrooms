@@ -1,0 +1,23 @@
+:host {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.mr-inline-confirm__message {
+  font-size: var(--text-label);
+  color: var(--color-text);
+}
+
+.mr-inline-confirm__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}

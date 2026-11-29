@@ -29,6 +29,7 @@ import {
   VFS_ENVELOPE_VERSION,
   VFS_FLAG_DEFLATE_RAW,
   VFS_KEY_BYTES,
+  VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES,
   VFS_MAX_SNAP_DECOMPRESSED_BYTES,
   VFS_MAX_SNAP_DEFLATE_RATIO,
   VFS_OBJ_HKDF_DOMAIN,
@@ -107,6 +108,11 @@ export type OpenVfsEnvelopeOptions = {
   expectedObjKind?: VfsObjKindValue;
   expectedEpoch?: number;
   expectedCid?: string;
+  /**
+   * Optional per-call signed-op plaintext ceiling override (default `VFS_OP_MAX_PLAINTEXT_BYTES` = 9 KiB,
+   * strictly clamped `<= VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES` = 12 KiB) for hydrating legacy local records.
+   */
+  maxPlaintextBytes?: number;
 };
 
 export type OpenedVfsEnvelope = {
@@ -518,12 +524,21 @@ export async function sealVfsEnvelope(options: SealVfsEnvelopeOptions): Promise<
   };
 }
 
+function resolveOpOpenMaxPlaintextBytes(override?: number): number {
+  if (override === undefined) return VFS_OP_MAX_PLAINTEXT_BYTES;
+  if (typeof override !== 'number' || !Number.isSafeInteger(override) || override <= 0) {
+    throw new VfsError('VFS_LIMIT_EXCEEDED', 'Invalid maxPlaintextBytes override for VFS envelope open.');
+  }
+  return Math.min(override, VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES);
+}
+
 /**
  * Verifies header, optional CID, unified AAD, deterministic `(salt16, iv)` anti-malleability
  * invariants (for `0x01/0x03/0x04`), and decrypts `VfsEnvelopeV1`.
  */
 export async function openVfsEnvelope(options: OpenVfsEnvelopeOptions): Promise<OpenedVfsEnvelope> {
   const { bytes, roomId, bindingKey, expectedObjKind, expectedEpoch, expectedCid } = options;
+  const maxOpPlaintextBytes = resolveOpOpenMaxPlaintextBytes(options.maxPlaintextBytes);
   validateRoomAndBinding(roomId, bindingKey);
   const keyBuf = validateKeyBytes(options.key);
   const envBuf = toArrayBufferView(bytes);
@@ -550,10 +565,10 @@ export async function openVfsEnvelope(options: OpenVfsEnvelopeOptions): Promise<
   const headerBytes = envBuf.subarray(0, VFS_ENVELOPE_HEADER_BYTES);
   const ctAndTag = envBuf.subarray(VFS_ENVELOPE_HEADER_BYTES);
   const expectedPlainBytes = ctAndTag.byteLength - VFS_ENVELOPE_TAG_BYTES;
-  if (isDeterministicVfsObjKind(header.objKind) && expectedPlainBytes > VFS_OP_MAX_PLAINTEXT_BYTES) {
+  if (isDeterministicVfsObjKind(header.objKind) && expectedPlainBytes > maxOpPlaintextBytes) {
     throw new VfsError(
       'VFS_LIMIT_EXCEEDED',
-      `Signed VFS op plaintext (${expectedPlainBytes} bytes) exceeds ${VFS_OP_MAX_PLAINTEXT_BYTES}-byte limit.`,
+      `Signed VFS op plaintext (${expectedPlainBytes} bytes) exceeds ${maxOpPlaintextBytes}-byte limit.`,
     );
   }
   if (header.objKind === VfsObjKind.Snap && expectedPlainBytes > VFS_MAX_SNAP_DECOMPRESSED_BYTES) {
@@ -946,6 +961,11 @@ export async function openSignedVfsOp<T extends VfsSignedOpHeaderFields>(options
   opId: string;
   roomKey: Uint8Array;
   expectedCid?: string;
+  /**
+   * Optional per-call signed-op plaintext ceiling override (default `VFS_OP_MAX_PLAINTEXT_BYTES` = 9 KiB,
+   * strictly clamped `<= VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES` = 12 KiB) for hydrating legacy local records.
+   */
+  maxPlaintextBytes?: number;
   resolvePublicKey: (body: T) => string | undefined | Promise<string | undefined>;
 }): Promise<{
   body: T;
@@ -954,7 +974,21 @@ export async function openSignedVfsOp<T extends VfsSignedOpHeaderFields>(options
   opHash: string;
   header: VfsEnvelopeHeader;
 }> {
-  const { bytes, roomId, epoch, objKind, nodeId, deviceId, seq, opId, roomKey, expectedCid, resolvePublicKey } = options;
+  const {
+    bytes,
+    roomId,
+    epoch,
+    objKind,
+    nodeId,
+    deviceId,
+    seq,
+    opId,
+    roomKey,
+    expectedCid,
+    maxPlaintextBytes,
+    resolvePublicKey,
+  } = options;
+  const maxOpPlaintextBytes = resolveOpOpenMaxPlaintextBytes(maxPlaintextBytes);
   if (!isDeterministicVfsObjKind(objKind)) {
     throw new VfsError('VFS_INVALID_ENVELOPE', 'openSignedVfsOp requires a deterministic op/commit objKind.');
   }
@@ -965,10 +999,10 @@ export async function openSignedVfsOp<T extends VfsSignedOpHeaderFields>(options
   } else if (nodeId !== undefined && (typeof nodeId !== 'string' || nodeId.length === 0 || nodeId.includes('\0'))) {
     throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid outer nodeId for VFS Commit.');
   }
-  if (bytes.byteLength > VFS_ENVELOPE_OVERHEAD_BYTES + VFS_OP_MAX_PLAINTEXT_BYTES) {
+  if (bytes.byteLength > VFS_ENVELOPE_OVERHEAD_BYTES + maxOpPlaintextBytes) {
     throw new VfsError(
       'VFS_LIMIT_EXCEEDED',
-      `Signed VFS op envelope (${bytes.byteLength} bytes) exceeds ${VFS_ENVELOPE_OVERHEAD_BYTES + VFS_OP_MAX_PLAINTEXT_BYTES}-byte limit.`,
+      `Signed VFS op envelope (${bytes.byteLength} bytes) exceeds ${VFS_ENVELOPE_OVERHEAD_BYTES + maxOpPlaintextBytes}-byte limit.`,
     );
   }
   const bindingKey = opBindingKey(deviceId, seq, opId);
@@ -980,6 +1014,7 @@ export async function openSignedVfsOp<T extends VfsSignedOpHeaderFields>(options
     expectedObjKind: objKind,
     expectedEpoch: epoch,
     expectedCid,
+    maxPlaintextBytes: maxOpPlaintextBytes,
   });
   const signed = decodeSignedVfsPayload<T>(opened.plaintext);
   const b = signed.body;

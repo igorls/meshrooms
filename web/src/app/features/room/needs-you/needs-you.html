@@ -1,0 +1,38 @@
+<p class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement() }}</p>
+@if (total() > 0) {
+  <section class="mr-needs-you" aria-labelledby="mr-needs-you-title">
+    <div class="mr-needs-you__inner">
+      <h2 id="mr-needs-you-title" class="mr-needs-you__title">
+        <span class="mr-needs-you__signal" aria-hidden="true"></span>
+        {{ t().heading }}
+        <span class="sr-only">: </span>
+        <span mrCount [value]="total()" tone="accent"></span>
+      </h2>
+
+      <div class="mr-needs-you__chips">
+        <mr-chip-strip [label]="t().chipsLabel">
+          <ul class="mr-needs-you__items">
+            @for (chip of chips(); track chip.kind) {
+              <li>
+                <mr-attention-chip [chip]="chip" (activate)="activateChip(chip.kind)" />
+              </li>
+            }
+          </ul>
+        </mr-chip-strip>
+      </div>
+
+      <button
+        mrButton
+        variant="icon"
+        size="compact"
+        type="button"
+        class="mr-needs-you__clear"
+        [attr.aria-label]="t().clearAll"
+        [attr.title]="t().clearAll"
+        (click)="onClearAll()"
+      >
+        <svg mrIcon name="close" [size]="16" [stroke]="1.8"></svg>
+      </button>
+    </div>
+  </section>
+}

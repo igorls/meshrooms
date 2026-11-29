@@ -1,0 +1,28 @@
+:host {
+  display: block;
+}
+
+.mr-history-pairing__body {
+  padding-block-start: var(--space-3);
+}
+
+.mr-history-pairing__lead {
+  margin-block: 0;
+  font-size: var(--text-meta);
+}
+
+.mr-history-pairing__form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mr-history-pairing__input {
+  font-family: var(--font-mono-ui);
+  letter-spacing: 0.04em;
+}
+
+.mr-history-pairing__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}

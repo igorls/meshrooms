@@ -870,11 +870,11 @@ export class RelayClient {
       this.lastPongAt = this.now();
       // Do NOT advance `this.cursor` from `ready.cursor`: it is the server's max unread inbox cursor.
       // Only advance `this.cursor` as `{ t: 'frame', cursor }` entries are actually received.
+      this.pushesStatus = msg.status === true;
+      this.lastStatusAt = 0;
       this.setState('wss');
       this.startHeartbeat(ws);
       this.scheduleDrain();
-      this.pushesStatus = msg.status === true;
-      this.lastStatusAt = 0;
       this.sendWatch();
       return;
     }

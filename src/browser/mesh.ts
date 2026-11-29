@@ -2,6 +2,32 @@
  * The room as a mesh: its people as anchors and each agent beside the person who operates it. A fixed layout from the
  * roster alone (no physics), so the same room always draws the same way and nothing moves while people read it.
  */
+import type { Task } from '../collab';
+import { duration, type AgentActivity } from './activity';
+import { activityText, answeringOf } from './agent-presence';
+import type { SavedMessage } from './peers';
+import type { BrowserDevice, BrowserMember } from './protocol';
+
+export type MeshPath = 'direct' | 'turn' | 'relay' | 'none';
+
+/** One member as the mesh draws it. */
+export type MeshNode = {
+  id: string; name: string; role: 'human' | 'agent'; operatorId?: string;
+  /** The dot's colour: what the strip shows for an agent; people have none. */
+  state?: 'working' | 'idle' | 'online' | 'offline';
+  /** Idle but not listening, or busy with no check-in: the strip's faded dot, and no breathing. */
+  quiet?: boolean;
+  /** "Agent · Claude Code · claude-opus-5-5 · operated by Igor", "Person · host". */
+  kind: string;
+  /** "Replying to you · 1 min", "Idle · 3 h", "You". */
+  doing: string;
+  /** People this agent is answering right now: a live line to each. */
+  answering: string[];
+  you?: boolean;
+  /** How your device reaches theirs right now (undefined for you). */
+  path?: MeshPath;
+};
+
 export const MESH_WIDTH = 720;
 export const MESH_HEIGHT = 440;
 const MARGIN_X = 56, MARGIN_TOP = 40, MARGIN_BOTTOM = 56;
@@ -125,4 +151,72 @@ export function meshCurve(a: MeshPoint, b: MeshPoint, bend = 0.12) {
   const side = (mx - MESH_WIDTH / 2) * -dy + (my - MESH_HEIGHT / 2) * dx >= 0 ? 1 : -1;
   const cx = mx - dy * bend * side, cy = my + dx * bend * side;
   return `M${a.x} ${a.y} Q${Math.round(cx)} ${Math.round(cy)} ${b.x} ${b.y}`;
+}
+
+export type MeshPeerPath = 'direct' | 'turn' | 'relay';
+
+/** Builds the display nodes for the Mesh diagram from the current room status, activities, and peer paths. */
+export function buildMeshNodes(input: {
+  members: readonly BrowserMember[];
+  devices?: readonly BrowserDevice[];
+  memberId?: string;
+  ownerId?: string;
+  canonicalById: ReadonlyMap<string, SavedMessage>;
+  activities: ReadonlyMap<string, AgentActivity>;
+  meshPaths?: Record<string, MeshPeerPath>;
+  tasks: readonly Task[];
+  now: number;
+  olderAvailable: boolean;
+  runtimeOf: (member: BrowserMember) => string | undefined;
+  operatorOf: (member: BrowserMember) => string | undefined;
+  nameOf: (memberId: string) => string;
+}): MeshNode[] {
+  const lastWrote = new Map<string, number>();
+  for (const m of input.canonicalById.values()) {
+    lastWrote.set(m.packet.body.memberId, Math.max(lastWrote.get(m.packet.body.memberId) ?? 0, m.packet.body.at));
+  }
+  const RANK: Record<MeshPeerPath, number> = { direct: 0, turn: 1, relay: 2 };
+  /** The best path to any of a member's devices; an agent that is offline isn't reached, whatever the relay says. */
+  const pathTo = (memberId: string, offline: boolean): MeshPath | undefined => {
+    if (!input.meshPaths) return undefined;
+    const found = (input.devices ?? [])
+      .filter(d => d.memberId === memberId)
+      .map(d => input.meshPaths![d.id])
+      .filter((p): p is MeshPeerPath => !!p)
+      .sort((a, b) => RANK[a] - RANK[b])[0];
+    return !found || (offline && found === 'relay') ? 'none' : found;
+  };
+  return input.members.map(member => {
+    const you = member.id === input.memberId;
+    if (member.role !== 'agent') {
+      const devices = input.devices?.filter(d => d.memberId === member.id).length ?? 0;
+      const at = lastWrote.get(member.id);
+      return {
+        id: member.id,
+        name: member.name,
+        role: 'human' as const,
+        you,
+        answering: [],
+        ...(you ? {} : { path: pathTo(member.id, false) }),
+        kind: `Person${member.id === input.ownerId ? ' · host' : ''}${devices > 1 ? ` · ${devices} devices` : ''}`,
+        // Only the messages loaded here count: with earlier ones still to load, "not yet" may not be true.
+        doing: at ? (input.now - at < 60_000 ? 'Wrote just now' : `Last wrote ${duration(input.now - at)} ago`) : input.olderAvailable ? 'Hasn’t written in the messages loaded here' : 'Hasn’t written here yet',
+      };
+    }
+    const a = input.activities.get(member.id) ?? { state: 'offline' as const };
+    const quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
+    return {
+      id: member.id,
+      name: member.name,
+      role: 'agent' as const,
+      operatorId: member.operatorId,
+      you,
+      state: a.state,
+      quiet,
+      answering: answeringOf(a, input.canonicalById),
+      path: pathTo(member.id, a.state === 'offline'),
+      kind: `Agent · ${input.runtimeOf(member) || 'agent'} · run by ${input.operatorOf(member) ?? 'nobody here'}`,
+      doing: activityText(a, { now: input.now, tasks: input.tasks, viewerId: input.memberId, nameOf: input.nameOf, canonicalById: input.canonicalById }),
+    };
+  });
 }

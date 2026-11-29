@@ -229,6 +229,10 @@ export function buildStreamEntries(
   const memberMap = new Map(options.members.map(m => [m.id, m]));
   const isAgentMember = (memberId: string) => memberMap.get(memberId)?.role === 'agent';
   const nameOf = (memberId: string) => memberMap.get(memberId)?.name ?? 'Former member';
+  const messageById = new Map<string, SavedMessage>();
+  for (const m of options.allMessages) {
+    if (!messageById.has(m.packet.body.id)) messageById.set(m.packet.body.id, m);
+  }
 
   const result: StreamEntry[] = [];
   const usedStackIds = new Set<string>();
@@ -288,7 +292,7 @@ export function buildStreamEntries(
       }
       if (options.viewerId) {
         const mentions = mentionedIds(m.packet.body.text, options.participants);
-        const replied = m.packet.body.replyTo ? options.allMessages.find(t => t.packet.body.id === m.packet.body.replyTo) : undefined;
+        const replied = m.packet.body.replyTo ? messageById.get(m.packet.body.replyTo) : undefined;
         if (mentions.includes(options.viewerId) || replied?.packet.body.memberId === options.viewerId) hasUnreadForYou = true;
       }
     });

@@ -1,24 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { MESH_HEIGHT, MESH_WIDTH, meshCurve, meshLayout } from './mesh';
+import { MESH_HEIGHT, MESH_WIDTH, meshCurve, meshLayout, type MeshNode, type MeshPath } from './mesh';
 
-/** One member as the mesh draws it. */
-export type MeshNode = {
-  id: string; name: string; role: 'human' | 'agent'; operatorId?: string;
-  /** The dot's colour: what the strip shows for an agent; people have none. */
-  state?: 'working' | 'idle' | 'online' | 'offline';
-  /** Idle but not listening, or busy with no check-in: the strip's faded dot, and no breathing. */
-  quiet?: boolean;
-  /** "Agent · Claude Code · claude-opus-5-5 · operated by Igor", "Person · host". */
-  kind: string;
-  /** "Replying to you · 1 min", "Idle · 3 h", "You". */
-  doing: string;
-  /** People this agent is answering right now: a live line to each. */
-  answering: string[];
-  you?: boolean;
-  /** How your device reaches theirs right now (undefined for you). */
-  path?: MeshPath;
-};
-export type MeshPath = 'direct' | 'turn' | 'relay' | 'none';
+export type { MeshNode, MeshPath };
 const PATH_TEXT: Record<MeshPath, string> = {
   direct: 'Connected to you directly, device to device',
   turn: 'Connected to you through a TURN relay',

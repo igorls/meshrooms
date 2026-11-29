@@ -1,32 +1,63 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RTCPeerConnection } from 'werift';
+import { PRIMARY_CHANNEL_LABEL } from '../../src/browser/pacer';
+import {
+  exportRawPublicKey,
+  generateEncKeyPair,
+  hashRosterBody,
+  signEncBinding,
+  signRoster,
+  type RosterBody,
+  type SignedRoster,
+} from '../../src/browser/relay-crypto';
+import { VFS_KEY_PACKET_MAX_BYTES, VFS_PROTOCOL_VERSION } from '../../src/browser/vfs/constants';
+import { VfsRoomEngine, type VfsAcceptOpsResult, type VfsSignerLookup } from '../../src/browser/vfs/engine';
+import { VfsSyncTracker } from '../../src/browser/vfs/pacing';
+import { MemoryVfsStore } from '../../src/browser/vfs/store';
+import { utf8Bytes } from '../../src/browser/vfs/envelope';
+import { isVfsHavePacket, isVfsKeyGrantPacket, isVfsOpsPacket, type VfsHavePacket, type VfsKeyGrantPacket, type VfsOpsPacket } from '../../src/browser/vfs/wire';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
 import { RELAY_STATE_MAX_BODY_BYTES, RelayService, type RelaySocketData } from './relay';
 import { WakeConnector } from './wake-connector';
 import {
   BrowserAgent,
+  DEFAULT_VFS_ENABLED,
+  RUNNER_ALIVE,
+  VFS_CONFIG_FILE,
+  isVfsDisabledByEnv,
   listenRemembering,
   outboxProblem,
+  parseVfsEnv,
   peekWork,
+  readVfsConfig,
+  resolveVfsEnabled,
   runBridge,
   sendBrowser,
   vfsRpcCall,
+  writeVfsConfig,
 } from '../browser-agent';
-import { agentCli, formatCliError } from '../agent-cli';
-import type {
-  VfsDeleteReplyData,
-  VfsDiffReplyData,
-  VfsHistoryReplyData,
-  VfsListReplyData,
-  VfsPatchReplyData,
-  VfsReadReplyData,
-  VfsRevertReplyData,
-  VfsWriteReplyData,
+import { agentCli, formatCliError, isRunnerCommand } from '../agent-cli';
+import {
+  VfsRpcTimeoutError,
+  awaitVfsRpcReply,
+  writeVfsRpcMutation,
+  writeVfsRpcQuery,
+  type VfsChangesReplyData,
+  type VfsDeleteReplyData,
+  type VfsDiffReplyData,
+  type VfsHistoryReplyData,
+  type VfsListReplyData,
+  type VfsPatchReplyData,
+  type VfsReadReplyData,
+  type VfsRevertReplyData,
+  type VfsWriteReplyData,
 } from '../vfs-rpc';
+import type { BridgeVfsRuntime } from '../vfs-runtime';
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -263,7 +294,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       nodeIdOrPath: 'design.md',
       targetKind: 'path',
       content: initialText,
-      message: 'Initial design doc',
+      summary: 'Initial design doc',
     });
     expect(created.created).toBe(true);
     expect(created.path).toBe('design.md');
@@ -282,17 +313,17 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       roomId,
       wakeDir: botWakeDir,
     });
-    expect(botRead1.text).toBe(initialText);
+    expect(botRead1.content).toBe(initialText);
     expect(botRead1.nodeId).toBe(created.nodeId);
 
-    // Verify `--offset` / `--limit` pagination through `agentCli`.
+    // Verify canonical `--start-line` / `--end-line` / `--max-bytes` pagination through `agentCli`.
     const botSlice = await runWakeCli<VfsReadReplyData>(
-      ['vfs-read', '--room', roomId, '--node-id', created.nodeId, '--offset', '0', '--limit', '14'],
+      ['vfs-read', '--room', roomId, '--node-id', created.nodeId, '--start-line', '1', '--end-line', '2', '--max-bytes', '14'],
       { agentHome: botHome, roomId, wakeDir: botWakeDir },
     );
-    expect(botSlice.text).toBe('# Architecture');
+    expect(botSlice.content).toBe('# Architecture');
     expect(botSlice.truncated).toBe(true);
-    expect(botSlice.nextOffset).toBe(14);
+    expect(botSlice.startLine).toBe(1);
 
     // 4. Floor gating in `humans-first`: unaddressed Agent CANNOT `vfs-write` or `vfs-patch` (`403 VFS_FLOOR_BLOCKED`).
     const botMemberId = botAgent.members().memberId!;
@@ -306,7 +337,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
 
     let floorBlockedWrite: (Error & { code?: string; status?: number }) | undefined;
     try {
-      await runWakeCli(['vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(), '--path', 'uninvited.md', '--text', 'nope'], {
+      await runWakeCli(['vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(), '--path', 'uninvited.md', '--content', 'nope'], {
         agentHome: botHome,
         roomId,
         wakeDir: botWakeDir,
@@ -322,7 +353,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       await runWakeCli([
         'vfs-patch', '--room', roomId, '--request-id', crypto.randomUUID(),
         '--path', 'design.md', '--base-rev', botRead1.rev,
-        '--patch', JSON.stringify([{ op: 'replace', old: 'original beta', new: 'sneaky beta' }]),
+        '--edits', JSON.stringify([{ op: 'replace', old: 'original beta', new: 'sneaky beta' }]),
       ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     } catch (err) {
       floorBlockedPatch = err as Error & { code?: string; status?: number };
@@ -346,8 +377,8 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       nodeIdOrPath: 'design.md',
       targetKind: 'path',
       baseRev: created.rev,
-      hunks: [{ op: 'replace', old: 'Section A: original alpha', new: 'Section A: host updated (@Bot)' }],
-      message: 'Host updated Section A',
+      edits: [{ op: 'replace', old: 'Section A: original alpha', new: 'Section A: host updated (@Bot)' }],
+      summary: 'Host updated Section A',
     });
     expect(hostPatch.rev).not.toBe(created.rev);
 
@@ -357,7 +388,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
         roomId,
         wakeDir: botWakeDir,
       });
-      return r.text.includes('Section A: host updated (@Bot)');
+      return r.content.includes('Section A: host updated (@Bot)');
     }, 12_000, 30, () => `bridgeLogs:\n${bridgeLogs.join('\n')}\nstackLogs:\n${stack.logs.join('\n')}`);
 
     // VFS edits (even mentioning `@Bot` in doc prose!) MUST NOT wake `peekWork` or `listen`!
@@ -387,26 +418,71 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     const botReplyDir = join(botAgent.dir, 'live', 'vfs-reply');
     expect(existsSync(botReplyDir) ? readdirSync(botReplyDir) : []).toEqual([]);
 
+    // 6b. F1 CLI overwrite protection: `vfs-write` on existing `design.md` without `--base-rev` -> 409 VFS_BASE_REV_REQUIRED;
+    //     `--create-only` -> 409 VFS_ALREADY_EXISTS; `--create-only` + `--base-rev` -> rejected locally!
+    let blindErr: (Error & { code?: string; status?: number }) | undefined;
+    try {
+      await runWakeCli([
+        'vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(),
+        '--path', 'design.md', '--content', 'blind clobber', '--reply-to', msgId,
+      ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
+    } catch (err) {
+      blindErr = err as Error & { code?: string; status?: number };
+    }
+    expect(blindErr?.code).toBe('VFS_BASE_REV_REQUIRED');
+    expect(blindErr?.status).toBe(409);
+
+    let existsErr: (Error & { code?: string; status?: number }) | undefined;
+    try {
+      await runWakeCli([
+        'vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(),
+        '--path', 'design.md', '--create-only', '--content', 'create clobber', '--reply-to', msgId,
+      ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
+    } catch (err) {
+      existsErr = err as Error & { code?: string; status?: number };
+    }
+    expect(existsErr?.code).toBe('VFS_ALREADY_EXISTS');
+    expect(existsErr?.status).toBe(409);
+
+    await expect(runWakeCli([
+      'vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(),
+      '--path', 'design.md', '--create-only', '--base-rev', botRead1.rev, '--content', 'invalid', '--reply-to', msgId,
+    ], { agentHome: botHome, roomId, wakeDir: botWakeDir })).rejects.toThrow('--create-only');
+
     // 7. Concurrent-safe `vfs-patch` via `agentCli`:
     //    (a) Disjoint auto-rebase: Bot patches Section B using the OLD `botRead1.rev` (from BEFORE Host edited Section A)!
     const patchFile = join(botWakeDir, 'section-b.json');
     writeFileSync(patchFile, JSON.stringify([{ op: 'replace', old: 'Section B: original beta', new: 'Section B: agent rebased beta' }]), { mode: 0o600 });
 
+    const patchReqId = crypto.randomUUID();
     const rebased = await runWakeCli<VfsPatchReplyData>([
-      'vfs-patch', '--room', roomId, '--request-id', crypto.randomUUID(),
+      'vfs-patch', '--room', roomId, '--request-id', patchReqId,
       '--path', 'design.md', '--base-rev', botRead1.rev,
-      '--patch-file', patchFile, '--message', 'Agent updated Section B', '--reply-to', msgId,
+      '--edits-file', patchFile, '--summary', 'Agent updated Section B', '--reply-to', msgId,
     ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     expect(rebased.rebased).toBe(true);
+
+    // F2 CLI check: reusing `patchReqId` for a DIFFERENT operation (`vfs-write`) fails closed 409 VFS_REQUEST_ID_CONFLICT!
+    let reuseErr: (Error & { code?: string; status?: number }) | undefined;
+    try {
+      await runWakeCli([
+        'vfs-write', '--room', roomId, '--request-id', patchReqId,
+        '--path', 'conflict-reuse.md', '--content', 'wrong reuse', '--reply-to', msgId,
+      ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
+    } catch (err) {
+      reuseErr = err as Error & { code?: string; status?: number };
+    }
+    expect(reuseErr?.code).toBe('VFS_REQUEST_ID_CONFLICT');
+    expect(reuseErr?.status).toBe(409);
 
     // Wait for Host to receive Bot's rebased patch and verify BOTH edits converged cleanly!
     await waitFor(async () => {
       const r = await vfsRpcCall<VfsReadReplyData>(hostAgent, { op: 'vfs-read', nodeIdOrPath: 'design.md', targetKind: 'path' });
-      return r.text.includes('Section B: agent rebased beta');
+      return r.content.includes('Section B: agent rebased beta');
     });
     const hostAfterRebase = await vfsRpcCall<VfsReadReplyData>(hostAgent, { op: 'vfs-read', nodeIdOrPath: 'design.md', targetKind: 'path' });
-    expect(hostAfterRebase.text).toContain('Section A: host updated (@Bot)');
-    expect(hostAfterRebase.text).toContain('Section B: agent rebased beta');
+    expect(hostAfterRebase.content).toContain('Section A: host updated (@Bot)');
+    expect(hostAfterRebase.content).toContain('Section B: agent rebased beta');
 
     //    (b) Mid-span conflict: Host edits INSIDE Section C -> Bot's stale patch on old Section C fails `409 VFS_CONFLICT`!
     const staleRevBeforeC = rebased.rev;
@@ -416,8 +492,8 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       nodeIdOrPath: 'design.md',
       targetKind: 'path',
       baseRev: hostAfterRebase.rev,
-      hunks: [{ op: 'replace', old: 'original gamma', new: 'original HOST-MID gamma' }],
-      message: 'Host edited mid-span in Section C',
+      edits: [{ op: 'replace', old: 'original gamma', new: 'original HOST-MID gamma' }],
+      summary: 'Host edited mid-span in Section C',
     });
     await waitFor(async () => {
       const r = await runWakeCli<VfsReadReplyData>(['vfs-read', '--room', roomId, '--path', 'design.md'], {
@@ -425,7 +501,12 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
         roomId,
         wakeDir: botWakeDir,
       });
-      return r.text.includes('HOST-MID');
+      return r.content.includes('HOST-MID');
+    });
+    const botHeadBeforeRevert = await runWakeCli<VfsReadReplyData>(['vfs-read', '--room', roomId, '--path', 'design.md'], {
+      agentHome: botHome,
+      roomId,
+      wakeDir: botWakeDir,
     });
 
     let conflictErr: (Error & { code?: string; status?: number; details?: Record<string, unknown> }) | undefined;
@@ -433,7 +514,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       await runWakeCli([
         'vfs-patch', '--room', roomId, '--request-id', crypto.randomUUID(),
         '--path', 'design.md', '--base-rev', staleRevBeforeC,
-        '--patch', JSON.stringify([{ op: 'replace', old: 'Section C: original gamma', new: 'Section C: stale agent gamma' }]),
+        '--edits', JSON.stringify([{ op: 'replace', old: 'Section C: original gamma', new: 'Section C: stale agent gamma' }]),
         '--reply-to', msgId,
       ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     } catch (err) {
@@ -448,7 +529,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     expect(formatted.status).toBe(409);
     expect(formatted.details?.baseRev).toBe(staleRevBeforeC);
 
-    // 8. `vfs-history`, `vfs-diff` (default `--to head`), and `vfs-revert` via `agentCli`.
+    // 8. `vfs-history`, `vfs-diff` (default `--to head`), and `vfs-revert` (with `--to-rev` + `--base-rev`) via `agentCli`.
     const hist = await runWakeCli<VfsHistoryReplyData>(['vfs-history', '--room', roomId, '--path', 'design.md'], {
       agentHome: botHome,
       roomId,
@@ -461,28 +542,28 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       { agentHome: botHome, roomId, wakeDir: botWakeDir },
     );
     expect(diff.identical).toBe(false);
-    expect(diff.unified).toContain('-Section A: original alpha');
-    expect(diff.unified).toContain('+Section A: host updated (@Bot)');
+    expect(diff.diff).toContain('-Section A: original alpha');
+    expect(diff.diff).toContain('+Section A: host updated (@Bot)');
 
     const reverted = await runWakeCli<VfsRevertReplyData>([
       'vfs-revert', '--room', roomId, '--request-id', crypto.randomUUID(),
-      '--path', 'design.md', '--commit', created.commitId,
-      '--message', 'Revert to initial architecture', '--reply-to', msgId,
+      '--path', 'design.md', '--to-rev', created.commitId, '--base-rev', botHeadBeforeRevert.rev,
+      '--summary', 'Revert to initial architecture', '--reply-to', msgId,
     ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     expect(reverted.targetCommitId).toBe(created.commitId);
 
     await waitFor(async () => {
       const r = await vfsRpcCall<VfsReadReplyData>(hostAgent, { op: 'vfs-read', nodeIdOrPath: 'design.md', targetKind: 'path' });
-      return r.text === initialText;
+      return r.content === initialText;
     });
 
-    // 9. Decision 4 permissions (`vfs-delete` & `--restore`):
+    // 9. Decision 4 permissions (`vfs-delete` with `--base-rev`, restore via `vfs-revert`):
     //    (a) Agent CANNOT delete Host's document (`403 VFS_UNAUTHORIZED`).
     let unauthDel: (Error & { code?: string; status?: number }) | undefined;
     try {
       await runWakeCli([
         'vfs-delete', '--room', roomId, '--request-id', crypto.randomUUID(),
-        '--path', 'design.md', '--reply-to', msgId,
+        '--path', 'design.md', '--base-rev', reverted.rev, '--reply-to', msgId,
       ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     } catch (err) {
       unauthDel = err as Error & { code?: string; status?: number };
@@ -490,24 +571,24 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     expect(unauthDel?.code).toBe('VFS_UNAUTHORIZED');
     expect(unauthDel?.status).toBe(403);
 
-    //    (b) Agent CAN create & soft-delete its OWN draft, but CANNOT `--restore` (humans only!).
+    //    (b) Agent CAN create & soft-delete its OWN draft, but CANNOT restore via `vfs-revert` (humans only!).
     const draft = await runWakeCli<VfsWriteReplyData>([
       'vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(),
-      '--path', 'bot-draft.md', '--text', 'temporary scratch notes', '--reply-to', msgId,
+      '--path', 'bot-draft.md', '--create-only', '--content', 'temporary scratch notes', '--reply-to', msgId,
     ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     expect(draft.created).toBe(true);
 
     const deletedDraft = await runWakeCli<VfsDeleteReplyData>([
       'vfs-delete', '--room', roomId, '--request-id', crypto.randomUUID(),
-      '--path', 'bot-draft.md', '--reply-to', msgId,
+      '--path', 'bot-draft.md', '--base-rev', draft.rev, '--reply-to', msgId,
     ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     expect(deletedDraft.deleted).toBe(true);
 
     let unauthRestore: (Error & { code?: string; status?: number }) | undefined;
     try {
       await runWakeCli([
-        'vfs-delete', '--room', roomId, '--request-id', crypto.randomUUID(),
-        '--path', 'bot-draft.md', '--restore', '--reply-to', msgId,
+        'vfs-revert', '--room', roomId, '--request-id', crypto.randomUUID(),
+        '--path', 'bot-draft.md', '--to-rev', 'restore', '--base-rev', draft.rev, '--reply-to', msgId,
       ], { agentHome: botHome, roomId, wakeDir: botWakeDir });
     } catch (err) {
       unauthRestore = err as Error & { code?: string; status?: number };
@@ -515,19 +596,20 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     expect(unauthRestore?.code).toBe('VFS_UNAUTHORIZED');
     expect(unauthRestore?.status).toBe(403);
 
-    //    (c) Host CAN restore Agent's soft-deleted draft, and restoration replicates back to Agent!
+    //    (c) Host CAN restore Agent's soft-deleted draft via `vfs-revert`, and restoration replicates back to Agent!
     await waitFor(async () => {
       const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list', includeDeleted: true });
       return list.docs.some(d => d.path === 'bot-draft.md' && d.deleted);
     });
-    const restored = await vfsRpcCall<VfsDeleteReplyData>(hostAgent, {
-      op: 'vfs-delete',
+    const restored = await vfsRpcCall<VfsRevertReplyData>(hostAgent, {
+      op: 'vfs-revert',
       id: crypto.randomUUID(),
       nodeIdOrPath: 'bot-draft.md',
       targetKind: 'path',
-      restore: true,
+      toRev: 'restore',
+      baseRev: draft.rev,
     });
-    expect(restored.deleted).toBe(false);
+    expect(restored.restored).toBe(true);
     await waitFor(async () => {
       const list = await runWakeCli<VfsListReplyData>(['vfs-list', '--room', roomId], {
         agentHome: botHome,
@@ -553,6 +635,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     const botHome = makeTempDir('mr-stopped-bot-');
     const botAgent = new BrowserAgent(botHome, 'http://127.0.0.1:1', roomId);
     writeFileSync(join(botAgent.dir, 'room.json'), JSON.stringify({ origin: 'http://127.0.0.1:1', roomId }), { mode: 0o600 });
+    writeVfsConfig(botAgent.dir, true);
     const wakeDir = join(botAgent.dir, 'wake');
     mkdirSync(wakeDir, { recursive: true, mode: 0o700 });
 
@@ -570,4 +653,1287 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     expect(existsSync(join(botAgent.dir, 'vfs'))).toBe(false);
     expect(existsSync(join(botAgent.dir, 'identity.json'))).toBe(false);
   });
+
+  test('F3: timed-out vfsRpcCall mutation unlinks pending outbox file & expired queued mutations never execute', async () => {
+    // 1. Timed-out mutation unlinks pending outbox file and tells caller to retry with the SAME --request-id.
+    const roomId1 = crypto.randomUUID();
+    const home1 = makeTempDir('mr-f3-timeout-');
+    const agent1 = new BrowserAgent(home1, 'http://127.0.0.1:1', roomId1);
+    writeFileSync(join(agent1.dir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now(), vfs: true, vfsEnabled: true }), { mode: 0o600 });
+    const timedOutId = crypto.randomUUID();
+
+    let timeoutErr: unknown;
+    try {
+      await vfsRpcCall(
+        agent1,
+        {
+          op: 'vfs-write',
+          id: timedOutId,
+          nodeIdOrPath: 'late.md',
+          content: 'must not execute later',
+        },
+        { timeoutMs: 80, inWake: false },
+      );
+    } catch (err) {
+      timeoutErr = err;
+    }
+    expect(timeoutErr).toBeInstanceOf(VfsRpcTimeoutError);
+    expect((timeoutErr as Error).message).toContain(`--request-id ${timedOutId}`);
+    // Pending outbox file MUST be unlinked so a later runner startup cannot silently apply it!
+    const outbox1 = join(agent1.dir, 'outbox');
+    expect(existsSync(outbox1) ? readdirSync(outbox1) : []).toEqual([]);
+
+    // 2. Expired queued mutation written to outbox/ before runner wakes -> runner refuses with 408 VFS_REQUEST_EXPIRED and NEVER writes doc!
+    const stack = startLoopbackStack();
+    const roomId2 = crypto.randomUUID();
+    const hostHome = makeTempDir('mr-f3-expire-');
+    const hostAgent = new BrowserAgent(hostHome, stack.origin, roomId2, {
+      person: { identityFile: join(hostHome, 'person-identity.json') },
+    });
+    const hostId = await hostAgent.ensureIdentity();
+    const hostEnc = await hostAgent.encBinding();
+    await hostAgent.command('create', { title: 'F3 Expiry Room', name: 'Alice', label: 'Host', ...hostEnc });
+    writeFileSync(join(hostAgent.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId: roomId2, hostPin: hostId.id.slice(0, 16) }), { mode: 0o600 });
+
+    // Pre-plant an already-expired mutation BEFORE the runner starts.
+    const expiredId = crypto.randomUUID();
+    const expiredHandle = writeVfsRpcMutation(
+      hostAgent.dir,
+      {
+        id: expiredId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'expired-doc.md',
+        content: 'should never be applied',
+      },
+      { now: () => Date.now() - 120_000, ttlMs: 30_000 },
+    );
+    expect(existsSync(expiredHandle.filePath)).toBe(true);
+
+    const abort = new AbortController();
+    const hostLoop = runBridge(hostAgent, () => {}, {
+      vfsEnabled: true,
+      signal: abort.signal,
+      pause: () => Bun.sleep(30),
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      createPeerConnection: () => makeRelayOnlyStubPc(),
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([hostLoop]);
+    });
+
+    const expiredReply = await awaitVfsRpcReply(hostAgent.dir, expiredId, { timeoutMs: 8_000, pollMs: 20 });
+    expect(expiredReply.ok).toBe(false);
+    if (!expiredReply.ok) {
+      expect(expiredReply.status).toBe(408);
+      expect(expiredReply.code).toBe('VFS_REQUEST_EXPIRED');
+    }
+    expect(existsSync(expiredHandle.filePath)).toBe(false);
+
+    // Wait for Epoch 1 and confirm `expired-doc.md` was NEVER created!
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch >= 1;
+      } catch {
+        return false;
+      }
+    });
+    const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+    expect(list.docs.some(d => d.path === 'expired-doc.md')).toBe(false);
+  }, 15_000);
+
+  test('F4: MESHROOMS_VFS opt-out, stateless skip, isRunnerCommand --no-vfs, exponential open backoff, and bounded close deadline', async () => {
+    // 1. Env parsing (`MESHROOMS_VFS` defaults enabled; 0/false/off/no disables).
+    expect(isVfsDisabledByEnv({})).toBe(false);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: '1' })).toBe(false);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: 'true' })).toBe(false);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: '0' })).toBe(true);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: 'FALSE' })).toBe(true);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: 'off' })).toBe(true);
+    expect(isVfsDisabledByEnv({ MESHROOMS_VFS: ' No ' })).toBe(true);
+
+    // 2. `isRunnerCommand` matches runner processes with or without `--no-vfs`.
+    const rid = crypto.randomUUID();
+    expect(isRunnerCommand(`bun /bin/meshrooms.js run --room ${rid}`, rid, 'run')).toBe(true);
+    expect(isRunnerCommand(`bun /bin/meshrooms.js run --room ${rid} --no-vfs`, rid, 'run')).toBe(true);
+    expect(isRunnerCommand(`bun /bin/meshrooms.js watch-run --room ${rid} --no-vfs`, rid, 'watch-run')).toBe(true);
+    expect(isRunnerCommand(`bun /bin/meshrooms.js person-run --room ${rid} --no-vfs`, rid, 'person-run')).toBe(true);
+
+    const makeMockStatusAgent = async (stateless = false) => {
+      const roomId = crypto.randomUUID();
+      const memberId = crypto.randomUUID();
+      const home = makeTempDir('mr-f4-');
+      let agent: BrowserAgent;
+      if (stateless) {
+        const seed = new BrowserAgent(home, 'http://127.0.0.1:1', roomId);
+        const secret = await seed.exportKeySecret();
+        agent = BrowserAgent.fromEnvSecret(secret, roomId);
+      } else {
+        agent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId);
+      }
+      (agent as unknown as { command: (action: string, payload?: unknown) => Promise<unknown> }).command = async action => {
+        if (action === 'status') {
+          return {
+            roomId,
+            memberId,
+            ownerId: memberId,
+            epoch: 'one',
+            members: [{ id: memberId, name: 'Bot', role: 'agent' }],
+            devices: [],
+            settings: { floor: 'humans-first' },
+          };
+        }
+        return {};
+      };
+      return { agent, roomId, memberId };
+    };
+
+    // 3. `vfsEnabled: false` NEVER opens VFS runtime.
+    {
+      const { agent } = await makeMockStatusAgent(false);
+      let openCalls = 0;
+      const abort = new AbortController();
+      const loop = runBridge(agent, () => {}, {
+        signal: abort.signal,
+        pause: () => Bun.sleep(20),
+        idlePollEvery: 1,
+        vfsEnabled: false,
+        openVfsRuntime: async () => {
+          openCalls++;
+          throw new Error('should not be called');
+        },
+      });
+      await Bun.sleep(150);
+      abort.abort();
+      await Promise.allSettled([loop]);
+      expect(openCalls).toBe(0);
+    }
+
+    // 4. Stateless runner NEVER opens VFS runtime and NEVER writes stray files to CWD.
+    {
+      const { agent } = await makeMockStatusAgent(true);
+      expect(agent.stateless).toBe(true);
+      let openCalls = 0;
+      const abort = new AbortController();
+      const loop = runBridge(agent, () => {}, {
+        signal: abort.signal,
+        pause: () => Bun.sleep(20),
+        idlePollEvery: 1,
+        openVfsRuntime: async () => {
+          openCalls++;
+          throw new Error('should not be called for stateless runner');
+        },
+      });
+      await Bun.sleep(150);
+      abort.abort();
+      await Promise.allSettled([loop]);
+      expect(openCalls).toBe(0);
+      expect(existsSync('members.json')).toBe(false);
+      expect(existsSync('settings.json')).toBe(false);
+      expect(existsSync('runner-alive.json')).toBe(false);
+    }
+
+    // 5. Exponential open backoff (50ms -> 100ms) AND bounded close deadline on shutdown!
+    {
+      const { agent } = await makeMockStatusAgent(false);
+      const attemptTimes: number[] = [];
+      const logs: string[] = [];
+      let fakeNow = 10_000;
+      let closeStarted = false;
+
+      const stubRuntime = {
+        storeKind: 'memory',
+        engine: {
+          isHost: false,
+          keyring: { activeEpoch: 0 },
+          getFrontierHash: async () => '0'.repeat(64),
+          listDocs: () => [],
+          onChange: () => () => {},
+        },
+        handleRpcRequest: async () => ({ ok: true, id: crypto.randomUUID(), op: 'vfs-list', status: 200, data: { roomId: agent.roomId, vfsCursor: 0, docs: [], activeEpoch: 0 } }),
+        close: async () => {
+          closeStarted = true;
+          // Intentionally never resolves to prove bounded `vfsCloseDeadlineMs` prevents shutdown hang!
+          await new Promise<void>(() => {});
+        },
+      } as unknown as BridgeVfsRuntime;
+
+      const abort = new AbortController();
+      const loop = runBridge(agent, line => logs.push(line), {
+        vfsEnabled: true,
+        signal: abort.signal,
+        now: () => fakeNow,
+        pause: async () => {
+          fakeNow += 15;
+          await Bun.sleep(10);
+        },
+        idlePollEvery: 1,
+        vfsOpenBackoffBaseMs: 50,
+        vfsCloseDeadlineMs: 80,
+        openVfsRuntime: async () => {
+          attemptTimes.push(fakeNow);
+          if (attemptTimes.length <= 2) {
+            throw new Error(`transient open failure #${attemptTimes.length}`);
+          }
+          return stubRuntime;
+        },
+      });
+
+      await waitFor(() => attemptTimes.length >= 3, 5_000, 15);
+      // Gap 1 >= 50ms (base * 2^0), Gap 2 >= 100ms (base * 2^1).
+      expect(attemptTimes[1]! - attemptTimes[0]!).toBeGreaterThanOrEqual(50);
+      expect(attemptTimes[2]! - attemptTimes[1]!).toBeGreaterThanOrEqual(100);
+
+      const closeAt = Date.now();
+      abort.abort();
+      await Promise.allSettled([loop]);
+      const shutdownElapsed = Date.now() - closeAt;
+      expect(closeStarted).toBe(true);
+      expect(shutdownElapsed).toBeLessThan(2_000);
+      expect(logs.some(l => l.includes('vfs close did not finish within'))).toBe(true);
+    }
+  }, 15_000);
+
+  test('F5: runner restart preserves persistent vfsCursor and listenRemembering clamps stale high listen-cursor.json cleanly', async () => {
+    const stack = startLoopbackStack();
+    const roomId = crypto.randomUUID();
+    const hostHome = makeTempDir('mr-f5-host-');
+    const hostAgent = new BrowserAgent(hostHome, stack.origin, roomId, {
+      person: { identityFile: join(hostHome, 'person-identity.json') },
+    });
+    const hostId = await hostAgent.ensureIdentity();
+    const hostEnc = await hostAgent.encBinding();
+    await hostAgent.command('create', { title: 'F5 Cursor Room', name: 'Alice', label: 'Host', ...hostEnc });
+    writeFileSync(join(hostAgent.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId, hostPin: hostId.id.slice(0, 16) }), { mode: 0o600 });
+
+    const startHostRunner = () => {
+      const abort = new AbortController();
+      const loop = runBridge(hostAgent, () => {}, {
+        vfsEnabled: true,
+        signal: abort.signal,
+        pause: () => Bun.sleep(30),
+        gatherMs: 0,
+        gatherDeadlineMs: 100,
+        createPeerConnection: () => makeRelayOnlyStubPc(),
+      });
+      return async () => {
+        abort.abort();
+        await Promise.allSettled([loop]);
+      };
+    };
+
+    // Run 1: bootstrap Epoch 1, write two docs -> cursor >= 2.
+    let stopRunner = startHostRunner();
+    cleanups.push(async () => { await stopRunner(); });
+
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch >= 1;
+      } catch {
+        return false;
+      }
+    });
+
+    await vfsRpcCall(hostAgent, { op: 'vfs-write', id: crypto.randomUUID(), nodeIdOrPath: 'doc-1.md', content: 'v1' });
+    await vfsRpcCall(hostAgent, { op: 'vfs-write', id: crypto.randomUUID(), nodeIdOrPath: 'doc-2.md', content: 'v2' });
+    const changesBefore = await vfsRpcCall<VfsChangesReplyData>(hostAgent, { op: 'vfs-changes', afterCursor: 0 });
+    expect(changesBefore.cursor).toBeGreaterThanOrEqual(2);
+
+    // Stop runner 1 cleanly, then restart runner 2 on the SAME room directory.
+    await stopRunner();
+    stopRunner = startHostRunner();
+
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch >= 1;
+      } catch {
+        return false;
+      }
+    });
+
+    // Cursor MUST persist across restart (never reset to 0!) and advance strictly on new write.
+    const listAfterRestart = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' });
+    expect(listAfterRestart.vfsCursor).toBe(changesBefore.cursor);
+
+    await vfsRpcCall(hostAgent, { op: 'vfs-write', id: crypto.randomUUID(), nodeIdOrPath: 'doc-3.md', content: 'v3' });
+    const changesAfter = await vfsRpcCall<VfsChangesReplyData>(hostAgent, { op: 'vfs-changes', afterCursor: changesBefore.cursor });
+    expect(changesAfter.cursor).toBeGreaterThan(changesBefore.cursor);
+    expect(changesAfter.events.some(e => e.path === 'doc-3.md')).toBe(true);
+
+    // Simulate a stale/corrupted `listen-cursor.json` whose `vfsAfter` jumped ahead (9999).
+    hostAgent.saveListenCursor({ boardAfter: 0, decisionsAfter: 0, vfsAfter: 9999 });
+    const resynced = await listenRemembering(hostAgent, 1, { fromStart: false }) as {
+      state: string;
+      vfsCursor?: number;
+      vfsChanges?: Array<{ path?: string }>;
+    };
+    // Because there are no messages yet, `listen` may return timeout; write one message to wake `listen` and trigger passive VFS resync clamp!
+    void resynced;
+    const wakeMsgId = crypto.randomUUID();
+    await sendBrowser(hostAgent, 'Sync check', undefined, wakeMsgId);
+    await waitFor(() => hostAgent.messages().some(m => m.packet.body.id === wakeMsgId));
+    hostAgent.saveListenCursor({ boardAfter: 0, decisionsAfter: 0, vfsAfter: 9999 });
+
+    const woke = await listenRemembering(hostAgent, 1) as {
+      state: string;
+      vfsCursor?: number;
+      vfsChanges?: Array<{ path?: string }>;
+    };
+    expect(woke.state).toBe('history');
+    expect(woke.vfsCursor).toBe(changesAfter.cursor);
+    expect(woke.vfsChanges?.some(c => c.path === 'doc-3.md')).toBe(true);
+    // Persisted `listen-cursor.json` MUST be clamped down from 9999 to `changesAfter.cursor`!
+    const savedCursor = JSON.parse(readFileSync(join(hostAgent.dir, 'live', 'listen-cursor.json'), 'utf8')) as { vfsAfter?: number };
+    expect(savedCursor.vfsAfter).toBe(changesAfter.cursor);
+  }, 20_000);
+
+  test('F7: poison VFS outbox item gets 500 VFS_INTERNAL_ERROR reply, is unlinked, and does not block subsequent outbox items', async () => {
+    const roomId = crypto.randomUUID();
+    const memberId = crypto.randomUUID();
+    const home = makeTempDir('mr-f7-');
+    const agent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId);
+    (agent as unknown as { command: (action: string, payload?: unknown) => Promise<unknown> }).command = async action => {
+      if (action === 'status') {
+        return {
+          roomId,
+          memberId,
+          ownerId: memberId,
+          epoch: 'one',
+          members: [{ id: memberId, name: 'Bot', role: 'agent' }],
+          devices: [],
+          settings: { floor: 'open' },
+        };
+      }
+      return {};
+    };
+
+    const poisonId = crypto.randomUUID();
+    const goodId = crypto.randomUUID();
+    const stubRuntime = {
+      storeKind: 'memory',
+      engine: {
+        isHost: false,
+        keyring: { activeEpoch: 1 },
+        getFrontierHash: async () => '0'.repeat(64),
+        listDocs: () => [],
+        onChange: () => () => {},
+      },
+      handleRpcRequest: async (raw: { id?: string; op?: string }) => {
+        if (raw.id === poisonId) {
+          throw new Error('simulated poison crash');
+        }
+        return {
+          ok: true,
+          id: raw.id ?? goodId,
+          op: 'vfs-list',
+          status: 200,
+          data: { roomId, vfsCursor: 3, docs: [], activeEpoch: 1 },
+        };
+      },
+      close: async () => {},
+    } as unknown as BridgeVfsRuntime;
+
+    const abort = new AbortController();
+    const loop = runBridge(agent, () => {}, {
+      vfsEnabled: true,
+      signal: abort.signal,
+      pause: () => Bun.sleep(25),
+      idlePollEvery: 1,
+      openVfsRuntime: async () => stubRuntime,
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([loop]);
+    });
+
+    // Queue poison query first, followed by a healthy query.
+    const poisonHandle = writeVfsRpcQuery(agent.dir, { id: poisonId, op: 'vfs-list' });
+    const goodHandle = writeVfsRpcQuery(agent.dir, { id: goodId, op: 'vfs-list' });
+
+    const [poisonReply, goodReply] = await Promise.all([
+      awaitVfsRpcReply(agent.dir, poisonId, { timeoutMs: 6_000, pollMs: 15 }),
+      awaitVfsRpcReply<VfsListReplyData>(agent.dir, goodId, { timeoutMs: 6_000, pollMs: 15 }),
+    ]);
+
+    expect(poisonReply.ok).toBe(false);
+    if (!poisonReply.ok) {
+      expect(poisonReply.status).toBe(500);
+      expect(poisonReply.code).toBe('VFS_INTERNAL_ERROR');
+      expect(poisonReply.error).toContain('simulated poison crash');
+    }
+    expect(goodReply.ok).toBe(true);
+    if (goodReply.ok) {
+      expect(goodReply.data.vfsCursor).toBe(3);
+    }
+    expect(existsSync(poisonHandle.filePath)).toBe(false);
+    expect(existsSync(goodHandle.filePath)).toBe(false);
+  }, 15_000);
+
+  test('B1: bridge runBridge serves vfs-have outside gate/transaction with VfsServeCostLimiter while keeping chat responsive', async () => {
+    const roomId = crypto.randomUUID();
+    const hostMemberId = crypto.randomUUID();
+    const peerMemberId = crypto.randomUUID();
+    const home = makeTempDir('mr-b1-bridge-');
+    const hostAgent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId, {
+      person: { identityFile: join(home, 'host-id.json') },
+    });
+    const hostId = await hostAgent.ensureIdentity();
+    const hostEnc = await hostAgent.encBinding();
+
+    // Generate a peer keypair whose deviceId sorts after hostId.id so host initiates the mock WebRTC PC.
+    let peerSignPair!: CryptoKeyPair;
+    let peerSignPub = '';
+    let peerId = '';
+    for (let tries = 0; tries < 64; tries++) {
+      peerSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', peerSignPair.publicKey));
+      peerSignPub = Buffer.from(raw).toString('base64');
+      peerId = createHash('sha256').update(raw).digest('hex');
+      if (peerId > hostId.id) break;
+    }
+    const peerEncPair = await generateEncKeyPair(true);
+    const peerEncPub = await exportRawPublicKey(peerEncPair.publicKey);
+    const signAsPeer = async (val: unknown) => {
+      const sig = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        peerSignPair.privateKey,
+        utf8Bytes(JSON.stringify(val)),
+      );
+      return Buffer.from(sig).toString('base64');
+    };
+    const peerEncSig = await signEncBinding(signAsPeer, { room: roomId, deviceId: peerId, enc: peerEncPub, encVersion: 1 });
+
+    // Open an in-memory host VfsRoomEngine with three ~4 KiB docs so each `vfs-have` reply carries meaningful byte cost.
+    const hostStore = await new MemoryVfsStore().openRoom(roomId);
+    const hostEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: hostMemberId,
+      selfDeviceId: hostId.id,
+      selfRole: 'human',
+      selfEncPrivateKey: await hostAgent.encPrivateKey(),
+      sign: v => hostAgent.sign(v),
+      isHost: true,
+      store: hostStore,
+    });
+    cleanups.push(() => hostEngine.close());
+    const rosterBody: RosterBody = {
+      v: 1,
+      room: roomId,
+      version: 1,
+      prev: '',
+      at: Date.now(),
+      host: hostId.id,
+      devices: [
+        { id: hostId.id, memberId: hostMemberId, role: 'human', sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig },
+        { id: peerId, memberId: peerMemberId, role: 'agent', sign: peerSignPub, enc: peerEncPub, encVersion: 1, encSig: peerEncSig },
+      ],
+      removed: [],
+    };
+    const signedRoster = await signRoster(rosterBody, v => hostAgent.sign(v));
+    await hostEngine.bootstrapEpoch1(signedRoster);
+    for (let i = 0; i < 3; i++) {
+      await hostEngine.createDoc({
+        path: `large-${i}.md`,
+        content: `doc-${i}:\n${'A'.repeat(4_000)}\n`,
+        requestId: crypto.randomUUID(),
+      });
+    }
+
+    type Sub<T> = { handlers: ((v: T) => void)[]; subscribe(fn: (v: T) => void): void; fire(v: T): void };
+    const sub = <T,>(): Sub<T> => ({
+      handlers: [],
+      subscribe(fn) { this.handlers.push(fn); },
+      fire(v) { for (const fn of [...this.handlers]) fn(v); },
+    });
+    type MockCh = {
+      label: string; readyState: string; bufferedAmount: number; bufferedAmountLowThreshold: number;
+      sent: string[]; send(data: string): void; close(): void;
+      stateChanged: Sub<string>; onMessage: Sub<string>; bufferedAmountLow: Sub<void>;
+    };
+    let primaryCh: MockCh | undefined;
+    const createPeerConnection = () => {
+      const pc = {
+        connectionState: 'connected',
+        iceConnectionState: 'connected',
+        signalingState: 'stable',
+        localDescription: undefined as { type: string; sdp: string } | undefined,
+        remoteDescription: undefined as { type: string; sdp: string } | undefined,
+        onDataChannel: sub<MockCh>(),
+        connectionStateChange: sub<string>(),
+        iceConnectionStateChange: sub<string>(),
+        onIceCandidate: { subscribe() { return { unSubscribe() {} }; } },
+        createDataChannel(label: string) {
+          const ch: MockCh = {
+            label,
+            readyState: 'connecting',
+            bufferedAmount: 0,
+            bufferedAmountLowThreshold: 0,
+            sent: [],
+            send(data: string) { this.sent.push(data); },
+            close() { this.readyState = 'closed'; },
+            stateChanged: sub<string>(),
+            onMessage: sub<string>(),
+            bufferedAmountLow: sub<void>(),
+          };
+          if (label === PRIMARY_CHANNEL_LABEL) primaryCh = ch;
+          return ch;
+        },
+        async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:b1test\r\n' }; },
+        async createAnswer() { return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:b1ans\r\n' }; },
+        async setLocalDescription(d: { type: string; sdp: string }) { this.localDescription = d; },
+        async setRemoteDescription(d: { type: string; sdp: string }) { this.remoteDescription = d; },
+        setConfiguration() {},
+        async close() { this.connectionState = 'closed'; },
+      };
+      return pc as unknown as RTCPeerConnection;
+    };
+
+    (hostAgent as unknown as { command: (action: string) => Promise<unknown> }).command = async action => {
+      if (action === 'status') {
+        return {
+          roomId,
+          memberId: hostMemberId,
+          ownerId: hostMemberId,
+          epoch: 'e1',
+          members: [
+            { id: hostMemberId, name: 'Alice', role: 'human' },
+            { id: peerMemberId, name: 'Bot', role: 'agent' },
+          ],
+          devices: [
+            { id: hostId.id, memberId: hostMemberId, publicKey: hostId.publicKey, label: 'Host', admittedAt: 1, session: 's-host' },
+            { id: peerId, memberId: peerMemberId, publicKey: peerSignPub, label: 'Bot', admittedAt: 1, session: 's-peer' },
+          ],
+          roster: signedRoster,
+          settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+        };
+      }
+      return {};
+    };
+
+    const abort = new AbortController();
+    const loop = runBridge(hostAgent, () => {}, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(20),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      vfs: hostEngine,
+      createPeerConnection,
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([loop]);
+    });
+
+    await waitFor(() => primaryCh !== undefined, 5_000, 15);
+    primaryCh!.readyState = 'open';
+    primaryCh!.stateChanged.fire('open');
+    await Bun.sleep(30);
+
+    // Flood `vfs-have` probes (empty heads) to exhaust VfsServeCostLimiter's byte/record cost budget,
+    // while sending a signed chat message from the SAME peer!
+    const havePkt: VfsHavePacket = {
+      kind: 'vfs-have',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: peerId,
+      frontierHash: '0'.repeat(64),
+      heads: {},
+      latestEpoch: 1,
+    };
+    for (let i = 0; i < 20; i++) {
+      primaryCh!.onMessage.fire(JSON.stringify(havePkt));
+      await Bun.sleep(10);
+    }
+
+    const chatId = crypto.randomUUID();
+    const chatBody = {
+      kind: 'message' as const,
+      roomId,
+      id: chatId,
+      deviceId: peerId,
+      memberId: peerMemberId,
+      text: 'Chat stays responsive under vfs-have load!',
+      at: Date.now(),
+      seq: 1,
+    };
+    const chatSig = await signAsPeer(chatBody);
+    primaryCh!.onMessage.fire(JSON.stringify({ body: chatBody, signature: chatSig }));
+
+    await waitFor(() => hostAgent.messages().some(m => m.packet.body.id === chatId), 5_000, 15);
+
+    const parsedSent = primaryCh!.sent.flatMap(raw => {
+      try { return [JSON.parse(raw)]; } catch { return []; }
+    });
+    const opsReplies = parsedSent.filter((p): p is VfsOpsPacket => isVfsOpsPacket(p, roomId));
+    expect(opsReplies.some(p => p.records.length > 0)).toBe(true);
+    // Cost-weighted VfsServeCostLimiter must emit a retryAfterMs backpressure hint under the flood!
+    expect(opsReplies.some(p => typeof p.retryAfterMs === 'number' && p.retryAfterMs > 0)).toBe(true);
+  }, 15_000);
+
+  test('H1 & H4: bridge host persists revoked-rotation state across restart, newcomer bridge accepts pre-revocation docs via formerDevices cutoff, and 25-epoch grants split <= 18 KB', async () => {
+    // Part A: Real loopback E2E for H1 (`formerDevices` lookup for revoked signer) + H4 (no duplicate epoch on restart).
+    const stack = startLoopbackStack();
+    const roomId = crypto.randomUUID();
+
+    const hostHome = makeTempDir('mr-h1h4-host-');
+    const hostAgent = new BrowserAgent(hostHome, stack.origin, roomId, {
+      person: { identityFile: join(hostHome, 'person-id.json') },
+    });
+    const hostId = await hostAgent.ensureIdentity();
+    const hostEnc = await hostAgent.encBinding();
+    await hostAgent.command('create', { title: 'H1 H4 Room', name: 'Alice', label: 'Host', ...hostEnc });
+    // Open floor so Bot1 can author a pre-revocation document directly.
+    await hostAgent.command('settings', { floor: 'open' });
+    writeFileSync(join(hostAgent.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId, hostPin: hostId.id.slice(0, 16) }), { mode: 0o600 });
+
+    const inv1 = await hostAgent.command('agent-invite', { name: 'Bot1', label: 'Bot1 Bridge' });
+    const bot1Home = makeTempDir('mr-h1h4-bot1-');
+    const bot1Agent = new BrowserAgent(bot1Home, stack.origin, roomId, { hostPin: hostId.id.slice(0, 16) });
+    const bot1Id = await bot1Agent.ensureIdentity();
+    const bot1Enc = await bot1Agent.encBinding();
+    await bot1Agent.command('agent-redeem', { token: inv1.token, label: 'Bot1 Bridge', ...bot1Enc });
+
+    const startRunner = (agent: BrowserAgent) => {
+      const abort = new AbortController();
+      const loop = runBridge(agent, () => {}, {
+        vfsEnabled: true,
+        signal: abort.signal,
+        pause: () => Bun.sleep(30),
+        gatherMs: 0,
+        gatherDeadlineMs: 100,
+        createPeerConnection: () => makeRelayOnlyStubPc(),
+      });
+      return async () => {
+        abort.abort();
+        await Promise.allSettled([loop]);
+      };
+    };
+
+    let stopHost = startRunner(hostAgent);
+    const stopBot1 = startRunner(bot1Agent);
+    cleanups.push(async () => { await stopHost(); await stopBot1(); });
+
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(bot1Agent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch >= 1;
+      } catch {
+        return false;
+      }
+    });
+
+    // Bot1 authors a legitimate pre-revocation document and replicates it to Host.
+    await vfsRpcCall<VfsWriteReplyData>(bot1Agent, {
+      op: 'vfs-write',
+      id: crypto.randomUUID(),
+      nodeIdOrPath: 'bot1-pre-revoke.md',
+      content: 'pre-revocation authored by bot1',
+    });
+    await waitFor(async () => {
+      const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+      return list.docs.some(d => d.path === 'bot1-pre-revoke.md');
+    });
+
+    // Stop Bot1 and revoke Bot1 on coordinator -> Host automatically rotates to Epoch 2 with host-signed cutoff!
+    await stopBot1();
+    await hostAgent.command('remove', { deviceId: bot1Id.id });
+
+    await waitFor(async () => {
+      const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+      return list.activeEpoch === 2;
+    });
+
+    // H4: Restart Host runner on the SAME roomDir -> MUST NOT mint a duplicate Epoch 3 for already-rotated Bot1!
+    await stopHost();
+    stopHost = startRunner(hostAgent);
+
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch >= 2;
+      } catch {
+        return false;
+      }
+    });
+    await Bun.sleep(250);
+    const hostAfterRestart = await vfsRpcCall<VfsListReplyData>(hostAgent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+    expect(hostAfterRestart.activeEpoch).toBe(2);
+
+    // Host writes an Epoch 2 document after revocation.
+    await vfsRpcCall<VfsWriteReplyData>(hostAgent, {
+      op: 'vfs-write',
+      id: crypto.randomUUID(),
+      nodeIdOrPath: 'post-revoke-host.md',
+      content: 'post-revocation epoch 2 doc',
+    });
+
+    // H1: Admit newcomer Bot2 AFTER Bot1's revocation -> Bot2's bridge runner must verify Bot1's
+    // pre-revocation document via `formerDevices` within Host's signed cutoff AND decrypt Host's Epoch 2 doc!
+    const inv2 = await hostAgent.command('agent-invite', { name: 'Bot2', label: 'Bot2 Bridge' });
+    const bot2Home = makeTempDir('mr-h1h4-bot2-');
+    const bot2Agent = new BrowserAgent(bot2Home, stack.origin, roomId, { hostPin: hostId.id.slice(0, 16) });
+    await bot2Agent.ensureIdentity();
+    const bot2Enc = await bot2Agent.encBinding();
+    await bot2Agent.command('agent-redeem', { token: inv2.token, label: 'Bot2 Bridge', ...bot2Enc });
+    const stopBot2 = startRunner(bot2Agent);
+    cleanups.push(stopBot2);
+
+    await waitFor(async () => {
+      try {
+        const list = await vfsRpcCall<VfsListReplyData>(bot2Agent, { op: 'vfs-list' }, { timeoutMs: 2_000 });
+        return list.activeEpoch === 2
+          && list.docs.some(d => d.path === 'bot1-pre-revoke.md')
+          && list.docs.some(d => d.path === 'post-revoke-host.md');
+      } catch {
+        return false;
+      }
+    }, 15_000, 40);
+
+    const bot2Pre = await vfsRpcCall<VfsReadReplyData>(bot2Agent, { op: 'vfs-read', nodeIdOrPath: 'bot1-pre-revoke.md' });
+    const bot2Post = await vfsRpcCall<VfsReadReplyData>(bot2Agent, { op: 'vfs-read', nodeIdOrPath: 'post-revoke-host.md' });
+    expect(bot2Pre.content).toBe('pre-revocation authored by bot1');
+    expect(bot2Post.content).toBe('post-revocation epoch 2 doc');
+
+    // Part B: H4 multi-packet `createKeyGrantPackets` (`<= 18 KB` per packet) across 25+ epochs via `runBridge`!
+    const roomId25 = crypto.randomUUID();
+    const hMember = crypto.randomUUID();
+    const nMember = crypto.randomUUID();
+    const hHome25 = makeTempDir('mr-h4-25-');
+    const hAgent25 = new BrowserAgent(hHome25, 'http://127.0.0.1:1', roomId25, {
+      person: { identityFile: join(hHome25, 'host-id.json') },
+    });
+    const hId25 = await hAgent25.ensureIdentity();
+    const hEnc25 = await hAgent25.encBinding();
+
+    let nSignPair!: CryptoKeyPair;
+    let nSignPub = '';
+    let nId = '';
+    for (let tries = 0; tries < 64; tries++) {
+      nSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', nSignPair.publicKey));
+      nSignPub = Buffer.from(raw).toString('base64');
+      nId = createHash('sha256').update(raw).digest('hex');
+      if (nId > hId25.id) break;
+    }
+    const nEncPair = await generateEncKeyPair(true);
+    const nEncPub = await exportRawPublicKey(nEncPair.publicKey);
+    const nEncSig = await signEncBinding(async v => {
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, nSignPair.privateKey, utf8Bytes(JSON.stringify(v)));
+      return Buffer.from(sig).toString('base64');
+    }, { room: roomId25, deviceId: nId, enc: nEncPub, encVersion: 1 });
+
+    const hostStore25 = await new MemoryVfsStore().openRoom(roomId25);
+    const hostEngine25 = await VfsRoomEngine.open({
+      roomId: roomId25,
+      selfMemberId: hMember,
+      selfDeviceId: hId25.id,
+      selfRole: 'human',
+      selfEncPrivateKey: await hAgent25.encPrivateKey(),
+      sign: v => hAgent25.sign(v),
+      isHost: true,
+      store: hostStore25,
+    });
+    cleanups.push(() => hostEngine25.close());
+
+    let prevRosterHash = '';
+    const mkRoster = async (version: number, includeNewcomer: boolean): Promise<SignedRoster> => {
+      const body: RosterBody = {
+        v: 1,
+        room: roomId25,
+        version,
+        prev: prevRosterHash,
+        at: Date.now(),
+        host: hId25.id,
+        devices: [
+          { id: hId25.id, memberId: hMember, role: 'human', sign: hId25.publicKey, enc: hEnc25.enc, encVersion: hEnc25.encVersion, encSig: hEnc25.encSig },
+          ...(includeNewcomer
+            ? [{ id: nId, memberId: nMember, role: 'agent' as const, sign: nSignPub, enc: nEncPub, encVersion: 1, encSig: nEncSig }]
+            : []),
+        ],
+        removed: [],
+      };
+      const signed = await signRoster(body, v => hAgent25.sign(v));
+      prevRosterHash = await hashRosterBody(body);
+      return signed;
+    };
+
+    await hostEngine25.bootstrapEpoch1(await mkRoster(1, false));
+    for (let ep = 2; ep <= 40; ep++) {
+      await hostEngine25.rotateEpoch(await mkRoster(ep, false));
+    }
+    expect(hostEngine25.keyring.activeEpoch).toBe(40);
+    const rosterWithNewcomer = await mkRoster(41, true);
+
+    type Sub<T> = { handlers: ((v: T) => void)[]; subscribe(fn: (v: T) => void): void; fire(v: T): void };
+    const sub = <T,>(): Sub<T> => ({ handlers: [], subscribe(fn) { this.handlers.push(fn); }, fire(v) { for (const fn of [...this.handlers]) fn(v); } });
+    const sent25: string[] = [];
+    let ch25: { readyState: string; stateChanged: Sub<string>; onMessage: Sub<string> } | undefined;
+    const createPc25 = () => {
+      const pc = {
+        connectionState: 'connected',
+        iceConnectionState: 'connected',
+        signalingState: 'stable',
+        localDescription: undefined as { type: string; sdp: string } | undefined,
+        remoteDescription: undefined as { type: string; sdp: string } | undefined,
+        onDataChannel: sub(),
+        connectionStateChange: sub(),
+        iceConnectionStateChange: sub(),
+        onIceCandidate: { subscribe() { return { unSubscribe() {} }; } },
+        createDataChannel(label: string) {
+          const ch = {
+            label,
+            readyState: 'connecting',
+            bufferedAmount: 0,
+            bufferedAmountLowThreshold: 0,
+            send(data: string) { if (label === PRIMARY_CHANNEL_LABEL) sent25.push(data); },
+            close() { this.readyState = 'closed'; },
+            stateChanged: sub<string>(),
+            onMessage: sub<string>(),
+            bufferedAmountLow: sub<void>(),
+          };
+          if (label === PRIMARY_CHANNEL_LABEL) ch25 = ch;
+          return ch;
+        },
+        async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:h425\r\n' }; },
+        async createAnswer() { return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:h425a\r\n' }; },
+        async setLocalDescription(d: { type: string; sdp: string }) { this.localDescription = d; },
+        async setRemoteDescription(d: { type: string; sdp: string }) { this.remoteDescription = d; },
+        setConfiguration() {},
+        async close() { this.connectionState = 'closed'; },
+      };
+      return pc as unknown as RTCPeerConnection;
+    };
+
+    (hAgent25 as unknown as { command: (action: string) => Promise<unknown> }).command = async action => {
+      if (action === 'status') {
+        return {
+          roomId: roomId25,
+          memberId: hMember,
+          ownerId: hMember,
+          epoch: 'e1',
+          members: [
+            { id: hMember, name: 'Alice', role: 'human' },
+            { id: nMember, name: 'NewBot', role: 'agent' },
+          ],
+          devices: [
+            { id: hId25.id, memberId: hMember, publicKey: hId25.publicKey, label: 'Host', admittedAt: 1, session: 's-h' },
+            { id: nId, memberId: nMember, publicKey: nSignPub, label: 'NewBot', admittedAt: 1, session: 's-n' },
+          ],
+          roster: rosterWithNewcomer,
+          settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+        };
+      }
+      return {};
+    };
+
+    const abort25 = new AbortController();
+    const loop25 = runBridge(hAgent25, () => {}, {
+      signal: abort25.signal,
+      pause: () => Bun.sleep(20),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      vfs: hostEngine25,
+      createPeerConnection: createPc25,
+    });
+    cleanups.push(async () => {
+      abort25.abort();
+      await Promise.allSettled([loop25]);
+    });
+
+    await waitFor(() => ch25 !== undefined, 5_000, 15);
+    ch25!.readyState = 'open';
+    ch25!.stateChanged.fire('open');
+    // Trigger on-demand multi-packet grant via `vfs-have` (`latestEpoch: 0`) so we verify `serveVfsHave` too.
+    ch25!.onMessage.fire(JSON.stringify({
+      kind: 'vfs-have',
+      v: VFS_PROTOCOL_VERSION,
+      roomId: roomId25,
+      deviceId: nId,
+      frontierHash: '0'.repeat(64),
+      heads: {},
+      latestEpoch: 0,
+    }));
+
+    const collectGrants = () =>
+      sent25.flatMap(raw => {
+        try {
+          const parsed = JSON.parse(raw);
+          return isVfsKeyGrantPacket(parsed, roomId25) ? [{ raw, pkt: parsed as VfsKeyGrantPacket }] : [];
+        } catch {
+          return [];
+        }
+      });
+
+    await waitFor(() => {
+      const covered = new Set(collectGrants().flatMap(g => g.pkt.grant.body.entries.map(e => e.header.body.epoch)));
+      return covered.size >= 40;
+    }, 8_000, 20);
+
+    const grants = collectGrants();
+    expect(grants.length).toBeGreaterThanOrEqual(2);
+    const coveredEpochs = new Set<number>();
+    for (const { raw, pkt } of grants) {
+      expect(utf8Bytes(raw).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+      for (const e of pkt.grant.body.entries) coveredEpochs.add(e.header.body.epoch);
+    }
+    expect(coveredEpochs.size).toBe(40);
+  }, 30_000);
+
+  test('R2-B6: persisted vfs-config.json, runner-alive.json vfsEnabled, instant <200 ms VFS_DISABLED refusal, and --vfs override', async () => {
+    expect(DEFAULT_VFS_ENABLED).toBe(false);
+    expect(parseVfsEnv({ MESHROOMS_VFS: '0' })).toBe(false);
+    expect(parseVfsEnv({ MESHROOMS_VFS: '1' })).toBe(true);
+    expect(parseVfsEnv({ MESHROOMS_VFS: 'false' })).toBe(false);
+    expect(parseVfsEnv({ MESHROOMS_VFS: 'true' })).toBeUndefined();
+    expect(parseVfsEnv({})).toBeUndefined();
+
+    const homeDir = makeTempDir('mr-r2b6-home-');
+    const roomId = crypto.randomUUID();
+    const memberId = crypto.randomUUID();
+    const agent = new BrowserAgent(homeDir, 'http://127.0.0.1:1', roomId);
+    const id = await agent.ensureIdentity();
+    writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({ origin: 'http://127.0.0.1:1', roomId }), { mode: 0o600 });
+
+    // Precedence: explicit > env > room vfs-config.json > home vfs-config.json > default
+    writeVfsConfig(homeDir, false);
+    expect(readVfsConfig(homeDir)).toEqual({ vfsEnabled: false });
+    expect(resolveVfsEnabled({ roomDir: agent.dir, agentHome: homeDir, env: {} })).toBe(false);
+    writeVfsConfig(agent.dir, true);
+    expect(resolveVfsEnabled({ roomDir: agent.dir, agentHome: homeDir, env: {} })).toBe(true);
+    expect(resolveVfsEnabled({ roomDir: agent.dir, agentHome: homeDir, env: { MESHROOMS_VFS: '0' } })).toBe(false);
+    expect(resolveVfsEnabled({ explicit: true, roomDir: agent.dir, agentHome: homeDir, env: { MESHROOMS_VFS: '0' } })).toBe(true);
+
+    // Persist `vfsEnabled: false` in room folder (NO env var set!) and start runner.
+    writeVfsConfig(agent.dir, false);
+    expect(existsSync(join(agent.dir, VFS_CONFIG_FILE))).toBe(true);
+
+    (agent as unknown as { command: (action: string) => Promise<unknown> }).command = async action => {
+      if (action === 'status') {
+        return {
+          roomId,
+          memberId,
+          ownerId: memberId,
+          epoch: 'e1',
+          members: [{ id: memberId, name: 'Bot', role: 'agent' }],
+          devices: [{ id: id.id, memberId, publicKey: id.publicKey, label: 'Bot', admittedAt: 1, session: 's1' }],
+          settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+        };
+      }
+      return {};
+    };
+
+    const abort = new AbortController();
+    const loop = runBridge(agent, () => {}, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(20),
+      idlePollEvery: 1,
+      createPeerConnection: () => makeRelayOnlyStubPc(),
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([loop]);
+    });
+
+    await waitFor(() => existsSync(join(agent.dir, RUNNER_ALIVE)), 5_000, 15);
+    const proof = JSON.parse(readFileSync(join(agent.dir, RUNNER_ALIVE), 'utf8'));
+    expect(proof.vfsEnabled).toBe(false);
+    expect(existsSync(join(agent.dir, 'vfs'))).toBe(false);
+
+    // Instant refusal (<200 ms) on `vfsRpcCall` AND `agentCli` with ZERO outbox writes!
+    const savedHome = process.env.MESHROOMS_AGENT_HOME;
+    process.env.MESHROOMS_AGENT_HOME = homeDir;
+    try {
+      const t0 = Date.now();
+      let rpcErr: any;
+      try {
+        await vfsRpcCall(agent, { op: 'vfs-list' });
+      } catch (err) {
+        rpcErr = err;
+      }
+      expect(Date.now() - t0).toBeLessThan(200);
+      expect(rpcErr?.code).toBe('VFS_DISABLED');
+      expect(rpcErr?.status).toBe(403);
+      expect(readdirSync(join(agent.dir, 'outbox'))).toEqual([]);
+
+      const t1 = Date.now();
+      let cliErr: any;
+      try {
+        await agentCli(['vfs-write', '--room', roomId, '--request-id', crypto.randomUUID(), '--path', 'a.md', '--content', 'hi']);
+      } catch (err) {
+        cliErr = err;
+      }
+      expect(Date.now() - t1).toBeLessThan(200);
+      expect(cliErr?.code).toBe('VFS_DISABLED');
+      expect(JSON.parse(formatCliError(cliErr))).toMatchObject({ code: 'VFS_DISABLED', status: 403 });
+      expect(readdirSync(join(agent.dir, 'outbox'))).toEqual([]);
+    } finally {
+      if (savedHome === undefined) delete process.env.MESHROOMS_AGENT_HOME;
+      else process.env.MESHROOMS_AGENT_HOME = savedHome;
+    }
+
+    // Even if a stray VFS outbox file is planted manually, the `--no-vfs` runner immediately replies `403 VFS_DISABLED` and unlinks it.
+    const stray = writeVfsRpcQuery(agent.dir, { op: 'vfs-list' });
+    const strayReply = await awaitVfsRpcReply(agent.dir, stray.id, 3_000);
+    expect(strayReply.ok).toBe(false);
+    if (!strayReply.ok) {
+      expect(strayReply.status).toBe(403);
+      expect(strayReply.code).toBe('VFS_DISABLED');
+    }
+    expect(existsSync(stray.filePath)).toBe(false);
+
+    // Contradictory `--vfs` + `--no-vfs` is refused cleanly.
+    await expect(agentCli(['run', '--room', roomId, '--vfs', '--no-vfs'])).rejects.toThrow(/not both/i);
+  }, 15_000);
+
+  test('R2-B1, R2-B4, R2-M4, R2-M6: bridge enforces solicited catchUpMode, never marks rejected cycles synced, verifies formerDevices key hash & agent default role, and delays markDeviceGranted until send succeeds', async () => {
+    const roomId = crypto.randomUUID();
+    const hostMemberId = crypto.randomUUID();
+    const peerMemberId = crypto.randomUUID();
+    const hostHome = makeTempDir('mr-r2-bridge-sec-');
+    const hostAgent = new BrowserAgent(hostHome, 'http://127.0.0.1:1', roomId, {
+      person: { identityFile: join(hostHome, 'host-id.json') },
+    });
+    const hostId = await hostAgent.ensureIdentity();
+    const hostEnc = await hostAgent.encBinding();
+
+    // Create peer with deviceId > hostId.id so host initiates WebRTC offer.
+    let peerSignPair!: CryptoKeyPair;
+    let peerSignPub = '';
+    let peerId = '';
+    for (let i = 0; i < 64; i++) {
+      peerSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', peerSignPair.publicKey));
+      peerSignPub = Buffer.from(raw).toString('base64');
+      peerId = createHash('sha256').update(raw).digest('hex');
+      if (peerId > hostId.id) break;
+    }
+    const peerEncPair = await generateEncKeyPair(true);
+    const peerEncPub = await exportRawPublicKey(peerEncPair.publicKey);
+    const peerEncSig = await signEncBinding(async v => {
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, peerSignPair.privateKey, utf8Bytes(JSON.stringify(v)));
+      return Buffer.from(sig).toString('base64');
+    }, { room: roomId, deviceId: peerId, enc: peerEncPub, encVersion: 1 });
+
+    // Create a legitimate former device (valid sha256(publicKey) === id, NO role field) and a forged former device (mismatched id!).
+    const legitFormerPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    const legitFormerRaw = new Uint8Array(await crypto.subtle.exportKey('raw', legitFormerPair.publicKey));
+    const legitFormerPub = Buffer.from(legitFormerRaw).toString('base64');
+    const legitFormerId = createHash('sha256').update(legitFormerRaw).digest('hex');
+    const legitFormerMemberId = crypto.randomUUID();
+    const forgedFormerId = 'f'.repeat(64); // Does NOT match sha256(legitFormerRaw)!
+
+    const hostStore = await new MemoryVfsStore().openRoom(roomId);
+    const hostEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: hostMemberId,
+      selfDeviceId: hostId.id,
+      selfRole: 'human',
+      selfEncPrivateKey: await hostAgent.encPrivateKey(),
+      sign: v => hostAgent.sign(v),
+      isHost: true,
+      store: hostStore,
+    });
+    cleanups.push(() => hostEngine.close());
+
+    // Bootstrap Epoch 1 with host only, then advance roster to version 2 adding `peerId` (so host needs to grant Epoch 1 to `peerId` — R2-M6!).
+    const r1Body: RosterBody = {
+      v: 1, room: roomId, version: 1, prev: '', at: Date.now(), host: hostId.id,
+      devices: [{ id: hostId.id, memberId: hostMemberId, role: 'human', sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig }],
+      removed: [],
+    };
+    const roster1 = await signRoster(r1Body, v => hostAgent.sign(v));
+    await hostEngine.bootstrapEpoch1(roster1);
+
+    const r2Body: RosterBody = {
+      v: 1, room: roomId, version: 2, prev: await hashRosterBody(r1Body), at: Date.now(), host: hostId.id,
+      devices: [
+        { id: hostId.id, memberId: hostMemberId, role: 'human', sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig },
+        { id: peerId, memberId: peerMemberId, role: 'agent', sign: peerSignPub, enc: peerEncPub, encVersion: 1, encSig: peerEncSig },
+      ],
+      removed: [],
+    };
+    const roster2 = await signRoster(r2Body, v => hostAgent.sign(v));
+
+    // Spy on `acceptOps` and `acceptRecord` to assert exact `catchUpMode`, R2-B4 rejection behavior, and R2-M4 signerLookup.
+    const acceptOpsCalls: Array<{ catchUpMode?: boolean; more: boolean }> = [];
+    let rejectNextOps = false;
+    let capturedLookup: VfsSignerLookup | undefined;
+    (hostEngine as unknown as {
+      acceptOps: (pkt: VfsOpsPacket, lookup: VfsSignerLookup, opts?: { catchUpMode?: boolean }) => Promise<VfsAcceptOpsResult>;
+    }).acceptOps = async (pkt, lookup, opts) => {
+      capturedLookup = lookup;
+      acceptOpsCalls.push({ catchUpMode: opts?.catchUpMode, more: pkt.more });
+      if (rejectNextOps) {
+        rejectNextOps = false;
+        return {
+          applied: 0,
+          buffered: 0,
+          duplicates: 0,
+          deferred: 0,
+          rejected: [{ cid: 'bad-cid', code: 'VFS_EPOCH_UNKNOWN', message: 'missing epoch' }],
+        };
+      }
+      return { applied: 0, buffered: 0, duplicates: 0, deferred: 0, rejected: [] };
+    };
+
+    const syncTracker = new VfsSyncTracker();
+    type Sub<T> = { handlers: ((v: T) => void)[]; subscribe(fn: (v: T) => void): void; fire(v: T): void };
+    const sub = <T,>(): Sub<T> => ({ handlers: [], subscribe(fn) { this.handlers.push(fn); }, fire(v) { for (const fn of [...this.handlers]) fn(v); } });
+    const sentFrames: string[] = [];
+    let primaryCh: { readyState: string; stateChanged: Sub<string>; onMessage: Sub<string> } | undefined;
+    const createPc = () => {
+      const pc = {
+        connectionState: 'connected',
+        iceConnectionState: 'connected',
+        signalingState: 'stable',
+        localDescription: undefined as { type: string; sdp: string } | undefined,
+        remoteDescription: undefined as { type: string; sdp: string } | undefined,
+        onDataChannel: sub(),
+        connectionStateChange: sub(),
+        iceConnectionStateChange: sub(),
+        onIceCandidate: { subscribe() { return { unSubscribe() {} }; } },
+        createDataChannel(label: string) {
+          const ch = {
+            label,
+            readyState: 'connecting',
+            bufferedAmount: 0,
+            bufferedAmountLowThreshold: 0,
+            send(data: string) { if (label === PRIMARY_CHANNEL_LABEL) sentFrames.push(data); },
+            close() { this.readyState = 'closed'; },
+            stateChanged: sub<string>(),
+            onMessage: sub<string>(),
+            bufferedAmountLow: sub<void>(),
+          };
+          if (label === PRIMARY_CHANNEL_LABEL) primaryCh = ch;
+          return ch;
+        },
+        async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:r2sec\r\n' }; },
+        async createAnswer() { return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:r2seca\r\n' }; },
+        async setLocalDescription(d: { type: string; sdp: string }) { this.localDescription = d; },
+        async setRemoteDescription(d: { type: string; sdp: string }) { this.remoteDescription = d; },
+        setConfiguration() {},
+        async close() { this.connectionState = 'closed'; },
+      };
+      return pc as unknown as RTCPeerConnection;
+    };
+
+    (hostAgent as unknown as { command: (action: string) => Promise<unknown> }).command = async action => {
+      if (action === 'status') {
+        return {
+          roomId,
+          memberId: hostMemberId,
+          ownerId: hostMemberId,
+          epoch: 'e1',
+          members: [
+            { id: hostMemberId, name: 'Alice', role: 'human' },
+            { id: peerMemberId, name: 'Bot', role: 'agent' },
+          ],
+          devices: [
+            { id: hostId.id, memberId: hostMemberId, publicKey: hostId.publicKey, label: 'Host', admittedAt: 1, session: 's-host' },
+            { id: peerId, memberId: peerMemberId, publicKey: peerSignPub, label: 'Bot', admittedAt: 1, session: 's-peer' },
+          ],
+          formerDevices: [
+            // Valid former device with missing role (must default to 'agent', NEVER 'human').
+            { id: legitFormerId, memberId: legitFormerMemberId, publicKey: legitFormerPub },
+            // Forged former device whose `id` does NOT match sha256(publicKey) (must be rejected!).
+            { id: forgedFormerId, memberId: hostMemberId, publicKey: legitFormerPub, role: 'human' },
+          ],
+          roster: roster2,
+          settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+        };
+      }
+      return {};
+    };
+
+    const abort = new AbortController();
+    const loop = runBridge(hostAgent, () => {}, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(20),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      vfs: hostEngine,
+      vfsSyncTracker: syncTracker,
+      createPeerConnection: createPc,
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([loop]);
+    });
+
+    // Wait for bridge passes to run while channel is STILL 'connecting' (unreachable):
+    // R2-M6: `peerId` MUST NOT be marked granted while delivery cannot succeed!
+    await waitFor(() => primaryCh !== undefined, 5_000, 15);
+    await Bun.sleep(100);
+    expect(hostEngine.keyring.needsKeyGrant(peerId, 1, 1)).toBe(true);
+
+    // Now open the WebRTC channel -> grant succeeds AND `markDeviceGranted` fires AND outbound `vfs-have` is sent!
+    primaryCh!.readyState = 'open';
+    primaryCh!.stateChanged.fire('open');
+    await waitFor(() => !hostEngine.keyring.needsKeyGrant(peerId, 1, 1), 5_000, 15);
+    await waitFor(() => sentFrames.some(raw => {
+      try { return isVfsHavePacket(JSON.parse(raw), roomId); } catch { return false; }
+    }), 5_000, 15);
+
+    // R2-B1 + R2-B4: Reply to the solicited `vfs-have` with a 2-page cycle where Page 1 rejects a record and Page 2 has `more: false`:
+    //   - Both pages enter `catchUpMode: true` (solicited!)
+    //   - Because Page 1 rejected a record, Page 2 (`more: false`) MUST NOT mark `peerId` synced (`syncedFrontierHash` stays undefined)!
+    rejectNextOps = true;
+    primaryCh!.onMessage.fire(JSON.stringify({
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: peerId,
+      records: [],
+      more: true,
+      nextCursor: 'page-2',
+    } satisfies VfsOpsPacket));
+    await waitFor(() => acceptOpsCalls.length >= 1, 5_000, 15);
+    expect(acceptOpsCalls[0]).toEqual({ catchUpMode: true, more: true });
+
+    primaryCh!.onMessage.fire(JSON.stringify({
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: peerId,
+      records: [],
+      more: false,
+    } satisfies VfsOpsPacket));
+    await waitFor(() => acceptOpsCalls.length >= 2, 5_000, 15);
+    expect(acceptOpsCalls[1]).toEqual({ catchUpMode: true, more: false });
+    expect(syncTracker.getPeerState(peerId)?.syncedFrontierHash).toBeUndefined();
+    expect(syncTracker.getPeerState(peerId)?.nextRetryAt).toBeGreaterThan(0);
+
+    // R2-B1: Now send an UNSOLICITED `vfs-ops` (no outbound `vfs-have` pending!) -> MUST pass `{ catchUpMode: false }` AND never stamp `syncedFrontierHash`!
+    primaryCh!.onMessage.fire(JSON.stringify({
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: peerId,
+      records: [],
+      more: false,
+    } satisfies VfsOpsPacket));
+    await waitFor(() => acceptOpsCalls.length >= 3, 5_000, 15);
+    expect(acceptOpsCalls[2]).toEqual({ catchUpMode: false, more: false });
+    expect(syncTracker.getPeerState(peerId)?.syncedFrontierHash).toBeUndefined();
+
+    // R2-M4: Verify captured `vfsSignerLookup`:
+    expect(capturedLookup).toBeDefined();
+    // Forged `formerDevices` entry (mismatched sha256(publicKey) vs id) is REJECTED (returns undefined)!
+    expect(capturedLookup!(forgedFormerId)).toBeUndefined();
+    // Legitimate `formerDevices` entry with missing role defaults to least-privilege `'agent'` (NEVER `'human'`)!
+    expect(capturedLookup!(legitFormerId)).toEqual({
+      deviceId: legitFormerId,
+      memberId: legitFormerMemberId,
+      signPublicKey: legitFormerPub,
+      role: 'agent',
+      revoked: false,
+    });
+  }, 15_000);
 });

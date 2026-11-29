@@ -1,0 +1,18 @@
+<ng-template #nodesTpl let-list>
+  @for (node of list; track $index) {
+    @switch (node.kind) {
+      @case ('text') {{{ node.value }}}
+      @case ('slot') {
+        @if (slotsByName().get(node.name); as tpl) {<ng-container [ngTemplateOutlet]="tpl" />}
+      }
+      @case ('tag') {
+        @switch (node.tag) {
+          @case ('b') {<b><ng-container [ngTemplateOutlet]="nodesTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></b>}
+          @case ('em') {<em><ng-container [ngTemplateOutlet]="nodesTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></em>}
+          @case ('code') {<code><ng-container [ngTemplateOutlet]="nodesTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></code>}
+          @case ('kbd') {<kbd><ng-container [ngTemplateOutlet]="nodesTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></kbd>}
+        }
+      }
+    }
+  }
+</ng-template><ng-container [ngTemplateOutlet]="nodesTpl" [ngTemplateOutletContext]="{ $implicit: nodes() }" />

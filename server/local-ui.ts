@@ -85,7 +85,8 @@ export function localUi(version: string, options: { manifest?: UiManifest; bundl
     for (const dir of uiFolders(bundle, version)) { const files = verifiedUi(dir, manifest); if (files) return { dir, files }; }
     return undefined;
   }
-  const checkout = existsSync(join(here, '..', 'package.json')) && existsSync(join(here, '..', 'src', 'main.tsx'));
+  const checkout = existsSync(join(here, '..', 'package.json'))
+    && (existsSync(join(here, '..', 'web', 'src', 'main.ts')) || existsSync(join(here, '..', 'src', 'main.tsx')));
   const dir = [env.MESHROOMS_LOCAL_UI_DIR, checkout ? join(here, '..', 'dist') : undefined].find((d): d is string => !!d && existsSync(join(d, 'index.html')));
   return dir ? { dir } : undefined;
 }

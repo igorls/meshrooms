@@ -1,6 +1,7 @@
 /** Operator preferences for new bindings. Existing bindings always keep their recorded delivery mode. */
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { AgentAppDelivery, AgentAppListing, CodexDelivery, DesktopAvailability } from '../src/browser/agent-app-listing';
 import { replaceFile } from './browser-agent';
 import { DesktopClient, DesktopError } from './codex-desktop';
 import { knownAgentHomes, WATCH_STATE, type WatchState } from './agent-watch';
@@ -8,7 +9,7 @@ import { readBinding } from './agent-daemon';
 import { readDesktopDelivery, resolveDesktopDelivery, type DesktopDelivery } from './desktop-delivery';
 import { HARNESS_IDS, HARNESS_LABELS, plainText, type HarnessId, type HarnessScan } from './detectors/harnesses';
 
-export type CodexDelivery = 'desktop' | 'headless';
+export type { AgentAppListing, CodexDelivery };
 export type HarnessPreference = { enabled: boolean; codexDelivery?: CodexDelivery };
 export const HARNESS_APPS_FILE = 'harness-apps.json';
 /** Desktop IPC is currently macOS-first; Windows and Linux default to headless CLI wakes unless explicitly opted in. */
@@ -42,18 +43,17 @@ export const HARNESS_DESCRIPTIONS: Record<HarnessId, { description: string; deli
   agy: { description: 'Connect an Antigravity CLI session with workspace pre-tool hook confinement.', delivery: 'Bound session wake', setup: 'Install the Antigravity CLI (`agy`) and sign in, then choose or start a session in a room.' },
   exec: { description: 'Use another agent through an operator-configured command.', delivery: 'Custom command', setup: 'Create a custom-command agent in the Meshrooms app or from your terminal.' },
 };
-export async function desktopAvailability() {
+export async function desktopAvailability(): Promise<DesktopAvailability> {
   let client: DesktopClient | undefined;
   try { client = new DesktopClient(undefined, 2000); await client.initialize(); return { available: true, protocol: 1 }; }
   catch (error) { return { available: false, protocol: 1, reason: error instanceof DesktopError ? error.message : 'Desktop connection unavailable.' }; }
   finally { client?.close(); }
 }
-export async function agentApps(home: string, scans: HarnessScan[]) {
+export async function agentApps(home: string, scans: HarnessScan[]): Promise<AgentAppListing> {
   const preferences = harnessPreferences(home), desktop = await desktopAvailability();
   return { apps: HARNESS_IDS.map(id => ({ ...HARNESS_DESCRIPTIONS[id], id, label: HARNESS_LABELS[id], ...preferences[id],
     scan: scans.find(s => s.harness === id), ...(id === 'codex' ? { desktop } : {}) })), deliveries: desktopDeliveries() };
 }
-export type AgentAppListing = Awaited<ReturnType<typeof agentApps>>;
 /** Local paths never leave this module. A resolution must match a currently recorded desktop binding and delivery id. */
 function desktopRecords() {
   return knownAgentHomes().flatMap(home => {
@@ -71,7 +71,7 @@ function desktopRecords() {
     });
   });
 }
-export function desktopDeliveries() {
+export function desktopDeliveries(): AgentAppDelivery[] {
   return desktopRecords().map(({ roomId, title, roomUrl, delivery: d, enabled, status, threadId, broken }) => ({ roomId, title, roomUrl, id: d?.id ?? roomId, threadId: d?.threadId ?? threadId,
     state: broken ? 'blocked' as const : status?.state === 'blocked' ? 'blocked' as const : d?.state ?? 'waiting' as const,
     reason: broken ? 'The delivery record cannot be read safely. Pending work is retained.' : plainText(status?.reason, 300),

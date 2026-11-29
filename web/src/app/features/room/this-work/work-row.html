@@ -1,0 +1,38 @@
+@let row = item();
+<button
+  #rowBtn
+  type="button"
+  class="mr-work-row mr-focus-ring-inset"
+  [attr.data-work]="row.workKey"
+  (click)="picked.emit(row.workKey)"
+>
+  <span class="mr-work-row__glyph">
+    <mr-work-glyph [kind]="row.glyph" />
+  </span>
+  <span class="mr-work-row__main">
+    <span class="mr-work-row__title" [attr.title]="row.title">{{ row.title }}</span>
+    <span class="mr-work-row__meta mr-tabular">
+      {{ row.metaLead }}@if (row.at !== null) { · <time mrTimeAgo [at]="row.at" cadence="halfMinute"></time>}@if (row.metaSuffix) { · {{ row.metaSuffix }}}
+    </span>
+  </span>
+  @if (row.tag || (row.threadCount && row.threadCount > 0)) {
+    <span class="mr-work-row__aside">
+      @if (row.threadCount && row.threadCount > 0) {
+        <span
+          class="mr-work-row__thread mr-tabular"
+          [class.has-needs-human]="row.threadNeedsHuman"
+          [attr.aria-label]="threadAriaLabel()"
+        >
+          @if (row.threadNeedsHuman) {
+            <span class="mr-work-row__thread-dot" aria-hidden="true"></span>
+          }
+          <mr-work-glyph kind="chat" [size]="12" />
+          <span>{{ row.threadCount }}</span>
+        </span>
+      }
+      @if (row.tag) {
+        <span class="mr-work-row__tag">{{ row.tag }}</span>
+      }
+    </span>
+  }
+</button>

@@ -244,7 +244,7 @@ describe('grok keepalive', () => {
       agentHome: options.home ?? '/home/me/.meshrooms/agents-grokky',
       startDaemon: async () => { if (options.daemon instanceof Error) throw options.daemon; return options.daemon ?? { running: true, started: false }; },
       rooms: () => { const all = options.rooms ?? [[healthy]]; return all[Math.min(reads++, all.length - 1)]; },
-      webhookProblem: () => options.webhook, bunVersion: options.bun ?? '1.4.4',
+      webhookProblem: () => options.webhook, bunVersion: options.bun ?? '1.4.5',
       now: () => now, sleep: async ms => { now += ms; slept += ms; },
     };
     return { d, slept: () => slept, reads: () => reads };
@@ -287,7 +287,7 @@ describe('grok keepalive', () => {
       'The room "Old" was closed; leave it (unbind, stop) and take it out of the wake routine.',
       'Wakes in one room are unbound.',
       'The agent folder is in a temporary or build folder that can be cleared, which would lose this agent; move it under ~/.meshrooms.',
-      'Bun 1.3.9 is older than 1.4.2; run bun upgrade.',
+      'Bun 1.3.9 is older than 1.4.5; run bun upgrade.',
     ]);
     for (const line of result.attention) { expect(line).not.toContain(ROOM); expect(line).not.toContain(OTHER_ROOM); expect(line).not.toContain('/workspace'); }
   });

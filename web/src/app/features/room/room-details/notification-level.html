@@ -1,0 +1,38 @@
+@let you = t().roomDetails.you;
+
+@if (hasApi()) {
+  <section
+    class="mr-notification-level"
+    [attr.aria-label]="you.desktopNotificationsHeading"
+    [attr.aria-busy]="loading() || pending() !== null"
+  >
+    <h3 class="mr-notification-level__heading">{{ you.desktopNotificationsHeading }}</h3>
+    <p class="mr-notification-level__hint">{{ you.desktopNotificationsHint }}</p>
+
+    <div class="mr-notification-level__control">
+      <span class="mr-notification-level__label">{{ you.messageNotificationsLabel }}</span>
+      <mr-select
+        [options]="options()"
+        [value]="currentValue()"
+        [ariaLabel]="you.messageNotificationsLabel"
+        [placeholder]="placeholderText()"
+        [disabled]="selectDisabled()"
+        (valueChange)="onSelectChange($event)"
+      />
+    </div>
+
+    <p class="mr-notification-level__hint">{{ you.notifyAlso }}</p>
+    <p class="mr-notification-level__status" role="status">{{ statusText() }}</p>
+
+    @if (error(); as err) {
+      <div mrNotice tone="error" live="alert" class="mr-notification-level__error">
+        <p>{{ err }}</p>
+        @if (level() === null) {
+          <button mrButton variant="text" size="compact" type="button" (click)="load()">
+            {{ common().actions.tryAgain }}
+          </button>
+        }
+      </div>
+    }
+  </section>
+}

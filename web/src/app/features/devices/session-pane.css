@@ -1,0 +1,73 @@
+:host {
+  display: block;
+}
+
+.mr-session-pane__title {
+  font-size: var(--text-title);
+  font-weight: 700;
+}
+
+.mr-session-pane__turns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-block-size: 360px;
+}
+
+.mr-session-pane__turn {
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.mr-session-pane__prompt {
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mr-session-pane__reply {
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-session-pane__reply-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mr-session-pane__textarea {
+  resize: vertical;
+  min-block-size: 84px;
+}
+
+.mr-session-pane__composer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mr-pill--running {
+  background: var(--color-working-soft);
+  color: var(--color-working-ink);
+  border-color: var(--color-warn-border);
+}
+
+.mr-pill--done {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  border-color: var(--color-agent-line);
+}
+
+.mr-pill--failed {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+  border-color: var(--color-error-text);
+}
+
+.mr-pill--warn {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+  border-color: var(--color-warn-border);
+}

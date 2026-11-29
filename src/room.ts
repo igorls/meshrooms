@@ -31,6 +31,10 @@ export type Message = {
   time: string;
   sample?: boolean;
   replyTo?: string;
+  /** Optional work thread anchor (`task:<id>`, `decision:<createdBy>:<id>`, `message:<id>`, or unknown). */
+  threadId?: string;
+  /** Optional visibility surface within a work thread (`'thread'`, `'needs-human'`, `'outcome'`, ...). */
+  surface?: string;
   share?: Share;
   attachments?: Attachment[];
   /** Participant IDs addressed with @Name, derived from the text by the node. */
@@ -55,7 +59,7 @@ export type NodeSnapshot = {
   rooms: RoomSnapshot[];
   availableRooms: RoomInfo[];
 };
-export type Draft = { text: string; replyTo?: string; share?: Share; attachments?: string[] };
+export type Draft = { text: string; replyTo?: string; threadId?: string; surface?: string; share?: Share; attachments?: string[] };
 export type Connection = 'connecting' | 'local' | 'disconnected';
 
 /** One browser view subscribes to the node; selecting a room changes no membership. */

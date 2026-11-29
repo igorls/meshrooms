@@ -14,18 +14,60 @@ import {
   type SignFn,
   type SignedRoster,
 } from '../relay-crypto';
-import { VfsError, VfsObjKind, type VfsErrorCode } from './constants';
+import {
+  VFS_ENVELOPE_HEADER_BYTES,
+  VFS_ENVELOPE_IV_BYTES,
+  VFS_ENVELOPE_MAGIC,
+  VFS_ENVELOPE_VERSION,
+  VFS_KEY_BYTES,
+  VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES,
+  VFS_MAX_LAMPORT,
+  VFS_OP_COMPACTION_CEILING,
+  VFS_OP_HKDF_DOMAIN,
+  VFS_OP_MAX_PLAINTEXT_BYTES,
+  VFS_PENDING_OP_TTL_MS,
+  VFS_ROOT_DIR_ID,
+  VFS_SNAP_EVERY_OPS,
+  VfsError,
+  VfsObjKind,
+  vfsMetaKey,
+  vfsObjKey,
+  vfsOpKey,
+  vfsSnapPrefix,
+  type VfsErrorCode,
+} from './constants';
 import {
   VfsRoomEngine,
   VfsUnauthorizedError,
+  deriveCreatorBoundNodeId,
   type VfsChangeEvent,
   type VfsSignerInfo,
   type VfsSignerLookup,
+  type VfsTreeOpBody,
 } from './engine';
+import {
+  buildVfsEnvelopeAad,
+  bytesToHex,
+  computeCid,
+  computeOpHash,
+  concatBytes,
+  deriveDeterministicOpSalt,
+  sealSignedVfsOp,
+  sealVfsEnvelope,
+  utf8Bytes,
+} from './envelope';
+import { FugueMaxDoc, computeDocOpHash, type VfsDocOpBody } from './fuguemax';
 import { VfsConflictError } from './patch';
-import { MemoryVfsStore, type VfsStore } from './store';
+import { MemoryVfsStore, type VfsRoomStore, type VfsStore } from './store';
 import { IndexedDbVfsStore } from './store-indexeddb';
-import type { VfsKeyEpochPacket, VfsKeyWrapPacket, VfsRecordPacket } from './wire';
+import {
+  VFS_KEY_PACKET_MAX_BYTES,
+  VFS_OPS_MAX_BYTES,
+  type VfsKeyEpochPacket,
+  type VfsKeyWrapPacket,
+  type VfsOpsSkipReason,
+  type VfsRecordPacket,
+} from './wire';
 
 const ROOM_ID = '11111111-1111-4111-8111-111111111111';
 const HOST_MEMBER = 'aaaa1111-1111-4111-8111-111111111111';
@@ -159,12 +201,16 @@ function makeSignerLookup(
 async function openEngineForPeer(opts: {
   peer: TestPeerIdentity;
   store?: VfsStore;
+  roomStore?: VfsRoomStore;
   isHost?: boolean;
   pinnedHost?: string;
   now?: () => number;
-}): Promise<{ engine: VfsRoomEngine; store: VfsStore }> {
+  maxAppliedOpsPerDoc?: number;
+  hotKvPerMemberFraction?: number;
+  coalesce?: Parameters<typeof VfsRoomEngine.open>[0]['coalesce'];
+}): Promise<{ engine: VfsRoomEngine; store: VfsStore; roomStore: VfsRoomStore }> {
   const store = opts.store ?? new MemoryVfsStore();
-  const roomStore = await store.openRoom(ROOM_ID);
+  const roomStore = opts.roomStore ?? await store.openRoom(ROOM_ID);
   const engine = await VfsRoomEngine.open({
     roomId: ROOM_ID,
     store: roomStore,
@@ -177,8 +223,11 @@ async function openEngineForPeer(opts: {
     isHost: opts.isHost ?? false,
     pinnedHost: opts.pinnedHost,
     now: opts.now,
+    maxAppliedOpsPerDoc: opts.maxAppliedOpsPerDoc,
+    hotKvPerMemberFraction: opts.hotKvPerMemberFraction,
+    coalesce: opts.coalesce,
   });
-  return { engine, store };
+  return { engine, store, roomStore };
 }
 
 async function deliverKeyPackets(
@@ -207,33 +256,47 @@ async function deliverRecords(
   }
 }
 
+async function pullAllPages(
+  receiver: VfsRoomEngine,
+  sender: VfsRoomEngine,
+  roster: SignedRoster,
+  signerLookup: VfsSignerLookup,
+): Promise<number> {
+  let pages = 0;
+  let cursor: string | undefined;
+  for (let i = 0; i < 64; i++) {
+    const have = await receiver.buildHave(cursor !== undefined ? { cursor } : undefined);
+    const resp = await sender.handleHave(have);
+    await deliverKeyPackets(receiver, resp.keyPackets, roster);
+    if (resp.opsPages.length === 0) break;
+    for (const page of resp.opsPages) {
+      pages++;
+      const res = await receiver.acceptOps(page, signerLookup, { catchUpMode: true });
+      expect(res.rejected).toEqual([]);
+      if (page.more && page.nextCursor) {
+        cursor = page.nextCursor;
+      } else {
+        return pages;
+      }
+    }
+  }
+  return pages;
+}
+
 async function syncPair(
   a: VfsRoomEngine,
   b: VfsRoomEngine,
   roster: SignedRoster,
   signerLookup: VfsSignerLookup,
 ): Promise<void> {
-  // Pull B -> A, then A -> B until frontiers match.
-  for (let round = 0; round < 6; round++) {
+  // Pull B -> A, then A -> B with cursor pagination until frontiers match.
+  for (let round = 0; round < 8; round++) {
     const hashA = await a.getFrontierHash();
     const hashB = await b.getFrontierHash();
     if (hashA === hashB && a.keyring.activeEpoch === b.keyring.activeEpoch) break;
 
-    const haveA = await a.buildHave();
-    const respB = await b.handleHave(haveA);
-    await deliverKeyPackets(a, respB.keyPackets, roster);
-    for (const page of respB.opsPages) {
-      const res = await a.acceptOps(page, signerLookup);
-      expect(res.rejected).toEqual([]);
-    }
-
-    const haveB = await b.buildHave();
-    const respA = await a.handleHave(haveB);
-    await deliverKeyPackets(b, respA.keyPackets, roster);
-    for (const page of respA.opsPages) {
-      const res = await b.acceptOps(page, signerLookup);
-      expect(res.rejected).toEqual([]);
-    }
+    await pullAllPages(a, b, roster, signerLookup);
+    await pullAllPages(b, a, roster, signerLookup);
   }
 }
 
@@ -894,6 +957,7 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
 
     const runPersistenceRoundTrip = async (label: string, createStore: () => VfsStore) => {
       let savedNodeId = '';
+      let savedBaseRev = '';
       let savedRev = '';
       let savedFrontierHash = '';
       let savedCommit1 = '';
@@ -920,6 +984,7 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
         });
 
         savedNodeId = c1.nodeId;
+        savedBaseRev = c1.rev;
         savedRev = c2.rev;
         savedCommit1 = c1.commitId;
         savedCommit2 = c2.commitId;
@@ -958,12 +1023,23 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
 
         const replayed = await e2.patchDoc({
           nodeIdOrPath: 'journal.md',
-          baseRev: savedRev,
+          baseRev: savedBaseRev,
           hunks: [{ op: 'append', text: 'Entry 2\n' }],
           requestId: uuid(71),
         });
         expect(replayed.replayed).toBe(true);
         expect(replayed.commitId).toBe(savedCommit2);
+
+        // F2: Reusing the same requestId with a different target/baseRev/hunks rejects 409 VFS_REQUEST_ID_CONFLICT!
+        await expectErrorCode(
+          e2.patchDoc({
+            nodeIdOrPath: 'journal.md',
+            baseRev: savedRev,
+            hunks: [{ op: 'append', text: 'Different entry\n' }],
+            requestId: uuid(71),
+          }),
+          'VFS_REQUEST_ID_CONFLICT',
+        );
 
         // Post-reopen write advances seq monotonically without colliding with pre-reopen seqs.
         const c3 = await e2.patchDoc({
@@ -1024,7 +1100,7 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     // Deliver authentic epoch packets to guest.
     await deliverKeyPackets(guest, boot.packets, roster);
 
-    // Host creates 10 docs with ~2 KB each -> total exceeds 14 KB -> handleHave splits into multiple bounded pages!
+    // Host creates 10 docs with ~2 KB each -> total exceeds 14 KB -> handleHave lazily streams 1 bounded page per call (B1)!
     for (let i = 0; i < 10; i++) {
       await host.createDoc({
         path: `doc-${i}.md`,
@@ -1033,17 +1109,23 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
       });
     }
 
-    const have = await guest.buildHave();
-    const resp = await host.handleHave(have);
-    expect(resp.opsPages.length).toBeGreaterThan(1);
-    for (let i = 0; i < resp.opsPages.length; i++) {
-      const page = resp.opsPages[i]!;
-      expect(new TextEncoder().encode(JSON.stringify(page)).byteLength).toBeLessThanOrEqual(14_000);
+    let pagesSeen = 0;
+    let cursor: string | undefined;
+    while (true) {
+      const have = await guest.buildHave(cursor !== undefined ? { cursor } : undefined);
+      const resp = await host.handleHave(have);
+      expect(resp.opsPages.length).toBe(1);
+      const page = resp.opsPages[0]!;
+      pagesSeen++;
+      expect(new TextEncoder().encode(JSON.stringify(page)).byteLength).toBeLessThanOrEqual(VFS_OPS_MAX_BYTES);
       expect(page.records.length).toBeLessThanOrEqual(64);
-      expect(page.more).toBe(i < resp.opsPages.length - 1);
       const res = await guest.acceptOps(page, lookup);
       expect(res.rejected).toEqual([]);
+      if (!page.more) break;
+      expect(page.nextCursor).toBeDefined();
+      cursor = page.nextCursor;
     }
+    expect(pagesSeen).toBeGreaterThan(1);
 
     expect(guest.listDocs().length).toBe(10);
     expect(await guest.getFrontierHash()).toBe(await host.getFrontierHash());
@@ -1222,5 +1304,1871 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
 
     await host.close();
     await guest.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase B Blocker, High & Medium Regression Tests
+  // (N1, N2, N3, N4, N6, N8, B1, B2, B3, F2, H1, H3, H4, H5, M2, M3, M5/M6)
+  // -------------------------------------------------------------------------
+
+  test('N1 + M5/M6: createDoc and idle-doc edits succeed after room lamport > 10,000 and seq > 50,000, and catch-up accepts out-of-order lamports', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    // Create an early doc before room clocks advance.
+    const idleDoc = await host.createDoc({ path: 'idle.md', content: 'Early content\n', requestId: uuid(601) });
+    await deliverRecords([guest], idleDoc.outbound, lookup);
+
+    // Advance both Host and Guest room-level clocks past 10,000 lamport and 50,000 seq (simulating
+    // prior room activity on OTHER docs, while `idle.md`'s doc-local baseline remains at 3!).
+    const hostInternal = host as unknown as { lamport: number; deviceSeq: number };
+    hostInternal.lamport = 25_000;
+    hostInternal.deviceSeq = 60_000;
+    const guestInternal = guest as unknown as { lamport: number; maxSeqByDevice: Map<string, number> };
+    guestInternal.lamport = 20_000;
+    guestInternal.maxSeqByDevice.set(hostPeer.id, 55_000);
+
+    // Creating a brand-new doc AND patching the idle doc MUST both succeed without lamport/seq-jump-exceeded!
+    const lateDoc = await host.createDoc({
+      path: 'post-10k.md',
+      content: 'Created after 10k lamport & 50k seq\n',
+      requestId: uuid(602),
+    });
+    expect(host.readDoc('post-10k.md').text).toBe('Created after 10k lamport & 50k seq\n');
+
+    const idleEdit = await host.patchDoc({
+      nodeIdOrPath: idleDoc.nodeId,
+      baseRev: idleDoc.rev,
+      hunks: [{ op: 'append', text: 'Updated after 10k room ops\n' }],
+      requestId: uuid(603),
+    });
+    expect(host.readDoc('idle.md').text).toBe('Early content\nUpdated after 10k room ops\n');
+
+    // Peer catches up via acceptOps (catchUpMode: true) across doc-local idle gap within bounded room jump!
+    await syncPair(guest, host, roster, lookup);
+    expect(guest.readDoc('post-10k.md').text).toBe('Created after 10k lamport & 50k seq\n');
+    expect(guest.readDoc('idle.md').text).toBe('Early content\nUpdated after 10k room ops\n');
+    expect(await guest.getFrontierHash()).toBe(await host.getFrontierHash());
+    expect(lateDoc.outbound.length).toBe(3);
+    expect(idleEdit.outbound.length).toBe(2);
+
+    await host.close();
+    await guest.close();
+  });
+
+  test('N2: expired pending causal ops are purged from recordsByCid/frontierHash/store so re-fetch applies and converges', async () => {
+    let clock = 1_750_000_000_000;
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, now: () => clock });
+    const { engine: guest, roomStore: guestStore } = await openEngineForPeer({
+      peer: guestPeer,
+      pinnedHost: hostPeer.id,
+      now: () => clock,
+    });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    const c1 = await host.createDoc({ path: 'expire.md', content: 'Base\n', requestId: uuid(610) });
+    const c2 = await host.patchDoc({
+      nodeIdOrPath: 'expire.md',
+      baseRev: c1.rev,
+      hunks: [{ op: 'append', text: 'Child\n' }],
+      requestId: uuid(611),
+    });
+
+    const treeOp = c1.outbound.find(r => r.objKind === VfsObjKind.TreeOp)!;
+    const op1 = c1.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    const op2 = c2.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+
+    // Deliver treeOp and out-of-order op2 (missing parent op1) -> op2 buffers and enters store.
+    await guest.acceptRecord(treeOp, lookup);
+    const frontierBeforeOp2 = await guest.getFrontierHash();
+    const res2 = await guest.acceptRecord(op2, lookup);
+    expect(res2.buffered).toBe(true);
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, op2.cid))).toBeDefined();
+    expect(await guest.getFrontierHash()).not.toBe(frontierBeforeOp2);
+
+    // Advance clock past VFS_PENDING_OP_TTL_MS (5 min): read-only getFrontierHash() MUST NOT prune
+    // outside serialized operations (R2-M2), while serialized pruneExpiredPending() purges op2 cleanly!
+    clock += VFS_PENDING_OP_TTL_MS + 1_000;
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, op2.cid))).toBeDefined();
+    await guest.pruneExpiredPending();
+    const haveAfterExpiry = await guest.buildHave();
+    expect(haveAfterExpiry.frontierHash).toBe(frontierBeforeOp2);
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, op2.cid))).toBeUndefined();
+
+    // Now sync with Host -> op1 AND resent op2 BOTH apply cleanly (not falsely treated as duplicate!), converging!
+    await syncPair(guest, host, roster, lookup);
+    expect(guest.readDoc('expire.md').text).toBe('Base\nChild\n');
+    expect(await guest.getFrontierHash()).toBe(await host.getFrontierHash());
+    expect(op1.cid).not.toBe(op2.cid);
+
+    await host.close();
+    await guest.close();
+  });
+
+  test('N3 + R2-B2: hard compaction compacts in-memory log, seals compact snapshot, retains op:* records for late joiners & reopens cleanly', async () => {
+    expect(VFS_OP_COMPACTION_CEILING).toBe(20_000);
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
+
+    const dir = testDirectory('vfs-engine-n3-compact');
+    tempDirs.push(dir);
+
+    const store1 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host1, roomStore: roomStore1 } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store1,
+      isHost: true,
+      maxAppliedOpsPerDoc: 10,
+    });
+    await host1.bootstrapEpoch1(roster);
+
+    const created = await host1.createDoc({ path: 'compact.md', content: 'L0\n', requestId: uuid(620) });
+    let rev = created.rev;
+    for (let i = 1; i <= 18; i++) {
+      const p = await host1.patchDoc({
+        nodeIdOrPath: created.nodeId,
+        baseRev: rev,
+        hunks: [{ op: 'append', text: `L${i}\n` }],
+        requestId: uuid(620 + i),
+      });
+      rev = p.rev;
+    }
+
+    const expectedLines = Array.from({ length: 19 }, (_, i) => `L${i}`).join('\n') + '\n';
+    expect(host1.readDoc('compact.md').text).toBe(expectedLines);
+    // Compact snapshot must have been written and older snapshots pruned to <= 2.
+    const snaps = await roomStore1.kvScanPrefix(vfsSnapPrefix(ROOM_ID, created.nodeId));
+    expect(snaps.length).toBeGreaterThanOrEqual(1);
+    expect(snaps.length).toBeLessThanOrEqual(2);
+    // R2-B2: Compaction drops ONLY in-memory op log; signed `op:*` records STAY persisted for late-joiner wire sync!
+    const remainingOps = await roomStore1.kvScanPrefix(`vfs:v1:${ROOM_ID}:op:${created.nodeId}:`);
+    expect(remainingOps.length).toBe(39);
+
+    const revBeforeReopen = host1.readDoc('compact.md').rev;
+    await host1.checkpoint();
+    await host1.close();
+    await store1.close();
+
+    // Reopen from disk -> compacted doc restores exact text/rev and remains writable!
+    const store2 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host2 } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store2,
+      isHost: true,
+      maxAppliedOpsPerDoc: 10,
+    });
+    expect(host2.readDoc('compact.md').text).toBe(expectedLines);
+    expect(host2.readDoc('compact.md').rev).toBe(revBeforeReopen);
+
+    const afterReopen = await host2.patchDoc({
+      nodeIdOrPath: 'compact.md',
+      baseRev: revBeforeReopen,
+      hunks: [{ op: 'append', text: 'Post-reopen\n' }],
+      requestId: uuid(699),
+    });
+    expect(afterReopen.replayed).toBe(false);
+    expect(host2.readDoc('compact.md').text).toBe(`${expectedLines}Post-reopen\n`);
+
+    await host2.close();
+    await store2.close();
+  });
+
+  test('N4: acceptRecord validates inbound DocOps in-place with ZERO FugueMaxDoc.clone() calls', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    const created = await host.createDoc({ path: 'noclone.md', content: 'Hello\n', requestId: uuid(640) });
+    const patched = await host.patchDoc({
+      nodeIdOrPath: 'noclone.md',
+      baseRev: created.rev,
+      hunks: [{ op: 'append', text: 'World\n' }],
+      requestId: uuid(641),
+    });
+
+    const origClone = FugueMaxDoc.prototype.clone;
+    let cloneCalls = 0;
+    FugueMaxDoc.prototype.clone = function (...args) {
+      cloneCalls++;
+      return origClone.apply(this, args);
+    };
+    try {
+      await deliverRecords([guest], [...created.outbound, ...patched.outbound], lookup);
+      expect(cloneCalls).toBe(0);
+      expect(guest.readDoc('noclone.md').text).toBe('Hello\nWorld\n');
+    } finally {
+      FugueMaxDoc.prototype.clone = origClone;
+    }
+
+    await host.close();
+    await guest.close();
+  });
+
+  test('N6 + H3: pending-cap overflow rejects BEFORE persisting, pre-create ops buffer with zero orphan KV, and per-member Hot KV cap isolates members', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    // 1. Unknown/pre-create nodeId DocOp & Commit buffer cleanly in memory (R2-B4) with ZERO persisted orphan KV entries!
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest, roomStore: guestStore } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    const created = await host.createDoc({ path: 'never-sent-create.md', content: 'Secret\n', requestId: uuid(650) });
+    const docOpOnly = created.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    const commitOnly = created.outbound.find(r => r.objKind === VfsObjKind.Commit)!;
+
+    const defDoc = await guest.acceptRecord(docOpOnly, lookup);
+    const defCommit = await guest.acceptRecord(commitOnly, lookup);
+    expect(defDoc).toMatchObject({ accepted: false, buffered: true, deferred: true });
+    expect(defCommit).toMatchObject({ accepted: false, buffered: true, deferred: true });
+    expect(guest.listDocs({ includeDeleted: true })).toEqual([]);
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, docOpOnly.cid))).toBeUndefined();
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, commitOnly.cid))).toBeUndefined();
+
+    // Deliver the missing `create` TreeOp -> drains & applies both deferred records!
+    const createTree = created.outbound.find(r => r.objKind === VfsObjKind.TreeOp)!;
+    const createRes = await guest.acceptRecord(createTree, lookup);
+    expect(createRes.accepted).toBe(true);
+    expect(createRes.drainedOrphans).toBe(2);
+    expect(guest.readDoc('never-sent-create.md').text).toBe('Secret\n');
+
+    // 2. N6: Pending-cap overflow (65th buffered op for member) rejects BEFORE writeBeforePublish (0 KV writes!).
+    const baseDoc = await host.createDoc({ path: 'pending-cap.md', content: 'Root\n', requestId: uuid(651) });
+    const baseTree = baseDoc.outbound.find(r => r.objKind === VfsObjKind.TreeOp)!;
+    await guest.acceptRecord(baseTree, lookup);
+
+    // Generate 65 chained patches on Host (all depending on baseDoc's DocOp which Guest never receives).
+    const chainedDocOps: VfsRecordPacket[] = [];
+    let curRev = baseDoc.rev;
+    for (let i = 0; i < 65; i++) {
+      const p = await host.patchDoc({
+        nodeIdOrPath: baseDoc.nodeId,
+        baseRev: curRev,
+        hunks: [{ op: 'append', text: `p${i}\n` }],
+        requestId: uuid(700 + i),
+      });
+      curRev = p.rev;
+      chainedDocOps.push(p.outbound.find(r => r.objKind === VfsObjKind.DocOp)!);
+    }
+
+    // First 64 buffer cleanly; 65th MUST fail BEFORE writing to store!
+    for (let i = 0; i < 64; i++) {
+      const r = await guest.acceptRecord(chainedDocOps[i]!, lookup);
+      expect(r.buffered).toBe(true);
+    }
+    const op65 = chainedDocOps[64]!;
+    const statsBefore65 = await guestStore.stats();
+    await expect(guest.acceptRecord(op65, lookup)).rejects.toThrow(/pending|limit/i);
+    const statsAfter65 = await guestStore.stats();
+    expect(statsAfter65.hotKvBytes).toBe(statsBefore65.hotKvBytes);
+    expect(await guestStore.kvGet(vfsObjKey(ROOM_ID, op65.cid))).toBeUndefined();
+
+    await host.close();
+    await guest.close();
+
+    // 3. H3: Per-member Hot KV fairness cap stops one member from filling room Hot KV for others!
+    const memStore = new MemoryVfsStore();
+    const tightRoom = await memStore.openRoom(ROOM_ID, { hotKvMaxBytes: 18 * 1024 }); // 40% per-member fair share (~7.2 KiB)
+    const { engine: quotaHost } = await openEngineForPeer({
+      peer: hostPeer,
+      store: memStore,
+      roomStore: tightRoom,
+      isHost: true,
+    });
+    const { engine: quotaGuest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot2 = await quotaHost.bootstrapEpoch1(roster);
+    await deliverKeyPackets(quotaGuest, boot2.packets, roster);
+
+    // Host fills up to its 50% share (~7 KiB) and then hits VFS_STORAGE_QUOTA!
+    let hitQuota = false;
+    for (let i = 0; i < 12; i++) {
+      try {
+        await quotaHost.createDoc({
+          path: `h-${i}.md`,
+          content: 'H'.repeat(900),
+          requestId: uuid(800 + i),
+        });
+      } catch (err) {
+        expect(err).toBeInstanceOf(VfsError);
+        expect((err as VfsError).code).toBe('VFS_STORAGE_QUOTA');
+        hitQuota = true;
+        break;
+      }
+    }
+    expect(hitQuota).toBe(true);
+
+    // Guest's share is completely untouched — Guest can still write and replicate into quotaHost!
+    const guestDoc = await quotaGuest.createDoc({
+      path: 'guest-fair.md',
+      content: 'Guest still fits in its 50% share!',
+      requestId: uuid(850),
+    });
+    await deliverRecords([quotaHost], guestDoc.outbound, lookup);
+    expect(quotaHost.readDoc('guest-fair.md').text).toBe('Guest still fits in its 50% share!');
+
+    await quotaHost.close();
+    await quotaGuest.close();
+  });
+
+  test('N8 + H5: split-brain equivocation across two peers converges bit-for-bit via handleHave conflict resolution', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const evilPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const peerBIdentity = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, evilPeer, peerBIdentity] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: peerA } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: peerB } = await openEngineForPeer({ peer: peerBIdentity, pinnedHost: hostPeer.id });
+    // Two independent clones of `evilPeer` to mint two conflicting DocOps at the exact same `(deviceId, seq, counterStart)`.
+    const { engine: evil1 } = await openEngineForPeer({ peer: evilPeer, pinnedHost: hostPeer.id });
+    const { engine: evil2 } = await openEngineForPeer({ peer: evilPeer, pinnedHost: hostPeer.id });
+
+    const boot = await peerA.bootstrapEpoch1(roster);
+    for (const target of [peerB, evil1, evil2]) {
+      await deliverKeyPackets(target, boot.packets, roster);
+    }
+
+    const base = await peerA.createDoc({ path: 'eq.md', content: 'Start\n', requestId: uuid(660) });
+    await deliverRecords([peerB, evil1, evil2], base.outbound, lookup);
+
+    const eqA = await evil1.patchDoc({
+      nodeIdOrPath: base.nodeId,
+      baseRev: base.rev,
+      hunks: [{ op: 'append', text: 'Branch-ALPHA\n' }],
+      requestId: uuid(661),
+    });
+    const eqB = await evil2.patchDoc({
+      nodeIdOrPath: base.nodeId,
+      baseRev: base.rev,
+      hunks: [{ op: 'append', text: 'Branch-BETA\n' }],
+      requestId: uuid(662),
+    });
+    const opA = eqA.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    const opB = eqB.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    expect(opA.seq).toBe(opB.seq);
+    expect(opA.cid).not.toBe(opB.cid);
+
+    // Split-brain delivery: Peer A ONLY gets opA, Peer B ONLY gets opB!
+    await peerA.acceptRecord(opA, lookup);
+    await peerB.acceptRecord(opB, lookup);
+    expect(peerA.readDoc('eq.md').text).toBe('Start\nBranch-ALPHA\n');
+    expect(peerB.readDoc('eq.md').text).toBe('Start\nBranch-BETA\n');
+    expect(await peerA.getFrontierHash()).not.toBe(await peerB.getFrontierHash());
+
+    // Neither peer has advertised conflictIds yet, yet both have identical `heads[evilPeer.id]` -> syncPair MUST converge!
+    await syncPair(peerA, peerB, roster, lookup);
+
+    expect(await peerA.getFrontierHash()).toBe(await peerB.getFrontierHash());
+    expect(peerA.readDoc('eq.md').text).toBe(peerB.readDoc('eq.md').text);
+    expect(peerA.readDoc('eq.md').rev).toBe(peerB.readDoc('eq.md').rev);
+    expect(peerA.readDoc('eq.md').updatedAt).toBe(peerB.readDoc('eq.md').updatedAt);
+    expect(peerA.readDoc('eq.md').updatedBy).toBe(peerB.readDoc('eq.md').updatedBy);
+    expect((await peerA.buildHave()).conflictIds?.length).toBe(2);
+    expect((await peerB.buildHave()).conflictIds?.length).toBe(2);
+
+    await peerA.close();
+    await peerB.close();
+    await evil1.close();
+    await evil2.close();
+  });
+
+  test('B1 + B2: handleHave reads ONLY O(page) entries from store.kvGet and skips oversized stored records without breaking sync', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const memStore = new MemoryVfsStore();
+    const rawHostRoom = await memStore.openRoom(ROOM_ID);
+    let objKvGetCount = 0;
+    const spiedHostRoom: VfsRoomStore = {
+      ...rawHostRoom,
+      get roomId() { return rawHostRoom.roomId; },
+      get kind() { return rawHostRoom.kind; },
+      get quotas() { return rawHostRoom.quotas; },
+      get isFenced() { return rawHostRoom.isFenced; },
+      kvGet: async (key: string) => {
+        if (key.includes(':obj:')) objKvGetCount++;
+        return rawHostRoom.kvGet(key);
+      },
+      kvPut: (k, v) => rawHostRoom.kvPut(k, v),
+      kvPutIfAbsent: (k, v) => rawHostRoom.kvPutIfAbsent(k, v),
+      kvDelete: k => rawHostRoom.kvDelete(k),
+      kvScanPrefix: (p, o) => rawHostRoom.kvScanPrefix(p, o),
+      putBlock: (c, b, o) => rawHostRoom.putBlock(c, b, o),
+      getBlock: c => rawHostRoom.getBlock(c),
+      hasBlock: c => rawHostRoom.hasBlock(c),
+      deleteBlock: c => rawHostRoom.deleteBlock(c),
+      checkpoint: () => rawHostRoom.checkpoint(),
+      stats: () => rawHostRoom.stats(),
+      close: () => rawHostRoom.close(),
+    };
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, store: memStore, roomStore: spiedHostRoom, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    // Create 20 docs = 60 records (> 45 KB total).
+    const createdDocs = [];
+    for (let i = 0; i < 20; i++) {
+      createdDocs.push(
+        await host.createDoc({
+          path: `page-${i.toString().padStart(2, '0')}.md`,
+          content: `Payload ${i}: ${'Z'.repeat(1400)}`,
+          requestId: uuid(900 + i),
+        }),
+      );
+    }
+
+    // B1: First handleHave MUST read ONLY page 1 + 1 peek record from `store.kvGet`, NOT all 60 records!
+    objKvGetCount = 0;
+    const resp1 = await host.handleHave(await guest.buildHave());
+    expect(resp1.opsPages.length).toBe(1);
+    const page1 = resp1.opsPages[0]!;
+    expect(page1.more).toBe(true);
+    expect(page1.nextCursor).toBeDefined();
+    expect(objKvGetCount).toBeLessThanOrEqual(page1.records.length + 1);
+    expect(objKvGetCount).toBeLessThan(25);
+
+    // B2: Corrupt one stored record to 15 KiB (> 14,000 B page ceiling) -> handleHave skips & logs without throwing!
+    const victimDocOp = createdDocs[0]!.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    await rawHostRoom.kvPut(vfsObjKey(ROOM_ID, victimDocOp.cid), new Uint8Array(15_000));
+    const skipped: Array<{ cid: string; reason: VfsOpsSkipReason }> = [];
+    let cursor: string | undefined;
+    let totalAccepted = 0;
+    for (let round = 0; round < 32; round++) {
+      const resp = await host.handleHave(await guest.buildHave(cursor ? { cursor } : undefined), {
+        onSkip: (rec, _bytes, reason) => skipped.push({ cid: rec.cid, reason }),
+      });
+      if (resp.opsPages.length === 0) break;
+      const page = resp.opsPages[0]!;
+      const res = await guest.acceptOps(page, lookup);
+      expect(res.rejected).toEqual([]);
+      totalAccepted += res.applied;
+      if (!page.more) break;
+      cursor = page.nextCursor;
+    }
+    expect(skipped.some(s => s.cid === victimDocOp.cid && s.reason === 'oversize')).toBe(true);
+    expect(totalAccepted).toBeGreaterThanOrEqual(55); // All healthy sibling records synced cleanly!
+
+    await host.close();
+    await guest.close();
+  });
+
+  test('B3: adversarial agent cannot hijack human nodeId with lamport-1 create (even racing to third peer) or soft-delete it', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const agentPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer, agentPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: observer } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const { engine: agent } = await openEngineForPeer({ peer: agentPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(observer, boot.packets, roster);
+    await deliverKeyPackets(agent, boot.packets, roster);
+
+    const humanDoc = await host.createDoc({
+      path: 'important.md',
+      content: 'Protected human document',
+      requestId: uuid(950),
+    });
+
+    // Verify legitimate create binds nodeId to creator + opId.
+    const humanCreateRec = humanDoc.outbound.find(r => r.objKind === VfsObjKind.TreeOp)!;
+    expect(humanDoc.nodeId).toBe(await deriveCreatorBoundNodeId(ROOM_ID, HOST_MEMBER, humanCreateRec.opId));
+
+    // Malicious agent crafts a lamport-1 `create` TreeOp targeting the human's `nodeId`!
+    const roomKey = agent.keyring.getKey(1)!;
+    const spoofedCreateBody: VfsTreeOpBody = {
+      v: 1,
+      kind: 'vfs-tree-op',
+      roomId: ROOM_ID,
+      nodeId: humanDoc.nodeId,
+      opId: crypto.randomUUID().toLowerCase(),
+      deviceId: agentPeer.id,
+      memberId: AGENT_MEMBER,
+      epoch: 1,
+      seq: 1,
+      lamport: 1,
+      at: Date.now(),
+      visibility: 'room',
+      parents: [],
+      action: { t: 'create', nodeKind: 'doc', parentId: VFS_ROOT_DIR_ID, path: 'hijacked.md', mime: 'text/plain' },
+    };
+    const sealedSpoof = await sealSignedVfsOp({
+      body: spoofedCreateBody,
+      objKind: VfsObjKind.TreeOp,
+      roomKey,
+      sign: agentPeer.sign,
+    });
+    const spoofPacket: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId: ROOM_ID,
+      epoch: 1,
+      objKind: VfsObjKind.TreeOp,
+      nodeId: humanDoc.nodeId,
+      deviceId: agentPeer.id,
+      seq: 1,
+      opId: spoofedCreateBody.opId,
+      cid: sealedSpoof.cid,
+      env: Buffer.from(sealedSpoof.envelope.bytes).toString('base64'),
+    };
+
+    // 1. Host (which already holds the doc) rejects the duplicate create!
+    await expectErrorCode(host.acceptRecord(spoofPacket, lookup), 'VFS_UNAUTHORIZED');
+    // 2. Observer (which has NOT even received humanDoc yet!) ALSO rejects because nodeId is not bound to AGENT_MEMBER!
+    await expectErrorCode(observer.acceptRecord(spoofPacket, lookup), 'VFS_UNAUTHORIZED');
+
+    // Now deliver humanDoc to observer & agent -> human remains creator and agent delete is rejected.
+    await deliverRecords([observer, agent], humanDoc.outbound, lookup);
+    expect(observer.readDoc('important.md').createdBy).toBe(HOST_MEMBER);
+    await expectErrorCode(
+      agent.deleteDoc({ nodeIdOrPath: humanDoc.nodeId, requestId: uuid(951), actorRole: 'agent' }),
+      'VFS_UNAUTHORIZED',
+    );
+
+    await host.close();
+    await observer.close();
+    await agent.close();
+  });
+
+  test('F2: requestId reuse with different operation, target, or content throws 409 VFS_REQUEST_ID_CONFLICT across all mutations', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    await host.bootstrapEpoch1(roster);
+
+    const reqCreate = uuid(960);
+    const created = await host.createDoc({ path: 'a.md', content: 'One\n', requestId: reqCreate });
+    // Exact replay -> idempotent ok
+    const replayedCreate = await host.createDoc({ path: 'a.md', content: 'One\n', requestId: reqCreate });
+    expect(replayedCreate.replayed).toBe(true);
+    // Same requestId, different path -> 409 VFS_REQUEST_ID_CONFLICT
+    await expectErrorCode(
+      host.createDoc({ path: 'b.md', content: 'One\n', requestId: reqCreate }),
+      'VFS_REQUEST_ID_CONFLICT',
+    );
+    // Same requestId, different operation (writeDoc) -> 409 VFS_REQUEST_ID_CONFLICT
+    await expectErrorCode(
+      host.writeDoc({ nodeIdOrPath: 'a.md', content: 'Two\n', requestId: reqCreate }),
+      'VFS_REQUEST_ID_CONFLICT',
+    );
+    // Same requestId, deleteDoc -> 409 VFS_REQUEST_ID_CONFLICT
+    await expectErrorCode(
+      host.deleteDoc({ nodeIdOrPath: 'a.md', requestId: reqCreate }),
+      'VFS_REQUEST_ID_CONFLICT',
+    );
+
+    // Distinct requestId works normally
+    const written = await host.writeDoc({
+      nodeIdOrPath: 'a.md',
+      baseRev: created.rev,
+      content: 'Two\n',
+      requestId: uuid(961),
+    });
+    expect(written.replayed).toBe(false);
+    // Reusing write requestId with different content -> 409 VFS_REQUEST_ID_CONFLICT
+    await expectErrorCode(
+      host.writeDoc({
+        nodeIdOrPath: 'a.md',
+        baseRev: created.rev,
+        content: 'Three\n',
+        requestId: uuid(961),
+      }),
+      'VFS_REQUEST_ID_CONFLICT',
+    );
+
+    await host.close();
+  });
+
+  test('H1: host-signed revocationCutoffs allow newcomers to accept pre-revocation ops and reject post-revocation ops', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const revokedPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const newcomerPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, revokedPeer] });
+    const lookupV1 = makeSignerLookup(rosterV1);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: revoked } = await openEngineForPeer({ peer: revokedPeer, pinnedHost: hostPeer.id });
+    const { engine: newcomer } = await openEngineForPeer({ peer: newcomerPeer, pinnedHost: hostPeer.id });
+
+    const boot = await host.bootstrapEpoch1(rosterV1);
+    await deliverKeyPackets(revoked, boot.packets, rosterV1);
+
+    // Before revocation, revokedPeer writes `legit-pre.md` and syncs to Host.
+    const preDoc = await revoked.createDoc({
+      path: 'legit-pre.md',
+      content: 'Written before revocation',
+      requestId: uuid(970),
+    });
+    await deliverRecords([host], preDoc.outbound, lookupV1);
+    expect(host.readDoc('legit-pre.md').text).toBe('Written before revocation');
+
+    // Host revokes revokedPeer, admits newcomerPeer, and rotates to Epoch 2 (auto-signing revocationCutoffs!).
+    const rosterV2 = await buildRoster({
+      version: 2,
+      prev: rosterV1,
+      host: hostPeer,
+      peers: [hostPeer, newcomerPeer],
+      removed: [{ id: revokedPeer.id, at: 1_750_000_060_000, revoked: true }],
+    });
+    const rot = await host.rotateEpoch(rosterV2);
+    expect(rot.record.header.body.revocationCutoffs?.[revokedPeer.id]?.seq).toBe(3);
+
+    // After revocation, rogue revokedPeer (still holding Epoch 1) writes `rogue-post.md` (seq 4..6)!
+    const postDoc = await revoked.createDoc({
+      path: 'rogue-post.md',
+      content: 'Written AFTER revocation',
+      requestId: uuid(971),
+    });
+
+    // Newcomer receives Epochs 1 & 2 via createKeyGrantPackets and syncs with Host using rosterV2 lookup!
+    const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomerPeer.id)!;
+    const grants = await host.createKeyGrantPackets(newcomerEntry, rosterV2);
+    for (const pkt of grants) {
+      await newcomer.acceptKeyGrant(pkt, { roster: rosterV2 });
+    }
+    const knownPeers = new Map([
+      [hostPeer.id, hostPeer],
+      [revokedPeer.id, revokedPeer],
+      [newcomerPeer.id, newcomerPeer],
+    ]);
+    const lookupV2 = makeSignerLookup(rosterV2, knownPeers);
+
+    // Newcomer syncs pre-revocation history from Host -> ACCEPTS `legit-pre.md` and converges identically!
+    await syncPair(newcomer, host, rosterV2, lookupV2);
+    expect(newcomer.readDoc('legit-pre.md').text).toBe('Written before revocation');
+    expect(await newcomer.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    // Both Host and Newcomer REJECT rogue post-revocation records!
+    await expectErrorCode(host.acceptRecord(postDoc.outbound[0]!, lookupV2), 'VFS_EPOCH_UNAUTHORIZED');
+    await expectErrorCode(newcomer.acceptRecord(postDoc.outbound[0]!, lookupV2), 'VFS_EPOCH_UNAUTHORIZED');
+    expect(newcomer.listDocs().map(d => d.path)).toEqual(['legit-pre.md']);
+
+    await host.close();
+    await revoked.close();
+    await newcomer.close();
+  });
+
+  test('H4: rotatedRevokedIds & grantedDevices persist across reopen and 25-epoch createKeyGrantPackets splits <= 18 KB', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const revokedPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const newcomerPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+
+    const dir = testDirectory('vfs-engine-h4-persist');
+    tempDirs.push(dir);
+    const store1 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host1 } = await openEngineForPeer({ peer: hostPeer, store: store1, isHost: true });
+
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, revokedPeer] });
+    await host1.bootstrapEpoch1(rosterV1);
+    const docEp1 = await host1.createDoc({ path: 'ep1.md', content: 'Epoch 1 secret', requestId: uuid(980) });
+
+    // Rotate 34 times (reaching Epoch 35!) with revokedPeer in removed starting at v2.
+    // Because R2-B5 only signs each revoked device once (on Epoch 2), epoch headers stay lean,
+    // so 35 epochs exceed the 18 KB single-grant ceiling and split across >= 2 packets!
+    let prevRoster = rosterV1;
+    let activeRoster = await buildRoster({
+      version: 2,
+      prev: prevRoster,
+      host: hostPeer,
+      peers: [hostPeer, newcomerPeer],
+      removed: [{ id: revokedPeer.id, at: 1_750_000_070_000, revoked: true }],
+    });
+    await host1.rotateEpoch(activeRoster);
+    for (let ep = 3; ep <= 35; ep++) {
+      prevRoster = activeRoster;
+      activeRoster = await buildRoster({
+        version: ep,
+        prev: prevRoster,
+        host: hostPeer,
+        peers: [hostPeer, newcomerPeer],
+        removed: [{ id: revokedPeer.id, at: 1_750_000_070_000, revoked: true }],
+      });
+      await host1.rotateEpoch(activeRoster);
+    }
+    expect(host1.keyring.activeEpoch).toBe(35);
+    const docEp35 = await host1.createDoc({ path: 'ep35.md', content: 'Epoch 35 secret', requestId: uuid(981) });
+    await host1.checkpoint();
+    await host1.close();
+    await store1.close();
+
+    // Reopen Host -> keyring sync state MUST remember revokedPeer was already rotated & newcomer was granted!
+    const store2 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host2 } = await openEngineForPeer({ peer: hostPeer, store: store2, isHost: true });
+    expect(host2.keyring.activeEpoch).toBe(35);
+    expect(host2.keyring.hasRotatedRevoked(revokedPeer.id)).toBe(true);
+    expect(host2.keyring.getGrantedDevice(newcomerPeer.id)?.epoch).toBe(35);
+
+    // Multi-packet key grant for 35 epochs splits across >= 2 packets, EACH strictly <= 18,000 B!
+    const newcomerEntry = activeRoster.body.devices.find(d => d.id === newcomerPeer.id)!;
+    const grantPackets = await host2.createKeyGrantPackets(newcomerEntry, activeRoster);
+    expect(grantPackets.length).toBeGreaterThanOrEqual(2);
+    for (const pkt of grantPackets) {
+      expect(new TextEncoder().encode(JSON.stringify(pkt)).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+    }
+
+    // Newcomer applies grant packets in REVERSE order and decrypts BOTH Epoch 1 and Epoch 35 docs!
+    const { engine: newcomer } = await openEngineForPeer({ peer: newcomerPeer, pinnedHost: hostPeer.id });
+    for (const pkt of [...grantPackets].reverse()) {
+      await newcomer.acceptKeyGrant(pkt, { roster: activeRoster });
+    }
+    expect(newcomer.keyring.listEpochs()).toHaveLength(35);
+    const lookup = makeSignerLookup(activeRoster);
+    await deliverRecords([newcomer], [...docEp1.outbound, ...docEp35.outbound], lookup);
+    expect(newcomer.readDoc('ep1.md').text).toBe('Epoch 1 secret');
+    expect(newcomer.readDoc('ep35.md').text).toBe('Epoch 35 secret');
+
+    await host2.close();
+    await store2.close();
+    await newcomer.close();
+  });
+
+  test('M2: buildHave advertises haveSeqs above a seq hole and handleHave skips already-held seqs', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    const doc1 = await host.createDoc({ path: 'd1.md', content: '1', requestId: uuid(990) }); // seqs 1..3
+    const doc2 = await host.createDoc({ path: 'd2.md', content: '2', requestId: uuid(991) }); // seqs 4..6 (hole!)
+    const doc3 = await host.createDoc({ path: 'd3.md', content: '3', requestId: uuid(992) }); // seqs 7..9
+
+    // Deliver Doc 1 and Doc 3 to Guest, leaving a hole at Doc 2 (seqs 4..6).
+    await deliverRecords([guest], [...doc1.outbound, ...doc3.outbound], lookup);
+    const have = await guest.buildHave();
+    expect(have.heads[hostPeer.id]).toBe(3);
+    expect(have.haveSeqs?.[hostPeer.id]).toEqual([7, 8, 9]);
+    expect(have.haveSeqRanges?.[hostPeer.id]).toEqual([[7, 9]]);
+
+    // Host answers handleHave -> MUST send ONLY seqs 4, 5, 6 (NOT re-send 7, 8, 9)!
+    const resp = await host.handleHave(have);
+    expect(resp.opsPages.length).toBe(1);
+    const sentSeqs = resp.opsPages[0]!.records.map(r => r.seq).sort((a, b) => a - b);
+    expect(sentSeqs).toEqual([4, 5, 6]);
+    expect(doc2.outbound.map(r => r.seq).sort((a, b) => a - b)).toEqual([4, 5, 6]);
+
+    await guest.acceptOps(resp.opsPages[0]!, lookup, { catchUpMode: true });
+    expect(await guest.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    await host.close();
+    await guest.close();
+  });
+
+  test('M3: VfsEditCoalescer batches rapid live edits into single writes and flushes on debounce, transport switch, and close', async () => {
+    let clock = 50_000;
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
+
+    const timers: Array<{ fn: () => void; delay: number; cleared: boolean }> = [];
+    const flushes: Array<{ text: string; reason: string }> = [];
+    const coalescedOutbound: Array<{ count: number; reason: string }> = [];
+
+    const { engine: host } = await openEngineForPeer({
+      peer: hostPeer,
+      isHost: true,
+      now: () => clock,
+      coalesce: {
+        transport: 'webrtc',
+        setTimer: (fn, delay) => {
+          const entry = { fn, delay, cleared: false };
+          timers.push(entry);
+          return entry;
+        },
+        clearTimer: handle => {
+          (handle as { cleared: boolean }).cleared = true;
+        },
+        onLiveFlush: (res, reason) => {
+          flushes.push({ text: host.readDoc(res.nodeId).text, reason });
+        },
+        onCoalescedOutbound: (packets, _res, reason) => {
+          coalescedOutbound.push({ count: packets.length, reason });
+        },
+      },
+    });
+    await host.bootstrapEpoch1(roster);
+    const created = await host.createDoc({ path: 'live.md', content: 'Hi', requestId: uuid(995) });
+
+    // Queue 4 rapid keystroke edits within 100 ms -> coalesced, ZERO commits written yet!
+    host.enqueueLiveEdit(created.nodeId, { op: 'insert', index: 2, text: ' ' });
+    clock += 40;
+    host.enqueueLiveEdit(created.nodeId, { op: 'insert', index: 3, text: 't' });
+    clock += 40;
+    host.enqueueLiveEdit(created.nodeId, { op: 'insert', index: 4, text: 'h' });
+    clock += 40;
+    host.enqueueLiveEdit(created.nodeId, { op: 'insert', index: 5, text: 'ere!' });
+    expect(host.pendingLiveEditCount(created.nodeId)).toBe(4);
+    expect(host.history('live.md')).toHaveLength(1);
+    expect(timers.at(-1)!.delay).toBe(300); // WebRTC debounce interval
+
+    // Fire debounce timer -> emits ONE single coalesced write & invokes onCoalescedOutbound!
+    clock += 300;
+    timers.at(-1)!.fn();
+    await Bun.sleep(15);
+    expect(host.pendingLiveEditCount(created.nodeId)).toBe(0);
+    expect(host.readDoc('live.md').text).toBe('Hi there!');
+    expect(host.history('live.md')).toHaveLength(2);
+    expect(flushes).toEqual([{ text: 'Hi there!', reason: 'debounce' }]);
+    expect(coalescedOutbound).toEqual([{ count: 2, reason: 'debounce' }]);
+
+    // Switch to relay transport -> uses 1,000 ms interval, and close() flushes remaining edits cleanly!
+    host.setTransportMode('relay');
+    expect(host.getTransportMode()).toBe('relay');
+    host.enqueueLiveEdit('live.md', { op: 'insert', index: 9, text: ' (relay)' });
+    expect(timers.at(-1)!.delay).toBe(1_000);
+    await host.close();
+    expect(flushes).toEqual([
+      { text: 'Hi there!', reason: 'debounce' },
+      { text: 'Hi there! (relay)', reason: 'close' },
+    ]);
+    expect(coalescedOutbound).toEqual([
+      { count: 2, reason: 'debounce' },
+      { count: 2, reason: 'close' },
+    ]);
+  });
+
+  // -------------------------------------------------------------------------
+  // Round-2 Blocker, High & Medium Regression Tests
+  // (R2-B1..B5, R2-H1, R2-H3, R2-M1..M3, R2-M5..M8, R2-M10)
+  // -------------------------------------------------------------------------
+
+  test('R2-B1: lamport=1e9 op in unsolicited AND solicited vfs-ops is rejected, room lamport stays intact across restart', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const evilPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, evilPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const dir = testDirectory('vfs-engine-r2-b1-lamport-bomb');
+    tempDirs.push(dir);
+    const store1 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host1 } = await openEngineForPeer({ peer: hostPeer, store: store1, isHost: true });
+    await host1.bootstrapEpoch1(roster);
+    const base = await host1.createDoc({ path: 'safe.md', content: 'Initial\n', requestId: uuid(2001) });
+    const lamportBefore = (host1 as unknown as { lamport: number }).lamport;
+    expect(lamportBefore).toBeLessThan(20);
+
+    // Malicious member signs a TreeOp AND a DocOp with `lamport = VFS_MAX_LAMPORT` (1e9)!
+    const roomKey = host1.keyring.getKey(1)!;
+    const evilTreeOpId = crypto.randomUUID().toLowerCase();
+    const evilNodeId = await deriveCreatorBoundNodeId(ROOM_ID, GUEST_MEMBER, evilTreeOpId);
+    const bombTreeBody: VfsTreeOpBody = {
+      v: 1,
+      kind: 'vfs-tree-op',
+      roomId: ROOM_ID,
+      nodeId: evilNodeId,
+      opId: evilTreeOpId,
+      deviceId: evilPeer.id,
+      memberId: GUEST_MEMBER,
+      epoch: 1,
+      seq: 1,
+      lamport: VFS_MAX_LAMPORT,
+      at: Date.now(),
+      visibility: 'room',
+      parents: [],
+      action: { t: 'create', nodeKind: 'doc', parentId: VFS_ROOT_DIR_ID, path: 'bomb.md', mime: 'text/plain' },
+    };
+    const sealedBombTree = await sealSignedVfsOp({
+      body: bombTreeBody,
+      objKind: VfsObjKind.TreeOp,
+      roomKey,
+      sign: evilPeer.sign,
+    });
+    const bombTreePkt: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId: ROOM_ID,
+      epoch: 1,
+      objKind: VfsObjKind.TreeOp,
+      nodeId: evilNodeId,
+      deviceId: evilPeer.id,
+      seq: 1,
+      opId: evilTreeOpId,
+      cid: sealedBombTree.cid,
+      env: Buffer.from(sealedBombTree.envelope.bytes).toString('base64'),
+    };
+
+    const bombDocBody: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: ROOM_ID,
+      nodeId: base.nodeId,
+      opId: crypto.randomUUID().toLowerCase(),
+      deviceId: evilPeer.id,
+      memberId: GUEST_MEMBER,
+      epoch: 1,
+      seq: 2,
+      lamport: VFS_MAX_LAMPORT,
+      at: Date.now(),
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'POISON' }],
+    };
+    const sealedBombDoc = await sealSignedVfsOp({
+      body: bombDocBody,
+      objKind: VfsObjKind.DocOp,
+      roomKey,
+      sign: evilPeer.sign,
+    });
+    const bombDocPkt: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId: ROOM_ID,
+      epoch: 1,
+      objKind: VfsObjKind.DocOp,
+      nodeId: base.nodeId,
+      deviceId: evilPeer.id,
+      seq: 2,
+      opId: bombDocBody.opId,
+      cid: sealedBombDoc.cid,
+      env: Buffer.from(sealedBombDoc.envelope.bytes).toString('base64'),
+    };
+
+    const bombPage = {
+      kind: 'vfs-ops' as const,
+      v: 1 as const,
+      roomId: ROOM_ID,
+      deviceId: evilPeer.id,
+      records: [bombTreePkt, bombDocPkt],
+      more: false,
+    };
+
+    // 1. Unsolicited `acceptOps` (default `catchUpMode: false`): BOTH rejected, lamport unchanged!
+    const resUnsol = await host1.acceptOps(bombPage, lookup);
+    expect(resUnsol.applied).toBe(0);
+    expect(resUnsol.rejected).toHaveLength(2);
+    expect((host1 as unknown as { lamport: number }).lamport).toBe(lamportBefore);
+
+    // 2. Solicited `acceptOps(..., { catchUpMode: true })`: BOTH STILL rejected, lamport unchanged!
+    const resSol = await host1.acceptOps(bombPage, lookup, { catchUpMode: true });
+    expect(resSol.applied).toBe(0);
+    expect(resSol.rejected).toHaveLength(2);
+    expect((host1 as unknown as { lamport: number }).lamport).toBe(lamportBefore);
+
+    // 3. Local writes continue cleanly before AND after restart!
+    const edit1 = await host1.patchDoc({
+      nodeIdOrPath: 'safe.md',
+      baseRev: base.rev,
+      hunks: [{ op: 'append', text: 'Still writable!\n' }],
+      requestId: uuid(2002),
+    });
+    expect(host1.readDoc('safe.md').text).toBe('Initial\nStill writable!\n');
+    await host1.checkpoint();
+    await host1.close();
+    await store1.close();
+
+    const store2 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host2 } = await openEngineForPeer({ peer: hostPeer, store: store2, isHost: true });
+    expect((host2 as unknown as { lamport: number }).lamport).toBeLessThan(100);
+    await host2.patchDoc({
+      nodeIdOrPath: 'safe.md',
+      baseRev: edit1.rev,
+      hunks: [{ op: 'append', text: 'Writable after restart!\n' }],
+      requestId: uuid(2003),
+    });
+    expect(host2.readDoc('safe.md').text).toBe('Initial\nStill writable!\nWritable after restart!\n');
+    await host2.close();
+    await store2.close();
+  });
+
+  test('R2-B2: late joiner syncs cleanly after compaction AND two replicas compacting at different times converge without resend loops', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const replicaPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const latePeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, replicaPeer, latePeer] });
+    const lookup = makeSignerLookup(roster);
+
+    // Host compacts every 6 ops; Replica compacts every 11 ops!
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, maxAppliedOpsPerDoc: 6 });
+    const { engine: replica } = await openEngineForPeer({
+      peer: replicaPeer,
+      pinnedHost: hostPeer.id,
+      maxAppliedOpsPerDoc: 11,
+    });
+    const { engine: lateJoiner } = await openEngineForPeer({
+      peer: latePeer,
+      pinnedHost: hostPeer.id,
+      maxAppliedOpsPerDoc: 100,
+    });
+
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(replica, boot.packets, roster);
+    await deliverKeyPackets(lateJoiner, boot.packets, roster);
+
+    const created = await host.createDoc({ path: 'compacted.md', content: 'L0\n', requestId: uuid(2010) });
+    let rev = created.rev;
+    for (let i = 1; i <= 15; i++) {
+      const p = await host.patchDoc({
+        nodeIdOrPath: created.nodeId,
+        baseRev: rev,
+        hunks: [{ op: 'append', text: `L${i}\n` }],
+        requestId: uuid(2010 + i),
+      });
+      rev = p.rev;
+    }
+
+    const expectedBase = Array.from({ length: 16 }, (_, i) => `L${i}`).join('\n') + '\n';
+    expect(host.readDoc('compacted.md').text).toBe(expectedBase);
+
+    // (a) Late joiner syncs AFTER host already compacted twice -> materializes exact text + identical frontierHash!
+    await syncPair(lateJoiner, host, roster, lookup);
+    expect(lateJoiner.readDoc('compacted.md').text).toBe(expectedBase);
+    expect(await lateJoiner.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    // (b) Replica syncs (compacting at 11 instead of 6), then both host & replica write concurrent edits -> converge with 0 resend loop!
+    await syncPair(replica, host, roster, lookup);
+    expect(replica.readDoc('compacted.md').text).toBe(expectedBase);
+    expect(await replica.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    const headRev = host.readDoc('compacted.md').rev;
+    await host.patchDoc({
+      nodeIdOrPath: created.nodeId,
+      baseRev: headRev,
+      hunks: [{ op: 'prepend', text: 'HOST-HEAD\n' }],
+      requestId: uuid(2050),
+    });
+    await replica.patchDoc({
+      nodeIdOrPath: created.nodeId,
+      baseRev: headRev,
+      hunks: [{ op: 'append', text: 'REPLICA-TAIL\n' }],
+      requestId: uuid(2051),
+    });
+    await syncPair(host, replica, roster, lookup);
+    await syncPair(lateJoiner, host, roster, lookup);
+
+    const finalText = host.readDoc('compacted.md').text;
+    expect(finalText).toContain('HOST-HEAD\n');
+    expect(finalText).toContain('REPLICA-TAIL\n');
+    expect(replica.readDoc('compacted.md').text).toBe(finalText);
+    expect(lateJoiner.readDoc('compacted.md').text).toBe(finalText);
+    expect(await replica.getFrontierHash()).toBe(await host.getFrontierHash());
+    expect(await lateJoiner.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    // Zero resend loop: handleHave hits O(1) fast-path returning 0 pages and 0 scannedRecords!
+    const followUp = await host.handleHave(await replica.buildHave());
+    expect(followUp.opsPages).toEqual([]);
+    expect(followUp.scannedRecords).toBe(0);
+
+    await host.close();
+    await replica.close();
+    await lateJoiner.close();
+  });
+
+  test('R2-B3: exact CID revocation cutoffs reject post-revocation writes in unused seq holes AND reconcile uncertified extra ops on existing replicas', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const revokedPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const replicaPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const newcomerPeer = await createPeerIdentity({ memberId: 'dddd4444-4444-4444-8444-444444444444', role: 'human' });
+
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, revokedPeer, replicaPeer] });
+    const lookupV1 = makeSignerLookup(rosterV1);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: revoked } = await openEngineForPeer({ peer: revokedPeer, pinnedHost: hostPeer.id });
+    const { engine: replica } = await openEngineForPeer({ peer: replicaPeer, pinnedHost: hostPeer.id });
+    const { engine: newcomer } = await openEngineForPeer({ peer: newcomerPeer, pinnedHost: hostPeer.id });
+
+    const boot = await host.bootstrapEpoch1(rosterV1);
+    await deliverKeyPackets(revoked, boot.packets, rosterV1);
+    await deliverKeyPackets(replica, boot.packets, rosterV1);
+
+    // Revoked device writes Doc1 (seq 1..3), skips seq 4..6 (hole!), and writes Doc2 (seq 7..9), plus Doc3 (seq 10..12).
+    const doc1 = await revoked.createDoc({ path: 'r-doc1.md', content: 'Certified 1', requestId: uuid(2101) }); // seq 1..3
+    (revoked as unknown as { deviceSeq: number }).deviceSeq = 6; // leave unused hole at seq 4, 5, 6!
+    const doc2 = await revoked.createDoc({ path: 'r-doc2.md', content: 'Certified 2', requestId: uuid(2102) }); // seq 7..9
+    const doc3 = await revoked.createDoc({ path: 'r-uncert.md', content: 'Uncertified extra', requestId: uuid(2103) }); // seq 10..12
+
+    // Host receives Doc1 and Doc2 ONLY (hole at 4..6, never saw Doc3!).
+    await deliverRecords([host], [...doc1.outbound, ...doc2.outbound], lookupV1);
+    // Existing Replica received Doc1, Doc2, AND uncertified Doc3 before Host revoked!
+    await deliverRecords([replica], [...doc1.outbound, ...doc2.outbound, ...doc3.outbound], lookupV1);
+    expect(replica.listDocs().map(d => d.path).sort()).toEqual(['r-doc1.md', 'r-doc2.md', 'r-uncert.md']);
+
+    // Host revokes revokedPeer and rotates to Epoch 2 -> signs exactCids containing ONLY the 6 CIDs of Doc1 + Doc2!
+    const rosterV2 = await buildRoster({
+      version: 2,
+      prev: rosterV1,
+      host: hostPeer,
+      peers: [hostPeer, replicaPeer, newcomerPeer],
+      removed: [{ id: revokedPeer.id, at: 1_750_000_200_000, revoked: true }],
+    });
+    const rot = await host.rotateEpoch(rosterV2);
+    const cutoff = rot.record.header.body.revocationCutoffs?.[revokedPeer.id];
+    expect(cutoff?.seq).toBe(3); // contiguous head 1..3
+    expect(cutoff?.exactCids).toHaveLength(6);
+
+    // Post-revocation attack: rogue revokedPeer crafts an op inside the unused seq hole (seq = 4, low lamport = 2, old epoch 1)!
+    const roomKey1 = revoked.keyring.getKey(1)!;
+    const holeOpId = crypto.randomUUID().toLowerCase();
+    const holeNodeId = await deriveCreatorBoundNodeId(ROOM_ID, AGENT_MEMBER, holeOpId);
+    const holeBody: VfsTreeOpBody = {
+      v: 1,
+      kind: 'vfs-tree-op',
+      roomId: ROOM_ID,
+      nodeId: holeNodeId,
+      opId: holeOpId,
+      deviceId: revokedPeer.id,
+      memberId: AGENT_MEMBER,
+      epoch: 1,
+      seq: 4,
+      lamport: 2,
+      at: Date.now(),
+      visibility: 'room',
+      parents: [],
+      action: { t: 'create', nodeKind: 'doc', parentId: VFS_ROOT_DIR_ID, path: 'hole-sneak.md', mime: 'text/plain' },
+    };
+    const sealedHole = await sealSignedVfsOp({
+      body: holeBody,
+      objKind: VfsObjKind.TreeOp,
+      roomKey: roomKey1,
+      sign: revokedPeer.sign,
+    });
+    const holePacket: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId: ROOM_ID,
+      epoch: 1,
+      objKind: VfsObjKind.TreeOp,
+      nodeId: holeNodeId,
+      deviceId: revokedPeer.id,
+      seq: 4,
+      opId: holeOpId,
+      cid: sealedHole.cid,
+      env: Buffer.from(sealedHole.envelope.bytes).toString('base64'),
+    };
+
+    const known = new Map([
+      [hostPeer.id, hostPeer],
+      [revokedPeer.id, revokedPeer],
+      [replicaPeer.id, replicaPeer],
+      [newcomerPeer.id, newcomerPeer],
+    ]);
+    const lookupV2 = makeSignerLookup(rosterV2, known);
+
+    // Newcomer receives grants for Epochs 1 & 2, syncs from Host -> accepts Doc1 & Doc2, REJECTS holePacket!
+    const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomerPeer.id)!;
+    const grants = await host.createKeyGrantPackets(newcomerEntry, rosterV2);
+    for (const pkt of grants) await newcomer.acceptKeyGrant(pkt, { roster: rosterV2 });
+    await syncPair(newcomer, host, rosterV2, lookupV2);
+    expect(newcomer.listDocs().map(d => d.path).sort()).toEqual(['r-doc1.md', 'r-doc2.md']);
+    await expectErrorCode(host.acceptRecord(holePacket, lookupV2), 'VFS_EPOCH_UNAUTHORIZED');
+    await expectErrorCode(newcomer.acceptRecord(holePacket, lookupV2), 'VFS_EPOCH_UNAUTHORIZED');
+
+    // Replica installs Epoch 2 broadcast -> AUTOMATICALLY reconciles & purges uncertified `r-uncert.md`!
+    await deliverKeyPackets(replica, rot.packets, rosterV2);
+    expect(replica.listDocs().map(d => d.path).sort()).toEqual(['r-doc1.md', 'r-doc2.md']);
+    expect(await replica.getFrontierHash()).toBe(await host.getFrontierHash());
+    expect(await replica.getFrontierHash()).toBe(await newcomer.getFrontierHash());
+    await expectErrorCode(replica.acceptRecord(holePacket, lookupV2), 'VFS_EPOCH_UNAUTHORIZED');
+
+    await host.close();
+    await revoked.close();
+    await replica.close();
+    await newcomer.close();
+  });
+
+  test('R2-B4: out-of-order delete TreeOp (seq 5) arriving before create TreeOp (seq 9000) buffers with zero orphan KV, drains on create, and converges', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const deleterPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const observerPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, deleterPeer, observerPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: deleter } = await openEngineForPeer({ peer: deleterPeer, pinnedHost: hostPeer.id });
+    const { engine: observer, roomStore: observerStore } = await openEngineForPeer({
+      peer: observerPeer,
+      pinnedHost: hostPeer.id,
+    });
+
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(deleter, boot.packets, roster);
+    await deliverKeyPackets(observer, boot.packets, roster);
+
+    // Host creates doc at high seq (9000), Deleter soft-deletes it at low seq (5)!
+    (host as unknown as { deviceSeq: number }).deviceSeq = 8999;
+    const created = await host.createDoc({ path: 'target.md', content: 'Will be deleted', requestId: uuid(2201) });
+    expect(created.outbound[0]!.seq).toBe(9000);
+    await deliverRecords([deleter], created.outbound, lookup);
+
+    (deleter as unknown as { deviceSeq: number }).deviceSeq = 4;
+    const deleted = await deleter.deleteDoc({ nodeIdOrPath: created.nodeId, requestId: uuid(2202), actorRole: 'human' });
+    expect(deleted.outbound[0]!.seq).toBe(5);
+
+    // Also deliver delete to Host so Host & Deleter agree on deleted state.
+    await deliverRecords([host], deleted.outbound, lookup);
+    expect(host.readDoc(created.nodeId).deleted).toBe(true);
+
+    // Deliver ONLY `delete` (seq 5) to Observer BEFORE `create` (seq 9000)!
+    const deletePage = {
+      kind: 'vfs-ops' as const,
+      v: 1 as const,
+      roomId: ROOM_ID,
+      deviceId: deleterPeer.id,
+      records: deleted.outbound,
+      more: false,
+    };
+    const resDel = await observer.acceptOps(deletePage, lookup, { catchUpMode: true });
+    expect(resDel.rejected).toEqual([]);
+    expect(resDel.deferred).toBe(deleted.outbound.length);
+    // ZERO orphan KV persisted while awaiting `create`!
+    expect(observer.listDocs({ includeDeleted: true })).toEqual([]);
+    for (const pkt of deleted.outbound) {
+      expect(await observerStore.kvGet(vfsObjKey(ROOM_ID, pkt.cid))).toBeUndefined();
+    }
+
+    // Now deliver `create` (seq 9000) -> buffered `delete` drains and applies immediately!
+    const createPage = {
+      kind: 'vfs-ops' as const,
+      v: 1 as const,
+      roomId: ROOM_ID,
+      deviceId: hostPeer.id,
+      records: created.outbound,
+      more: false,
+    };
+    const resCreate = await observer.acceptOps(createPage, lookup, { catchUpMode: true });
+    expect(resCreate.rejected).toEqual([]);
+    expect(resCreate.deferred).toBe(0);
+    expect(observer.listDocs()).toEqual([]); // soft-deleted!
+    expect(observer.readDoc(created.nodeId).deleted).toBe(true);
+    expect(observer.readDoc(created.nodeId).text).toBe('Will be deleted');
+    expect(await observer.getFrontierHash()).toBe(await host.getFrontierHash());
+
+    await host.close();
+    await deleter.close();
+    await observer.close();
+  });
+
+  test('R2-B5: epoch rotation succeeds cleanly past 128 cumulative revoked devices AND batches >64 newly revoked devices across sequential epochs', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const lateRevokedPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer, lateRevokedPeer] });
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const { engine: lateRevoked } = await openEngineForPeer({ peer: lateRevokedPeer, pinnedHost: hostPeer.id });
+
+    const boot = await host.bootstrapEpoch1(rosterV1);
+    await deliverKeyPackets(guest, boot.packets, rosterV1);
+    await deliverKeyPackets(lateRevoked, boot.packets, rosterV1);
+
+    // 1. First revoke 65 synthetic device IDs across 2 rotations, then revoke 70 MORE in a single rotation (135 total > 128!),
+    //    PLUS revoke `lateRevokedPeer` as device #136!
+    const makeFakeHexId = (n: number) => n.toString(16).padStart(64, '0');
+    const removed: Array<{ id: string; at: number; revoked: boolean }> = [];
+    for (let i = 1; i <= 65; i++) {
+      removed.push({ id: makeFakeHexId(i), at: 1_750_000_010_000 + i, revoked: true });
+    }
+    const rosterV2 = await buildRoster({
+      version: 2,
+      prev: rosterV1,
+      host: hostPeer,
+      peers: [hostPeer, guestPeer, lateRevokedPeer],
+      removed: [...removed],
+    });
+    const rot2 = await host.rotateEpoch(rosterV2);
+    // 65 newly revoked devices > 64 batch max -> auto-batched across 2 sequential epochs (Epoch 2 + Epoch 3)!
+    expect(rot2.epoch).toBe(3);
+    for (const pkt of rot2.packets) {
+      expect(utf8Bytes(JSON.stringify(pkt)).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+    }
+    await deliverKeyPackets(guest, rot2.packets, rosterV2);
+    expect(guest.keyring.activeEpoch).toBe(3);
+
+    // Add 70 more newly revoked devices + lateRevokedPeer (total 136 revoked > 128)!
+    for (let i = 66; i <= 135; i++) {
+      removed.push({ id: makeFakeHexId(i), at: 1_750_000_020_000 + i, revoked: true });
+    }
+    removed.push({ id: lateRevokedPeer.id, at: 1_750_000_030_000, revoked: true });
+    const rosterV3 = await buildRoster({
+      version: 3,
+      prev: rosterV2,
+      host: hostPeer,
+      peers: [hostPeer, guestPeer],
+      removed: [...removed],
+    });
+    const rot3 = await host.rotateEpoch(rosterV3);
+    expect(rot3.epoch).toBe(5); // 71 newly revoked devices -> batched across Epoch 4 (64) + Epoch 5 (7)!
+    for (const pkt of rot3.packets) {
+      expect(utf8Bytes(JSON.stringify(pkt)).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+    }
+    await deliverKeyPackets(guest, rot3.packets, rosterV3);
+    expect(guest.keyring.activeEpoch).toBe(5);
+
+    // Device #136 (`lateRevokedPeer`) is locked out from Epoch 5 AND its post-revocation Epoch-1 writes are rejected!
+    const rogue = await lateRevoked.createDoc({ path: 'rogue136.md', content: 'Blocked', requestId: uuid(2301) });
+    const known = new Map([[hostPeer.id, hostPeer], [guestPeer.id, guestPeer], [lateRevokedPeer.id, lateRevokedPeer]]);
+    const lookupV3 = makeSignerLookup(rosterV3, known);
+    await expectErrorCode(host.acceptRecord(rogue.outbound[0]!, lookupV3), 'VFS_EPOCH_UNAUTHORIZED');
+    await expectErrorCode(guest.acceptRecord(rogue.outbound[0]!, lookupV3), 'VFS_EPOCH_UNAUTHORIZED');
+
+    await host.close();
+    await guest.close();
+    await lateRevoked.close();
+  });
+
+  test('R2-H1: snapshot after restart preserves hasCheckpointBase across 250+ subsequent ops and second restart', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
+
+    const dir = testDirectory('vfs-engine-r2-h1-snap-restart');
+    tempDirs.push(dir);
+
+    // 1. Compact doc on instance 1, close & reopen.
+    const store1 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host1 } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store1,
+      isHost: true,
+      maxAppliedOpsPerDoc: 10,
+    });
+    await host1.bootstrapEpoch1(roster);
+    const created = await host1.createDoc({ path: 'h1.md', content: '0\n', requestId: uuid(2400) });
+    let rev = created.rev;
+    for (let i = 1; i <= 12; i++) {
+      const p = await host1.patchDoc({
+        nodeIdOrPath: created.nodeId,
+        baseRev: rev,
+        hunks: [{ op: 'append', text: `${i}\n` }],
+        requestId: uuid(2400 + i),
+      });
+      rev = p.rev;
+    }
+    await host1.checkpoint();
+    await host1.close();
+    await store1.close();
+
+    // 2. Reopen with high maxAppliedOpsPerDoc (1000) so periodic snap fires at VFS_SNAP_EVERY_OPS (250) without new compaction!
+    const store2 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host2 } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store2,
+      isHost: true,
+      maxAppliedOpsPerDoc: 1000,
+    });
+    const internalDoc2 = (host2 as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs.get(created.nodeId)!.doc;
+    expect(internalDoc2.hasCheckpointBase()).toBe(true);
+
+    // Apply VFS_SNAP_EVERY_OPS (250) more ops to trigger periodic `maybeWriteDocCheckpoint`!
+    for (let i = 13; i < 13 + VFS_SNAP_EVERY_OPS + 2; i++) {
+      const p = await host2.patchDoc({
+        nodeIdOrPath: created.nodeId,
+        baseRev: rev,
+        hunks: [{ op: 'append', text: `${i}\n` }],
+        requestId: uuid(2400 + i),
+      });
+      rev = p.rev;
+    }
+    const expectedText = host2.readDoc('h1.md').text;
+    await host2.checkpoint();
+    await host2.close();
+    await store2.close();
+
+    // 3. Reopen a THIRD time -> `hasCheckpointBase()` MUST STILL be `true` and doc text identical!
+    const store3 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host3 } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store3,
+      isHost: true,
+      maxAppliedOpsPerDoc: 1000,
+    });
+    const internalDoc3 = (host3 as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs.get(created.nodeId)!.doc;
+    expect(internalDoc3.hasCheckpointBase()).toBe(true);
+    expect(host3.readDoc('h1.md').text).toBe(expectedText);
+
+    await host3.close();
+    await store3.close();
+  });
+
+  test('R2-H3: equivocation with dependent ops across two engines purges dropped dependent ops from store & frontier and converges across restart', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const evilPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const peerBIdentity = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, evilPeer, peerBIdentity] });
+    const lookup = makeSignerLookup(roster);
+
+    const dirA = testDirectory('vfs-engine-r2-h3-a');
+    const dirB = testDirectory('vfs-engine-r2-h3-b');
+    tempDirs.push(dirA, dirB);
+    const storeA1 = new BunFileVfsStore({ baseDir: dirA.path });
+    const storeB1 = new BunFileVfsStore({ baseDir: dirB.path });
+
+    const { engine: peerA, roomStore: roomA } = await openEngineForPeer({ peer: hostPeer, store: storeA1, isHost: true });
+    const { engine: peerB } = await openEngineForPeer({ peer: peerBIdentity, store: storeB1, pinnedHost: hostPeer.id });
+    const { engine: evil1 } = await openEngineForPeer({ peer: evilPeer, pinnedHost: hostPeer.id });
+    const { engine: evil2 } = await openEngineForPeer({ peer: evilPeer, pinnedHost: hostPeer.id });
+
+    const boot = await peerA.bootstrapEpoch1(roster);
+    for (const target of [peerB, evil1, evil2]) {
+      await deliverKeyPackets(target, boot.packets, roster);
+    }
+
+    const base = await peerA.createDoc({ path: 'dep-eq.md', content: 'Root\n', requestId: uuid(2500) });
+    await deliverRecords([peerB, evil1, evil2], base.outbound, lookup);
+
+    // Mint two equivocating ops at the exact same `(evilPeer, counterStart)` and determine which hash loses!
+    const eq1 = await evil1.patchDoc({
+      nodeIdOrPath: base.nodeId,
+      baseRev: base.rev,
+      hunks: [{ op: 'append', text: 'VARIANT-ONE\n' }],
+      requestId: uuid(2501),
+    });
+    const eq2 = await evil2.patchDoc({
+      nodeIdOrPath: base.nodeId,
+      baseRev: base.rev,
+      hunks: [{ op: 'append', text: 'VARIANT-TWO\n' }],
+      requestId: uuid(2502),
+    });
+    const op1 = eq1.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    const op2 = eq2.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+    const doc1Hash = computeDocOpHash(
+      (evil1 as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs.get(base.nodeId)!.doc.getAppliedOps().at(-1)!.op,
+    );
+    const doc2Hash = computeDocOpHash(
+      (evil2 as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs.get(base.nodeId)!.doc.getAppliedOps().at(-1)!.op,
+    );
+
+    const loserEngine = doc1Hash > doc2Hash ? evil1 : evil2;
+    const loserOp = doc1Hash > doc2Hash ? op1 : op2;
+    const winnerOp = doc1Hash > doc2Hash ? op2 : op1;
+    const loserText = doc1Hash > doc2Hash ? 'VARIANT-ONE' : 'VARIANT-TWO';
+
+    // Mint a dependent op on `loserEngine` that edits text inserted ONLY by the losing variant!
+    const depPatch = await loserEngine.patchDoc({
+      nodeIdOrPath: base.nodeId,
+      baseRev: loserEngine.readDoc(base.nodeId).rev,
+      hunks: [{ op: 'replace', old: loserText, new: 'DEPENDENT-ON-LOSER' }],
+      requestId: uuid(2503),
+    });
+    const depOp = depPatch.outbound.find(r => r.objKind === VfsObjKind.DocOp)!;
+
+    // Peer A receives `[loserOp, depOp]`; Peer B receives `[winnerOp]`!
+    await peerA.acceptRecord(loserOp, lookup);
+    await peerA.acceptRecord(depOp, lookup);
+    expect(peerA.readDoc('dep-eq.md').text).toBe('Root\nDEPENDENT-ON-LOSER\n');
+    expect(await roomA.kvGet(vfsObjKey(ROOM_ID, depOp.cid))).toBeDefined();
+
+    await peerB.acceptRecord(winnerOp, lookup);
+
+    // Now Peer A receives `winnerOp` and Peer B receives `loserOp` -> rebuild drops `depOp` and purges it from KV & frontier!
+    await peerA.acceptRecord(winnerOp, lookup);
+    await peerB.acceptRecord(loserOp, lookup);
+
+    expect(await roomA.kvGet(vfsObjKey(ROOM_ID, depOp.cid))).toBeUndefined();
+    expect(peerA.readDoc('dep-eq.md').text).toBe(peerB.readDoc('dep-eq.md').text);
+    expect(await peerA.getFrontierHash()).toBe(await peerB.getFrontierHash());
+
+    // Close and reopen BOTH engines -> text & frontierHash stay identical across restart!
+    await peerA.checkpoint();
+    await peerB.checkpoint();
+    await peerA.close();
+    await peerB.close();
+    await storeA1.close();
+    await storeB1.close();
+
+    const storeA2 = new BunFileVfsStore({ baseDir: dirA.path });
+    const storeB2 = new BunFileVfsStore({ baseDir: dirB.path });
+    const { engine: peerA2 } = await openEngineForPeer({ peer: hostPeer, store: storeA2, isHost: true });
+    const { engine: peerB2 } = await openEngineForPeer({ peer: peerBIdentity, store: storeB2, pinnedHost: hostPeer.id });
+
+    expect(peerA2.readDoc('dep-eq.md').text).toBe(peerB2.readDoc('dep-eq.md').text);
+    expect(await peerA2.getFrontierHash()).toBe(await peerB2.getFrontierHash());
+
+    await peerA2.close();
+    await peerB2.close();
+    await storeA2.close();
+    await storeB2.close();
+    await evil1.close();
+    await evil2.close();
+  });
+
+  test('R2-M1: human-created doc wins clean path over agent-created doc even when agent picks lamport=1', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const agentPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, agentPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const { engine: human } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: agent } = await openEngineForPeer({ peer: agentPeer, pinnedHost: hostPeer.id });
+    const boot = await human.bootstrapEpoch1(roster);
+    await deliverKeyPackets(agent, boot.packets, roster);
+
+    // Advance human's lamport to 500 while agent creates `readme.md` at lamport 1!
+    (human as unknown as { lamport: number }).lamport = 500;
+    const humanDoc = await human.createDoc({ path: 'readme.md', content: 'Human README', requestId: uuid(2601) });
+    const agentDoc = await agent.createDoc({ path: 'readme.md', content: 'Agent squat', requestId: uuid(2602) });
+
+    await syncPair(human, agent, roster, lookup);
+
+    const humanList = human.listDocs();
+    const agentList = agent.listDocs();
+    expect(humanList.map(d => ({ id: d.nodeId, path: d.path }))).toEqual(
+      agentList.map(d => ({ id: d.nodeId, path: d.path })),
+    );
+    const humanEntry = humanList.find(d => d.nodeId === humanDoc.nodeId)!;
+    const agentEntry = humanList.find(d => d.nodeId === agentDoc.nodeId)!;
+    expect(humanEntry.path).toBe('readme.md');
+    expect(humanEntry.hasConflict).toBe(false);
+    expect(agentEntry.path).toContain('(conflict-');
+    expect(agentEntry.hasConflict).toBe(true);
+
+    await human.close();
+    await agent.close();
+  });
+
+  test('R2-M2 + R2-M3 + R2-M5 + R2-M6 + R2-M7 + R2-M8 + R2-M10: frontier cache race, haveSeqRanges, tiny meta, deferred grant, multi-CID tuple, 11 KiB patch chunking & legacy hydrate, and 40% fair KV cap', async () => {
+    let clock = 1_750_000_000_000;
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+
+    const dir = testDirectory('vfs-engine-r2-mediums');
+    tempDirs.push(dir);
+    const store1 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: host, roomStore: hostRoom } = await openEngineForPeer({
+      peer: hostPeer,
+      store: store1,
+      isHost: true,
+      now: () => clock,
+    });
+    const { engine: guest } = await openEngineForPeer({
+      peer: guestPeer,
+      pinnedHost: hostPeer.id,
+      now: () => clock,
+    });
+
+    const boot = await host.bootstrapEpoch1(roster);
+    await deliverKeyPackets(guest, boot.packets, roster);
+
+    // R2-M5: `vfsMetaKey` remains tiny even after multiple epochs (epochBundles live in dedicated keyring key!).
+    const r2 = await buildRoster({ version: 2, prev: roster, host: hostPeer, peers: [hostPeer, guestPeer] });
+    await host.rotateEpoch(r2);
+    const metaBytes = await hostRoom.kvGet(vfsMetaKey(ROOM_ID));
+    expect(metaBytes).toBeDefined();
+    expect(metaBytes!.byteLength).toBeLessThan(512);
+
+    // R2-M6: `deferMarkGranted: true` does NOT mark device granted until `confirmKeyGrantSent(...)`!
+    const newcomerPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const r3 = await buildRoster({ version: 3, prev: r2, host: hostPeer, peers: [hostPeer, guestPeer, newcomerPeer] });
+    const newcomerEntry = r3.body.devices.find(d => d.id === newcomerPeer.id)!;
+    const deferredPackets = await host.createKeyGrantPackets(newcomerEntry, r3, { deferMarkGranted: true });
+    expect(deferredPackets.length).toBeGreaterThanOrEqual(1);
+    expect(host.keyring.getGrantedDevice(newcomerPeer.id)).toBeUndefined();
+    await host.confirmKeyGrantSent(newcomerPeer.id, newcomerEntry.encVersion, host.keyring.activeEpoch);
+    expect(host.keyring.getGrantedDevice(newcomerPeer.id)?.epoch).toBe(host.keyring.activeEpoch);
+
+    // R2-M8 (part 1): 11 KiB patchDoc chunks cleanly under 9,216 B and replicates across peers!
+    const doc = await host.createDoc({ path: 'big-patch.md', content: 'Start\n', requestId: uuid(2700) });
+    const elevenKb = 'P'.repeat(11_000);
+    const bigPatch = await host.patchDoc({
+      nodeIdOrPath: doc.nodeId,
+      baseRev: doc.rev,
+      hunks: [{ op: 'append', text: elevenKb }],
+      requestId: uuid(2701),
+    });
+    const patchDocOps = bigPatch.outbound.filter(p => p.objKind === VfsObjKind.DocOp);
+    expect(patchDocOps.length).toBeGreaterThanOrEqual(2);
+    for (const pkt of patchDocOps) {
+      expect(Buffer.from(pkt.env, 'base64').byteLength).toBeLessThanOrEqual(VFS_OP_MAX_PLAINTEXT_BYTES + 56);
+    }
+    await deliverKeyPackets(guest, (await host.handleHave(await guest.buildHave())).keyPackets, r2);
+    await syncPair(guest, host, r2, lookup);
+    expect(guest.readDoc('big-patch.md').text).toBe(`Start\n${elevenKb}`);
+
+    // R2-M2: concurrent mutation during async `getFrontierHash()` never leaves a stale cached hash!
+    const hashInFlightPromise = host.getFrontierHash();
+    await host.createDoc({ path: 'race-doc.md', content: 'Mutated concurrently', requestId: uuid(2702) });
+    await hashInFlightPromise;
+    const freshHash = await host.getFrontierHash();
+    await syncPair(guest, host, r2, lookup);
+    expect(freshHash).toBe(await guest.getFrontierHash());
+
+    // R2-M3 + R2-M10: Large seq hole (> 128 seqs above head) compresses into `haveSeqRanges`,
+    // `handleHave` skips held ranges, reports `scannedRecords`, and does NOT trigger H5 fallback when
+    // responder has a hole while remote is complete!
+    const hostSeqBefore = (host as unknown as { deviceSeq: number }).deviceSeq;
+    const holeDoc = await host.createDoc({ path: 'hole-doc.md', content: 'hole\n', requestId: uuid(2703) });
+    const afterHoleOutbound: VfsRecordPacket[] = [];
+    let pRev = bigPatch.rev;
+    for (let i = 0; i < 70; i++) {
+      // 70 patches = 140 records (> 128 haveSeqs cap!)
+      const p = await host.patchDoc({
+        nodeIdOrPath: doc.nodeId,
+        baseRev: pRev,
+        hunks: [{ op: 'append', text: `${i % 10}` }],
+        requestId: uuid(2800 + i),
+      });
+      pRev = p.rev;
+      afterHoleOutbound.push(...p.outbound);
+    }
+    await deliverRecords([guest], afterHoleOutbound, lookup);
+    const guestHave = await guest.buildHave();
+    expect(guestHave.heads[hostPeer.id]).toBe(hostSeqBefore);
+    // Compressed into 1 compact `[from, to]` interval despite 140 seqs above the hole!
+    expect(guestHave.haveSeqRanges?.[hostPeer.id]).toEqual([
+      [holeDoc.outbound.at(-1)!.seq + 1, afterHoleOutbound.at(-1)!.seq],
+    ]);
+    const hostResp = await host.handleHave(guestHave);
+    expect(hostResp.scannedRecords).toBeGreaterThan(0);
+    expect(hostResp.opsPages).toHaveLength(1);
+    const respSeqs = hostResp.opsPages[0]!.records.map(r => r.seq).sort((a, b) => a - b);
+    expect(respSeqs).toEqual(holeDoc.outbound.map(r => r.seq).sort((a, b) => a - b));
+    // Reverse direction (guest has hole, host is complete): guest MUST NOT trigger H5 fallback!
+    const guestRespToCompleteHost = await guest.handleHave(await host.buildHave());
+    expect(guestRespToCompleteHost.opsPages).toEqual([]);
+
+    // R2-M8 (part 2): Legacy persisted 10.5 KiB DocOp (between 9 KiB and 12 KiB) hydrates cleanly on reopen,
+    // while live/inbound `acceptRecord` strictly rejects > 9 KiB ops!
+    const legacyDoc = await host.createDoc({ path: 'legacy-10k.md', content: 'A', requestId: uuid(2950) });
+    const legacyParent = (host as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs
+      .get(legacyDoc.nodeId)!.doc.frontier();
+    const legacySeq = (host as unknown as { deviceSeq: number }).deviceSeq + 1;
+    const legacyLamport = (host as unknown as { lamport: number }).lamport + 1;
+    const legacyOpId = crypto.randomUUID().toLowerCase();
+    const legacyBody: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: ROOM_ID,
+      nodeId: legacyDoc.nodeId,
+      opId: legacyOpId,
+      deviceId: hostPeer.id,
+      memberId: HOST_MEMBER,
+      epoch: host.keyring.activeEpoch,
+      seq: legacySeq,
+      lamport: legacyLamport,
+      at: clock,
+      visibility: 'room',
+      parents: legacyParent,
+      counterStart: 1,
+      ops: [{ t: 'ins', parent: [hostPeer.id, 0], side: 'R', rightOrigin: null, text: 'L'.repeat(10_200) }],
+    };
+    const legacyInnerBytes = utf8Bytes(JSON.stringify({ body: legacyBody, signature: await hostPeer.sign(legacyBody) }));
+    expect(legacyInnerBytes.byteLength).toBeGreaterThan(VFS_OP_MAX_PLAINTEXT_BYTES);
+    expect(legacyInnerBytes.byteLength).toBeLessThan(VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES);
+    const activeKey = host.keyring.getKey(host.keyring.activeEpoch)!;
+    // Construct a genuine pre-beta.13 10.5 KiB deterministic VfsEnvelopeV1 bypassing the new 9 KiB seal cap.
+    const legacyBindingKey = `${hostPeer.id}:${legacySeq}:${legacyOpId}`;
+    const legacyOpHashBytes = await computeOpHash(legacyInnerBytes);
+    const legacyOpHash = bytesToHex(legacyOpHashBytes);
+    const legacySalt = await deriveDeterministicOpSalt(activeKey, legacyOpHashBytes);
+    const legacyHkdf = await crypto.subtle.importKey('raw', activeKey, 'HKDF', false, ['deriveBits']);
+    const legacyOkm = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        {
+          name: 'HKDF',
+          hash: 'SHA-256',
+          salt: legacySalt,
+          info: utf8Bytes(`${VFS_OP_HKDF_DOMAIN}${ROOM_ID}|${host.keyring.activeEpoch}|${VfsObjKind.DocOp}`),
+        },
+        legacyHkdf,
+        (VFS_KEY_BYTES + VFS_ENVELOPE_IV_BYTES) * 8,
+      ),
+    );
+    const legacyAesKey = await crypto.subtle.importKey(
+      'raw',
+      legacyOkm.slice(0, VFS_KEY_BYTES),
+      { name: 'AES-GCM' },
+      false,
+      ['encrypt'],
+    );
+    const legacyIv = legacyOkm.slice(VFS_KEY_BYTES, VFS_KEY_BYTES + VFS_ENVELOPE_IV_BYTES);
+    const legacyHeader = new Uint8Array(VFS_ENVELOPE_HEADER_BYTES);
+    legacyHeader.set(VFS_ENVELOPE_MAGIC, 0);
+    legacyHeader[4] = VFS_ENVELOPE_VERSION;
+    legacyHeader[5] = VfsObjKind.DocOp;
+    legacyHeader[6] = 0;
+    legacyHeader[7] = 0;
+    new DataView(legacyHeader.buffer).setUint32(8, host.keyring.activeEpoch, false);
+    legacyHeader.set(legacySalt, 12);
+    legacyHeader.set(legacyIv, 28);
+    const legacyAad = buildVfsEnvelopeAad(legacyHeader, ROOM_ID, legacyBindingKey);
+    const legacyCt = new Uint8Array(
+      await crypto.subtle.encrypt({ name: 'AES-GCM', iv: legacyIv, additionalData: legacyAad }, legacyAesKey, legacyInnerBytes),
+    );
+    const legacyEnvBytes = concatBytes(legacyHeader, legacyCt);
+    const legacyEnv = {
+      bytes: legacyEnvBytes,
+      cid: await computeCid(legacyEnvBytes),
+      opHash: legacyOpHash,
+    };
+    const legacyOpKey = vfsOpKey(ROOM_ID, legacyDoc.nodeId, hostPeer.id, legacySeq, legacyEnv.opHash!);
+    const deviceSealKey = (host as unknown as { deviceSealKey: Uint8Array }).deviceSealKey;
+    const legacyIdxEnv = await sealVfsEnvelope({
+      roomId: ROOM_ID,
+      epoch: 0,
+      objKind: VfsObjKind.DeviceLocal,
+      key: deviceSealKey,
+      plaintext: utf8Bytes(JSON.stringify({
+        v: 1,
+        epoch: host.keyring.activeEpoch,
+        objKind: VfsObjKind.DocOp,
+        nodeId: legacyDoc.nodeId,
+        deviceId: hostPeer.id,
+        seq: legacySeq,
+        opId: legacyOpId,
+        cid: legacyEnv.cid,
+        receivedAt: clock,
+        signerRole: 'human',
+        signerMemberId: HOST_MEMBER,
+        lamport: legacyLamport,
+      })),
+      bindingKey: legacyOpKey,
+    });
+    await hostRoom.kvPut(vfsObjKey(ROOM_ID, legacyEnv.cid), legacyEnv.bytes);
+    await hostRoom.kvPut(legacyOpKey, legacyIdxEnv.bytes);
+
+    await host.checkpoint();
+    await host.close();
+    await store1.close();
+
+    // Reopen hydrates the legacy 10.5 KiB op without throwing!
+    const store2 = new BunFileVfsStore({ baseDir: dir.path });
+    const { engine: hostReopened } = await openEngineForPeer({ peer: hostPeer, store: store2, isHost: true });
+    expect(hostReopened.readDoc('legacy-10k.md').text).toBe(`A${'L'.repeat(10_200)}`);
+    // Inbound > 9 KiB op is strictly rejected by `acceptRecord`!
+    const legacyWirePkt: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId: ROOM_ID,
+      epoch: hostReopened.keyring.activeEpoch,
+      objKind: VfsObjKind.DocOp,
+      nodeId: legacyDoc.nodeId,
+      deviceId: hostPeer.id,
+      seq: legacySeq,
+      opId: legacyOpId,
+      cid: legacyEnv.cid,
+      env: Buffer.from(legacyEnv.bytes).toString('base64'),
+    };
+    await expectErrorCode(guest.acceptRecord(legacyWirePkt, lookup), 'VFS_INVALID_ENVELOPE');
+
+    await hostReopened.close();
+    await store2.close();
+    await guest.close();
+
+    // R2-M7: Multi-CID tuple key — expiring a pending equivocation variant with the SAME
+    // `(nodeId, deviceId, seq, opId)` MUST NOT delete the live applied variant!
+    let eqClock = 1_750_000_500_000;
+    const { engine: hEq } = await openEngineForPeer({ peer: hostPeer, isHost: true, now: () => eqClock });
+    const { engine: gEq, roomStore: gEqStore } = await openEngineForPeer({
+      peer: guestPeer,
+      pinnedHost: hostPeer.id,
+      now: () => eqClock,
+    });
+    const bootEq = await hEq.bootstrapEpoch1(roster);
+    await deliverKeyPackets(gEq, bootEq.packets, roster);
+    const eqDoc = await hEq.createDoc({ path: 'm7.md', content: 'A', requestId: uuid(2960) });
+    await deliverRecords([gEq], eqDoc.outbound, lookup);
+
+    const sharedOpId = crypto.randomUUID().toLowerCase();
+    const sharedSeq = (hEq as unknown as { deviceSeq: number }).deviceSeq + 1;
+    const parentFrontier = (hEq as unknown as { docs: Map<string, { doc: FugueMaxDoc }> }).docs.get(eqDoc.nodeId)!.doc.frontier();
+    const rk = hEq.keyring.getKey(1)!;
+    // Variant 1: valid applied op!
+    const liveBody: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: ROOM_ID,
+      nodeId: eqDoc.nodeId,
+      opId: sharedOpId,
+      deviceId: hostPeer.id,
+      memberId: HOST_MEMBER,
+      epoch: 1,
+      seq: sharedSeq,
+      lamport: 20,
+      at: eqClock,
+      visibility: 'room',
+      parents: parentFrontier,
+      counterStart: 1,
+      ops: [{ t: 'ins', parent: [hostPeer.id, 0], side: 'R', rightOrigin: null, text: 'LIVE' }],
+    };
+    // Variant 2: SAME `(nodeId, deviceId, seq, opId)` but missing causal parent -> buffers as pending, then expires!
+    const pendingBody: VfsDocOpBody = {
+      ...liveBody,
+      parents: ['f'.repeat(64)],
+      ops: [{ t: 'ins', parent: [hostPeer.id, 0], side: 'R', rightOrigin: null, text: 'STALE-PENDING' }],
+    };
+    const sealedLive = await sealSignedVfsOp({ body: liveBody, objKind: VfsObjKind.DocOp, roomKey: rk, sign: hostPeer.sign });
+    const sealedPend = await sealSignedVfsOp({ body: pendingBody, objKind: VfsObjKind.DocOp, roomKey: rk, sign: hostPeer.sign });
+    const livePkt: VfsRecordPacket = {
+      kind: 'vfs-record', v: 1, roomId: ROOM_ID, epoch: 1, objKind: VfsObjKind.DocOp,
+      nodeId: eqDoc.nodeId, deviceId: hostPeer.id, seq: sharedSeq, opId: sharedOpId,
+      cid: sealedLive.cid, env: Buffer.from(sealedLive.envelope.bytes).toString('base64'),
+    };
+    const pendPkt: VfsRecordPacket = {
+      kind: 'vfs-record', v: 1, roomId: ROOM_ID, epoch: 1, objKind: VfsObjKind.DocOp,
+      nodeId: eqDoc.nodeId, deviceId: hostPeer.id, seq: sharedSeq, opId: sharedOpId,
+      cid: sealedPend.cid, env: Buffer.from(sealedPend.envelope.bytes).toString('base64'),
+    };
+    await gEq.acceptRecord(livePkt, lookup);
+    const pendRes = await gEq.acceptRecord(pendPkt, lookup);
+    expect(pendRes.buffered).toBe(true);
+
+    // Expire pending variant -> ONLY `pendPkt.cid` is purged; `livePkt.cid` stays intact in store & recordsByCid!
+    eqClock += VFS_PENDING_OP_TTL_MS + 1_000;
+    await gEq.pruneExpiredPending();
+    expect(await gEqStore.kvGet(vfsObjKey(ROOM_ID, pendPkt.cid))).toBeUndefined();
+    expect(await gEqStore.kvGet(vfsObjKey(ROOM_ID, livePkt.cid))).toBeDefined();
+    expect(gEq.readDoc('m7.md').text).toBe('ALIVE');
+
+    await hEq.close();
+    await gEq.close();
+
+    // R2-M10: Fairer per-member Hot KV cap (<= 40% each so 2 accounts cannot fill 100% of room Hot KV)!
+    const fairMem = new MemoryVfsStore();
+    const fairRoom = await fairMem.openRoom(ROOM_ID, { hotKvMaxBytes: 10_000 });
+    const { engine: fairHost } = await openEngineForPeer({ peer: hostPeer, store: fairMem, roomStore: fairRoom, isHost: true });
+    await fairHost.bootstrapEpoch1(roster);
+    let fairQuotaHit = false;
+    for (let i = 0; i < 10; i++) {
+      try {
+        await fairHost.createDoc({ path: `f-${i}.md`, content: 'X'.repeat(500), requestId: uuid(2970 + i) });
+      } catch (err) {
+        if (err instanceof VfsError && err.code === 'VFS_STORAGE_QUOTA') {
+          fairQuotaHit = true;
+          break;
+        }
+        throw err;
+      }
+    }
+    expect(fairQuotaHit).toBe(true);
+    // Single member MUST be capped strictly <= 40% (4,000 B of 10,000 B)!
+    expect(fairHost.hotKvBytesFor(HOST_MEMBER)).toBeLessThanOrEqual(4_000);
+    await fairHost.close();
   });
 });

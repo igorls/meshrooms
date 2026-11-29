@@ -1,0 +1,117 @@
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  margin-block: -1px;
+  margin-inline: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+.skip-link {
+  position: fixed;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-3);
+  z-index: var(--z-skip);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-5);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-float);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-160%);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+@media (forced-colors: active) {
+  :root {
+    --color-rail: Canvas;
+    --color-rail-text: CanvasText;
+    --color-rail-secondary: CanvasText;
+    --color-rail-active: ButtonFace;
+  }
+
+  :where(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  [mrStatusDot] {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .mr-surface,
+  .mr-card,
+  .mr-popover-surface,
+  .mr-field-control,
+  .mr-btn--secondary,
+  .mr-btn--icon,
+  .mr-btn--close,
+  .mr-chip,
+  .mr-disclosure,
+  .mr-notice,
+  .mr-facts,
+  .mr-pill {
+    border-color: CanvasText;
+  }
+
+  .mr-btn--primary {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .mr-btn--primary:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    outline: 1px solid GrayText;
+    outline-offset: -1px;
+  }
+
+  .mr-btn--danger {
+    border-color: Mark;
+  }
+
+  .mr-chip.is-selected,
+  .mr-popover-option[aria-selected='true'],
+  .mr-popover-option.is-active {
+    forced-color-adjust: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .mr-glider {
+    display: none;
+  }
+
+  .mr-divider {
+    border-block-start-color: CanvasText;
+  }
+
+  .mention {
+    border: 1px solid CanvasText;
+  }
+
+  .mention.you {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

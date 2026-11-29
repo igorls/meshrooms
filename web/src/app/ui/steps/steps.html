@@ -1,0 +1,21 @@
+@for (step of steps(); track $index) {
+  <li class="mr-steps__item" [class]="'mr-steps__item is-' + step.status">
+    <span class="mr-steps__dot" aria-hidden="true">
+      @switch (step.status) {
+        @case ('done') {
+          <svg mrIcon name="check" [size]="12" [stroke]="2.4" />
+        }
+        @case ('bad') {
+          !
+        }
+        @default {
+          {{ $index + 1 }}
+        }
+      }
+    </span>
+    <span class="mr-steps__label">{{ step.label }}</span>
+    @if (step.note) {
+      <span class="mr-steps__note">{{ step.note }}</span>
+    }
+  </li>
+}

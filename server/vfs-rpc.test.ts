@@ -17,7 +17,10 @@ import { utf8Bytes } from '../src/browser/vfs/envelope.ts';
 import type { VfsRecordPacket } from '../src/browser/vfs/wire.ts';
 import { defaultOptions } from './daemon.ts';
 import {
+  VFS_RPC_DEFAULT_DIFF_MAX_BYTES,
+  VFS_RPC_DEFAULT_MUTATION_TTL_MS,
   VFS_RPC_DEFAULT_READ_LIMIT,
+  VFS_RPC_MAX_MUTATION_TTL_MS,
   VfsRpcTimeoutError,
   awaitVfsRpcReply,
   isVfsRpcOutboxItem,
@@ -188,35 +191,36 @@ function makeRpcCtx(overrides: Partial<BridgeVfsRpcContext> = {}): {
 // ---------------------------------------------------------------------------
 
 describe('parseVfsOutboxItem & schema validation', () => {
-  test('accepts all 5 query ops and all 4 mutation ops with optional fields', () => {
+  test('accepts all 5 query ops and all 4 mutation ops with canonical §7.1 optional fields', () => {
     const id = randomUUID().toLowerCase();
     const replyTo = randomUUID().toLowerCase();
 
     const validItems = [
-      { type: 'vfs-query', id, op: 'vfs-list', includeDeleted: true },
-      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'notes.md', targetKind: 'path', rev: 'head', offset: 0, limit: 1024 },
-      { type: 'vfs-query', id, op: 'vfs-history', nodeIdOrPath: id, targetKind: 'nodeId', limit: 20 },
-      { type: 'vfs-query', id, op: 'vfs-diff', nodeIdOrPath: 'notes.md', fromRev: 'empty', toRev: 'head' },
+      { type: 'vfs-query', id, op: 'vfs-list', prefix: 'docs/', includeDeleted: true },
+      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'notes.md', targetKind: 'path', rev: 'head', startLine: 1, endLine: 25, maxBytes: 1024 },
+      { type: 'vfs-query', id, op: 'vfs-history', nodeIdOrPath: id, targetKind: 'nodeId', limit: 20, before: id },
+      { type: 'vfs-query', id, op: 'vfs-diff', nodeIdOrPath: 'notes.md', fromRev: 'prev', toRev: 'head', contextLines: 5, maxBytes: 4096 },
       { type: 'vfs-query', id, op: 'vfs-changes', afterCursor: 3 },
-      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'notes.md', content: 'hello', baseRev: 'f:0123456789abcdef', message: 'edit', replyTo },
+      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'notes.md', content: 'hello', baseRev: 'f:0123456789abcdef', summary: 'edit', replyTo },
+      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'brand-new.md', content: 'hi', createOnly: true, createdAt: 1_000, expiresAt: 61_000 },
       {
         type: 'vfs-mutation',
         id,
         op: 'vfs-patch',
         nodeIdOrPath: 'notes.md',
         baseRev: 'f:0123456789abcdef',
-        hunks: [
+        edits: [
           { op: 'replace', old: 'a', new: 'b', before: 'x', after: 'y' },
           { op: 'insert_after', anchor: 'b', text: 'c' },
           { op: 'insert_before', anchor: 'b', text: '0' },
           { op: 'append', text: '\nend' },
           { op: 'prepend', text: 'start\n' },
         ],
-        message: 'patch',
+        summary: 'patch',
         replyTo,
       },
-      { type: 'vfs-mutation', id, op: 'vfs-revert', nodeIdOrPath: 'notes.md', targetCommitId: id, message: 'undo', replyTo },
-      { type: 'vfs-mutation', id, op: 'vfs-delete', nodeIdOrPath: 'notes.md', restore: true, path: 'restored.md', message: 'restore', replyTo },
+      { type: 'vfs-mutation', id, op: 'vfs-revert', nodeIdOrPath: 'notes.md', toRev: id, baseRev: 'f:0123456789abcdef', summary: 'undo', replyTo },
+      { type: 'vfs-mutation', id, op: 'vfs-delete', nodeIdOrPath: 'notes.md', baseRev: 'f:0123456789abcdef', summary: 'remove', replyTo },
     ];
 
     for (const item of validItems) {
@@ -226,7 +230,7 @@ describe('parseVfsOutboxItem & schema validation', () => {
     }
   });
 
-  test('rejects path-traversal ids, malformed replyTo, unknown ops, bad hunks, and bad bounds', () => {
+  test('rejects path-traversal ids, malformed replyTo, unknown ops, bad edits, createOnly+baseRev, and bad bounds', () => {
     const id = randomUUID().toLowerCase();
 
     expect(isVfsRpcOutboxItem(null)).toBe(false);
@@ -242,16 +246,24 @@ describe('parseVfsOutboxItem & schema validation', () => {
       { type: 'vfs-query', id, op: 'vfs-unknown' },
       { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: '' },
       { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a\0b' },
-      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', offset: -1 },
-      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', limit: 0 },
+      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', startLine: 0 },
+      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', startLine: 5, endLine: 2 },
+      { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', maxBytes: 0 },
       { type: 'vfs-query', id, op: 'vfs-read', nodeIdOrPath: 'a.md', targetKind: 'other' },
+      { type: 'vfs-query', id, op: 'vfs-diff', nodeIdOrPath: 'a.md', fromRev: 'prev', contextLines: 25 },
+      { type: 'vfs-query', id, op: 'vfs-diff', nodeIdOrPath: 'a.md', fromRev: 'prev', maxBytes: 0 },
       { type: 'vfs-query', id, op: 'vfs-changes', afterCursor: -5 },
       { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'x', replyTo: 'not-a-uuid' },
       { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'a.md', content: 42 },
-      { type: 'vfs-mutation', id, op: 'vfs-patch', nodeIdOrPath: 'a.md', baseRev: 'f:1', hunks: [] },
-      { type: 'vfs-mutation', id, op: 'vfs-patch', nodeIdOrPath: 'a.md', baseRev: 'f:1', hunks: [{ op: 'replace', old: 'a' }] },
-      { type: 'vfs-mutation', id, op: 'vfs-revert', nodeIdOrPath: 'a.md', targetCommitId: '' },
-      { type: 'vfs-mutation', id, op: 'vfs-delete', nodeIdOrPath: 'a.md', restore: 'yes' },
+      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'x', createOnly: true, baseRev: 'f:1' },
+      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'x', createOnly: 'yes' },
+      { type: 'vfs-mutation', id, op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'x', createdAt: 100, expiresAt: 50 },
+      { type: 'vfs-mutation', id, op: 'vfs-patch', nodeIdOrPath: 'a.md', baseRev: 'f:1', edits: [] },
+      { type: 'vfs-mutation', id, op: 'vfs-patch', nodeIdOrPath: 'a.md', baseRev: 'f:1', edits: [{ op: 'replace', old: 'a' }] },
+      { type: 'vfs-mutation', id, op: 'vfs-revert', nodeIdOrPath: 'a.md', toRev: '', baseRev: 'f:1' },
+      { type: 'vfs-mutation', id, op: 'vfs-revert', nodeIdOrPath: 'a.md', toRev: id },
+      { type: 'vfs-mutation', id, op: 'vfs-delete', nodeIdOrPath: 'a.md' },
+      { type: 'vfs-mutation', id, op: 'vfs-delete', nodeIdOrPath: 'a.md', baseRev: '' },
       { type: 'vfs-other', id, op: 'vfs-list' },
     ];
 
@@ -276,10 +288,12 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
       op: 'vfs-write',
       nodeIdOrPath: 'spec.md',
       content: 'hello',
-    });
+    }, () => 1_700_000_000_000);
 
     expect(queryHandle.fileName).toBe(`q-${queryHandle.id}.json`);
     expect(mutHandle.fileName.endsWith(`-${mutId}.json`)).toBe(true);
+    expect(mutHandle.request.createdAt).toBe(1_700_000_000_000);
+    expect(mutHandle.request.expiresAt).toBe(1_700_000_000_000 + VFS_RPC_DEFAULT_MUTATION_TTL_MS);
 
     if (process.platform !== 'win32') {
       expect(fs.lstatSync(queryHandle.filePath).mode & 0o777).toBe(0o600);
@@ -291,7 +305,7 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
       id: queryHandle.id,
       op: 'vfs-list',
       status: 200,
-      data: { docs: [], activeEpoch: 1 },
+      data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 1 },
     });
     expect(replyPath).toBe(vfsRpcReplyPath(roomDir, queryHandle.id));
     if (process.platform !== 'win32') {
@@ -351,7 +365,7 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
       id: wrongId,
       op: 'vfs-list',
       status: 200,
-      data: { docs: [], activeEpoch: 0 },
+      data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 0 },
     });
     await expect(awaitVfsRpcReply(roomDir, expectedId, 500)).rejects.toThrow(VfsError);
     expect(fs.existsSync(mismatchPath)).toBe(false);
@@ -396,7 +410,7 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
         id: rId,
         op: 'vfs-list',
         status: 200,
-        data: { docs: [], activeEpoch: 0 },
+        data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 0 },
       }),
     ).toThrow(VfsError);
     await expect(awaitVfsRpcReply(room3, rId, 200)).rejects.toThrow(VfsError);
@@ -413,7 +427,7 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
       id: rId,
       op: 'vfs-list',
       status: 200,
-      data: { docs: [], activeEpoch: 1 },
+      data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 1 },
     });
     expect(fs.lstatSync(plantedReplyPath).isFile()).toBe(true);
     expect(fs.lstatSync(plantedReplyPath).isSymbolicLink()).toBe(false);
@@ -429,39 +443,84 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
     expect(fs.readFileSync(decoyFile, 'utf8')).toBe('DO-NOT-TOUCH');
   });
 
-  test('sweepStaleVfsRpcReplies purges stale replies/queries & planted symlinks while preserving fresh items', () => {
+  test('sweepStaleVfsRpcReplies purges stale replies/queries, expired mutations (F3), stale .tmp files (F7), & planted symlinks while preserving fresh items', async () => {
     const roomDir = makeTempDir();
+    const nowMs = Date.now();
     const freshId = randomUUID().toLowerCase();
     const staleId = randomUUID().toLowerCase();
+    const expiredMutId = randomUUID().toLowerCase();
+    const legacyExpiredMutId = randomUUID().toLowerCase();
+
     const staleQuery = writeVfsRpcQuery(roomDir, { op: 'vfs-list' });
     const freshQuery = writeVfsRpcQuery(roomDir, { op: 'vfs-changes' });
-    const mutHandle = writeVfsRpcMutation(roomDir, {
-      id: randomUUID().toLowerCase(),
-      op: 'vfs-write',
-      nodeIdOrPath: 'keep.md',
-      content: 'stay',
-    });
+    const unexpiredMut = writeVfsRpcMutation(
+      roomDir,
+      {
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'keep.md',
+        content: 'stay',
+      },
+      { now: () => nowMs - 45_000, ttlMs: VFS_RPC_DEFAULT_MUTATION_TTL_MS },
+    );
+    const expiredMut = writeVfsRpcMutation(
+      roomDir,
+      {
+        id: expiredMutId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'expired.md',
+        content: 'too late',
+      },
+      { now: () => nowMs - 70_000, ttlMs: 30_000 },
+    );
+    // Legacy queued mutation without `expiresAt` older than `VFS_RPC_MAX_MUTATION_TTL_MS`.
+    const legacyMutPath = path.join(roomDir, 'outbox', `000000000000001-${legacyExpiredMutId}.json`);
+    fs.writeFileSync(
+      legacyMutPath,
+      JSON.stringify({
+        type: 'vfs-mutation',
+        id: legacyExpiredMutId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'legacy.md',
+        content: 'old',
+      }),
+      { mode: 0o600 },
+    );
 
     const staleReplyPath = writeVfsRpcReply(roomDir, staleId, {
       ok: true,
       id: staleId,
       op: 'vfs-list',
       status: 200,
-      data: { docs: [], activeEpoch: 0 },
+      data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 0 },
     });
     const freshReplyPath = writeVfsRpcReply(roomDir, freshId, {
       ok: true,
       id: freshId,
       op: 'vfs-list',
       status: 200,
-      data: { docs: [], activeEpoch: 0 },
+      data: { roomId: 'room-1', vfsCursor: 0, docs: [], activeEpoch: 0 },
     });
 
-    const nowMs = Date.now();
+    // Stale vs fresh crashed atomic `.tmp` files in BOTH `outbox/` and `live/vfs-reply/` (F7).
+    const staleOutboxTmp = path.join(roomDir, 'outbox', '.crashed.tmp');
+    const freshOutboxTmp = path.join(roomDir, 'outbox', '.inflight.tmp');
+    const staleReplyTmp = path.join(roomDir, 'live', 'vfs-reply', '.crashed.tmp');
+    const freshReplyTmp = path.join(roomDir, 'live', 'vfs-reply', '.inflight.tmp');
+    fs.writeFileSync(staleOutboxTmp, 'partial', { mode: 0o600 });
+    fs.writeFileSync(freshOutboxTmp, 'active', { mode: 0o600 });
+    fs.writeFileSync(staleReplyTmp, 'partial', { mode: 0o600 });
+    fs.writeFileSync(freshReplyTmp, 'active', { mode: 0o600 });
+
     const staleDate = new Date(nowMs - 45_000);
+    const oldTmpDate = new Date(nowMs - 90_000);
+    const veryOldDate = new Date(nowMs - VFS_RPC_MAX_MUTATION_TTL_MS - 10_000);
     fs.utimesSync(staleReplyPath, staleDate, staleDate);
     fs.utimesSync(staleQuery.filePath, staleDate, staleDate);
-    fs.utimesSync(mutHandle.filePath, staleDate, staleDate);
+    fs.utimesSync(unexpiredMut.filePath, staleDate, staleDate);
+    fs.utimesSync(legacyMutPath, veryOldDate, veryOldDate);
+    fs.utimesSync(staleOutboxTmp, oldTmpDate, oldTmpDate);
+    fs.utimesSync(staleReplyTmp, oldTmpDate, oldTmpDate);
 
     // Plant a symlink inside live/vfs-reply/ pointing outside; sweep removes the link, not target.
     const decoyDir = makeTempDir('meshrooms-sweep-decoy-');
@@ -475,13 +534,35 @@ describe('file-mailbox RPC security, permissions, and ephemeral cleanup', () => 
     const swept = sweepStaleVfsRpcReplies(roomDir, 30_000, () => nowMs);
     expect(swept.removedReplies).toBe(process.platform !== 'win32' ? 2 : 1);
     expect(swept.removedQueries).toBe(1);
+    expect(swept.removedMutations).toBe(2);
+    expect(swept.removedTemps).toBe(2);
 
     expect(fs.existsSync(staleReplyPath)).toBe(false);
     expect(fs.existsSync(freshReplyPath)).toBe(true);
     expect(fs.existsSync(staleQuery.filePath)).toBe(false);
     expect(fs.existsSync(freshQuery.filePath)).toBe(true);
-    // Mutations are NOT purged by query/reply sweep (delivery manages them).
-    expect(fs.existsSync(mutHandle.filePath)).toBe(true);
+    // Unexpired mutation stays queued; expired mutations are removed and answered with 408 VFS_REQUEST_EXPIRED!
+    expect(fs.existsSync(unexpiredMut.filePath)).toBe(true);
+    expect(fs.existsSync(expiredMut.filePath)).toBe(false);
+    expect(fs.existsSync(legacyMutPath)).toBe(false);
+
+    const expiredReply = await awaitVfsRpcReply(roomDir, expiredMutId, 500);
+    expect(expiredReply.ok).toBe(false);
+    if (!expiredReply.ok) {
+      expect(expiredReply.status).toBe(408);
+      expect(expiredReply.code).toBe('VFS_REQUEST_EXPIRED');
+    }
+    const legacyReply = await awaitVfsRpcReply(roomDir, legacyExpiredMutId, 500);
+    expect(legacyReply.ok).toBe(false);
+    if (!legacyReply.ok) {
+      expect(legacyReply.status).toBe(408);
+      expect(legacyReply.code).toBe('VFS_REQUEST_EXPIRED');
+    }
+
+    expect(fs.existsSync(staleOutboxTmp)).toBe(false);
+    expect(fs.existsSync(staleReplyTmp)).toBe(false);
+    expect(fs.existsSync(freshOutboxTmp)).toBe(true);
+    expect(fs.existsSync(freshReplyTmp)).toBe(true);
     expect(fs.readFileSync(decoyFile, 'utf8')).toBe('intact');
 
     // Symlinked live/vfs-reply directory is never descended into.
@@ -607,7 +688,7 @@ describe('openBridgeVfsRuntime store selection & persistence', () => {
     );
     expect(readRes.ok).toBe(true);
     if (readRes.ok) {
-      expect((readRes.data as VfsReadReplyData).text).toBe('survives restart');
+      expect((readRes.data as VfsReadReplyData).content).toBe('survives restart');
     }
   });
 
@@ -675,7 +756,7 @@ describe('openBridgeVfsRuntime store selection & persistence', () => {
     );
     expect(readRes.ok).toBe(true);
     if (readRes.ok) {
-      expect((readRes.data as VfsReadReplyData).text).toBe('stored in native wormdb');
+      expect((readRes.data as VfsReadReplyData).content).toBe('stored in native wormdb');
     }
   });
 });
@@ -727,27 +808,29 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     });
 
     const mutReqs = [
-      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'notes.md', content: 'nope' },
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'notes.md', baseRev: createdData.rev, content: 'nope' },
       {
         type: 'vfs-mutation',
         id: randomUUID().toLowerCase(),
         op: 'vfs-patch',
         nodeIdOrPath: 'notes.md',
         baseRev: createdData.rev,
-        hunks: [{ op: 'append', text: 'nope' }],
+        edits: [{ op: 'append', text: 'nope' }],
       },
       {
         type: 'vfs-mutation',
         id: randomUUID().toLowerCase(),
         op: 'vfs-revert',
         nodeIdOrPath: 'notes.md',
-        targetCommitId: createdData.commitId,
+        toRev: createdData.commitId,
+        baseRev: createdData.rev,
       },
       {
         type: 'vfs-mutation',
         id: randomUUID().toLowerCase(),
         op: 'vfs-delete',
         nodeIdOrPath: 'notes.md',
+        baseRev: createdData.rev,
       },
     ] as const;
 
@@ -871,7 +954,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
         op: 'vfs-write',
         nodeIdOrPath: 'docs/plano.md',
         content: v1Text,
-        message: 'initial draft',
+        summary: 'initial draft',
       },
       ctx,
     );
@@ -882,7 +965,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     expect('outbound' in d1).toBe(false);
     expect(broadcasted.length).toBeGreaterThanOrEqual(2);
 
-    // 2. Idempotent replay with same requestId returns cached result and emits zero extra packets.
+    // 2. Idempotent replay with same requestId + same payload returns cached result and emits zero extra packets.
     const countBeforeReplay = broadcasted.length;
     const w1Replay = await rt.handleRpcRequest(
       {
@@ -891,6 +974,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
         op: 'vfs-write',
         nodeIdOrPath: 'docs/plano.md',
         content: v1Text,
+        summary: 'initial draft',
       },
       ctx,
     );
@@ -902,36 +986,50 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     }
     expect(broadcasted.length).toBe(countBeforeReplay);
 
-    // 3. UTF-8 code-point-safe pagination (never splits multi-byte emoji or accented characters).
-    let reconstructed = '';
-    let nextOffset: number | undefined = 0;
-    let pages = 0;
-    while (nextOffset !== undefined) {
-      const pageReply = await rt.handleRpcRequest(
-        {
-          type: 'vfs-query',
-          id: randomUUID().toLowerCase(),
-          op: 'vfs-read',
-          nodeIdOrPath: 'docs/plano.md',
-          offset: nextOffset,
-          limit: 11,
-        },
-        ctx,
-      );
-      expect(pageReply.ok).toBe(true);
-      const page = (pageReply as Extract<VfsRpcReply, { ok: true }>).data as VfsReadReplyData;
-      expect(page.totalBytes).toBe(utf8Bytes(v1Text).byteLength);
-      expect(page.text.includes('\uFFFD')).toBe(false);
-      reconstructed += page.text;
-      pages++;
-      nextOffset = page.truncated ? page.nextOffset : undefined;
-      expect(pages).toBeLessThan(20);
-    }
-    expect(reconstructed).toBe(v1Text);
-    expect(pages).toBeGreaterThan(2);
+    // 3. Line-range + UTF-8 code-point-safe maxBytes pagination (never splits multi-byte emoji or accented characters).
+    const lineSliceReply = await rt.handleRpcRequest(
+      {
+        type: 'vfs-query',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-read',
+        nodeIdOrPath: 'docs/plano.md',
+        startLine: 2,
+        endLine: 3,
+      },
+      ctx,
+    );
+    expect(lineSliceReply.ok).toBe(true);
+    const lineSlice = (lineSliceReply as Extract<VfsRpcReply, { ok: true }>).data as VfsReadReplyData;
+    expect(lineSlice.content).toBe('Linha 1: café ☕\nLinha 2: ação 🚀\n');
+    expect(lineSlice.startLine).toBe(2);
+    expect(lineSlice.endLine).toBe(3);
+    expect(lineSlice.totalLines).toBe(3);
+    expect(lineSlice.sizeBytes).toBe(utf8Bytes(v1Text).byteLength);
+    expect(lineSlice.truncated).toBe(false);
 
-    // Also verify default 64 KiB pagination boundary on a 75 KiB document.
-    const bigText = `${'A'.repeat(40_000)}é🚀${'B'.repeat(35_000)}`;
+    // Paginate multi-line doc by `maxBytes` using `nextStartLine` cleanly without corrupting UTF-8.
+    const smallByteReply = await rt.handleRpcRequest(
+      {
+        type: 'vfs-query',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-read',
+        nodeIdOrPath: 'docs/plano.md',
+        maxBytes: 11,
+      },
+      ctx,
+    );
+    expect(smallByteReply.ok).toBe(true);
+    const smallByte = (smallByteReply as Extract<VfsRpcReply, { ok: true }>).data as VfsReadReplyData;
+    expect(smallByte.content.includes('\uFFFD')).toBe(false);
+    expect(smallByte.bytes).toBeLessThanOrEqual(11);
+    expect(smallByte.truncated).toBe(true);
+
+    // Also verify default 64 KiB pagination boundary on a 75 KiB multi-line document via `nextStartLine`.
+    const bigLines: string[] = [];
+    for (let i = 1; i <= 1500; i++) {
+      bigLines.push(`line-${String(i).padStart(4, '0')}: ${'A'.repeat(40)} é🚀`);
+    }
+    const bigText = `${bigLines.join('\n')}\n`;
     const bigWrite = await rt.handleRpcRequest(
       {
         type: 'vfs-mutation',
@@ -950,9 +1048,10 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       )
     ) as Extract<VfsRpcReply, { ok: true }>;
     const bp1 = bigPage1.data as VfsReadReplyData;
-    expect(bp1.limit).toBe(VFS_RPC_DEFAULT_READ_LIMIT);
+    expect(bp1.maxBytes).toBe(VFS_RPC_DEFAULT_READ_LIMIT);
     expect(bp1.truncated).toBe(true);
-    expect(bp1.nextOffset).toBeGreaterThan(0);
+    expect(bp1.nextStartLine).toBeGreaterThan(1);
+    expect(bp1.content.includes('\uFFFD')).toBe(false);
     const bigPage2 = (
       await rt.handleRpcRequest(
         {
@@ -960,14 +1059,14 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
           id: randomUUID().toLowerCase(),
           op: 'vfs-read',
           nodeIdOrPath: 'big.txt',
-          offset: bp1.nextOffset,
+          startLine: bp1.nextStartLine,
         },
         ctx,
       )
     ) as Extract<VfsRpcReply, { ok: true }>;
     const bp2 = bigPage2.data as VfsReadReplyData;
     expect(bp2.truncated).toBe(false);
-    expect(bp1.text + bp2.text).toBe(bigText);
+    expect(bp1.content + bp2.content).toBe(bigText);
 
     // 4. Patch doc cleanly, then verify auto-rebase + 409 VFS_CONFLICT with structured details.
     const p1 = await rt.handleRpcRequest(
@@ -977,8 +1076,8 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
         op: 'vfs-patch',
         nodeIdOrPath: 'docs/plano.md',
         baseRev: d1.rev,
-        hunks: [{ op: 'replace', old: 'café ☕', new: 'chá 🍵' }],
-        message: 'switch to tea',
+        edits: [{ op: 'replace', old: 'café ☕', new: 'chá 🍵' }],
+        summary: 'switch to tea',
       },
       ctx,
     );
@@ -994,8 +1093,8 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
         op: 'vfs-patch',
         nodeIdOrPath: 'docs/plano.md',
         baseRev: d1.rev,
-        hunks: [{ op: 'replace', old: 'ação 🚀', new: 'plano ✅' }],
-        message: 'update line 2 concurrently',
+        edits: [{ op: 'replace', old: 'ação 🚀', new: 'plano ✅' }],
+        summary: 'update line 2 concurrently',
       },
       ctx,
     );
@@ -1011,7 +1110,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
         op: 'vfs-patch',
         nodeIdOrPath: 'docs/plano.md',
         baseRev: d1.rev,
-        hunks: [{ op: 'replace', old: 'café ☕', new: 'água 💧' }],
+        edits: [{ op: 'replace', old: 'café ☕', new: 'água 💧' }],
       },
       ctx,
     );
@@ -1042,7 +1141,18 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       expect(writeConflict.code).toBe('VFS_CONFLICT');
     }
 
-    // 5. History & Diff (`--to` defaults to `head`).
+    // 5. List prefix filtering, History + `before` cursor pagination, & Diff (`--to` defaults to `head`, `--from prev`).
+    const listPrefixed = (
+      await rt.handleRpcRequest(
+        { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list', prefix: 'docs/' },
+        ctx,
+      )
+    ) as Extract<VfsRpcReply, { ok: true }>;
+    const lp = listPrefixed.data as VfsListReplyData;
+    expect(lp.roomId).toBe(roomId);
+    expect(lp.vfsCursor).toBeGreaterThan(0);
+    expect(lp.docs.map(d => d.path)).toEqual(['docs/plano.md']);
+
     const histReply = await rt.handleRpcRequest(
       { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-history', nodeIdOrPath: 'docs/plano.md', limit: 10 },
       ctx,
@@ -1050,6 +1160,24 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     expect(histReply.ok).toBe(true);
     const hist = (histReply as Extract<VfsRpcReply, { ok: true }>).data as VfsHistoryReplyData;
     expect(hist.entries.length).toBe(3);
+
+    const histBeforeReply = await rt.handleRpcRequest(
+      {
+        type: 'vfs-query',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-history',
+        nodeIdOrPath: 'docs/plano.md',
+        before: hist.entries[0]!.commitId,
+        limit: 1,
+      },
+      ctx,
+    );
+    expect(histBeforeReply.ok).toBe(true);
+    if (histBeforeReply.ok) {
+      const hb = histBeforeReply.data as VfsHistoryReplyData;
+      expect(hb.entries.length).toBe(1);
+      expect(hb.entries[0]!.commitId).toBe(hist.entries[1]!.commitId);
+    }
 
     const diffReply = await rt.handleRpcRequest(
       {
@@ -1064,18 +1192,39 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     expect(diffReply.ok).toBe(true);
     const diff = (diffReply as Extract<VfsRpcReply, { ok: true }>).data as VfsDiffReplyData;
     expect(diff.identical).toBe(false);
+    expect(diff.truncated).toBe(false);
+    expect(diff.diff).toBe(diff.unified);
     expect(diff.unified).toContain('-Linha 1: café ☕');
     expect(diff.unified).toContain('+Linha 1: chá 🍵');
 
-    // 6. Revert back to commit 1 and verify restored content.
+    // `fromRev: 'prev'` diffs `head~1` against `head`.
+    const prevDiffReply = await rt.handleRpcRequest(
+      {
+        type: 'vfs-query',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-diff',
+        nodeIdOrPath: 'docs/plano.md',
+        fromRev: 'prev',
+      },
+      ctx,
+    );
+    expect(prevDiffReply.ok).toBe(true);
+    if (prevDiffReply.ok) {
+      const pd = prevDiffReply.data as VfsDiffReplyData;
+      expect(pd.unified).toContain('-Linha 2: ação 🚀');
+      expect(pd.unified).toContain('+Linha 2: plano ✅');
+    }
+
+    // 6. Revert back to commit 1 (requiring `baseRev`) and verify restored content.
     const revReply = await rt.handleRpcRequest(
       {
         type: 'vfs-mutation',
         id: randomUUID().toLowerCase(),
         op: 'vfs-revert',
         nodeIdOrPath: 'docs/plano.md',
-        targetCommitId: d1.commitId,
-        message: 'back to v1',
+        toRev: d1.commitId,
+        baseRev: pd2.rev,
+        summary: 'back to v1',
       },
       ctx,
     );
@@ -1089,7 +1238,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     );
     expect(afterRevert.ok).toBe(true);
     if (afterRevert.ok) {
-      expect((afterRevert.data as VfsReadReplyData).text).toBe(v1Text);
+      expect((afterRevert.data as VfsReadReplyData).content).toBe(v1Text);
     }
 
     // 7. Passive vfs-changes cursor advances monotonically.
@@ -1112,7 +1261,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     expect((changes2.data as VfsChangesReplyData).events).toEqual([]);
   });
 
-  test('enforces Decision 4 soft-delete & restore permissions via vfs-delete', async () => {
+  test('enforces Decision 4 soft-delete & restore permissions via vfs-delete and vfs-revert', async () => {
     const roomId = randomUUID().toLowerCase();
     const human = await createTestActor('human');
     const agentActor = await createTestActor('agent');
@@ -1145,10 +1294,23 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     );
     expect(humanDoc.ok).toBe(true);
     expect(agentDoc.ok).toBe(true);
+    const humanData = (humanDoc as Extract<VfsRpcReply, { ok: true }>).data as VfsWriteReplyData;
+    const agentData = (agentDoc as Extract<VfsRpcReply, { ok: true }>).data as VfsWriteReplyData;
+
+    // Stale `baseRev` on `vfs-delete` returns 409 VFS_CONFLICT.
+    const staleDel = await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'agent-draft.md', baseRev: 'f:stale' },
+      agentCtx,
+    );
+    expect(staleDel.ok).toBe(false);
+    if (!staleDel.ok) {
+      expect(staleDel.status).toBe(409);
+      expect(staleDel.code).toBe('VFS_CONFLICT');
+    }
 
     // Agent CANNOT delete human's doc -> 403 VFS_UNAUTHORIZED.
     const agentDelHuman = await rt.handleRpcRequest(
-      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'shared.md' },
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'shared.md', baseRev: humanData.rev },
       agentCtx,
     );
     expect(agentDelHuman.ok).toBe(false);
@@ -1157,9 +1319,9 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       expect(agentDelHuman.code).toBe('VFS_UNAUTHORIZED');
     }
 
-    // Agent CAN soft-delete its own draft.
+    // Agent CAN soft-delete its own draft with matching `baseRev`.
     const agentDelOwn = await rt.handleRpcRequest(
-      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'agent-draft.md' },
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'agent-draft.md', baseRev: agentData.rev },
       agentCtx,
     );
     expect(agentDelOwn.ok).toBe(true);
@@ -1167,9 +1329,16 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       expect((agentDelOwn.data as VfsDeleteReplyData).deleted).toBe(true);
     }
 
-    // Agent CANNOT restore soft-deleted docs (Decision 4: humans only) -> 403 VFS_UNAUTHORIZED.
+    // Agent CANNOT restore soft-deleted docs via vfs-revert (Decision 4: humans only) -> 403 VFS_UNAUTHORIZED.
     const agentRestore = await rt.handleRpcRequest(
-      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'agent-draft.md', restore: true },
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-revert',
+        nodeIdOrPath: 'agent-draft.md',
+        toRev: 'restore',
+        baseRev: agentData.rev,
+      },
       agentCtx,
     );
     expect(agentRestore.ok).toBe(false);
@@ -1178,14 +1347,29 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       expect(agentRestore.code).toBe('VFS_UNAUTHORIZED');
     }
 
-    // Human CAN restore the soft-deleted draft!
+    // Human CAN restore the soft-deleted draft via `vfs-revert`!
     const humanRestore = await rt.handleRpcRequest(
-      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'agent-draft.md', restore: true },
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-revert',
+        nodeIdOrPath: 'agent-draft.md',
+        toRev: 'restore',
+        baseRev: agentData.rev,
+      },
       humanCtx,
     );
     expect(humanRestore.ok).toBe(true);
     if (humanRestore.ok) {
-      expect((humanRestore.data as VfsDeleteReplyData).deleted).toBe(false);
+      expect((humanRestore.data as VfsRevertReplyData).restored).toBe(true);
+    }
+    const afterRestore = await rt.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-read', nodeIdOrPath: 'agent-draft.md' },
+      humanCtx,
+    );
+    expect(afterRestore.ok).toBe(true);
+    if (afterRestore.ok) {
+      expect((afterRestore.data as VfsReadReplyData).deleted).toBe(false);
     }
   });
 
@@ -1244,7 +1428,7 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     await runnerRead;
     expect(readReply.ok).toBe(true);
     if (readReply.ok) {
-      expect(readReply.data.text).toBe('CONFIDENTIAL-VFS-CONTENT-12345');
+      expect(readReply.data.content).toBe('CONFIDENTIAL-VFS-CONTENT-12345');
     }
 
     // Verify ZERO plaintext files remain in live/vfs-reply/ or outbox/ AND plaintext never appears in <roomDir>/vfs/.
@@ -1267,5 +1451,630 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
       expect(raw.includes(Buffer.from('CONFIDENTIAL-VFS-CONTENT-12345'))).toBe(false);
       expect(raw.includes(Buffer.from('secret-notes.md'))).toBe(false);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Beta.13 Blockers F1, F2, F5, F6, F7 Regression Coverage
+// ---------------------------------------------------------------------------
+
+describe('VFS beta.13 blockers (F1, F2, F5, F6, F7)', () => {
+  test('F1: vfs-write enforces baseRev on existing docs and createOnly fails closed on collision', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const actor = await createTestActor('human');
+    const rt = await openBridgeVfsRuntime({
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateKey,
+      sign: actor.sign,
+      isHost: true,
+      useMemoryOnly: true,
+    });
+    openRuntimes.push(rt);
+    await rt.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx();
+
+    // Creating a missing path with `baseRev` fails closed 409 VFS_NOT_FOUND.
+    const badMissingUpdate = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'missing.md',
+        baseRev: 'f:1234567890abcdef',
+        content: 'should not create',
+      },
+      ctx,
+    );
+    expect(badMissingUpdate.ok).toBe(false);
+    if (!badMissingUpdate.ok) {
+      expect(badMissingUpdate.status).toBe(409);
+      expect(badMissingUpdate.code).toBe('VFS_NOT_FOUND');
+    }
+
+    // Creating a new doc with `createOnly: true` succeeds cleanly.
+    const createId = randomUUID().toLowerCase();
+    const created = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: createId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'spec.md',
+        createOnly: true,
+        content: 'v1 content',
+      },
+      ctx,
+    );
+    expect(created.ok).toBe(true);
+    const createdData = (created as Extract<VfsRpcReply, { ok: true }>).data as VfsWriteReplyData;
+    expect(createdData.created).toBe(true);
+
+    // Retrying the SAME `createOnly` mutation with the SAME `requestId` replays cleanly (F2 before F1).
+    const replayedCreate = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: createId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'spec.md',
+        createOnly: true,
+        content: 'v1 content',
+      },
+      ctx,
+    );
+    expect(replayedCreate.ok).toBe(true);
+    if (replayedCreate.ok) {
+      expect((replayedCreate.data as VfsWriteReplyData).replayed).toBe(true);
+    }
+
+    // Second `createOnly` with a NEW `requestId` -> 409 VFS_ALREADY_EXISTS.
+    const duplicateCreate = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'spec.md',
+        createOnly: true,
+        content: 'v2 clobber',
+      },
+      ctx,
+    );
+    expect(duplicateCreate.ok).toBe(false);
+    if (!duplicateCreate.ok) {
+      expect(duplicateCreate.status).toBe(409);
+      expect(duplicateCreate.code).toBe('VFS_ALREADY_EXISTS');
+      expect(duplicateCreate.details?.currentRev).toBe(createdData.rev);
+    }
+
+    // Blind overwrite of an existing live doc WITHOUT `baseRev` -> 409 VFS_BASE_REV_REQUIRED!
+    const blindOverwrite = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'spec.md',
+        content: 'blind overwrite attempt',
+      },
+      ctx,
+    );
+    expect(blindOverwrite.ok).toBe(false);
+    if (!blindOverwrite.ok) {
+      expect(blindOverwrite.status).toBe(409);
+      expect(blindOverwrite.code).toBe('VFS_BASE_REV_REQUIRED');
+      expect(blindOverwrite.details?.currentRev).toBe(createdData.rev);
+    }
+
+    // Passing `createOnly` with `targetKind: 'nodeId'` -> 400 VFS_INVALID_REQUEST.
+    const badNodeCreate = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: createdData.nodeId,
+        targetKind: 'nodeId',
+        createOnly: true,
+        content: 'invalid',
+      },
+      ctx,
+    );
+    expect(badNodeCreate.ok).toBe(false);
+    if (!badNodeCreate.ok) {
+      expect(badNodeCreate.status).toBe(400);
+      expect(badNodeCreate.code).toBe('VFS_INVALID_REQUEST');
+    }
+
+    // Updating WITH matching `baseRev` succeeds!
+    const updated = await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'spec.md',
+        baseRev: createdData.rev,
+        content: 'v2 safe update',
+      },
+      ctx,
+    );
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect((updated.data as VfsWriteReplyData).created).toBe(false);
+    }
+  });
+
+  test('F2: sealed (actor, requestId) receipts persist across reopen, replay exact matches, and reject different op/target/payload with 409 VFS_REQUEST_ID_CONFLICT', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const roomDir = makeTempDir();
+    const actor = await createTestActor('human');
+    const missingLib = path.join(roomDir, 'no-native.so');
+
+    const rt1 = await openBridgeVfsRuntime({
+      roomDir,
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateJwk,
+      sign: actor.sign,
+      isHost: true,
+      libraryPath: missingLib,
+    });
+    await rt1.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx();
+
+    const sharedReqId = randomUUID().toLowerCase();
+    const first = await rt1.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: sharedReqId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'receipt-secret-doc.md',
+        content: 'SUPER-SECRET-RECEIPT-BODY',
+        summary: 'initial',
+      },
+      ctx,
+    );
+    expect(first.ok).toBe(true);
+    const firstData = (first as Extract<VfsRpcReply, { ok: true }>).data as VfsWriteReplyData;
+    await rt1.close();
+
+    // Reopen runtime from disk (`BunFileVfsStore`) and verify sealed receipt hydration!
+    const rt2 = await openBridgeVfsRuntime({
+      roomDir,
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateJwk,
+      sign: actor.sign,
+      isHost: true,
+      libraryPath: missingLib,
+    });
+    openRuntimes.push(rt2);
+
+    // 1. Exact retry after reopen -> ok: true, replayed: true with matching commitId.
+    const exactRetry = await rt2.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: sharedReqId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'receipt-secret-doc.md',
+        content: 'SUPER-SECRET-RECEIPT-BODY',
+        summary: 'initial',
+      },
+      ctx,
+    );
+    expect(exactRetry.ok).toBe(true);
+    if (exactRetry.ok) {
+      const rd = exactRetry.data as VfsWriteReplyData;
+      expect(rd.replayed).toBe(true);
+      expect(rd.commitId).toBe(firstData.commitId);
+    }
+
+    // 2. Reusing the SAME requestId for a DIFFERENT target path -> 409 VFS_REQUEST_ID_CONFLICT!
+    const diffTarget = await rt2.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: sharedReqId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'other-file.md',
+        content: 'SUPER-SECRET-RECEIPT-BODY',
+        summary: 'initial',
+      },
+      ctx,
+    );
+    expect(diffTarget.ok).toBe(false);
+    if (!diffTarget.ok) {
+      expect(diffTarget.status).toBe(409);
+      expect(diffTarget.code).toBe('VFS_REQUEST_ID_CONFLICT');
+    }
+    expect(rt2.engine.listDocs().some(d => d.path === 'other-file.md')).toBe(false);
+
+    // 3. Reusing the SAME requestId for a DIFFERENT op (`vfs-patch`) -> 409 VFS_REQUEST_ID_CONFLICT!
+    const diffOp = await rt2.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: sharedReqId,
+        op: 'vfs-patch',
+        nodeIdOrPath: 'receipt-secret-doc.md',
+        baseRev: firstData.rev,
+        edits: [{ op: 'append', text: '\nmore' }],
+      },
+      ctx,
+    );
+    expect(diffOp.ok).toBe(false);
+    if (!diffOp.ok) {
+      expect(diffOp.status).toBe(409);
+      expect(diffOp.code).toBe('VFS_REQUEST_ID_CONFLICT');
+    }
+
+    // 4. Reusing the SAME requestId for DIFFERENT content -> 409 VFS_REQUEST_ID_CONFLICT!
+    const diffContent = await rt2.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: sharedReqId,
+        op: 'vfs-write',
+        nodeIdOrPath: 'receipt-secret-doc.md',
+        content: 'DIFFERENT-CONTENT',
+        summary: 'initial',
+      },
+      ctx,
+    );
+    expect(diffContent.ok).toBe(false);
+    if (!diffContent.ok) {
+      expect(diffContent.status).toBe(409);
+      expect(diffContent.code).toBe('VFS_REQUEST_ID_CONFLICT');
+    }
+
+    // 5. Sealed device-local receipts NEVER store plaintext path/body on disk.
+    const vfsDir = path.join(roomDir, 'vfs');
+    for (const entry of fs.readdirSync(vfsDir)) {
+      const full = path.join(vfsDir, entry);
+      if (fs.statSync(full).isFile()) {
+        const buf = fs.readFileSync(full);
+        expect(buf.includes(Buffer.from('receipt-secret-doc.md'))).toBe(false);
+        expect(buf.includes(Buffer.from('SUPER-SECRET-RECEIPT-BODY'))).toBe(false);
+      }
+    }
+  });
+
+  test('F5: persistent monotonic vfs-changes cursor survives reopen and resyncs when afterCursor exceeds head', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const roomDir = makeTempDir();
+    const actor = await createTestActor('human');
+    const missingLib = path.join(roomDir, 'no-native.so');
+
+    const rt1 = await openBridgeVfsRuntime({
+      roomDir,
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateJwk,
+      sign: actor.sign,
+      isHost: true,
+      libraryPath: missingLib,
+    });
+    await rt1.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx();
+
+    await rt1.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'one.md', content: '1' },
+      ctx,
+    );
+    await rt1.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'two.md', content: '2' },
+      ctx,
+    );
+
+    const beforeClose = (await rt1.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-changes', afterCursor: 0 },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const cBefore = (beforeClose.data as VfsChangesReplyData).cursor;
+    expect(cBefore).toBeGreaterThanOrEqual(2);
+    await rt1.close();
+
+    // Reopen runtime -> cursor MUST continue from `cBefore`, never reset to 0!
+    const rt2 = await openBridgeVfsRuntime({
+      roomDir,
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateJwk,
+      sign: actor.sign,
+      isHost: true,
+      libraryPath: missingLib,
+    });
+    openRuntimes.push(rt2);
+
+    const listAfterReopen = (await rt2.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list' },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect((listAfterReopen.data as VfsListReplyData).vfsCursor).toBe(cBefore);
+
+    // Writing after reopen advances strictly above `cBefore`.
+    await rt2.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'three.md', content: '3' },
+      ctx,
+    );
+    const afterReopen = (await rt2.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-changes', afterCursor: cBefore },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const cAfterData = afterReopen.data as VfsChangesReplyData;
+    expect(cAfterData.resynced).toBeUndefined();
+    expect(cAfterData.cursor).toBeGreaterThan(cBefore);
+    expect(cAfterData.events.some(e => e.path === 'three.md')).toBe(true);
+
+    // Stale high `afterCursor` > current head -> `resynced: true` + retained events + current head cursor!
+    const resynced = (await rt2.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-changes', afterCursor: 999_999 },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const rData = resynced.data as VfsChangesReplyData;
+    expect(rData.resynced).toBe(true);
+    expect(rData.cursor).toBe(cAfterData.cursor);
+    expect(rData.events.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test('F6: vfs-diff strictly caps unified diff and hunks under maxBytes and default 256 KiB cap', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const actor = await createTestActor('human');
+    const rt = await openBridgeVfsRuntime({
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateKey,
+      sign: actor.sign,
+      isHost: true,
+      useMemoryOnly: true,
+    });
+    openRuntimes.push(rt);
+    await rt.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx();
+
+    // Generate two large ~160 KiB revisions whose full unified diff exceeds 320 KiB (> default 256 KiB cap).
+    const mkDoc = (tag: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `row-${String(i).padStart(4, '0')}-${tag}-${'X'.repeat(64)}`).join('\n') + '\n';
+    const w1 = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'huge.txt', content: mkDoc('old', 2_000) },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const d1 = w1.data as VfsWriteReplyData;
+    const w2 = (await rt.handleRpcRequest(
+      {
+        type: 'vfs-mutation',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-write',
+        nodeIdOrPath: 'huge.txt',
+        baseRev: d1.rev,
+        content: mkDoc('new', 2_000),
+      },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect(w2.ok).toBe(true);
+
+    // 1. Default 256 KiB cap truncates BOTH `diff`/`unified` AND `hunks`.
+    const defaultDiffReply = (await rt.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-diff', nodeIdOrPath: 'huge.txt', fromRev: d1.commitId },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const dd = defaultDiffReply.data as VfsDiffReplyData;
+    expect(dd.truncated).toBe(true);
+    expect(dd.totalDiffBytes).toBeGreaterThan(VFS_RPC_DEFAULT_DIFF_MAX_BYTES);
+    expect(dd.diffBytes).toBeLessThanOrEqual(VFS_RPC_DEFAULT_DIFF_MAX_BYTES);
+    expect(utf8Bytes(dd.diff).byteLength).toBeLessThanOrEqual(VFS_RPC_DEFAULT_DIFF_MAX_BYTES);
+    expect(dd.diff).toBe(dd.unified);
+    expect(dd.diff).toContain('diff truncated');
+
+    // 2. Explicit small `maxBytes` + custom `contextLines: 0` strictly bounds both `diff` and `hunks`.
+    const smallDiffReply = (await rt.handleRpcRequest(
+      {
+        type: 'vfs-query',
+        id: randomUUID().toLowerCase(),
+        op: 'vfs-diff',
+        nodeIdOrPath: 'huge.txt',
+        fromRev: 'prev',
+        contextLines: 0,
+        maxBytes: 1_024,
+      },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const sd = smallDiffReply.data as VfsDiffReplyData;
+    expect(sd.truncated).toBe(true);
+    expect(sd.contextLines).toBe(0);
+    expect(sd.diffBytes).toBeLessThanOrEqual(1_024);
+    expect(utf8Bytes(sd.diff).byteLength).toBeLessThanOrEqual(1_024);
+    // Bounded hunks must NOT carry the untruncated 320 KiB payload!
+    expect(utf8Bytes(JSON.stringify(sd.hunks)).byteLength).toBeLessThan(4_096);
+  });
+
+  test('F7: throwing canWrite callback fails closed with 500 VFS_INTERNAL_ERROR instead of unhandled throw', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const actor = await createTestActor('agent');
+    const rt = await openBridgeVfsRuntime({
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'agent',
+      selfEncPrivateKey: actor.encPrivateKey,
+      sign: actor.sign,
+      isHost: true,
+      useMemoryOnly: true,
+    });
+    openRuntimes.push(rt);
+    await rt.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx({
+      canWrite: () => {
+        throw new Error('corrupt floor view');
+      },
+    });
+
+    const reply = await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'hi' },
+      ctx,
+    );
+    expect(reply.ok).toBe(false);
+    if (!reply.ok) {
+      expect(reply.status).toBe(500);
+      expect(reply.code).toBe('VFS_INTERNAL_ERROR');
+      expect(reply.error).toContain('corrupt floor view');
+    }
+  });
+
+  test('R2-M9: debounced persistChangeFeed coalesces rapid writes into 1 KV write and flushes on vfs-changes and close()', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const actor = await createTestActor('human');
+    const rt = await openBridgeVfsRuntime({
+      roomId,
+      selfMemberId: actor.memberId,
+      selfDeviceId: actor.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: actor.encPrivateKey,
+      sign: actor.sign,
+      isHost: true,
+      useMemoryOnly: true,
+      changeFeedDebounceMs: 80,
+    });
+    openRuntimes.push(rt);
+    await rt.engine.bootstrapEpoch1(await buildSignedRoster(roomId, actor, [actor]));
+    const { ctx } = makeRpcCtx();
+
+    const kvPutKeys: string[] = [];
+    const origKvPut = rt.roomStore.kvPut.bind(rt.roomStore);
+    rt.roomStore.kvPut = async (key, value) => {
+      kvPutKeys.push(key);
+      return origKvPut(key, value);
+    };
+
+    const feedPuts = () => kvPutKeys.filter(k => k.includes('change-cursor'));
+    expect(feedPuts()).toHaveLength(0);
+
+    // Fire 5 rapid document creations in a burst: debounced persistence must NOT write 5 times synchronously.
+    for (let i = 1; i <= 5; i++) {
+      const r = await rt.handleRpcRequest(
+        { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: `burst-${i}.md`, content: `doc ${i}` },
+        ctx,
+      );
+      expect(r.ok).toBe(true);
+    }
+    expect(feedPuts()).toHaveLength(0);
+
+    // Wait for debounce window -> coalesced into a SINGLE KV write!
+    await Bun.sleep(130);
+    expect(feedPuts()).toHaveLength(1);
+
+    // Another write followed immediately by `vfs-changes` flushes dirty feed synchronously before replying.
+    await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'burst-6.md', content: 'doc 6' },
+      ctx,
+    );
+    expect(feedPuts()).toHaveLength(1);
+    const changes = (await rt.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-changes' },
+      ctx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect(changes.ok).toBe(true);
+    expect((changes.data as VfsChangesReplyData).events.length).toBeGreaterThanOrEqual(6);
+    expect(feedPuts()).toHaveLength(2);
+
+    // One more write followed immediately by `close()` flushes cleanly before teardown.
+    await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'burst-7.md', content: 'doc 7' },
+      ctx,
+    );
+    expect(feedPuts()).toHaveLength(2);
+    await rt.close();
+    expect(feedPuts()).toHaveLength(3);
+  });
+
+  test('R2-M9: vfs-revert on deleted doc validates role and target revision BEFORE mutating and converges idempotently on retry', async () => {
+    const roomId = randomUUID().toLowerCase();
+    const human = await createTestActor('human');
+    const rt = await openBridgeVfsRuntime({
+      roomId,
+      selfMemberId: human.memberId,
+      selfDeviceId: human.deviceId,
+      selfRole: 'human',
+      selfEncPrivateKey: human.encPrivateKey,
+      sign: human.sign,
+      isHost: true,
+      useMemoryOnly: true,
+      changeFeedDebounceMs: 10,
+    });
+    openRuntimes.push(rt);
+    await rt.engine.bootstrapEpoch1(await buildSignedRoster(roomId, human, [human]));
+    const { ctx: humanCtx } = makeRpcCtx({ actorMemberId: human.memberId, actorRole: 'human' });
+    const { ctx: agentCtx } = makeRpcCtx({ actorMemberId: human.memberId, actorRole: 'agent' });
+
+    // Create v1, update to v2, then soft-delete.
+    const w1 = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'spec.md', content: 'version-1' },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const d1 = w1.data as VfsWriteReplyData;
+
+    const w2 = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'spec.md', baseRev: d1.rev, content: 'version-2' },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    const d2 = w2.data as VfsWriteReplyData;
+
+    const del = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-delete', nodeIdOrPath: 'spec.md', baseRev: d2.rev },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect(del.ok).toBe(true);
+    const delRev = rt.engine.listDocs({ includeDeleted: true }).find(d => d.nodeId === d1.nodeId)!.rev;
+
+    // 1. Agent cannot restore-and-revert a deleted doc -> 403 VFS_UNAUTHORIZED, doc stays deleted.
+    const agentAttempt = await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-revert', nodeIdOrPath: 'spec.md', toRev: d1.commitId, baseRev: delRev },
+      agentCtx,
+    );
+    expect(agentAttempt.ok).toBe(false);
+    if (!agentAttempt.ok) {
+      expect(agentAttempt.status).toBe(403);
+      expect(agentAttempt.code).toBe('VFS_UNAUTHORIZED');
+    }
+    expect(rt.engine.listDocs({ includeDeleted: true }).find(d => d.nodeId === d1.nodeId)?.deleted).toBe(true);
+
+    // 2. Human attempting restore-and-revert to an INVALID `toRev` fails BEFORE mutating -> doc MUST stay deleted!
+    const badTarget = await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-revert', nodeIdOrPath: 'spec.md', toRev: randomUUID().toLowerCase(), baseRev: delRev },
+      humanCtx,
+    );
+    expect(badTarget.ok).toBe(false);
+    if (!badTarget.ok) expect(badTarget.status).toBe(404);
+    expect(rt.engine.listDocs({ includeDeleted: true }).find(d => d.nodeId === d1.nodeId)?.deleted).toBe(true);
+
+    // 3. Human restore-and-revert to valid historical commit `d1.commitId` succeeds and retries idempotently.
+    const revertReqId = randomUUID().toLowerCase();
+    const okRevert = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: revertReqId, op: 'vfs-revert', nodeIdOrPath: 'spec.md', toRev: d1.commitId, baseRev: delRev },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect(okRevert.ok).toBe(true);
+    const rData = okRevert.data as VfsRevertReplyData;
+    expect(rData.restored).toBe(true);
+    expect(rData.commitId).toBeTruthy();
+
+    const readAfter = (await rt.handleRpcRequest(
+      { type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-read', nodeIdOrPath: 'spec.md' },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect((readAfter.data as VfsReadReplyData).content).toBe('version-1');
+
+    // Retry with the exact same requestId is cleanly idempotent (returns same commitId without duplicate revert).
+    const retryRevert = (await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: revertReqId, op: 'vfs-revert', nodeIdOrPath: 'spec.md', toRev: d1.commitId, baseRev: delRev },
+      humanCtx,
+    )) as Extract<VfsRpcReply, { ok: true }>;
+    expect(retryRevert.ok).toBe(true);
+    expect((retryRevert.data as VfsRevertReplyData).commitId).toBe(rData.commitId);
   });
 });

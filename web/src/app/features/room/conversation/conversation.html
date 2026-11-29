@@ -1,0 +1,50 @@
+@if (showToolbar() && !findOpen()) {
+  <div class="mr-conversation__bar">
+    <div class="mr-conversation__bar-end">
+      @if (roomStore.admitted()) {
+        <button
+          #findBtn
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-conversation__find-btn"
+          [attr.aria-expanded]="findOpen()"
+          [attr.title]="text().find.openTitle"
+          (click)="openFind()"
+        >
+          <svg mrIcon name="search" [size]="15"></svg>
+          <span>{{ text().find.openButton }}</span>
+        </button>
+      }
+    </div>
+  </div>
+}
+
+@if (findOpen()) {
+  @defer (when findOpen()) {
+    <mr-find-bar
+      [focusTick]="findFocusTick()"
+      (jumpRequested)="onFindJump($event)"
+      (closed)="closeFind()"
+    />
+  }
+}
+
+<mr-transcript
+  [roomId]="roomId()"
+  (replyRequested)="replyRequested.emit($event)"
+  (openTaskRequested)="openTaskRequested.emit($event)"
+  (openThreadRequested)="openThreadRequested.emit($event)"
+  (invitePersonRequested)="invitePersonRequested.emit()"
+  (connectAgentRequested)="connectAgentRequested.emit()"
+/>
+
+@if (dragging()) {
+  <div class="mr-drop-overlay" role="status">
+    <div class="mr-drop-overlay__card">
+      <strong>{{ text().conversation.dropTitle }}</strong>
+      <span class="mr-muted">{{ dropDetailText() }}</span>
+    </div>
+  </div>
+}

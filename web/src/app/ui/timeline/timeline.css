@@ -1,0 +1,35 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-timeline__scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+.mr-timeline__inner {
+  position: relative;
+  inline-size: 100%;
+}
+
+.mr-timeline__item {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  padding-inline: var(--room-gutter) max(var(--space-4), calc(var(--room-gutter) - var(--space-3)));
+  z-index: var(--z-row);
+}
+
+@media (max-width: 760px) {
+  .mr-timeline__item {
+    padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+      max(var(--space-5), env(safe-area-inset-right, 0px));
+  }
+}

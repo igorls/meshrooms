@@ -1,0 +1,14 @@
+<span class="mr-mesh-node__face">
+  <mr-avatar [member]="memberView()" [size]="node().role === 'human' ? 'lg' : 'md'" />
+  @if (node().state; as state) {
+    <span mrStatusDot [state]="state" [quiet]="!!node().quiet" class="mr-mesh-node__dot"></span>
+  }
+</span>
+<span class="mr-mesh-node__name" [attr.title]="node().you ? t().youBadge : node().name">
+  <bdi>{{ node().you ? t().youBadge : node().name }}</bdi>
+</span>
+@if (mode() === 'links' && node().pathTag && node().path && node().path !== 'none') {
+  <span class="mr-mesh-node__tag" [class]="'mr-mesh-node__tag is-' + node().path" aria-hidden="true">
+    {{ node().pathTag }}
+  </span>
+}

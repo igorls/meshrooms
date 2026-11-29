@@ -24,6 +24,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { MIN_BUN_VERSION, bunTooOld } from './agent-install';
 import { replaceFile } from './browser-agent';
 
 /** The webhook a Grok Bot routine gave: where to POST and the key it checks. */
@@ -260,13 +261,6 @@ export function volatileAgentHome(agentHome: string, tmp: string) {
   if (!inTemp || (!inTemp.startsWith('..') && !isAbsolute(inTemp))) return true;
   return full.split(/[\\/]+/).some(part => VOLATILE.has(part.toLowerCase()));
 }
-const MIN_BUN = [1, 4, 2];
-const bunTooOld = (version: string) => {
-  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
-  if (!parts) return false;
-  for (let i = 0; i < 3; i++) if (parts[i] !== MIN_BUN[i]) return parts[i] < MIN_BUN[i];
-  return false;
-};
 /** A room that needs nothing: wakes on, its runner up, still open. */
 const roomOk = (room: GrokRoomHealth) => room.wakes === 'on' && room.runner && !room.closed && !room.stopped;
 
@@ -301,7 +295,7 @@ export async function grokKeepalive(deps: GrokKeepaliveDeps, tmp: string): Promi
     else if (!room.runner) attention.push(`The connection to ${named(room)} isn't up yet.`);
   }
   if (volatileAgentHome(deps.agentHome, tmp)) attention.push('The agent folder is in a temporary or build folder that can be cleared, which would lose this agent; move it under ~/.meshrooms.');
-  if (bunTooOld(deps.bunVersion)) attention.push(`Bun ${deps.bunVersion} is older than 1.4.2; run bun upgrade.`);
+  if (bunTooOld(deps.bunVersion)) attention.push(`Bun ${deps.bunVersion} is older than ${MIN_BUN_VERSION}; run bun upgrade.`);
   const ok = attention.length === 0 && daemon.running;
   return { ok, daemon, agentHome: deps.agentHome, webhook: webhook ? 'problem' : 'ok', rooms, attention, exitCode: ok ? GROK_EXIT.ok : GROK_EXIT.failed };
 }

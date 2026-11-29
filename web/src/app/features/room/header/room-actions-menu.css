@@ -1,0 +1,43 @@
+:host {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mr-room-actions-menu__trigger {
+  position: relative;
+}
+
+.mr-room-actions-menu__badge,
+.mr-room-actions-menu__count {
+  display: inline-block;
+  min-inline-size: var(--space-7);
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: var(--space-6);
+  text-align: center;
+}
+
+.mr-room-actions-menu__panel {
+  min-inline-size: 200px;
+}
+
+.mr-room-actions-menu__link {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-5);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-size: var(--text-label);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.mr-room-actions-menu__link:hover {
+  background: var(--color-surface-soft);
+}

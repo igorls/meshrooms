@@ -1,0 +1,52 @@
+:host {
+  display: block;
+}
+
+.mr-members-tab__sections {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.mr-members-tab__group {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-members-tab__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.mr-members-tab__list {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-members-tab__empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.mr-members-tab__connect {
+  padding: 0;
+  background: transparent;
+  color: var(--color-accent-ink);
+  font-size: var(--text-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mr-members-tab__connect:hover {
+  text-decoration: underline;
+}

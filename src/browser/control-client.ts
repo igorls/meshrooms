@@ -15,6 +15,7 @@
  * Enrolment helpers: the `meshrooms://control` link a browser opens at its machine, the five words both show, and the
  * machine's `enrolled` packet, which the browser trusts only when it carries an HMAC under the link's secret.
  */
+import { domainError, type DomainErrorCode } from './errors';
 import { CONTROL_ROOM_ID, browserProtocol, controlRoom, type Command } from './protocol';
 import { PAIR_WORDS, encodeSecret, pairingName } from './pairing';
 import {
@@ -53,9 +54,22 @@ export type ControlKeys = { device: string; sign: string; enc: string; encVersio
 export type ControlPeer = { device: string; online: boolean; lastSeen?: number };
 export type ControlState = 'connecting' | 'ready' | 'closed';
 
+const CONTROL_SEND_CODE: Record<string, DomainErrorCode> = {
+  'unknown-recipient': 'control-unknown-recipient',
+  'too-large': 'control-too-large',
+  offline: 'control-offline',
+  'no-answer': 'control-no-answer',
+  stopped: 'control-stopped',
+  rejected: 'control-rejected',
+};
+
 /** A refusal from the service (`rejected`), or no answer in time. */
 export class ControlSendError extends Error {
-  constructor(readonly reason: string) { super(`The control service refused the frame: ${reason}`); }
+  readonly code: DomainErrorCode;
+  constructor(readonly reason: string) {
+    super(`The control service refused the frame: ${reason}`);
+    this.code = CONTROL_SEND_CODE[reason] ?? 'control-send-failed';
+  }
 }
 
 export type ControlClientOptions = {
@@ -342,11 +356,11 @@ export async function openEnrolled(envelope: RelayEnvelope, self: ControlSelf, s
     selfEncVersion: self.encVersion, expectedFrom: envelope.from, keyOf: p => p?.machine?.sign });
   const m = packet?.machine;
   if (packet?.t !== 'enrolled' || !m || m.device !== envelope.from || typeof m.enc !== 'string' || !Number.isSafeInteger(m.encVersion) || m.encVersion < 1 || typeof m.encSig !== 'string'
-    || typeof packet.mac !== 'string') throw new Error('Not an enrolment answer.');
-  if (!await verifyEncBinding(m.sign, { room: '*', deviceId: m.device, enc: m.enc, encVersion: m.encVersion }, m.encSig)) throw new Error("The machine's encryption key isn't bound to it.");
+    || typeof packet.mac !== 'string') throw domainError('control-enrol-invalid-answer', 'Not an enrolment answer.');
+  if (!await verifyEncBinding(m.sign, { room: '*', deviceId: m.device, enc: m.enc, encVersion: m.encVersion }, m.encSig)) throw domainError('control-enrol-unbound-key', "The machine's encryption key isn't bound to it.");
   const expected = await enrolMac(secret, self.id, m);
   if (expected.length !== packet.mac.length || [...expected].reduce((diff, c, i) => diff | (c.charCodeAt(0) ^ packet.mac.charCodeAt(i)), 0) !== 0)
-    throw new Error("This machine doesn't hold the link's secret.");
+    throw domainError('control-enrol-bad-secret', "This machine doesn't hold the link's secret.");
   // Signed by the machine, but its own words: shown cleaned and short.
   const label = (value: unknown, max: number) => typeof value === 'string' ? [...pairingName(value)].slice(0, max).join('') : '';
   return { device: m.device, sign: m.sign, enc: m.enc, encVersion: m.encVersion, encSig: m.encSig, name: label(m.name, 60), platform: label(m.platform, 32) };

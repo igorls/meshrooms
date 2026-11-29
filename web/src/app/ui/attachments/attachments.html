@@ -1,0 +1,84 @@
+@if (images().length > 0) {
+  <div [class]="imageGridClass()">
+    @for (img of images(); track img.item.ref.id) {
+      @if (img.canRenderImage && img.url) {
+        <button
+          type="button"
+          class="mr-attachments__image"
+          [mrAspectRatio]="img.aspectRatio"
+          [attr.aria-label]="img.ariaLabel"
+          (click)="onOpenImage(img)"
+        >
+          <img
+            [src]="img.url"
+            [alt]="img.item.ref.name"
+            [attr.width]="img.item.ref.width ?? null"
+            [attr.height]="img.item.ref.height ?? null"
+            loading="lazy"
+            decoding="async"
+          />
+          <span class="mr-attachments__zoom" aria-hidden="true">
+            <svg mrIcon name="zoom-in" [size]="16" />
+          </span>
+        </button>
+      } @else if (img.item.status === 'on-demand') {
+        <button
+          type="button"
+          class="mr-attachments__image mr-attachments__image--waiting"
+          [mrAspectRatio]="img.aspectRatio"
+          [attr.aria-label]="img.ariaLabel"
+          (click)="onFetch(img.item)"
+        >
+          <span class="mr-attachments__waiting-copy">
+            <strong>{{ img.item.ref.name }}</strong>
+            <small>{{ img.note }}</small>
+          </span>
+        </button>
+      } @else {
+        <div
+          class="mr-attachments__image mr-attachments__image--waiting"
+          role="img"
+          [mrAspectRatio]="img.aspectRatio"
+          [attr.aria-label]="img.ariaLabel"
+        >
+          <span class="mr-attachments__waiting-copy">
+            <strong>{{ img.item.ref.name }}</strong>
+            <small>{{ img.note }}</small>
+          </span>
+        </div>
+      }
+    }
+  </div>
+}
+
+@for (f of files(); track f.item.ref.id) {
+  @if (f.url) {
+    <a class="mr-attachments__file" [href]="f.url" [attr.download]="f.item.ref.name">
+      <svg mrIcon name="file" [size]="18" />
+      <span class="mr-attachments__file-meta">
+        <strong>{{ f.item.ref.name }}</strong>
+        <small>{{ f.meta }}</small>
+      </span>
+    </a>
+  } @else if (f.item.status === 'on-demand') {
+    <button
+      type="button"
+      class="mr-attachments__file"
+      (click)="onFetch(f.item)"
+    >
+      <svg mrIcon name="file" [size]="18" />
+      <span class="mr-attachments__file-meta">
+        <strong>{{ f.item.ref.name }}</strong>
+        <small>{{ f.meta }}</small>
+      </span>
+    </button>
+  } @else {
+    <span class="mr-attachments__file mr-attachments__file--waiting">
+      <svg mrIcon name="file" [size]="18" />
+      <span class="mr-attachments__file-meta">
+        <strong>{{ f.item.ref.name }}</strong>
+        <small>{{ f.meta }}</small>
+      </span>
+    </span>
+  }
+}

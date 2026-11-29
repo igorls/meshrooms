@@ -1,0 +1,82 @@
+:host {
+  display: block;
+}
+
+.mr-home-entry {
+  max-inline-size: 480px;
+  margin-block: var(--space-9);
+  margin-inline: auto;
+}
+
+.mr-home-entry__title {
+  font-size: var(--text-display);
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.mr-home-entry__subtitle,
+.mr-home-entry__hint {
+  line-height: 1.65;
+}
+
+.mr-home-entry__hint {
+  display: none;
+  font-size: var(--text-meta);
+}
+
+.mr-home-entry__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.mr-home-entry__create-disclosure {
+  margin-block-start: var(--space-6);
+}
+
+.mr-home-entry__create-body {
+  padding-block: var(--space-5);
+  padding-inline: var(--space-5);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-home-entry__section {
+  margin-block-start: var(--space-8);
+  padding-block-start: var(--space-7);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-home-entry__section-heading {
+  font-size: var(--text-title);
+  line-height: 1.5;
+  margin-block-end: var(--space-3);
+}
+
+.mr-home-entry__prefs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-4);
+  margin-block-start: var(--space-7);
+  padding-block-start: var(--space-6);
+  border-block-start: 1px solid var(--color-border);
+}
+
+@media (pointer: coarse) {
+  .mr-home-entry__desktop {
+    display: none;
+  }
+
+  /* "Scan its code with this phone's camera" only makes sense on a phone. */
+  .mr-home-entry__hint {
+    display: block;
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-home-entry {
+    margin-block: var(--space-7);
+  }
+}

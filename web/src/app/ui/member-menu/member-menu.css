@@ -1,0 +1,23 @@
+:host {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.mr-member-menu__trigger {
+  inline-size: 30px;
+  min-block-size: 30px;
+}
+
+.mr-member-menu__panel {
+  min-inline-size: 148px;
+}
+
+.mr-menu-entry--danger {
+  color: var(--color-error-text);
+}
+
+.mr-menu-entry--danger.mr-menu-entry--active,
+.mr-menu-entry--danger:hover:not(:disabled) {
+  background: var(--color-error-bg);
+}

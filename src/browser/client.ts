@@ -1,3 +1,4 @@
+import { domainError, type DomainErrorCode } from './errors';
 import { parseRetryAfter } from './pacer';
 import { browserProtocol, PROTOCOL_VERSION as WIRE_PROTOCOL_VERSION, UPGRADE_REQUIRED, type Command, type RoomStatus, type SignedCommand } from './protocol';
 import { identity, sign } from './storage';
@@ -64,7 +65,7 @@ export class BrowserApi {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new Error('Cannot reach the room service. Your action can be retried.');
+      throw domainError('room-service-unreachable', 'Cannot reach the room service. Your action can be retried.');
     }
     // A proxy (Nginx rate limit, gateway error) can answer with HTML instead of JSON; keep the status so callers still back off.
     let result: (RoomStatus & { error?: string; code?: string }) | undefined;
@@ -77,11 +78,17 @@ export class BrowserApi {
         : response.status === 426
           ? 'This Meshrooms client is out of date. Reload to upgrade.'
           : 'The room service rejected this action.';
-      const code = typeof result?.code === 'string' ? result.code : response.status === 426 ? UPGRADE_REQUIRED : undefined;
+      const code = typeof result?.code === 'string'
+        ? result.code
+        : response.status === 426
+          ? UPGRADE_REQUIRED
+          : response.status === 429
+            ? ('rate-limited' satisfies DomainErrorCode)
+            : ('room-service-rejected' satisfies DomainErrorCode);
       const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
       throw Object.assign(new Error(result?.error || fallback), { status: response.status, code, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
     }
-    if (!result || typeof result !== 'object') throw new Error('The room service returned an unexpected response.');
+    if (!result || typeof result !== 'object') throw domainError('room-service-unexpected-response', 'The room service returned an unexpected response.');
     return result;
   }
 }

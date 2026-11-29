@@ -20,9 +20,11 @@ import {
   isValidVfsCommitId,
   VFS_DOC_HARD_LIMIT_BYTES,
   VFS_DOC_SOFT_LIMIT_BYTES,
+  VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES,
   VFS_MAX_COUNTER_JUMP,
   VFS_MAX_DEL_RUN_LEN,
   VFS_MAX_FRONTIER_MAP,
+  VFS_MAX_LAMPORT,
   VFS_MAX_LAMPORT_JUMP,
   VFS_MAX_PENDING_OPS_GLOBAL,
   VFS_MAX_PENDING_OPS_PER_MEMBER,
@@ -47,6 +49,7 @@ export const FUGUEMAX_MAX_SUBOPS = VFS_OP_MAX_SUBOPS;
 export const FUGUEMAX_MAX_OP_PLAINTEXT_BYTES = VFS_OP_MAX_PLAINTEXT_BYTES;
 export const FUGUEMAX_MAX_COUNTER_JUMP = VFS_MAX_COUNTER_JUMP;
 export const FUGUEMAX_MAX_SEQ_JUMP = VFS_MAX_SEQ_JUMP;
+export const FUGUEMAX_MAX_LAMPORT = VFS_MAX_LAMPORT;
 export const FUGUEMAX_MAX_LAMPORT_JUMP = VFS_MAX_LAMPORT_JUMP;
 export const FUGUEMAX_MAX_DEL_RUN_LEN = VFS_MAX_DEL_RUN_LEN;
 export const FUGUEMAX_MAX_APPLIED_OPS = VFS_OP_COMPACTION_CEILING;
@@ -140,8 +143,32 @@ export interface FugueDocOptions {
   maxLamportJump?: number;
   maxDelRunLen?: number;
   maxAppliedOps?: number;
+  /** Automatically compact covered op history when `appliedOps.size >= maxAppliedOps` (default `true`). */
+  autoCompact?: boolean;
   maxEquivocationsPerDevice?: number;
   now?: () => number;
+}
+
+export interface FugueApplyOptions {
+  /** Current wall-clock timestamp in ms (defaults to `doc.now()`). */
+  nowMs?: number;
+  /** Room-wide highest known Lamport clock (prevents false rejections on new/idle docs after room lamport > 10,000). */
+  roomLamport?: number;
+  /** Room-wide highest known seq for `op.deviceId` (prevents false rejections on new/idle docs after room seq > 50,000). */
+  roomSeq?: number;
+  /**
+   * Historical catch-up replay mode (anti-entropy / storage hydration). Relaxes relative forward
+   * `seq` and `lamport` jump checks against incomplete local baselines while still enforcing
+   * absolute protocol bounds (`VFS_MAX_SEQ`, `VFS_MAX_LAMPORT`), per-doc `counterStart` jump,
+   * causal cones, and size limits.
+   */
+  catchUpMode?: boolean;
+  /**
+   * Optional per-call plaintext op JSON byte ceiling override (default `doc.maxOpPlaintextBytes` = 9 KiB,
+   * strictly clamped `<= Math.max(doc.maxOpPlaintextBytes, VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES)` = 12 KiB)
+   * for hydrating legacy persisted records.
+   */
+  maxOpPlaintextBytes?: number;
 }
 
 export interface FugueAppliedOpRecord {
@@ -152,7 +179,27 @@ export interface FugueAppliedOpRecord {
 
 export interface FugueRejectedPendingOp {
   readonly opHash: string;
+  readonly opId?: string;
+  readonly deviceId?: string;
+  readonly seq?: number;
+  readonly memberId?: string;
   readonly error: Error;
+}
+
+export interface FugueExpiredPendingOp {
+  readonly opId: string;
+  readonly opHash: string;
+  readonly deviceId: string;
+  readonly seq: number;
+  readonly memberId: string;
+}
+
+export interface FugueValidateResult {
+  readonly valid: true;
+  readonly duplicate: boolean;
+  readonly wouldBuffer: boolean;
+  readonly opHash: string;
+  readonly equivocationDetected: boolean;
 }
 
 export interface FugueApplyResult {
@@ -162,7 +209,11 @@ export interface FugueApplyResult {
   readonly opHash: string;
   readonly drained: string[];
   readonly rejectedPending: FugueRejectedPendingOp[];
+  readonly expiredOpIds: string[];
+  readonly expiredPending: FugueExpiredPendingOp[];
+  readonly rebuildDroppedOps: FugueExpiredPendingOp[];
   readonly equivocationDetected: boolean;
+  readonly compacted: boolean;
 }
 
 export interface FugueMaterializedState {
@@ -189,6 +240,7 @@ export interface FugueCheckpoint {
   readonly v: 1;
   readonly roomId?: string;
   readonly nodeId?: string;
+  readonly hasCheckpointBase?: boolean;
   readonly frontier: string[];
   readonly frontierRev: string;
   readonly nextCounters: Record<string, number>;
@@ -404,7 +456,7 @@ interface FugueRun {
   readonly deviceId: string;
   readonly counterStart: number;
   len: number;
-  readonly seq: number;
+  seq: number;
   readonly opHash: string;
   deleted: boolean;
   codePoints: string[] | null;
@@ -494,6 +546,24 @@ interface PendingOpEntry {
   readonly opHash: string;
   readonly memberId: string;
   readonly insertedAt: number;
+  readonly roomLamport?: number;
+  readonly roomSeq?: number;
+  readonly catchUpMode?: boolean;
+}
+
+interface NormalizedApplyOptions {
+  readonly nowMs: number;
+  readonly roomLamport?: number;
+  readonly roomSeq?: number;
+  readonly catchUpMode: boolean;
+  readonly maxOpPlaintextBytes: number;
+}
+
+interface ReadyOpPlan {
+  readonly overlappingRuns: FugueRun[];
+  readonly isEquivocation: boolean;
+  readonly minWinnerHash?: string;
+  readonly needsCompaction: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +585,7 @@ export class FugueMaxDoc {
   readonly maxLamportJump: number;
   readonly maxDelRunLen: number;
   readonly maxAppliedOps: number;
+  readonly autoCompact: boolean;
   readonly maxEquivocationsPerDevice: number;
 
   private readonly now: () => number;
@@ -545,7 +616,11 @@ export class FugueMaxDoc {
   private checkpointMaxLamport = 0;
   private applyCounter = 0;
   private visibleBytes = 0;
+  private visibleLength = 0;
   private tombstonedBytes = 0;
+  private _compactionCount = 0;
+  private tailVisibleRun: FugueRun | null = null;
+  private rightmostTreeRun: FugueRun | null = null;
 
   constructor(options: FugueDocOptions = {}) {
     if (options.roomId !== undefined) {
@@ -574,6 +649,7 @@ export class FugueMaxDoc {
     this.maxLamportJump = options.maxLamportJump ?? FUGUEMAX_MAX_LAMPORT_JUMP;
     this.maxDelRunLen = options.maxDelRunLen ?? FUGUEMAX_MAX_DEL_RUN_LEN;
     this.maxAppliedOps = options.maxAppliedOps ?? FUGUEMAX_MAX_APPLIED_OPS;
+    this.autoCompact = options.autoCompact ?? true;
     this.maxEquivocationsPerDevice = options.maxEquivocationsPerDevice ?? FUGUEMAX_MAX_EQUIVOCATIONS_PER_DEVICE;
     this.now = options.now ?? (() => Date.now());
     this.recordFrontier([]);
@@ -607,6 +683,7 @@ export class FugueMaxDoc {
       maxLamportJump: this.maxLamportJump,
       maxDelRunLen: this.maxDelRunLen,
       maxAppliedOps: this.maxAppliedOps,
+      autoCompact: this.autoCompact,
       maxEquivocationsPerDevice: this.maxEquivocationsPerDevice,
       now: this.now,
     };
@@ -730,30 +807,134 @@ export class FugueMaxDoc {
     return this.appliedOps.size;
   }
 
-  /** Evicts any pending causal ops whose buffered age reached `pendingOpTtlMs`. */
-  pruneExpiredPendingOps(nowMs: number = this.now()): number {
-    if (this.pendingOps.size === 0) return 0;
-    let evicted = 0;
-    for (const [hash, entry] of this.pendingOps) {
-      if (nowMs - entry.insertedAt >= this.pendingOpTtlMs) {
-        this.deletePendingEntry(hash, entry.memberId);
-        evicted++;
-      }
-    }
-    return evicted;
+  /** Total number of CRDT runs (visible + tombstoned) currently stored in the tree. */
+  runCount(): number {
+    let total = 0;
+    for (const runs of this.runsByDevice.values()) total += runs.length;
+    return total;
+  }
+
+  /** Number of compactions executed on this document instance. */
+  compactionCount(): number {
+    return this._compactionCount;
   }
 
   /**
-   * Compacts the retained in-memory `appliedOps` log into a compact checkpoint base,
-   * reclaiming op-log memory before hitting `VFS_OP_COMPACTION_CEILING` (20,000 ops).
+   * Returns `true` when this document has a compacted checkpoint base (either from calling
+   * `compact()` in-process or from restoring a compacted checkpoint across restarts).
+   */
+  hasCheckpointBase(): boolean {
+    return this.checkpointBase !== null;
+  }
+
+  /** Highest Lamport clock observed on any applied op in this document. */
+  currentMaxLamport(): number {
+    return this.maxLamport;
+  }
+
+  /** Highest seq observed for `deviceId` in this document (`0` if none). */
+  maxSeqFor(deviceId: string): number {
+    return this.maxSeqByDevice.get(deviceId) ?? 0;
+  }
+
+  /**
+   * Evicts expired pending causal ops (`nowMs - insertedAt >= pendingOpTtlMs`) and returns full
+   * metadata records so callers can purge them from dedupe/seen caches and allow clean re-application.
+   */
+  pruneExpiredPendingDetails(nowMs: number = this.now()): FugueExpiredPendingOp[] {
+    if (this.pendingOps.size === 0) return [];
+    const expired: FugueExpiredPendingOp[] = [];
+    for (const [hash, entry] of this.pendingOps) {
+      if (nowMs - entry.insertedAt >= this.pendingOpTtlMs) {
+        this.deletePendingEntry(hash, entry.memberId);
+        expired.push({
+          opId: entry.op.opId,
+          opHash: entry.opHash,
+          deviceId: entry.op.deviceId,
+          seq: entry.op.seq,
+          memberId: entry.memberId,
+        });
+      }
+    }
+    return expired;
+  }
+
+  /**
+   * Evicts expired pending causal ops (`nowMs - insertedAt >= pendingOpTtlMs`) and returns their
+   * `opId`s so callers can remove them from seen/applied sets and re-apply them if re-fetched later.
+   */
+  pruneExpiredPending(nowMs: number = this.now()): string[] {
+    return this.pruneExpiredPendingDetails(nowMs).map((e) => e.opId);
+  }
+
+  /** Evicts any pending causal ops whose buffered age reached `pendingOpTtlMs`, returning the eviction count. */
+  pruneExpiredPendingOps(nowMs: number = this.now()): number {
+    return this.pruneExpiredPendingDetails(nowMs).length;
+  }
+
+  /**
+   * Coalesces contiguous, structurally isomorphic adjacent runs per device in O(runs).
+   * When `allowCrossOp` is `true` (used exclusively during `compact()` as all ops move into
+   * `checkpointBaseKnownSet`), adjacent sequential runs across compacted ops also merge cleanly.
+   */
+  private coalesceRuns(allowCrossOp: boolean): number {
+    let mergedCount = 0;
+    for (const runs of this.runsByDevice.values()) {
+      if (runs.length < 2) continue;
+      let write = 0;
+      for (let read = 1; read < runs.length; read++) {
+        const a = runs[write]!;
+        const b = runs[read]!;
+        const canMerge =
+          a.counterStart + a.len === b.counterStart &&
+          a.deleted === b.deleted &&
+          b.parent === a &&
+          b.side === 'R' &&
+          a.rightChildren.length === 1 &&
+          a.rightChildren[0] === b &&
+          b.leftChildren.length === 0 &&
+          fugueIdEquals(a.rightOrigin, b.rightOrigin) &&
+          (allowCrossOp || a.opHash === b.opHash);
+        if (canMerge) {
+          a.len += b.len;
+          if (b.seq > a.seq) a.seq = b.seq;
+          if (!a.deleted && a.codePoints && b.codePoints) {
+            for (let j = 0; j < b.codePoints.length; j++) {
+              a.codePoints.push(b.codePoints[j]!);
+            }
+          }
+          a.rightChildren = b.rightChildren;
+          for (let j = 0; j < a.rightChildren.length; j++) {
+            a.rightChildren[j]!.parent = a;
+          }
+          mergedCount++;
+        } else {
+          write++;
+          runs[write] = b;
+        }
+      }
+      runs.length = write + 1;
+    }
+    if (mergedCount > 0) {
+      this.tailVisibleRun = null;
+      this.rightmostTreeRun = null;
+    }
+    return mergedCount;
+  }
+
+  /**
+   * Compacts the retained in-memory `appliedOps` log into a compact checkpoint base and coalesces
+   * contiguous runs, reclaiming op-log and tree memory so docs never lock at `maxAppliedOps` (20,000).
    */
   compact(): FugueCheckpoint {
+    this.coalesceRuns(true);
     const cp = this.exportCheckpoint({ includeOpLog: false });
     this.appliedOps.clear();
     this.equivocationProofsByWinner.clear();
     this.checkpointBase = cp;
     this.checkpointBaseKnownSet = new Set(cp.knownOpHashes);
     this.checkpointMaxLamport = Math.max(this.checkpointMaxLamport, this.maxLamport);
+    this._compactionCount++;
     return cp;
   }
 
@@ -764,6 +945,7 @@ export class FugueMaxDoc {
     cloned.checkpointBase = this.checkpointBase;
     cloned.checkpointBaseKnownSet = new Set(this.checkpointBaseKnownSet);
     cloned.checkpointMaxLamport = this.checkpointMaxLamport;
+    cloned._compactionCount = this._compactionCount;
     for (const rec of this.getAppliedOps()) {
       cloned.appliedOps.set(rec.opHash, {
         op: cloneOp(rec.op),
@@ -785,6 +967,73 @@ export class FugueMaxDoc {
   // Local Editing Helpers (code-point indexed)
   // -------------------------------------------------------------------------
 
+  private findLastVisibleElement(): { run: FugueRun; offset: number } | null {
+    if (this.visibleLength === 0) return null;
+    if (
+      this.tailVisibleRun !== null &&
+      !this.tailVisibleRun.deleted &&
+      this.tailVisibleRun.rightChildren.length === 0
+    ) {
+      return { run: this.tailVisibleRun, offset: this.tailVisibleRun.len - 1 };
+    }
+    const stack: Array<{ run: FugueRun; stage: 0 | 1 }> = [];
+    for (let i = 0; i < this.rootRightChildren.length; i++) {
+      stack.push({ run: this.rootRightChildren[i]!, stage: 0 });
+    }
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      const { run, stage } = frame;
+      if (stage === 0) {
+        stack.push({ run, stage: 1 });
+        for (let i = 0; i < run.rightChildren.length; i++) {
+          stack.push({ run: run.rightChildren[i]!, stage: 0 });
+        }
+      } else {
+        if (!run.deleted && run.len > 0) {
+          this.tailVisibleRun = run;
+          return { run, offset: run.len - 1 };
+        }
+        for (let i = 0; i < run.leftChildren.length; i++) {
+          stack.push({ run: run.leftChildren[i]!, stage: 0 });
+        }
+      }
+    }
+    return null;
+  }
+
+  private findVisibleElementAt(targetIndex: number): { run: FugueRun; offset: number } | null {
+    if (targetIndex < 0 || targetIndex >= this.visibleLength) return null;
+    if (targetIndex === this.visibleLength - 1) {
+      return this.findLastVisibleElement();
+    }
+    let seen = 0;
+    const stack: Array<{ run: FugueRun; stage: 0 | 1 }> = [];
+    for (let i = this.rootRightChildren.length - 1; i >= 0; i--) {
+      stack.push({ run: this.rootRightChildren[i]!, stage: 0 });
+    }
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      const { run, stage } = frame;
+      if (stage === 0) {
+        stack.push({ run, stage: 1 });
+        for (let i = run.leftChildren.length - 1; i >= 0; i--) {
+          stack.push({ run: run.leftChildren[i]!, stage: 0 });
+        }
+      } else {
+        if (!run.deleted && run.len > 0) {
+          if (seen + run.len > targetIndex) {
+            return { run, offset: targetIndex - seen };
+          }
+          seen += run.len;
+        }
+        for (let i = run.rightChildren.length - 1; i >= 0; i--) {
+          stack.push({ run: run.rightChildren[i]!, stage: 0 });
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Computes a FugueMax `ins` sub-op inserting `text` at visible code-point
    * index `index` (`0 <= index <= visibleLength`) WITHOUT mutating the doc.
@@ -794,11 +1043,10 @@ export class FugueMaxDoc {
     if (cps.length === 0) {
       throw new VfsInvalidOpError('empty-insert', 'Insert text must be non-empty.');
     }
-    const visible = this.visibleElements();
-    if (!Number.isInteger(index) || index < 0 || index > visible.length) {
+    if (!Number.isInteger(index) || index < 0 || index > this.visibleLength) {
       throw new VfsInvalidOpError(
         'index-out-of-bounds',
-        `Insert index ${index} out of bounds [0..${visible.length}].`,
+        `Insert index ${index} out of bounds [0..${this.visibleLength}].`,
       );
     }
 
@@ -811,17 +1059,19 @@ export class FugueMaxDoc {
       return { t: 'ins', parent: targetId, side: 'L', rightOrigin: targetId, text };
     }
 
-    const leftElem = visible[index - 1]!;
-    const leftRun = this.findRun(leftElem.deviceId, leftElem.counter);
-    if (!leftRun) {
+    const found = this.findVisibleElementAt(index - 1);
+    if (!found) {
       throw new VfsInvalidOpError('missing-left-origin', 'Internal error: left origin missing.');
     }
+    const { run: leftRun, offset } = found;
+    const leftCounter = leftRun.counterStart + offset;
+    const leftId: FugueId = [leftRun.deviceId, leftCounter];
 
-    const isEndOfRun = leftElem.counter === leftRun.counterStart + leftRun.len - 1;
+    const isEndOfRun = offset === leftRun.len - 1;
     if (!isEndOfRun) {
       // Next element in tree is the very next character inside the same run ->
       // leftOrigin already has an implicit right child, so attach as 'L' child of (deviceId, counter + 1).
-      const nextInRun: FugueId = [leftRun.deviceId, leftElem.counter + 1];
+      const nextInRun: FugueId = [leftRun.deviceId, leftCounter + 1];
       return { t: 'ins', parent: nextInRun, side: 'L', rightOrigin: nextInRun, text };
     }
 
@@ -829,7 +1079,7 @@ export class FugueMaxDoc {
       const rightOrigin = this.nextIdInTreeAfterRun(leftRun);
       return {
         t: 'ins',
-        parent: leftElem.id,
+        parent: leftId,
         side: 'R',
         rightOrigin,
         text,
@@ -873,18 +1123,28 @@ export class FugueMaxDoc {
   /**
    * Creates AND applies a local insert op at visible code-point index `index`.
    */
-  localInsert(index: number, text: string, meta: FugueLocalOpMeta): { op: VfsDocOpBody; opHash: string } {
+  localInsert(
+    index: number,
+    text: string,
+    meta: FugueLocalOpMeta,
+    applyOpts?: FugueApplyOptions,
+  ): { op: VfsDocOpBody; opHash: string } {
     const sub = this.planInsertAt(index, text);
-    return this.commitLocalSubOps([sub], meta);
+    return this.commitLocalSubOps([sub], meta, applyOpts);
   }
 
   /**
    * Creates AND applies a local delete op removing `length` visible code points
    * starting at visible code-point index `index`.
    */
-  localDelete(index: number, length: number, meta: FugueLocalOpMeta): { op: VfsDocOpBody; opHash: string } {
+  localDelete(
+    index: number,
+    length: number,
+    meta: FugueLocalOpMeta,
+    applyOpts?: FugueApplyOptions,
+  ): { op: VfsDocOpBody; opHash: string } {
     const sub = this.planDeleteAt(index, length);
-    return this.commitLocalSubOps([sub], meta);
+    return this.commitLocalSubOps([sub], meta, applyOpts);
   }
 
   /**
@@ -895,6 +1155,7 @@ export class FugueMaxDoc {
     deleteLen: number,
     insertText: string,
     meta: FugueLocalOpMeta,
+    applyOpts?: FugueApplyOptions,
   ): { op: VfsDocOpBody; opHash: string } {
     const subs: FugueSubOp[] = [];
     if (deleteLen > 0) {
@@ -905,13 +1166,13 @@ export class FugueMaxDoc {
       if (subs.length > 0) {
         const scratch = this.clone();
         const delOp = this.buildLocalOp(subs, meta);
-        scratch.applyOp(delOp);
+        scratch.applyOp(delOp, undefined, applyOpts);
         subs.push(scratch.planInsertAt(index, insertText));
       } else {
         subs.push(this.planInsertAt(index, insertText));
       }
     }
-    return this.commitLocalSubOps(subs, meta);
+    return this.commitLocalSubOps(subs, meta, applyOpts);
   }
 
   /** Builds a `VfsDocOpBody` from sub-ops using current frontier and device counter. */
@@ -937,33 +1198,51 @@ export class FugueMaxDoc {
     };
   }
 
-  private commitLocalSubOps(subOps: FugueSubOp[], meta: FugueLocalOpMeta): { op: VfsDocOpBody; opHash: string } {
+  private commitLocalSubOps(
+    subOps: FugueSubOp[],
+    meta: FugueLocalOpMeta,
+    applyOpts?: FugueApplyOptions,
+  ): { op: VfsDocOpBody; opHash: string } {
     const op = this.buildLocalOp(subOps, meta);
     const opHash = computeDocOpHash(op);
-    this.applyOp(op, opHash);
+    this.applyOp(op, opHash, applyOpts);
     return { op, opHash };
   }
 
   // -------------------------------------------------------------------------
-  // Remote / General Op Application
+  // Remote / General Op Validation & Application
   // -------------------------------------------------------------------------
 
-  /**
-   * Applies a `VfsDocOpBody` (idempotent on duplicate `docOpHash`, causally
-   * buffered with per-member cap & TTL if `parents` have not arrived yet,
-   * deterministic and anti-amplification bounded on counter equivocation).
-   *
-   * ALWAYS computes `computeDocOpHash(op)` and rejects with `VFS_INVALID_OP` if
-   * `explicitOpHash` is provided and differs from the canonical body hash.
-   */
-  applyOp(op: VfsDocOpBody, explicitOpHash?: string, nowMs?: number): FugueApplyResult {
-    this.validateOpShape(op);
+  private normalizeApplyOptions(nowMsOrOptions?: number | FugueApplyOptions): NormalizedApplyOptions {
+    if (typeof nowMsOrOptions === 'number') {
+      return { nowMs: nowMsOrOptions, catchUpMode: false, maxOpPlaintextBytes: this.maxOpPlaintextBytes };
+    }
+    if (!nowMsOrOptions) {
+      return { nowMs: this.now(), catchUpMode: false, maxOpPlaintextBytes: this.maxOpPlaintextBytes };
+    }
+    const maxAllowed = Math.max(this.maxOpPlaintextBytes, VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES);
+    const override = nowMsOrOptions.maxOpPlaintextBytes;
+    const maxOpPlaintextBytes =
+      typeof override === 'number' && Number.isSafeInteger(override) && override > 0
+        ? Math.min(override, maxAllowed)
+        : this.maxOpPlaintextBytes;
+    return {
+      nowMs: nowMsOrOptions.nowMs ?? this.now(),
+      roomLamport: nowMsOrOptions.roomLamport,
+      roomSeq: nowMsOrOptions.roomSeq,
+      catchUpMode: Boolean(nowMsOrOptions.catchUpMode),
+      maxOpPlaintextBytes,
+    };
+  }
+
+  private validateAndHashOp(op: VfsDocOpBody, explicitOpHash?: string, maxOpPlaintextBytes = this.maxOpPlaintextBytes): string {
+    this.validateOpShape(op, maxOpPlaintextBytes);
     const opJson = canonicalJson(op);
     const opJsonBytes = utf8ByteLength(opJson);
-    if (opJsonBytes > this.maxOpPlaintextBytes) {
+    if (opJsonBytes > maxOpPlaintextBytes) {
       throw new VfsInvalidOpError(
         'op-too-large',
-        `Op canonical JSON (${opJsonBytes} bytes) exceeds limit (${this.maxOpPlaintextBytes} bytes).`,
+        `Op canonical JSON (${opJsonBytes} bytes) exceeds limit (${maxOpPlaintextBytes} bytes).`,
       );
     }
     const opHash = sha256Hex(opJson);
@@ -973,6 +1252,90 @@ export class FugueMaxDoc {
         `Explicit opHash "${explicitOpHash}" does not match computed docOpHash "${opHash}".`,
       );
     }
+    return opHash;
+  }
+
+  /**
+   * Validates a `VfsDocOpBody` IN-PLACE without cloning or mutating the document.
+   * Performs the exact same structural, hash, jump-bound, causal-cone, size-limit, pending-cap,
+   * and equivocation-cap checks as `applyOp()`, throwing `VfsInvalidOpError` / `VfsSizeLimitError`
+   * if invalid so callers (such as `engine.ts`) can validate before durable persistence in O(1).
+   */
+  validateOp(
+    op: VfsDocOpBody,
+    explicitOpHash?: string,
+    nowMsOrOptions?: number | FugueApplyOptions,
+  ): FugueValidateResult {
+    const opts = this.normalizeApplyOptions(nowMsOrOptions);
+    const opHash = this.validateAndHashOp(op, explicitOpHash, opts.maxOpPlaintextBytes);
+    if (this.knownOpHashes.has(opHash)) {
+      return {
+        valid: true,
+        duplicate: true,
+        wouldBuffer: false,
+        opHash,
+        equivocationDetected: false,
+      };
+    }
+
+    if (!this.areParentsReady(op)) {
+      if (!this.pendingOps.has(opHash)) {
+        // Count non-expired pending ops without mutating `this.pendingOps`.
+        let activeTotal = 0;
+        let activeForMember = 0;
+        for (const entry of this.pendingOps.values()) {
+          if (opts.nowMs - entry.insertedAt >= this.pendingOpTtlMs) continue;
+          activeTotal++;
+          if (entry.memberId === op.memberId) activeForMember++;
+        }
+        if (activeForMember >= this.maxPendingOpsPerMember) {
+          throw new VfsInvalidOpError(
+            'pending-member-overflow',
+            `Member "${op.memberId}" pending causal op buffer reached limit (${this.maxPendingOpsPerMember}).`,
+          );
+        }
+        if (activeTotal >= this.maxPendingOps) {
+          throw new VfsInvalidOpError(
+            'pending-overflow',
+            `Pending causal op buffer reached limit (${this.maxPendingOps}).`,
+          );
+        }
+      }
+      return {
+        valid: true,
+        duplicate: false,
+        wouldBuffer: true,
+        opHash,
+        equivocationDetected: false,
+      };
+    }
+
+    const plan = this.validateReadyOp(op, opHash, opts);
+    return {
+      valid: true,
+      duplicate: false,
+      wouldBuffer: false,
+      opHash,
+      equivocationDetected: plan.isEquivocation,
+    };
+  }
+
+  /**
+   * Applies a `VfsDocOpBody` (idempotent on duplicate `docOpHash`, causally
+   * buffered with per-member cap & TTL if `parents` have not arrived yet,
+   * deterministic and anti-amplification bounded on counter equivocation,
+   * and auto-compacting at `maxAppliedOps` when `autoCompact` is enabled).
+   *
+   * ALWAYS computes `computeDocOpHash(op)` and rejects with `VFS_INVALID_OP` if
+   * `explicitOpHash` is provided and differs from the canonical body hash.
+   */
+  applyOp(
+    op: VfsDocOpBody,
+    explicitOpHash?: string,
+    nowMsOrOptions?: number | FugueApplyOptions,
+  ): FugueApplyResult {
+    const opts = this.normalizeApplyOptions(nowMsOrOptions);
+    const opHash = this.validateAndHashOp(op, explicitOpHash, opts.maxOpPlaintextBytes);
 
     if (this.knownOpHashes.has(opHash)) {
       return {
@@ -982,12 +1345,16 @@ export class FugueMaxDoc {
         opHash,
         drained: [],
         rejectedPending: [],
+        expiredOpIds: [],
+        expiredPending: [],
+        rebuildDroppedOps: [],
         equivocationDetected: false,
+        compacted: false,
       };
     }
 
-    const now = nowMs ?? this.now();
-    this.pruneExpiredPendingOps(now);
+    const expiredPending = this.pruneExpiredPendingDetails(opts.nowMs);
+    const expiredOpIds = expiredPending.map((e) => e.opId);
 
     if (!this.areParentsReady(op)) {
       if (!this.pendingOps.has(opHash)) {
@@ -1008,7 +1375,10 @@ export class FugueMaxDoc {
           op: cloneOp(op),
           opHash,
           memberId: op.memberId,
-          insertedAt: now,
+          insertedAt: opts.nowMs,
+          ...(opts.roomLamport !== undefined ? { roomLamport: opts.roomLamport } : {}),
+          ...(opts.roomSeq !== undefined ? { roomSeq: opts.roomSeq } : {}),
+          ...(opts.catchUpMode ? { catchUpMode: true } : {}),
         });
         this.pendingCountByMember.set(op.memberId, memberPending + 1);
       }
@@ -1019,14 +1389,20 @@ export class FugueMaxDoc {
         opHash,
         drained: [],
         rejectedPending: [],
+        expiredOpIds,
+        expiredPending,
+        rebuildDroppedOps: [],
         equivocationDetected: false,
+        compacted: false,
       };
     }
 
-    const eq = this.applyReadyOp(cloneOp(op), opHash);
+    const first = this.applyReadyOp(cloneOp(op), opHash, opts);
     const drained: string[] = [];
     const rejectedPending: FugueRejectedPendingOp[] = [];
-    let anyEq = eq;
+    const rebuildDroppedOps: FugueExpiredPendingOp[] = [...first.rebuildDroppedOps];
+    let anyEq = first.equivocation;
+    let anyCompacted = first.compacted;
 
     // Drain any buffered ops whose parents are now satisfied. Isolate each
     // drained op so one invalid buffered op is safely discarded without
@@ -1044,13 +1420,36 @@ export class FugueMaxDoc {
         try {
           // Re-verify roomId/nodeId binding in case doc bound on the parent op
           this.assertDocBinding(entry.op);
-          const drEq = this.applyReadyOp(entry.op, entry.opHash);
-          anyEq = anyEq || drEq;
+          const mergedRoomLamport =
+            entry.roomLamport !== undefined || opts.roomLamport !== undefined
+              ? Math.max(entry.roomLamport ?? 0, opts.roomLamport ?? 0)
+              : undefined;
+          const mergedRoomSeq =
+            entry.op.deviceId === op.deviceId && (entry.roomSeq !== undefined || opts.roomSeq !== undefined)
+              ? Math.max(entry.roomSeq ?? 0, opts.roomSeq ?? 0)
+              : entry.roomSeq;
+          const drainOpts: NormalizedApplyOptions = {
+            nowMs: opts.nowMs,
+            ...(mergedRoomLamport !== undefined ? { roomLamport: mergedRoomLamport } : {}),
+            ...(mergedRoomSeq !== undefined ? { roomSeq: mergedRoomSeq } : {}),
+            catchUpMode: Boolean(entry.catchUpMode || opts.catchUpMode),
+            maxOpPlaintextBytes: opts.maxOpPlaintextBytes,
+          };
+          const dr = this.applyReadyOp(entry.op, entry.opHash, drainOpts);
+          anyEq = anyEq || dr.equivocation;
+          anyCompacted = anyCompacted || dr.compacted;
+          if (dr.rebuildDroppedOps.length > 0) {
+            rebuildDroppedOps.push(...dr.rebuildDroppedOps);
+          }
           drained.push(entry.opHash);
           progressed = true;
         } catch (err) {
           rejectedPending.push({
             opHash: entry.opHash,
+            opId: entry.op.opId,
+            deviceId: entry.op.deviceId,
+            seq: entry.op.seq,
+            memberId: entry.memberId,
             error: err instanceof Error ? err : new Error(String(err)),
           });
         }
@@ -1064,7 +1463,11 @@ export class FugueMaxDoc {
       opHash,
       drained,
       rejectedPending,
+      expiredOpIds,
+      expiredPending,
+      rebuildDroppedOps,
       equivocationDetected: anyEq,
+      compacted: anyCompacted,
     };
   }
 
@@ -1093,7 +1496,7 @@ export class FugueMaxDoc {
     }
   }
 
-  private validateOpShape(op: VfsDocOpBody): void {
+  private validateOpShape(op: VfsDocOpBody, maxOpPlaintextBytes = this.maxOpPlaintextBytes): void {
     if (!op || op.kind !== 'vfs-doc-op' || op.v !== 1) {
       throw new VfsInvalidOpError('invalid-kind', 'Op must be a v1 vfs-doc-op.');
     }
@@ -1120,8 +1523,8 @@ export class FugueMaxDoc {
     if (!Number.isSafeInteger(op.seq) || op.seq < 1 || op.seq > VFS_MAX_SEQ) {
       throw new VfsInvalidOpError('invalid-seq', `Op seq must be an integer in 1..${VFS_MAX_SEQ}.`);
     }
-    if (!Number.isSafeInteger(op.lamport) || op.lamport < 1) {
-      throw new VfsInvalidOpError('invalid-lamport', 'Op lamport must be a positive safe integer.');
+    if (!Number.isSafeInteger(op.lamport) || op.lamport < 1 || op.lamport > VFS_MAX_LAMPORT) {
+      throw new VfsInvalidOpError('invalid-lamport', `Op lamport must be an integer in 1..${VFS_MAX_LAMPORT}.`);
     }
     if (!Number.isSafeInteger(op.at) || op.at <= 0) {
       throw new VfsInvalidOpError('invalid-timestamp', 'Op timestamp must be a positive safe integer.');
@@ -1171,10 +1574,10 @@ export class FugueMaxDoc {
           throw new VfsInvalidOpError('empty-insert', 'Insert sub-op must have non-empty text.');
         }
         totalInsBytes += utf8ByteLength(sub.text);
-        if (totalInsBytes > this.maxOpPlaintextBytes) {
+        if (totalInsBytes > maxOpPlaintextBytes) {
           throw new VfsInvalidOpError(
             'op-too-large',
-            `Op inserted bytes (${totalInsBytes}) exceed limit (${this.maxOpPlaintextBytes} bytes).`,
+            `Op inserted bytes (${totalInsBytes}) exceed limit (${maxOpPlaintextBytes} bytes).`,
           );
         }
         totalIns += cps.length;
@@ -1201,7 +1604,7 @@ export class FugueMaxDoc {
           throw new VfsInvalidOpError('invalid-del-runs', 'Delete sub-op runs must be an array.');
         }
         totalDelRuns += sub.runs.length;
-        if (totalDelRuns > this.maxOpPlaintextBytes) {
+        if (totalDelRuns > maxOpPlaintextBytes) {
           throw new VfsInvalidOpError('op-too-large', 'Op delete runs exceed plaintext size ceiling.');
         }
         for (const r of sub.runs) {
@@ -1369,16 +1772,19 @@ export class FugueMaxDoc {
     }
   }
 
-  private applyReadyOp(op: VfsDocOpBody, opHash: string): boolean {
-    if (this.appliedOps.size >= this.maxAppliedOps) {
+  private validateReadyOp(op: VfsDocOpBody, opHash: string, opts: NormalizedApplyOptions): ReadyOpPlan {
+    const needsCompaction = this.appliedOps.size >= this.maxAppliedOps;
+    if (needsCompaction && !this.autoCompact) {
       throw new VfsInvalidOpError(
         'compaction-ceiling-exceeded',
         `Applied op log reached compaction ceiling (${this.maxAppliedOps}); compact before applying more ops.`,
       );
     }
 
-    // Enforce anti-DoS counter, seq, and order-independent lamport jump bounds
+    // Enforce anti-DoS per-doc counter jump, and room-wide seq/lamport jump bounds
     // AFTER causal parents are ready (so valid out-of-order ops buffer cleanly).
+    // IMPORTANT (R2-B1): NEVER skip lamport or seq jump bounds in `catchUpMode`, or a single
+    // `lamport = 1e9` op inside a `vfs-ops` page could freeze the entire room's Lamport clock!
     const expectedNext = this.nextCounters.get(op.deviceId) ?? 0;
     if (op.counterStart > expectedNext + this.maxCounterJump) {
       throw new VfsInvalidOpError(
@@ -1386,23 +1792,38 @@ export class FugueMaxDoc {
         `Op counterStart ${op.counterStart} exceeds allowed jump (${this.maxCounterJump}) above ${expectedNext}.`,
       );
     }
-    const prevSeq = this.maxSeqByDevice.get(op.deviceId) ?? 0;
-    if (op.seq > prevSeq + this.maxSeqJump) {
+
+    const docPrevSeq = this.maxSeqByDevice.get(op.deviceId) ?? 0;
+    const roomSeq =
+      typeof opts.roomSeq === 'number' && Number.isSafeInteger(opts.roomSeq) && opts.roomSeq >= 0
+        ? opts.roomSeq
+        : 0;
+    const seqBaseline = Math.max(docPrevSeq, roomSeq);
+    if (op.seq > seqBaseline + this.maxSeqJump) {
       throw new VfsInvalidOpError(
         'seq-jump-exceeded',
-        `Op seq ${op.seq} exceeds allowed jump (${this.maxSeqJump}) above ${prevSeq}.`,
+        `Op seq ${op.seq} exceeds allowed jump (${this.maxSeqJump}) above ${seqBaseline}.`,
       );
     }
+
     let parentMaxLamport = 0;
     for (const p of op.parents) {
       const parentRec = this.appliedOps.get(p);
       const pLamport = parentRec ? parentRec.op.lamport : this.checkpointMaxLamport;
       if (pLamport > parentMaxLamport) parentMaxLamport = pLamport;
     }
-    if (op.lamport > parentMaxLamport + this.maxLamportJump) {
+    const roomLamport =
+      typeof opts.roomLamport === 'number' && Number.isSafeInteger(opts.roomLamport) && opts.roomLamport >= 0
+        ? opts.roomLamport
+        : 0;
+    const lamportBaseline =
+      op.parents.length > 0
+        ? Math.max(parentMaxLamport, this.maxLamport, roomLamport)
+        : Math.max(this.maxLamport, roomLamport);
+    if (op.lamport > lamportBaseline + this.maxLamportJump) {
       throw new VfsInvalidOpError(
         'lamport-jump-exceeded',
-        `Op lamport ${op.lamport} exceeds allowed jump (${this.maxLamportJump}) above parent max ${parentMaxLamport}.`,
+        `Op lamport ${op.lamport} exceeds allowed jump (${this.maxLamportJump}) above baseline ${lamportBaseline}.`,
       );
     }
 
@@ -1411,14 +1832,19 @@ export class FugueMaxDoc {
       throw new VfsSizeLimitError(projectedDelta, this.hardLimitBytes);
     }
 
-    // Order-independent causal cone validation for BOTH inserts and deletes.
-    const parentCone = this.causalCone(op.parents);
+    // O(1) fast path: when `op.parents` matches the current frontier, every run in the tree is
+    // already in the causal cone — avoiding an O(n) DAG traversal on every sequential op!
+    const atCurrentFrontier = this.isCurrentFrontier(op.parents);
+    let parentCone: ReadonlySet<string> | undefined;
     let hasCompactedAncestor = false;
-    if (this.checkpointBase !== null && this.checkpointBase.opLog === undefined) {
-      for (const h of parentCone) {
-        if (!this.appliedOps.has(h) && this.checkpointBaseKnownSet.has(h)) {
-          hasCompactedAncestor = true;
-          break;
+    if (!atCurrentFrontier) {
+      parentCone = this.causalCone(op.parents);
+      if (this.checkpointBase !== null && this.checkpointBase.opLog === undefined) {
+        for (const h of parentCone) {
+          if (!this.appliedOps.has(h) && this.checkpointBaseKnownSet.has(h)) {
+            hasCompactedAncestor = true;
+            break;
+          }
         }
       }
     }
@@ -1433,7 +1859,7 @@ export class FugueMaxDoc {
     // against `materializeAt(op.parents)` so concurrent edits never cause order-dependent
     // acceptance/rejection divergence across peers!
     if (projectedDelta > 0) {
-      if (this.isCurrentFrontier(op.parents) && !isEquivocation) {
+      if (atCurrentFrontier && !isEquivocation) {
         if (this.visibleBytes + projectedDelta > this.hardLimitBytes) {
           const exactBytes = this.measurePostApplyBytes(op, opHash);
           if (exactBytes > this.hardLimitBytes) {
@@ -1448,8 +1874,9 @@ export class FugueMaxDoc {
       }
     }
 
+    let minWinnerHash: string | undefined;
     if (isEquivocation) {
-      let minWinnerHash = overlappingRuns[0]!.opHash;
+      minWinnerHash = overlappingRuns[0]!.opHash;
       for (let i = 1; i < overlappingRuns.length; i++) {
         const h = overlappingRuns[i]!.opHash;
         if (h < minWinnerHash) minWinnerHash = h;
@@ -1459,9 +1886,6 @@ export class FugueMaxDoc {
       const devEqCount = this.equivocationCountByDevice.get(op.deviceId) ?? 0;
 
       if (opHash > minWinnerHash) {
-        // Incoming equivocating op LOSES to already-applied lower-hash winner.
-        // Keep at most 1 equivocation proof per winning range; reject spam in O(1)
-        // with ZERO clone, ZERO rebuild, and ZERO memory amplification!
         if (existingProof !== undefined) {
           throw new VfsInvalidOpError(
             'equivocation-limit-exceeded',
@@ -1474,34 +1898,72 @@ export class FugueMaxDoc {
             `Device "${op.deviceId}" exceeded per-device equivocation cap (${this.maxEquivocationsPerDevice}).`,
           );
         }
-        this.equivocationProofsByWinner.set(minWinnerHash, opHash);
-        this.equivocationCountByDevice.set(op.deviceId, devEqCount + 1);
-        this.recordAppliedMeta(op, opHash);
-        return true;
-      }
-
-      // Incoming equivocating op has strictly LOWER opHash -> NEW winner.
-      if (devEqCount >= this.maxEquivocationsPerDevice) {
+      } else if (devEqCount >= this.maxEquivocationsPerDevice) {
         throw new VfsInvalidOpError(
           'equivocation-limit-exceeded',
           `Device "${op.deviceId}" exceeded per-device equivocation cap (${this.maxEquivocationsPerDevice}).`,
         );
       }
+    }
 
+    return {
+      overlappingRuns,
+      isEquivocation,
+      minWinnerHash,
+      needsCompaction,
+    };
+  }
+
+  private applyReadyOp(
+    op: VfsDocOpBody,
+    opHash: string,
+    opts: NormalizedApplyOptions,
+  ): { equivocation: boolean; compacted: boolean; rebuildDroppedOps: FugueExpiredPendingOp[] } {
+    const plan = this.validateReadyOp(op, opHash, opts);
+    let compacted = false;
+
+    if (plan.isEquivocation) {
+      const minWinnerHash = plan.minWinnerHash!;
+      const devEqCount = this.equivocationCountByDevice.get(op.deviceId) ?? 0;
+
+      if (opHash > minWinnerHash) {
+        // Incoming equivocating op LOSES to already-applied lower-hash winner.
+        // Keep at most 1 equivocation proof per winning range; reject spam in O(1)
+        // with ZERO clone, ZERO rebuild, and ZERO memory amplification!
+        if (plan.needsCompaction) {
+          this.compact();
+          compacted = true;
+        }
+        this.equivocationProofsByWinner.set(minWinnerHash, opHash);
+        this.equivocationCountByDevice.set(op.deviceId, devEqCount + 1);
+        this.recordAppliedMeta(op, opHash);
+        return { equivocation: true, compacted, rebuildDroppedOps: [] };
+      }
+
+      // Incoming equivocating op has strictly LOWER opHash -> NEW winner.
       // Single atomic rebuild on scratch clone, then O(1) state swap (avoids double rebuild!).
       const scratch = this.clone();
       scratch.recordAppliedMeta(op, opHash);
-      scratch.rebuildTreeDeterministic();
+      const rebuildDroppedOps = scratch.rebuildTreeDeterministic();
       this.commitRebuiltStateFrom(scratch);
       this.equivocationProofsByWinner.delete(minWinnerHash);
       this.equivocationProofsByWinner.set(opHash, minWinnerHash);
       this.equivocationCountByDevice.set(op.deviceId, devEqCount + 1);
-      return true;
+      if (this.autoCompact && this.appliedOps.size >= this.maxAppliedOps) {
+        this.compact();
+        compacted = true;
+      }
+      return { equivocation: true, compacted, rebuildDroppedOps };
+    }
+
+    if (plan.needsCompaction) {
+      this.compact();
+      compacted = true;
     }
 
     this.applySubOpsUnchecked(op, opHash);
     this.recordAppliedMeta(op, opHash);
-    return false;
+    return { equivocation: false, compacted, rebuildDroppedOps: [] };
   }
 
   private commitRebuiltStateFrom(scratch: FugueMaxDoc): void {
@@ -1516,7 +1978,10 @@ export class FugueMaxDoc {
     this.frontierMap = scratch.frontierMap;
     this.applyCounter = scratch.applyCounter;
     this.visibleBytes = scratch.visibleBytes;
+    this.visibleLength = scratch.visibleLength;
     this.tombstonedBytes = scratch.tombstonedBytes;
+    this.tailVisibleRun = null;
+    this.rightmostTreeRun = null;
     this._roomId = scratch._roomId;
     this._nodeId = scratch._nodeId;
   }
@@ -1639,6 +2104,33 @@ export class FugueMaxDoc {
         this.insertRunIntoDeviceIndex(run);
         this.attachChildRun(parentRun, run);
         this.visibleBytes += utf8ByteLength(sub.text);
+        this.visibleLength += len;
+        if (this.tailVisibleRun !== null) {
+          if (parentRun === this.tailVisibleRun && run.side === 'R' && parentRun.rightChildren.length === 1) {
+            this.tailVisibleRun = run;
+          } else {
+            this.tailVisibleRun = null;
+          }
+        } else if (
+          parentRun === null &&
+          this.rootRightChildren.length === 1 &&
+          this.rootRightChildren[0] === run
+        ) {
+          this.tailVisibleRun = run;
+        }
+        if (this.rightmostTreeRun !== null) {
+          if (parentRun === this.rightmostTreeRun && run.side === 'R' && parentRun.rightChildren.length === 1) {
+            this.rightmostTreeRun = run;
+          } else {
+            this.rightmostTreeRun = null;
+          }
+        } else if (
+          parentRun === null &&
+          this.rootRightChildren.length === 1 &&
+          this.rootRightChildren[0] === run
+        ) {
+          this.rightmostTreeRun = run;
+        }
         cursorCounter += len;
       } else {
         for (const [targetDevice, startCounter, delLen] of sub.runs) {
@@ -1653,30 +2145,162 @@ export class FugueMaxDoc {
     }
   }
 
+  private validateRebuildSubOpReferences(
+    op: VfsDocOpBody,
+    parentWinnerMask: bigint,
+    winnerBitByOp: ReadonlyMap<string, bigint>,
+    hasCompactedAncestor: boolean,
+  ): void {
+    let cursorCounter = op.counterStart;
+    const intraStart = op.counterStart;
+
+    const isRunValidInRebuild = (run: FugueRun): boolean => {
+      const wBit = winnerBitByOp.get(run.opHash);
+      if (wBit === undefined) return true;
+      if ((parentWinnerMask & wBit) !== 0n) return true;
+      if (hasCompactedAncestor && this.checkpointBaseKnownSet.has(run.opHash)) return true;
+      return false;
+    };
+
+    const idAccessible = (id: FugueId): boolean => {
+      if (id[0] === op.deviceId && id[1] >= intraStart && id[1] < cursorCounter) {
+        return true;
+      }
+      const run = this.findRun(id[0], id[1]);
+      if (!run) return false;
+      return isRunValidInRebuild(run);
+    };
+
+    for (const sub of op.ops) {
+      if (sub.t === 'ins') {
+        const cps = validateTextScalars(sub.text);
+        if (sub.parent !== null && !idAccessible(sub.parent)) {
+          throw new VfsInvalidOpError(
+            'missing-parent',
+            `Referenced parent ${fugueIdKey(sub.parent)} not found in op.parents causal cone.`,
+          );
+        }
+        if (sub.side === 'L') {
+          if (sub.rightOrigin !== undefined && sub.rightOrigin !== null && !fugueIdEquals(sub.rightOrigin, sub.parent)) {
+            throw new VfsInvalidOpError(
+              'invalid-left-right-origin',
+              'Insert sub-op with side "L" must have rightOrigin equal to parent.',
+            );
+          }
+        } else if (sub.rightOrigin !== undefined && sub.rightOrigin !== null && !idAccessible(sub.rightOrigin)) {
+          throw new VfsInvalidOpError(
+            'missing-right-origin',
+            `Referenced rightOrigin ${fugueIdKey(sub.rightOrigin)} not found in op.parents causal cone.`,
+          );
+        }
+        cursorCounter += cps.length;
+      } else {
+        for (const [targetDevice, startCounter, delLen] of sub.runs) {
+          let cursor = startCounter;
+          const end = startCounter + delLen;
+          while (cursor < end) {
+            if (targetDevice === op.deviceId && cursor >= intraStart && cursor < cursorCounter) {
+              cursor = Math.min(end, cursorCounter);
+              continue;
+            }
+            const run = this.findRun(targetDevice, cursor);
+            if (!run || !isRunValidInRebuild(run)) {
+              throw new VfsInvalidOpError(
+                'delete-outside-causal-cone',
+                `Delete target ${targetDevice}:${cursor} is outside op.parents causal cone.`,
+              );
+            }
+            cursor = Math.min(end, run.counterStart + run.len);
+          }
+        }
+      }
+    }
+  }
+
   /**
    * Rebuilds the CRDT tree deterministically across all applied ops in O(n log n),
-   * resolving any `(deviceId, counter)` equivocation in favor of the lowest `opHash`.
+   * resolving any `(deviceId, counter)` equivocation in favor of the lowest `opHash` AND
+   * validating every retained op incrementally in topological order (O(1) per op via
+   * equivocation-winner bitmask propagation — bit-for-bit identical to full causal-cone checks
+   * without O(n²) per-op DAG walks!). Returns the exact list of dropped ops so callers can purge
+   * them from durable stores and frontier indexes.
    */
-  private rebuildTreeDeterministic(): void {
+  private rebuildTreeDeterministic(): FugueExpiredPendingOp[] {
     const allOps = [...this.appliedOps.values()];
     // Order topologically with deterministic opHash tie-breaking.
     const ordered = this.topologicalSortOps(allOps);
 
-    // Reset tree state (re-hydrating from checkpointBase if present).
+    // Reset tree & derived metadata state (re-hydrating from checkpointBase if present).
     this.rootRightChildren = [];
     this.runsByDevice.clear();
     this.nextCounters.clear();
+    this.maxSeqByDevice.clear();
+    this.maxLamport = 0;
     this.visibleBytes = 0;
+    this.visibleLength = 0;
     this.tombstonedBytes = 0;
+    this.tailVisibleRun = null;
+    this.rightmostTreeRun = null;
+
+    type ClaimedInterval = [start: number, end: number, ownerOpHash: string];
+    const claimed = new Map<string, ClaimedInterval[]>();
+    const equivocationWinners = new Set<string>();
+
+    const claimInterval = (deviceId: string, start: number, end: number, ownerOpHash: string): boolean => {
+      let intervals = claimed.get(deviceId);
+      if (!intervals) {
+        intervals = [];
+        claimed.set(deviceId, intervals);
+      }
+      let lo = 0;
+      let hi = intervals.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (intervals[mid]![0] < start) lo = mid + 1;
+        else hi = mid;
+      }
+      let overlapped = false;
+      const scanStart = Math.max(0, lo - 1);
+      for (let i = scanStart; i < intervals.length; i++) {
+        const iv = intervals[i]!;
+        if (iv[0] >= end) break;
+        if (iv[1] > start) {
+          overlapped = true;
+          equivocationWinners.add(iv[2]);
+        }
+      }
+      if (overlapped) return false;
+      intervals.splice(lo, 0, [start, end, ownerOpHash]);
+      return true;
+    };
 
     if (this.checkpointBase) {
       this.hydrateTreeFromCheckpointRuns(this.checkpointBase);
+      if (this.checkpointBase.maxSeqByDevice) {
+        for (const [dev, seq] of Object.entries(this.checkpointBase.maxSeqByDevice)) {
+          if (Number.isSafeInteger(seq) && seq >= 0) {
+            const prev = this.maxSeqByDevice.get(dev) ?? 0;
+            if (seq > prev) this.maxSeqByDevice.set(dev, seq);
+          }
+        }
+      }
+      if (
+        typeof this.checkpointBase.maxLamport === 'number' &&
+        Number.isSafeInteger(this.checkpointBase.maxLamport) &&
+        this.checkpointBase.maxLamport >= 0
+      ) {
+        this.maxLamport = Math.max(this.maxLamport, this.checkpointBase.maxLamport);
+      }
+      for (const [dev, runs] of this.runsByDevice) {
+        for (const run of runs) {
+          claimInterval(dev, run.counterStart, run.counterStart + run.len, run.opHash);
+        }
+      }
     }
 
     // Track claimed counter intervals per device (sorted by start for O(log n) overlap checks);
     // iterate in ascending opHash order so lowest opHash always wins.
     const sortedByHash = [...ordered].sort((a, b) => (a.opHash < b.opHash ? -1 : a.opHash > b.opHash ? 1 : 0));
-    const claimed = new Map<string, Array<[number, number]>>();
     const suppressedInsertOps = new Set<string>();
 
     for (const rec of sortedByHash) {
@@ -1685,40 +2309,121 @@ export class FugueMaxDoc {
         if (sub.t === 'ins') insLen += Array.from(sub.text).length;
       }
       if (insLen === 0) continue;
-      const start = rec.op.counterStart;
-      const end = start + insLen;
-      let intervals = claimed.get(rec.op.deviceId);
-      if (!intervals) {
-        intervals = [];
-        claimed.set(rec.op.deviceId, intervals);
-      }
-      // Binary search for insertion point by interval start
-      let lo = 0;
-      let hi = intervals.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (intervals[mid]![0] < start) lo = mid + 1;
-        else hi = mid;
-      }
-      const overlapsPrev = lo > 0 && intervals[lo - 1]![1] > start;
-      const overlapsNext = lo < intervals.length && intervals[lo]![0] < end;
-      if (overlapsPrev || overlapsNext) {
+      if (!claimInterval(rec.op.deviceId, rec.op.counterStart, rec.op.counterStart + insLen, rec.opHash)) {
         suppressedInsertOps.add(rec.opHash);
-      } else {
-        intervals.splice(lo, 0, [start, end]);
       }
     }
 
+    // Assign a compact BigInt bit to each equivocation winner whose counter ownership changed.
+    // Every non-equivocating op in `this.appliedOps` already passed causal-cone validation when
+    // accepted, so checking parent survival + winner-bit membership is O(1) per op and bit-for-bit
+    // equivalent to a full per-op `causalConeOver` traversal!
+    const winnerBitByOp = new Map<string, bigint>();
+    let bitIdx = 0n;
+    for (const w of equivocationWinners) {
+      winnerBitByOp.set(w, 1n << bitIdx);
+      bitIdx += 1n;
+    }
+
+    const retainedApplied = new Map<string, FugueAppliedOpRecord>();
+    const droppedOps = new Set<string>();
+    const droppedDetails: FugueExpiredPendingOp[] = [];
+    const winnerMaskByOp = new Map<string, bigint>();
+    const compactedAncByOp = new Map<string, boolean>();
+    const isCompactedBase = this.checkpointBase !== null && this.checkpointBase.opLog === undefined;
+    let orderCounter = 0;
+
+    const recordDropped = (rec: FugueAppliedOpRecord): void => {
+      droppedOps.add(rec.opHash);
+      droppedDetails.push({
+        opId: rec.op.opId,
+        opHash: rec.opHash,
+        deviceId: rec.op.deviceId,
+        seq: rec.op.seq,
+        memberId: rec.op.memberId,
+      });
+    };
+
     for (const rec of ordered) {
-      if (suppressedInsertOps.has(rec.opHash)) continue;
-      try {
-        this.validateSubOpReferences(rec.op);
-      } catch {
-        // Dangling reference to a suppressed equivocating loser: skip deterministically.
+      let parentsOk = true;
+      let parentWinnerMask = 0n;
+      let hasCompactedAncestor = false;
+      for (const p of rec.op.parents) {
+        if (droppedOps.has(p)) {
+          parentsOk = false;
+          break;
+        }
+        if (retainedApplied.has(p)) {
+          parentWinnerMask |= winnerMaskByOp.get(p) ?? 0n;
+          if (compactedAncByOp.get(p)) hasCompactedAncestor = true;
+        } else if (this.checkpointBaseKnownSet.has(p)) {
+          if (isCompactedBase) hasCompactedAncestor = true;
+        } else {
+          parentsOk = false;
+          break;
+        }
+      }
+      if (!parentsOk) {
+        recordDropped(rec);
         continue;
       }
+
+      if (suppressedInsertOps.has(rec.opHash)) {
+        // Validate the suppressed equivocation loser against its own causal cone (matching
+        // the loser-arrives-after-winner acceptance path) and retain metadata without applying runs.
+        try {
+          this.validateRebuildSubOpReferences(rec.op, parentWinnerMask, winnerBitByOp, hasCompactedAncestor);
+        } catch {
+          recordDropped(rec);
+          continue;
+        }
+        retainedApplied.set(rec.opHash, { op: rec.op, opHash: rec.opHash, order: orderCounter++ });
+        winnerMaskByOp.set(rec.opHash, parentWinnerMask);
+        compactedAncByOp.set(rec.opHash, hasCompactedAncestor);
+        continue;
+      }
+
+      const expectedNext = this.nextCounters.get(rec.op.deviceId) ?? 0;
+      if (rec.op.counterStart > expectedNext + this.maxCounterJump) {
+        recordDropped(rec);
+        continue;
+      }
+
+      try {
+        this.validateRebuildSubOpReferences(rec.op, parentWinnerMask, winnerBitByOp, hasCompactedAncestor);
+      } catch {
+        // Dangling or out-of-cone reference after equivocation resolution: drop deterministically.
+        recordDropped(rec);
+        continue;
+      }
+
       this.applySubOpsUnchecked(rec.op, rec.opHash);
+      retainedApplied.set(rec.opHash, { op: rec.op, opHash: rec.opHash, order: orderCounter++ });
+      const selfBit = winnerBitByOp.get(rec.opHash) ?? 0n;
+      winnerMaskByOp.set(rec.opHash, parentWinnerMask | selfBit);
+      compactedAncByOp.set(rec.opHash, hasCompactedAncestor);
     }
+
+    // Recompute appliedOps, knownOpHashes, frontierSet, maxSeqByDevice, and maxLamport cleanly.
+    this.appliedOps = retainedApplied;
+    this.applyCounter = orderCounter;
+    this.knownOpHashes = new Set<string>(this.checkpointBaseKnownSet);
+    this.frontierSet = new Set<string>(this.checkpointBase ? this.checkpointBase.frontier : []);
+
+    for (const rec of retainedApplied.values()) {
+      this.knownOpHashes.add(rec.opHash);
+      this.frontierSet.add(rec.opHash);
+      const prevSeq = this.maxSeqByDevice.get(rec.op.deviceId) ?? 0;
+      if (rec.op.seq > prevSeq) this.maxSeqByDevice.set(rec.op.deviceId, rec.op.seq);
+      if (rec.op.lamport > this.maxLamport) this.maxLamport = rec.op.lamport;
+    }
+    for (const rec of retainedApplied.values()) {
+      for (const p of rec.op.parents) {
+        this.frontierSet.delete(p);
+      }
+    }
+    this.recordFrontier(this.frontier());
+    return droppedDetails;
   }
 
   // -------------------------------------------------------------------------
@@ -1798,6 +2503,13 @@ export class FugueMaxDoc {
     run.codePoints = run.deleted ? null : run.codePoints!.slice(0, offset);
     run.rightChildren = [rightRun];
 
+    if (this.tailVisibleRun === run) {
+      this.tailVisibleRun = rightRun;
+    }
+    if (this.rightmostTreeRun === run) {
+      this.rightmostTreeRun = rightRun;
+    }
+
     this.insertRunIntoDeviceIndex(rightRun);
     return rightRun;
   }
@@ -1828,10 +2540,17 @@ export class FugueMaxDoc {
     while (cursor < end) {
       const run = this.findRun(deviceId, cursor);
       if (!run) {
-        // Skip unknown range safely (idempotent / partial range)
+        // Skip unknown range safely (idempotent / partial range) in O(log n) via binary search.
         const runs = this.runsByDevice.get(deviceId);
-        if (!runs) break;
-        const nextRun = runs.find((r) => r.counterStart > cursor && r.counterStart < end);
+        if (!runs || runs.length === 0) break;
+        let lo = 0;
+        let hi = runs.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (runs[mid]!.counterStart <= cursor) lo = mid + 1;
+          else hi = mid;
+        }
+        const nextRun = lo < runs.length && runs[lo]!.counterStart < end ? runs[lo]! : undefined;
         if (!nextRun) break;
         cursor = nextRun.counterStart;
         continue;
@@ -1861,9 +2580,11 @@ export class FugueMaxDoc {
           removedBytes += utf8ByteLength(target.codePoints[i]!);
         }
         this.visibleBytes -= removedBytes;
+        this.visibleLength -= target.len;
         this.tombstonedBytes += removedBytes;
         target.deleted = true;
         target.codePoints = null;
+        this.tailVisibleRun = null;
       }
 
       cursor = delEnd;
@@ -1998,6 +2719,9 @@ export class FugueMaxDoc {
    * `run.rightChildren.length === 0`.
    */
   private nextIdInTreeAfterRun(run: FugueRun): FugueId | null {
+    if (run === this.rightmostTreeRun && run.rightChildren.length === 0) {
+      return null;
+    }
     let cur: FugueRun = run;
     while (true) {
       const parent = cur.parent;
@@ -2007,6 +2731,9 @@ export class FugueMaxDoc {
         if (idx >= 0 && idx + 1 < this.rootRightChildren.length) {
           const nextSib = this.leftmostDescendant(this.rootRightChildren[idx + 1]!);
           return [nextSib.deviceId, nextSib.counterStart];
+        }
+        if (run.rightChildren.length === 0) {
+          this.rightmostTreeRun = run;
         }
         return null; // END
       }
@@ -2162,7 +2889,12 @@ export class FugueMaxDoc {
 
     const ordered = this.topologicalSortOps(opsToReplay);
     for (const rec of ordered) {
-      replayDoc.applyOp(rec.op, rec.opHash);
+      replayDoc.applyOp(rec.op, rec.opHash, {
+        roomLamport: rec.op.lamport,
+        roomSeq: rec.op.seq,
+        catchUpMode: true,
+        maxOpPlaintextBytes: VFS_LEGACY_OP_MAX_PLAINTEXT_BYTES,
+      });
     }
 
     return {
@@ -2233,8 +2965,8 @@ export class FugueMaxDoc {
     // rightOrigin dependencies appear before any run referencing them.
     const allRuns: FugueRun[] = [];
     const queue: FugueRun[] = [...this.rootRightChildren];
-    while (queue.length > 0) {
-      const run = queue.shift()!;
+    for (let qHead = 0; qHead < queue.length; qHead++) {
+      const run = queue[qHead]!;
       allRuns.push(run);
       for (const ch of run.leftChildren) queue.push(ch);
       for (const ch of run.rightChildren) queue.push(ch);
@@ -2272,10 +3004,12 @@ export class FugueMaxDoc {
       frontierMapEntries.push([rev, [...f]] as const);
     }
 
+    const includeOpLog = Boolean(options.includeOpLog) && this.checkpointBase === null;
     const checkpoint: FugueCheckpoint = {
       v: 1,
       ...(this._roomId !== undefined ? { roomId: this._roomId } : {}),
       ...(this._nodeId !== undefined ? { nodeId: this._nodeId } : {}),
+      ...(this.checkpointBase !== null ? { hasCheckpointBase: true } : {}),
       frontier,
       frontierRev: computeFrontierRev(frontier),
       nextCounters,
@@ -2285,7 +3019,7 @@ export class FugueMaxDoc {
       knownOpHashes: [...this.knownOpHashes].sort(),
       frontierMap: frontierMapEntries,
       runs: runTuples,
-      ...(options.includeOpLog
+      ...(includeOpLog
         ? {
             opLog: this.getAppliedOps().map((rec) => ({
               op: cloneOp(rec.op),
@@ -2336,8 +3070,8 @@ export class FugueMaxDoc {
     ready.sort();
 
     const result: FugueRun[] = [];
-    while (ready.length > 0) {
-      const k = ready.shift()!;
+    for (let rHead = 0; rHead < ready.length; rHead++) {
+      const k = ready[rHead]!;
       result.push(byKey.get(k)!);
       const kids = dependents.get(k);
       if (kids) {
@@ -2424,7 +3158,7 @@ export class FugueMaxDoc {
     }
     doc.recordFrontier(doc.frontier());
 
-    if (checkpoint.opLog) {
+    if (checkpoint.opLog && !checkpoint.hasCheckpointBase) {
       for (const entry of checkpoint.opLog) {
         doc.assertDocBinding(entry.op);
         const computed = computeDocOpHash(entry.op);
@@ -2444,7 +3178,9 @@ export class FugueMaxDoc {
         if (entry.op.lamport > doc.maxLamport) doc.maxLamport = entry.op.lamport;
       }
     } else {
-      doc.checkpointBase = checkpoint;
+      const baseCp: FugueCheckpoint =
+        checkpoint.opLog !== undefined ? { ...checkpoint, opLog: undefined } : checkpoint;
+      doc.checkpointBase = baseCp;
       doc.checkpointBaseKnownSet = new Set(checkpoint.knownOpHashes);
     }
 
@@ -2502,6 +3238,7 @@ export class FugueMaxDoc {
       this.attachChildRun(parentRun, run);
       if (!deleted && textOrNull !== null) {
         this.visibleBytes += utf8ByteLength(textOrNull);
+        this.visibleLength += len;
       }
 
       const prevNext = this.nextCounters.get(deviceId) ?? 0;

@@ -1,7 +1,7 @@
 import { assignmentWakes, authorWakes, mentionedIds, wakes, type Task } from '../collab';
 import type { Message, Participant } from '../room';
 import { COMPACT_AT, MAX_TASK_OPS, capLiveTasks, compactBoard, foldBoard, mayAddTask, syncChunks, taskBody, validTaskBody, withinRevisionJump, type TaskBody, type TaskChange, type TaskPacket } from './board';
-import { signerOf, verify, type BrowserDevice, type MessageVisibility, type RoomStatus } from './protocol';
+import { deviceId as deriveDeviceId, signerOf, verify, type BrowserDevice, type FormerDevice, type MessageVisibility, type RoomStatus } from './protocol';
 import { BrowserApi } from './client';
 import {
   COMPACT_DECISIONS_AT, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionChunks, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody,
@@ -18,19 +18,20 @@ import { FenceError, StorageError, decryptWithEncKey, identity, isPlainObject, r
 import { isActivityPacket, receiveActivity, validActivityPacket, type ActivityRecord } from './activity';
 import { awaitingDelivery, MAX_STORED_MESSAGES, windowHistory } from './history';
 import {
-  buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
+  analyzeHistory, buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
   historyChunks, isHistoryHavePacket, isHistoryPacket, MAX_HISTORY_ROUND_TIMEOUTS, MAX_HISTORY_ROUNDS,
   maxSeqByDevice, maxSeqForDevice, mayServeMessage, mergeHistoryMessages, messageKey, nextAuthorSeq,
   PeerRateLimiter, RELAY_HISTORY_RETRY_MS, selectHistoryEntries, validAudienceUntil, validMessageSeq,
-  validMessageVisibility, withinSeqJump, type HistoryCursor, type HistoryHavePacket, type HistoryPacket,
+  validMessageVisibility, withinSeqJump, type HistoryAnalysis, type HistoryCursor, type HistoryHavePacket, type HistoryPacket,
 } from './history-sync';
+import { domainError } from './errors';
 import {
-  FILE_CHANNEL_LABEL, IncomingGate, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, Resync, SYNC_REQUEST, SendQueue,
-  answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isLiveOpenPeer, isSyncRequest, sdpIceUfrag,
+  CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, IncomingGate, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, Resync, SYNC_REQUEST, SendQueue,
+  answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isLiveOpenPeer, isSyncRequest, isUnknownOuterPacketKind, sdpIceUfrag,
   type PeerHealthState, type SyncRequest,
 } from './pacer';
-import { QuotaDrops, ReceiveQuota, type QuotaKind } from './quota';
+import { QuotaDrops, ReceiveQuota, VFS_SERVE_BURST_UNITS, VFS_SERVE_UNITS_PER_MINUTE, VfsServeCostLimiter, type QuotaKind } from './quota';
 import {
   canonicalJson, hashRosterBody, parseHostPin, signRoster, verifyEncBinding, verifyRoster,
   type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry, type RosterBody, type RosterEntry, type SignedRoster,
@@ -45,13 +46,18 @@ import {
   vfsPacketRelayLane,
   type VfsHavePacket, type VfsOpsPacket, type VfsPacket,
 } from './vfs/wire';
-import { VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from './vfs/pacing';
+import { paddedRelayWireBytes, VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from './vfs/pacing';
 import { VfsUnauthorizedError, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from './vfs/engine';
+import { loadReadPosition, mentionable, mentionsMember } from './unread';
+import { validateThreadFields, type SendThreadOptions } from './work-threads';
 
-/** `replyTo`, `attachments`, `visibility`, `seq` and `audienceUntil` are optional so browsers from before them keep verifying and storing these packets. */
+export type { SendThreadOptions };
+
+/** `replyTo`, `attachments`, `visibility`, `seq`, `audienceUntil`, `threadId` and `surface` are optional so older browsers keep verifying and storing these packets. */
 type MessageBody = {
   kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number;
   replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number;
+  threadId?: string; surface?: string;
 };
 const isId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
@@ -81,6 +87,8 @@ export function roomViewOf(status: Pick<RoomStatus, 'members' | 'settings' | 'cl
       ...(collidingCopy ? { collidingCopy: true as const } : {}),
       ...(retracted ? { deleted: true } : {}),
       ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+      ...(body.threadId ? { threadId: body.threadId } : {}),
+      ...(body.surface ? { surface: body.surface } : {}),
       ...(mentions.length ? { mentions } : {}),
     };
   });
@@ -96,8 +104,16 @@ type Peer = {
   iceKey?: string; remoteUfrag?: string;
   sent: Map<string, number>; queue?: SendQueue; resync: Resync;
 };
-/** An unconfirmed message is sent to a peer again after this long. */
+/** An unconfirmed message is sent to a WebRTC peer again after this long. */
 const RESEND_MS = 5000;
+/** Relay resends back off per message & target: 5 s -> 30 s -> 5 min (C17). */
+export const RELAY_RESEND_BACKOFF_MS = [5_000, 30_000, 300_000] as const;
+/** Unanswered WebRTC offers back off per remote device session so relay-only peers don't loop `POST /api/lobby`. */
+export const WEBRTC_OFFER_BACKOFF_MS = [30_000, 120_000, 300_000, 600_000] as const;
+/** Buffered write interval for lite background rooms. */
+export const LITE_BUFFER_FLUSH_MS = 10_000;
+/** How long an active peer file pull keeps WebRTC open in lite background mode when idle. */
+const FILE_PULL_GRACE_MS = 30_000;
 /** Online hosts periodically re-sign the roster so cold cloud senders have fresh host-authenticated membership. */
 export const ROSTER_REFRESH_MS = 5 * 60_000;
 /** A file of this room as this browser sees it: a blob URL once verified and stored, else how fetching goes. */
@@ -106,13 +122,25 @@ export type FileView = { url?: string; type?: string; transfer?: TransferState }
 type FileIndex = Record<string, { size: number; type: string }>;
 /** Out-of-order reactions whose message hasn't arrived within this window are evicted as stale. */
 export const PENDING_REACTION_TTL_MS = 5 * 60_000;
-/** Per-peer serve budget for inbound `vfs-have` anti-entropy probes. */
-const VFS_SERVE_PER_MINUTE = 60;
-const VFS_SERVE_BURST = 24;
+/** Max concurrent out-of-transaction `vfs-have` serve tasks across all peers (B1). */
+const VFS_SERVE_MAX_CONCURRENT = 4;
 /** Bounded outbound relay backlog for VFS frames paused by `VfsRelayBudget` or chat priority. */
 const VFS_RELAY_QUEUE_MAX = 128;
 /** Minimum interval between periodic relay `vfs-have` probes to the same peer. */
 const VFS_RELAY_RETRY_MS = 15_000;
+/** Bounded cooldown before retrying a paused relay-only peer so it never stalls at `nextRetryAt = Infinity` (M1). */
+const VFS_PAUSED_RETRY_BASE_MS = 30_000;
+const VFS_PAUSED_RETRY_MAX_MS = 120_000;
+/** TTL for matching inbound `vfs-ops` pages against outbound `vfs-have` probes (R2-B1). */
+const VFS_PENDING_HAVE_TTL_MS = 60_000;
+
+/**
+ * Estimates post-padding sealed `RelayEnvelope` wire bytes for `VfsRelayBudget` accounting (M4),
+ * delegating to `paddedRelayWireBytes` in `src/browser/vfs/pacing.ts` as the single source of truth.
+ */
+export function estimatePaddedRelayWireBytes(packet: unknown, recipientCount = 1): number {
+  return paddedRelayWireBytes(utf8Bytes(JSON.stringify(packet)).byteLength, recipientCount);
+}
 
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every(v => typeof v === 'string');
 const isAttachmentRefShape = (value: unknown): value is AttachmentRef =>
@@ -128,6 +156,7 @@ function isSavedMessage(value: unknown, roomId: string): value is SavedMessage {
   if (b.replyTo !== undefined && typeof b.replyTo !== 'string') return false;
   if (b.attachments !== undefined && (!Array.isArray(b.attachments) || !b.attachments.every(isAttachmentRefShape))) return false;
   if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
+  if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
   if (value.receivedAt !== undefined && (typeof value.receivedAt !== 'number' || !Number.isFinite(value.receivedAt))) return false;
   if (value.replicated !== undefined && value.replicated !== true) return false;
   return isStringArray(value.targets) && isStringArray(value.receipts) && (value.retracted === undefined || value.retracted === true);
@@ -249,10 +278,54 @@ export class BrowserPeers {
   private statusWatch?: { session: string; epoch?: string; cursor: number };
   /** When this engine first tried to connect to each device session (`device:session`), for connecting(). */
   private firstOffer = new Map<string, number>();
+  /** Per `deviceId:session` backoff after unanswered WebRTC offers that never opened. */
+  private offerBackoff = new Map<string, { attempts: number; nextAt: number }>();
   private pushedStatus?: RoomStatus;
   private onPushedStatus?: () => void;
-  /** When each outbox message was last sent over the relay, to obey `RESEND_MS`. */
-  private relaySent = new Map<string, number>();
+  /** Per `(messageId, targetId)` relay resend tracking for 5 s -> 30 s -> 5 min backoff (C17). */
+  private relayTargetSent = new Map<string, { at: number; attempts: number }>();
+  /** Last known lobby session per remote device, to reset resend backoff when a target comes back online. */
+  private lastDeviceSessions = new Map<string, string | undefined>();
+  /** Cached `roomViewOf` + `computeRelayMeta` across resends/packets when history & wake context are unchanged (C17). */
+  private roomViewCache?: { key: string; view: ReturnType<typeof roomViewOf> };
+  private relayMetaCache = new Map<string, { wake?: string[]; hold?: true }>();
+  private messageContentEpoch = 0;
+  private historyAnalysisCache: { messages: readonly SavedMessage[]; analysis: HistoryAnalysis } | undefined;
+  private statusWakeEpoch = 0;
+  private lastStatusWakeSig = '';
+  /** Cached `verifyEncBinding` results keyed by `id|enc|encVersion|encSig|publicKey` and last roster signature (C18). */
+  private encBindingCache = new Map<string, boolean>();
+  private lastRosterCheck?: { rosterSig: string; devicesSig: string; removedSig: string; sameDevices: boolean };
+  private rosterCheckStats = { encVerify: 0, canonicalCompare: 0 };
+  /** Lite background room mode: no full history in memory, no object URLs, no history-have probes, buffered writes. */
+  private readonly lite: boolean;
+  private readonly bufferFlushMs: number;
+  private readonly onPageHide?: (listener: () => void) => () => void;
+  private removePageHide?: () => void;
+  private outbox: SavedMessage[] = [];
+  private knownMessageKeys = new Set<string>();
+  private knownAuthors = new Map<string, string>();
+  private maxSeqByDevice = new Map<string, number>();
+  private lastStoredMessageId?: string;
+  private liteFileRefs = new Map<string, Array<{ ref: AttachmentRef; packet: { body: MessageBody }; retracted?: true }>>();
+  private pendingUnreadBodies?: Array<{ id: string; memberId: string; text: string; replyTo?: string }>;
+  private liteUnreadIds = new Map<string, boolean>();
+  private liteUnreadCount = 0;
+  private liteMentionCount = 0;
+  private bufferedMessages: SavedMessage[] = [];
+  private bufferedReceiptUpdates = new Map<string, Set<string>>();
+  private bufferedRelayReplays: Array<{ from: string; id: string }> = [];
+  private bufferedRelayReplayKeys = new Set<string>();
+  private bufferedRelayCursors: number[] = [];
+  private bufferedOutgoingReceipts: Array<{ senderId: string; messageId: string; channel?: RTCDataChannel }> = [];
+  private bufferTimer?: ReturnType<typeof setTimeout>;
+  private lastFlushAt = 0;
+  private opsLoaded = false;
+  private decisionOpsLoaded = false;
+  private reactionOpsLoaded = false;
+  private peerFilePulls = new Map<string, number>();
+  private liteWssProbeTimer?: ReturnType<typeof setTimeout>;
+  private idleWebRtcDropTimer?: ReturnType<typeof setTimeout>;
   /** Guard against overlapping encryption-key or roster publication requests. */
   private publishingEnc = false;
   private lastEncPublishAt = 0;
@@ -270,13 +343,22 @@ export class BrowserPeers {
   private vfsRelayBudget: VfsRelayBudget;
   /** Per-peer VFS anti-entropy state machine (frontier matching, pagination cursors, round timeouts). */
   private vfsSyncTracker: VfsSyncTracker;
-  /** Per-peer token bucket protecting `vfs-have` serving against probe floods. */
-  private vfsServeLimiter: PeerRateLimiter;
+  /** Cost-based per-peer token bucket protecting out-of-transaction `vfs-have` serving against probe floods (B1). */
+  private vfsServeLimiter: VfsServeCostLimiter;
+  /** Peers currently being served a `vfs-have` outside `this.transaction` (prevents duplicate concurrent scans). */
+  private vfsServeInFlight = new Set<string>();
   /** Bounded FIFO queue for VFS relay frames waiting on `VfsRelayBudget` or chat priority drain. */
   private vfsRelayQueue: Array<{ packet: VfsPacket; targetIds?: readonly string[] }> = [];
   private vfsRelayTimer?: ReturnType<typeof setTimeout>;
   /** Online verified-roster peers recently probed with a relay `vfs-have`. */
   private relayVfsSynced = new Map<string, number>();
+  /** Bounded cooldown deadlines for paused relay-only peers so sync never stalls forever at `Infinity` (M1). */
+  private relayVfsPausedRetryAt = new Map<string, number>();
+  private relayVfsPauseCount = new Map<string, number>();
+  /** Outbound `vfs-have` timestamps per peer so ONLY solicited `vfs-ops` enter catch-up mode (R2-B1). */
+  private vfsPendingHavePeers = new Map<string, number>();
+  /** Peers whose current multi-page sync cycle saw rejected/deferred ops and must NOT be marked synced (R2-B4). */
+  private vfsSyncCycleIncomplete = new Set<string>();
   /** Primary-lane relay envelope IDs belonging to non-VFS chat/collab frames (for VFS chat-priority yield). */
   private pendingChatRelayIds = new Set<string>();
   /** Primary-lane relay envelope IDs belonging to VFS frames so VFS bursts never self-yield. */
@@ -297,7 +379,13 @@ export class BrowserPeers {
       vfs?: VfsRoomEngine;
       vfsRelayBudget?: VfsRelayBudget;
       vfsSyncTracker?: VfsSyncTracker;
+      lite?: boolean;
+      bufferFlushMs?: number;
+      onPageHide?: (listener: () => void) => () => void;
     }) {
+    this.lite = !!relayOptions?.lite;
+    this.bufferFlushMs = relayOptions?.bufferFlushMs ?? LITE_BUFFER_FLUSH_MS;
+    this.onPageHide = relayOptions?.onPageHide;
     this.key = `messages:${deviceId}:${roomId}`;
     this.boardKey = `board:${deviceId}:${roomId}`;
     this.decisionKey = `decisions:${deviceId}:${roomId}`;
@@ -314,7 +402,7 @@ export class BrowserPeers {
     this.vfsRelayBudget = relayOptions?.vfsRelayBudget ?? new VfsRelayBudget({ now: () => this.now() });
     this.vfsRelayBudget.setChatPriorityPending(() => this.hasChatRelayPriorityPending());
     this.vfsSyncTracker = relayOptions?.vfsSyncTracker ?? new VfsSyncTracker({ now: () => this.now() });
-    this.vfsServeLimiter = new PeerRateLimiter(() => this.now(), VFS_SERVE_PER_MINUTE, VFS_SERVE_BURST);
+    this.vfsServeLimiter = new VfsServeCostLimiter(() => this.now(), VFS_SERVE_UNITS_PER_MINUTE, VFS_SERVE_BURST_UNITS);
     this.pinnedHost = relayOptions?.hostPin ?? (typeof location !== 'undefined' ? parseHostPin(location.hash) : undefined);
     this.createRelayClient = relayOptions?.createRelayClient;
     if (relayOptions?.decryptRelay) this.decryptRelay = relayOptions.decryptRelay;
@@ -323,6 +411,14 @@ export class BrowserPeers {
       roomId,
       referenced: (sha, peer) => {
         if (!peer) return this.refs.get(sha);
+        if (this.lite) {
+          const entries = this.liteFileRefs.get(sha);
+          if (!entries) return undefined;
+          for (const item of entries) {
+            if (mayServeMessage(item as unknown as SavedMessage, peer, this.status, this.status?.memberId, this.verifiedRoster)) return item.ref;
+          }
+          return undefined;
+        }
         // Attachments follow message visibility: serve only when referenced by a message `peer` is authorized to see.
         for (const m of this.messages) {
           if (!mayServeMessage(m, peer, this.status, this.status?.memberId, this.verifiedRoster)) continue;
@@ -335,8 +431,20 @@ export class BrowserPeers {
       store: { has: sha => sha in this.index, get: sha => this.readFile(sha), put: (sha, bytes, type) => this.storeFile(sha, bytes, type) },
       channel: id => {
         const peer = this.peers.get(id);
-        if (peer?.fileChannel?.readyState === 'open') return peer.fileChannel;
-        if (peer?.channel?.readyState === 'open') return peer.channel;
+        const wrapChannel = (ch: RTCDataChannel) => !this.lite ? ch : {
+          get readyState() { return ch.readyState; },
+          get bufferedAmount() { return ch.bufferedAmount; },
+          get bufferedAmountLowThreshold() { return ch.bufferedAmountLowThreshold; },
+          set bufferedAmountLowThreshold(v: number) { ch.bufferedAmountLowThreshold = v; },
+          addEventListener: ch.addEventListener?.bind(ch),
+          removeEventListener: ch.removeEventListener?.bind(ch),
+          send: (data: string) => {
+            ch.send(data);
+            this.noteLiteFileFrameSent(id, data);
+          },
+        } as unknown as RTCDataChannel;
+        if (peer?.fileChannel?.readyState === 'open') return wrapChannel(peer.fileChannel);
+        if (peer?.channel?.readyState === 'open') return wrapChannel(peer.channel);
         if (this.relayClient?.isConnected() && this.verifiedRoster?.body.devices.some(d => d.id === id)) {
           return this.relayFileChannel(id);
         }
@@ -432,9 +540,20 @@ export class BrowserPeers {
         try {
           const parsed = JSON.parse(data);
           self.sendViaRelay(parsed, 'file', [targetId]);
+          if (self.lite && (parsed?.kind === 'file-done' || parsed?.kind === 'file-missing')) {
+            self.peerFilePulls.delete(targetId);
+            self.scheduleIdleWebRtcDrop();
+          }
         } catch { /* Ignore unparseable data. */ }
       },
     } as unknown as RTCDataChannel;
+  }
+  private noteLiteFileFrameSent(targetId: string, raw: string) {
+    if (!this.lite) return;
+    if (raw.includes('"file-done"') || raw.includes('"file-missing"')) {
+      this.peerFilePulls.delete(targetId);
+      this.scheduleIdleWebRtcDrop();
+    }
   }
   /**
    * Signer lookup that uses the verified host-signed roster when available (and strictly for relay frames),
@@ -473,7 +592,14 @@ export class BrowserPeers {
       && (!filter || filter.has(entry.id))
       && !this.hasLiveWebRtc(entry.id));
   }
-  /** Computes wake targets and inbox hold flag for a primary-lane packet (Sections 6.1 & 6.2). */
+  private getCachedRoomView(): ReturnType<typeof roomViewOf> {
+    const key = `${this.messageContentEpoch}:${this.statusWakeEpoch}`;
+    if (this.roomViewCache?.key === key) return this.roomViewCache.view;
+    const view = roomViewOf(this.status!, this.lite ? this.outbox : this.messages);
+    this.roomViewCache = { key, view };
+    return view;
+  }
+  /** Computes wake targets and inbox hold flag for a primary-lane packet (Sections 6.1 & 6.2), cached per message & recipient set (C17). */
   private computeRelayMeta(packet: unknown, recipients: RosterEntry[]): { wake?: string[]; hold?: true } {
     const selfWakeable = !!this.verifiedRoster?.body.devices.find(d => d.id === this.deviceId)?.wakeable;
     const anyRecipientWakeable = recipients.some(r => r.wakeable === true);
@@ -481,10 +607,19 @@ export class BrowserPeers {
     const wakeableAgents = recipients.filter(r => r.wakeable === true && r.role === 'agent');
     if (!wakeableAgents.length || !this.status?.members) return hold ? { hold } : {};
 
-    const roomView = roomViewOf(this.status, this.messages), participants = roomView.participants;
     const body = (packet as { body?: Record<string, unknown> } | null)?.body;
     if (!body || typeof body !== 'object') return hold ? { hold } : {};
+    if (body.kind !== 'message' && body.kind !== 'task' && body.kind !== 'decision') return hold ? { hold } : {};
 
+    const packetId = typeof body.id === 'string' ? body.id : '';
+    const recipientKey = `${wakeableAgents.map(a => a.id).sort().join(',')}|${hold ? '1' : '0'}`;
+    const cacheKey = packetId ? `${packetId}|${recipientKey}` : '';
+    if (cacheKey) {
+      const cached = this.relayMetaCache.get(cacheKey);
+      if (cached) return cached;
+    }
+
+    const roomView = this.getCachedRoomView(), participants = roomView.participants;
     const wake = new Set<string>();
     if (body.kind === 'message' && typeof body.text === 'string' && typeof body.memberId === 'string' && typeof body.id === 'string') {
       const author = participants.find(p => p.id === body.memberId);
@@ -525,7 +660,12 @@ export class BrowserPeers {
         if (asked && authorWakes(roomView, entry.memberId, body.memberId)) wake.add(entry.id);
       }
     }
-    return { ...(wake.size ? { wake: [...wake] } : {}), ...(hold ? { hold } : {}) };
+    const meta: { wake?: string[]; hold?: true } = { ...(wake.size ? { wake: [...wake] } : {}), ...(hold ? { hold } : {}) };
+    if (cacheKey) {
+      if (this.relayMetaCache.size >= 512) this.relayMetaCache.clear();
+      this.relayMetaCache.set(cacheKey, meta);
+    }
+    return meta;
   }
   /** Returns `true` when non-VFS chat/collab frames are queued on the relay primary lane so VFS yields immediately. */
   private hasChatRelayPriorityPending(): boolean {
@@ -540,9 +680,9 @@ export class BrowserPeers {
     return pendingPrimary > this.vfsPrimaryQueued;
   }
   /** Schedules a bounded timer to drain queued VFS relay frames once budget or chat priority clears. */
-  private scheduleVfsRelayDrain(wireBytes: number, budgetLane: VfsRelayBudgetLane) {
+  private scheduleVfsRelayDrain(rawBytes: number, budgetLane: VfsRelayBudgetLane, recipientCount = 1) {
     if (this.stopped || this.vfsRelayTimer || !this.vfsRelayQueue.length) return;
-    const wait = this.vfsRelayBudget.nextAvailableMs(wireBytes, this.now(), budgetLane);
+    const wait = this.vfsRelayBudget.nextAvailableMs(rawBytes, this.now(), budgetLane, { recipientCount });
     if (!Number.isFinite(wait)) return;
     const delay = Math.max(25, Math.min(30_000, Math.ceil(wait)));
     this.vfsRelayTimer = setTimeout(() => {
@@ -562,15 +702,16 @@ export class BrowserPeers {
       }
       const lane = vfsPacketRelayLane(head.packet);
       const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
-      const wireBytes = utf8Bytes(JSON.stringify(head.packet)).byteLength;
-      if (!Number.isFinite(this.vfsRelayBudget.nextAvailableMs(wireBytes, this.now(), budgetLane))) {
+      const rawBytes = utf8Bytes(JSON.stringify(head.packet)).byteLength;
+      const chargeOpts = { recipientCount: recipients.length };
+      if (!Number.isFinite(this.vfsRelayBudget.nextAvailableMs(rawBytes, this.now(), budgetLane, chargeOpts))) {
         this.vfsRelayQueue.shift();
         continue;
       }
       if (this.sendVfsViaRelay(head.packet, head.targetIds, true)) {
         this.vfsRelayQueue.shift();
       } else {
-        this.scheduleVfsRelayDrain(wireBytes, budgetLane);
+        this.scheduleVfsRelayDrain(rawBytes, budgetLane, recipients.length);
         break;
       }
     }
@@ -585,18 +726,20 @@ export class BrowserPeers {
     if (!recipients.length) return false;
     const lane = vfsPacketRelayLane(packet);
     const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
-    const wireBytes = utf8Bytes(JSON.stringify(packet)).byteLength;
+    // M4: pass raw JSON bytes + recipientCount so VfsRelayBudget applies post-padding wire sizing ONCE.
+    const rawBytes = utf8Bytes(JSON.stringify(packet)).byteLength;
+    const chargeOpts = { recipientCount: recipients.length };
     if (!bypassQueue && this.vfsRelayQueue.length > 0) {
       if (this.vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) this.vfsRelayQueue.shift();
       this.vfsRelayQueue.push({ packet, targetIds });
-      this.scheduleVfsRelayDrain(wireBytes, budgetLane);
+      this.scheduleVfsRelayDrain(rawBytes, budgetLane, recipients.length);
       return false;
     }
-    if (!this.vfsRelayBudget.consume(wireBytes, this.now(), budgetLane)) {
+    if (!this.vfsRelayBudget.consume(rawBytes, this.now(), budgetLane, chargeOpts)) {
       if (!bypassQueue) {
         if (this.vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) this.vfsRelayQueue.shift();
         this.vfsRelayQueue.push({ packet, targetIds });
-        this.scheduleVfsRelayDrain(wireBytes, budgetLane);
+        this.scheduleVfsRelayDrain(rawBytes, budgetLane, recipients.length);
       }
       return false;
     }
@@ -702,23 +845,119 @@ export class BrowserPeers {
    * once, whichever write found out (a message, a receipt, the board, a file), then the error goes on to the caller.
    */
   private async put(puts: [string, unknown][], deletes: string[] = []) {
-    if (!this.fence) throw new Error('Claim the room (claimRoom) before writing its records.');
+    if (!this.fence) throw domainError('room-not-claimed', 'Claim the room (claimRoom) before writing its records.');
     try { await update(puts, deletes, this.fence); }
     catch (error) {
       if (error instanceof FenceError && !this.fencedOut) { this.fencedOut = true; this.stop(); }
       throw error;
     }
   }
+  /** Read baseline for `readPosition` when no stored read position exists yet. */
+  baselineBodies(): { id: string }[] {
+    if (!this.lite) return this.messages.map(m => ({ id: m.packet.body.id }));
+    return this.lastStoredMessageId ? [{ id: this.lastStoredMessageId }] : [];
+  }
+  /** Incremental unread + mention counts for lite background rooms (avoids full-range `countUnread`). */
+  liteUnread(): { unread: number; mentions: number } {
+    this.foldPendingUnread();
+    return { unread: this.liteUnreadCount, mentions: this.liteMentionCount };
+  }
+  private foldPendingUnread() {
+    if (!this.lite || !this.pendingUnreadBodies || !this.status?.memberId) return;
+    const memberId = this.status.memberId;
+    const participants = mentionable(this.status.members || []);
+    const authorOf = (id: string) => this.knownAuthors.get(id);
+    for (const body of this.pendingUnreadBodies) {
+      if (body.memberId === memberId || !body.text || this.liteUnreadIds.has(body.id)) continue;
+      const mentioned = mentionsMember(body, memberId, participants, authorOf);
+      this.liteUnreadIds.set(body.id, mentioned);
+      this.liteUnreadCount++;
+      if (mentioned) this.liteMentionCount++;
+    }
+    this.pendingUnreadBodies = undefined;
+  }
+  private trackKnownAuthor(id: string, memberId: string) {
+    this.knownAuthors.set(id, memberId);
+    if (this.knownAuthors.size > MAX_STORED_MESSAGES * 2) {
+      this.knownAuthors.delete(this.knownAuthors.keys().next().value!);
+    }
+  }
+  private trackLiteLoadedMessage(m: SavedMessage) {
+    const b = m.packet.body;
+    this.knownMessageKeys.add(messageKey(b.deviceId, b.id));
+    this.trackKnownAuthor(b.id, b.memberId);
+    if (typeof b.seq === 'number' && b.seq > (this.maxSeqByDevice.get(b.deviceId) ?? 0)) {
+      this.maxSeqByDevice.set(b.deviceId, b.seq);
+    }
+    if (b.deviceId === this.deviceId && m.targets.some(t => !m.receipts.includes(t))) {
+      this.outbox.push(m);
+    }
+    if (b.attachments?.length) {
+      for (const ref of b.attachments) {
+        if (!(ref.sha256 in this.index)) continue;
+        let list = this.liteFileRefs.get(ref.sha256);
+        if (!list) { list = []; this.liteFileRefs.set(ref.sha256, list); }
+        list.push({ ref, packet: { body: b }, ...(m.retracted ? { retracted: true as const } : {}) });
+      }
+    }
+  }
   async load() {
-    this.messages = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
-    this.ops = await readArray(this.boardKey, (v): v is TaskPacket => isTaskPacket(v, this.roomId));
-    this.decisionOps = await readArray(this.decisionKey, (v): v is DecisionPacket => isDecisionPacket(v, this.roomId));
-    this.reactionOps = await readArray(this.reactionKey, (v): v is ReactionPacket => isReactionPacket(v, this.roomId));
-    this.retractOps = await readArray(this.retractKey, (v): v is RetractPacket => isRetractPacket(v, this.roomId));
     const savedSeq = await read<number>(this.seqKey, (v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0);
     this.lastAuthorSeq = savedSeq ?? 0;
     this.relaySeen = RelayReplayGuard.from(await read<unknown>(this.relaySeenKey));
     this.index = await readRecord(this.filesKey, isFileIndexEntry);
+    this.retractOps = await readArray(this.retractKey, (v): v is RetractPacket => isRetractPacket(v, this.roomId));
+    if (this.lite) {
+      const stored = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
+      this.messages = [];
+      this.outbox = [];
+      this.knownMessageKeys.clear();
+      this.knownAuthors.clear();
+      this.maxSeqByDevice.clear();
+      this.liteFileRefs.clear();
+      this.liteUnreadIds.clear();
+      this.liteUnreadCount = 0;
+      this.liteMentionCount = 0;
+      this.pendingUnreadBodies = undefined;
+      this.lastStoredMessageId = stored.at(-1)?.packet.body.id;
+      for (const m of stored) this.trackLiteLoadedMessage(m);
+      const storedPos = await loadReadPosition(this.deviceId, this.roomId);
+      if (storedPos) {
+        let start = 0;
+        if (storedPos.id) {
+          for (let i = stored.length - 1; i >= 0; i--) {
+            if (stored[i]!.packet.body.id === storedPos.id) { start = i + 1; break; }
+          }
+        }
+        if (start < stored.length) {
+          const pending: Array<{ id: string; memberId: string; text: string; replyTo?: string }> = [];
+          for (let i = start; i < stored.length; i++) {
+            const m = stored[i]!;
+            if (isRetracted(m) || !m.packet.body.text) continue;
+            const b = m.packet.body;
+            pending.push({ id: b.id, memberId: b.memberId, text: b.text, ...(b.replyTo ? { replyTo: b.replyTo } : {}) });
+          }
+          if (pending.length) this.pendingUnreadBodies = pending;
+        }
+      }
+      if (!this.removePageHide) {
+        const flushOnHide = () => { void this.flushBuffer().catch(() => {}); };
+        if (this.onPageHide) this.removePageHide = this.onPageHide(flushOnHide);
+        else if (typeof addEventListener === 'function' && typeof removeEventListener === 'function') {
+          addEventListener('pagehide', flushOnHide);
+          this.removePageHide = () => removeEventListener('pagehide', flushOnHide);
+        }
+      }
+      this.notify();
+      return;
+    }
+    this.messages = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
+    this.ops = await readArray(this.boardKey, (v): v is TaskPacket => isTaskPacket(v, this.roomId));
+    this.decisionOps = await readArray(this.decisionKey, (v): v is DecisionPacket => isDecisionPacket(v, this.roomId));
+    this.reactionOps = await readArray(this.reactionKey, (v): v is ReactionPacket => isReactionPacket(v, this.roomId));
+    this.opsLoaded = true;
+    this.decisionOpsLoaded = true;
+    this.reactionOpsLoaded = true;
     for (const sha of Object.keys(this.index)) await this.fileUrl(sha);
     this.notify(); this.notifyBoard(); this.notifyDecisions(); this.notifyReactions(); this.notifyRetractions(); this.syncFiles();
   }
@@ -742,12 +981,13 @@ export class BrowserPeers {
     });
   }
   private async fileUrl(sha: string) {
-    if (this.urls.has(sha)) return;
+    if (this.lite || this.urls.has(sha)) return;
     const blob = await read<Blob>(this.fileKey(sha), isBlob);
     if (blob && !this.stopped) this.urls.set(sha, URL.createObjectURL(blob));
   }
   /** Auto-fetch only raster images within per-sender and room caps (SEC-11), keep on-demand requests, and evict the rest. */
   private syncFiles() {
+    if (this.lite) return;
     const lists = this.messages.map(m => m.packet.body.attachments);
     const owners = this.messages.map(m => m.packet.body.memberId);
     this.refs = new Map(lists.flatMap(list => list || []).map(ref => [ref.sha256, ref]));
@@ -786,9 +1026,25 @@ export class BrowserPeers {
   }
   /** True when this browser no longer keeps the file because newer files filled the room's share of storage. */
   evicted(sha: string) { return this.refs.has(sha) && !this.retained.has(sha); }
-  private notifyBoard() { if (this.stopped) return; const ops = this.ops.map(op => op.body); this.boardChanged(foldBoard(ops), ops); }
+  private async ensureOpsLoaded() {
+    if (this.opsLoaded) return;
+    this.ops = await readArray(this.boardKey, (v): v is TaskPacket => isTaskPacket(v, this.roomId));
+    this.opsLoaded = true;
+  }
+  private async ensureDecisionOpsLoaded() {
+    if (this.decisionOpsLoaded) return;
+    this.decisionOps = await readArray(this.decisionKey, (v): v is DecisionPacket => isDecisionPacket(v, this.roomId));
+    this.decisionOpsLoaded = true;
+  }
+  private async ensureReactionOpsLoaded() {
+    if (this.reactionOpsLoaded) return;
+    this.reactionOps = await readArray(this.reactionKey, (v): v is ReactionPacket => isReactionPacket(v, this.roomId));
+    this.reactionOpsLoaded = true;
+  }
+  private notifyBoard() { if (!this.stopped) { const ops = this.ops.map(op => op.body); this.boardChanged(foldBoard(ops), ops); } }
   /** Keeps operations we have not seen, compacting once the board grows large. */
   private async addOps(incoming: TaskPacket[]) {
+    await this.ensureOpsLoaded();
     const held = this.ops.map(op => op.body);
     const known = new Set(held.map(op => op.id));
     const unseen = incoming.filter(op => !known.has(op.body.id) && (known.add(op.body.id), true));
@@ -800,16 +1056,17 @@ export class BrowserPeers {
     if (next.length === this.ops.length && next.every((op, i) => op === this.ops[i])) return;
     // Compaction keeps the same board with fewer operations; only a large board needs it.
     if (next.length > COMPACT_AT) next = compactBoard(next);
-    if (next.length > MAX_TASK_OPS) throw new Error('This room’s task board is full in this preview.');
+    if (next.length > MAX_TASK_OPS) throw domainError('board-full', 'This room’s task board is full in this preview.');
     await this.put([[this.boardKey, next]]); this.ops = next; this.notifyBoard();
   }
   /** Create a task (no current), change one, or remove it. Signed here and sent to every connected device. */
   async changeTask(change: TaskChange, current?: Task, removed = false) {
     return this.transaction(async () => {
-      if (!this.status?.memberId || this.stopped) throw new Error('Join the room before changing tasks.');
+      await this.ensureOpsLoaded();
+      if (!this.status?.memberId || this.stopped) throw domainError('task-not-joined', 'Join the room before changing tasks.');
       const body = taskBody({ roomId: this.roomId, deviceId: this.deviceId, memberId: this.status.memberId, current, change, removed, repositories: this.status.repositories });
       if (!current && !removed && !mayAddTask(this.ops.map(op => op.body), body)) {
-        throw new Error('You have too many live tasks in this room. Remove some before adding more.');
+        throw domainError('task-member-limit', 'You have too many live tasks in this room. Remove some before adding more.');
       }
       const packet: TaskPacket = { body, signature: await sign(body) };
       await this.addOps([packet]);
@@ -853,24 +1110,25 @@ export class BrowserPeers {
     }
   }
   private async addReactionOps(incoming: ReactionPacket[]) {
+    await this.ensureReactionOpsLoaded();
     const now = this.now();
     this.prunePendingReactions(now);
-    const live = new Set(this.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
-    const retracted = new Set(this.messages.filter(m => isRetracted(m) && !live.has(m.packet.body.id)).map(m => m.packet.body.id));
+    const live = this.lite ? undefined : new Set(this.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
+    const retracted = this.lite ? undefined : new Set(this.messages.filter(m => isRetracted(m) && !live!.has(m.packet.body.id)).map(m => m.packet.body.id));
     const known = new Set([...this.reactionOps, ...this.pendingReactions].map(op => opKey(op.body)));
     let ready: ReactionPacket[] = [];
     for (const op of incoming) {
       const k = opKey(op.body);
-      if (known.has(k) || retracted.has(op.body.messageId)) continue;
+      if (known.has(k) || retracted?.has(op.body.messageId)) continue;
       known.add(k);
-      if (live.has(op.body.messageId)) ready.push(op);
+      if (this.lite || live!.has(op.body.messageId)) ready.push(op);
       else this.parkPendingReaction(op, now);
     }
     if (!ready.length) return;
     // Each member keeps their newest MAX_REACTION_KEYS_PER_MEMBER live reactions over everything held (capReactions).
     let next = capReactions([...this.reactionOps, ...ready]);
     if (next.length > COMPACT_REACTIONS_AT) next = compactReactions(next);
-    if (next.length > MAX_REACTION_OPS) throw new Error('This room’s reactions log is full in this preview.');
+    if (next.length > MAX_REACTION_OPS) throw domainError('reactions-full', 'This room’s reactions log is full in this preview.');
     await this.put([[this.reactionKey, next]]); this.reactionOps = next; this.notifyReactions();
   }
   private async flushPendingReactions(messageId: string) {
@@ -882,10 +1140,11 @@ export class BrowserPeers {
   /** Toggle one of the fixed emoji on a message. Humans and agents use the same path. */
   async react(messageId: string, emoji: ReactionEmoji) {
     return this.transaction(async () => {
-      if (!this.status?.memberId || this.stopped) throw new Error('Join the room before reacting.');
-      if (!isReactionEmoji(emoji)) throw new Error('Choose one of the room’s reaction emoji.');
+      await this.ensureReactionOpsLoaded();
+      if (!this.status?.memberId || this.stopped) throw domainError('reaction-not-joined', 'Join the room before reacting.');
+      if (!isReactionEmoji(emoji)) throw domainError('reaction-invalid-emoji', 'Choose one of the room’s reaction emoji.');
       const message = this.messages.find(m => m.packet.body.id === messageId && !isRetracted(m));
-      if (!message) throw new Error('That message is not in this browser.');
+      if (!message) throw domainError('message-not-in-browser', 'That message is not in this browser.');
       const bodies = this.reactionOps.map(op => op.body);
       const remove = memberReacted(this.chips(), messageId, emoji, this.status.memberId);
       const body = {
@@ -901,6 +1160,41 @@ export class BrowserPeers {
   }
   /** Keep verified retractions and remove what they name. The log and the messages are written together. */
   private async addRetractionOps(incoming: RetractPacket[]) {
+    if (this.lite) {
+      await this.flushBufferWork();
+      await this.ensureReactionOpsLoaded();
+      const stored = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
+      const { log, added } = addRetractions(this.retractOps, incoming, stored);
+      if (!added.length) return;
+      const { messages, changed } = applyRetractions(stored, log.map(op => op.body));
+      const puts: [string, unknown][] = [[this.retractKey, log]];
+      const stillLive = new Set(messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
+      const fullyRetracted = new Set(changed.filter(id => !stillLive.has(id)));
+      const reactions = this.reactionOps.filter(op => !fullyRetracted.has(op.body.messageId));
+      if (changed.length) puts.push([this.key, messages]);
+      if (reactions.length !== this.reactionOps.length) puts.push([this.reactionKey, reactions]);
+      await this.put(puts); this.retractOps = log; this.notifyRetractions();
+      if (reactions.length !== this.reactionOps.length) { this.reactionOps = reactions; this.notifyReactions(); }
+      if (changed.length) {
+        this.dropPendingForMessages(fullyRetracted);
+        for (const id of fullyRetracted) {
+          const wasMention = this.liteUnreadIds.get(id);
+          if (wasMention !== undefined) {
+            this.liteUnreadIds.delete(id);
+            this.liteUnreadCount = Math.max(0, this.liteUnreadCount - 1);
+            if (wasMention) this.liteMentionCount = Math.max(0, this.liteMentionCount - 1);
+          }
+        }
+        if (this.pendingUnreadBodies?.length) {
+          this.pendingUnreadBodies = this.pendingUnreadBodies.filter(b => !fullyRetracted.has(b.id));
+        }
+        this.outbox = this.outbox.filter(m => !fullyRetracted.has(m.packet.body.id));
+        this.messageContentEpoch++;
+        this.relayMetaCache.clear();
+        this.notify();
+      }
+      return;
+    }
     const { log, added } = addRetractions(this.retractOps, incoming, this.messages);
     if (!added.length) return;
     const { messages, changed } = applyRetractions(this.messages, log.map(op => op.body));
@@ -916,17 +1210,17 @@ export class BrowserPeers {
     if (reactions.length !== this.reactionOps.length) { this.reactionOps = reactions; this.notifyReactions(); }
     if (changed.length) {
       this.dropPendingForMessages(fullyRetracted);
-      this.messages = messages; this.notify(); this.syncFiles();
+      this.messages = messages; this.messageContentEpoch++; this.relayMetaCache.clear(); this.notify(); this.syncFiles();
     }
   }
   /** Delete one of this member's messages for everyone. Any of their devices can, so it is the member that is compared. */
   async retract(messageId: string) {
     return this.transaction(async () => {
-      if (!this.status?.memberId || this.stopped) throw new Error('Join the room before deleting a message.');
+      if (!this.status?.memberId || this.stopped) throw domainError('retract-not-joined', 'Join the room before deleting a message.');
       const message = this.messages.find(m => m.packet.body.id === messageId && m.packet.body.memberId === this.status!.memberId)
         ?? this.messages.find(m => m.packet.body.id === messageId);
-      if (!message) throw new Error('That message is not in this browser.');
-      if (message.packet.body.memberId !== this.status.memberId) throw new Error('You can only delete your own messages.');
+      if (!message) throw domainError('message-not-in-browser', 'That message is not in this browser.');
+      if (message.packet.body.memberId !== this.status.memberId) throw domainError('retract-not-author', 'You can only delete your own messages.');
       if (isRetracted(message)) return;
       const body: RetractBody = {
         kind: 'retract', roomId: this.roomId, id: crypto.randomUUID(), deviceId: this.deviceId,
@@ -956,15 +1250,16 @@ export class BrowserPeers {
   }
   private async acceptReactions(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || sync.ops.length > 500) return;
+    await this.ensureReactionOpsLoaded();
     const accepted: ReactionPacket[] = [];
     // Held operations and fully retracted targets are skipped before signatures are checked.
     const held = new Set([...this.reactionOps, ...this.pendingReactions].map(op => opKey(op.body)));
-    const live = new Set(this.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
-    const retracted = new Set(this.messages.filter(m => isRetracted(m) && !live.has(m.packet.body.id)).map(m => m.packet.body.id));
+    const live = this.lite ? undefined : new Set(this.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
+    const retracted = this.lite ? undefined : new Set(this.messages.filter(m => isRetracted(m) && !live!.has(m.packet.body.id)).map(m => m.packet.body.id));
     for (const op of sync.ops as ReactionPacket[]) {
       if (!validReactionBody(op?.body, this.roomId) || typeof op.signature !== 'string') continue;
       const k = opKey(op.body);
-      if (held.has(k) || retracted.has(op.body.messageId)) continue;
+      if (held.has(k) || retracted?.has(op.body.messageId)) continue;
       const author = this.signerFor(op.body.deviceId, op.body.at, fromRelay);
       if (!author || op.body.memberId !== author.memberId) continue;
       if (await verify(author.publicKey, op.body, op.signature)) { held.add(k); accepted.push({ body: op.body, signature: op.signature }); }
@@ -975,6 +1270,7 @@ export class BrowserPeers {
   /** Operations relayed in a board exchange are checked against each author's own device, not the sender's. */
   private async acceptBoard(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || sync.ops.length > 500) return;
+    await this.ensureOpsLoaded();
     const accepted: TaskPacket[] = [];
     const held = new Set(this.ops.map(op => op.body.id));
     for (const op of sync.ops as TaskPacket[]) {
@@ -988,7 +1284,7 @@ export class BrowserPeers {
   }
   /** This device's board, decisions, reactions and retractions, paced onto the peer's channel. */
   private sendState(peer: Peer) {
-    if (!peer.queue) return;
+    if (this.lite || !peer.queue) return;
     const chunks = [
       ...syncChunks(this.roomId, this.ops),
       ...decisionChunks(this.roomId, this.decisionOps),
@@ -1000,7 +1296,16 @@ export class BrowserPeers {
     peer.queue.push(chunks.map(chunk => JSON.stringify(chunk)));
   }
   /** Advertises this device's held message history so the peer can serve anything missing. */
+  /** nalyzeHistory(this.messages), memoised per history array: every change replaces 	his.messages (never mutated in place outside lite mode), so identity is the cache key. */
+  private historyAnalysis(): HistoryAnalysis {
+    const cached = this.historyAnalysisCache;
+    if (cached && cached.messages === this.messages) return cached.analysis;
+    const analysis = analyzeHistory(this.messages);
+    this.historyAnalysisCache = { messages: this.messages, analysis };
+    return analysis;
+  }
   private sendHistoryHave(peerId: string, peer: Peer, cursor?: HistoryCursor, expectReply = false) {
+    if (this.lite) return;
     this.sendHistoryHaveTo(peerId, cursor, peer, expectReply, 0);
   }
   /** Sends a history replication packet over live WebRTC if open, else over the E2E relay. Returns false if dropped by a full SendQueue or unavailable transport. */
@@ -1037,7 +1342,8 @@ export class BrowserPeers {
   }
   /** Sends a `history-have` with requester-side tracking so full queues, silent rate limits, or lost replies always recover. */
   private sendHistoryHaveTo(peerId: string, cursor: HistoryCursor | undefined, peer: Peer | undefined, expectReply: boolean, timeouts = 0): boolean {
-    const have = buildHistoryHave(this.roomId, this.messages, cursor ? { cursor } : undefined);
+    if (this.lite) return false;
+    const have = buildHistoryHave(this.roomId, this.messages, { ...(cursor ? { cursor } : {}), analysis: this.historyAnalysis() });
     const active = peer ?? this.peers.get(peerId);
     const isWebRtc = !!(active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
     const sent = this.sendHistoryPackets(peerId, [have], active);
@@ -1097,7 +1403,7 @@ export class BrowserPeers {
   }
   /** Initiates peer-to-peer history sync over the E2E relay for online verified-roster peers without live WebRTC. */
   private syncHistoryViaRelay() {
-    if (!this.relayClient?.isConnected() || !this.verifiedRoster) return;
+    if (this.lite || !this.relayClient?.isConnected() || !this.verifiedRoster) return;
     const at = this.now();
     for (const entry of this.verifiedRoster.body.devices) {
       if (entry.id === this.deviceId || this.hasLiveWebRtc(entry.id)) continue;
@@ -1115,7 +1421,7 @@ export class BrowserPeers {
   }
   /** Serves missing, authorized message history to `peerId` using a per-peer token bucket with bounded `retryAfterMs` hints. */
   private serveHistory(peerId: string, have: HistoryHavePacket, _fromRelay: boolean, peer?: Peer) {
-    if (!this.status?.memberId) return;
+    if (this.lite || !this.status?.memberId) return;
     if (!this.historyServeLimiter.take(peerId)) {
       if (this.historyServeLimiter.report(peerId)) console.debug(`Meshrooms: rate-limited history-have requests from ${peerId.slice(0, 8)}`);
       if (this.historyServeLimiter.maySendRetryHint(peerId)) {
@@ -1123,7 +1429,7 @@ export class BrowserPeers {
       }
       return;
     }
-    const { entries, more, nextCursor } = selectHistoryEntries(this.messages, have, peerId, this.status, this.status.memberId, undefined, this.verifiedRoster);
+    const { entries, more, nextCursor } = selectHistoryEntries(this.messages, have, peerId, this.status, this.status.memberId, undefined, this.verifiedRoster, this.historyAnalysis());
     if (!entries.length) {
       if (have.cursor) this.sendHistoryPackets(peerId, [{ kind: 'history', roomId: this.roomId, entries: [], done: true }], peer);
       return;
@@ -1132,6 +1438,7 @@ export class BrowserPeers {
   }
   /** Verifies and stores replicated history entries from `fromPeerId`, paginating cleanly with retry recovery. */
   private async acceptHistory(fromPeerId: string, packet: HistoryPacket, fromRelay: boolean, peer?: Peer) {
+    if (this.lite) return;
     // A serving peer telling us its serve bucket is temporarily full: accept only when we actually have a request in flight.
     if (packet.retryAfterMs !== undefined && packet.entries.length === 0) {
       const pending = this.historyInFlight.get(fromPeerId);
@@ -1166,6 +1473,7 @@ export class BrowserPeers {
       if (b.replyTo !== undefined && !isId(b.replyTo)) continue;
       if (b.attachments !== undefined && !validAttachments(b.attachments)) continue;
       if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) continue;
+      if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) continue;
       const maxHeld = baseMaxSeq.get(b.deviceId) ?? batchAnchor.get(b.deviceId) ?? 0;
       if (!withinSeqJump(b.seq, maxHeld)) continue;
       const author = this.signerFor(b.deviceId, b.at, fromRelay, b.memberId);
@@ -1191,6 +1499,8 @@ export class BrowserPeers {
           await this.put([[this.key, kept]]);
           this.messages = kept;
           this.receiptsDirty = false;
+          this.messageContentEpoch++;
+          this.relayMetaCache.clear();
           const keptSet = new Set(kept);
           const retainedAdded = added.filter(m => keptSet.has(m));
           const liveIds = new Set(kept.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
@@ -1231,15 +1541,25 @@ export class BrowserPeers {
       this.armHistoryRoundTimeout(fromPeerId, 0);
     }
   }
-  /** Resolves a VFS record signer against verified roster + status, explicitly marking revoked devices. */
+  /** Resolves a VFS record signer against verified roster + authenticated `formerDevices` (R2-M4). */
   private vfsSignerLookup(fromRelay: boolean): VfsSignerLookup {
     const roleOf = (memberId: string, former?: { role?: 'human' | 'agent' }): 'human' | 'agent' => {
       const m = this.status?.members?.find(member => member.id === memberId);
       if (m?.role === 'agent' || m?.role === 'human') return m.role;
       if (former?.role === 'agent' || former?.role === 'human') return former.role;
-      return 'human';
+      // R2-M4: Least privilege — missing/unknown roles default to `'agent'`, NEVER `'human'`.
+      return 'agent';
     };
-    return (deviceId: string): VfsSignerInfo | undefined => {
+    const verifiedFormer = async (former: FormerDevice | undefined): Promise<FormerDevice | undefined> => {
+      if (!former || typeof former.publicKey !== 'string' || former.publicKey.length !== 88) return undefined;
+      try {
+        const derived = await deriveDeviceId(former.publicKey);
+        return derived === former.id ? former : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    return async (deviceId: string): Promise<VfsSignerInfo | undefined> => {
       if (this.verifiedRoster) {
         const active = this.verifiedRoster.body.devices.find(d => d.id === deviceId);
         if (active) {
@@ -1253,11 +1573,21 @@ export class BrowserPeers {
         }
         const removed = this.verifiedRoster.body.removed.find(r => r.id === deviceId);
         if (removed?.revoked) {
-          return { deviceId: removed.id, memberId: '', signPublicKey: '', role: 'human', revoked: true };
+          // H1 + R2-M4: Retain the revoked device's verified historical signing key & memberId ONLY
+          // when `former.id === SHA-256(former.publicKey)`, defaulting unknown roles to `'agent'`.
+          const former = await verifiedFormer(this.status?.formerDevices?.find(d => d.id === deviceId));
+          const formerRole = former ? roleOf(former.memberId, former) : 'agent';
+          return {
+            deviceId: removed.id,
+            memberId: former?.memberId ?? '',
+            signPublicKey: former?.publicKey ?? '',
+            role: formerRole,
+            revoked: true,
+          };
         }
-        const former = this.status?.formerDevices?.find(d => d.id === deviceId);
+        const former = await verifiedFormer(this.status?.formerDevices?.find(d => d.id === deviceId));
         if (former) {
-          const formerRole = roleOf(former.memberId, former as { role?: 'human' | 'agent' });
+          const formerRole = roleOf(former.memberId, former);
           return {
             deviceId: former.id,
             memberId: former.memberId,
@@ -1279,9 +1609,9 @@ export class BrowserPeers {
           revoked: false,
         };
       }
-      const former = this.status?.formerDevices?.find(d => d.id === deviceId);
+      const former = await verifiedFormer(this.status?.formerDevices?.find(d => d.id === deviceId));
       if (former) {
-        const formerRole = roleOf(former.memberId, former as { role?: 'human' | 'agent' });
+        const formerRole = roleOf(former.memberId, former);
         return {
           deviceId: former.id,
           memberId: former.memberId,
@@ -1292,6 +1622,16 @@ export class BrowserPeers {
       }
       return undefined;
     };
+  }
+  /** Returns `true` when `peerId` is answering a recent outbound `vfs-have` we sent (R2-B1). */
+  private isSolicitedVfsOps(peerId: string, at: number): boolean {
+    const sentAt = this.vfsPendingHavePeers.get(peerId);
+    if (sentAt === undefined) return false;
+    if (at - sentAt > VFS_PENDING_HAVE_TTL_MS) {
+      this.vfsPendingHavePeers.delete(peerId);
+      return false;
+    }
+    return true;
   }
   /** Sends a `vfs-have` anti-entropy probe to `peerId` when allowed by `VfsSyncTracker` (or forced). */
   private async sendVfsHave(peerId: string, peer?: Peer, cursor?: string, force = false): Promise<boolean> {
@@ -1307,8 +1647,11 @@ export class BrowserPeers {
     const isWebRtc = !!(active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
     const sent = this.sendVfsPacketsToPeer(peerId, [have], active);
     if (!sent) return false;
-    this.vfsSyncTracker.markHaveSent(peerId, have.frontierHash, this.now());
-    if (!isWebRtc) this.relayVfsSynced.set(peerId, this.now());
+    const at = this.now();
+    this.vfsSyncTracker.markHaveSent(peerId, have.frontierHash, at);
+    this.vfsPendingHavePeers.set(peerId, at);
+    if (cursor === undefined) this.vfsSyncCycleIncomplete.delete(peerId);
+    if (!isWebRtc) this.relayVfsSynced.set(peerId, at);
     return true;
   }
   /** Initiates peer-to-peer VFS sync over the E2E relay for online verified-roster peers without live WebRTC. */
@@ -1319,6 +1662,9 @@ export class BrowserPeers {
       if (entry.id === this.deviceId || this.hasLiveWebRtc(entry.id)) continue;
       if (!this.status?.devices?.some(d => d.id === entry.id && d.session)) {
         this.relayVfsSynced.delete(entry.id);
+        this.relayVfsPausedRetryAt.delete(entry.id);
+        this.relayVfsPauseCount.delete(entry.id);
+        this.vfsSyncTracker.removePeer(entry.id);
         continue;
       }
       const lastSent = this.relayVfsSynced.get(entry.id);
@@ -1331,6 +1677,8 @@ export class BrowserPeers {
     if (this.stopped || !this.vfsEngine) return;
     if (peerId !== undefined) {
       this.vfsSyncTracker.resetPeer(peerId);
+      this.relayVfsPausedRetryAt.delete(peerId);
+      this.relayVfsPauseCount.delete(peerId);
       await this.sendVfsHave(peerId, this.peers.get(peerId), undefined, true);
       return;
     }
@@ -1345,10 +1693,20 @@ export class BrowserPeers {
     }
     for (const id of targets) {
       this.vfsSyncTracker.resetPeer(id);
+      this.relayVfsPausedRetryAt.delete(id);
+      this.relayVfsPauseCount.delete(id);
       await this.sendVfsHave(id, this.peers.get(id), undefined, true);
     }
   }
-  /** Drives VFS relay queue draining, round timeout collection, and backoff retries on each tick. */
+  /** Computes a bounded jittered retry delay for a paused relay-only peer (30s -> 60s -> 120s + 0..25% jitter). */
+  private nextPausedRetryDelayMs(peerId: string, pauseCount: number): number {
+    const base = Math.min(VFS_PAUSED_RETRY_MAX_MS, VFS_PAUSED_RETRY_BASE_MS * (2 ** Math.min(2, pauseCount)));
+    // Deterministic-friendly small per-peer jitter in [0, 25%) of base to avoid thundering herds.
+    const hashByte = Number.parseInt(peerId.slice(0, 2), 16);
+    const jitterRatio = Number.isFinite(hashByte) ? (hashByte / 255) * 0.25 : 0.125;
+    return Math.min(VFS_PAUSED_RETRY_MAX_MS, Math.round(base * (1 + jitterRatio)));
+  }
+  /** Drives VFS relay queue draining, round timeout collection, and bounded backoff retries (including paused relay peers, M1). */
   private flushVfsSync() {
     this.drainVfsRelayQueue();
     if (this.stopped || !this.vfsEngine) return;
@@ -1365,15 +1723,35 @@ export class BrowserPeers {
     }
     for (const peerId of reachable) {
       const state = this.vfsSyncTracker.getPeerState(peerId);
-      if (state && !state.paused && !state.inFlight && state.nextRetryAt > 0 && at >= state.nextRetryAt) {
+      if (!state) continue;
+      if (state.paused || !Number.isFinite(state.nextRetryAt)) {
+        // M1: Never leave a reachable relay-only peer permanently stuck at `nextRetryAt = Infinity`.
+        if (!this.hasLiveWebRtc(peerId)) {
+          let retryAt = this.relayVfsPausedRetryAt.get(peerId);
+          if (retryAt === undefined) {
+            const count = this.relayVfsPauseCount.get(peerId) ?? 0;
+            retryAt = at + this.nextPausedRetryDelayMs(peerId, count);
+            this.relayVfsPausedRetryAt.set(peerId, retryAt);
+            this.relayVfsPauseCount.set(peerId, count + 1);
+          }
+          if (at >= retryAt) {
+            this.relayVfsPausedRetryAt.delete(peerId);
+            const savedCursor = state.cursor;
+            this.vfsSyncTracker.resetPeer(peerId);
+            void this.sendVfsHave(peerId, this.peers.get(peerId), savedCursor, false).catch(() => {});
+          }
+        }
+        continue;
+      }
+      if (!state.inFlight && state.nextRetryAt > 0 && at >= state.nextRetryAt) {
         void this.sendVfsHave(peerId, this.peers.get(peerId), state.cursor, false).catch(() => {});
       }
     }
   }
-  /** Answers an inbound `vfs-have` probe with missing epoch keys and at most one bounded `vfs-ops` page. */
+  /** Answers an inbound `vfs-have` probe outside `this.transaction` with cost-based rate limiting (B1). */
   private async serveVfsHave(peerId: string, have: VfsHavePacket, peer?: Peer) {
     if (!this.vfsEngine || this.stopped) return;
-    if (!this.vfsServeLimiter.take(peerId)) {
+    if (!this.vfsServeLimiter.admit(peerId, 1)) {
       if (this.vfsServeLimiter.report(peerId)) console.debug(`Meshrooms: rate-limited vfs-have requests from ${peerId.slice(0, 8)}`);
       if (this.vfsServeLimiter.maySendRetryHint(peerId)) {
         const retryOps: VfsOpsPacket = {
@@ -1383,18 +1761,28 @@ export class BrowserPeers {
           deviceId: this.deviceId,
           records: [],
           more: false,
-          retryAfterMs: this.vfsServeLimiter.retryAfterMs(peerId),
+          retryAfterMs: this.vfsServeLimiter.retryAfterMs(peerId, 1),
         };
         this.sendVfsPacketsToPeer(peerId, [retryOps], peer);
       }
       return;
     }
     const selfFrontier = await this.vfsEngine.getFrontierHash();
+    if (this.stopped) return;
     const { matched } = this.vfsSyncTracker.recordRemoteHave(peerId, have.frontierHash, selfFrontier);
-    const { keyPackets, opsPages } = await this.vfsEngine.handleHave(have);
+    if (matched) {
+      this.relayVfsPausedRetryAt.delete(peerId);
+      this.relayVfsPauseCount.delete(peerId);
+    }
+    const haveResult = await this.vfsEngine.handleHave(have);
+    const { keyPackets, opsPages } = haveResult;
+    const scannedRecords = haveResult.scannedRecords ?? 0;
+    if (this.stopped) return;
     const outbound: VfsPacket[] = [...keyPackets];
+    let servedRecords = 0;
     if (opsPages.length > 0) {
       outbound.push(opsPages[0]!);
+      servedRecords = opsPages[0]!.records.length;
     } else if (have.cursor !== undefined) {
       outbound.push({
         kind: 'vfs-ops',
@@ -1405,7 +1793,15 @@ export class BrowserPeers {
         more: false,
       });
     }
-    if (outbound.length > 0) this.sendVfsPacketsToPeer(peerId, outbound, peer);
+    const responseBytes = outbound.reduce((sum, pkt) => sum + utf8Bytes(JSON.stringify(pkt)).byteLength, 0);
+    // R2-M3: Charge scan cost even on empty replies so scanning large history consumes proportional quota.
+    const extraCost = VfsServeCostLimiter.responseExtraCost(responseBytes, servedRecords, scannedRecords);
+    if (extraCost > 0) {
+      this.vfsServeLimiter.charge(peerId, extraCost);
+    }
+    if (outbound.length > 0) {
+      this.sendVfsPacketsToPeer(peerId, outbound, peer);
+    }
     if (!matched && opsPages.length === 0 && this.vfsSyncTracker.shouldSendHave(peerId, selfFrontier, this.now())) {
       await this.sendVfsHave(peerId, peer);
     }
@@ -1426,33 +1822,62 @@ export class BrowserPeers {
     }
     if (isVfsOpsPacket(packet, this.roomId)) {
       if (packet.deviceId !== id) return false;
+      const at = this.now();
+      const solicited = this.isSolicitedVfsOps(id, at);
       if (packet.retryAfterMs !== undefined && packet.records.length === 0) {
         const st = this.vfsSyncTracker.getPeerState(id);
-        if (!st?.inFlight) return true;
+        if (!st?.inFlight || !solicited) return true;
         const frontierHash = await this.vfsEngine.getFrontierHash();
         this.vfsSyncTracker.recordOpsReceived(id, {
           more: packet.more,
           nextCursor: packet.nextCursor,
           retryAfterMs: packet.retryAfterMs,
           currentFrontierHash: frontierHash,
-        }, this.now());
+        }, at);
         return true;
       }
       const cost = Math.max(1, packet.records.length);
       if (!this.allowed(memberId, 'vfs-sync', id, cost)) return true;
-      const res = await this.vfsEngine.acceptOps(packet, this.vfsSignerLookup(fromRelay));
+      // R2-B1: Only solicited `vfs-ops` answering an outbound `vfs-have` enter catch-up mode.
+      const res = await this.vfsEngine.acceptOps(packet, this.vfsSignerLookup(fromRelay), { catchUpMode: solicited });
       const frontierHash = await this.vfsEngine.getFrontierHash();
+      const deferredCount = res.deferred ?? 0;
       if (res.applied > 0 || res.buffered > 0) {
         this.vfsSyncTracker.notifyFrontierChanged(frontierHash);
+      }
+      if (!solicited) {
+        // Unsolicited `vfs-ops` MUST NOT complete or advance the anti-entropy sync tracker.
+        if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && this.vfsSyncTracker.shouldSendHave(id, frontierHash, at)) {
+          await this.sendVfsHave(id, peer);
+        }
+        return true;
+      }
+      const pageHadIncomplete = res.rejected.length > 0 || deferredCount > 0;
+      if (pageHadIncomplete) {
+        this.vfsSyncCycleIncomplete.add(id);
+      }
+      if (!packet.more) {
+        this.vfsPendingHavePeers.delete(id);
+      }
+      // R2-B4: NEVER mark a sync cycle synced if any record in the cycle was rejected or deferred!
+      const cycleIncomplete = !packet.more && this.vfsSyncCycleIncomplete.has(id);
+      if (!packet.more) {
+        this.vfsSyncCycleIncomplete.delete(id);
       }
       const decision = this.vfsSyncTracker.recordOpsReceived(id, {
         more: packet.more,
         nextCursor: packet.nextCursor,
+        ...(cycleIncomplete ? { retryAfterMs: 5_000 } : {}),
         currentFrontierHash: frontierHash,
-      }, this.now());
+      }, at);
+      if (decision.action !== 'paused') {
+        this.relayVfsPausedRetryAt.delete(id);
+        this.relayVfsPauseCount.delete(id);
+      }
       if (decision.action === 'continue') {
         await this.sendVfsHave(id, peer, decision.cursor);
-      } else if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && this.vfsSyncTracker.shouldSendHave(id, frontierHash, this.now())) {
+      } else if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN')) {
+        this.vfsSyncTracker.resetPeer(id);
         await this.sendVfsHave(id, peer);
       }
       return true;
@@ -1528,6 +1953,7 @@ export class BrowserPeers {
   }
   /** Ask a peer for its state and history again after packets were dropped under load (works over WebRTC and relay). */
   private requestSync(id: string) {
+    if (this.lite) return;
     const peer = this.peers.get(id);
     const channel = peer?.channel;
     const request: SyncRequest = { kind: SYNC_REQUEST, roomId: this.roomId };
@@ -1548,24 +1974,26 @@ export class BrowserPeers {
   private notifyDecisions() { if (!this.stopped) this.decisionsChanged(this.decisionOps.map(op => op.body)); }
   /** Keeps decision operations we have not seen; a full log refuses new ones rather than dropping live state. */
   private async addDecisionOps(incoming: DecisionPacket[]) {
+    await this.ensureDecisionOpsLoaded();
     const known = new Set(this.decisionOps.map(op => op.body.id));
     const fresh = incoming.filter(op => !known.has(op.body.id) && (known.add(op.body.id), true));
     if (!fresh.length) return;
     let next = [...this.decisionOps, ...fresh];
     // Compaction keeps the same decisions with fewer votes; only a busy log needs it.
     if (next.length > COMPACT_DECISIONS_AT) next = compactDecisions(next);
-    if (next.length > MAX_DECISION_OPS) throw new Error('This room’s decisions log is full in this preview.');
+    if (next.length > MAX_DECISION_OPS) throw domainError('decisions-full', 'This room’s decisions log is full in this preview.');
     await this.put([[this.decisionKey, next]]); this.decisionOps = next; this.notifyDecisions();
   }
   private async publishDecision(body: DecisionBody | VoteBody) {
+    await this.ensureDecisionOpsLoaded();
     // The same per-member limit applies to this device's own operations as to those it receives.
-    if (!admissible(this.decisionOps.map(op => op.body), [body]).length) throw new Error('You have reached this room’s limit for decision changes.');
+    if (!admissible(this.decisionOps.map(op => op.body), [body]).length) throw domainError('decisions-member-limit', 'You have reached this room’s limit for decision changes.');
     const packet: DecisionPacket = { body, signature: await sign(body) };
     await this.addDecisionOps([packet]);
     this.broadcastPacket(packet);
   }
   private author() {
-    if (!this.status?.memberId || this.stopped) throw new Error('Join the room before taking part in decisions.');
+    if (!this.status?.memberId || this.stopped) throw domainError('decision-not-joined', 'Join the room before taking part in decisions.');
     return { roomId: this.roomId, deviceId: this.deviceId, memberId: this.status.memberId };
   }
   /** Open a decision for the room: a question with options, or a plan review. Signed here and sent to every device. */
@@ -1579,6 +2007,7 @@ export class BrowserPeers {
   /** Vote for an option, or `null` to take the vote back. A later vote from the same member replaces this one. */
   vote(decision: Decision, optionId: string | null, comment = '') {
     return this.transaction(async () => {
+      await this.ensureDecisionOpsLoaded();
       const a = this.author();
       await this.publishDecision(castVote(a, decision, optionId, comment, nextVoteRevision(this.decisionOps.map(op => op.body), decision, a.memberId)));
     });
@@ -1586,6 +2015,7 @@ export class BrowserPeers {
   /** Decision operations relayed in an exchange are checked against each author's own device, not the sender's. */
   private async acceptDecisions(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || sync.ops.length > 500) return;
+    await this.ensureDecisionOpsLoaded();
     const held = new Set(this.decisionOps.map(op => op.body.id));
     const candidates = (sync.ops as DecisionPacket[]).filter(op => (validDecisionBody(op?.body, this.roomId) || validVoteBody(op?.body, this.roomId))
       && typeof op.signature === 'string' && !held.has(op.body.id));
@@ -1618,6 +2048,10 @@ export class BrowserPeers {
     this.clearPeerHistoryState(id);
     this.vfsSyncTracker.removePeer(id);
     this.relayVfsSynced.delete(id);
+    this.relayVfsPausedRetryAt.delete(id);
+    this.relayVfsPauseCount.delete(id);
+    this.vfsPendingHavePeers.delete(id);
+    this.vfsSyncCycleIncomplete.delete(id);
     if (this.activity.delete(id)) this.notifyActivity();
   }
   /** Only an agent's own device speaks for it, on its own channel. */
@@ -1644,6 +2078,23 @@ export class BrowserPeers {
   }
   /** Store `added` at the end of the history, evicting the oldest messages past the rolling window. */
   private async save(added: SavedMessage) {
+    if (this.lite) {
+      const b = added.packet.body;
+      this.knownMessageKeys.add(messageKey(b.deviceId, b.id));
+      this.trackKnownAuthor(b.id, b.memberId);
+      if (typeof b.seq === 'number' && b.seq > (this.maxSeqByDevice.get(b.deviceId) ?? 0)) {
+        this.maxSeqByDevice.set(b.deviceId, b.seq);
+      }
+      if (b.deviceId === this.deviceId && added.targets.some(t => !added.receipts.includes(t))) {
+        this.outbox.push(added);
+      }
+      this.bufferedMessages.push(added);
+      await this.flushBufferWork();
+      this.messageContentEpoch++;
+      this.relayMetaCache.clear();
+      this.notify(!isRetracted(added) ? added : undefined);
+      return;
+    }
     const { kept, evicted } = windowHistory([...this.messages, added], m => this.awaiting(m));
     const puts: [string, unknown][] = [[this.key, kept]];
     if (added.packet.body.deviceId === this.deviceId && typeof added.packet.body.seq === 'number' && added.packet.body.seq > this.lastAuthorSeq) {
@@ -1651,6 +2102,7 @@ export class BrowserPeers {
       puts.push([this.seqKey, this.lastAuthorSeq]);
     }
     await this.put(puts); this.messages = kept; this.receiptsDirty = false;
+    this.messageContentEpoch++; this.relayMetaCache.clear();
     if (evicted.length) this.dropPendingForMessages(new Set(evicted.map(m => m.packet.body.id)));
     const stored = kept.at(-1) === added;
     this.notify(stored && !isRetracted(added) ? added : undefined);
@@ -1659,6 +2111,16 @@ export class BrowserPeers {
   }
   /** A receipt changes one message; the history is written with the next save, or within a second. Receipts are idempotent: one lost on close only makes this device send that message again, and the peer confirms it again. */
   private receipt(message: SavedMessage, from: string) {
+    if (this.lite) {
+      message.receipts = [...message.receipts, from];
+      const msgId = message.packet.body.id;
+      let set = this.bufferedReceiptUpdates.get(msgId);
+      if (!set) { set = new Set(); this.bufferedReceiptUpdates.set(msgId, set); }
+      set.add(from);
+      this.scheduleBufferFlush();
+      this.notify();
+      return;
+    }
     this.messages = this.messages.map(m => m === message ? { ...m, receipts: [...m.receipts, from] } : m);
     this.receiptsDirty = true; this.notify();
     this.receiptTimer ??= setTimeout(() => {
@@ -1667,37 +2129,128 @@ export class BrowserPeers {
     }, 1000);
   }
   private async writeReceipts() { if (this.receiptsDirty) { this.receiptsDirty = false; await this.put([[this.key, this.messages]]); } }
+  private scheduleBufferFlush() {
+    if (!this.lite || this.stopped || this.bufferTimer) return;
+    const elapsed = this.lastFlushAt ? Math.max(0, this.now() - this.lastFlushAt) : 0;
+    const delay = this.lastFlushAt ? Math.max(this.bufferFlushMs, this.bufferFlushMs - elapsed) : this.bufferFlushMs;
+    this.bufferTimer = setTimeout(() => {
+      this.bufferTimer = undefined;
+      void this.flushBuffer().catch(e => this.fail(e));
+    }, delay);
+  }
+  /** Flush any buffered lite-mode writes to IndexedDB, then advance relay cursors and send pending receipts. */
+  async flushBuffer(): Promise<void> {
+    if (!this.lite) return;
+    if (this.bufferTimer) { clearTimeout(this.bufferTimer); this.bufferTimer = undefined; }
+    return this.transaction(() => this.flushBufferWork());
+  }
+  private async flushBufferWork(): Promise<void> {
+    if (!this.lite) return;
+    if (this.bufferTimer) { clearTimeout(this.bufferTimer); this.bufferTimer = undefined; }
+    const pendingMsgs = this.bufferedMessages;
+    const pendingReceipts = this.bufferedReceiptUpdates;
+    const pendingReplays = this.bufferedRelayReplays;
+    const pendingCursors = this.bufferedRelayCursors;
+    const pendingOutgoing = this.bufferedOutgoingReceipts;
+    if (!pendingMsgs.length && !pendingReceipts.size && !pendingReplays.length) {
+      if (pendingCursors.length) {
+        const cursors = pendingCursors.splice(0, pendingCursors.length);
+        for (const cursor of cursors) this.relayClient?.ackCursor(cursor);
+      }
+      return;
+    }
+    const puts: [string, unknown][] = [];
+    if (pendingMsgs.length || pendingReceipts.size) {
+      let stored = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
+      if (pendingReceipts.size) {
+        stored = stored.map(m => {
+          if (m.packet.body.deviceId !== this.deviceId) return m;
+          const add = pendingReceipts.get(m.packet.body.id);
+          if (!add) return m;
+          const merged = [...m.receipts];
+          for (const d of add) if (!merged.includes(d)) merged.push(d);
+          return merged.length === m.receipts.length ? m : { ...m, receipts: merged };
+        });
+      }
+      if (pendingMsgs.length) {
+        const existingKeys = new Set(stored.map(m => messageKey(m.packet.body.deviceId, m.packet.body.id)));
+        const fresh = pendingMsgs.filter(m => !existingKeys.has(messageKey(m.packet.body.deviceId, m.packet.body.id)));
+        const merged = [...stored, ...fresh];
+        const { kept } = windowHistory(merged, m => this.awaiting(m));
+        stored = kept;
+        for (const m of fresh) {
+          if (m.packet.body.deviceId === this.deviceId && typeof m.packet.body.seq === 'number' && m.packet.body.seq > this.lastAuthorSeq) {
+            this.lastAuthorSeq = m.packet.body.seq;
+          }
+        }
+        puts.push([this.seqKey, this.lastAuthorSeq]);
+      }
+      puts.push([this.key, stored]);
+      const storedOutboxKeys = new Set(stored.map(m => messageKey(m.packet.body.deviceId, m.packet.body.id)));
+      this.outbox = this.outbox.filter(m => storedOutboxKeys.has(messageKey(m.packet.body.deviceId, m.packet.body.id)) && m.targets.some(t => !m.receipts.includes(t)));
+    }
+    if (pendingReplays.length) {
+      for (const { from, id } of pendingReplays) this.relaySeen.add(from, id);
+      puts.push([this.relaySeenKey, this.relaySeen.export()]);
+    }
+    await this.put(puts);
+    this.lastFlushAt = this.now();
+    this.bufferedMessages = [];
+    this.bufferedReceiptUpdates = new Map();
+    this.bufferedRelayReplays = [];
+    this.bufferedRelayReplayKeys.clear();
+    const cursors = pendingCursors.splice(0, pendingCursors.length);
+    const outgoing = pendingOutgoing.splice(0, pendingOutgoing.length);
+    for (const cursor of cursors) this.relayClient?.ackCursor(cursor);
+    for (const item of outgoing) {
+      try { await this.sendReceiptTo(item.senderId, item.messageId, item.channel); } catch { /* Channel closed; sender retries. */ }
+    }
+  }
   /** Files are stored here before the message that names them, so this browser can serve them as soon as peers ask. */
-  async send(text: string, replyTo?: string, files: { ref: AttachmentRef; bytes: Uint8Array }[] = []) {
+  async send(text: string, replyTo?: string, files: { ref: AttachmentRef; bytes: Uint8Array }[] = [], thread?: SendThreadOptions) {
     return this.transaction(async () => {
-      if (!this.status?.memberId || this.stopped) throw new Error('Join the room before sending.');
-      if ((!text.trim() && !files.length) || text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
-      if (files.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
+      if (!this.status?.memberId || this.stopped) throw domainError('send-not-joined', 'Join the room before sending.');
+      if ((!text.trim() && !files.length) || text.length > 4000) throw domainError('message-text-invalid', 'Write a message of up to 4,000 characters.');
+      if (files.length > MAX_MESSAGE_ATTACHMENTS) throw domainError('message-too-many-attachments', `Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
       const attachments = files.map(f => f.ref);
-      if (files.length && !validAttachments(attachments)) throw new Error('These files cannot be attached. Remove them and attach them again.');
-      if (replyTo !== undefined && !this.messages.some(m => m.packet.body.id === replyTo)) throw new Error('The message you replied to is not in this browser.');
+      if (files.length && !validAttachments(attachments)) throw domainError('message-invalid-attachments', 'These files cannot be attached. Remove them and attach them again.');
+      if (replyTo !== undefined && !this.messages.some(m => m.packet.body.id === replyTo)) throw domainError('reply-target-not-in-browser', 'The message you replied to is not in this browser.');
+      const id = crypto.randomUUID();
+      if (!validateThreadFields({ id, threadId: thread?.threadId, surface: thread?.surface })) throw new Error('Invalid work thread or surface.');
       for (const { ref, bytes } of files) if (!this.index[ref.sha256]) await this.storeFile(ref.sha256, bytes, ref.type);
       const visibility: MessageVisibility = this.status.settings?.historyForNewcomers ? 'room' : 'members';
       const audienceUntil = visibility === 'members' ? currentAudienceUntil(this.status) : undefined;
       const seq = nextAuthorSeq(this.messages, this.deviceId, this.lastAuthorSeq);
       const body: MessageBody = {
-        kind: 'message', roomId: this.roomId, id: crypto.randomUUID(), deviceId: this.deviceId, memberId: this.status.memberId,
+        kind: 'message', roomId: this.roomId, id, deviceId: this.deviceId, memberId: this.status.memberId,
         text: text.trim() || attachmentText(attachments), at: Date.now(), visibility, seq,
         ...(audienceUntil !== undefined ? { audienceUntil } : {}),
-        ...(replyTo ? { replyTo } : {}), ...(files.length ? { attachments } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(thread?.threadId ? { threadId: thread.threadId } : {}),
+        ...(thread?.surface ? { surface: thread.surface } : {}),
+        ...(files.length ? { attachments } : {}),
       };
       const packet = { body, signature: await sign(body) };
       const saved: SavedMessage = { packet, targets: this.status.devices!.filter(d => d.id !== this.deviceId).map(d => d.id), receipts: [], receivedAt: this.now() };
-      await this.save(saved); this.flush();
+      await this.save(saved);
+      if (this.lite && this.status && this.hasPendingOutbox()) void this.update(this.status);
+      this.flush();
     });
   }
-  /** Send each connected peer up to 16 of its unconfirmed messages, oldest first; WebRTC first, else encrypted relay. */
+  private relayTargetDue(messageId: string, targetId: string, now: number): boolean {
+    const entry = this.relayTargetSent.get(`${messageId}:${targetId}`);
+    if (!entry) return true;
+    const waitMs = RELAY_RESEND_BACKOFF_MS[Math.min(entry.attempts - 1, RELAY_RESEND_BACKOFF_MS.length - 1)]!;
+    return now - entry.at >= waitMs;
+  }
+  /** Send each connected peer up to 16 of its unconfirmed messages, oldest first; WebRTC first, else encrypted relay with per-target backoff (C17). */
   private flush() {
-    const now = Date.now();
+    const now = this.now();
+    const outbox = this.lite ? this.outbox : this.messages;
     for (const [id, peer] of this.peers) {
       if (!this.hasLiveWebRtc(id) || peer.channel?.readyState !== 'open') continue;
       let sent = 0;
-      for (const message of this.messages) {
+      for (const message of outbox) {
         if (sent >= 16) break;
         if (peer.channel.bufferedAmount > 256_000) break;
         const messageId = message.packet.body.id;
@@ -1709,20 +2262,25 @@ export class BrowserPeers {
     }
     if (this.relayClient?.isConnected() && this.verifiedRoster) {
       let relaySentCount = 0;
-      for (const message of this.messages) {
+      for (const message of outbox) {
         if (relaySentCount >= 16) break;
         const messageId = message.packet.body.id;
         if (message.packet.body.deviceId !== this.deviceId) continue;
-        if (now - (this.relaySent.get(messageId) ?? 0) < RESEND_MS) continue;
         const pendingTargets = message.targets.filter(id => !message.receipts.includes(id));
         if (!pendingTargets.length) continue;
         const recipients = this.relayRecipients(pendingTargets);
         if (!recipients.length) continue;
-        this.sendViaRelay(message.packet, 'primary', recipients.map(r => r.id));
-        this.relaySent.set(messageId, now);
+        const dueRecipients = recipients.filter(r => this.relayTargetDue(messageId, r.id, now));
+        if (!dueRecipients.length) continue;
+        this.sendViaRelay(message.packet, 'primary', dueRecipients.map(r => r.id));
+        for (const r of dueRecipients) {
+          const k = `${messageId}:${r.id}`;
+          const prev = this.relayTargetSent.get(k);
+          this.relayTargetSent.set(k, { at: now, attempts: (prev?.attempts ?? 0) + 1 });
+        }
         relaySentCount++;
       }
-      if (this.relaySent.size > 4096) this.relaySent.clear();
+      if (this.relayTargetSent.size > 8192) this.relayTargetSent.clear();
     }
   }
   /** Sends a signed receipt back to `senderId` over live WebRTC if available, else over the E2E relay. */
@@ -1757,6 +2315,12 @@ export class BrowserPeers {
         ? !!this.verifiedRoster?.body.devices.some(d => d.id === id)
         : this.peers.get(id) === peer && !!this.status?.devices?.some(d => d.id === id);
       if (!this.stopped && authorized) {
+        if (this.lite && packet.kind === 'file-want' && isSha256(packet.sha256) && packet.sha256 in this.index) {
+          this.peerFilePulls.set(id, this.now());
+          if (this.status && this.peers.get(id)?.fileChannel?.readyState !== 'open') {
+            void this.update(this.status);
+          }
+        }
         this.files.handle(id, packet);
         if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       }
@@ -1791,14 +2355,36 @@ export class BrowserPeers {
       }
       return;
     }
-    // Legacy peers without VFS attached silently ignore `vfs-*` frames without consuming queue slots or stalling relay acks.
+    // Drop any unhandled outer packet `kind` (e.g. disabled VFS or future feature frames) before the 64-slot gate.
     const packetKind = isPlainObject(packet) ? (packet as Record<string, unknown>).kind : undefined;
-    if (isVfsPacketKind(packetKind) && !this.vfsEngine) {
+    if (isUnknownOuterPacketKind(packetKind, !!this.vfsEngine, isVfsPacketKind)) {
       if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       return;
     }
+    // B1: Serve read-only `vfs-have` probes OUTSIDE `this.incoming` (64-slot gate) and `this.transaction`
+    // so anti-entropy scanning NEVER stalls chat, receipts, tasks, decisions, or history replication.
+    if (isVfsHavePacket(packet, this.roomId)) {
+      if (this.stopped || !this.status?.memberId || packet.deviceId !== id) return;
+      const authorized = fromRelay
+        ? !!this.verifiedRoster?.body.devices.some(d => d.id === id)
+        : !!(peer && this.peers.get(id) === peer && this.status.devices?.some(d => d.id === id));
+      if (!authorized) return;
+      if (this.vfsServeInFlight.has(id) || this.vfsServeInFlight.size >= VFS_SERVE_MAX_CONCURRENT) {
+        if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      this.vfsServeInFlight.add(id);
+      return this.serveVfsHave(id, packet, peer)
+        .then(() => {
+          if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+        })
+        .catch(e => this.fail(e))
+        .finally(() => {
+          this.vfsServeInFlight.delete(id);
+        });
+    }
     if (!this.incoming.admit(id)) return;
-    return this.transaction(async () => {
+    return this.transaction(async (): Promise<boolean | 'buffered'> => {
       if (this.stopped || !this.status?.memberId) return false;
       if (!fromRelay && peer && this.peers.get(id) !== peer) return false;
       const device = fromRelay
@@ -1823,6 +2409,54 @@ export class BrowserPeers {
         if (b.replyTo !== undefined && !isId(b.replyTo)) return false;
         if (b.attachments !== undefined && !validAttachments(b.attachments)) return false;
         if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
+        if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
+        if (this.lite) {
+          const msgKey = messageKey(b.deviceId, b.id);
+          if (this.knownMessageKeys.has(msgKey)) {
+            const buffered = this.bufferedMessages.find(m => m.packet.body.deviceId === b.deviceId && m.packet.body.id === b.id);
+            if (buffered) {
+              if (!isRetracted(buffered) && JSON.stringify(buffered.packet.body) !== JSON.stringify(b)) return false;
+              if (relayMeta?.cursor !== undefined) this.bufferedRelayCursors.push(relayMeta.cursor);
+              this.bufferedOutgoingReceipts.push({ senderId: id, messageId: b.id, channel: fromRelay ? undefined : channel });
+              this.scheduleBufferFlush();
+              return 'buffered';
+            }
+            await this.sendReceiptTo(id, b.id, fromRelay ? undefined : channel);
+            return true;
+          }
+          if (!withinSeqJump(b.seq, this.maxSeqByDevice.get(b.deviceId) ?? 0)) return false;
+          if (!this.allowed(device.memberId, 'message', id)) return false;
+          const rawSaved: SavedMessage = { packet: packet as SavedMessage['packet'], targets: [], receipts: [], receivedAt: this.now() };
+          const saved = this.retractOps.some(op => mayRetract(op.body, b)) ? retractedStub(rawSaved) : rawSaved;
+          this.knownMessageKeys.add(msgKey);
+          this.trackKnownAuthor(b.id, b.memberId);
+          if (typeof b.seq === 'number' && b.seq > (this.maxSeqByDevice.get(b.deviceId) ?? 0)) {
+            this.maxSeqByDevice.set(b.deviceId, b.seq);
+          }
+          if (!isRetracted(saved) && b.text) {
+            if (this.status?.memberId) {
+              this.foldPendingUnread();
+              if (b.memberId !== this.status.memberId && !this.liteUnreadIds.has(b.id)) {
+                const mentioned = mentionsMember(b, this.status.memberId, mentionable(this.status.members || []), msgId => this.knownAuthors.get(msgId));
+                this.liteUnreadIds.set(b.id, mentioned);
+                this.liteUnreadCount++;
+                if (mentioned) this.liteMentionCount++;
+              }
+            } else {
+              (this.pendingUnreadBodies ??= []).push({ id: b.id, memberId: b.memberId, text: b.text, ...(b.replyTo ? { replyTo: b.replyTo } : {}) });
+            }
+          }
+          this.bufferedMessages.push(saved);
+          if (relayMeta?.replay) {
+            this.bufferedRelayReplays.push(relayMeta.replay);
+            this.bufferedRelayReplayKeys.add(`${relayMeta.replay.from}:${relayMeta.replay.id}`);
+          }
+          if (relayMeta?.cursor !== undefined) this.bufferedRelayCursors.push(relayMeta.cursor);
+          this.bufferedOutgoingReceipts.push({ senderId: id, messageId: b.id, channel: fromRelay ? undefined : channel });
+          this.scheduleBufferFlush();
+          this.notify(!isRetracted(saved) ? saved : undefined);
+          return 'buffered';
+        }
         const existing = this.messages.find(m => m.packet.body.deviceId === b.deviceId && m.packet.body.id === b.id);
         // A stub no longer matches the original its sender may still be retrying, and it only needs confirming.
         if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(b)) return false;
@@ -1837,18 +2471,40 @@ export class BrowserPeers {
         await this.sendReceiptTo(id, b.id, fromRelay ? undefined : channel);
         return true;
       } else if (b.kind === 'receipt') {
+        this.relayTargetSent.delete(`${b.id}:${id}`);
+        if (this.lite) {
+          const m = this.outbox.find(m => m.packet.body.id === b.id && m.packet.body.deviceId === this.deviceId);
+          if (m?.targets.includes(id) && !m.receipts.includes(id)) {
+            m.receipts = [...m.receipts, id];
+            let set = this.bufferedReceiptUpdates.get(b.id);
+            if (!set) { set = new Set(); this.bufferedReceiptUpdates.set(b.id, set); }
+            set.add(id);
+            if (relayMeta?.replay) {
+              this.bufferedRelayReplays.push(relayMeta.replay);
+              this.bufferedRelayReplayKeys.add(`${relayMeta.replay.from}:${relayMeta.replay.id}`);
+            }
+            if (relayMeta?.cursor !== undefined) this.bufferedRelayCursors.push(relayMeta.cursor);
+            this.scheduleBufferFlush();
+            if (!this.hasPendingOutbox()) this.scheduleIdleWebRtcDrop();
+            return 'buffered';
+          }
+          return true;
+        }
         const m = this.messages.find(m => m.packet.body.id === b.id && m.packet.body.deviceId === this.deviceId);
         if (m?.targets.includes(id) && !m.receipts.includes(id)) this.receipt(m, id);
         return true;
       } else if (b.kind === 'task') {
+        await this.ensureOpsLoaded();
         if (validTaskBody(b, this.roomId) && b.memberId === device.memberId && !this.ops.some(op => op.body.id === b.id)
           && this.allowed(device.memberId, 'task', id)) await this.addOps([{ body: b, signature: packet.signature }]);
         return true;
       } else if (b.kind === 'decision' || b.kind === 'vote') {
+        await this.ensureDecisionOpsLoaded();
         if ((validDecisionBody(b, this.roomId) || validVoteBody(b, this.roomId)) && b.memberId === device.memberId && !this.decisionOps.some(op => op.body.id === b.id)
           && admissible(this.decisionOps.map(op => op.body), [b]).length && this.allowed(device.memberId, 'decision', id)) await this.addDecisionOps([{ body: b, signature: packet.signature }]);
         return true;
       } else if (b.kind === 'reaction') {
+        await this.ensureReactionOpsLoaded();
         if (validReactionBody(b, this.roomId) && b.memberId === device.memberId && ![...this.reactionOps, ...this.pendingReactions].some(op => opKey(op.body) === opKey(b))
           && this.allowed(device.memberId, 'reaction', id)) await this.addReactionOps([{ body: b, signature: packet.signature }]);
         return true;
@@ -1859,7 +2515,7 @@ export class BrowserPeers {
       }
       return false;
     }).then(async persisted => {
-      if (!persisted) return;
+      if (persisted !== true) return;
       // Persist the replay guard BEFORE acknowledging the inbox cursor so a crash cannot allow a replay.
       if (relayMeta?.replay) await this.rememberRelayEnvelope(relayMeta.replay.from, relayMeta.replay.id);
       if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
@@ -1891,6 +2547,10 @@ export class BrowserPeers {
       if (cursor !== undefined) this.relayClient?.ackCursor(cursor);
       return;
     }
+    if (this.bufferedRelayReplayKeys.has(key)) {
+      if (cursor !== undefined) { this.bufferedRelayCursors.push(cursor); this.scheduleBufferFlush(); }
+      return;
+    }
     if (this.relayInflight.has(key)) return;
     let decrypted: DecryptedRelayEnvelope<unknown>;
     try {
@@ -1903,6 +2563,7 @@ export class BrowserPeers {
     if (!decrypted.packet || typeof decrypted.packet !== 'object') return;
     const packet = decrypted.packet as Packet;
     const packetKind = isPlainObject(packet) ? (packet as Record<string, unknown>).kind : undefined;
+    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!this.vfsEngine, isVfsPacketKind);
     const volatileVfs = isVfsPacketKind(packetKind) && (
       !this.vfsEngine
       || packetKind === 'vfs-have'
@@ -1910,7 +2571,7 @@ export class BrowserPeers {
       || packetKind === 'vfs-block-chunk'
       || packetKind === 'vfs-block-have'
     );
-    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs) {
+    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs || unknownOuterKind) {
       if (!this.relaySeenVolatile.add(envelope.from, envelope.id)) return;
       this.handleIncomingPacket(envelope.from, packet, true, undefined, undefined, { cursor });
       return;
@@ -1928,14 +2589,18 @@ export class BrowserPeers {
     const opened = () => {
       if (didOpen || this.stopped || this.peers.get(id) !== peer) return;
       didOpen = true;
+      this.clearOfferBackoff(id, peer.session);
       this.historyRounds.set(id, 0);
       this.historyCursors.delete(id);
       this.clearPeerHistoryState(id);
       this.healthOf(peer);
-      this.flush(); this.sendState(peer); this.sendHistoryHave(id, peer);
-      if (this.vfsEngine) {
-        this.vfsSyncTracker.resetPeer(id);
-        void this.sendVfsHave(id, peer).catch(() => {});
+      this.flush();
+      if (!this.lite) {
+        this.sendState(peer); this.sendHistoryHave(id, peer);
+        if (this.vfsEngine) {
+          this.vfsSyncTracker.resetPeer(id);
+          void this.sendVfsHave(id, peer).catch(() => {});
+        }
       }
       if (peer.fileChannel?.readyState !== 'open') this.files.opened(id);
       this.notify();
@@ -1987,6 +2652,22 @@ export class BrowserPeers {
     set.add(ufrag);
     if (set.size > 32) set.delete(set.values().next().value!);
   }
+  private recordOfferBackoff(id: string, session: string, now = this.now()) {
+    const key = `${id}:${session}`;
+    const prev = this.offerBackoff.get(key);
+    const attempts = (prev?.attempts ?? 0) + 1;
+    const delay = WEBRTC_OFFER_BACKOFF_MS[Math.min(attempts - 1, WEBRTC_OFFER_BACKOFF_MS.length - 1)]!;
+    if (this.offerBackoff.size >= 256 && !prev) this.offerBackoff.clear();
+    this.offerBackoff.set(key, { attempts, nextAt: now + delay });
+  }
+  private clearOfferBackoff(id: string, session?: string) {
+    if (session) {
+      this.offerBackoff.delete(`${id}:${session}`);
+      return;
+    }
+    const prefix = `${id}:`;
+    for (const key of this.offerBackoff.keys()) if (key.startsWith(prefix)) this.offerBackoff.delete(key);
+  }
   private dropPeer(id: string, peer: Peer) {
     this.retireUfrag(id, peer.session, peer.remoteUfrag);
     try { peer.pc.close(); } catch { /* Already closed. */ }
@@ -2016,9 +2697,12 @@ export class BrowserPeers {
     const tried = `${device.id}:${device.session}`;
     if (!this.firstOffer.has(tried)) { if (this.firstOffer.size >= 256) this.firstOffer.clear(); this.firstOffer.set(tried, peer.started); }
     this.peers.set(device.id, peer);
-    pc.ondatachannel = event => event.channel.label === FILE_CHANNEL_LABEL
-      ? this.connectFileChannel(peer, device.id, event.channel)
-      : this.connectChannel(peer, device.id, event.channel);
+    pc.ondatachannel = event => {
+      const ch = event.channel;
+      if (ch.label === PRIMARY_CHANNEL_LABEL) this.connectChannel(peer, device.id, ch);
+      else if (ch.label === FILE_CHANNEL_LABEL) this.connectFileChannel(peer, device.id, ch);
+      else { try { ch.close(); } catch { /* Already closed or unsupported in mock. */ } }
+    };
     const onState = () => { this.healthOf(peer); this.notify(); };
     pc.onconnectionstatechange = onState;
     pc.oniceconnectionstatechange = onState;
@@ -2037,11 +2721,42 @@ export class BrowserPeers {
     if (offer) peer.offerSent = true;
     await this.api.command('signal', this.roomId, { to: id, session: this.session, targetSession: peer.session, description: peer.pc.localDescription.toJSON() });
   }
+  private hasPendingOutbox(): boolean {
+    if (!this.lite) return false;
+    return this.outbox.some(m => this.awaiting(m));
+  }
+  private hasPeerPullingFiles(): boolean {
+    if (!this.peerFilePulls.size) return false;
+    const at = this.now();
+    for (const [peerId, since] of this.peerFilePulls) {
+      if (at - since > FILE_PULL_GRACE_MS) this.peerFilePulls.delete(peerId);
+    }
+    return this.peerFilePulls.size > 0;
+  }
+  private shouldRunWebRtc(): boolean {
+    if (!this.lite) return true;
+    if (this.status?.relayUrl) {
+      if (this.hasPendingOutbox() || this.hasPeerPullingFiles()) return true;
+      if (this.statusLive()) return false;
+      if (this.relayClient?.transportState === 'connecting' || this.liteWssProbeTimer) return false;
+    }
+    return true;
+  }
+  private scheduleIdleWebRtcDrop() {
+    if (!this.lite || this.stopped || this.idleWebRtcDropTimer) return;
+    this.idleWebRtcDropTimer = setTimeout(() => {
+      this.idleWebRtcDropTimer = undefined;
+      if (this.stopped || !this.lite || this.shouldRunWebRtc() || !this.peers.size) return;
+      for (const [id, peer] of [...this.peers]) this.dropPeer(id, peer);
+      this.notify();
+    }, 50);
+  }
   async update(status: RoomStatus) {
     if (this.stopped) return;
     // OPS-9: on coordinator restart (epoch change), keep healthy peers with an open DataChannel alive; only abort
     // half-open/connecting peers whose in-flight offers/answers on the old coordinator epoch are gone.
     if (this.status && this.status.epoch !== status.epoch) {
+      this.offerBackoff.clear();
       for (const [id, peer] of [...this.peers]) {
         if (!isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState)) {
           this.dropPeer(id, peer);
@@ -2071,75 +2786,115 @@ export class BrowserPeers {
     }
     this.status = status;
     await this.verifyIncomingRoster(status);
+    const wakeSig = JSON.stringify([status.members ?? null, status.settings ?? null, status.claims ?? null, this.verifiedRoster?.body.version ?? 0]);
+    if (wakeSig !== this.lastStatusWakeSig) {
+      this.lastStatusWakeSig = wakeSig;
+      this.statusWakeEpoch++;
+      this.relayMetaCache.clear();
+    }
+    if (this.lite) this.foldPendingUnread();
     if (status.memberId) {
       void this.maybePublishEncKey(status);
       void this.maybePublishRoster(status);
-      void this.ensureRelayClient(status);
+      if (this.lite && status.relayUrl && !this.relayClient) await this.ensureRelayClient(status);
+      else void this.ensureRelayClient(status);
     }
     const now = this.now();
     const devices = (status.devices || []).filter(d => d.id !== this.deviceId);
+    for (const dev of devices) {
+      const prevSession = this.lastDeviceSessions.get(dev.id);
+      if (dev.session && dev.session !== prevSession) {
+        const suffix = `:${dev.id}`;
+        for (const key of this.relayTargetSent.keys()) if (key.endsWith(suffix)) this.relayTargetSent.delete(key);
+      }
+      this.lastDeviceSessions.set(dev.id, dev.session);
+    }
     const available = devices.filter(d => d.session);
     for (const key of [...this.retiredUfrags.keys()]) {
       const sep = key.indexOf(':'), devId = key.slice(0, sep), sess = key.slice(sep + 1);
       const d = devices.find(x => x.id === devId);
       if (!d || (d.session && d.session !== sess)) this.retiredUfrags.delete(key);
     }
+    for (const key of [...this.offerBackoff.keys()]) {
+      const sep = key.indexOf(':'), devId = key.slice(0, sep), sess = key.slice(sep + 1);
+      const d = devices.find(x => x.id === devId);
+      if (!d || !d.session || d.session !== sess) this.offerBackoff.delete(key);
+    }
+    if (!this.shouldRunWebRtc()) {
+      for (const [id, peer] of [...this.peers]) this.dropPeer(id, peer);
+      this.files.tick();
+      this.tick();
+      this.flush();
+      this.notify();
+      return;
+    }
     for (const [id, peer] of [...this.peers]) {
       const device = devices.find(d => d.id === id);
       const sessionChanged = !!device?.session && device.session !== peer.session;
       const liveOpen = isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState);
       const staleIceDisconnected = !!peer.iceKey && peer.iceKey !== this.iceKey && (peer.pc.connectionState === 'disconnected' || peer.pc.iceConnectionState === 'disconnected');
-      if (!device || sessionChanged || (!device.session && !liveOpen) || staleIceDisconnected || this.healthOf(peer, now) === 'drop') {
+      const dropReasonExternal = !device || sessionChanged || (!device.session && !liveOpen) || staleIceDisconnected;
+      const dropByHealth = this.healthOf(peer, now) === 'drop';
+      if (dropReasonExternal || dropByHealth) {
+        if (!dropReasonExternal && dropByHealth && peer.offerSent && !peer.openedOnce && !peer.remoteUfrag
+          && peer.pc.connectionState !== 'connected' && peer.channel?.readyState !== 'closed'
+          && now - peer.started > CONNECT_TIMEOUT_MS && this.deviceId < id) {
+          this.recordOfferBackoff(id, peer.session, now);
+        }
         this.dropPeer(id, peer);
       }
     }
     this.files.tick();
-    const work: Promise<unknown>[] = [];
-    for (const signal of dedupeSignals(status.signals || [], available)) {
-      const device = available.find(d => d.id === signal.from && d.session === signal.session);
-      if (!device) continue;
-      work.push((async () => {
-        let peer = this.peers.get(device.id);
-        if (signal.description.type === 'offer') {
-          if (device.id > this.deviceId) return;
-          const offerUfrag = sdpIceUfrag(signal.description.sdp);
-          if (peer && peer.session === device.session && offerUfrag && peer.remoteUfrag === offerUfrag
-            && isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState)) return;
-          if (peer) this.dropPeer(device.id, peer);
-          peer = this.peer(device);
-          peer.remoteUfrag = offerUfrag;
-          try {
-            const closed = () => peer!.pc.connectionState === 'closed';
-            if (this.stopped || this.peers.get(device.id) !== peer || closed()) return;
+    if (typeof RTCPeerConnection === 'function') {
+      const work: Promise<unknown>[] = [];
+      for (const signal of dedupeSignals(status.signals || [], available)) {
+        const device = available.find(d => d.id === signal.from && d.session === signal.session);
+        if (!device) continue;
+        this.clearOfferBackoff(device.id, device.session);
+        work.push((async () => {
+          let peer = this.peers.get(device.id);
+          if (signal.description.type === 'offer') {
+            if (device.id > this.deviceId) return;
+            const offerUfrag = sdpIceUfrag(signal.description.sdp);
+            if (peer && peer.session === device.session && offerUfrag && peer.remoteUfrag === offerUfrag
+              && isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState)) return;
+            if (peer) this.dropPeer(device.id, peer);
+            peer = this.peer(device);
+            peer.remoteUfrag = offerUfrag;
+            try {
+              const closed = () => peer!.pc.connectionState === 'closed';
+              if (this.stopped || this.peers.get(device.id) !== peer || closed()) return;
+              await peer.pc.setRemoteDescription(signal.description);
+              if (this.stopped || this.peers.get(device.id) !== peer || closed()) return;
+              await this.description(device.id, peer, false);
+            } catch (err) {
+              if (this.peers.get(device.id) === peer && peer.channel?.readyState !== 'open') this.dropPeer(device.id, peer);
+              throw err;
+            }
+          } else if (signal.description.type === 'answer') {
+            if (this.deviceId >= device.id) return;
+            if (!peer || peer.session !== device.session || !peer.offerSent || peer.pc.connectionState === 'closed' || peer.pc.signalingState !== 'have-local-offer') return;
+            if (!answerMatchesOffer(peer.pc.localDescription?.sdp, signal.description.sdp, this.retiredUfrags.get(`${device.id}:${device.session}`), peer.pc.remoteDescription?.sdp)) return;
+            peer.remoteUfrag = sdpIceUfrag(signal.description.sdp);
             await peer.pc.setRemoteDescription(signal.description);
-            if (this.stopped || this.peers.get(device.id) !== peer || closed()) return;
-            await this.description(device.id, peer, false);
-          } catch (err) {
+          }
+        })());
+      }
+      for (const device of available) {
+        if (this.deviceId < device.id && !this.peers.has(device.id)) {
+          if ((this.offerBackoff.get(`${device.id}:${device.session}`)?.nextAt ?? 0) > now) continue;
+          const peer = this.peer(device);
+          this.connectChannel(peer, device.id, peer.pc.createDataChannel(PRIMARY_CHANNEL_LABEL));
+          this.connectFileChannel(peer, device.id, peer.pc.createDataChannel(FILE_CHANNEL_LABEL));
+          work.push(this.description(device.id, peer, true).catch(err => {
             if (this.peers.get(device.id) === peer && peer.channel?.readyState !== 'open') this.dropPeer(device.id, peer);
             throw err;
-          }
-        } else if (signal.description.type === 'answer') {
-          if (this.deviceId >= device.id) return;
-          if (!peer || peer.session !== device.session || !peer.offerSent || peer.pc.connectionState === 'closed' || peer.pc.signalingState !== 'have-local-offer') return;
-          if (!answerMatchesOffer(peer.pc.localDescription?.sdp, signal.description.sdp, this.retiredUfrags.get(`${device.id}:${device.session}`), peer.pc.remoteDescription?.sdp)) return;
-          peer.remoteUfrag = sdpIceUfrag(signal.description.sdp);
-          await peer.pc.setRemoteDescription(signal.description);
+          }));
         }
-      })());
-    }
-    for (const device of available) {
-      if (this.deviceId < device.id && !this.peers.has(device.id)) {
-        const peer = this.peer(device);
-        this.connectChannel(peer, device.id, peer.pc.createDataChannel(PRIMARY_CHANNEL_LABEL));
-        this.connectFileChannel(peer, device.id, peer.pc.createDataChannel(FILE_CHANNEL_LABEL));
-        work.push(this.description(device.id, peer, true).catch(err => {
-          if (this.peers.get(device.id) === peer && peer.channel?.readyState !== 'open') this.dropPeer(device.id, peer);
-          throw err;
-        }));
       }
+      const results = await Promise.allSettled(work);
+      for (const result of results) if (result.status === 'rejected' && !this.stopped) this.error('Peer connection interrupted. Reconnecting automatically.');
     }
-    const results = await Promise.allSettled(work);
-    for (const result of results) if (result.status === 'rejected' && !this.stopped) this.error('Peer connection interrupted. Reconnecting automatically.');
     this.tick();
     this.syncHistoryViaRelay();
     this.syncVfsViaRelay();
@@ -2204,13 +2959,37 @@ export class BrowserPeers {
     const selfDev = status.devices?.find(d => d.id === this.deviceId);
     if (!selfDev?.enc || !selfDev.encVersion || !selfDev.encSig) return;
 
+    const devicesSig = (status.devices || []).map(d => {
+      const m = status.members?.find(member => member.id === d.memberId);
+      return `${d.id}|${d.publicKey}|${d.enc ?? ''}|${d.encVersion ?? ''}|${d.encSig ?? ''}|${d.memberId}|${d.wakeable ? 1 : 0}|${m?.role ?? ''}|${m?.operatorId ?? ''}`;
+    }).join('\n');
+    const removedSig = (status.formerDevices || []).map(f => `${f.id}|${f.retiredAt ?? ''}|${f.revoked ? 1 : 0}`).join('\n');
+    const stale = !currentRoster || now - currentRoster.body.at >= ROSTER_REFRESH_MS;
+    if (currentRoster
+      && currentRoster.body.host === this.deviceId
+      && this.lastRosterCheck
+      && this.lastRosterCheck.rosterSig === currentRoster.signature
+      && this.lastRosterCheck.devicesSig === devicesSig
+      && this.lastRosterCheck.removedSig === removedSig
+      && this.lastRosterCheck.sameDevices
+      && !stale) {
+      return;
+    }
+
     this.publishingRoster = true;
     try {
       const entries: RosterEntry[] = [];
       for (const dev of status.devices || []) {
         if (!dev.enc || !dev.encVersion || !dev.encSig) continue;
-        const okRoom = await verifyEncBinding(dev.publicKey, { room: this.roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
-        const okWild = okRoom || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
+        const encCacheKey = `${dev.id}|${dev.enc}|${dev.encVersion}|${dev.encSig}|${dev.publicKey}`;
+        let okWild = this.encBindingCache.get(encCacheKey);
+        if (okWild === undefined) {
+          this.rosterCheckStats.encVerify++;
+          const okRoom = await verifyEncBinding(dev.publicKey, { room: this.roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
+          okWild = okRoom || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
+          if (this.encBindingCache.size >= 512) this.encBindingCache.clear();
+          this.encBindingCache.set(encCacheKey, okWild);
+        }
         if (!okWild) continue;
         const member = status.members?.find(m => m.id === dev.memberId);
         const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
@@ -2247,11 +3026,20 @@ export class BrowserPeers {
       }
       const removed = [...removedMap.values()].sort((a, b) => a.id.localeCompare(b.id));
 
-      const sameDevices = currentRoster
-        && currentRoster.body.host === this.deviceId
-        && canonicalJson(currentRoster.body.devices) === canonicalJson(entries)
-        && canonicalJson(currentRoster.body.removed) === canonicalJson(removed);
-      const stale = !currentRoster || now - currentRoster.body.at >= ROSTER_REFRESH_MS;
+      let sameDevices = false;
+      if (currentRoster && currentRoster.body.host === this.deviceId) {
+        if (this.lastRosterCheck
+          && this.lastRosterCheck.rosterSig === currentRoster.signature
+          && this.lastRosterCheck.devicesSig === devicesSig
+          && this.lastRosterCheck.removedSig === removedSig) {
+          sameDevices = this.lastRosterCheck.sameDevices;
+        } else {
+          this.rosterCheckStats.canonicalCompare++;
+          sameDevices = canonicalJson(currentRoster.body.devices) === canonicalJson(entries)
+            && canonicalJson(currentRoster.body.removed) === canonicalJson(removed);
+          this.lastRosterCheck = { rosterSig: currentRoster.signature, devicesSig, removedSig, sameDevices };
+        }
+      }
       if (sameDevices && !stale) return;
 
       const body: RosterBody = {
@@ -2277,10 +3065,10 @@ export class BrowserPeers {
   }
   /** Signs and publishes roster version N+1 transferring host authority to `newHostDeviceId` (Section 5.2). */
   async publishHostTransfer(newHostDeviceId: string): Promise<SignedRoster> {
-    if (!this.verifiedRoster || !this.status) throw new Error('No verified roster available for host transfer.');
-    if (this.verifiedRoster.body.host !== this.deviceId) throw new Error('Only the current host device can sign a host transfer.');
+    if (!this.verifiedRoster || !this.status) throw domainError('host-transfer-no-roster', 'No verified roster available for host transfer.');
+    if (this.verifiedRoster.body.host !== this.deviceId) throw domainError('host-transfer-not-host', 'Only the current host device can sign a host transfer.');
     if (!this.verifiedRoster.body.devices.some(d => d.id === newHostDeviceId)) {
-      throw new Error('New host device must be present in the verified roster.');
+      throw domainError('host-transfer-target-missing', 'New host device must be present in the verified roster.');
     }
     const body: RosterBody = {
       v: 1,
@@ -2317,7 +3105,12 @@ export class BrowserPeers {
         sign,
         rosterVersion: () => this.verifiedRoster?.body.version ?? 1,
         onEnvelope: (envelope, meta) => this.handleRelayEnvelope(envelope, meta.cursor),
-        onStatus: pushed => { if (this.stopped) return; this.pushedStatus = pushed; this.onPushedStatus?.(); },
+        onStatus: pushed => {
+          if (this.stopped) return;
+          if (this.liteWssProbeTimer) { clearTimeout(this.liteWssProbeTimer); this.liteWssProbeTimer = undefined; }
+          this.pushedStatus = pushed;
+          this.onPushedStatus?.();
+        },
         // Pushes stopped: wake the caller, which polls now rather than at the end of its wait.
         onStatusLost: () => { if (!this.stopped) this.onPushedStatus?.(); },
         onStateChange: state => {
@@ -2328,6 +3121,17 @@ export class BrowserPeers {
             this.syncHistoryViaRelay();
             this.syncVfsViaRelay();
             this.drainVfsRelayQueue();
+            if (this.lite && this.status && !this.stopped) {
+              if (state === 'https') {
+                if (this.liteWssProbeTimer) { clearTimeout(this.liteWssProbeTimer); this.liteWssProbeTimer = undefined; }
+                void this.update(this.status);
+              } else if (!this.liteWssProbeTimer && !this.statusLive()) {
+                this.liteWssProbeTimer = setTimeout(() => {
+                  this.liteWssProbeTimer = undefined;
+                  if (!this.stopped && this.lite && !this.statusLive() && this.status) void this.update(this.status);
+                }, 500);
+              }
+            }
             this.notify();
           }
         },
@@ -2362,6 +3166,7 @@ export class BrowserPeers {
   private disconnect() {
     for (const [id, peer] of [...this.peers]) this.dropPeer(id, peer);
     this.peers.clear();
+    this.offerBackoff.clear();
     if (this.relayClient) {
       this.relayClient.stop();
       this.relayClient = undefined;
@@ -2370,9 +3175,19 @@ export class BrowserPeers {
     this.pendingVfsRelayIds.clear();
     this.vfsPrimaryQueued = 0;
     this.relayVfsSynced.clear();
+    this.relayVfsPausedRetryAt.clear();
+    this.relayVfsPauseCount.clear();
+    this.vfsPendingHavePeers.clear();
+    this.vfsSyncCycleIncomplete.clear();
   }
   stop() {
-    this.stopped = true; this.disconnect();
+    this.stopped = true;
+    if (this.bufferTimer) { clearTimeout(this.bufferTimer); this.bufferTimer = undefined; }
+    if (this.liteWssProbeTimer) { clearTimeout(this.liteWssProbeTimer); this.liteWssProbeTimer = undefined; }
+    if (this.idleWebRtcDropTimer) { clearTimeout(this.idleWebRtcDropTimer); this.idleWebRtcDropTimer = undefined; }
+    this.removePageHide?.(); this.removePageHide = undefined;
+    if (this.lite) void this.transaction(() => this.flushBufferWork()).catch(() => {});
+    this.disconnect();
     // No file is fetched for a stopped engine: another owner, if any, fetches what the room needs.
     this.files.keep(() => false);
     if (this.receiptTimer) { clearTimeout(this.receiptTimer); this.receiptTimer = undefined; void this.transaction(() => this.writeReceipts()).catch(() => {}); }
@@ -2391,6 +3206,7 @@ export class BrowserPeers {
    * the room in this browser (a tab taking it into the foreground) loads everything and never races a late write.
    */
   async close() {
+    if (this.lite) await this.flushBuffer().catch(() => {});
     this.stop();
     for (let serial = this.serial, files = this.fileSerial; ; serial = this.serial, files = this.fileSerial) {
       await serial; await files;

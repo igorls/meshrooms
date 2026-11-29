@@ -1,0 +1,55 @@
+@let m = member();
+@let rm = t().roomDetails.members;
+
+<div class="mr-person-row">
+  <span class="mr-person-row__avatar">
+    <mr-avatar [member]="avatarView()" size="sm" />
+  </span>
+
+  <div class="mr-person-row__main">
+    <div class="mr-person-row__line">
+      <div class="mr-person-row__title">
+        <strong [attr.title]="m.name">
+          <bdi>{{ m.name }}</bdi>@if (isSelf()) { <span>{{ youTag() }}</span>}
+        </strong>
+        @if (isOwner()) {
+          <span class="mr-chip mr-person-row__badge is-host">{{ rm.hostBadge }}</span>
+        }
+      </div>
+
+      <span class="mr-person-row__state mr-tabular">{{ deviceLabel() }}</span>
+
+      @if (menuActions().length > 0) {
+        <mr-member-menu
+          [member]="menuTarget()"
+          [actions]="menuActions()"
+          [actionAriaLabel]="actionsAriaLabel()"
+          [disabled]="busy()"
+          (chose)="onMenuChose($event)"
+        />
+      } @else {
+        <span class="mr-person-row__menu-slot" aria-hidden="true"></span>
+      }
+    </div>
+
+    @if (confirming() === 'transfer') {
+      <mr-inline-confirm
+        [message]="confirmTransferMessage()"
+        [confirmLabel]="rm.makeHost"
+        [busy]="busy()"
+        tone="default"
+        (confirmed)="onConfirmTransfer()"
+        (cancelled)="onCancelConfirm()"
+      />
+    } @else if (confirming() === 'remove') {
+      <mr-inline-confirm
+        [message]="confirmRemoveMessage()"
+        [confirmLabel]="rm.removePerson"
+        [busy]="busy()"
+        tone="danger"
+        (confirmed)="onConfirmRemove()"
+        (cancelled)="onCancelConfirm()"
+      />
+    }
+  </div>
+</div>

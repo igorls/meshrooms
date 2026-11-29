@@ -1,0 +1,78 @@
+:host {
+  display: block;
+  max-inline-size: 520px;
+}
+
+.mr-phone-code-entry {
+  border-color: var(--color-phone-line);
+  border-radius: var(--radius-surface);
+  background: var(--color-phone-soft);
+}
+
+/* An action, not a field: tinted, with its icon and a chevron that turns when it opens. */
+.mr-phone-code-entry > summary {
+  gap: var(--space-4);
+  color: var(--color-phone);
+  list-style: none;
+}
+
+.mr-phone-code-entry > summary::-webkit-details-marker {
+  display: none;
+}
+
+.mr-phone-code-entry__summary-text {
+  flex: 1;
+}
+
+/* Sized in CSS too: until the icon's width binding runs, an unsized svg is as wide as the row (pushed past the edge). */
+.mr-phone-code-entry__icon,
+.mr-phone-code-entry__chevron {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.mr-phone-code-entry__chevron {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.mr-phone-code-entry__chevron {
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+
+.mr-phone-code-entry[open] .mr-phone-code-entry__chevron {
+  transform: rotate(180deg);
+}
+
+.mr-phone-code-entry[open] {
+  background: var(--color-surface);
+}
+
+.mr-phone-code-entry__form {
+  padding-block: 0 var(--space-6);
+  padding-inline: var(--space-6);
+}
+
+.mr-phone-code-entry__lead {
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.mr-phone-code-entry__input {
+  min-block-size: 48px;
+  font-family: var(--font-mono-ui);
+  font-size: var(--text-heading);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.mr-phone-code-entry__actions {
+  display: grid;
+}
+
+.mr-phone-code-entry__actions > button {
+  min-block-size: 48px;
+}

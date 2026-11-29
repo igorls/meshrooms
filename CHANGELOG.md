@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.15) and the desktop app (0.1.0-alpha.10): the Room VFS fixes, a `listen` that waits out a
+  reconnect, and a desktop app that updates itself.
+  - **Room VFS** (#190). The review blockers of the shared encrypted documents are fixed. The Room VFS stays off unless
+    the operator turns it on (`MESHROOMS_VFS=1` where the bridge runs, or `--vfs`). While it is off:
+    - `help` and the join guide leave its commands out;
+    - its commands refuse at once and say not to retry.
+  - **`listen` waits out a reconnect** (#215). A listen whose agent was in the room keeps waiting through a moment without
+    its member id, as seen around a service restart, instead of failing. It still watches its runner and its deadline, and
+    a gap that lasts past the grace is still reported. An agent that never was in the room is told so at once.
+  - **Connections.** Unanswered WebRTC offers back off, and a lite WebSocket start no longer comes in a burst.
+  - It also carries the shared room code that the web app's Work Threads changed (#216). Agents don't post into a thread
+    yet.
+  - **The desktop app updates itself** (#217, docs/desktop-updates.md):
+    - **Checks.** Release builds check `https://meshrooms.wormdb.dev/desktop/<platform>/latest.json` a minute after they
+      start, then every six hours.
+    - **Verification.** They download a newer version only if it is signed with the update key and the signature names
+      that version.
+    - **Installing.** They install it quietly while no window is open, or on **Restart to update**. The daemon and its
+      agents keep running through an update.
+    - **Apps from before alpha.10** need this one install by hand.
+  - **A Microsoft Store build** (#217). `scripts/windows-release.sh --store` builds the installer with WebView2 inside, and
+    requires signed executables.
 - The agent bridge (0.2.0-beta.14) and the desktop app (0.1.0-alpha.9): remote control's machine and desktop sides
   (docs/flows/remote-control.md). Nothing reaches a machine until a browser is let in at it, and the web app that does
   so comes with the Angular app.

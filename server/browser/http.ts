@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -52,8 +53,124 @@ const ACTIONS = new Set(['creation-status', 'create', 'request', 'cancel', 'stat
 /** Route shape for logs: room and member ids are replaced, so a log line never names a room. */
 const route = (path: string) => path.replace(/[a-f0-9-]{36}/g, ':id').slice(0, 120);
 
+/** Fallback map from LobbyError status/message to a stable machine-readable error code (Decision D7). */
+const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
+  [/^Enter a valid name\./, 'invalid-name'],
+  [/^"agents" is reserved/, 'reserved-name'],
+  [/^Someone in this room already uses that name\./, 'name-taken'],
+  [/^This request has expired or is invalid\./, 'invalid-request'],
+  [/^Unexpected command action\./, 'unexpected-action'],
+  [/^This device could not be authenticated\./, 'auth-failed'],
+  [/^Room admission is required\./, 'admission-required'],
+  [/^This room is unavailable\./, 'room-not-found'],
+  [/^Invalid device encryption/, 'invalid-encryption-key'],
+  [/^Join this room first\./, 'join-required'],
+  [/^The relay is not enabled/, 'relay-disabled'],
+  [/^Invalid roster/, 'invalid-roster'],
+  [/^Roster host must be/, 'invalid-roster'],
+  [/^That request ID was already used\./, 'duplicate-request'],
+  [/^The room service is full/, 'service-full'],
+  [/^(?:You|This device) already hosts? eight rooms\./, 'hosted-room-limit'],
+  [/^This room already exists\./, 'room-exists'],
+  [/^This request is no longer waiting\./, 'request-not-pending'],
+  [/^This room has reached its device limit\./, 'room-device-limit'],
+  [/^Confirm this device from its existing identity first\./, 'companion-unlinked'],
+  [/^The person this device belongs to is no longer in the room\./, 'member-departed'],
+  [/^Each person can have up to /, 'member-device-limit'],
+  [/^This agent’s operator is no longer in the room\./, 'operator-departed'],
+  [/^This device was blocked from joining/, 'device-blocked'],
+  [/^Your join request was declined\./, 'decline-cooldown'],
+  [/^Only a companion request carries a pairing/, 'invalid-pairing'],
+  [/^Choose how to join\./, 'invalid-join-kind'],
+  [/^The waiting room is full/, 'waiting-room-full'],
+  [/^Too many requests from your network are waiting/, 'waiting-room-address-limit'],
+  [/^Join this room from your existing device first\./, 'join-required'],
+  [/^Only people (?:can confirm devices|in this room can connect agents|in this room can pin repositories|can pair a new device)/, 'human-required'],
+  [/^Only a person can host a room/, 'human-required'],
+  [/^Too many wrong device codes\./, 'too-many-link-failures'],
+  [/^(?:Link with a device code|Preview or revoke a pairing secret)/, 'invalid-link-request'],
+  [/^This pairing secret is not valid\./, 'invalid-pairing-secret'],
+  [/^More than one device answers this pairing/, 'ambiguous-pairing'],
+  [/^Device code not found or expired\./, 'device-code-not-found'],
+  [/^That device is already linked\./, 'device-already-linked'],
+  [/^You already have four unused agent links\./, 'agent-invite-limit'],
+  [/^(?:You|The person who made this link) already ha(?:ve|s) \d+ agents/, 'agent-limit'],
+  [/^This device is already in the room\./, 'already-in-room'],
+  [/^This agent link was already used or has expired\./, 'agent-invite-expired'],
+  [/^Only the host can /, 'host-required'],
+  [/^Choose admit or decline\./, 'invalid-decision'],
+  [/^Choose whether to block this device\./, 'invalid-decision'],
+  [/^Choose a (?:device or member|valid member) to remove\./, 'invalid-remove-target'],
+  [/^Member not found\./, 'member-not-found'],
+  [/^That (?:person|agent) is not in this room\./, 'member-not-found'],
+  [/^Transfer host to another member/, 'host-cannot-leave'],
+  [/^Device not found\./, 'device-not-found'],
+  [/^Keep at least one host device\./, 'last-host-device'],
+  [/^Choose what to change\./, 'empty-profile-update'],
+  [/^Encryption key version cannot move backwards\./, 'stale-encryption-version'],
+  [/^Only agents (?:report runtime settings|can be renamed|in this room claim messages)/, 'agent-required'],
+  [/^Give a .+ of up to 48 /, 'invalid-runtime-label'],
+  [/^Use a picture of at most 16 KB\./, 'avatar-too-large'],
+  [/^Use a PNG, JPEG or WebP picture\./, 'unsupported-image-type'],
+  [/^Use a picture of at most 256 by 256 pixels\./, 'avatar-dimensions-too-large'],
+  [/^That is already its name\./, 'name-unchanged'],
+  [/^Pin or unpin one GitHub repository/, 'invalid-repository'],
+  [/^A room pins up to /, 'repository-limit'],
+  [/^Claim one message by its id\./, 'invalid-claim'],
+  [/^Claim the message before marking it answered\./, 'claim-required'],
+  [/^An agent holds up to /, 'claim-limit'],
+  [/^Choose (?:who wakes agents|on or off)\./, 'invalid-settings'],
+  [/^The recipient is not admitted\./, 'recipient-not-admitted'],
+  [/^The connection changed\./, 'session-stale'],
+  [/^Invalid connection offer\./, 'invalid-signal'],
+  [/^Connection busy\./, 'signal-queue-full'],
+  [/^The room service is busy\./, 'service-busy'],
+  [/^Choose a person in this room to make host\./, 'invalid-member'],
+  [/^That person is already the host\./, 'already-host'],
+  [/^A newer roster was already published\./, 'stale-roster'],
+  [/^Unknown room action\./, 'unknown-action'],
+  [/^This pairing code is not valid\./, 'invalid-pairing-code'],
+  [/^Too many wrong pairing codes\./, 'too-many-pairing-failures'],
+  [/^Name (?:between one|the room this command)/, 'invalid-pairing-rooms'],
+  [/^Too many pairing codes are open right now\./, 'too-many-offers'],
+  [/^Invalid browser session\./, 'invalid-session'],
+  [/^Challenge nonce mismatch\./, 'nonce-mismatch'],
+  [/^Invalid relay session\./, 'invalid-relay-session'],
+  [/^Provide between 1 and \d+ envelopes\./, 'invalid-envelope-batch'],
+  [/^Invalid (?:ackCursor|after cursor|waitSeconds)\./, 'invalid-poll-params'],
+  [/^Wake connector is not enabled/, 'wake-disabled'],
+  [/^Provide both webhook url and bearer key/, 'invalid-wake-registration'],
+  [/^Sealed state must be a valid base64/, 'invalid-sealed-state'],
+  [/^Sealed state exceeds maximum/, 'sealed-state-too-large'],
+  [/^This device was removed from the room\./, 'device-removed'],
+  [/^Room creation limit reached\./, 'create-rate-limit'],
+];
+
+const STATUS_ERROR_CODES: Record<number, string> = {
+  400: 'bad-request',
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not-found',
+  405: 'method-not-allowed',
+  409: 'conflict',
+  410: 'gone',
+  413: 'request-too-large',
+  415: 'unsupported-media-type',
+  426: UPGRADE_REQUIRED,
+  429: 'rate-limited',
+  502: 'bad-gateway',
+  503: 'service-unavailable',
+};
+
+function lobbyErrorCode(status: number, message: string): string {
+  for (const [pattern, code] of LOBBY_ERROR_CODES) if (pattern.test(message)) return code;
+  return STATUS_ERROR_CODES[status] ?? 'server-error';
+}
+
 /** `log` receives one JSON line per lobby command (status polls answered 200 or 410 excepted) and per 5xx. */
 export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: number; createLimit?: number; rateKeys?: number; revision?: string; backupFresh?: () => boolean; now?: () => number; log?: (line: string) => void; relay?: RelayService;
+  /** Directory of hashed assets retained from previous releases for deploy-skew fallback (`MESHROOMS_ASSET_FALLBACK_DIR`). */
+  assetFallbackDir?: string;
   /** Remote control's endpoint (`/api/control/v1`, control.ts); without it the path answers 404. */
   control?: ControlService };
 /**
@@ -63,6 +180,8 @@ export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: numb
 export function browserHandler(lobby: BrowserLobby, origins: string | string[], distDir: string, options: BrowserHttpOptions = {}) {
   const served = new Map((Array.isArray(origins) ? origins : [origins]).map(origin => [new URL(origin).host, origin] as const));
   const root = resolve(distDir);
+  const rawFallback = options.assetFallbackDir ?? process.env.MESHROOMS_ASSET_FALLBACK_DIR;
+  const assetFallbackRoot = rawFallback?.trim() ? resolve(rawFallback.trim()) : undefined;
   const rates = new Map<string, { at: number; count: number }>();
   const creates = new Map<string, { at: number; count: number }>();
   // The /48 counters have tables of their own: in a shared one, the many /64 keys of one /48 would push its own
@@ -129,30 +248,31 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
+  const jsonError = (error: string, status: number, code: string, extra: Record<string, unknown> = {}) => json({ error, code, ...extra }, status);
   /** An address over its request quota: told when to come back, so bridges and pages wait instead of retrying at once. */
-  const busy = () => Response.json({ error: 'Too many requests. Try again shortly.' }, { status: 429, headers: { ...headers, 'Retry-After': '5' } });
+  const busy = () => Response.json({ error: 'Too many requests. Try again shortly.', code: 'rate-limited' }, { status: 429, headers: { ...headers, 'Retry-After': '5' } });
   const failure = (error: unknown, status: number, request: string, path: string) =>
     log({ event: 'error', request, status, route: route(path), message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : undefined });
   /** Streams and parses a JSON request body under a strict byte ceiling, independent of Content-Length. */
   async function readJsonBody(request: Request, maxBytes: number): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> {
     const reader = request.body?.getReader();
-    if (!reader) return { ok: false, response: json({ error: 'Request body required.' }, 400) };
+    if (!reader) return { ok: false, response: jsonError('Request body required.', 400, 'body-required') };
     const chunks: Uint8Array[] = []; let length = 0;
     try {
       while (true) {
         const part = await reader.read();
         if (part.done) break;
         length += part.value.length;
-        if (length > maxBytes) { await reader.cancel(); return { ok: false, response: json({ error: 'Request too large.' }, 413) }; }
+        if (length > maxBytes) { await reader.cancel(); return { ok: false, response: jsonError('Request too large.', 413, 'request-too-large') }; }
         chunks.push(part.value);
       }
     } finally { reader.releaseLock(); }
     try { return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) }; }
-    catch { return { ok: false, response: json({ error: 'Invalid request.' }, 400) }; }
+    catch { return { ok: false, response: jsonError('Invalid request.', 400, 'invalid-json') }; }
   }
   /** A signed room command. Logged with its action and outcome; the body is never logged. */
   async function command(request: Request, address: string, requestId: string, origin: string): Promise<Response> {
-    if (request.headers.get('origin') !== origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({ error: 'Use the room application to submit requests.' }, 403);
+    if (request.headers.get('origin') !== origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') return jsonError('Use the room application to submit requests.', 403, 'forbidden-request');
     const minProtocolVersion = lobby.minProtocolVersion ?? MIN_PROTOCOL_VERSION;
     const declaredProtocol = request.headers.get(PROTOCOL_HEADER);
     if (declaredProtocol !== null) {
@@ -180,17 +300,17 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     let held: { count: number }[] | undefined;
     try {
       // Signed for the address it is sent to, so a page or bridge at one address never speaks as another.
-      if ((input as { command?: { origin?: unknown } })?.command?.origin !== origin) { status = 400; return json({ error: 'This request has expired or is invalid. Try again.' }, 400); }
+      if ((input as { command?: { origin?: unknown } })?.command?.origin !== origin) { status = 400; return jsonError('This request has expired or is invalid. Try again.', 400, 'invalid-request'); }
       // Refused at once when nothing is left, before the signature is checked; the slot itself is taken in `admit`.
-      if (creating && createsSpent(addressKey(address))) { status = 429; return json({ error: 'Room creation limit reached. Try again in an hour.' }, 429); }
-      const admit = creating ? () => { if (!(held = reserveCreate(addressKey(address)))) throw new LobbyError(429, 'Room creation limit reached. Try again in an hour.'); } : undefined;
+      if (creating && createsSpent(addressKey(address))) { status = 429; return jsonError('Room creation limit reached. Try again in an hour.', 429, 'create-rate-limit'); }
+      const admit = creating ? () => { if (!(held = reserveCreate(addressKey(address)))) throw new LobbyError(429, 'Room creation limit reached. Try again in an hour.', 'create-rate-limit'); } : undefined;
       const response = json(await lobby.execute(input as Parameters<BrowserLobby['execute']>[0], addressKey(address), admit));
       status = 200;
       return response;
     } catch (error) {
       if (!(error instanceof LobbyError)) throw error;
       status = error.status;
-      return json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, error.status);
+      return jsonError(error.message, error.status, error.code ?? lobbyErrorCode(error.status, error.message));
     } finally {
       // A create is counted once its device is authenticated, before it runs (reserveCreate), and keeps its count
       // whatever the outcome, so a refused invite counts and invite codes can't be guessed in parallel. A malformed or
@@ -211,8 +331,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     const url = new URL(request.url);
     const requestId = crypto.randomUUID().slice(0, 8);
     const origin = served.get(request.headers.get('host') || url.host);
-    if (!origin) return json({ error: 'Unexpected host.' }, 403);
-    if (request.headers.get('origin') && request.headers.get('origin') !== origin) return json({ error: 'Unexpected origin.' }, 403);
+    if (!origin) return jsonError('Unexpected host.', 403, 'unexpected-host');
+    if (request.headers.get('origin') && request.headers.get('origin') !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
     // Nginx must overwrite this header. Direct clients can never choose their quota key.
     let address = remoteAddress;
     if (options.trustLoopbackProxy && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) {
@@ -231,34 +351,34 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     }
     try {
       if (url.pathname === '/api/relay/v1') {
-        if (!options.relay) return json({ error: 'Relay not enabled.' }, 404);
+        if (!options.relay) return jsonError('Relay not enabled.', 404, 'relay-disabled');
         if (!chargeApi(addressKey(address))) return busy();
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !upgrade) {
-          return json({ error: 'WebSocket upgrade required.' }, 426);
+          return jsonError('WebSocket upgrade required.', 426, 'upgrade-required');
         }
         const upgraded = upgrade(request, options.relay.createSocketData(addressKey(address)));
-        if (!upgraded) return json({ error: 'WebSocket upgrade failed.' }, 400);
+        if (!upgraded) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }
       // Remote control (control.ts): a WebSocket only, with no room. The signed challenge must name this socket's origin.
       if (url.pathname === '/api/control/v1') {
-        if (!options.control) return json({ error: 'Not found.' }, 404);
+        if (!options.control) return jsonError('Not found.', 404, 'not-found');
         if (!chargeApi(addressKey(address))) return busy();
-        if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !upgrade) return json({ error: 'WebSocket upgrade required.' }, 426);
-        if (!upgrade(request, options.control.createSocketData(addressKey(address), origin))) return json({ error: 'WebSocket upgrade failed.' }, 400);
+        if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !upgrade) return jsonError('WebSocket upgrade required.', 426, 'upgrade-required');
+        if (!upgrade(request, options.control.createSocketData(addressKey(address), origin))) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }
       if (url.pathname.startsWith('/api/relay/v1/')) {
-        if (!options.relay) return json({ error: 'Not found.' }, 404);
+        if (!options.relay) return jsonError('Not found.', 404, 'not-found');
         if (!chargeApi(addressKey(address))) return busy();
-        if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+        if (request.method !== 'POST') return jsonError('Method not allowed.', 405, 'method-not-allowed');
         if (request.headers.get('origin') !== origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
-          return json({ error: 'Use the room application to submit requests.' }, 403);
+          return jsonError('Use the room application to submit requests.', 403, 'forbidden-request');
         }
         const maxBytes = url.pathname === '/api/relay/v1/state' ? RELAY_STATE_MAX_BODY_BYTES : RELAY_SEND_MAX_BODY_BYTES;
         const parsed = await readJsonBody(request, maxBytes);
         if (!parsed.ok) return parsed.response;
-        if ((parsed.value as { command?: { origin?: unknown } })?.command?.origin !== origin) return json({ error: 'This request has expired or is invalid. Try again.' }, 400);
+        if ((parsed.value as { command?: { origin?: unknown } })?.command?.origin !== origin) return jsonError('This request has expired or is invalid. Try again.', 400, 'invalid-request');
         const result = await options.relay.handleHttp(url.pathname, parsed.value as SignedCommand, request.signal);
         return json(result);
       }
@@ -270,19 +390,19 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (avatar && request.method === 'GET') {
           const hash = url.searchParams.get('h') || '';
           const picture = /^[a-f0-9]{16}$/.test(hash) ? lobby.avatar(avatar[1], avatar[2], hash) : null;
-          if (!picture) return json({ error: 'Not found.' }, 404);
+          if (!picture) return jsonError('Not found.', 404, 'not-found');
           return new Response(new Uint8Array(picture.bytes), { headers: { ...headers, 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=31536000, immutable',
             'Content-Security-Policy': "default-src 'none'; sandbox", 'Cross-Origin-Resource-Policy': 'same-origin' } });
         }
-        if (url.pathname !== '/api/lobby' || request.method !== 'POST') return json({ error: 'Not found.' }, 404);
+        if (url.pathname !== '/api/lobby' || request.method !== 'POST') return jsonError('Not found.', 404, 'not-found');
         return await command(request, address, requestId, origin);
       }
-      if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Method not allowed.' }, 405);
+      if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError('Method not allowed.', 405, 'method-not-allowed');
       // The agent bridge is built from the same commit at deploy, next to the browser assets.
       const bundle = /^\/agent\/meshrooms-agent\.js(\.sha256)?$/.exec(url.pathname);
       if (bundle) {
         const file = Bun.file(resolve(root, 'agent', `meshrooms-agent.js${bundle[1] || ''}`));
-        if (!await file.exists()) return json({ error: 'The agent bridge is not built on this server.' }, 404);
+        if (!await file.exists()) return jsonError('The agent bridge is not built on this server.', 404, 'agent-bridge-unavailable');
         return new Response(request.method === 'HEAD' ? null : file, { headers: { ...headers, 'Content-Type': bundle[1] ? 'text/plain; charset=utf-8' : 'text/javascript; charset=utf-8' } });
       }
       // The agent link's token lives in the URL fragment, so it never reaches this server or its logs.
@@ -300,18 +420,38 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         const body = agentPage[2] ? text : explainerHtml(text, room.roomId);
         return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': agentPage[2] ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8' } });
       }
-      const route = url.pathname === '/rooms' || /^\/r\/[a-f0-9-]{36}$/.test(url.pathname);
+      const route = url.pathname === '/rooms' || url.pathname === '/devices' || /^\/r\/[a-f0-9-]{36}$/.test(url.pathname);
       const relative = route ? 'index.html' : url.pathname.replace(/^\//, '');
-      if (!route && !/^assets\/[a-zA-Z0-9_.-]+$/.test(relative)) return json({ error: 'Not found.' }, 404);
+      if (!route && !/^assets\/[a-zA-Z0-9_.-]+$/.test(relative)) return jsonError('Not found.', 404, 'not-found');
       const path = resolve(root, relative);
-      if (!path.startsWith(root + sep)) return json({ error: 'Not found.' }, 404);
-      const file = Bun.file(path);
-      if (!await file.exists()) return json({ error: 'Build the browser application first.' }, 404);
-      return new Response(request.method === 'HEAD' ? null : file, { headers });
+      if (!path.startsWith(root + sep)) return jsonError('Not found.', 404, 'not-found');
+      let file = Bun.file(path);
+      if (!await file.exists() && !route && assetFallbackRoot) {
+        const assetName = relative.slice('assets/'.length);
+        if (assetName !== '.' && assetName !== '..') {
+          const fallbackPath = resolve(assetFallbackRoot, assetName);
+          if (fallbackPath.startsWith(assetFallbackRoot + sep)) {
+            const fallbackFile = Bun.file(fallbackPath);
+            if (await fallbackFile.exists()) file = fallbackFile;
+          }
+        }
+      }
+      if (!await file.exists()) return jsonError('Build the browser application first.', 404, 'ui-not-built');
+      if (route) {
+        const nonce = randomBytes(16).toString('base64');
+        const html = (await file.text()).replaceAll('__MESHROOMS_CSP_NONCE__', nonce);
+        const csp = headers['Content-Security-Policy'].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
+        return new Response(request.method === 'HEAD' ? null : html, {
+          headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp },
+        });
+      }
+      return new Response(request.method === 'HEAD' ? null : file, {
+        headers: { ...headers, 'Cache-Control': 'public, max-age=31536000, immutable' },
+      });
     } catch (error) {
-      if (error instanceof LobbyError) return json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, error.status);
+      if (error instanceof LobbyError) return jsonError(error.message, error.status, error.code ?? lobbyErrorCode(error.status, error.message));
       failure(error, 500, requestId, url.pathname);
-      return json({ error: 'The room service could not finish this request. Try again.', requestId }, 500);
+      return jsonError('The room service could not finish this request. Try again.', 500, 'internal-error', { requestId });
     }
   };
 }

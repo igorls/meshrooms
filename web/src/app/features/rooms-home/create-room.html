@@ -1,0 +1,54 @@
+<form class="mr-create-room mr-stack" (submit)="onSubmit($event)" novalidate>
+  @if (submitError(); as msg) {
+    <p class="mr-notice mr-notice--error" role="alert">{{ msg }}</p>
+  }
+
+  <mr-field [label]="text().yourNameLabel">
+    <input
+      class="mr-field-control"
+      autocomplete="name"
+      [formField]="createForm.name"
+    />
+  </mr-field>
+
+  <mr-field [label]="text().roomNameLabel">
+    <input
+      class="mr-field-control"
+      [placeholder]="text().roomNamePlaceholder"
+      [formField]="createForm.title"
+    />
+  </mr-field>
+
+  @if (inviteRequired()) {
+    <mr-field [label]="text().inviteCodeLabel">
+      <input
+        class="mr-field-control"
+        autocomplete="off"
+        autocapitalize="characters"
+        spellcheck="false"
+        [placeholder]="text().inviteCodePlaceholder"
+        [formField]="createForm.invite"
+      />
+    </mr-field>
+  }
+
+  <div class="mr-create-room__actions">
+    <button mrButton variant="primary" type="submit" [busy]="busy()" [disabled]="busy()">
+      {{ busy() ? text().creatingSubmit : text().createSubmit }}
+    </button>
+  </div>
+</form>
+
+@if (showLocalServiceNote()) {
+  <p class="mr-create-room__note mr-muted">
+    <span mrRichText [text]="text().localRoomServiceNote">
+      <ng-template mrRichSlot="service">
+        <strong>{{ roomService() }}</strong>
+      </ng-template>
+    </span>
+  </p>
+}
+
+@if (inviteRequired()) {
+  <p class="mr-create-room__note mr-muted">{{ text().inviteBetaNote }}</p>
+}

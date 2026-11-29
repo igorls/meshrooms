@@ -45,6 +45,27 @@ describe('retractedStub', () => {
     expect(stub.packet.signature).toBe('');
     expect(stub.targets).toEqual([]);
   });
+
+  test('preserves threadId and surface on retracted stubs while clearing text and attachments', () => {
+    const base = message(uuid(2), alice, [{ sha256: 'f'.repeat(64) }]);
+    const threaded = {
+      ...base,
+      packet: {
+        ...base.packet,
+        body: {
+          ...base.packet.body,
+          threadId: 'task:11111111-2222-3333-4444-555555555555',
+          surface: 'needs-human',
+        },
+      },
+    };
+    const stub = retractedStub(threaded);
+    expect(isRetracted(stub)).toBe(true);
+    expect(stub.packet.body.text).toBe('');
+    expect(stub.packet.body.threadId).toBe('task:11111111-2222-3333-4444-555555555555');
+    expect(stub.packet.body.surface).toBe('needs-human');
+    expect(JSON.stringify(stub)).not.toContain('secret');
+  });
 });
 
 describe('applyRetractions', () => {

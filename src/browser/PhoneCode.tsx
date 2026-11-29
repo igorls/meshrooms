@@ -4,14 +4,10 @@
  * back opens the same "Connect this phone to your rooms?" page a scan opens.
  */
 import { useRef, useState, type ReactNode } from 'react';
-import { OFFER_ALPHABET, OFFER_CODE_LENGTH, showOfferCode } from './pairing';
-import { redeemOffer, type PairCommander, type PhoneLink } from './phone-pairing';
+import { OFFER_CODE_LENGTH } from './pairing';
+import { redeemOffer, typedOfferCode, type PairCommander, type PhoneLink } from './phone-pairing';
 
-/** What the field holds as it is typed: upper case, Crockford's look-alikes folded, XXXXX-XXXXX. */
-export function typedOfferCode(text: string) {
-  const letters = text.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0').split('').filter(c => OFFER_ALPHABET.includes(c)).slice(0, OFFER_CODE_LENGTH).join('');
-  return letters.length > 5 ? showOfferCode(letters) : letters;
-}
+export { typedOfferCode };
 
 export function PhoneCode({ command, onLink, defaultOpen }: { command: PairCommander; onLink(link: PhoneLink): void; defaultOpen?: boolean }): ReactNode {
   const [code, setCode] = useState(''), [busy, setBusy] = useState(false), [problem, setProblem] = useState('');

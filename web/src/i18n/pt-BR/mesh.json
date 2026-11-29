@@ -1,0 +1,213 @@
+{
+  "agentStrip": {
+    "sectionLabel": "Agentes nesta sala",
+    "showMeshSuffix": "{summary}. Mostrar a malha",
+    "agentsCount": {
+      "one": "{n} agente",
+      "many": "{n} agentes",
+      "other": "{n} agentes"
+    },
+    "summarySingle": "{agents} {state}",
+    "summaryMultiple": "{agents} · {parts}",
+    "states": {
+      "working": {
+        "one": "{n} trabalhando",
+        "many": "{n} trabalhando",
+        "other": "{n} trabalhando"
+      },
+      "idle": {
+        "one": "{n} ocioso",
+        "many": "{n} ociosos",
+        "other": "{n} ociosos"
+      },
+      "online": {
+        "one": "{n} online",
+        "many": "{n} online",
+        "other": "{n} online"
+      },
+      "quiet": {
+        "one": "{n} sem escutar",
+        "many": "{n} sem escutar",
+        "other": "{n} sem escutar"
+      },
+      "stale": {
+        "one": "{n} ocupado, sem retorno",
+        "many": "{n} ocupados, sem retorno",
+        "other": "{n} ocupados, sem retorno"
+      },
+      "offline": {
+        "one": "{n} offline",
+        "many": "{n} offline",
+        "other": "{n} offline"
+      }
+    },
+    "stateWords": {
+      "working": {
+        "one": "trabalhando",
+        "many": "trabalhando",
+        "other": "trabalhando"
+      },
+      "idle": {
+        "one": "ocioso",
+        "many": "ociosos",
+        "other": "ociosos"
+      },
+      "online": {
+        "one": "online",
+        "many": "online",
+        "other": "online"
+      },
+      "quiet": {
+        "one": "sem escutar",
+        "many": "sem escutar",
+        "other": "sem escutar"
+      },
+      "stale": {
+        "one": "ocupado, sem retorno",
+        "many": "ocupados, sem retorno",
+        "other": "ocupados, sem retorno"
+      },
+      "offline": {
+        "one": "offline",
+        "many": "offline",
+        "other": "offline"
+      }
+    },
+    "activity": {
+      "offline": "Offline",
+      "online": "Online",
+      "idle": "Ocioso",
+      "notListening": "Sem escutar",
+      "busy": "Ocupado",
+      "busyNoCheckIn": "Ocupado, sem retorno",
+      "noCheckInFor": "sem retorno há {duration}",
+      "working": "Trabalhando",
+      "workingOn": "Trabalhando em",
+      "openTaskTitle": "Abrir esta tarefa",
+      "replyingTo": "Respondendo a",
+      "showMessageTitle": "Mostrar a mensagem",
+      "you": "você",
+      "agentTitle": "{name} · {runtime} · operado por {operator}",
+      "agentTitleWithState": "{name} · {state} · {runtime} · operado por {operator}",
+      "agentTitleWithWake": "{name} · {runtime} · operado por {operator} · {wake}",
+      "agentTitleFull": "{name} · {state} · {runtime} · operado por {operator} · {wake}",
+      "agentFallback": "agente",
+      "formerMember": "um ex-membro",
+      "stateWithAge": "{label} · {age}"
+    },
+    "zoom": {
+      "toolbarLabel": "Visualização da conversa",
+      "groupLabel": "Visualização da conversa",
+      "focusedFull": "Pessoas e resultados",
+      "focusedCompact": "Resultados",
+      "focusedTitle": "Recolher sequências de agentes em pilhas de resposta mantendo visíveis mensagens humanas, decisões e tarefas",
+      "fullFull": "Fluxo completo",
+      "fullCompact": "Tudo",
+      "fullTitle": "Mostrar cada resposta de agente e atualização de tarefa na conversa"
+    }
+  },
+  "needsYou": {
+    "heading": "Precisa de você",
+    "clearAll": "Limpar tudo",
+    "chipsLabel": "Itens aguardando você",
+    "announceWaiting": {
+      "one": "{n} coisa precisa de você",
+      "many": "{n} coisas precisam de você",
+      "other": "{n} coisas precisam de você"
+    },
+    "messagesMany": "{n} mensagens para você",
+    "messagesManyTitle": "{n} mensagens para você: mostrar a mais antiga",
+    "mentionSingle": "Menção de {name}",
+    "mentionSingleTitle": "Menção de {name}: mostrar a mensagem",
+    "replySingle": "Resposta de {name}",
+    "replySingleTitle": "Resposta de {name}: mostrar a mensagem",
+    "needsHumanSingle": "Precisa da sua resposta · {name}",
+    "needsHumanSingleTitle": "Precisa da sua resposta de {name}: abrir a thread",
+    "decisionsMany": "{n} decisões precisam do seu voto",
+    "decisionsManyTitle": "{n} decisões precisam do seu voto: mostrar a que fecha antes",
+    "decisionSingle": "Votar em “{question}”",
+    "decisionSinglePrefix": "Votar em",
+    "tasksMany": "{n} tarefas concluídas para revisar",
+    "tasksManyTitle": "{n} tarefas concluídas para revisar: mostrar a mais antiga",
+    "taskSinglePrefix": "Revisar",
+    "taskSingleDoneBy": "concluída por {name}",
+    "taskSingleTitle": "Revisar “{title}” · concluída por {name}: abrir em Este trabalho",
+    "formerMember": "Ex-membro"
+  },
+  "mesh": {
+    "title": "Malha",
+    "closeLabel": "Fechar malha",
+    "peopleCount": {
+      "one": "{n} pessoa",
+      "many": "{n} pessoas",
+      "other": "{n} pessoas"
+    },
+    "agentsCount": {
+      "one": "{n} agente",
+      "many": "{n} agentes",
+      "other": "{n} agentes"
+    },
+    "summary": "{people} e {agents}",
+    "summaryWithWorking": "{people} e {agents} · {n} trabalhando",
+    "viewToolbarLabel": "Visualização da malha",
+    "viewGroupLabel": "Mostrar",
+    "viewAgents": "Quem opera quem",
+    "viewLinks": "Conexões",
+    "stageAgentsLabel": "Pessoas e os agentes que operam",
+    "stageLinksLabel": "Como seu dispositivo alcança cada membro",
+    "empty": "Ninguém aqui ainda.",
+    "youBadge": "Você",
+    "youSuffix": "{name} (você)",
+    "legendLabel": "Suas conexões",
+    "checkingConnections": "Verificando conexões…",
+    "nobodyElse": "Mais ninguém está aqui ainda.",
+    "pathTag": {
+      "direct": "P2P",
+      "turn": "TURN",
+      "relay": "Relay"
+    },
+    "pathLegend": {
+      "direct": "{n} direto",
+      "turn": "{n} via TURN",
+      "relay": "{n} pelo relay",
+      "none": "{n} sem conexão"
+    },
+    "pathText": {
+      "direct": "Conectado diretamente a você, dispositivo a dispositivo",
+      "turn": "Conectado a você por um relay TURN",
+      "relay": "Alcançado pelo relay do serviço da sala",
+      "none": "Não conectado a você no momento"
+    },
+    "mentionAction": "Mencionar",
+    "detailsAction": "Detalhes da sala",
+    "hintAgents": "As linhas ligam cada agente à pessoa que o opera. Uma linha âmbar se move de um agente até quem ele está respondendo. Escolha alguém para ver o que está fazendo.",
+    "hintLinks": "As linhas vão de você até cada membro: verde quando seus dispositivos falam diretamente, azul via relay TURN, cinza pelo relay do serviço da sala. Links diretos enviam arquivos sem servidor no meio.",
+    "kindPerson": "Pessoa",
+    "kindHost": "anfitrião",
+    "kindDevices": {
+      "one": "{n} dispositivo",
+      "many": "{n} dispositivos",
+      "other": "{n} dispositivos"
+    },
+    "kindAgent": "Agente · {runtime} · operado por {operator}",
+    "nobodyHere": "ninguém aqui",
+    "wroteJustNow": "Escreveu agora há pouco",
+    "lastWrote": "Escreveu há {duration}",
+    "notWrittenLoaded": "Ainda não escreveu nas mensagens carregadas aqui",
+    "notWrittenYet": "Ainda não escreveu aqui",
+    "workingOnText": "Trabalhando em “{title}”",
+    "replyingToText": "Respondendo a {who}",
+    "you": "você",
+    "durationJustNow": "agora há pouco",
+    "durationMinutes": "{n} min",
+    "durationHours": "{n} h",
+    "durationDays": "{n} d",
+    "activityOffline": "Offline",
+    "activityOnline": "Online",
+    "activityIdle": "Ocioso · {duration}",
+    "activityNotListening": "Sem escutar",
+    "activityBusy": "Ocupado",
+    "activityWorking": "Trabalhando · {duration}",
+    "activityNoCheckInFor": "{state} · sem retorno há {duration}"
+  }
+}

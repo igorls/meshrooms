@@ -1,0 +1,69 @@
+{
+  "rules": {
+    "color-no-hex": true,
+    "selector-max-id": 0,
+    "selector-pseudo-element-disallowed-list": ["ng-deep"],
+    "property-disallowed-list": [
+      "margin-top",
+      "margin-right",
+      "margin-bottom",
+      "margin-left",
+      "padding-top",
+      "padding-right",
+      "padding-bottom",
+      "padding-left",
+      "border-top",
+      "border-right",
+      "border-bottom",
+      "border-left",
+      "border-top-width",
+      "border-right-width",
+      "border-bottom-width",
+      "border-left-width",
+      "border-top-style",
+      "border-right-style",
+      "border-bottom-style",
+      "border-left-style",
+      "border-top-color",
+      "border-right-color",
+      "border-bottom-color",
+      "border-left-color",
+      "border-top-left-radius",
+      "border-top-right-radius",
+      "border-bottom-right-radius",
+      "border-bottom-left-radius",
+      "top",
+      "right",
+      "bottom",
+      "left"
+    ],
+    "declaration-property-value-allowed-list": {
+      "font-size": ["/^var\\(--/"],
+      "transition-duration": ["/^var\\(--/", "0s", "0ms"],
+      "animation-duration": ["/^var\\(--/", "0s", "0ms"],
+      "animation-delay": ["/^var\\(--/", "0s", "0ms"],
+      "border-radius": ["/^var\\(--/", "0"]
+    },
+    "declaration-property-value-disallowed-list": {
+      "transition": ["/^all\\b/i", "/^(?!none$|[a-z-]+\\s)/i"],
+      "text-align": ["left", "right"],
+      "float": ["left", "right"],
+      "clear": ["left", "right"]
+    }
+  },
+  "overrides": [
+    {
+      "files": ["src/styles/tokens.css"],
+      "rules": {
+        "color-no-hex": null,
+        "declaration-property-value-allowed-list": null
+      }
+    },
+    {
+      "files": ["src/styles/motion.css"],
+      "rules": {
+        "declaration-property-value-allowed-list": null
+      }
+    }
+  ]
+}

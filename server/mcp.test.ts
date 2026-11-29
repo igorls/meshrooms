@@ -8,8 +8,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { MCP_TOOLS, PROTOCOL_VERSION, TOOL_SCHEMAS, handleMessage, toolArgv } from './mcp';
-import { FORBIDDEN_TOOLSET_PREFIXES, HERMES_ROOM_TOOLS, HERMES_TOOLSET, harnessInvocation, hermesToolsProblem, nonRoomTools, readHarnessOutput, toolsetNameProblem } from './agent-watch';
+import { MCP_TOOLS, PROTOCOL_VERSION, TOOL_SCHEMAS, handleMessage, mcpTools, toolArgv } from './mcp';
+import { RUNNER_ALIVE, writeVfsConfig } from './browser-agent';
+import { FORBIDDEN_TOOLSET_PREFIXES, HERMES_ROOM_TOOLS, HERMES_TOOLSET, harnessInvocation, hermesRoomTools, hermesToolsProblem, nonRoomTools, readHarnessOutput, toolsetNameProblem } from './agent-watch';
 
 /** A synthetic fixture. Never a real room id: room ids are not ours to publish. */
 const ROOM = '00000000-0000-4000-8000-000000000001';
@@ -18,7 +19,14 @@ const recorder = () => { const calls: string[][] = []; return { calls, call: asy
 
 describe('MCP server — the tool list', () => {
   test('exposes exactly the wake subcommands, and nothing else', async () => {
-    const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    // Default opt-in off: exposes the 13 base room wake tools (VFS omitted until opted in).
+    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    expect(baseOut.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
+    ]);
+
+    // When VFS is opted in, exposes all 21 room wake subcommands (base + 8 VFS tools).
+    const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: true, call: recorder().call });
     const names = out.result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
@@ -239,23 +247,37 @@ describe('MCP server — Room VFS tools (pinning, inline payloads, validation, c
       expect(schema.additionalProperties).toBe(false);
       expect(props).not.toContain('room');
       expect(props).not.toContain('text_file');
+      expect(props).not.toContain('content_file');
+      expect(props).not.toContain('edits_file');
       expect(props).not.toContain('patch_file');
       expect(props).not.toContain('out');
     }
+    // F1 + F8: canonical §7.1 schema fields & required bounds
+    expect(Object.keys(TOOL_SCHEMAS['vfs-list'].schema.properties)).toEqual(['prefix', 'include_deleted']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-read'].schema.properties)).toEqual(['path', 'node_id', 'rev', 'start_line', 'end_line', 'max_bytes']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-write'].schema.properties)).toEqual(['request_id', 'path', 'node_id', 'content', 'base_rev', 'create_only', 'summary', 'reply_to']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-patch'].schema.properties)).toEqual(['request_id', 'path', 'node_id', 'base_rev', 'edits', 'summary', 'reply_to']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-history'].schema.properties)).toEqual(['path', 'node_id', 'limit', 'before']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-diff'].schema.properties)).toEqual(['path', 'node_id', 'from', 'to', 'context_lines']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-revert'].schema.properties)).toEqual(['request_id', 'path', 'node_id', 'to_rev', 'base_rev', 'summary', 'reply_to']);
+    expect(Object.keys(TOOL_SCHEMAS['vfs-delete'].schema.properties)).toEqual(['request_id', 'path', 'node_id', 'base_rev', 'summary', 'reply_to']);
   });
 
-  test('all 8 VFS tools build exact pinned CLI argv and auto-generate request_id UUID on mutations when omitted', async () => {
-    expect(toolArgv('vfs-list', { include_deleted: true }, ROOM)).toEqual(['vfs-list', '--room', ROOM, '--include-deleted']);
+  test('all 8 VFS tools build exact pinned canonical §7.1 CLI argv and auto-generate request_id UUID on mutations when omitted', async () => {
+    expect(toolArgv('vfs-list', { prefix: 'specs/', include_deleted: true }, ROOM))
+      .toEqual(['vfs-list', '--room', ROOM, '--prefix', 'specs/', '--include-deleted']);
     expect(toolArgv('vfs-list', {}, ROOM)).toEqual(['vfs-list', '--room', ROOM]);
 
-    expect(toolArgv('vfs-read', { path: 'specs/api.md', rev: 'f:0123456789abcdef', offset: 0, limit: 4096 }, ROOM))
-      .toEqual(['vfs-read', '--room', ROOM, '--path', 'specs/api.md', '--rev', 'f:0123456789abcdef', '--offset', '0', '--limit', '4096']);
+    expect(toolArgv('vfs-read', { path: 'specs/api.md', rev: 'f:0123456789abcdef', start_line: 10, end_line: 25, max_bytes: 4096 }, ROOM))
+      .toEqual(['vfs-read', '--room', ROOM, '--path', 'specs/api.md', '--rev', 'f:0123456789abcdef', '--start-line', '10', '--end-line', '25', '--max-bytes', '4096']);
     expect(toolArgv('vfs-read', { node_id: NODE }, ROOM))
       .toEqual(['vfs-read', '--room', ROOM, '--node-id', NODE]);
 
-    // Explicit request_id is preserved; omitted request_id auto-generates a valid UUID.
-    expect(toolArgv('vfs-write', { request_id: REQ, path: 'notes.md', text: '# Hello\nworld', base_rev: 'f:aaaa1111bbbb2222', message: 'update notes', reply_to: MSG }, ROOM))
-      .toEqual(['vfs-write', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--text', '# Hello\nworld', '--base-rev', 'f:aaaa1111bbbb2222', '--message', 'update notes', '--reply-to', MSG]);
+    // Explicit request_id is preserved; create_only and base_rev map cleanly.
+    expect(toolArgv('vfs-write', { request_id: REQ, path: 'notes.md', content: '# Hello\nworld', base_rev: 'f:aaaa1111bbbb2222', summary: 'update notes', reply_to: MSG }, ROOM))
+      .toEqual(['vfs-write', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--content', '# Hello\nworld', '--base-rev', 'f:aaaa1111bbbb2222', '--summary', 'update notes', '--reply-to', MSG]);
+    expect(toolArgv('vfs-write', { request_id: REQ, path: 'new.md', content: 'brand new', create_only: true }, ROOM))
+      .toEqual(['vfs-write', '--room', ROOM, '--request-id', REQ, '--path', 'new.md', '--content', 'brand new', '--create-only']);
 
     for (const mut of ['vfs-write', 'vfs-patch', 'vfs-revert', 'vfs-delete'] as const) {
       const autoArgv = toolArgv(mut, {}, ROOM);
@@ -264,57 +286,61 @@ describe('MCP server — Room VFS tools (pinning, inline payloads, validation, c
       expect(autoArgv[reqIdx + 1]).toMatch(UUID_RE);
     }
 
-    const hunks = [{ op: 'replace', old: 'draft', new: 'final', before: 'Status: ' }];
-    expect(toolArgv('vfs-patch', { request_id: REQ, node_id: NODE, base_rev: 'f:1111222233334444', hunks, message: 'finalize', reply_to: MSG }, ROOM))
-      .toEqual(['vfs-patch', '--room', ROOM, '--request-id', REQ, '--node-id', NODE, '--base-rev', 'f:1111222233334444', '--patch', JSON.stringify(hunks), '--message', 'finalize', '--reply-to', MSG]);
+    const edits = [{ op: 'replace', old: 'draft', new: 'final', before: 'Status: ' }];
+    expect(toolArgv('vfs-patch', { request_id: REQ, node_id: NODE, base_rev: 'f:1111222233334444', edits, summary: 'finalize', reply_to: MSG }, ROOM))
+      .toEqual(['vfs-patch', '--room', ROOM, '--request-id', REQ, '--node-id', NODE, '--base-rev', 'f:1111222233334444', '--edits', JSON.stringify(edits), '--summary', 'finalize', '--reply-to', MSG]);
 
-    expect(toolArgv('vfs-history', { path: 'notes.md', limit: 20 }, ROOM))
-      .toEqual(['vfs-history', '--room', ROOM, '--path', 'notes.md', '--limit', '20']);
+    expect(toolArgv('vfs-history', { path: 'notes.md', limit: 20, before: COMMIT }, ROOM))
+      .toEqual(['vfs-history', '--room', ROOM, '--path', 'notes.md', '--limit', '20', '--before', COMMIT]);
 
-    expect(toolArgv('vfs-diff', { path: 'notes.md', from: COMMIT, to: 'head' }, ROOM))
-      .toEqual(['vfs-diff', '--room', ROOM, '--path', 'notes.md', '--from', COMMIT, '--to', 'head']);
+    expect(toolArgv('vfs-diff', { path: 'notes.md', from: 'prev', to: 'head', context_lines: 5 }, ROOM))
+      .toEqual(['vfs-diff', '--room', ROOM, '--path', 'notes.md', '--from', 'prev', '--to', 'head', '--context-lines', '5']);
 
-    expect(toolArgv('vfs-revert', { request_id: REQ, path: 'notes.md', commit: COMMIT, message: 'rollback', reply_to: MSG }, ROOM))
-      .toEqual(['vfs-revert', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--commit', COMMIT, '--message', 'rollback', '--reply-to', MSG]);
+    expect(toolArgv('vfs-revert', { request_id: REQ, path: 'notes.md', to_rev: COMMIT, base_rev: 'f:1111222233334444', summary: 'rollback', reply_to: MSG }, ROOM))
+      .toEqual(['vfs-revert', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--to-rev', COMMIT, '--base-rev', 'f:1111222233334444', '--summary', 'rollback', '--reply-to', MSG]);
 
-    expect(toolArgv('vfs-delete', { request_id: REQ, node_id: NODE, restore: true, message: 'restore', reply_to: MSG }, ROOM))
-      .toEqual(['vfs-delete', '--room', ROOM, '--request-id', REQ, '--node-id', NODE, '--restore', '--message', 'restore', '--reply-to', MSG]);
+    expect(toolArgv('vfs-delete', { request_id: REQ, node_id: NODE, base_rev: 'f:1111222233334444', summary: 'cleanup', reply_to: MSG }, ROOM))
+      .toEqual(['vfs-delete', '--room', ROOM, '--request-id', REQ, '--node-id', NODE, '--base-rev', 'f:1111222233334444', '--summary', 'cleanup', '--reply-to', MSG]);
 
-    // Dispatch via handleMessage routes cleanly to injected call.
+    // Dispatch via handleMessage routes cleanly to injected call when VFS is opted in.
     const rec = recorder();
     const out: any = await handleMessage({
       jsonrpc: '2.0', id: 10, method: 'tools/call',
-      params: { name: 'vfs-patch', arguments: { request_id: REQ, path: 'notes.md', base_rev: 'f:0123456789abcdef', hunks } },
-    }, { room: ROOM, call: rec.call });
+      params: { name: 'vfs-patch', arguments: { request_id: REQ, path: 'notes.md', base_rev: 'f:0123456789abcdef', edits } },
+    }, { room: ROOM, vfsEnabled: true, call: rec.call });
     expect(out.error).toBeUndefined();
     expect(out.result.isError).toBeUndefined();
-    expect(rec.calls).toEqual([['vfs-patch', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--base-rev', 'f:0123456789abcdef', '--patch', JSON.stringify(hunks)]]);
+    expect(rec.calls).toEqual([['vfs-patch', '--room', ROOM, '--request-id', REQ, '--path', 'notes.md', '--base-rev', 'f:0123456789abcdef', '--edits', JSON.stringify(edits)]]);
   });
 
-  test('rejects path traversal, host file smuggling, stdin "-", invalid UUIDs/integers, and ambiguous patch inputs', async () => {
+  test('rejects path traversal, host file smuggling, stdin "-", create_only+base_rev, invalid UUIDs/integers, and bad edits inputs', async () => {
     const rec = recorder();
     const badCalls: [typeof VFS_TOOLS[number], Record<string, unknown>, string][] = [
+      ['vfs-list', { prefix: '../secrets/' }, 'Invalid VFS prefix'],
+      ['vfs-list', { prefix: '/' }, 'Invalid VFS prefix'],
       ['vfs-read', { path: '../identity.json' }, 'Invalid VFS path'],
       ['vfs-read', { path: '/etc/passwd' }, 'Invalid VFS path'],
       ['vfs-read', { path: '.meshrooms/vfs/wormdb.wal' }, 'Invalid VFS path'],
       ['vfs-read', { path: 'bad\0path.md' }, 'Invalid VFS path'],
       ['vfs-read', { node_id: '../vfs' }, '--node-id'],
-      ['vfs-read', { path: 'notes.md', offset: -1 }, '--offset'],
-      ['vfs-read', { path: 'notes.md', limit: 0 }, '--limit'],
+      ['vfs-read', { path: 'notes.md', start_line: 0 }, '--start-line'],
+      ['vfs-read', { path: 'notes.md', start_line: 10, end_line: 5 }, '--end-line'],
+      ['vfs-read', { path: 'notes.md', max_bytes: 0 }, '--max-bytes'],
       ['vfs-history', { path: 'notes.md', limit: -5 }, '--limit'],
-      ['vfs-write', { path: 'notes.md', text: '-' }, 'stdin'],
-      ['vfs-write', { path: 'notes.md', text: ' - ' }, 'stdin'],
-      ['vfs-write', { request_id: 'not-a-uuid', path: 'notes.md', text: 'ok' }, '--request-id'],
-      ['vfs-patch', { path: 'notes.md', base_rev: 'f:0123456789abcdef', patch: '-' }, 'stdin'],
-      ['vfs-patch', { path: 'notes.md', base_rev: 'f:0123456789abcdef', hunks: 'not-array' }, 'hunks'],
-      ['vfs-patch', { path: 'notes.md', base_rev: 'f:0123456789abcdef', hunks: [], patch: '[]' }, 'not both'],
+      ['vfs-diff', { path: 'notes.md', from: 'prev', context_lines: 99 }, '--context-lines'],
+      ['vfs-write', { path: 'notes.md', content: '-' }, 'stdin'],
+      ['vfs-write', { path: 'notes.md', content: ' - ' }, 'stdin'],
+      ['vfs-write', { path: 'notes.md', content: 'x', create_only: true, base_rev: 'f:1111222233334444' }, 'create_only'],
+      ['vfs-write', { request_id: 'not-a-uuid', path: 'notes.md', content: 'ok' }, '--request-id'],
+      ['vfs-patch', { path: 'notes.md', base_rev: 'f:0123456789abcdef', edits: '-' }, 'stdin'],
+      ['vfs-patch', { path: 'notes.md', base_rev: 'f:0123456789abcdef', edits: 42 }, 'edits'],
     ];
 
     for (const [name, args, expectedErr] of badCalls) {
       const out: any = await handleMessage({
         jsonrpc: '2.0', id: 1, method: 'tools/call',
         params: { name, arguments: args },
-      }, { room: ROOM, call: rec.call });
+      }, { room: ROOM, vfsEnabled: true, call: rec.call });
       expect(out.error).toBeUndefined();
       expect(out.result.isError).toBe(true);
       expect(out.result.content[0].text).toContain(expectedErr);
@@ -323,27 +349,92 @@ describe('MCP server — Room VFS tools (pinning, inline payloads, validation, c
 
     // Smuggled host file path options and room overrides are never forwarded to argv.
     const writeArgv = toolArgv('vfs-write', {
-      request_id: REQ, path: 'notes.md', text: 'safe',
-      room: 'ffffffff-ffff-4fff-8fff-ffffffffffff', text_file: '/etc/passwd',
+      request_id: REQ, path: 'notes.md', content: 'safe',
+      room: 'ffffffff-ffff-4fff-8fff-ffffffffffff', content_file: '/etc/passwd', text_file: '/etc/passwd',
     }, ROOM);
+    expect(writeArgv).not.toContain('--content-file');
     expect(writeArgv).not.toContain('--text-file');
     expect(writeArgv).not.toContain('/etc/passwd');
     expect(writeArgv).not.toContain('ffffffff-ffff-4fff-8fff-ffffffffffff');
 
     const patchArgv = toolArgv('vfs-patch', {
-      request_id: REQ, path: 'notes.md', base_rev: 'f:0123456789abcdef', hunks: [],
-      patch_file: '/etc/passwd', room: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      request_id: REQ, path: 'notes.md', base_rev: 'f:0123456789abcdef', edits: [],
+      edits_file: '/etc/passwd', patch_file: '/etc/passwd', room: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
     }, ROOM);
+    expect(patchArgv).not.toContain('--edits-file');
     expect(patchArgv).not.toContain('--patch-file');
     expect(patchArgv).not.toContain('/etc/passwd');
   });
 
-  test('Hermes nonRoomTools allows all 8 room-bound VFS MCP tools and flags other servers', () => {
+  test('Hermes nonRoomTools allows all 8 room-bound VFS MCP tools when VFS is enabled and flags them when disabled or on other servers', () => {
     const roomServer = 'meshrooms-0a1b2c3d';
     const qualified = VFS_TOOLS.map(t => `mcp__meshrooms_0a1b2c3d__${t.replace(/-/g, '_')}`);
-    expect(nonRoomTools(qualified, roomServer)).toEqual([]);
-    expect(nonRoomTools(['mcp__meshrooms_deadbeef__vfs_read'], roomServer)).toEqual(['mcp__meshrooms_deadbeef__vfs_read']);
-    expect(nonRoomTools(['vfs-read'], roomServer)).toEqual(['vfs-read']);
+    expect(nonRoomTools(qualified, roomServer, true)).toEqual([]);
+    expect(nonRoomTools(['mcp__meshrooms_deadbeef__vfs_read'], roomServer, true)).toEqual(['mcp__meshrooms_deadbeef__vfs_read']);
+    expect(nonRoomTools(['vfs-read'], roomServer, true)).toEqual(['vfs-read']);
+    // R2-B6 + opt-in: When VFS is disabled (or default off), VFS MCP tools are flagged as disallowed non-room tools.
+    expect(nonRoomTools(qualified, roomServer)).toEqual(qualified);
+    expect(nonRoomTools(qualified, roomServer, false)).toEqual(qualified);
+  });
+
+  test('R2-B6: when VFS is disabled (explicit flag, env, vfs-config.json, or runner-alive.json), tools/list omits VFS tools and tools/call returns instant VFS_DISABLED', async () => {
+    const rec = recorder();
+    // 1. Explicit vfsEnabled: false
+    const listOff: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: false, call: rec.call });
+    const namesOff = listOff.result.tools.map((t: { name: string }) => t.name);
+    expect(namesOff).toEqual([...mcpTools(false)]);
+    for (const vfsTool of VFS_TOOLS) expect(namesOff).not.toContain(vfsTool);
+
+    const started = Date.now();
+    for (const vfsTool of VFS_TOOLS) {
+      const res: any = await handleMessage({
+        jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: { name: vfsTool, arguments: {} },
+      }, { room: ROOM, vfsEnabled: false, call: rec.call });
+      expect(res.error).toBeUndefined();
+      expect(res.result.isError).toBe(true);
+      const body = JSON.parse(res.result.content[0].text);
+      expect(body.ok).toBe(false);
+      expect(body.code).toBe('VFS_DISABLED');
+    }
+    expect(Date.now() - started).toBeLessThan(100);
+    expect(rec.calls).toEqual([]);
+
+    // 2. Persisted roomDir/vfs-config.json (`{ vfsEnabled: false }`)
+    const homeDir = mkdtempSync(join(tmpdir(), 'mcp-vfs-cfg-'));
+    try {
+      const roomDir = join(homeDir, 'browser-agents', ROOM);
+      mkdirSync(roomDir, { recursive: true });
+      writeVfsConfig(roomDir, false);
+
+      const listCfg: any = await handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { room: ROOM, roomDir, agentHome: homeDir, call: rec.call });
+      const namesCfg = listCfg.result.tools.map((t: { name: string }) => t.name);
+      expect(namesCfg).not.toContain('vfs-list');
+
+      const callCfg: any = await handleMessage({
+        jsonrpc: '2.0', id: 4, method: 'tools/call',
+        params: { name: 'vfs-read', arguments: { path: 'notes.md' } },
+      }, { room: ROOM, roomDir, agentHome: homeDir, call: rec.call });
+      expect(callCfg.result.isError).toBe(true);
+      expect(JSON.parse(callCfg.result.content[0].text).code).toBe('VFS_DISABLED');
+      expect(rec.calls).toEqual([]);
+
+      // 3. Re-enabled in vfs-config.json, but fresh runner-alive.json reports `vfsEnabled: false`
+      writeVfsConfig(roomDir, true);
+      writeFileSync(join(roomDir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now(), vfsEnabled: false }));
+      const listProof: any = await handleMessage({ jsonrpc: '2.0', id: 5, method: 'tools/list' }, { room: ROOM, roomDir, agentHome: homeDir, call: rec.call });
+      expect(listProof.result.tools.map((t: { name: string }) => t.name)).not.toContain('vfs-write');
+
+      // 4. Non-VFS tools still dispatch cleanly when VFS is disabled.
+      const statusRes: any = await handleMessage({
+        jsonrpc: '2.0', id: 6, method: 'tools/call',
+        params: { name: 'status', arguments: {} },
+      }, { room: ROOM, roomDir, agentHome: homeDir, call: rec.call });
+      expect(statusRes.result.isError).toBeUndefined();
+      expect(rec.calls).toEqual([['status', '--room', ROOM]]);
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -427,6 +518,22 @@ describe('MCP server — against the real process, not a fake call', () => {
     expect(call.error).toBeUndefined();
     expect(call.result.isError).toBe(true);
     expect(JSON.stringify(call.result.content)).toContain('stdin');
+  });
+
+  test('R2-B6: real mcp subprocess with --no-vfs omits VFS tools from tools/list and returns VFS_DISABLED immediately', () => {
+    const { parsed } = runServer([
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'vfs-list', arguments: {} } },
+    ], 20000, undefined, ['--no-vfs']);
+    const list: any = parsed.find((m: any) => m.id === 1);
+    const names = (list?.result?.tools ?? []).map((t: any) => t.name);
+    expect(names).toContain('listen');
+    expect(names).not.toContain('vfs-list');
+    expect(names).not.toContain('vfs-write');
+    const call: any = parsed.find((m: any) => m.id === 2);
+    expect(call.error).toBeUndefined();
+    expect(call.result.isError).toBe(true);
+    expect(JSON.parse(call.result.content[0].text).code).toBe('VFS_DISABLED');
   });
 
   test('--agent-home decides the wake folder, not homedir(), because Hermes filters the env', () => {
@@ -565,8 +672,12 @@ describe('Hermes confinement — a session open elsewhere is BUSY, not a failure
 describe('Hermes confinement — a wake may only call the room\'s own tools', () => {
   test('the tool list here cannot drift from the server\'s real list', async () => {
     // The list is duplicated because importing it would cycle (mcp -> agent-cli -> agent-watch).
-    // The duplication is safe only if it is ASSERTED: this is the assertion.
-    const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    // The duplication is safe only if it is ASSERTED: this is the assertion (both VFS off and VFS on).
+    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    const baseServerTools = baseOut.result.tools.map((t: { name: string }) => t.name).sort();
+    expect([...hermesRoomTools(false)].sort()).toEqual(baseServerTools);
+
+    const out: any = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { room: ROOM, vfsEnabled: true, call: recorder().call });
     const serverTools = out.result.tools.map((t: { name: string }) => t.name).sort();
     expect([...HERMES_ROOM_TOOLS].sort()).toEqual(serverTools);
   });

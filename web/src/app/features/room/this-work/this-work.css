@@ -1,0 +1,43 @@
+:host {
+  display: block;
+}
+
+.mr-this-work {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-this-work__view {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-this-work__back,
+.mr-this-work__covering-back {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-2);
+  min-block-size: var(--target-min);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-accent-ink);
+  font-size: var(--text-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mr-this-work__covering-back {
+  inline-size: 100%;
+  justify-content: flex-start;
+  border-block-end: 1px solid var(--color-border);
+  border-radius: 0;
+  padding-inline: var(--space-2);
+}
+
+.mr-this-work__back:hover,
+.mr-this-work__covering-back:hover {
+  background: var(--color-accent-tint);
+}

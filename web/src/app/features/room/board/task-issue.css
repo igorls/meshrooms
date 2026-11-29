@@ -1,0 +1,81 @@
+:host {
+  display: block;
+}
+
+.mr-task-issue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+}
+
+.mr-task-issue--linked {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mr-task-issue__label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--color-text-subtle);
+}
+
+.mr-task-issue__open {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.mr-task-issue__repo-pick,
+.mr-task-issue__repo-label {
+  flex: 1 1 160px;
+  min-inline-size: 0;
+  font-size: var(--text-meta);
+  color: var(--color-text-subtle);
+}
+
+.mr-task-issue__repo-pick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.mr-task-issue__field-label {
+  display: block;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  color: var(--color-text-subtle);
+}
+
+.mr-task-issue__form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.mr-task-issue__field {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.mr-task-issue__input {
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4);
+  font-size: var(--text-meta);
+}
+
+.mr-task-issue__hint {
+  font-size: var(--text-micro);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { typedOfferCode } from './PhoneCode';
+import { typedOfferCode } from './phone-pairing';
 
 describe('the code field on the phone', () => {
   test('shows what is typed as XXXXX-XXXXX, upper case, without anything that cannot be in a code', () => {

@@ -136,6 +136,38 @@ describe('counts shared between tabs', () => {
       expect(heard).toBe(4);
     } finally { stop(); }
   });
+
+  test('C20: publishCount caches last published value per key and avoids localStorage getItem/setItem on unchanged repeats', () => {
+    let gets = 0, sets = 0, removes = 0;
+    const origGet = memory.getItem.bind(memory);
+    const origSet = memory.setItem.bind(memory);
+    const origRemove = memory.removeItem.bind(memory);
+    memory.getItem = (k: string) => { gets++; return origGet(k); };
+    memory.setItem = (k: string, v: string) => { sets++; origSet(k, v); };
+    memory.removeItem = (k: string) => { removes++; origRemove(k); };
+    try {
+      publishCount('dev', R1, { unread: 2, mentions: 1 });
+      expect(sets).toBe(1);
+      const getsAfterFirst = gets;
+      // Repeating the exact same count touches neither getItem nor setItem.
+      for (let i = 0; i < 10; i++) publishCount('dev', R1, { unread: 2, mentions: 1 });
+      expect(gets).toBe(getsAfterFirst);
+      expect(sets).toBe(1);
+      // clearWaiting when no waiting list is present reads/writes nothing.
+      clearWaiting('dev', R1);
+      expect(gets).toBe(getsAfterFirst);
+      expect(sets).toBe(1);
+      // Clearing to undefined removes once, then repeats are no-ops.
+      publishCount('dev', R1, undefined);
+      publishCount('dev', R1, undefined);
+      expect(removes).toBe(1);
+      expect(gets).toBe(getsAfterFirst);
+    } finally {
+      memory.getItem = origGet;
+      memory.setItem = origSet;
+      memory.removeItem = origRemove;
+    }
+  });
 });
 
 describe('people waiting to join rooms you host', () => {

@@ -1,0 +1,14 @@
+:host {
+  display: block;
+}
+
+.mr-day-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: var(--space-4) var(--space-2);
+}
+
+.mr-day-divider__pill {
+  font-weight: 600;
+}

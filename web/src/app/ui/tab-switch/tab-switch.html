@@ -1,0 +1,41 @@
+<div ngTabs class="mr-tab-switch__tabs">
+  <div
+    ngTabList
+    class="mr-tab-switch__list"
+    orientation="horizontal"
+    selectionMode="follow"
+    [attr.aria-label]="ariaLabel()"
+    [attr.data-tone]="activeTone()"
+    [class.mr-tab-switch__list--cards]="variant() === 'cards'"
+    [selectedTab]="selectedKey()"
+    (selectedTabChange)="onTabChange($event)"
+  >
+    <span mrGlider class="mr-tab-switch__glider" [index]="activeIndex()" [count]="items().length"></span>
+    @for (item of items(); track item.key) {
+      <button
+        ngTab
+        type="button"
+        class="mr-tab-switch__tab"
+        [class.is-on]="item.selected"
+        [attr.data-tone]="item.option.tone ?? null"
+        [value]="item.key"
+        [disabled]="!!item.option.disabled"
+      >
+        @if (item.option.badge) {
+          <span class="mr-tab-switch__badge" aria-hidden="true">{{ item.option.badge }}</span>
+        }
+        <span class="mr-tab-switch__text">
+          <span class="mr-tab-switch__label">{{ item.option.label }}</span>
+          @if (item.option.description) {
+            <small class="mr-tab-switch__desc">{{ item.option.description }}</small>
+          }
+        </span>
+      </button>
+    }
+  </div>
+  @for (item of items(); track item.key) {
+    <div ngTabPanel [value]="item.key" class="mr-tab-switch__stub" aria-hidden="true">
+      <ng-template ngTabContent />
+    </div>
+  }
+</div>

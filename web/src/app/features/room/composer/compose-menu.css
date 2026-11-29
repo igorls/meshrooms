@@ -1,0 +1,8 @@
+:host {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mr-compose-menu__panel {
+  min-inline-size: 168px;
+}

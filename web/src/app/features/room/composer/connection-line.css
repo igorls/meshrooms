@@ -1,0 +1,35 @@
+:host {
+  display: block;
+}
+
+.mr-connection-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  margin-block-start: var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+}
+
+.mr-connection-line.is-alert {
+  color: var(--color-error-text);
+}
+
+.mr-connection-line__dot {
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: var(--radius-round);
+  background: var(--color-offline);
+  flex-shrink: 0;
+}
+
+.mr-connection-line__dot.is-connected {
+  background: var(--color-online);
+}
+
+.mr-connection-line__text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}

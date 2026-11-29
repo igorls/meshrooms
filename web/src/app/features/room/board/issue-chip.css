@@ -1,0 +1,26 @@
+:host {
+  display: inline-flex;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.mr-issue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: 100%;
+  padding-block: 2px;
+  padding-inline: var(--space-3);
+  border: 1px solid var(--color-accent-pressed-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.mr-issue-chip:hover {
+  background: var(--color-accent-tint);
+  text-decoration: underline;
+}

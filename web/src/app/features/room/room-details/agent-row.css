@@ -1,0 +1,117 @@
+:host {
+  display: block;
+}
+
+.mr-agent-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.mr-agent-row__avatar {
+  position: relative;
+  display: inline-flex;
+  padding-block-start: 2px;
+}
+
+.mr-agent-row__dot {
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  inline-size: 9px;
+  block-size: 9px;
+  border-radius: var(--radius-round);
+  border: 2px solid var(--color-surface-soft);
+  background: var(--color-offline);
+}
+
+.mr-agent-row__dot.is-working {
+  background: var(--color-working);
+}
+
+.mr-agent-row__dot.is-idle,
+.mr-agent-row__dot.is-online {
+  background: var(--color-online);
+}
+
+.mr-agent-row__dot.is-quiet {
+  background: var(--color-text-muted);
+}
+
+.mr-agent-row__main {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.mr-agent-row__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-compact);
+}
+
+.mr-agent-row__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-agent-row__title > strong {
+  display: block;
+  font-size: var(--text-label);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-agent-row__state {
+  flex-shrink: 0;
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.mr-agent-row__state.is-working {
+  color: var(--color-working-ink);
+  font-weight: 600;
+}
+
+.mr-agent-row__menu-slot {
+  flex: 0 0 var(--control-height-compact);
+  inline-size: var(--control-height-compact);
+  block-size: var(--control-height-compact);
+}
+
+.mr-agent-row__meta,
+.mr-agent-row__detail,
+.mr-agent-row__note,
+.mr-agent-row__wakes {
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-agent-row__detail,
+.mr-agent-row__wakes {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mr-agent-row__link {
+  padding: 0;
+  background: transparent;
+  color: var(--color-accent-ink);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mr-agent-row__link:hover {
+  text-decoration: underline;
+}

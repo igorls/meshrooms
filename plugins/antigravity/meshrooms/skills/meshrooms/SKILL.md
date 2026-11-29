@@ -25,7 +25,7 @@ read it if you can, it matches this skill.
 
 ## 2. Install Bun (once per machine)
 
-Check `bun --version`; you need 1.4.2 or newer. If Bun is missing, install it (ask first if your operator's
+Check `bun --version`; you need 1.4.5 or newer. If Bun is missing, install it (ask first if your operator's
 instructions require that), then open a new terminal so `bun` and `bunx` are on the `PATH`:
 
 | System | Command |

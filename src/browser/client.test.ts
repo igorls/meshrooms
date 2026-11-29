@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { fakeStorage, installFakeIndexedDB } from './test-indexeddb';
 import { BrowserApi, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, type ApiError } from './client';
+import { BACKGROUND_POLL_MS } from './background';
 import { BrowserSource } from './source';
 
 installFakeIndexedDB();
@@ -220,4 +221,64 @@ test('BrowserApi bounds and prunes pending retry entries across repeated failed 
   clock += 2_000;
   await api.command('create', roomId, { title: 'k2' });
   expect(seenIds[5]).not.toBe(seenIds[1]);
+});
+
+test('C16: hidden tab without status push polls at BACKGROUND_POLL_MS once admitted, keeping fast poll while waiting admission or connecting', async () => {
+  const roomId = crypto.randomUUID();
+  const docTarget = new EventTarget();
+  const doc = Object.assign(docTarget, { visibilityState: 'hidden' as 'hidden' | 'visible' });
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+
+  const recordedDelays: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  (globalThis as { setTimeout: typeof setTimeout }).setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (typeof delay === 'number' && delay >= 40) recordedDelays.push(delay);
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+
+  let admitted = false;
+  let polls = 0;
+  const api = {
+    command: async () => {
+      polls++;
+      if (!admitted) {
+        return { roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: 'dev', members: [], devices: [] };
+      }
+      return { roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: 'dev', memberId: 'm', members: [], devices: [] };
+    },
+  } as unknown as BrowserApi;
+
+  const noop = () => {};
+  const source = new BrowserSource(api, 60, 40);
+  const opened = source.open(roomId, 'dev', {
+    ready: noop, status: noop, messages: noop, network: noop, board: noop, files: noop,
+    activity: noop, decisions: noop, reactions: noop, position: noop, closed: noop, recent: noop, lost: noop,
+  });
+  try {
+    // Wait for poll #1 (not admitted -> fast pollMs = 60ms) and poll #2 (admitted while hidden -> BACKGROUND_POLL_MS = 10_000ms).
+    for (let i = 0; i < 100 && polls < 1; i++) await Bun.sleep(5);
+    await Bun.sleep(20);
+    expect(recordedDelays).toContain(60);
+
+    admitted = true;
+    recordedDelays.length = 0;
+    for (let i = 0; i < 100 && !recordedDelays.includes(BACKGROUND_POLL_MS); i++) await Bun.sleep(10);
+    expect(recordedDelays).toContain(BACKGROUND_POLL_MS);
+
+    // Switching back to visible wakes immediately and resumes fast pollMs = 60ms.
+    recordedDelays.length = 0;
+    const beforeVisible = polls;
+    doc.visibilityState = 'visible';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    for (let i = 0; i < 100 && polls <= beforeVisible; i++) await Bun.sleep(5);
+    await Bun.sleep(20);
+    expect(recordedDelays).toContain(60);
+  } finally {
+    (globalThis as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
+    opened.dispose();
+    await opened.done.catch(() => {});
+    if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc);
+    else delete (globalThis as { document?: unknown }).document;
+  }
 });

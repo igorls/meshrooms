@@ -28,10 +28,11 @@ import {
 import type { RelayClient, RelayClientOptions, SendPacketOptions } from '../relay-client';
 import { claimFence, identity as browserIdentity, resetIdentityCache, sign as browserSign } from '../storage';
 import { MemoryVfsStore } from './store';
-import { VfsRoomEngine } from './engine';
+import { VfsRoomEngine, deriveCreatorBoundNodeId, type VfsTreeOpBody } from './engine';
+import { sealSignedVfsOp } from './envelope';
 import { VfsRelayBudget, VfsSyncTracker } from './pacing';
-import { VFS_PROTOCOL_VERSION } from './constants';
-import { isVfsPacketKind, type VfsPacket } from './wire';
+import { VFS_MAX_LAMPORT, VFS_PROTOCOL_VERSION, VFS_ROOT_DIR_ID, VfsObjKind } from './constants';
+import { isVfsPacketKind, type VfsOpsPacket, type VfsPacket, type VfsRecordPacket } from './wire';
 
 installFakeIndexedDB();
 
@@ -311,6 +312,8 @@ class FakeRelayEndpoint {
   readonly roomId: string;
   private connected = false;
   private seq = 0;
+  private paused = false;
+  private pausedQueue: Array<() => Promise<void>> = [];
   pendingPrimaryCount = 0;
   currentFileInFlightBytes = 0;
   private inflight: Promise<void> = Promise.resolve();
@@ -337,6 +340,21 @@ class FakeRelayEndpoint {
     this.options.onStateChange?.('disconnected');
   }
 
+  /** Pauses outbound delivery so real `enqueuePacket` calls genuinely keep `pendingPrimaryCount > 0`. */
+  pauseDelivery(): void {
+    this.paused = true;
+  }
+
+  /** Resumes outbound delivery and drains queued envelopes cleanly. */
+  async resumeDelivery(): Promise<void> {
+    this.paused = false;
+    while (this.pausedQueue.length > 0) {
+      const task = this.pausedQueue.shift()!;
+      await task();
+    }
+    await this.inflight;
+  }
+
   ackCursor(cursor: number): void {
     this.bus.recordAck(this.device.id, cursor);
   }
@@ -344,9 +362,23 @@ class FakeRelayEndpoint {
   enqueuePacket(plaintextPacket: unknown, options: SendPacketOptions): string {
     const id = options.id ?? crypto.randomUUID();
     const seq = ++this.seq;
-    this.inflight = this.inflight.then(() =>
-      this.bus.deliver(this.device, plaintextPacket, options, id, seq),
-    );
+    const isPrimary = (options.lane ?? 'primary') === 'primary';
+    if (isPrimary) this.pendingPrimaryCount++;
+
+    const runDelivery = async () => {
+      try {
+        await this.bus.deliver(this.device, plaintextPacket, options, id, seq);
+      } finally {
+        if (isPrimary) this.pendingPrimaryCount = Math.max(0, this.pendingPrimaryCount - 1);
+      }
+    };
+
+    if (this.paused) {
+      this.pausedQueue.push(runDelivery);
+      return id;
+    }
+
+    this.inflight = this.inflight.then(runDelivery);
     return id;
   }
 
@@ -609,8 +641,11 @@ describe('VFS transport integration', () => {
     attachDirectChannel(hostNode, lateDev.id, latePair.a);
     attachDirectChannel(lateNode, hostDev.id, latePair.b);
 
-    // Wait for late peer to receive Epoch 2 wraps + plan.md automatically via vfs-have anti-entropy.
-    await waitForCondition(() => lateNode.vfs!.listDocs().some(d => d.path === 'plan.md'));
+    // Wait for late peer to receive Epoch 2 wraps + plan.md (TreeOp + DocOp) via vfs-have anti-entropy.
+    await waitForCondition(
+      () => lateNode.vfs!.listDocs().some(d => d.path === 'plan.md')
+        && lateNode.vfs!.readDoc('plan.md').text === 'Phase 1: core\nPhase 2: transport\n',
+    );
     expect(lateNode.vfs!.readDoc('plan.md').text).toBe('Phase 1: core\nPhase 2: transport\n');
     expect(hostNode.errors).toEqual([]);
     expect(peerNode.errors).toEqual([]);
@@ -781,33 +816,48 @@ describe('VFS transport integration', () => {
     await hostNode.settle();
 
     // Ops sub-cap is 4/min: exactly 4 frames sent immediately, 3 queued in vfsRelayQueue.
-    const sentImmediately = bus.captured.filter(
+    const sentFrames = bus.captured.filter(
       f => f.from === hostDev.id && isVfsPacketKind((f.packet as { kind?: unknown })?.kind),
-    ).length - beforeCount;
-    expect(sentImmediately).toBe(4);
+    ).slice(beforeCount);
+    expect(sentFrames.length).toBe(4);
     expect(budget.stats(clock).opsFramesUsed).toBe(4);
 
-    // Advance clock past window, but simulate queued chat on the relay primary lane (`pendingPrimaryCount = 2`).
+    // M4: Verify post-padding byte accounting matches REAL encrypted RelayEnvelope wire sizes (NO double-padding!).
+    const actualEncryptedBytes = sentFrames.reduce(
+      (sum, frame) => sum + new TextEncoder().encode(JSON.stringify(frame.envelope)).byteLength,
+      0,
+    );
+    const rawPlainBytes = sentFrames.reduce(
+      (sum, frame) => sum + new TextEncoder().encode(JSON.stringify(frame.packet)).byteLength,
+      0,
+    );
+    const accountedBytes = budget.stats(clock).bytesUsed;
+    // Accounted bytes MUST reflect padded encrypted wire bytes (~4x+ raw tiny frames) and closely match actual envelopes!
+    expect(accountedBytes).toBeGreaterThan(rawPlainBytes * 2);
+    expect(accountedBytes).toBeGreaterThanOrEqual(actualEncryptedBytes * 0.85);
+    expect(accountedBytes).toBeLessThanOrEqual(actualEncryptedBytes * 1.25);
+
+    // Advance clock past window, pause relay delivery, and send a REAL chat message through BrowserPeers.send()
+    // so `pendingPrimaryCount > 0` and `pendingChatRelayIds.size > 0` are driven by real chat queueing!
     clock += 65_000;
     const hostRelay = hostNode.getRelayEndpoint()!;
-    hostRelay.pendingPrimaryCount = 2;
+    hostRelay.pauseDelivery();
+    await hostNode.peers.send('Chat has strict priority over VFS');
+    expect(hostRelay.pendingPrimaryCount).toBeGreaterThan(0);
     expect(budget.stats(clock).chatYielding).toBe(true);
 
-    // Calling tick() while chat is pending MUST NOT drain queued VFS frames!
+    // Calling tick() while real chat is pending MUST NOT drain queued VFS frames!
     (hostNode.peers as unknown as { tick: () => void }).tick();
-    await hostNode.settle();
     const sentDuringChat = bus.captured.filter(
       f => f.from === hostDev.id && isVfsPacketKind((f.packet as { kind?: unknown })?.kind),
     ).length - beforeCount;
     expect(sentDuringChat).toBe(4);
 
-    // Chat message itself still sends immediately without waiting on VFS!
-    await hostNode.peers.send('Chat has strict priority over VFS');
+    // Resume delivery -> queued chat delivers & acks FIRST, which automatically clears chatYielding and drains VFS!
+    await hostRelay.resumeDelivery();
     await hostNode.settle();
+    await peerNode.settle();
     expect(bus.captured.some(f => (f.packet as { body?: { text?: string } })?.body?.text === 'Chat has strict priority over VFS')).toBe(true);
-
-    // Clear chat backlog -> tick() drains the remaining 3 queued VFS frames cleanly.
-    hostRelay.pendingPrimaryCount = 0;
     expect(budget.stats(clock).chatYielding).toBe(false);
     (hostNode.peers as unknown as { tick: () => void }).tick();
     await hostNode.settle();
@@ -924,31 +974,101 @@ describe('VFS transport integration', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // 5. Legacy Peers Without VFS Ignore All `vfs-*` Packets Cleanly
+  // 5. Genuine Pre-VFS Legacy Peer & VFS-Off BrowserPeers Interoperability
   // ---------------------------------------------------------------------------
 
-  test('legacy BrowserPeers without VFS ignores unknown vfs-* packets over WebRTC & relay without crashing or dropping chat', async () => {
+  test('genuine pre-VFS legacy handler (zero VFS dispatch code) and VFS-off BrowserPeers safely ignore all vfs-* frames while delivering chat', async () => {
     const roomId = crypto.randomUUID();
     const relayUrl = 'wss://relay.example/api/relay/v1';
     const bus = new FakeRelayBus();
 
     const vfsDev = await createBrowserHostDevice({ roomId, memberId: crypto.randomUUID(), name: 'VfsNode', role: 'human' });
     const legacyDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'LegacyNode', role: 'human' });
-    const roster = await buildSignedRoster(roomId, vfsDev, [vfsDev, legacyDev]);
+    const preVfsDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'PreVfsLegacy', role: 'human' });
+    const roster = await buildSignedRoster(roomId, vfsDev, [vfsDev, legacyDev, preVfsDev]);
 
     const vfsNode = await openNode({ roomId, device: vfsDev, isHost: true, withVfs: true, relayBus: bus, pinnedHost: vfsDev.id });
     const legacyNode = await openNode({ roomId, device: legacyDev, isHost: false, withVfs: false, relayBus: bus, pinnedHost: vfsDev.id });
     activeNodes.push(vfsNode, legacyNode);
 
+    // Register a GENUINE pre-VFS legacy peer endpoint containing ZERO VFS packet recognition code!
+    // Mirrors Meshrooms' exact pre-VFS packet decoder (only knows message/receipt/task/decision/reaction/retract/board/history).
+    const preVfsChatTexts: string[] = [];
+    const preVfsIgnored: unknown[] = [];
+    const preVfsErrors: unknown[] = [];
+    const handlePreVfsPacket = (packet: unknown): boolean => {
+      if (!packet || typeof packet !== 'object' || Array.isArray(packet)) return false;
+      const obj = packet as Record<string, unknown>;
+      // Pre-VFS kinds only: board, decisions, reactions, retractions, history, history-have, sync-request, file, activity.
+      if (
+        obj.kind === 'board'
+        || obj.kind === 'decisions'
+        || obj.kind === 'reactions'
+        || obj.kind === 'retractions'
+        || obj.kind === 'history'
+        || obj.kind === 'history-have'
+        || obj.kind === 'sync-request'
+      ) {
+        return true;
+      }
+      // Pre-VFS signed packets all carry `{ body: { kind, roomId, ... }, signature }` (vfs-* packets have NO `.body`).
+      const b = obj.body as Record<string, unknown> | undefined;
+      if (!b || typeof b !== 'object' || b.roomId !== roomId || typeof obj.signature !== 'string') {
+        preVfsIgnored.push(obj.kind);
+        return false;
+      }
+      if (b.kind === 'message' && typeof b.text === 'string') {
+        preVfsChatTexts.push(b.text);
+        return true;
+      }
+      preVfsIgnored.push(b.kind);
+      return false;
+    };
+
+    const preVfsEndpoint = bus.createEndpoint(preVfsDev, {
+      origin: 'https://relay.example',
+      relayUrl,
+      roomId,
+      deviceId: preVfsDev.id,
+      publicKey: preVfsDev.signPublicKey,
+      session: 'sess-prevfs',
+      sign: preVfsDev.sign,
+      rosterVersion: () => roster.body.version,
+      onEnvelope: async (envelope, meta) => {
+        try {
+          const decrypted = await decryptRelayEnvelope(envelope, {
+            room: roomId,
+            selfDeviceId: preVfsDev.id,
+            selfEncPrivateKey: preVfsDev.encKeys.privateKey,
+            selfEncVersion: 1,
+            senderSignKey: vfsDev.signPublicKey,
+          });
+          handlePreVfsPacket(decrypted.packet);
+          if (meta.cursor !== undefined) preVfsEndpoint.ackCursor(meta.cursor);
+        } catch (err) {
+          preVfsErrors.push(err);
+        }
+      },
+    });
+    preVfsEndpoint.start();
+
     expect(legacyNode.peers.vfs()).toBeUndefined();
 
-    await vfsNode.peers.update(buildStatus({ roomId, self: vfsDev, owner: vfsDev, devices: [vfsDev, legacyDev], roster, relayUrl }));
-    await legacyNode.peers.update(buildStatus({ roomId, self: legacyDev, owner: vfsDev, devices: [vfsDev, legacyDev], roster, relayUrl }));
+    await vfsNode.peers.update(buildStatus({ roomId, self: vfsDev, owner: vfsDev, devices: [vfsDev, legacyDev, preVfsDev], roster, relayUrl }));
+    await legacyNode.peers.update(buildStatus({ roomId, self: legacyDev, owner: vfsDev, devices: [vfsDev, legacyDev, preVfsDev], roster, relayUrl }));
 
-    // 1. Send VFS packets over sealed E2E relay to legacy peer.
+    // 1. Send EVERY VFS packet kind over sealed E2E relay to BOTH pre-VFS legacy peer AND VFS-off BrowserPeers.
     const epoch1 = await vfsNode.vfs!.bootstrapEpoch1(roster);
     const doc = await vfsNode.vfs!.createDoc({ path: 'readme.md', content: 'hello legacy', requestId: crypto.randomUUID() });
     const have = await vfsNode.vfs!.buildHave();
+    const ops: VfsPacket = {
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: vfsDev.id,
+      records: doc.outbound,
+      more: false,
+    };
     const blockWant: VfsPacket = {
       kind: 'vfs-block-want',
       v: VFS_PROTOCOL_VERSION,
@@ -956,25 +1076,41 @@ describe('VFS transport integration', () => {
       deviceId: vfsDev.id,
       cids: ['a'.repeat(64)],
     };
+    const allVfsPackets: VfsPacket[] = [...epoch1.packets, ...doc.outbound, have, ops, blockWant];
 
-    vfsNode.peers.sendVfsPackets([...epoch1.packets, ...doc.outbound, have, blockWant], [legacyDev.id]);
+    vfsNode.peers.sendVfsPackets(allVfsPackets, [legacyDev.id, preVfsDev.id]);
     await vfsNode.settle();
     await legacyNode.settle();
 
+    // Genuine pre-VFS legacy handler saw & safely dropped every unknown vfs-* kind with ZERO exceptions!
+    expect(preVfsErrors).toEqual([]);
+    expect(preVfsIgnored).toContain('vfs-key-epoch');
+    expect(preVfsIgnored).toContain('vfs-key-wrap');
+    expect(preVfsIgnored).toContain('vfs-record');
+    expect(preVfsIgnored).toContain('vfs-have');
+    expect(preVfsIgnored).toContain('vfs-ops');
+    expect(preVfsIgnored).toContain('vfs-block-want');
+
     // Every relayed VFS envelope MUST have its inbox cursor acknowledged (never stalling relay sync!).
     const acked = bus.ackedByDevice.get(legacyDev.id) ?? [];
-    expect(acked.length).toBeGreaterThanOrEqual(epoch1.packets.length + doc.outbound.length + 2);
+    expect(acked.length).toBeGreaterThanOrEqual(allVfsPackets.length);
+    expect((bus.ackedByDevice.get(preVfsDev.id) ?? []).length).toBeGreaterThanOrEqual(allVfsPackets.length);
 
-    // Chat over relay still arrives cleanly on legacy peer!
+    // Chat over relay still arrives cleanly on BOTH pre-VFS legacy handler AND VFS-off BrowserPeers!
     await vfsNode.peers.send('Relay chat still works on legacy peer');
-    await waitForCondition(() => legacyNode.receivedMessages.some(m => m.packet.body.text === 'Relay chat still works on legacy peer'));
+    await waitForCondition(
+      () => legacyNode.receivedMessages.some(m => m.packet.body.text === 'Relay chat still works on legacy peer')
+        && preVfsChatTexts.includes('Relay chat still works on legacy peer'),
+    );
 
-    // 2. Also send VFS packets over WebRTC DataChannel to legacy peer followed by WebRTC chat.
+    // 2. Also send every VFS packet kind over WebRTC DataChannel to BOTH peers followed by WebRTC chat.
     const pair = makeChannelPair();
     attachDirectChannel(vfsNode, legacyDev.id, pair.a);
     attachDirectChannel(legacyNode, vfsDev.id, pair.b);
-    for (const pkt of [...epoch1.packets, ...doc.outbound, have, blockWant]) {
-      pair.b.onmessage?.({ data: JSON.stringify(pkt) });
+    for (const pkt of allVfsPackets) {
+      const raw = JSON.stringify(pkt);
+      pair.b.onmessage?.({ data: raw });
+      handlePreVfsPacket(JSON.parse(raw));
     }
     const chatBody = {
       kind: 'message',
@@ -987,29 +1123,35 @@ describe('VFS transport integration', () => {
       visibility: 'room' as const,
       seq: 99,
     };
-    pair.b.onmessage?.({ data: JSON.stringify({ body: chatBody, signature: await vfsDev.sign(chatBody) }) });
+    const signedChat = { body: chatBody, signature: await vfsDev.sign(chatBody) };
+    pair.b.onmessage?.({ data: JSON.stringify(signedChat) });
+    handlePreVfsPacket(signedChat);
     await legacyNode.settle();
 
     expect(legacyNode.receivedMessages.some(m => m.packet.body.text === 'WebRTC chat still works after vfs-* packets')).toBe(true);
+    expect(preVfsChatTexts).toContain('WebRTC chat still works after vfs-* packets');
     expect(legacyNode.errors).toEqual([]);
+    expect(preVfsErrors).toEqual([]);
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Revoked Device Rejection & Historical Non-Revoked Former Device Support
+  // 6. H1 Host-Signed Revocation Cutoffs & Historical Former Device Support
   // ---------------------------------------------------------------------------
 
-  test('BrowserPeers VFS signer lookup rejects revoked devices and accepts non-revoked formerDevices', async () => {
+  test('H1: BrowserPeers signer lookup + host-signed revocationCutoffs accept pre-revocation history, accept formerDevices, and reject post-revocation ops', async () => {
     const roomId = crypto.randomUUID();
     const hostDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
     const revokedDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Revoked', role: 'human' });
     const formerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Departed', role: 'human' });
     const relayPeerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'RelayPeer', role: 'human' });
+    const newcomerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Newcomer', role: 'human' });
 
     const rosterInitial = await buildSignedRoster(roomId, hostDev, [hostDev, revokedDev, formerDev, relayPeerDev], { version: 1 });
     const hostNode = await openNode({ roomId, device: hostDev, isHost: true, pinnedHost: hostDev.id });
     const revokedNode = await openNode({ roomId, device: revokedDev, isHost: false, pinnedHost: hostDev.id });
     const formerNode = await openNode({ roomId, device: formerDev, isHost: false, pinnedHost: hostDev.id });
-    activeNodes.push(hostNode, revokedNode, formerNode);
+    const newcomerNode = await openNode({ roomId, device: newcomerDev, isHost: false, pinnedHost: hostDev.id });
+    activeNodes.push(hostNode, revokedNode, formerNode, newcomerNode);
 
     const epoch1 = await hostNode.vfs!.bootstrapEpoch1(rosterInitial);
     for (const target of [revokedNode, formerNode]) {
@@ -1019,47 +1161,352 @@ describe('VFS transport integration', () => {
       }
     }
 
-    const revokedDoc = await revokedNode.vfs!.createDoc({ path: 'bad.md', content: 'from revoked', requestId: crypto.randomUUID() });
-    const formerDoc = await formerNode.vfs!.createDoc({ path: 'legacy-author.md', content: 'from departed', requestId: crypto.randomUUID() });
+    // 1. Before revocation: `revokedNode` creates `pre-revocation.md` and syncs it to Host; `formerNode` creates `legacy-author.md`.
+    const preRevokedDoc = await revokedNode.vfs!.createDoc({
+      path: 'pre-revocation.md',
+      content: 'Authentic work before revocation',
+      requestId: crypto.randomUUID(),
+    });
+    const formerDoc = await formerNode.vfs!.createDoc({
+      path: 'legacy-author.md',
+      content: 'from departed',
+      requestId: crypto.randomUUID(),
+    });
+    await hostNode.peers.update(buildStatus({
+      roomId,
+      self: hostDev,
+      owner: hostDev,
+      devices: [hostDev, revokedDev, formerDev, relayPeerDev],
+      roster: rosterInitial,
+    }));
+    const initPair = makeChannelPair();
+    attachDirectChannel(hostNode, relayPeerDev.id, initPair.a);
+    initPair.a.onmessage?.({
+      data: JSON.stringify({
+        kind: 'vfs-ops',
+        v: VFS_PROTOCOL_VERSION,
+        roomId,
+        deviceId: relayPeerDev.id,
+        records: preRevokedDoc.outbound,
+        more: false,
+      } satisfies VfsPacket),
+    });
+    await waitForCondition(() => hostNode.vfs!.listDocs().some(d => d.path === 'pre-revocation.md'));
 
-    // Roster v2 removes revokedDev (revoked: true) and formerDev (revoked: false).
-    const rosterV2 = await buildSignedRoster(roomId, hostDev, [hostDev, relayPeerDev], {
+    // 2. Roster v2 revokes `revokedDev` (revoked: true), retires `formerDev` (revoked: false), admits `newcomerDev`,
+    //    and Host rotates to Epoch 2 with host-signed `revocationCutoffs`!
+    const rosterV2 = await buildSignedRoster(roomId, hostDev, [hostDev, relayPeerDev, newcomerDev], {
       previous: rosterInitial,
       removed: [
         { id: revokedDev.id, at: 20_000, revoked: true },
         { id: formerDev.id, at: 20_000, revoked: false },
       ],
     });
+    const rot2 = await hostNode.vfs!.rotateEpoch(rosterV2);
+    expect(rot2.record.header.body.revocationCutoffs?.[revokedDev.id]?.seq).toBe(3);
+
+    // 3. AFTER revocation: rogue `revokedNode` still mints a post-revocation doc under Epoch 1 (seq 4..6)!
+    const postRevokedRogueDoc = await revokedNode.vfs!.createDoc({
+      path: 'post-revocation-rogue.md',
+      content: 'ROGUE post-revocation injection',
+      requestId: crypto.randomUUID(),
+    });
+
+    // 4. Newcomer joins at Epoch 2 with full key grant (Epochs 1 + 2) and rosterV2 + formerDevices.
+    const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomerDev.id)!;
+    const grants = await hostNode.vfs!.createKeyGrantPackets(newcomerEntry, rosterV2);
+    for (const pkt of grants) {
+      await newcomerNode.vfs!.acceptKeyGrant(pkt, { roster: rosterV2 });
+    }
+    const formerDevices = [
+      { id: revokedDev.id, publicKey: revokedDev.signPublicKey, memberId: revokedDev.memberId, retiredAt: 20_000, revoked: true as const },
+      { id: formerDev.id, publicKey: formerDev.signPublicKey, memberId: formerDev.memberId, retiredAt: 20_000 },
+    ];
     await hostNode.peers.update(buildStatus({
       roomId,
       self: hostDev,
       owner: hostDev,
-      devices: [hostDev, relayPeerDev],
+      devices: [hostDev, relayPeerDev, newcomerDev],
       roster: rosterV2,
-      formerDevices: [
-        { id: revokedDev.id, publicKey: revokedDev.signPublicKey, memberId: revokedDev.memberId, retiredAt: 20_000, revoked: true },
-        { id: formerDev.id, publicKey: formerDev.signPublicKey, memberId: formerDev.memberId, retiredAt: 20_000 },
-      ],
+      formerDevices,
+    }));
+    await newcomerNode.peers.update(buildStatus({
+      roomId,
+      self: newcomerDev,
+      owner: hostDev,
+      devices: [hostDev, relayPeerDev, newcomerDev],
+      roster: rosterV2,
+      formerDevices,
     }));
 
-    const pair = makeChannelPair();
-    attachDirectChannel(hostNode, relayPeerDev.id, pair.a);
+    const newcomerPair = makeChannelPair();
+    attachDirectChannel(newcomerNode, relayPeerDev.id, newcomerPair.a);
 
-    // RelayPeer forwards both records in a vfs-ops batch: revoked MUST be rejected, non-revoked former MUST be accepted!
-    const opsPacket: VfsPacket = {
+    // RelayPeer forwards pre-revocation, post-revocation rogue, AND non-revoked former records to Newcomer & Host!
+    const batchForNewcomer: VfsPacket = {
       kind: 'vfs-ops',
       v: VFS_PROTOCOL_VERSION,
       roomId,
       deviceId: relayPeerDev.id,
-      records: [...revokedDoc.outbound, ...formerDoc.outbound],
+      records: [...preRevokedDoc.outbound, ...postRevokedRogueDoc.outbound, ...formerDoc.outbound],
       more: false,
     };
-    pair.a.onmessage?.({ data: JSON.stringify(opsPacket) });
+    const batchForHost: VfsPacket = {
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: relayPeerDev.id,
+      records: [...postRevokedRogueDoc.outbound, ...formerDoc.outbound],
+      more: false,
+    };
+    newcomerPair.a.onmessage?.({ data: JSON.stringify(batchForNewcomer) });
+    initPair.a.onmessage?.({ data: JSON.stringify(batchForHost) });
+    await newcomerNode.settle();
     await hostNode.settle();
 
-    const docs = hostNode.vfs!.listDocs().map(d => d.path);
-    expect(docs).toEqual(['legacy-author.md']);
-    expect(hostNode.vfs!.readDoc('legacy-author.md').text).toBe('from departed');
+    // Newcomer & Host MUST accept BOTH pre-revocation & non-revoked former docs, reject post-revocation rogue doc, and converge!
+    expect(newcomerNode.vfs!.listDocs().map(d => d.path)).toEqual(['legacy-author.md', 'pre-revocation.md']);
+    expect(hostNode.vfs!.listDocs().map(d => d.path)).toEqual(['legacy-author.md', 'pre-revocation.md']);
+    expect(newcomerNode.vfs!.readDoc('pre-revocation.md').text).toBe('Authentic work before revocation');
+    expect(newcomerNode.vfs!.readDoc('legacy-author.md').text).toBe('from departed');
+    expect(await newcomerNode.vfs!.getFrontierHash()).toBe(await hostNode.vfs!.getFrontierHash());
     expect(hostNode.errors).toEqual([]);
+    expect(newcomerNode.errors).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. B1 Out-of-Transaction `vfs-have` Flood Isolation & M1 Paused Relay Recovery
+  // ---------------------------------------------------------------------------
+
+  test('B1 + M1: vfs-have flood never stalls chat or fills 64-slot gate, and paused relay-only peer recovers after bounded cooldown', async () => {
+    let clock = 200_000;
+    const roomId = crypto.randomUUID();
+    const relayUrl = 'wss://relay.example/api/relay/v1';
+    const bus = new FakeRelayBus();
+
+    const hostDev = await createBrowserHostDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
+    const floodDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Flooder', role: 'agent' });
+    const relayPeerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'RelayOnly', role: 'human' });
+    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, floodDev, relayPeerDev]);
+
+    const tracker = new VfsSyncTracker({
+      roundTimeoutMs: 5_000,
+      maxTimeouts: 6,
+      now: () => clock,
+    });
+    const hostNode = await openNode({
+      roomId,
+      device: hostDev,
+      isHost: true,
+      relayBus: bus,
+      vfsSyncTracker: tracker,
+      now: () => clock,
+      pinnedHost: hostDev.id,
+    });
+    const relayPeerNode = await openNode({
+      roomId,
+      device: relayPeerDev,
+      isHost: false,
+      relayBus: bus,
+      now: () => clock,
+      pinnedHost: hostDev.id,
+    });
+    activeNodes.push(hostNode, relayPeerNode);
+
+    await hostNode.peers.update(buildStatus({ roomId, self: hostDev, owner: hostDev, devices: [hostDev, floodDev, relayPeerDev], roster, relayUrl }));
+    await relayPeerNode.peers.update(buildStatus({ roomId, self: relayPeerDev, owner: hostDev, devices: [hostDev, floodDev, relayPeerDev], roster, relayUrl }));
+    await hostNode.settle();
+    await relayPeerNode.settle();
+
+    const epoch1 = await hostNode.vfs!.bootstrapEpoch1(roster);
+    for (const pkt of epoch1.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await relayPeerNode.vfs!.acceptKeyEpoch(pkt, { roster });
+      if (pkt.kind === 'vfs-key-wrap') await relayPeerNode.vfs!.acceptKeyWrap(pkt, { roster });
+    }
+    await hostNode.vfs!.createDoc({ path: 'sync-target.md', content: 'Must sync after pause!', requestId: crypto.randomUUID() });
+
+    // B1: Blast 90 rapid `vfs-have` probes (> 64-slot IncomingGate!) alongside 5 chat messages on WebRTC.
+    const pair = makeChannelPair();
+    attachDirectChannel(hostNode, floodDev.id, pair.a, clock);
+    const floodHave: VfsPacket = {
+      kind: 'vfs-have',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: floodDev.id,
+      frontierHash: '0'.repeat(64),
+      latestEpoch: 1,
+      heads: {},
+    };
+    const origDebug = console.debug;
+    console.debug = () => {};
+    try {
+      for (let i = 0; i < 90; i++) {
+        pair.a.onmessage?.({ data: JSON.stringify(floodHave) });
+      }
+      for (let i = 0; i < 5; i++) {
+        const body = {
+          kind: 'message',
+          roomId,
+          id: crypto.randomUUID(),
+          deviceId: floodDev.id,
+          memberId: floodDev.memberId,
+          text: `Chat survives vfs-have flood #${i}`,
+          at: clock + i,
+          visibility: 'room' as const,
+          seq: i + 1,
+        };
+        pair.a.onmessage?.({ data: JSON.stringify({ body, signature: await floodDev.sign(body) }) });
+      }
+      await hostNode.settle();
+      // Zero chat drops despite 90 simultaneous vfs-have probes (> 64-slot gate)!
+      expect(hostNode.receivedMessages.filter(m => m.packet.body.text.startsWith('Chat survives vfs-have flood'))).toHaveLength(5);
+    } finally {
+      console.debug = origDebug;
+    }
+
+    // M1: Drive `relayPeerDev` into `paused` (`nextRetryAt = Infinity`) via 6 consecutive round timeouts!
+    const peerEp = relayPeerNode.getRelayEndpoint()!;
+    peerEp.stop(); // temporarily unreachable on relay so probes time out
+    const frontier = await hostNode.vfs!.getFrontierHash();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      tracker.markHaveSent(relayPeerDev.id, frontier, clock);
+      clock += 6_000;
+      tracker.collectTimeouts(clock);
+    }
+    const pausedState = tracker.getPeerState(relayPeerDev.id);
+    expect(pausedState?.paused).toBe(true);
+    expect(pausedState?.nextRetryAt).toBe(Infinity);
+
+    // Relay peer comes back online; first tick schedules bounded cooldown (30s..120s), then advancing past cooldown recovers sync!
+    peerEp.start();
+    (hostNode.peers as unknown as { tick: () => void }).tick();
+    clock += 45_000;
+    (hostNode.peers as unknown as { tick: () => void }).tick();
+    await waitForCondition(
+      () => relayPeerNode.vfs!.listDocs().some(d => d.path === 'sync-target.md')
+        && relayPeerNode.vfs!.readDoc('sync-target.md').text === 'Must sync after pause!',
+    );
+    expect(relayPeerNode.vfs!.readDoc('sync-target.md').text).toBe('Must sync after pause!');
+    expect(hostNode.errors).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 8. Round-2 Transport Integration (R2-B1 lamport-1e9 page + R2-B4 deferred delete before create)
+  // ---------------------------------------------------------------------------
+
+  test('R2-B1 + R2-B4: WebRTC transport rejects unsolicited lamport=1e9 vfs-ops page and buffers out-of-order delete before create cleanly', async () => {
+    const roomId = crypto.randomUUID();
+    const hostDev = await createBrowserHostDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
+    const peerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Peer', role: 'human' });
+    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, peerDev]);
+
+    const hostNode = await openNode({ roomId, device: hostDev, isHost: true, pinnedHost: hostDev.id });
+    const peerNode = await openNode({ roomId, device: peerDev, isHost: false, pinnedHost: hostDev.id });
+    activeNodes.push(hostNode, peerNode);
+
+    await hostNode.peers.update(buildStatus({ roomId, self: hostDev, owner: hostDev, devices: [hostDev, peerDev], roster }));
+    await peerNode.peers.update(buildStatus({ roomId, self: peerDev, owner: hostDev, devices: [hostDev, peerDev], roster }));
+
+    const epoch1 = await hostNode.vfs!.bootstrapEpoch1(roster);
+    for (const pkt of epoch1.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await peerNode.vfs!.acceptKeyEpoch(pkt, { roster });
+      if (pkt.kind === 'vfs-key-wrap') await peerNode.vfs!.acceptKeyWrap(pkt, { roster });
+    }
+
+    const pair = makeChannelPair();
+    attachDirectChannel(hostNode, peerDev.id, pair.a);
+    attachDirectChannel(peerNode, hostDev.id, pair.b);
+    await hostNode.settle();
+    await peerNode.settle();
+
+    // R2-B1: Peer injects an unsolicited `vfs-ops` page with `lamport = 1e9` over WebRTC -> Host rejects & keeps writing!
+    const rk = hostNode.vfs!.keyring.getKey(1)!;
+    const bombOpId = crypto.randomUUID().toLowerCase();
+    const bombNodeId = await deriveCreatorBoundNodeId(roomId, peerDev.memberId, bombOpId);
+    const bombTree: VfsTreeOpBody = {
+      v: 1,
+      kind: 'vfs-tree-op',
+      roomId,
+      nodeId: bombNodeId,
+      opId: bombOpId,
+      deviceId: peerDev.id,
+      memberId: peerDev.memberId,
+      epoch: 1,
+      seq: 1,
+      lamport: VFS_MAX_LAMPORT,
+      at: Date.now(),
+      visibility: 'room',
+      parents: [],
+      action: { t: 'create', nodeKind: 'doc', parentId: VFS_ROOT_DIR_ID, path: 'bomb.md', mime: 'text/plain' },
+    };
+    const sealedBomb = await sealSignedVfsOp({ body: bombTree, objKind: VfsObjKind.TreeOp, roomKey: rk, sign: peerDev.sign });
+    const bombRecord: VfsRecordPacket = {
+      kind: 'vfs-record',
+      v: 1,
+      roomId,
+      epoch: 1,
+      objKind: VfsObjKind.TreeOp,
+      nodeId: bombNodeId,
+      deviceId: peerDev.id,
+      seq: 1,
+      opId: bombOpId,
+      cid: sealedBomb.cid,
+      env: Buffer.from(sealedBomb.envelope.bytes).toString('base64'),
+    };
+    const bombOps: VfsOpsPacket = {
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: peerDev.id,
+      records: [bombRecord],
+      more: false,
+    };
+    pair.a.onmessage?.({ data: JSON.stringify(bombOps) });
+    await hostNode.settle();
+
+    expect(hostNode.vfs!.listDocs()).toEqual([]);
+    expect((hostNode.vfs as unknown as { lamport: number }).lamport).toBeLessThan(100);
+
+    // Host still creates & syncs a healthy document cleanly!
+    const healthy = await hostNode.vfs!.createDoc({
+      path: 'healthy.md',
+      content: 'Unfrozen room!',
+      requestId: crypto.randomUUID(),
+    });
+    hostNode.peers.sendVfsPackets(healthy.outbound);
+    await waitForCondition(
+      () => peerNode.vfs!.listDocs().some(d => d.path === 'healthy.md')
+        && peerNode.vfs!.readDoc('healthy.md').text === 'Unfrozen room!',
+    );
+
+    // R2-B4: Deliver a `delete` TreeOp over WebRTC BEFORE its `create` TreeOp arrives -> buffers & drains on `create`!
+    const doc2 = await hostNode.vfs!.createDoc({
+      path: 'ooo-del.md',
+      content: 'Temporary',
+      requestId: crypto.randomUUID(),
+    });
+    const del2 = await hostNode.vfs!.deleteDoc({
+      nodeIdOrPath: doc2.nodeId,
+      requestId: crypto.randomUUID(),
+      actorRole: 'human',
+    });
+    // Send ONLY delete records first!
+    peerNode.peers.sendVfsPackets([]); // keep channel warm
+    for (const pkt of del2.outbound) {
+      pair.b.onmessage?.({ data: JSON.stringify(pkt) });
+    }
+    await peerNode.settle();
+    expect(peerNode.vfs!.listDocs({ includeDeleted: true }).some(d => d.nodeId === doc2.nodeId)).toBe(false);
+
+    // Now send `create` records -> buffered delete drains and soft-deletes `ooo-del.md`!
+    for (const pkt of doc2.outbound) {
+      pair.b.onmessage?.({ data: JSON.stringify(pkt) });
+    }
+    await waitForCondition(() => peerNode.vfs!.listDocs({ includeDeleted: true }).some(d => d.nodeId === doc2.nodeId && d.deleted));
+    await peerNode.settle();
+    expect(peerNode.vfs!.readDoc(doc2.nodeId).deleted).toBe(true);
+    expect(await peerNode.vfs!.getFrontierHash()).toBe(await hostNode.vfs!.getFrontierHash());
+    expect(hostNode.errors).toEqual([]);
+    expect(peerNode.errors).toEqual([]);
   });
 });

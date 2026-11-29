@@ -231,7 +231,7 @@ describeWin('Runtime Packaging (packageRuntime)', () => {
     const sourceDir = join(root, 'source'); createMockSourceFixture(sourceDir);
     const result = await packageRuntime({ sourceDir, outputDir: join(root, 'out'), externalBun: true });
     const manifest: PackageManifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
-    expect(manifest.bun).toEqual({ version: '1.4.2', bundled: false });
+    expect(manifest.bun).toEqual({ version: '1.4.5', bundled: false });
     expect(manifest.version).toBe('0.1.0-alpha.1');
     expect(existsSync(join(result.directory, 'bun.exe'))).toBe(false);
     expect(manifest.files['LICENSE']).toBeDefined();
@@ -290,7 +290,7 @@ describeMac('Runtime Packaging on macOS arm64 (packageRuntime)', () => {
     const library = join(root, 'custom.dylib'); writeFileSync(library, 'CUSTOM_DYLIB');
     const result = await packageRuntime({ sourceDir, outputDir: join(root, 'out'), externalBun: true, nativeLibraryPath: library });
     const manifest: PackageManifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
-    expect(manifest.bun).toEqual({ version: '1.4.2', bundled: false });
+    expect(manifest.bun).toEqual({ version: '1.4.5', bundled: false });
     expect(manifest.files['bun']).toBeUndefined();
     expect(existsSync(join(result.directory, 'bun'))).toBe(false);
     expect(readFileSync(join(result.directory, '.local', 'native', 'libwormdb_ffi.dylib'), 'utf8')).toBe('CUSTOM_DYLIB');

@@ -6,8 +6,9 @@
  * Pure TypeScript, zero dependencies; runs identically in Browser and Bun.
  */
 
-import { isValidVfsCommitId, VfsError } from './constants';
+import { isValidVfsCommitId, VFS_OP_MAX_PLAINTEXT_BYTES, VfsError } from './constants';
 import {
+  canonicalJson,
   computeDocOpHash,
   computeFrontierRev,
   fugueIdEquals,
@@ -16,6 +17,7 @@ import {
   validateTextScalars,
   VfsInvalidOpError,
   type FugueAppliedOpRecord,
+  type FugueApplyOptions,
   type FugueDelRun,
   type FugueId,
   type FugueLocalOpMeta,
@@ -23,6 +25,14 @@ import {
   type FugueVisibleElement,
   type VfsDocOpBody,
 } from './fuguemax';
+import { utf8ByteLength } from './path';
+
+/**
+ * Default per-op canonical `VfsDocOpBody` JSON byte budget for `buildPatchOps()` (`9,216 - 256 =
+ * 8,960 B`), leaving full headroom for the outer signed `{ body, signature }` payload to stay
+ * strictly `<= VFS_OP_MAX_PLAINTEXT_BYTES` (`9,216 B`) and `<= 14,000 B` in `VfsOpsPacket`.
+ */
+export const VFS_PATCH_OP_MAX_BODY_BYTES = VFS_OP_MAX_PLAINTEXT_BYTES - 256;
 
 export type VfsEditHunk =
   | { op: 'replace'; old: string; new: string; before?: string; after?: string }
@@ -80,6 +90,8 @@ export interface BuildPatchParams {
   baseFrontier?: readonly string[];
   hunks: readonly VfsEditHunk[];
   meta: FugueLocalOpMeta;
+  /** Optional room-wide clock context forwarded to `FugueMaxDoc.applyOp` (N1). */
+  applyOpts?: FugueApplyOptions;
   /** When true, also applies the generated op to `doc` before returning. */
   apply?: boolean;
 }
@@ -94,12 +106,39 @@ export interface BuildPatchResult {
   readonly nextText: string;
 }
 
+export interface BuildPatchOpsParams extends BuildPatchParams {
+  /**
+   * Max canonical `VfsDocOpBody` JSON bytes per emitted op chunk (defaults to
+   * `VFS_PATCH_OP_MAX_BODY_BYTES` = 8,960 B, clamped to `doc.maxOpPlaintextBytes`).
+   */
+  maxOpBytes?: number;
+  /**
+   * Optional allocator for chunk `chunkIndex >= 1` metadata (`opId`, `seq`, `lamport`, optional `at`).
+   * Defaults to `{ opId: `${meta.opId}-p${chunkIndex}`, seq: meta.seq + chunkIndex, lamport: meta.lamport + chunkIndex }`.
+   */
+  nextChunkMeta?: (
+    chunkIndex: number,
+  ) => Pick<FugueLocalOpMeta, 'opId' | 'seq' | 'lamport'> & Partial<Pick<FugueLocalOpMeta, 'at'>>;
+}
+
+export interface BuildPatchOpsResult {
+  readonly ops: VfsDocOpBody[];
+  readonly opHashes: string[];
+  readonly baseRev: string;
+  readonly headRev: string;
+  readonly nextRev: string;
+  readonly rebased: boolean;
+  readonly nextText: string;
+}
+
 export interface BuildRevertParams {
   /** Target revision (`f:<16-hex>` digest or explicit `opHash[]` frontier) to restore. */
   targetFrontier: string | readonly string[];
   /** Commit ID being reverted (recorded in `VfsDocOpBody.revertsCommit`). */
   revertsCommit: string;
   meta: Omit<FugueLocalOpMeta, 'revertsCommit'>;
+  /** Optional room-wide clock context forwarded to `FugueMaxDoc.applyOp` (N1). */
+  applyOpts?: FugueApplyOptions;
   /** When true, also applies the generated compensating op to `doc` before returning. */
   apply?: boolean;
 }
@@ -526,19 +565,87 @@ interface ResolvedHunk {
 }
 
 // ---------------------------------------------------------------------------
-// buildPatchOp
+// buildPatchOps & buildPatchOp
 // ---------------------------------------------------------------------------
 
+const MAX_PATCH_DEL_RUNS_PER_SUBOP = 32;
+
+function splitCodePointsByMaxJsonBytes(cps: readonly string[], maxJsonStringBytes: number): string[] {
+  if (cps.length === 0) return [];
+  const cap = Math.max(64, maxJsonStringBytes);
+  const chunks: string[] = [];
+  let cur: string[] = [];
+  let curBytes = 2; // opening & closing JSON quotes
+
+  for (let i = 0; i < cps.length; i++) {
+    const cp = cps[i]!;
+    // Exact JSON-escaped UTF-8 byte length of this single code point inside a JSON string
+    const cpBytes = utf8ByteLength(JSON.stringify(cp)) - 2;
+    if (cur.length > 0 && curBytes + cpBytes > cap) {
+      chunks.push(cur.join(''));
+      cur = [cp];
+      curBytes = 2 + cpBytes;
+    } else {
+      cur.push(cp);
+      curBytes += cpBytes;
+    }
+  }
+  if (cur.length > 0) {
+    chunks.push(cur.join(''));
+  }
+  return chunks;
+}
+
+function splitDeleteSubOpRuns(runs: readonly FugueDelRun[], maxRuns = MAX_PATCH_DEL_RUNS_PER_SUBOP): FugueSubOp[] {
+  if (runs.length <= maxRuns) {
+    return [{ t: 'del', runs: [...runs] }];
+  }
+  const out: FugueSubOp[] = [];
+  for (let i = 0; i < runs.length; i += maxRuns) {
+    out.push({ t: 'del', runs: runs.slice(i, i + maxRuns) });
+  }
+  return out;
+}
+
+function coalesceBoundedSubOps(items: Array<{ sub: FugueSubOp; insCps: number }>): Array<{ sub: FugueSubOp; insCps: number }> {
+  const out: Array<{ sub: FugueSubOp; insCps: number }> = [];
+  for (const item of items) {
+    const prev = out[out.length - 1];
+    if (
+      item.sub.t === 'del'
+      && prev
+      && prev.sub.t === 'del'
+      && prev.sub.runs.length + item.sub.runs.length <= MAX_PATCH_DEL_RUNS_PER_SUBOP
+    ) {
+      prev.sub.runs.push(...item.sub.runs);
+    } else if (item.sub.t === 'del') {
+      out.push({ sub: { t: 'del', runs: [...item.sub.runs] }, insCps: 0 });
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 /**
- * Resolves anchor-based `VfsEditHunk`s against `baseRev`, performs strict
- * visible-DFS contiguity + zero-width seam verification against `headRev`,
- * auto-rebases disjoint concurrent edits, and produces ONE signed-ready
- * FugueMax `VfsDocOpBody` (or throws `VfsConflictError` with `.code === 'VFS_CONFLICT'`).
+ * Resolves anchor-based `VfsEditHunk`s against `baseRev`, performs strict visible-DFS contiguity
+ * + zero-width seam verification against `headRev`, auto-rebases disjoint concurrent edits, and
+ * emits one or more sequentially chained `VfsDocOpBody` ops strictly bounded under
+ * `params.maxOpBytes` (default `VFS_PATCH_OP_MAX_BODY_BYTES` = 8,960 B so signed envelopes always
+ * stay `<= VFS_OP_MAX_PLAINTEXT_BYTES` = 9,216 B, even for 9–12+ KiB patches).
  */
-export function buildPatchOp(doc: FugueMaxDoc, params: BuildPatchParams): BuildPatchResult {
+export function buildPatchOps(doc: FugueMaxDoc, params: BuildPatchOpsParams): BuildPatchOpsResult {
   const headRev = doc.frontierRev();
   const baseRevLabel =
     typeof params.baseRev === 'string' ? params.baseRev : computeFrontierRev(params.baseRev);
+
+  const effectiveMaxOpBytes = Math.min(
+    params.maxOpBytes ?? VFS_PATCH_OP_MAX_BODY_BYTES,
+    doc.maxOpPlaintextBytes,
+  );
+  if (!Number.isSafeInteger(effectiveMaxOpBytes) || effectiveMaxOpBytes < 512) {
+    throw new VfsInvalidOpError('invalid-max-op-bytes', 'maxOpBytes must be an integer >= 512.');
+  }
 
   // 1. Resolve base frontier
   let resolvedBaseFrontier: string[] | null = null;
@@ -1002,20 +1109,68 @@ export function buildPatchOp(doc: FugueMaxDoc, params: BuildPatchParams): BuildP
     }
   }
 
-  // 4. Translate validated hunks into ONE minimal FugueMax VfsDocOpBody using a
-  //    scratch clone (descending head position order so indices stay exact).
+  // 4. Translate validated hunks into bounded FugueMax sub-ops using a scratch clone
+  //    (descending head position order so indices stay exact).
   const sortedDesc = [...resolved].sort((a, b) => {
     if (b.headEditStart !== a.headEditStart) return b.headEditStart - a.headEditStart;
     return b.headEditEnd - a.headEditEnd;
   });
 
-  const scratch = doc.clone();
-  const collectedSubOps: FugueSubOp[] = [];
+  const localApplyOpts: FugueApplyOptions = params.applyOpts ?? {
+    roomLamport: params.meta.lamport,
+    roomSeq: params.meta.seq,
+  };
+  const initialFrontier = doc.frontier();
   const startCounter = doc.nextCounterFor(params.meta.deviceId);
+
+  const buildBody = (
+    chunkIndex: number,
+    parents: string[],
+    counterStart: number,
+    ops: FugueSubOp[],
+  ): VfsDocOpBody => {
+    const chunkMeta =
+      chunkIndex === 0
+        ? params.meta
+        : params.nextChunkMeta
+          ? { ...params.meta, ...params.nextChunkMeta(chunkIndex) }
+          : {
+              ...params.meta,
+              opId: `${params.meta.opId}-p${chunkIndex}`,
+              seq: params.meta.seq + chunkIndex,
+              lamport: params.meta.lamport + chunkIndex,
+            };
+    return {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: chunkMeta.roomId,
+      nodeId: chunkMeta.nodeId,
+      opId: chunkMeta.opId,
+      deviceId: chunkMeta.deviceId,
+      memberId: chunkMeta.memberId,
+      epoch: chunkMeta.epoch,
+      seq: chunkMeta.seq,
+      lamport: chunkMeta.lamport,
+      at: chunkMeta.at,
+      visibility: chunkMeta.visibility ?? 'room',
+      ...(chunkMeta.audienceUntil !== undefined ? { audienceUntil: chunkMeta.audienceUntil } : {}),
+      parents,
+      counterStart,
+      ops,
+      ...(chunkMeta.revertsCommit !== undefined ? { revertsCommit: chunkMeta.revertsCommit } : {}),
+    };
+  };
+
+  // Measure empty-op JSON shell overhead so single `ins` sub-ops are pre-split safely under `effectiveMaxOpBytes`.
+  const shellBytes = utf8ByteLength(canonicalJson(buildBody(0, initialFrontier, startCounter, [])));
+  const maxSingleInsTextBytes = Math.max(256, effectiveMaxOpBytes - shellBytes - 512);
+
+  const scratch = doc.clone();
+  const collectedSubOps: Array<{ sub: FugueSubOp; insCps: number }> = [];
   let syntheticSeq = 0;
 
-  const applyScratchSubOp = (sub: FugueSubOp) => {
-    collectedSubOps.push(sub);
+  const applyScratchSubOp = (sub: FugueSubOp, insCps: number) => {
+    collectedSubOps.push({ sub, insCps });
     const stepOp: VfsDocOpBody = {
       v: 1,
       kind: 'vfs-doc-op',
@@ -1033,7 +1188,17 @@ export function buildPatchOp(doc: FugueMaxDoc, params: BuildPatchParams): BuildP
       counterStart: scratch.nextCounterFor(params.meta.deviceId),
       ops: [sub],
     };
-    scratch.applyOp(stepOp);
+    scratch.applyOp(stepOp, undefined, localApplyOpts);
+  };
+
+  const applyChunkedInsert = (pos: number, cps: readonly string[]) => {
+    const pieces = splitCodePointsByMaxJsonBytes(cps, maxSingleInsTextBytes);
+    let cursor = pos;
+    for (const piece of pieces) {
+      const pieceLen = Array.from(piece).length;
+      applyScratchSubOp(scratch.planInsertAt(cursor, piece), pieceLen);
+      cursor += pieceLen;
+    }
   };
 
   for (const h of sortedDesc) {
@@ -1041,81 +1206,174 @@ export function buildPatchOp(doc: FugueMaxDoc, params: BuildPatchParams): BuildP
       const segments = diffCodePoints(h.oldCps, h.newCps);
       // Pair adjacent del/ins segments at the same base edit site so deletions
       // execute right before insertions at the same position (right-to-left).
-      const sites: Array<{ pos: number; delLen: number; insText: string }> = [];
+      const sites: Array<{ pos: number; delLen: number; insCps: string[] }> = [];
       let relPos = 0;
       for (const seg of segments) {
         if (seg.t === 'eq') {
           relPos += seg.len;
         } else if (seg.t === 'del') {
-          sites.push({ pos: h.headEditStart + relPos, delLen: seg.len, insText: '' });
+          sites.push({ pos: h.headEditStart + relPos, delLen: seg.len, insCps: [] });
           relPos += seg.len;
         } else {
-          const text = seg.text.join('');
           const last = sites[sites.length - 1];
-          if (last && last.pos + last.delLen === h.headEditStart + relPos && last.insText === '') {
-            last.insText = text;
+          if (last && last.pos + last.delLen === h.headEditStart + relPos && last.insCps.length === 0) {
+            last.insCps = seg.text;
           } else {
-            sites.push({ pos: h.headEditStart + relPos, delLen: 0, insText: text });
+            sites.push({ pos: h.headEditStart + relPos, delLen: 0, insCps: seg.text });
           }
         }
       }
       for (let i = sites.length - 1; i >= 0; i--) {
         const site = sites[i]!;
         if (site.delLen > 0) {
-          applyScratchSubOp(scratch.planDeleteAt(site.pos, site.delLen));
+          const delSub = scratch.planDeleteAt(site.pos, site.delLen);
+          if (delSub.t === 'del') {
+            for (const splitDel of splitDeleteSubOpRuns(delSub.runs)) {
+              applyScratchSubOp(splitDel, 0);
+            }
+          }
         }
-        if (site.insText.length > 0) {
-          applyScratchSubOp(scratch.planInsertAt(site.pos, site.insText));
+        if (site.insCps.length > 0) {
+          applyChunkedInsert(site.pos, site.insCps);
         }
       }
     } else if (h.newCps.length > 0) {
-      applyScratchSubOp(scratch.planInsertAt(h.headEditStart, h.newCps.join('')));
+      applyChunkedInsert(h.headEditStart, h.newCps);
     }
   }
 
-  // Coalesce consecutive `del` sub-ops for compactness
-  const compactedSubOps = coalesceDeleteSubOps(collectedSubOps);
+  // 5. Pack sub-ops into sequential parent-chained VfsDocOpBody ops strictly <= effectiveMaxOpBytes
+  const compactedItems = coalesceBoundedSubOps(collectedSubOps);
+  const ops: VfsDocOpBody[] = [];
+  const opHashes: string[] = [];
 
-  const finalOp: VfsDocOpBody = {
-    v: 1,
-    kind: 'vfs-doc-op',
-    roomId: params.meta.roomId,
-    nodeId: params.meta.nodeId,
-    opId: params.meta.opId,
-    deviceId: params.meta.deviceId,
-    memberId: params.meta.memberId,
-    epoch: params.meta.epoch,
-    seq: params.meta.seq,
-    lamport: params.meta.lamport,
-    at: params.meta.at,
-    visibility: params.meta.visibility ?? 'room',
-    ...(params.meta.audienceUntil !== undefined ? { audienceUntil: params.meta.audienceUntil } : {}),
-    parents: doc.frontier(),
-    counterStart: startCounter,
-    ops: compactedSubOps,
-    ...(params.meta.revertsCommit !== undefined ? { revertsCommit: params.meta.revertsCommit } : {}),
-  };
+  if (compactedItems.length === 0) {
+    const emptyOp = buildBody(0, initialFrontier, startCounter, []);
+    ops.push(emptyOp);
+    opHashes.push(computeDocOpHash(emptyOp));
+  } else {
+    let curParents = initialFrontier;
+    let curCounter = startCounter;
+    let curSubs: FugueSubOp[] = [];
+    let curInsCps = 0;
 
-  const opHash = computeDocOpHash(finalOp);
+    const flushCurrent = () => {
+      const op = buildBody(ops.length, curParents, curCounter, curSubs);
+      const opHash = computeDocOpHash(op);
+      ops.push(op);
+      opHashes.push(opHash);
+      curParents = [opHash];
+      curCounter += curInsCps;
+      curSubs = [];
+      curInsCps = 0;
+    };
 
-  // Verify final combined op applies cleanly & obeys hard size limit
+    for (const item of compactedItems) {
+      const tentativeSubs = [...curSubs, item.sub];
+      const tentativeBody = buildBody(ops.length, curParents, curCounter, tentativeSubs);
+      const tentativeBytes = utf8ByteLength(canonicalJson(tentativeBody));
+
+      if (tentativeSubs.length <= doc.maxSubOps && tentativeBytes <= effectiveMaxOpBytes) {
+        curSubs = tentativeSubs;
+        curInsCps += item.insCps;
+        continue;
+      }
+
+      if (curSubs.length > 0) {
+        flushCurrent();
+      }
+
+      const singleBody = buildBody(ops.length, curParents, curCounter, [item.sub]);
+      const singleBytes = utf8ByteLength(canonicalJson(singleBody));
+      if (singleBytes > effectiveMaxOpBytes) {
+        throw new VfsInvalidOpError(
+          'op-too-large',
+          `Patch sub-op canonical JSON (${singleBytes} bytes) exceeds per-op limit (${effectiveMaxOpBytes} bytes).`,
+        );
+      }
+      curSubs = [item.sub];
+      curInsCps = item.insCps;
+    }
+
+    if (curSubs.length > 0) {
+      flushCurrent();
+    }
+  }
+
+  // 6. Verify EVERY chunk op applies cleanly & obeys hard size limits in exact sequence
   const verifyClone = doc.clone();
-  verifyClone.applyOp(finalOp, opHash);
+  for (let i = 0; i < ops.length; i++) {
+    const chunkOp = ops[i]!;
+    const chunkHash = opHashes[i]!;
+    verifyClone.applyOp(chunkOp, chunkHash, {
+      ...localApplyOpts,
+      roomLamport: Math.max(localApplyOpts.roomLamport ?? 0, chunkOp.lamport),
+      roomSeq: Math.max(localApplyOpts.roomSeq ?? 0, chunkOp.seq),
+    });
+  }
   const nextText = verifyClone.getText();
   const nextRev = verifyClone.frontierRev();
 
   if (params.apply) {
-    doc.applyOp(finalOp, opHash);
+    for (let i = 0; i < ops.length; i++) {
+      const chunkOp = ops[i]!;
+      const chunkHash = opHashes[i]!;
+      doc.applyOp(chunkOp, chunkHash, {
+        ...localApplyOpts,
+        roomLamport: Math.max(localApplyOpts.roomLamport ?? 0, chunkOp.lamport),
+        roomSeq: Math.max(localApplyOpts.roomSeq ?? 0, chunkOp.seq),
+      });
+    }
   }
 
   return {
-    op: finalOp,
-    opHash,
+    ops,
+    opHashes,
     baseRev: baseRevResolved,
     headRev,
     nextRev,
     rebased: baseRevResolved !== headRev,
     nextText,
+  };
+}
+
+/**
+ * Resolves anchor-based `VfsEditHunk`s against `baseRev`, performs strict
+ * visible-DFS contiguity + zero-width seam verification against `headRev`,
+ * auto-rebases disjoint concurrent edits, and produces ONE signed-ready
+ * FugueMax `VfsDocOpBody` (or throws `VfsConflictError` / `VfsInvalidOpError`).
+ *
+ * For large edits (> `VFS_OP_MAX_PLAINTEXT_BYTES`, e.g. 9–12+ KiB), use `buildPatchOps()`.
+ */
+export function buildPatchOp(doc: FugueMaxDoc, params: BuildPatchParams): BuildPatchResult {
+  const res = buildPatchOps(doc, {
+    ...params,
+    apply: false,
+    maxOpBytes: doc.maxOpPlaintextBytes,
+  });
+  if (res.ops.length > 1) {
+    throw new VfsInvalidOpError(
+      'op-too-large',
+      `Patch requires ${res.ops.length} chained ops under ${doc.maxOpPlaintextBytes}-byte op limit; use buildPatchOps().`,
+    );
+  }
+  const op = res.ops[0]!;
+  const opHash = res.opHashes[0]!;
+  if (params.apply) {
+    const localApplyOpts: FugueApplyOptions = params.applyOpts ?? {
+      roomLamport: params.meta.lamport,
+      roomSeq: params.meta.seq,
+    };
+    doc.applyOp(op, opHash, localApplyOpts);
+  }
+  return {
+    op,
+    opHash,
+    baseRev: res.baseRev,
+    headRev: res.headRev,
+    nextRev: res.nextRev,
+    rebased: res.rebased,
+    nextText: res.nextText,
   };
 }
 
@@ -1155,21 +1413,6 @@ function hunksOverlap(a: ResolvedHunk, b: ResolvedHunk): boolean {
   if (ins.op === 'append' && rep.baseCoreEnd === pos) return true;
 
   return false;
-}
-
-function coalesceDeleteSubOps(subOps: FugueSubOp[]): FugueSubOp[] {
-  const out: FugueSubOp[] = [];
-  for (const sub of subOps) {
-    const prev = out[out.length - 1];
-    if (sub.t === 'del' && prev && prev.t === 'del') {
-      prev.runs.push(...sub.runs);
-    } else if (sub.t === 'del') {
-      out.push({ t: 'del', runs: [...sub.runs] });
-    } else {
-      out.push(sub);
-    }
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1212,6 +1455,10 @@ export function buildRevertOp(doc: FugueMaxDoc, params: BuildRevertParams): Buil
     ]);
   }
 
+  const localApplyOpts: FugueApplyOptions = params.applyOpts ?? {
+    roomLamport: params.meta.lamport,
+    roomSeq: params.meta.seq,
+  };
   const targetVisible = targetState.visible;
   const headVisible = doc.visibleElements();
   const startCounter = doc.nextCounterFor(params.meta.deviceId);
@@ -1240,9 +1487,9 @@ export function buildRevertOp(doc: FugueMaxDoc, params: BuildRevertParams): Buil
     };
     const opHash = computeDocOpHash(finalOp);
     const verifyDoc = doc.clone();
-    verifyDoc.applyOp(finalOp, opHash);
+    verifyDoc.applyOp(finalOp, opHash, localApplyOpts);
     if (params.apply) {
-      doc.applyOp(finalOp, opHash);
+      doc.applyOp(finalOp, opHash, localApplyOpts);
     }
     return {
       op: finalOp,
@@ -1297,7 +1544,7 @@ export function buildRevertOp(doc: FugueMaxDoc, params: BuildRevertParams): Buil
       parents: scratch.frontier(),
       counterStart: scratch.nextCounterFor(params.meta.deviceId),
       ops: [sub],
-    });
+    }, undefined, localApplyOpts);
   };
 
   if (delRuns.length > 0) {
@@ -1351,12 +1598,12 @@ export function buildRevertOp(doc: FugueMaxDoc, params: BuildRevertParams): Buil
 
   // Verify the single combined compensating op converges exactly to targetState.text
   const verifyDoc = doc.clone();
-  verifyDoc.applyOp(finalOp, opHash);
+  verifyDoc.applyOp(finalOp, opHash, localApplyOpts);
   const nextText = verifyDoc.getText();
   const nextRev = verifyDoc.frontierRev();
 
   if (params.apply) {
-    doc.applyOp(finalOp, opHash);
+    doc.applyOp(finalOp, opHash, localApplyOpts);
   }
 
   return {

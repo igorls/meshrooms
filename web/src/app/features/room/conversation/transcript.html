@@ -1,0 +1,186 @@
+<div class="mr-transcript__stage">
+  <mr-timeline
+    class="mr-transcript__timeline"
+    [rows]="rowEntries()"
+    [keyOf]="rowKey"
+    [estimateOf]="estimateEntry"
+    [label]="text().workspace.conversationLabel"
+    [snapshotKey]="snapshotKey()"
+    [atLiveEnd]="atLiveEnd()"
+    [loading]="loading()"
+    [loadingLabel]="text().conversation.loadingLabel"
+    (nearTop)="onNearTop()"
+    (visibleRange)="onVisibleRange()"
+  >
+    <ng-template mrTimelineRow let-entry>
+      @let r = entry.row();
+      @switch (r.kind) {
+        @case ('day') {
+          <mr-day-divider [row]="r" />
+        }
+        @case ('task-line') {
+          @defer (on immediate) {
+            <mr-task-line
+              [row]="r"
+              [viewerId]="viewerId()"
+              (openTask)="onOpenTask($event)"
+              (openThread)="openThreadRequested.emit($event)"
+            />
+          }
+        }
+        @case ('rename-line') {
+          @defer (on immediate) {
+            <mr-rename-line [row]="r" />
+          }
+        }
+        @case ('decision') {
+          @defer (on immediate) {
+            <mr-decision-row
+              [row]="r"
+              [viewerId]="viewerId()"
+              [members]="members()"
+              [participants]="participants()"
+              [issueRepository]="issueRepository()"
+              [highlighted]="highlightKey() === r.key"
+              [highlightQuery]="findQuery()"
+              (taskCreated)="onOpenTask($event)"
+              (openThread)="openThreadRequested.emit($event)"
+            />
+          }
+        }
+        @case ('stack') {
+          @defer (on immediate) {
+            <mr-response-stack
+              [row]="r"
+              [members]="members()"
+              [highlightQuery]="findQuery()"
+              (toggled)="onToggleStack($event)"
+              (openMessage)="onOpenMessage($event)"
+            />
+          }
+        }
+        @case ('fold') {
+          @defer (on immediate) {
+            <mr-events-fold [row]="r" (toggled)="onToggleFold($event)" />
+          }
+        }
+        @case ('history-note') {
+          @defer (on immediate) {
+            <mr-history-note [row]="r" />
+          }
+        }
+        @case ('claim-note') {
+          @defer (on immediate) {
+            <mr-claim-note [row]="r" />
+          }
+        }
+        @case ('thread-pause-note') {
+          @defer (on immediate) {
+            <mr-thread-pause-note [row]="r" />
+          }
+        }
+        @case ('unread-divider') {
+          <mr-unread-divider [row]="r" />
+        }
+        @case ('history-anchor') {
+          <mr-history-anchor [row]="r" (loadOlder)="onLoadOlder()" />
+        }
+        @case ('message') {
+          @if (r.surface === 'outcome' && !r.retracted) {
+            <mr-outcome-card
+              [row]="r"
+              [roomId]="roomId()"
+              [posInSet]="entry.posInSet"
+              [setSize]="messageSetSize()"
+              [members]="members()"
+              [participants]="participants()"
+              [viewerId]="viewerId()"
+              [admitted]="admitted()"
+              [busy]="busy()"
+              [highlighted]="highlightKey() === r.key"
+              [highlightQuery]="findQuery()"
+              [connectedCount]="connectedCount()"
+              [files]="files()"
+              [evicted]="evictedShas()"
+              (openThread)="openThreadRequested.emit($event)"
+              (react)="onReact($event)"
+              (fetchFile)="onFetchFile($event)"
+            />
+          } @else {
+            <article
+              mrMessageRow
+              [row]="r"
+              [roomId]="roomId()"
+              [posInSet]="entry.posInSet"
+              [setSize]="messageSetSize()"
+              [members]="members()"
+              [participants]="participants()"
+              [viewerId]="viewerId()"
+              [admitted]="admitted()"
+              [busy]="busy()"
+              [highlighted]="highlightKey() === r.key"
+              [highlightQuery]="findQuery()"
+              [connectedCount]="connectedCount()"
+              [files]="files()"
+              [evicted]="evictedShas()"
+              (reply)="onReply($event)"
+              (react)="onReact($event)"
+              (retract)="onRetract($event)"
+              (jumpToMessage)="onOpenMessage($event)"
+              (fetchFile)="onFetchFile($event)"
+              (openThread)="openThreadRequested.emit($event)"
+              (interactionChange)="onRowInteraction(r.key, $event)"
+            ></article>
+          }
+        }
+      }
+    </ng-template>
+  </mr-timeline>
+
+  @if (showEmptyState()) {
+    <div class="mr-transcript__empty">
+      <mr-empty-state icon="info">
+        <h2 title>{{ emptyTitle() }}</h2>
+        <p body>{{ emptyBody() }}</p>
+        @if (emptyVariant() === 'alone') {
+          <div actions class="mr-transcript__empty-actions">
+            <button
+              mrButton
+              variant="primary"
+              size="compact"
+              type="button"
+              (click)="invitePersonRequested.emit()"
+            >
+              {{ text().conversation.invitePerson }}
+            </button>
+            <button
+              mrButton
+              variant="secondary"
+              size="compact"
+              type="button"
+              (click)="connectAgentRequested.emit()"
+            >
+              {{ text().conversation.connectAgent }}
+            </button>
+          </div>
+        }
+      </mr-empty-state>
+    </div>
+  }
+
+  @if (showNewMessagesPill()) {
+    <button
+      mrButton
+      variant="secondary"
+      size="compact"
+      type="button"
+      class="mr-transcript__new-pill"
+      (click)="jumpToLatest()"
+    >
+      <span>{{ newMessagesLabel() }}</span>
+      <span aria-hidden="true">↓</span>
+    </button>
+  }
+</div>
+
+<p class="sr-only mr-live-announcer" aria-live="polite" aria-atomic="true">{{ announcement() }}</p>

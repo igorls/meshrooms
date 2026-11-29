@@ -1,0 +1,26 @@
+@let t = text();
+<header class="mr-dialog-header">
+  <h2 class="mr-dialog-title" id="mr-confirm-title">{{ data.title }}</h2>
+</header>
+<div class="mr-dialog-body" id="mr-confirm-body">
+  <p class="mr-confirm-dialog__message">{{ data.message }}</p>
+</div>
+<footer class="mr-dialog-footer">
+  <button
+    #cancelBtn
+    mrButton
+    type="button"
+    variant="secondary"
+    (click)="cancel()"
+  >
+    {{ data.cancelLabel ?? t.actions.cancel }}
+  </button>
+  <button
+    mrButton
+    type="button"
+    [variant]="data.tone === 'danger' ? 'danger' : 'primary'"
+    (click)="confirm()"
+  >
+    {{ data.confirmLabel ?? t.actions.confirm }}
+  </button>
+</footer>

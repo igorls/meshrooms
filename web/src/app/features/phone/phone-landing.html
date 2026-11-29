@@ -1,0 +1,110 @@
+@let l = t().landing;
+
+<section class="mr-phone-landing mr-stack" aria-labelledby="phone-landing-title">
+  @if (!validLink()) {
+    <h1 id="phone-landing-title" class="mr-phone-landing__title">{{ l.invalidHeading }}</h1>
+    <p class="mr-muted">
+      <span mrRichText [text]="l.invalidBody"></span>
+    </p>
+    <div class="mr-phone-landing__actions">
+      <button mrButton variant="link" type="button" (click)="leave.emit()">
+        {{ l.invalidAction }}
+      </button>
+    </div>
+  } @else if (stage() === 'consent') {
+    <p class="mr-phone-landing__origin mr-muted">{{ hostName() }}</p>
+    <h1 id="phone-landing-title" class="mr-phone-landing__title">{{ l.consentHeading }}</h1>
+    <p>
+      <span mrRichText [text]="consentRoomsText()"></span>
+    </p>
+    <p mrNotice tone="warn" live="status">
+      <span mrRichText [text]="viaCode() ? l.warnCode : l.warnScan"></span>
+    </p>
+    @if (problem(); as msg) {
+      <p mrNotice tone="error" live="alert">{{ msg }}</p>
+    }
+    <div class="mr-phone-landing__actions">
+      <button mrButton variant="primary" type="button" (click)="connect()">
+        {{ l.connectAction }}
+      </button>
+      <button mrButton variant="secondary" type="button" (click)="cancel()">
+        {{ common().actions.cancel }}
+      </button>
+    </div>
+  } @else if (stage() === 'expired') {
+    <h1 id="phone-landing-title" class="mr-phone-landing__title">{{ l.expiredHeading }}</h1>
+    <p class="mr-muted">
+      <span mrRichText [text]="l.expiredBody"></span>
+    </p>
+    <div class="mr-phone-landing__actions">
+      <button mrButton variant="link" type="button" (click)="leave.emit()">
+        {{ l.invalidAction }}
+      </button>
+    </div>
+  } @else if (stage() === 'done') {
+    <h1 id="phone-landing-title" class="mr-phone-landing__title">
+      {{ firstJoinedRoom() ? l.doneConnectedHeading : l.doneNotConnectedHeading }}
+    </h1>
+    <p class="mr-muted">
+      {{ firstJoinedRoom() ? l.doneConnectedBody : l.doneNotConnectedBody }}
+    </p>
+    <ul class="mr-phone-landing__rooms" [attr.aria-label]="l.roomsListLabel" aria-live="polite">
+      @for (room of rooms(); track room.id) {
+        <li [class]="'mr-phone-landing__room is-' + room.state">
+          <span>{{ room.title ?? l.defaultRoomItem }}</span>
+          <small class="mr-muted">{{ roomStatusText(room, true) }}</small>
+          @if (room.state === 'joined') {
+            <a mrButton variant="link" size="compact" [routerLink]="['/r', room.id]">
+              {{ l.openRoomShort }}
+            </a>
+          }
+        </li>
+      }
+    </ul>
+    <div class="mr-phone-landing__actions">
+      @if (firstJoinedRoom(); as joinedRoom) {
+        <a mrButton variant="primary" [routerLink]="['/r', joinedRoom.id]">
+          {{ openFirstRoomLabel() }}
+        </a>
+      } @else {
+        <button mrButton variant="primary" type="button" (click)="leave.emit()">
+          {{ l.backHome }}
+        </button>
+      }
+    </div>
+  } @else {
+    <div [attr.aria-busy]="stage() === 'asking' ? 'true' : null" class="mr-stack">
+      <h1 id="phone-landing-title" class="mr-phone-landing__title">
+        {{ stage() === 'asking' ? l.connectingHeading : l.checkComputerHeading }}
+      </h1>
+      @if (stage() === 'waiting') {
+        <p>
+          <span mrRichText [text]="l.compareWords"></span>
+        </p>
+        <mr-word-grid [words]="words()" [columns]="2" [ariaLabel]="l.wordsGroupLabel" />
+        <p class="mr-phone-landing__wait mr-muted">
+          <span mrSpinner aria-hidden="true"></span>
+          {{ l.waitingLabel }} · {{ l.expiresIn }}
+          <b><time mrCountdown [until]="deadline()"></time></b>
+          @if (keyLabelText()) {
+            <span> · {{ keyLabelText() }}</span>
+          }
+        </p>
+      }
+      <ul class="mr-phone-landing__rooms" [attr.aria-label]="l.roomsListLabel" aria-live="polite">
+        @for (room of rooms(); track room.id) {
+          <li [class]="'mr-phone-landing__room is-' + room.state">
+            <span>{{ room.title ?? l.defaultRoomItem }}</span>
+            <small class="mr-muted">{{ roomStatusText(room, false) }}</small>
+          </li>
+        }
+      </ul>
+      <p class="mr-muted">{{ l.mismatchNote }}</p>
+      <div class="mr-phone-landing__actions">
+        <button mrButton variant="secondary" type="button" (click)="cancel()">
+          {{ common().actions.cancel }}
+        </button>
+      </div>
+    </div>
+  }
+</section>

@@ -1,0 +1,11 @@
+:host {
+  display: block;
+}
+
+.mr-claim-note {
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  padding-inline-start: calc(var(--space-8) + var(--space-5));
+  padding-block: var(--space-1);
+  font-size: var(--text-meta);
+}

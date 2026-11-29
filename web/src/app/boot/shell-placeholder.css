@@ -1,0 +1,16 @@
+:host {
+  display: block;
+}
+
+.mr-shell-placeholder {
+  max-inline-size: var(--main-max);
+  margin-inline: auto;
+  padding-block: var(--space-7);
+  padding-inline: var(--room-gutter);
+}
+
+.mr-shell-placeholder__title {
+  font-size: var(--text-heading);
+  font-weight: 700;
+  line-height: 1.25;
+}

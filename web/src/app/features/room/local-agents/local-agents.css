@@ -1,0 +1,29 @@
+:host {
+  display: block;
+}
+
+.mr-local-agents__heading {
+  margin-block: 0;
+  font-size: var(--text-label);
+  font-weight: 650;
+}
+
+.mr-local-agents__intro,
+.mr-local-agents__foot {
+  margin-block: 0;
+  font-size: var(--text-meta);
+}
+
+.mr-local-agents__list {
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mr-local-agents__apps-link {
+  color: var(--color-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

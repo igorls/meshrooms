@@ -1,0 +1,59 @@
+<div class="mr-self-card__row">
+  <mr-avatar [member]="displayMember()" size="sm" />
+  <div class="mr-self-card__meta">
+    <strong class="mr-self-card__name" dir="auto" [attr.title]="displayMember().name">{{ displayMember().name }}</strong>
+    <span class="mr-self-card__role">{{ caption() }}</span>
+  </div>
+  <div class="mr-self-card__actions">
+    @if (inRoom() && !isLocal()) {
+      <button
+        mrButton
+        variant="icon"
+        type="button"
+        class="mr-self-card__btn"
+        aria-haspopup="dialog"
+        [attr.aria-label]="text().shell.connectPhone"
+        [attr.title]="text().shell.connectPhone"
+        (click)="connectPhone.emit()"
+      >
+        <svg mrIcon name="plus" [size]="16"></svg>
+      </button>
+    }
+    <button
+      #prefsOrigin="cdkOverlayOrigin"
+      cdkOverlayOrigin
+      mrButton
+      variant="icon"
+      type="button"
+      class="mr-self-card__btn"
+      aria-haspopup="dialog"
+      [attr.aria-expanded]="prefsOpen()"
+      [attr.aria-label]="text().shell.preferences"
+      [attr.title]="text().shell.preferences"
+      (click)="togglePrefs()"
+    >
+      <svg mrIcon name="globe" [size]="16"></svg>
+    </button>
+  </div>
+</div>
+
+<ng-template
+  cdkConnectedOverlay
+  [cdkConnectedOverlayOrigin]="prefsOrigin"
+  [cdkConnectedOverlayOpen]="prefsOpen()"
+  [cdkConnectedOverlayHasBackdrop]="false"
+  (overlayOutsideClick)="closePrefs()"
+  (overlayKeydown)="$event.key === 'Escape' && closePrefs()"
+  (detach)="closePrefs()"
+>
+  <div class="mr-self-card__popover mr-popover-surface mr-stack" role="dialog" [attr.aria-label]="text().shell.preferences">
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ text().locale.label }}</span>
+      <mr-locale-picker size="compact" />
+    </div>
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ text().theme.label }}</span>
+      <mr-theme-picker size="compact" />
+    </div>
+  </div>
+</ng-template>

@@ -1,0 +1,272 @@
+import { Component, Injector, Signal, WritableSignal, inject, input, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
+import { Timeline } from './timeline';
+import { TimelineRowTemplate } from './timeline-row-template';
+import { TimelineHarness } from './timeline.harness';
+import { TimelineSnapshots } from './timeline-snapshots';
+
+interface TestRow {
+  readonly key: string;
+  readonly text: string;
+  readonly estimate: number;
+  readonly receipt?: string;
+}
+
+const renderCounts = new Map<string, number>();
+
+async function settleLayout(durationMs = 80): Promise<void> {
+  await new Promise<void>(resolve => {
+    const anim = document.body.animate([], { duration: durationMs });
+    anim.onfinish = () => {
+      resolve();
+    };
+  });
+}
+
+@Component({
+  selector: 'mr-test-counted-row',
+  template: `
+    <article class="test-row">
+      <button type="button" class="test-row__btn">{{ row().text }}</button>
+      @if (row().receipt) {
+        <span class="test-row__receipt">{{ row().receipt }}</span>
+      }
+      <span class="test-row__probe">{{ countRender() }}</span>
+    </article>
+  `,
+})
+class TestCountedRow {
+  readonly rowSignal = input.required<Signal<TestRow>>();
+  protected row(): TestRow {
+    return this.rowSignal()();
+  }
+  protected countRender(): string {
+    const r = this.row();
+    renderCounts.set(r.key, (renderCounts.get(r.key) ?? 0) + 1);
+    return '';
+  }
+}
+
+@Component({
+  imports: [Timeline, TimelineRowTemplate, TestCountedRow],
+  template: `
+    <div class="host-box">
+      <mr-timeline
+        [rows]="rowKeys()"
+        [keyOf]="keyOf"
+        [estimateOf]="estimateOf"
+        label="Conversation"
+        [snapshotKey]="snapshotKey()"
+        [atLiveEnd]="atLiveEnd()"
+        [loading]="loading()"
+        (nearTop)="nearTopHits.set(nearTopHits() + 1)"
+      >
+        <ng-template mrTimelineRow let-key>
+          <mr-test-counted-row [rowSignal]="signalFor(key)" />
+        </ng-template>
+      </mr-timeline>
+    </div>
+  `,
+  styles: '.host-box { inline-size: 420px; block-size: 360px; display: flex; }',
+})
+class TimelineHost {
+  readonly injector = inject(Injector);
+  readonly snapshotKey = signal('room-a');
+  readonly atLiveEnd = signal(true);
+  readonly loading = signal(false);
+  readonly nearTopHits = signal(0);
+
+  readonly rowMap = new Map<string, WritableSignal<TestRow>>();
+  readonly rowKeys = signal<string[]>([]);
+
+  readonly keyOf = (k: string) => k;
+  readonly estimateOf = (k: string) => this.rowMap.get(k)?.().estimate ?? 56;
+
+  seed(count: number, prefix = 'msg'): void {
+    this.rowMap.clear();
+    const keys: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const key = `${prefix}-${String(i)}`;
+      keys.push(key);
+      this.rowMap.set(
+        key,
+        signal<TestRow>({
+          key,
+          text: `Row ${String(i)}: message content line`,
+          estimate: 48 + (i % 3) * 16,
+        })
+      );
+    }
+    this.rowKeys.set(keys);
+  }
+
+  signalFor(key: string): Signal<TestRow> {
+    return this.rowMap.get(key)!;
+  }
+
+  patchRow(key: string, patch: Partial<TestRow>): void {
+    const s = this.rowMap.get(key);
+    if (s) {
+      s.update(prev => ({ ...prev, ...patch }));
+    }
+  }
+
+  appendRow(key: string, text: string): void {
+    this.rowMap.set(key, signal<TestRow>({ key, text, estimate: 56 }));
+    this.rowKeys.update(list => [...list, key]);
+  }
+
+  prependRows(count: number, prefix = 'old'): void {
+    const added: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const key = `${prefix}-${String(i)}`;
+      added.push(key);
+      this.rowMap.set(key, signal<TestRow>({ key, text: `Older row ${String(i)}`, estimate: 56 }));
+    }
+    this.rowKeys.update(list => [...added, ...list]);
+  }
+}
+
+describe('mr-timeline (M2 virtualized transcript)', () => {
+  beforeEach(() => {
+    renderCounts.clear();
+  });
+
+  it('sets role="log" aria-live="off", anchors to end, and shows Skeleton while loading', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.loading.set(true);
+    await fixture.whenStable();
+
+    const harness = await TestbedHarnessEnvironment.loader(fixture).getHarness(TimelineHarness);
+    const scroller = await harness.getScroller();
+    expect(await scroller.getAttribute('role')).toBe('log');
+    expect(await scroller.getAttribute('aria-live')).toBe('off');
+    expect(await scroller.getAttribute('aria-label')).toBe('Conversation');
+    expect(await harness.isBusy()).toBe(true);
+    expect(fixture.nativeElement.querySelector('mr-skeleton')).toBeTruthy();
+
+    fixture.componentInstance.loading.set(false);
+    fixture.componentInstance.seed(80);
+    await fixture.whenStable();
+    await settleLayout();
+
+    expect(await harness.isBusy()).toBe(false);
+    const mounted = await harness.getMountedRowKeys();
+    expect(mounted.length).toBeGreaterThan(0);
+    expect(mounted).toContain('msg-79');
+  });
+
+  it('patches a single row signal without re-rendering any other mounted row', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.seed(60);
+    await fixture.whenStable();
+    await settleLayout();
+
+    const mountedKeys = Array.from(
+      fixture.nativeElement.querySelectorAll('.mr-timeline__item') as NodeListOf<HTMLElement>
+    ).map(el => el.dataset['key']!);
+    expect(mountedKeys.length).toBeGreaterThan(4);
+
+    const before = new Map<string, number>();
+    for (const k of mountedKeys) {
+      before.set(k, renderCounts.get(k) ?? 0);
+    }
+
+    const targetKey = mountedKeys[mountedKeys.length - 1]!;
+    fixture.componentInstance.patchRow(targetKey, { receipt: 'Stored on 1 of 1' });
+    await fixture.whenStable();
+
+    const targetEl = fixture.nativeElement.querySelector(`[data-key="${targetKey}"]`) as HTMLElement;
+    expect(targetEl.querySelector('.test-row__receipt')?.textContent).toBe('Stored on 1 of 1');
+
+    let changedRows = 0;
+    for (const k of mountedKeys) {
+      const delta = (renderCounts.get(k) ?? 0) - (before.get(k) ?? 0);
+      if (delta > 0) changedRows++;
+    }
+    expect(changedRows).toBe(1);
+    expect((renderCounts.get(targetKey) ?? 0) - (before.get(targetKey) ?? 0)).toBe(1);
+  });
+
+  it('follows appends only when atLiveEnd is true and preserves anchor on prepend', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.seed(120);
+    await fixture.whenStable();
+    await settleLayout();
+
+    const timeline = fixture.debugElement.children[0].children[0].componentInstance as Timeline<string>;
+    timeline.scrollToEnd('auto');
+    await fixture.whenStable();
+    await settleLayout();
+
+    // Append while atLiveEnd = true
+    fixture.componentInstance.appendRow('msg-live', 'New live message');
+    await fixture.whenStable();
+    await settleLayout(450);
+    expect(fixture.nativeElement.querySelector('[data-key="msg-live"]')).toBeTruthy();
+
+    // Scroll to middle and prepend older rows -> anchor drift < 3px
+    timeline.jumpTo('msg-50', 'start');
+    await fixture.whenStable();
+    await settleLayout();
+    fixture.componentInstance.atLiveEnd.set(false);
+    await fixture.whenStable();
+
+    const scroller = fixture.nativeElement.querySelector('section[role="log"]') as HTMLElement;
+    const anchorBefore =
+      (
+        fixture.nativeElement.querySelector('[data-key="msg-50"]') as HTMLElement
+      ).getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+
+    fixture.componentInstance.prependRows(30);
+    await fixture.whenStable();
+    await settleLayout();
+
+    const anchorAfter =
+      (
+        fixture.nativeElement.querySelector('[data-key="msg-50"]') as HTMLElement
+      ).getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThan(3);
+
+    // Detached append does not jump to end
+    const scrollTopBefore = scroller.scrollTop;
+    fixture.componentInstance.appendRow('msg-detached', 'Arrived while detached');
+    await fixture.whenStable();
+    await settleLayout();
+    expect(Math.abs(scroller.scrollTop - scrollTopBefore)).toBeLessThan(3);
+  });
+
+  it('pins focused row via rangeExtractor and records 40px width-bucket measurements', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.seed(150);
+    await fixture.whenStable();
+    await settleLayout();
+
+    const timeline = fixture.debugElement.children[0].children[0].componentInstance as Timeline<string>;
+    timeline.jumpTo('msg-5', 'start');
+    await fixture.whenStable();
+    await settleLayout();
+
+    const rowBtn = fixture.nativeElement.querySelector(
+      '[data-key="msg-5"] .test-row__btn'
+    ) as HTMLButtonElement;
+    expect(rowBtn).toBeTruthy();
+    rowBtn.focus();
+    await fixture.whenStable();
+
+    // Scroll all the way to the end; focused row msg-5 must stay mounted!
+    timeline.scrollToEnd('auto');
+    await fixture.whenStable();
+    await settleLayout();
+    expect(fixture.nativeElement.querySelector('[data-key="msg-5"]')).toBeTruthy();
+
+    // Width bucket recorded in TimelineSnapshots
+    const snapshots = TestBed.inject(TimelineSnapshots);
+    const measured =
+      snapshots.size('room-a', 400, 'msg-149') ??
+      snapshots.size('room-a', 440, 'msg-149') ??
+      snapshots.size('room-a', 360, 'msg-149');
+    expect(measured).toBeGreaterThan(0);
+  });
+});

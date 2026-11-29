@@ -1,0 +1,116 @@
+:host {
+  display: block;
+  flex-shrink: 0;
+  min-inline-size: 0;
+  container-name: conversation;
+  container-type: inline-size;
+}
+
+.mr-needs-you {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  overflow-y: clip;
+  padding-block: 0;
+  padding-inline: var(--room-gutter);
+  background: var(--color-accent-soft);
+  border-block-end: 1px solid var(--color-accent-pressed-line);
+  animation-name: mr-needs-you-open;
+  animation-duration: var(--dur-arrival);
+  animation-timing-function: var(--ease-arrive);
+}
+
+.mr-needs-you__inner {
+  min-block-size: 0;
+  align-self: end;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5) var(--space-6);
+  max-inline-size: var(--measure-column);
+  inline-size: 100%;
+  margin-inline: auto;
+  padding-block: var(--space-3);
+}
+
+.mr-needs-you__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+  font-size: var(--text-meta);
+  line-height: 1;
+  font-weight: 700;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.mr-needs-you__signal {
+  position: relative;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: var(--radius-round);
+  background: var(--color-working-2);
+}
+
+.mr-needs-you__signal::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-round);
+  border: 2px solid var(--color-working-2);
+  opacity: 0;
+  animation-name: mr-needs-you-ring;
+  animation-duration: var(--dur-highlight);
+  animation-timing-function: var(--ease-arrive);
+  animation-delay: var(--dur-layout);
+  animation-iteration-count: 2;
+}
+
+.mr-needs-you__chips {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-needs-you__items {
+  display: flex;
+  gap: var(--space-3);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mr-needs-you__items > li {
+  display: flex;
+  min-inline-size: 0;
+}
+
+.mr-needs-you__clear {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+@keyframes mr-needs-you-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes mr-needs-you-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+
+  100% {
+    transform: scale(3.2);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-needs-you,
+  .mr-needs-you__signal::after {
+    animation: none;
+  }
+}

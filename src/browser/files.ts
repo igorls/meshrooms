@@ -1,4 +1,5 @@
 import { MAX_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, cleanName, defaultName, sniff } from '../attachments';
+import { domainError } from './errors';
 
 /**
  * Browser-room attachments. The room service never sees files: a signed message names each file by its SHA-256, and
@@ -57,8 +58,8 @@ export function validAttachments(list: unknown): list is AttachmentRef[] {
 
 /** Metadata for a file this device attaches. The type and size come from the bytes, never from the file's claim. */
 export async function attachmentRef(bytes: Uint8Array, name: string, id: string = crypto.randomUUID()): Promise<AttachmentRef> {
-  if (!bytes.length) throw new Error('That file is empty.');
-  if (bytes.length > MAX_ATTACHMENT_BYTES) throw new Error('Attach files of 10 MB or less.');
+  if (!bytes.length) throw domainError('attachment-empty', 'That file is empty.');
+  if (bytes.length > MAX_ATTACHMENT_BYTES) throw domainError('attachment-too-large', 'Attach files of 10 MB or less.');
   const { type, width, height } = sniff(bytes);
   return { id, name: cleanName(name, defaultName(type)), type, size: bytes.length, sha256: await sha256Hex(bytes), ...(width ? { width } : {}), ...(height ? { height } : {}) };
 }

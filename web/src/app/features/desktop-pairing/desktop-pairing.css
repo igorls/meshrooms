@@ -1,0 +1,68 @@
+:host {
+  display: block;
+}
+
+.mr-desktop-pairing__heading {
+  margin-block: 0;
+  font-size: var(--text-label);
+  font-weight: 650;
+}
+
+.mr-desktop-pairing__intro,
+.mr-desktop-pairing__prompt,
+.mr-desktop-pairing__hint {
+  margin-block: 0;
+  font-size: var(--text-meta);
+}
+
+.mr-desktop-pairing__link {
+  color: var(--color-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mr-desktop-pairing__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.mr-desktop-pairing__rooms {
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-desktop-pairing__room {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  font-size: var(--text-meta);
+}
+
+.mr-desktop-pairing__state {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.mr-desktop-pairing__state.is-joined {
+  color: var(--color-accent-ink);
+}
+
+.mr-desktop-pairing__state.is-host,
+.mr-desktop-pairing__state.is-missing {
+  color: var(--color-working-ink);
+}
+
+.mr-desktop-pairing__state.is-failed {
+  color: var(--color-error-text);
+}

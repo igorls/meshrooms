@@ -1,0 +1,40 @@
+@keyframes mr-view-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-view-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-view));
+  }
+}
+
+::view-transition-old(room-column) {
+  animation: mr-view-fade-out var(--dur-base) var(--ease-out) both;
+}
+
+::view-transition-new(room-column) {
+  animation: mr-view-rise-in var(--dur-base) var(--ease-out) both;
+}
+
+::view-transition-old(room-header) {
+  animation: mr-view-fade-out var(--dur-quick) var(--ease-out) both;
+}
+
+::view-transition-new(room-header) {
+  animation: mr-view-rise-in var(--dur-quick) var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-old(room-column),
+  ::view-transition-new(room-column),
+  ::view-transition-old(room-header),
+  ::view-transition-new(room-header) {
+    animation: none;
+  }
+}

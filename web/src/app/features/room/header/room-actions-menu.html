@@ -1,0 +1,81 @@
+<button
+  mrButton
+  mrMenuTrigger
+  #trigger="mrMenuTrigger"
+  [menu]="menuPanel()?.ariaMenu"
+  variant="secondary"
+  size="compact"
+  type="button"
+  class="mr-room-actions-menu__trigger"
+  aria-haspopup="menu"
+  [attr.aria-expanded]="trigger.expanded()"
+  [attr.aria-label]="triggerAriaLabel()"
+  [attr.title]="text().header.roomActions"
+>
+  <svg mrIcon name="menu" [size]="16"></svg>
+  @if (totalBadgeCount() > 0) {
+    <span class="mr-room-actions-menu__badge mr-tabular" aria-hidden="true">{{ totalBadgeCount() }}</span>
+  }
+</button>
+
+<ng-template
+  cdkConnectedOverlay
+  [cdkConnectedOverlayOrigin]="trigger.origin"
+  [cdkConnectedOverlayOpen]="trigger.expanded()"
+  [cdkConnectedOverlayUsePopover]="'inline'"
+  [cdkConnectedOverlayHasBackdrop]="false"
+  (overlayOutsideClick)="trigger.close()"
+  (detach)="trigger.close()"
+>
+  <div mrMenu (picked)="onPicked($event)" class="mr-room-actions-menu__panel">
+    <button mrMenuItem value="invite" type="button" aria-haspopup="dialog">
+      <svg mrIcon name="plus" [size]="16"></svg>
+      <span>{{ text().header.invite }}</span>
+    </button>
+    @if (!isLocal()) {
+      <button mrMenuItem value="phone" type="button" aria-haspopup="dialog">
+        <svg mrIcon name="globe" [size]="16"></svg>
+        <span>{{ text().header.connectPhone }}</span>
+      </button>
+    }
+    <button mrMenuItem value="work" type="button" [attr.aria-expanded]="workOpen()">
+      <svg mrIcon name="info" [size]="16"></svg>
+      <span>{{ text().header.thisWork }}</span>
+    </button>
+    <button mrMenuItem value="decisions" type="button" [attr.aria-expanded]="decisionsOpen()">
+      <svg mrIcon name="check" [size]="16"></svg>
+      <span>{{ text().header.decisions }}</span>
+      @if (openDecisions() > 0) {
+        <span class="mr-room-actions-menu__count mr-tabular">{{ openDecisions() }}</span>
+      }
+    </button>
+    <button mrMenuItem value="tasks" type="button" [attr.aria-expanded]="tasksOpen()">
+      <svg mrIcon name="info" [size]="16"></svg>
+      <span>{{ text().header.tasks }}</span>
+      @if (openTasks() > 0) {
+        <span class="mr-room-actions-menu__count mr-tabular">{{ openTasks() }}</span>
+      }
+    </button>
+    <button mrMenuItem value="details" type="button" [attr.aria-expanded]="detailsOpen()">
+      <svg mrIcon name="menu" [size]="16"></svg>
+      <span>{{ text().header.roomDetails }}</span>
+    </button>
+    @if (agentsCount() > 0) {
+      <button mrMenuItem value="mesh" type="button" aria-haspopup="dialog">
+        <svg mrIcon name="globe" [size]="16"></svg>
+        <span>{{ text().header.mesh }}</span>
+      </button>
+    }
+    @if (!isLocal()) {
+      @if (appPaired() && !desktopPairingActive()) {
+        <a class="mr-room-actions-menu__link mr-focus-ring" role="menuitem" [href]="appJoinHref()">
+          {{ text().header.openInApp }}
+        </a>
+      } @else {
+        <button mrMenuItem value="desktop" type="button">
+          <span>{{ desktopPairingActive() ? text().header.finishDesktopPairing : text().header.haveDesktopApp }}</span>
+        </button>
+      }
+    }
+  </div>
+</ng-template>

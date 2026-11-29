@@ -1,0 +1,212 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-block-start: var(--space-3);
+  max-inline-size: var(--measure-message);
+}
+
+/*
+ * Images. One shows whole, as tall as 360px and as wide as its shape allows, so a phone screenshot stays a phone
+ * and a wide one fills the measure. Two or more make a gallery of even tiles, cropped from the top, where the
+ * part of a screenshot worth seeing usually is; the viewer shows each one whole.
+ */
+.mr-attachments__images {
+  --tile: 176px;
+
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  inline-size: min(100%, 560px);
+}
+
+.mr-attachments__images--count-1 {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mr-attachments__images--count-many {
+  --tile: 132px;
+
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mr-attachments__image {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--color-surface-soft);
+  cursor: zoom-in;
+  transition:
+    border-color var(--dur-quick) var(--ease-out),
+    box-shadow var(--dur-quick) var(--ease-out);
+}
+
+.mr-attachments__image img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+/* A lone image: sized by its own shape, never stretched into an empty box. */
+.mr-attachments__images--count-1 .mr-attachments__image {
+  justify-self: start;
+  inline-size: min(100%, calc(360px * var(--aspect, 1.6)));
+  max-block-size: 360px;
+}
+
+/* A gallery: even tiles. Both sizes are set, so the reserved aspect-ratio steps aside. */
+.mr-attachments__images:not(.mr-attachments__images--count-1) .mr-attachments__image {
+  justify-self: stretch;
+  block-size: var(--tile);
+}
+
+.mr-attachments__images:not(.mr-attachments__images--count-1) .mr-attachments__image img {
+  object-fit: cover;
+  object-position: top center;
+}
+
+/* Three: the first leads, full width; the other two sit under it. */
+.mr-attachments__images--count-3 .mr-attachments__image:first-child {
+  grid-column: 1 / -1;
+  --tile: 220px;
+}
+
+.mr-attachments__image:not(.mr-attachments__image--waiting):hover {
+  border-color: var(--color-border-control);
+  box-shadow: var(--shadow-float);
+}
+
+.mr-attachments__image:not(.mr-attachments__image--waiting):hover img {
+  transform: scale(1.02);
+}
+
+.mr-attachments__image:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-attachments__zoom {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline-end: var(--space-3);
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: var(--radius-round);
+  color: var(--color-text-on-accent);
+  background: color-mix(in srgb, black 55%, transparent);
+  opacity: 0;
+  transform: scale(0.9);
+  transition:
+    opacity var(--dur-quick) var(--ease-out),
+    transform var(--dur-quick) var(--ease-out);
+}
+
+.mr-attachments__image:hover .mr-attachments__zoom,
+.mr-attachments__image:focus-visible .mr-attachments__zoom {
+  opacity: 1;
+  transform: none;
+}
+
+.mr-attachments__image--waiting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 96px;
+  padding: var(--space-6);
+  border-style: dashed;
+  text-align: center;
+  cursor: default;
+}
+
+button.mr-attachments__image--waiting {
+  cursor: pointer;
+}
+
+.mr-attachments__waiting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.mr-attachments__waiting-copy strong {
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.mr-attachments__waiting-copy small {
+  font-size: var(--text-micro);
+  color: var(--color-text-muted);
+}
+
+.mr-attachments__file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  align-self: flex-start;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding-block: var(--space-4);
+  padding-inline: var(--space-5);
+  text-decoration: none;
+  text-align: start;
+  color: var(--color-text);
+  max-inline-size: 100%;
+  min-block-size: var(--control-height);
+}
+
+.mr-attachments__file:hover:not(.mr-attachments__file--waiting) {
+  background: var(--color-surface-soft);
+}
+
+.mr-attachments__file--waiting {
+  border-style: dashed;
+}
+
+.mr-attachments__file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.mr-attachments__file-meta strong {
+  font-size: var(--text-meta);
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-attachments__file-meta small {
+  font-size: var(--text-micro);
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 760px) {
+  .mr-attachments__images {
+    --tile: 124px;
+  }
+
+  .mr-attachments__images--count-many {
+    --tile: 96px;
+  }
+
+  .mr-attachments__images--count-1 .mr-attachments__image {
+    max-block-size: 300px;
+    inline-size: min(100%, calc(300px * var(--aspect, 1.6)));
+  }
+}
+
+@media (hover: none) {
+  .mr-attachments__zoom {
+    display: none;
+  }
+}

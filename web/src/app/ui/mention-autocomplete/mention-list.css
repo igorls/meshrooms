@@ -1,0 +1,42 @@
+:host {
+  position: absolute;
+  inset-inline-start: var(--space-5);
+  inset-block-end: calc(100% + var(--space-2));
+  z-index: var(--z-popover);
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2);
+  min-inline-size: 240px;
+  max-inline-size: calc(100% - var(--space-8));
+  max-block-size: 240px;
+  overflow: auto;
+}
+
+.mr-mention-list__avatar {
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: var(--radius-round);
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+  font-size: var(--text-micro);
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mr-mention-list__avatar--agent {
+  border-radius: var(--radius-avatar-sm);
+  background: var(--color-agent-soft);
+  color: var(--color-agent);
+}
+
+.mr-mention-list__name {
+  font-weight: 650;
+}
+
+.mr-mention-list__detail {
+  margin-inline-start: auto;
+  font-size: var(--text-micro);
+}

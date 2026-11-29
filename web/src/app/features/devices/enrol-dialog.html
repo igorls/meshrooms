@@ -1,0 +1,162 @@
+@let copy = t();
+@let c = common();
+<header class="mr-dialog-header">
+  <h2 class="mr-dialog-title" id="mr-enrol-title">{{ copy.enrol.title }}</h2>
+  <button
+    mrButton
+    type="button"
+    variant="close"
+    [attr.aria-label]="c.actions.close"
+    (click)="close()"
+  >
+    <svg mrIcon name="close" [size]="18" />
+  </button>
+</header>
+
+<div class="mr-dialog-body mr-stack" id="mr-enrol-desc">
+  <p class="mr-muted">{{ copy.enrol.description }}</p>
+
+  <div class="mr-enrol__form">
+    <mr-field [label]="copy.enrol.browserNameLabel">
+      <input
+        class="mr-field-control"
+        type="text"
+        dir="auto"
+        [value]="browserName()"
+        [placeholder]="copy.enrol.browserNamePlaceholder"
+        (input)="onBrowserNameInput($event)"
+      />
+    </mr-field>
+    <div class="mr-enrol__origin">
+      <span class="mr-eyebrow">{{ copy.enrol.originLabel }}</span>
+      <code class="mr-code mr-code--fingerprint">{{ origin() }}</code>
+    </div>
+  </div>
+
+  @if (errorText(); as errMsg) {
+    <div mrNotice tone="error" live="alert">
+      <span>{{ errMsg }}</span>
+      <button
+        mrButton
+        actions
+        type="button"
+        variant="secondary"
+        size="compact"
+        [disabled]="busy()"
+        (click)="generateLink()"
+      >
+        {{ copy.enrol.regenerateButton }}
+      </button>
+    </div>
+  }
+
+  @if (newlyEnrolled(); as enrolled) {
+    <div mrNotice tone="success" live="status">
+      <div class="mr-stack-tight">
+        <strong>{{ copy.enrol.enrolledTitle }}</strong>
+        <span>{{ enrolledBannerText() }}</span>
+        <span class="mr-muted">{{ copy.enrol.trustReminder }}</span>
+      </div>
+    </div>
+  }
+
+  @if (enrolment(); as active) {
+    <section class="mr-stack-tight" [attr.aria-label]="copy.enrol.wordsLabel">
+      <div class="mr-section-header">
+        <span class="mr-eyebrow">{{ copy.enrol.wordsLabel }}</span>
+        <span class="mr-pill mr-tabular">
+          {{ copy.enrol.expiresPrefix }}
+          <time mrCountdown [until]="active.expiresAt"></time>
+        </span>
+      </div>
+      <mr-word-grid [words]="words()" [columns]="words().length === 5 ? 5 : 4" [ariaLabel]="copy.enrol.wordsLabel" />
+      <p class="mr-enrol__hint">{{ copy.enrol.wordsHint }}</p>
+    </section>
+
+    <mr-field [label]="copy.enrol.linkLabel">
+      <mr-copy-field
+        [value]="active.url"
+        [label]="copy.enrol.linkLabel"
+        [copyLabel]="copy.enrol.copyAction"
+        [copiedLabel]="copy.enrol.copiedAction"
+      />
+    </mr-field>
+
+    <div mrNotice tone="info" live="status">
+      <div class="mr-stack-tight">
+        <span>{{ copy.enrol.pendingNotice }}</span>
+        <span class="mr-enrol__offers">{{ offersLabel() }}</span>
+      </div>
+    </div>
+  }
+
+  <section class="mr-stack-tight mr-divider mr-enrol__controllers" [attr.aria-label]="copy.enrol.controllersTitle">
+    <h3 class="mr-eyebrow">{{ copy.enrol.controllersTitle }}</h3>
+    @for (machine of machines(); track machine.device) {
+      @let hello = hellos()[machine.device];
+      <div class="mr-enrol__controller-row">
+        <div class="mr-enrol__controller-meta">
+          <strong class="mr-truncate"><bdi dir="auto">{{ machine.name || machine.device }}</bdi></strong>
+          <span class="mr-enrol__controller-sub">
+            {{ machine.platform }}
+            @if (hello) {
+              · {{ hello.trusted ? copy.machines.trusted : copy.machines.untrusted }}
+            }
+          </span>
+        </div>
+        @if (revokingDeviceId() === machine.device) {
+          <mr-inline-confirm
+            [message]="revokePrompt(machine.name || machine.device)"
+            [confirmLabel]="copy.machines.revokeConfirmAction"
+            (confirmed)="confirmRevoke(machine.device)"
+            (cancelled)="cancelRevoke()"
+          />
+        } @else {
+          <div class="mr-cluster">
+            <button
+              mrButton
+              type="button"
+              variant="quiet"
+              size="compact"
+              (click)="checkMachineStatus(machine.device)"
+            >
+              {{ copy.enrol.markVerifiedAction }}
+            </button>
+            <button
+              mrButton
+              type="button"
+              variant="danger"
+              size="compact"
+              (click)="requestRevoke(machine.device)"
+            >
+              {{ copy.enrol.revokeAction }}
+            </button>
+          </div>
+        }
+      </div>
+    } @empty {
+      <p class="mr-muted">{{ copy.enrol.controllersEmpty }}</p>
+    }
+  </section>
+</div>
+
+<footer class="mr-dialog-footer">
+  @if (enrolment()) {
+    <button mrButton type="button" variant="secondary" (click)="cancelActiveEnrolment()">
+      {{ copy.enrol.cancelEnrolmentButton }}
+    </button>
+  }
+  <button
+    mrButton
+    type="button"
+    variant="secondary"
+    [busy]="busy()"
+    [disabled]="busy() || !supported()"
+    (click)="generateLink()"
+  >
+    {{ enrolment() ? copy.enrol.regenerateButton : copy.enrol.generateButton }}
+  </button>
+  <button mrButton type="button" variant="primary" (click)="close()">
+    {{ copy.enrol.doneButton }}
+  </button>
+</footer>

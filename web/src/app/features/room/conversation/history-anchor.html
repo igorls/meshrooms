@@ -1,0 +1,13 @@
+<div class="mr-history-anchor">
+  <button
+    mrButton
+    variant="text"
+    size="compact"
+    type="button"
+    [disabled]="disabled() || row().loading"
+    [attr.aria-busy]="row().loading ? 'true' : null"
+    (click)="loadOlder.emit()"
+  >
+    {{ row().loading ? text().rows.loadingEarlier : text().rows.showEarlier }}
+  </button>
+</div>

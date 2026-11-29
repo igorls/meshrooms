@@ -1,11 +1,11 @@
 import { afterEach, expect, setSystemTime, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { taskBody } from '../../src/browser/board';
 import { foldDecisions, openDecision, reviseDecision, type DecisionBody } from '../../src/browser/decisions';
 import { agentCli } from '../agent-cli';
-import { BrowserAgent, FIRST_LISTEN_GRACE_MS, PENDING_PROFILE, RUNNER_STALE_MS, listenRemembering, peekWork, runBridge } from '../browser-agent';
+import { BrowserAgent, FIRST_LISTEN_GRACE_MS, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, listenRemembering, peekWork, runBridge, writeVfsConfig } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), alex = crypto.randomUUID(), wren = crypto.randomUUID(), deviceId = 'a'.repeat(64);
 const members = { memberId: wren, ownerId: alex, members: [{ id: alex, name: 'Alex', role: 'human' as const }, { id: wren, name: 'Wren', role: 'agent' as const, operatorId: alex }], devices: [] };
@@ -341,4 +341,60 @@ test('AGT-5: concurrent listen never rewinds listen-cursor.json on runner-stoppe
   r.agent.saveListenCursor({ after: m4, boardAfter: 2, decisionsAfter: 2 });
   expect(await listenRemembering(r.agent, 1, { after: m1, boardAfter: 0, decisionsAfter: 0 })).toMatchObject({ state: 'closed' });
   expect(r.cursor()).toEqual({ after: m4, boardAfter: 2, decisionsAfter: 2 });
+});
+
+test('F5: saveListenCursor preserves monotonic vfsAfter by default and clamps only when allowVfsClamp is set', () => {
+  const r = room();
+  const m1 = r.say('one'), m2 = r.say('two');
+  r.assign('T1'); r.assign('T2'); r.assign('T3');
+  r.decide(ask('Q1')); r.decide(ask('Q2')); r.decide(ask('Q3')); r.decide(ask('Q4'));
+  expect(r.agent.saveListenCursor({ after: m2, boardAfter: 3, decisionsAfter: 4, vfsAfter: 12 })).toBe(true);
+  expect(r.cursor()).toEqual({ after: m2, boardAfter: 3, decisionsAfter: 4, vfsAfter: 12 });
+
+  // Without allowVfsClamp, monotonic merge never rewinds vfsAfter backwards.
+  expect(r.agent.saveListenCursor({ after: m1, boardAfter: 1, decisionsAfter: 1, vfsAfter: 5 }, undefined, { monotonic: true })).toBe(true);
+  expect(r.cursor()).toEqual({ after: m2, boardAfter: 3, decisionsAfter: 4, vfsAfter: 12 });
+
+  // Normal monotonic forward advance works as expected.
+  expect(r.agent.saveListenCursor({ boardAfter: 3, decisionsAfter: 4, vfsAfter: 15 }, undefined, { monotonic: true })).toBe(true);
+  expect(r.cursor()).toEqual({ after: m2, boardAfter: 3, decisionsAfter: 4, vfsAfter: 15 });
+
+  // With allowVfsClamp (e.g. after runner resync on a stale high listen-cursor.json), vfsAfter clamps cleanly
+  // while message/board/decision cursors stay strictly monotonic.
+  expect(
+    r.agent.saveListenCursor(
+      { after: m1, boardAfter: 1, decisionsAfter: 1, vfsAfter: 4 },
+      undefined,
+      { monotonic: true, allowVfsClamp: true },
+    ),
+  ).toBe(true);
+  expect(r.cursor()).toEqual({ after: m2, boardAfter: 3, decisionsAfter: 4, vfsAfter: 4 });
+});
+
+test('R2-B6: listen skips passive VFS polling with 0 ms overhead and zero outbox writes when VFS is disabled', async () => {
+  const r = room();
+  // Mention triggers immediate addressed return so we measure only the VFS polling overhead!
+  r.say('@Wren ping');
+  const outboxDir = join(r.agent.dir, 'outbox');
+
+  // 1. Disabled via persisted vfs-config.json (no runner running — if VFS polling ran it would block 500 ms!).
+  writeVfsConfig(r.agent.dir, false);
+  const t0 = Date.now();
+  const resCfg = await listenRemembering(r.agent, 1) as Listened & { vfsChanges?: unknown };
+  const elapsedCfg = Date.now() - t0;
+  expect(resCfg.state).toBe('history');
+  expect(resCfg.vfsChanges).toBeUndefined();
+  expect(elapsedCfg).toBeLessThan(250);
+  expect(existsSync(outboxDir) ? readdirSync(outboxDir) : []).toEqual([]);
+
+  // 2. Re-enabled in vfs-config.json, but fresh runner-alive.json advertises `vfsEnabled: false`.
+  writeVfsConfig(r.agent.dir, true);
+  writeFileSync(join(r.agent.dir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now(), vfsEnabled: false }));
+  r.say('@Wren second ping');
+  const t1 = Date.now();
+  const resProof = await listenRemembering(r.agent, 1) as Listened & { vfsChanges?: unknown };
+  const elapsedProof = Date.now() - t1;
+  expect(resProof.state).toBe('addressed');
+  expect(resProof.vfsChanges).toBeUndefined();
+  expect(elapsedProof).toBeLessThan(250);
 });

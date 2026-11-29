@@ -1,0 +1,241 @@
+:host {
+  display: block;
+  container: response-stack / inline-size;
+}
+
+/*
+ * One calm card: a single summary row, then at most one quiet layer (hairline highlight rows, or a
+ * one-line jump strip). Nothing inside is boxed again, so a collapsed routine burst stays one row tall.
+ */
+.mr-stack-card {
+  --stack-pad-inline: var(--space-5);
+  --stack-divider: var(--color-border);
+
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  margin-block: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.mr-stack-card.is-for-you {
+  --stack-divider: color-mix(in srgb, var(--color-accent-line) 55%, transparent);
+
+  border-color: var(--color-accent-line);
+  background: var(--color-accent-soft);
+}
+
+.mr-stack-card__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-block-size: var(--space-9);
+  padding-block: var(--space-2);
+  padding-inline: var(--stack-pad-inline) var(--space-3);
+}
+
+/* The overlapping faces ring themselves in the card's own background, tinted when the burst is for you. */
+.mr-stack-card.is-for-you .mr-stack-card__faces {
+  --color-surface: var(--color-accent-soft);
+}
+
+.mr-stack-card__summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+
+.mr-stack-card__title {
+  flex-shrink: 0;
+  font-size: var(--text-ui);
+  font-weight: 700;
+}
+
+.mr-stack-card__sub {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+}
+
+.mr-stack-card__toggle {
+  flex-shrink: 0;
+}
+
+/* Highlight rows: hairline-divided strips, never nested boxes. */
+.mr-stack-card__pins {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mr-stack-card__pin,
+.mr-stack-card__pin-more {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: var(--space-9);
+  padding-block: var(--space-1);
+  padding-inline: var(--stack-pad-inline) var(--space-3);
+  border-block-start: 1px solid var(--stack-divider);
+  font-size: var(--text-label);
+}
+
+.mr-stack-card__pin-badge {
+  flex-shrink: 0;
+  padding-block: 1px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--color-agent-soft);
+  color: var(--color-agent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.mr-stack-card__pin-author {
+  flex-shrink: 0;
+  max-inline-size: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.mr-stack-card__pin-snippet {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+.mr-find-mark {
+  background: var(--color-find-mark-bg);
+  color: var(--color-find-mark-text);
+  border-radius: var(--radius-label);
+  padding-inline: 2px;
+}
+
+.mr-stack-card__pin-open {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+/* Routine bursts of up to three replies: one quiet line of jump chips. */
+.mr-stack-card__chips {
+  display: flex;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-block: 0 var(--space-3);
+  padding-inline: var(--stack-pad-inline);
+}
+
+.mr-stack-card__chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 22rem;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--color-tint-soft);
+  color: var(--color-text);
+  font-size: var(--text-meta);
+  line-height: 1.8;
+  text-align: start;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-stack-card__chip > strong {
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+.mr-stack-card__chip-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-secondary);
+}
+
+.mr-stack-card__chip:hover {
+  background: var(--color-accent-tint);
+}
+
+.mr-stack-card__chip:hover .mr-stack-card__chip-text {
+  color: var(--color-text);
+}
+
+@container response-stack (max-width: 600px) {
+  .mr-stack-card {
+    --stack-pad-inline: var(--space-4);
+  }
+
+  .mr-stack-card__summary {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .mr-stack-card__sub {
+    max-inline-size: 100%;
+  }
+
+  .mr-stack-card__pin {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'badge author open'
+      'snippet snippet snippet';
+    row-gap: 0;
+    padding-block: var(--space-2);
+  }
+
+  .mr-stack-card__pin-badge {
+    grid-area: badge;
+  }
+
+  .mr-stack-card__pin-author {
+    grid-area: author;
+    max-inline-size: none;
+  }
+
+  .mr-stack-card__pin-snippet {
+    grid-area: snippet;
+  }
+
+  .mr-stack-card__pin-open {
+    grid-area: open;
+  }
+
+  .mr-stack-card__chip {
+    flex: 1 1 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .mr-stack-card__chip {
+    min-block-size: var(--target-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-stack-card__chip {
+    transition: none;
+  }
+}

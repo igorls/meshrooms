@@ -1,0 +1,89 @@
+<header class="mr-dialog-header mr-image-viewer__bar">
+  <div class="mr-image-viewer__title-wrap">
+    <h2 class="mr-dialog-title mr-truncate" id="mr-image-viewer-title">{{ current().name }}</h2>
+    <p class="mr-image-viewer__meta mr-muted mr-tabular">{{ metaLine() }}</p>
+  </div>
+  <div class="mr-image-viewer__actions">
+    @if (nextView()) {
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        class="mr-image-viewer__zoom-btn"
+        (click)="toggleView()"
+      >
+        <svg mrIcon [name]="nextView() === 'fit' ? 'zoom-out' : 'zoom-in'" [size]="16" />
+        <span class="mr-image-viewer__action-label">{{ toggleLabel() }}</span>
+      </button>
+    }
+    <a
+      mrButton
+      variant="secondary"
+      size="compact"
+      class="mr-image-viewer__download"
+      [href]="current().url"
+      [attr.download]="current().name"
+    >
+      <svg mrIcon name="download" [size]="16" />
+      <span class="mr-image-viewer__action-label">{{ downloadLabel() }}</span>
+    </a>
+    <button
+      #closeBtn
+      mrButton
+      variant="close"
+      type="button"
+      [attr.aria-label]="closeLabel()"
+      (click)="close()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </div>
+</header>
+
+<div class="mr-dialog-body mr-image-viewer__body">
+  <div class="mr-image-viewer__frame">
+    <div
+      #stageEl
+      class="mr-image-viewer__stage"
+      tabindex="0"
+      role="region"
+      [attr.aria-label]="stageAriaLabel()"
+      (touchstart)="onTouchStart($event)"
+      (touchend)="onTouchEnd($event)"
+    >
+      @for (s of shown(); track s.key) {
+        <img
+          [src]="s.item.url"
+          [alt]="s.item.name"
+          [class]="imgClass()"
+          tabindex="-1"
+          (load)="onImageLoad($event)"
+          (click)="toggleView()"
+          (keydown.enter)="toggleView()"
+        />
+      }
+    </div>
+    @if (many) {
+      <button
+        type="button"
+        class="mr-image-viewer__step mr-image-viewer__step--prev"
+        [attr.aria-label]="previousLabel()"
+        [attr.title]="previousLabel()"
+        (click)="step(-1)"
+      >
+        <svg mrIcon name="chevron-left" [size]="20" class="mr-image-viewer__step-icon" />
+      </button>
+      <button
+        type="button"
+        class="mr-image-viewer__step mr-image-viewer__step--next"
+        [attr.aria-label]="nextLabel()"
+        [attr.title]="nextLabel()"
+        (click)="step(1)"
+      >
+        <svg mrIcon name="chevron-right" [size]="20" class="mr-image-viewer__step-icon" />
+      </button>
+      <p class="mr-image-viewer__count mr-tabular" aria-live="polite">{{ position() }}</p>
+    }
+  </div>
+</div>

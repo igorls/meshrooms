@@ -1,0 +1,57 @@
+<div class="mr-mesh-dialog">
+  <header class="mr-mesh-dialog__head">
+    <div class="mr-mesh-dialog__heading">
+      <h2 id="mr-mesh-title" class="mr-dialog-title">{{ t().title }}</h2>
+      <p id="mr-mesh-summary" class="mr-mesh-dialog__summary mr-muted">{{ summary() }}</p>
+    </div>
+
+    @if (connections()) {
+      <div class="mr-mesh-dialog__switch">
+        <mr-segmented-toggle
+          [options]="viewOptions()"
+          [value]="mode()"
+          (valueChange)="onViewChange($event)"
+          [ariaLabel]="t().viewToolbarLabel"
+          [groupLabel]="t().viewGroupLabel"
+          [glider]="true"
+          [compact]="true"
+        />
+      </div>
+    }
+
+    <button
+      mrButton
+      variant="close"
+      type="button"
+      class="mr-mesh-dialog__close"
+      [attr.aria-label]="t().closeLabel"
+      (click)="close()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  <div class="mr-mesh-dialog__scroll mr-scroll-y">
+    <mr-mesh-stage
+      [nodes]="nodes()"
+      [layout]="layout()"
+      [mode]="mode()"
+      [selectedId]="selectedId()"
+      (pick)="onPickNode($event)"
+      (stageWidth)="onStageWidth($event)"
+    />
+
+    @if (mode() === 'links') {
+      <mr-mesh-legend [nodes]="nodes()" [pathsReady]="pathsSnapshot() !== null" />
+    }
+
+    <p class="sr-only" aria-live="polite">{{ announce() }}</p>
+
+    <mr-mesh-detail
+      [chosen]="chosen()"
+      [mode]="mode()"
+      (mention)="onMention($event)"
+      (details)="onDetails()"
+    />
+  </div>
+</div>

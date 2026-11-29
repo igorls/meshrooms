@@ -1,0 +1,22 @@
+@let t = text().shell;
+@if (working().length > 0) {
+  <section class="mr-rail-presence__card" [attr.aria-label]="t.activeInRoom">
+    <header class="mr-rail-presence__head">
+      <span class="mr-rail-presence__eyebrow">{{ t.activeInRoom }}</span>
+    </header>
+    <ul class="mr-rail-presence__list">
+      @for (agent of shownWorking(); track agent.id) {
+        <li>
+          <button type="button" class="mr-rail-presence__row mr-focus-ring" [attr.title]="t.openMesh" (click)="requestMesh()">
+            <span class="mr-rail-presence__dot is-working" aria-hidden="true"></span>
+            <bdi class="mr-rail-presence__name">{{ agent.name }}</bdi>
+            <span class="mr-rail-presence__note" dir="auto">{{ agent.note || t.agentWorking }}</span>
+          </button>
+        </li>
+      }
+    </ul>
+    @if (moreWorking(); as more) {
+      <button type="button" class="mr-rail-presence__more mr-focus-ring" (click)="requestMesh()">{{ more }}</button>
+    }
+  </section>
+}

@@ -1,8 +1,8 @@
 import { BrowserApi, type ApiError } from './client';
-import { BrowserPeers, type SavedMessage } from './peers';
+import { BrowserPeers } from './peers';
 import { ROOM_CLOSED, type RoomStatus } from './protocol';
 import { claimFence, read, write, type Fence } from './storage';
-import { clearWaiting, countUnread, publishCount, publishedCounts, readPosition, waitingOf, type ReadPosition } from './unread';
+import { clearWaiting, publishCount, publishedCounts, readPosition, waitingOf, type ReadPosition } from './unread';
 
 /**
  * Background rooms: while any Meshrooms tab is open, one tab per browser profile (the leader) also stays connected to
@@ -38,8 +38,8 @@ export const HIDDEN_PAUSE_MS = 5 * 60_000;
 const HIDDEN_LEADER_MS = 2 * 60_000;
 /** Visible tabs say so this often; a tab not heard from for longer than VISIBLE_STALE_MS may have been hidden. */
 const VISIBLE_BEAT_MS = 20_000, VISIBLE_STALE_MS = 45_000;
-/** The leader checks which rooms other tabs show at least this often, besides on every message from them. */
-const RECONCILE_MS = 2000;
+/** The leader's safety-tick reconcile cadence (event-driven wakeups run immediately on tab/lock/room events). */
+export const RECONCILE_MS = 30_000;
 /** A tab waits this long for the leader to hand a room over before taking the connection lock anyway. */
 const TAKEOVER_MS = 10_000;
 /**
@@ -52,7 +52,7 @@ export const roomLock = (roomId: string) => `meshrooms-room:${roomId}`;
 export const connectionLock = (roomId: string) => `meshrooms-connection:${roomId}`;
 const LEADER_LOCK = 'meshrooms-background';
 const CHANNEL = 'meshrooms-tabs';
-type TabMessage = { type: 'claim' | 'release'; roomId: string } | { type: 'rooms' } | { type: 'visible' };
+type TabMessage = { type: 'claim' | 'release' | 'opened'; roomId: string } | { type: 'rooms' } | { type: 'visible' };
 
 function channel(): BroadcastChannel | undefined {
   try { return typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL) : undefined; } catch { return undefined; }
@@ -86,6 +86,7 @@ export async function recordOpened(roomId: string) {
     const opened = await read<Record<string, number>>('rooms-opened') || {};
     await write('rooms-opened', { ...opened, [roomId]: Date.now() });
   });
+  post({ type: 'opened', roomId });
 }
 /**
  * The rooms to keep in the background: joined rooms no tab shows, most recently opened first (rooms never opened
@@ -142,6 +143,18 @@ export class Restarts {
   /** It polled the room successfully: the next failure waits the shortest time again. */
   healthy(roomId: string) { this.failures.delete(roomId); }
   waiting(roomId: string) { const f = this.failures.get(roomId); return !!f && f.until > this.now(); }
+  /** Earliest remaining failure backoff in ms among `roomIds`, if any is still waiting. */
+  nextDueInMs(roomIds: Iterable<string>) {
+    const at = this.now();
+    let min: number | undefined;
+    for (const id of roomIds) {
+      const f = this.failures.get(id);
+      if (!f || f.until <= at) continue;
+      const wait = f.until - at;
+      if (min === undefined || wait < min) min = wait;
+    }
+    return min;
+  }
 }
 
 /** What a background room tells the leader. `ended`: it stopped on its own and released the room. */
@@ -156,7 +169,6 @@ export class BackgroundRoom {
   private halted: Promise<void>;
   private halt!: () => void;
   private engine?: BrowserPeers;
-  private messages: SavedMessage[] = [];
   private status?: RoomStatus;
   private position?: ReadPosition;
   /** Settles once the room's connection lock is released. */
@@ -192,18 +204,32 @@ export class BackgroundRoom {
   }
   private recount() {
     const memberId = this.status?.memberId;
-    if (!memberId || !this.position || this.stopping) return;
+    if (!memberId || !this.position || this.stopping || !this.engine) return;
     // In rooms this person hosts, status lists who is waiting to join: they can admit them without opening the room first.
-    publishCount(this.deviceId, this.roomId, { ...countUnread(this.messages.map(m => m.packet.body), this.position, memberId, this.status?.members || []), waiting: waitingOf(this.status) });
+    publishCount(this.deviceId, this.roomId, { ...this.engine.liteUnread(), waiting: waitingOf(this.status) });
   }
   private async run(fence: Fence) {
     const session = crypto.randomUUID();
     let cursor = 0, epoch = '', backoff = 0, healthy = false;
-    const engine = this.engine = new BrowserPeers(this.api as BrowserApi, this.roomId, this.deviceId, session, messages => { this.messages = messages; this.recount(); }, () => { /* Retried by the next poll. */ });
+    const engine = this.engine = new BrowserPeers(
+      this.api as BrowserApi,
+      this.roomId,
+      this.deviceId,
+      session,
+      () => { this.recount(); },
+      () => { /* Retried by the next poll. */ },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { lite: true },
+    );
     engine.fenced(fence);
     await engine.load();
     if (this.stopping) return;
-    this.position = await readPosition(this.deviceId, this.roomId, this.messages.map(m => m.packet.body), fence);
+    this.position = await readPosition(this.deviceId, this.roomId, engine.baselineBodies(), fence);
     this.recount();
     // A write fenced out (another tab claimed the room) stops the engine: then this room stops polling too.
     let watching = false;
@@ -267,17 +293,28 @@ export class BackgroundRooms {
   private abort = new AbortController();
   private busy?: Promise<void>;
   private again = false;
+  private lastWanted = new Set<string>();
+  private recentReleaseAt = new Map<string, number>();
+  private releaseCheckTimer?: ReturnType<typeof setTimeout>;
   constructor(private deviceId: string, private foreground: string, restartMs = RESTART_MS) {
     this.restarts = new Restarts(restartMs);
     if (this.bus) this.bus.onmessage = event => {
       const message = event.data as TabMessage;
       if (message?.type === 'visible') this.othersVisibleAt = Date.now();
       // Released locks are gone a moment after the page that held them.
-      if (message?.type === 'release') setTimeout(() => this.poke(), 300);
-      else this.poke();
+      if (message?.type === 'release') {
+        this.recentReleaseAt.set(message.roomId, Date.now());
+        setTimeout(() => this.poke(), 300);
+      } else this.poke();
     };
     document.addEventListener('visibilitychange', this.visibility);
     void this.lead();
+  }
+  /** Switch which room this tab shows without releasing leadership or closing other background rooms. */
+  setForeground(roomId: string) {
+    if (this.disposed) return;
+    this.foreground = roomId;
+    this.poke();
   }
   /** Reconcile now, or once more after the pass that is running, which may have looked before this news. */
   private poke() { if (this.busy) this.again = true; else this.wake?.(); }
@@ -302,8 +339,12 @@ export class BackgroundRooms {
       if (this.disposed) return;
       // A hidden leader hands over when another tab is visible: hidden tabs are throttled first.
       if (this.hiddenSince !== undefined && Date.now() - this.hiddenSince > HIDDEN_LEADER_MS && Date.now() - this.othersVisibleAt < VISIBLE_STALE_MS) return;
-      await new Promise<void>(resolve => { this.wake = resolve; setTimeout(resolve, RECONCILE_MS); });
-      this.wake = undefined;
+      const nextRetryMs = this.restarts.nextDueInMs(this.lastWanted);
+      const waitMs = nextRetryMs !== undefined ? Math.max(10, Math.min(RECONCILE_MS, nextRetryMs)) : RECONCILE_MS;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { this.wake = undefined; resolve(); }, waitMs);
+        this.wake = () => { clearTimeout(timer); this.wake = undefined; resolve(); };
+      });
     }
   }
   /** Nobody has looked at a Meshrooms tab for HIDDEN_PAUSE_MS. */
@@ -323,10 +364,20 @@ export class BackgroundRooms {
   private async reconcileOnce() {
     const locks = await navigator.locks.query();
     const shown = new Set([this.foreground, ...(locks.held || []).map(l => l.name || '').filter(n => n.startsWith('meshrooms-room:')).map(n => n.slice('meshrooms-room:'.length))]);
+    const now = Date.now();
+    let recheckLockRelease = false;
+    for (const [roomId, releasedAt] of [...this.recentReleaseAt]) {
+      if (!shown.has(roomId) || now - releasedAt > 2000) this.recentReleaseAt.delete(roomId);
+      else if (roomId !== this.foreground) { recheckLockRelease = true; this.recentReleaseAt.delete(roomId); }
+    }
+    if (recheckLockRelease && !this.releaseCheckTimer && !this.disposed) {
+      this.releaseCheckTimer = setTimeout(() => { this.releaseCheckTimer = undefined; this.poke(); }, 400);
+    }
     const recent = await read<RecentRoom[]>('recent-rooms') || [];
     const opened = await read<Record<string, number>>('rooms-opened') || {};
     const paused = this.paused();
     const wanted = new Set(paused || this.disposed ? [] : backgroundRooms(recent, opened, new Set([...shown, ...this.skipped])));
+    this.lastWanted = wanted;
     // A room that ended on its own waits out its backoff before it is started again.
     const due = [...wanted].filter(roomId => !this.restarts.waiting(roomId));
     await Promise.all([...this.rooms.values()].filter(r => !wanted.has(r.roomId)).map(async room => {
@@ -362,6 +413,7 @@ export class BackgroundRooms {
   }
   dispose() {
     this.disposed = true; this.abort.abort();
+    clearTimeout(this.releaseCheckTimer); this.releaseCheckTimer = undefined;
     document.removeEventListener('visibilitychange', this.visibility);
     this.wake?.();
     this.bus?.close();

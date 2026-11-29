@@ -1,0 +1,403 @@
+import { DOCUMENT } from '@angular/common';
+import {
+  Component,
+  Signal,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+import { IMAGE_TYPES, displayKind } from '@domain/browser/files';
+import type { BrowserMember } from '@domain/browser/protocol';
+import type { ReactionEmoji } from '@domain/browser/reactions';
+import { formatMessageThreadId, shortThreadLabel } from '@domain/browser/work-threads';
+import type { Participant } from '@domain/room';
+import type { FilesDelta, ReactionChipView, TimelineRowView } from '../../../data-plane/protocol.model';
+import { Copy } from '../../../platform/i18n/copy';
+import { Formatters } from '../../../platform/i18n/formatters';
+import { Attachments } from '../../../ui/attachments/attachments';
+import type { AttachmentView } from '../../../ui/attachments/attachments.model';
+import { Avatar } from '../../../ui/avatar/avatar';
+import type { MemberView } from '../../../ui/avatar/avatar.model';
+import { Button } from '../../../ui/button/button';
+import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
+import { Markdown } from '../../../ui/markdown/markdown';
+import { ReactionPicker } from '../../../ui/reaction-picker/reaction-picker';
+import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { RoomAvatarUrls } from './room-avatar-urls';
+import { ThreadPill } from './thread-pill';
+
+export type MessageRowData = Extract<TimelineRowView, { readonly kind: 'message' }>;
+
+interface ReactionButtonView {
+  readonly chip: ReactionChipView;
+  readonly count: number;
+  readonly mine: boolean;
+  readonly tooltip: string;
+  readonly ariaLabel: string;
+}
+
+@Component({
+  selector: 'article[mrMessageRow]',
+  imports: [Avatar, Button, InlineConfirm, Markdown, Attachments, ReactionPicker, ThreadPill, TimeAgo],
+  templateUrl: './message-row.html',
+  styleUrl: './message-row.css',
+  host: {
+    class: 'mr-message',
+    '[class.mr-message--continuation]': 'row().continuation',
+    '[class.mr-message--for-you]': 'row().forYou',
+    '[class.mr-message--agent]': 'row().authorRole === "agent"',
+    '[class.mr-message--highlighted]': 'highlighted()',
+    '[class.is-action-active]': 'pickerOpen() || confirmingDelete()',
+    '[attr.id]': 'domId()',
+    '[attr.data-anchor-msg]': 'row().id',
+    '[attr.aria-label]': 'articleAriaLabel()',
+    '[attr.aria-posinset]': 'posInSet()',
+    '[attr.aria-setsize]': 'setSize()',
+  },
+})
+export class MessageRow {
+  private readonly doc = inject(DOCUMENT);
+  private readonly copy = inject(Copy);
+  private readonly formatters = inject(Formatters);
+  private readonly avatarUrls = inject(RoomAvatarUrls, { optional: true });
+
+  protected readonly text = this.copy.select('room');
+
+  readonly row = input.required<MessageRowData>();
+  readonly roomId = input<string>('');
+  readonly posInSet = input<number | null>(null);
+  readonly setSize = input<number | null>(null);
+  readonly members = input<readonly BrowserMember[]>([]);
+  readonly participants = input<readonly Pick<Participant, 'id' | 'name' | 'role'>[]>([]);
+  readonly viewerId = input<string | undefined>(undefined);
+  readonly admitted = input<boolean>(true);
+  readonly busy = input<boolean>(false);
+  readonly highlighted = input<boolean>(false);
+  readonly highlightQuery = input<string>('');
+  readonly connectedCount = input<number>(0);
+  readonly files = input<FilesDelta['files']>({});
+  readonly evicted = input<ReadonlySet<string>>(new Set());
+
+  readonly reply = output<string>();
+  readonly react = output<{ readonly messageId: string; readonly emoji: ReactionEmoji }>();
+  readonly retract = output<string>();
+  readonly jumpToMessage = output<string>();
+  readonly fetchFile = output<string>();
+  readonly openThread = output<string>();
+  readonly interactionChange = output<boolean>();
+
+  protected readonly pickerOpen = signal(false);
+  protected readonly confirmingDelete = signal(false);
+
+  private readonly acquiredAvatarUrl = signal<Signal<string | null> | null>(null);
+
+  protected readonly domId = computed(() => {
+    const r = this.row();
+    return r.isCanonical
+      ? `message-${r.id}`
+      : `message-${r.deviceId.slice(0, 12)}-${r.id}`;
+  });
+
+  protected readonly authorLabel = computed(() => {
+    const r = this.row();
+    return r.authorKnown && r.authorName ? r.authorName : this.text().rows.formerMember;
+  });
+
+  protected readonly operatorLabel = computed(() => {
+    const r = this.row();
+    if (r.authorRole !== 'agent' || !r.operatorId) return null;
+    if (this.viewerId() && r.operatorId === this.viewerId()) {
+      return this.text().rows.you;
+    }
+    return r.operatorName || this.text().rows.formerMemberLower;
+  });
+
+  protected readonly forOperatorText = computed(() => {
+    const op = this.operatorLabel();
+    return op ? this.copy.format(this.text().rows.forOperator, { operator: op }) : '';
+  });
+
+  protected readonly agentRoleTitle = computed(() => {
+    const rt = this.row().runtimeLabel;
+    if (!rt) return this.text().rows.agentRoleTitle;
+    return this.copy.format(this.text().rows.agentRuntimeTitle, { runtime: rt });
+  });
+
+  protected readonly articleAriaLabel = computed(() => {
+    const r = this.row();
+    const formattedTime = this.formatters.current().time.format(r.at);
+    return this.copy.format(this.text().rows.messageAriaLabel, {
+      author: this.authorLabel(),
+      time: formattedTime,
+    });
+  });
+
+  protected readonly avatarMember = computed<MemberView>(() => {
+    const r = this.row();
+    const urlSig = this.acquiredAvatarUrl();
+    return {
+      id: r.memberId,
+      name: this.authorLabel(),
+      role: r.authorRole,
+      avatarHash: r.authorAvatar,
+      avatarUrl: urlSig ? urlSig() : null,
+    };
+  });
+
+  protected readonly replyActionAria = computed(() => {
+    const r = this.row();
+    const rows = this.text().rows;
+    return r.ownDevice
+      ? rows.replyAriaSelf
+      : this.copy.format(rows.replyAriaOther, { author: this.authorLabel() });
+  });
+
+  protected readonly threadActionAria = computed(() => {
+    const r = this.row();
+    const rows = this.text().rows;
+    return r.ownDevice
+      ? rows.threadActionAriaSelf
+      : this.copy.format(rows.threadActionAriaOther, { author: this.authorLabel() });
+  });
+
+  protected readonly canStartThread = computed(() => {
+    const r = this.row();
+    return !r.retracted && r.isCanonical && this.admitted() && !r.threadId;
+  });
+
+  protected readonly showThreadEyebrow = computed(() => {
+    const r = this.row();
+    return r.surface === 'needs-human' || Boolean(r.threadContext?.missingRoot);
+  });
+
+  protected readonly threadContextLabel = computed(() => {
+    const r = this.row();
+    const ctx = r.threadContext;
+    if (ctx?.rootLabel) return ctx.rootLabel;
+    if (r.threadId) {
+      return this.copy.format(this.text().rows.threadMissingRoot, {
+        label: shortThreadLabel(r.threadId),
+      });
+    }
+    return '';
+  });
+
+  protected readonly canOpenThreadContext = computed(() => {
+    const ctx = this.row().threadContext;
+    return Boolean(ctx && ctx.kind !== 'unknown');
+  });
+
+  protected readonly reactActionAria = computed(() => {
+    const r = this.row();
+    const rows = this.text().rows;
+    return r.ownDevice
+      ? rows.reactAriaSelf
+      : this.copy.format(rows.reactAriaOther, { author: this.authorLabel() });
+  });
+
+  protected readonly replyPrefix = computed(() => {
+    const replyTo = this.row().replyTo;
+    if (!replyTo || !replyTo.resolved) return null;
+    const rows = this.text().rows;
+    const author = replyTo.authorKnown && replyTo.authorName ? replyTo.authorName : rows.formerMember;
+    const rawQuote = replyTo.retracted
+      ? rows.deletedReplyQuote
+      : replyTo.text || replyTo.attachmentNames.join(', ');
+    const quote = rawQuote.length > 120 ? `${rawQuote.slice(0, 120)}\u2026` : rawQuote;
+    return { author, quote };
+  });
+
+  protected readonly attachmentItems = computed<readonly AttachmentView[]>(() => {
+    const r = this.row();
+    if (r.attachments.length === 0) return [];
+    const fileMap = this.files();
+    const evictedSet = this.evicted();
+    const connected = this.connectedCount();
+    const copy = this.text().rows;
+
+    return r.attachments.map(ref => {
+      const view = Object.hasOwn(fileMap, ref.sha256) ? fileMap[ref.sha256] : undefined;
+      const isImg = IMAGE_TYPES.includes(ref.type);
+      if (view?.url) {
+        return {
+          ref,
+          status: 'ready',
+          displayKind: displayKind(ref, view.type),
+          url: view.url,
+        };
+      }
+      const transfer = view?.transfer;
+      if (transfer?.state === 'fetching') {
+        const pct = transfer.size > 0 ? Math.floor((transfer.received * 100) / transfer.size) : 0;
+        return {
+          ref,
+          status: 'fetching',
+          displayKind: isImg ? 'image' : 'file',
+          note:
+            transfer.received > 0
+              ? this.copy.format(copy.attachmentReceiving, { pct })
+              : copy.attachmentFetching,
+        };
+      }
+      if (transfer?.state === 'damaged') {
+        return {
+          ref,
+          status: 'damaged',
+          displayKind: isImg ? 'image' : 'file',
+          note: copy.attachmentDamaged,
+        };
+      }
+      if (transfer?.state === 'waiting') {
+        return {
+          ref,
+          status: 'waiting',
+          displayKind: isImg ? 'image' : 'file',
+          note: connected > 0 ? copy.attachmentFetching : copy.attachmentWaitingOffline,
+        };
+      }
+      if (evictedSet.has(ref.sha256)) {
+        return {
+          ref,
+          status: 'unavailable',
+          displayKind: isImg ? 'image' : 'file',
+          note: r.receipts.isLocal ? copy.attachmentEvictedLocal : copy.attachmentEvictedBrowser,
+        };
+      }
+      return {
+        ref,
+        status: 'on-demand',
+        displayKind: isImg ? 'image' : 'file',
+      };
+    });
+  });
+
+  protected readonly reactionButtons = computed<readonly ReactionButtonView[]>(() => {
+    const r = this.row();
+    if (r.reactions.length === 0) return [];
+    const vId = this.viewerId();
+    const rows = this.text().rows;
+    const memberMap = new Map(this.members().map(m => [m.id, m.name]));
+
+    return r.reactions.map(chip => {
+      const names = chip.memberIds
+        .map(id => (vId && id === vId ? rows.you : memberMap.get(id) ?? rows.formerMember))
+        .join(', ');
+      const count = chip.memberIds.length;
+      return {
+        chip,
+        count,
+        mine: chip.reacted,
+        tooltip: names,
+        ariaLabel: this.copy.format(
+          chip.reacted ? rows.reactChipAriaRemove : rows.reactChipAriaAdd,
+          { emoji: chip.emoji, count }
+        ),
+      };
+    });
+  });
+
+  protected readonly receiptLabel = computed(() => {
+    const rec = this.row().receipts;
+    if (!rec.show) return '';
+    const rows = this.text().rows;
+    if (rec.total > 0) {
+      return this.copy.format(rows.receiptStored, {
+        delivered: rec.delivered,
+        total: rec.total,
+      });
+    }
+    return rec.isLocal ? rows.receiptLocal : rows.receiptBrowser;
+  });
+
+  constructor() {
+    effect(onCleanup => {
+      const r = this.row();
+      const rId = this.roomId();
+      if (r.continuation || !r.authorAvatar || !rId || !this.avatarUrls) {
+        this.acquiredAvatarUrl.set(null);
+        return;
+      }
+      const sig = this.avatarUrls.acquire(rId, r.memberId, r.authorAvatar);
+      this.acquiredAvatarUrl.set(sig);
+      const memberId = r.memberId;
+      const hash = r.authorAvatar;
+      onCleanup(() => {
+        this.avatarUrls?.release(rId, memberId, hash);
+      });
+    });
+
+    effect(() => {
+      const active = this.pickerOpen() || this.confirmingDelete();
+      untracked(() => {
+        this.interactionChange.emit(active);
+      });
+    });
+
+    if (typeof MR_PERF_HOOKS !== 'undefined' && MR_PERF_HOOKS) {
+      effect(() => {
+        const r = this.row();
+        const win = this.doc.defaultView as
+          | (Window & { __mrPerf?: { rowRenders?: Record<string, number> } })
+          | null;
+        if (!win) return;
+        const perf = (win.__mrPerf ??= {});
+        const map = (perf.rowRenders ??= {});
+        map[r.key] = (map[r.key] ?? 0) + 1;
+      });
+    }
+  }
+
+  private lastPickerReaction: { emoji: ReactionEmoji; at: number } | null = null;
+
+  protected onPickerOpenChange(open: boolean): void {
+    this.pickerOpen.set(open);
+  }
+
+  protected onPickReaction(emoji: ReactionEmoji): void {
+    const now = performance.now();
+    if (
+      !this.pickerOpen() &&
+      this.lastPickerReaction?.emoji === emoji &&
+      now - this.lastPickerReaction.at < 250
+    ) {
+      return;
+    }
+    this.lastPickerReaction = { emoji, at: now };
+    this.pickerOpen.set(false);
+    this.react.emit({ messageId: this.row().id, emoji });
+  }
+
+  protected onToggleReactionChip(emoji: ReactionEmoji): void {
+    this.react.emit({ messageId: this.row().id, emoji });
+  }
+
+  protected toggleDeleteConfirm(): void {
+    this.confirmingDelete.update(v => !v);
+  }
+
+  protected confirmRetract(): void {
+    this.confirmingDelete.set(false);
+    this.retract.emit(this.row().id);
+  }
+
+  protected cancelRetract(): void {
+    this.confirmingDelete.set(false);
+  }
+
+  protected onFetchAttachment(item: AttachmentView): void {
+    this.fetchFile.emit(item.ref.sha256);
+  }
+
+  protected onStartThread(): void {
+    this.openThread.emit(formatMessageThreadId(this.row().id));
+  }
+
+  protected onOpenThreadContext(): void {
+    const tid = this.row().threadContext?.threadId ?? this.row().threadId;
+    if (tid) this.openThread.emit(tid);
+  }
+}

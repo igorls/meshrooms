@@ -83,8 +83,89 @@ export const SESSION_IDLE_MS = 30 * 60_000;
 /** Long polls waiting at once: per session token, and in all. Past either, the request is answered 429, never queued. */
 export const MAX_WAITERS_PER_TOKEN = 4, MAX_WAITERS = 32;
 
-export class LocalApiError extends Error { constructor(public status: number, message: string) { super(message); } }
-const fail = (status: number, message: string): never => { throw new LocalApiError(status, message); };
+export class LocalApiError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
+const fail = (status: number, message: string, code?: string): never => { throw new LocalApiError(status, message, code); };
+
+const LOCAL_ERROR_CODES: readonly [RegExp, string][] = [
+  [/^Binding an existing session needs your approval/, 'approval-required'],
+  [/^Make a custom-command agent in the Meshrooms app\./, 'control-token-required'],
+  [/^Approve this in the Meshrooms app\./, 'control-token-required'],
+  [/^This is for the Meshrooms app only\./, 'control-token-required'],
+  [/^There is no such agent app\./, 'agent-app-not-found'],
+  [/^Choose a valid app availability and delivery mode\./, 'invalid-app-preference'],
+  [/^This delivery changed or no longer needs a decision\./, 'delivery-conflict'],
+  [/^There is no such harness\./, 'harness-not-found'],
+  [/^Send \{ session: "new" \}/, 'invalid-bind-request'],
+  [/^Use session: "new"/, 'invalid-session-id'],
+  [/^A custom-command agent has no sessions to bind\./, 'exec-has-no-sessions'],
+  [/^That session is not one /, 'session-not-found'],
+  [/^Agents are not available in this version/, 'agents-unavailable'],
+  [/^Remote control is not available in this version/, 'remote-unavailable'],
+  [/^Unknown local endpoint\./, 'not-found'],
+  [/^The person on this machine has not joined that room\./, 'room-not-found'],
+  [/^Use a room id /, 'invalid-room-id'],
+  [/^Use a UUID for the room id\./, 'invalid-room-id'],
+  [/^Give the invite code/, 'invalid-invite-format'],
+  [/^Write a message (?:or attach a file|of up to )/, 'invalid-message'],
+  [/^Keep messages under /, 'message-too-large'],
+  [/^(?:Use replyTo with |The reply target is not in this room\.)/, 'invalid-reply-target'],
+  [/^Use (?:requestId as |a UUID for requestId\.)/, 'invalid-request-id'],
+  [/^Attach up to /, 'too-many-attachments'],
+  [/^Attach a file by /, 'invalid-attachment'],
+  [/^(?:Attach files from |An attached file is no longer here\.)/, 'attachment-not-found'],
+  [/^The runner is already sending/, 'runner-busy'],
+  [/^Use limit between /, 'invalid-limit'],
+  [/^Use after with /, 'invalid-cursor'],
+  [/^Give messageId /, 'invalid-message-id'],
+  [/^That message is not in this room/, 'message-not-found'],
+  [/^You can only delete your own messages\./, 'forbidden'],
+  [/^Choose (?:a reaction emoji|one of the room’s reaction emoji\.)/, 'invalid-reaction'],
+  [/^(?:Give a task |Send a task change\.|This task change is not |Use a task id )/, 'invalid-task'],
+  [/^That task is not (?:in this room|on the board)/, 'task-not-found'],
+  [/^Give a decision /, 'invalid-decision'],
+  [/^That decision is not in this room\./, 'decision-not-found'],
+  [/^This decision is already /, 'decision-already-settled'],
+  [/^(?:Wait until the room has admitted|This device is not admitted to the room yet\.)/, 'room-not-admitted'],
+  [/^This room is closed\./, 'room-closed'],
+  [/^No message in this room has that file\./, 'file-not-found'],
+  [/^Too many files are waiting/, 'pending-uploads-limit'],
+  [/^Use a notification level/, 'invalid-notify-level'],
+  [/^There is no agent with that id\./, 'agent-not-found'],
+  [/^You already have an agent named /, 'agent-name-taken'],
+  [/^You have \d+ agents already\./, 'agent-limit'],
+  [/^Another change to the agents is being made\./, 'agents-busy'],
+  [/^Too many .+ in a short time\./, 'rate-limited'],
+];
+
+const LOCAL_STATUS_CODES: Record<number, string> = {
+  400: 'bad-request',
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not-found',
+  405: 'method-not-allowed',
+  409: 'conflict',
+  410: 'gone',
+  413: 'request-too-large',
+  415: 'unsupported-media-type',
+  429: 'rate-limited',
+  500: 'internal-error',
+  502: 'bad-gateway',
+  503: 'service-unavailable',
+};
+
+function localErrorCode(status: number, message: string, extra?: Record<string, unknown>): string {
+  if (extra && extra.approval === 'pending') return 'approval-required';
+  for (const [pattern, code] of LOCAL_ERROR_CODES) if (pattern.test(message)) return code;
+  return LOCAL_STATUS_CODES[status] ?? 'server-error';
+}
+
+function withErrorCode(status: number, value: unknown): unknown {
+  if (status < 400 || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.error !== 'string') return value;
+  if (typeof obj.code === 'string' && /^[a-z0-9-]{1,48}$/.test(obj.code)) return value;
+  return { ...obj, code: localErrorCode(status, obj.error, obj) };
+}
 const equal = (a: string, b: string) => { const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && timingSafeEqual(aa, bb); };
 const hmac = (secret: string, what: string) => createHmac('sha256', secret).update(what).digest('base64url');
 /** What a daemon whose endpoint file holds `secret` answers to /api/local/hello on `port`: bound to the port, so a relay can't pass. */
@@ -105,7 +186,7 @@ export class LocalAccess {
   private expireTickets() { for (const [ticket, expiry] of this.tickets) if (expiry < this.now()) this.tickets.delete(ticket); }
   issueTicket(): string {
     this.expireTickets();
-    if (this.tickets.size >= MAX_PENDING_TICKETS) fail(429, 'Too many browser links are waiting to be opened. Wait two minutes and try again.');
+    if (this.tickets.size >= MAX_PENDING_TICKETS) fail(429, 'Too many browser links are waiting to be opened. Wait two minutes and try again.', 'too-many-tickets');
     const ticket = randomBytes(32).toString('base64url');
     this.tickets.set(ticket, this.now() + TICKET_TTL_MS);
     return ticket;
@@ -118,12 +199,12 @@ export class LocalAccess {
   exchange(ticket: unknown) {
     this.expireTickets();
     const expiry = typeof ticket === 'string' ? this.tickets.get(ticket) : undefined;
-    if (expiry === undefined) fail(401, 'This link was already used or has expired. Open Meshrooms again from the app.');
+    if (expiry === undefined) fail(401, 'This link was already used or has expired. Open Meshrooms again from the app.', 'invalid-ticket');
     for (const [key, until] of this.sessions) if (until < this.now()) this.sessions.delete(key);
     if (this.sessions.size >= MAX_SESSIONS) {
       // A session's expiry is its last use plus SESSION_TTL_MS, so the smallest expiry is the longest idle.
       const [key, until] = [...this.sessions].reduce((a, b) => b[1] < a[1] ? b : a);
-      if (this.now() - (until - SESSION_TTL_MS) < SESSION_IDLE_MS) fail(429, 'Too many browsers are signed in to Meshrooms. Sign out of one, then open the link again.');
+      if (this.now() - (until - SESSION_TTL_MS) < SESSION_IDLE_MS) fail(429, 'Too many browsers are signed in to Meshrooms. Sign out of one, then open the link again.', 'too-many-sessions');
       this.sessions.delete(key);
     }
     this.tickets.delete(ticket as string);
@@ -216,7 +297,7 @@ export class EventFeed {
   async since(after: string | null, waitMs: number, signal?: AbortSignal, holder = '') {
     if (after === null || after === '') return { cursor: this.cursor, events: [] as LocalEvent[] };
     const match = /^([a-f0-9]{8})\.(\d{1,15})$/.exec(after);
-    if (!match) fail(400, 'Use after with the cursor from an earlier answer.');
+    if (!match) fail(400, 'Use after with the cursor from an earlier answer.', 'invalid-cursor');
     const seq = Number(match![2]);
     if (match![1] !== this.epoch || seq > this.seq || (this.events.length && seq < this.events[0].seq - 1) || (!this.events.length && seq < this.seq))
       return { cursor: this.cursor, events: [] as LocalEvent[], reset: true };
@@ -224,7 +305,7 @@ export class EventFeed {
     if (!take().length && waitMs > 0) {
       if (signal?.aborted) return { cursor: after, events: [] as LocalEvent[] };
       let held = 0; for (const who of this.waiters.values()) if (who === holder) held++;
-      if (held >= MAX_WAITERS_PER_TOKEN || this.waiters.size >= MAX_WAITERS) fail(429, 'Too many open event requests. Close an unused tab and try again.');
+      if (held >= MAX_WAITERS_PER_TOKEN || this.waiters.size >= MAX_WAITERS) fail(429, 'Too many open event requests. Close an unused tab and try again.', 'too-many-event-waiters');
       await new Promise<void>(done => {
         const finish = () => { clearTimeout(timer); this.waiters.delete(finish); signal?.removeEventListener('abort', finish); done(); };
         const timer = setTimeout(finish, waitMs);
@@ -246,8 +327,8 @@ export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'
 const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30;
 /** Marks the page as served by the local API, so it talks to the person device (LocalSource) instead of the room service. */
 export const LOCAL_PAGE_FLAG = '<meta name="meshrooms-source" content="local" />';
-/** The page's routes, all answered with the built index.html: the room list and one room. */
-const PAGE_ROUTES = /^\/(?:|rooms|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
+/** The page's routes, all answered with the built index.html: the room list, devices and one room. */
+const PAGE_ROUTES = /^\/(?:|rooms|devices|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
 /** Built assets: Vite's hashed files, by name only. Nothing else in the folder is ever served. */
 const ASSET = /^\/assets\/[\w.-]{1,200}$/;
 /** Room service actions the page may ask the person device to sign. Never create, status or signal (the runner's). */
@@ -261,7 +342,7 @@ const AVATAR_BYTES = 16 * 1024, AVATAR_CACHE = 256, AVATAR_TYPES = ['image/png',
  */
 async function bounded(request: Request, limit: number, tooLarge: string) {
   const bytes = await capped(request.headers.get('content-length'), request.body, limit);
-  return bytes ?? fail(413, tooLarge);
+  return bytes ?? fail(413, tooLarge, 'request-too-large');
 }
 /**
  * A body of at most `limit` bytes, or undefined past it: a declared length past it is not read at all, and the reading
@@ -285,17 +366,17 @@ async function capped(declaredLength: string | null, stream: ReadableStream<Uint
   return new Uint8Array(Buffer.concat(chunks));
 }
 async function body(request: Request, limit = MAX_BODY): Promise<Record<string, unknown>> {
-  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') fail(415, 'Send application/json.');
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') fail(415, 'Send application/json.', 'unsupported-media-type');
   const text = Buffer.from(await bounded(request, limit, 'This request is too large.')).toString('utf8');
   try {
     const value = JSON.parse(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
     return value;
-  } catch { return fail(400, 'Send a JSON object.'); }
+  } catch { return fail(400, 'Send a JSON object.', 'invalid-json'); }
 }
 /** A file the page attaches: raw bytes, 10 MB at most, read only once the request proved it may send one. */
 async function upload(request: Request) {
-  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/octet-stream') fail(415, 'Send the file as application/octet-stream.');
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/octet-stream') fail(415, 'Send the file as application/octet-stream.', 'unsupported-media-type');
   return bounded(request, MAX_ATTACHMENT_BYTES, 'Attach files of 10 MB or less.');
 }
 
@@ -319,7 +400,7 @@ export type RequestTimeouts = { timeout(request: Request, seconds: number): void
 export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
-  const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.');
+  const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
   const avatars = new Map<string, { type: string; bytes: Uint8Array }>();
   const remoteDeps = remote ?? (agents ? machineRemoteDeps(home, agents.scanner) : undefined);
   // Hermes prompt files a turn left when this process last ended mid-turn.
@@ -327,35 +408,35 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
   return async (request: Request, server?: RequestTimeouts): Promise<Response> => {
     try {
       const url = new URL(request.url);
-      if (!hosts.has(request.headers.get('host') ?? '')) fail(403, 'Use the local address of Meshrooms.');
+      if (!hosts.has(request.headers.get('host') ?? '')) fail(403, 'Use the local address of Meshrooms.', 'unexpected-host');
       const origin = request.headers.get('origin'), site = request.headers.get('sec-fetch-site');
       // Another localhost port is the same site, so same-site is refused like cross-site.
-      if ((origin !== null && origin !== pageOrigin) || site === 'cross-site' || site === 'same-site') fail(403, 'Meshrooms does not accept requests from other sites.');
+      if ((origin !== null && origin !== pageOrigin) || site === 'cross-site' || site === 'same-site') fail(403, 'Meshrooms does not accept requests from other sites.', 'forbidden-origin');
       if (!url.pathname.startsWith('/api/')) return await page(url, request);
       if (url.pathname === '/api/local/hello' && request.method === 'GET') {
         const nonce = url.searchParams.get('nonce') ?? '';
-        if (!/^[\w-]{16,128}$/.test(nonce)) fail(400, 'Give a nonce of 16 to 128 letters, digits, - or _.');
+        if (!/^[\w-]{16,128}$/.test(nonce)) fail(400, 'Give a nonce of 16 to 128 letters, digits, - or _.', 'invalid-nonce');
         return json({ proof: helloProof(access.secret, port, nonce), pid: process.pid });
       }
       const header = request.headers.get('authorization');
-      const token = header === null ? undefined : /^Bearer ([\w-]{20,128})$/.exec(header)?.[1] ?? fail(401, 'Send a bearer token.');
+      const token = header === null ? undefined : /^Bearer ([\w-]{20,128})$/.exec(header)?.[1] ?? fail(401, 'Send a bearer token.', 'invalid-auth-header');
       const control = token !== undefined && access.isControl(token);
       // The control token is for local programs, which send no Origin and no Sec-Fetch-Site; a browser sends one of
       // them with every API request, so one it got hold of is useless there. Everything else comes from the Meshrooms
       // page: writes with its exact Origin; reads with it, or with none from the same origin (see the top of this file).
       const read = request.method === 'GET' || request.method === 'HEAD';
-      if (control && (origin !== null || site !== null)) fail(403, 'Use the control token from local programs only.');
-      if (!control && origin === null && !(read && (site === null || site === 'same-origin'))) fail(403, 'Send this from the Meshrooms page.');
+      if (control && (origin !== null || site !== null)) fail(403, 'Use the control token from local programs only.', 'control-token-forbidden');
+      if (!control && origin === null && !(read && (site === null || site === 'same-origin'))) fail(403, 'Send this from the Meshrooms page.', 'forbidden-origin');
       if (url.pathname === '/api/local/session' && request.method === 'POST') {
         const { ticket } = await body(request);
         return json(access.exchange(ticket));
       }
       if (url.pathname === '/api/local/ticket' && request.method === 'POST') {
-        if (!control) fail(401, 'Ask for a browser link with the control token.');
+        if (!control) fail(401, 'Ask for a browser link with the control token.', 'control-token-required');
         const ticket = access.issueTicket();
         return json({ ticket, url: `${pageOrigin}/#access=${ticket}`, expiresInSeconds: TICKET_TTL_MS / 1000 });
       }
-      if (!control && !(token !== undefined && access.session(token))) fail(401, 'Open Meshrooms from the app to sign in on this browser.');
+      if (!control && !(token !== undefined && access.session(token))) fail(401, 'Open Meshrooms from the app to sign in on this browser.', 'session-required');
       if (url.pathname === '/api/local/session' && request.method === 'DELETE') return json({ ended: !control && access.revoke(token!) });
       if (url.pathname === '/api/local/health' && request.method === 'GET') return json({ ok: true, rooms: listedAgents(home).length, cursor: feed.cursor });
       if (url.pathname === '/api/local/rooms' && request.method === 'GET') return json({ rooms: listedAgents(home).map(({ room, agent }) => roomSummary(room, agent)) });
@@ -366,53 +447,53 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
         return json(await createRoom({ origin: defaultRoomService(home), title: input.title, name: input.name, invite: input.invite, roomId: input.roomId },
           async () => ({ outcome: 'daemon' }), home)
           .catch((error: Error & { status?: number; code?: string }) => {
-            throw Object.assign(new LocalApiError(error.status && error.status < 500 ? error.status : 400, error.message), error.code ? { code: error.code } : {});
+            throw Object.assign(new LocalApiError(error.status && error.status < 500 ? error.status : 400, error.message, error.code), error.code ? { code: error.code } : {});
           }));
       }
       if (url.pathname === '/api/local/events' && request.method === 'GET') {
         const wait = Number(url.searchParams.get('wait') ?? 25);
-        if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`);
+        if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`, 'invalid-wait');
         return json(await feed.since(url.searchParams.get('after'), wait * 1000, request.signal, control ? 'control' : createHash('sha256').update(token!).digest('hex')));
       }
       // The app's own: its notification feed, the bound agents for its start notice, and its Review window's Pause and
       // Resume. A local program's control token only, never the page's session token (local-agents.ts says why).
       if (url.pathname === '/api/local/notifications' || url.pathname === '/api/local/app/review' || url.pathname.startsWith('/api/local/app/rooms/')) {
-        if (!control) fail(403, 'This is for the Meshrooms app only.');
+        if (!control) fail(403, 'This is for the Meshrooms app only.', 'control-token-required');
         if (url.pathname === '/api/local/notifications' && request.method === 'GET') {
-          if (!notifications) fail(503, 'Notifications are not available in this version of Meshrooms.');
+          if (!notifications) fail(503, 'Notifications are not available in this version of Meshrooms.', 'notifications-unavailable');
           const wait = Number(url.searchParams.get('wait') ?? 0);
-          if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`);
+          if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`, 'invalid-wait');
           return json(await notifications!.notifier.wait(url.searchParams.get('after'), wait * 1000, request.signal));
         }
         if (url.pathname === '/api/local/app/review' && request.method === 'GET') return json(agentReview(home, Date.now(), startedAt));
         const app = /^\/api\/local\/app\/rooms\/([a-f0-9-]{36})\/agents\/([a-f0-9-]{36})\/(pause|resume)$/.exec(url.pathname);
         if (app && request.method === 'POST') {
-          if (!agents) fail(503, 'Agents are not available in this version of Meshrooms.');
+          if (!agents) fail(503, 'Agents are not available in this version of Meshrooms.', 'agents-unavailable');
           if (app[3] === 'pause') return json(await pauseIdentity(app[1], app[2], agents!.deps, home));
           // Resuming a binding its watcher holds needs the hold the app showed and the person confirmed ({ confirmHold }).
           const input = request.headers.get('content-type') ? await body(request) : {};
           return json(await resumeIdentity(app[1], app[2], agents!.deps, home, input.confirmHold));
         }
-        return fail(404, 'Unknown local endpoint.');
+        return fail(404, 'Unknown local endpoint.', 'not-found');
       }
       // Remote control (remote-control.ts): the app's own as well, by the control token.
       const remoteAnswer = await remoteRoute(url.pathname, request.method, { home, control, body: limit => body(request, limit), ...(remoteDeps ? { deps: remoteDeps } : {}),
         keepOpen: seconds => server?.timeout(request, seconds), ...(machine ? { machine } : {}) });
-      if (remoteAnswer) return json(remoteAnswer.value, remoteAnswer.status);
+      if (remoteAnswer) return json(withErrorCode(remoteAnswer.status, remoteAnswer.value), remoteAnswer.status);
       const routed = await agentRoute(url, request.method, { home, control, approvals, body: () => body(request), ...(agents ? { services: agents } : {}) });
-      if (routed) return json(routed.value, routed.status);
+      if (routed) return json(withErrorCode(routed.status, routed.value), routed.status);
       const path = /^\/api\/local\/rooms\/([a-f0-9-]{36})\/([a-z-]+)(?:\/([a-f0-9-]{36,64}))?(?:\/(want))?$/.exec(url.pathname);
-      if (!path) return fail(404, 'Unknown local endpoint.');
+      if (!path) return fail(404, 'Unknown local endpoint.', 'not-found');
       const [, roomId, part, key, want] = path, method = request.method;
       const at = (): ReturnType<typeof room> => room(roomId);
       if (part === 'messages' && !key && method === 'GET') {
         const limit = Number(url.searchParams.get('limit') ?? 50), after = url.searchParams.get('after') ?? undefined;
-        if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail(400, 'Use limit between 1 and 200.');
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail(400, 'Use limit between 1 and 200.', 'invalid-limit');
         return json(messagePage(at().agent, after, limit));
       }
       if (part === 'view' && !key && method === 'GET') {
         const limit = Number(url.searchParams.get('limit') ?? VIEW_LIMIT), before = url.searchParams.get('before') ?? undefined;
-        if (!Number.isInteger(limit) || limit < 1 || limit > VIEW_LIMIT) fail(400, `Use limit between 1 and ${VIEW_LIMIT}.`);
+        if (!Number.isInteger(limit) || limit < 1 || limit > VIEW_LIMIT) fail(400, `Use limit between 1 and ${VIEW_LIMIT}.`, 'invalid-limit');
         const { room: listed, agent } = at();
         return json(roomView(listed, agent, { limit, before }));
       }
@@ -430,7 +511,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (part === 'command' && !key && method === 'POST') return json(await command(at(), await body(request)));
       if (part === 'files' && !key && method === 'POST') {
         const name = url.searchParams.get('name') ?? '', { agent } = at();
-        if (!name || name.length > 255) fail(400, 'Give the file a name of up to 255 characters.');
+        if (!name || name.length > 255) fail(400, 'Give the file a name of up to 255 characters.', 'invalid-file-name');
         // Admitted, and within the pending files' share, before a byte of the body is read.
         uploadAllowed(agent, Number(request.headers.get('content-length') ?? 0) || 0);
         return json(await storeUpload(agent, await upload(request), name));
@@ -438,13 +519,17 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (part === 'files' && key && want && method === 'POST') return json(wantFile(at().agent, key));
       if (part === 'files' && key && !want && method === 'GET') return await file(at().agent, key);
       if (part === 'avatars' && key && !want && method === 'GET') return await avatar(at().room, key, url.searchParams.get('h') ?? '');
-      return fail(404, 'Unknown local endpoint.');
+      return fail(404, 'Unknown local endpoint.', 'not-found');
     } catch (error) {
       const status = error instanceof LocalApiError ? error.status : typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : 500;
       if (status === 500) console.error('local API:', error);
-      // A room service's reason code (an invite problem) passes on, so the page can ask for a code.
-      const code = status !== 500 && typeof (error as { code?: unknown }).code === 'string' && /^[a-z-]{1,32}$/.test((error as { code: string }).code) ? (error as { code: string }).code : undefined;
-      return json({ error: status === 500 ? 'Meshrooms could not complete this request.' : (error as Error).message, ...(code ? { code } : {}) }, status);
+      // A room service's reason code (an invite problem) passes on, so the page can ask for a code; otherwise derive a stable code.
+      const rawCode = error instanceof LocalApiError ? error.code : (error as { code?: unknown }).code;
+      const message = status === 500 ? 'Meshrooms could not complete this request.' : (error as Error).message;
+      const code = status !== 500 && typeof rawCode === 'string' && /^[a-z0-9-]{1,48}$/.test(rawCode)
+        ? rawCode
+        : localErrorCode(status, message);
+      return json({ error: message, code }, status);
     }
   };
   /**
@@ -468,21 +553,21 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
    */
   async function command({ agent }: ReturnType<typeof room>, input: Record<string, unknown>) {
     const action = input.action as typeof PAGE_COMMANDS[number];
-    if (!PAGE_COMMANDS.includes(action)) fail(400, 'The page cannot ask for that action.');
+    if (!PAGE_COMMANDS.includes(action)) fail(400, 'The page cannot ask for that action.', 'invalid-command-action');
     const payload = input.payload ?? {};
-    if (typeof payload !== 'object' || Array.isArray(payload) || payload === null) fail(400, 'Send the action\'s payload as an object.');
+    if (typeof payload !== 'object' || Array.isArray(payload) || payload === null) fail(400, 'Send the action\'s payload as an object.', 'invalid-command-payload');
     // A request from this device says it comes from the app, whatever the page calls itself.
     const signedPayload = action === 'request' ? { ...payload as Record<string, unknown>, label: 'Meshrooms app' } : payload as Record<string, unknown>;
-    const result = await agent.command(action, signedPayload).catch((error: Error & { status?: number }) => {
-      throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message);
+    const result = await agent.command(action, signedPayload).catch((error: Error & { status?: number; code?: string }) => {
+      throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message, error.code);
     });
     return action === 'agent-invite' && typeof result?.token === 'string' ? { token: result.token } : { ok: true };
   }
   /** A file of the room this device holds, re-hashed as it is read. Only verified raster images are served as images. */
   async function file(agent: ReturnType<typeof room>['agent'], sha: string) {
-    if (!isSha256(sha) || !agent.attachment(sha)) fail(404, 'No message in this room has that file.');
+    if (!isSha256(sha) || !agent.attachment(sha)) fail(404, 'No message in this room has that file.', 'file-not-found');
     const bytes = await agent.files.get(sha);
-    if (!bytes) fail(404, 'This device does not hold that file yet.');
+    if (!bytes) fail(404, 'This device does not hold that file yet.', 'file-unavailable');
     const type = sniff(bytes!).type, image = IMAGE_TYPES.includes(type);
     // Never rendered here: a raster image is shown by the page from a blob, anything else only saved.
     return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { ...SECURITY, 'Content-Type': image ? type : 'application/octet-stream',
@@ -493,57 +578,62 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
    * this origin only. Fetched once per hash, 16 KB at most, image types only.
    */
   async function avatar(listed: ReturnType<typeof room>['room'], memberId: string, hash: string) {
-    if (!/^[a-f0-9-]{36}$/.test(memberId) || !/^[a-f0-9]{8,64}$/.test(hash)) fail(400, 'Use a member and picture hash from the room.');
+    if (!/^[a-f0-9-]{36}$/.test(memberId) || !/^[a-f0-9]{8,64}$/.test(hash)) fail(400, 'Use a member and picture hash from the room.', 'invalid-avatar-params');
     const key = `${listed.roomId}:${memberId}:${hash}`;
     let picture = avatars.get(key);
     if (!picture) {
       let response: Response;
       try { response = await fetch(`${listed.origin}/api/lobby/rooms/${listed.roomId}/avatars/${memberId}?h=${hash}`, { redirect: 'error', signal: AbortSignal.timeout(5_000) }); }
-      catch { return fail(502, 'The room service did not answer.'); }
+      catch { return fail(502, 'The room service did not answer.', 'upstream-unavailable'); }
       // The type first, then at most AVATAR_BYTES of the body, counted as it arrives (a room service may not say its length).
       const type = response.headers.get('content-type')?.split(';')[0].trim() ?? '';
-      if (!response.ok || !AVATAR_TYPES.includes(type)) { await response.body?.cancel().catch(() => {}); fail(404, 'No such picture.'); }
-      const bytes = await capped(response.headers.get('content-length'), response.body, AVATAR_BYTES).catch(() => fail(502, 'The room service did not answer.'));
-      if (!bytes) fail(502, 'The picture is larger than the room service allows.');
+      if (!response.ok || !AVATAR_TYPES.includes(type)) { await response.body?.cancel().catch(() => {}); fail(404, 'No such picture.', 'avatar-not-found'); }
+      const bytes = await capped(response.headers.get('content-length'), response.body, AVATAR_BYTES).catch(() => fail(502, 'The room service did not answer.', 'upstream-unavailable'));
+      if (!bytes) fail(502, 'The picture is larger than the room service allows.', 'avatar-too-large');
       if (avatars.size >= AVATAR_CACHE) avatars.delete(avatars.keys().next().value!);
       avatars.set(key, picture = { type, bytes: bytes! });
     }
     return new Response(picture.bytes as Uint8Array<ArrayBuffer>, { headers: { ...SECURITY, 'Content-Type': picture.type, 'Content-Security-Policy': "default-src 'none'; sandbox" } });
   }
+  function htmlResponse(built: string, method: string) {
+    const nonce = randomBytes(16).toString('base64');
+    const flagged = built.includes('<head>') ? built.replace('<head>', `<head>\n    ${LOCAL_PAGE_FLAG}`) : `${LOCAL_PAGE_FLAG}${built}`;
+    const html = flagged.replaceAll('__MESHROOMS_CSP_NONCE__', nonce);
+    const csp = PAGE_CSP.replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'nonce-${nonce}'`);
+    return new Response(method === 'HEAD' ? null : html, {
+      headers: { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp, 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }
   /**
-   * The static UI, when this version has one: index.html (marked as the local page) for the page's routes, and Vite's
-   * built assets by name, under the page CSP. Nothing else in the folder is served, and a path stays inside it, by its
-   * real location too.
+   * The static UI, when this version has one: index.html (marked as the local page, with a per-response style nonce)
+   * for the page's routes, and built assets by name, under the page CSP. Nothing else in the folder is served, and a
+   * path stays inside it, by its real location too.
    */
   async function page(url: URL, request: Request) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') fail(405, 'Use GET for pages.');
+    if (request.method !== 'GET' && request.method !== 'HEAD') fail(405, 'Use GET for pages.', 'method-not-allowed');
     if (uiFiles) return fromMemory(url, request, uiFiles);
-    if (!distDir || !existsSync(join(distDir, 'index.html'))) fail(404, 'This version of Meshrooms serves no local page yet.');
-    const headers = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
+    if (!distDir || !existsSync(join(distDir, 'index.html'))) fail(404, 'This version of Meshrooms serves no local page yet.', 'ui-not-built');
+    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
     if (PAGE_ROUTES.test(url.pathname)) {
-      const built = readFileSync(join(distDir!, 'index.html'), 'utf8');
-      const html = built.includes('<head>') ? built.replace('<head>', `<head>\n    ${LOCAL_PAGE_FLAG}`) : `${LOCAL_PAGE_FLAG}${built}`;
-      return new Response(request.method === 'HEAD' ? null : html, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' } });
+      return htmlResponse(readFileSync(join(distDir!, 'index.html'), 'utf8'), request.method);
     }
-    if (!ASSET.test(url.pathname)) fail(404, 'Page not found.');
+    if (!ASSET.test(url.pathname)) fail(404, 'Page not found.', 'not-found');
     const file = resolve(distDir!, `.${url.pathname}`);
     const inside = (from: string, to: string) => { const rel = relative(from, to); return !!rel && !rel.startsWith('..') && !isAbsolute(rel); };
-    if (!inside(resolve(distDir!), file) || !existsSync(file) || !statSync(file).isFile() || !inside(realpathSync(distDir!), realpathSync(file))) fail(404, 'Page not found.');
+    if (!inside(resolve(distDir!), file) || !existsSync(file) || !statSync(file).isFile() || !inside(realpathSync(distDir!), realpathSync(file))) fail(404, 'Page not found.', 'not-found');
     const content = Bun.file(file);
-    return new Response(request.method === 'HEAD' ? null : content, { headers: { ...headers, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Type': content.type } });
+    return new Response(request.method === 'HEAD' ? null : content, { headers: { ...assetHeaders, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Type': content.type } });
   }
   /** A release's UI: only the verified files held in memory, by the same routes and asset names, never the disk. */
   function fromMemory(url: URL, request: Request, files: Map<string, Uint8Array>) {
-    const headers = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
+    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
     if (PAGE_ROUTES.test(url.pathname)) {
-      const built = new TextDecoder().decode(files.get('index.html'));
-      const html = built.includes('<head>') ? built.replace('<head>', `<head>\n    ${LOCAL_PAGE_FLAG}`) : `${LOCAL_PAGE_FLAG}${built}`;
-      return new Response(request.method === 'HEAD' ? null : html, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' } });
+      return htmlResponse(new TextDecoder().decode(files.get('index.html')), request.method);
     }
     const bytes = ASSET.test(url.pathname) ? files.get(url.pathname.slice(1)) : undefined;
-    if (!bytes) fail(404, 'Page not found.');
+    if (!bytes) fail(404, 'Page not found.', 'not-found');
     const type = ASSET_TYPES[url.pathname.slice(url.pathname.lastIndexOf('.') + 1)] ?? 'application/octet-stream';
-    return new Response(request.method === 'HEAD' ? null : bytes as Uint8Array<ArrayBuffer>, { headers: { ...headers, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Type': type } });
+    return new Response(request.method === 'HEAD' ? null : bytes as Uint8Array<ArrayBuffer>, { headers: { ...assetHeaders, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Type': type } });
   }
 }
 /** Content types of the built UI's assets, by extension. */
@@ -582,7 +672,7 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   // Messages already held when the daemon starts are the feed's baseline: they are not news, and don't notify.
   feed.onEvent(event => notifications.event(event));
   feed.poll();
-  let handler: (request: Request, server?: RequestTimeouts) => Promise<Response> = async () => json({ error: 'Starting.' }, 503);
+  let handler: (request: Request, server?: RequestTimeouts) => Promise<Response> = async () => json({ error: 'Starting.', code: 'starting' }, 503);
   // idleTimeout above the longest long poll, so Bun doesn't close a waiting request (a remote turn asks for its own).
   const serve = (port: number) => Bun.serve({ hostname: '127.0.0.1', port, idleTimeout: MAX_WAIT_SECONDS + 15, maxRequestBodySize: MAX_ATTACHMENT_BYTES + 64 * 1024,
     fetch: (request, server) => handler(request, server) });

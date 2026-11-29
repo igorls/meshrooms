@@ -1,0 +1,154 @@
+import { Component, inject } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
+import { provideTranslation, TranslationService } from '@angular-translation-service/core';
+import { Button } from '../button/button';
+import { DIALOG_DATA, DIALOG_REF, DialogService, type DialogRef } from './dialog';
+import { DialogHarness } from './dialog.harness';
+
+@Component({
+  imports: [Button],
+  template: `
+    <header class="mr-dialog-header">
+      <h2 class="mr-dialog-title" id="custom-title">{{ data.heading }}</h2>
+    </header>
+    <div class="mr-dialog-body">Custom body</div>
+    <footer class="mr-dialog-footer">
+      <button mrButton type="button" variant="primary" (click)="done()">Done</button>
+    </footer>
+  `,
+})
+class CustomDialogBody {
+  protected readonly data = inject<{ heading: string }>(DIALOG_DATA);
+  private readonly ref = inject<DialogRef<string>>(DIALOG_REF);
+
+  protected done(): void {
+    this.ref.close('saved');
+  }
+}
+
+@Component({
+  template: `<button type="button" (click)="ask()">Open</button>`,
+})
+class DialogTriggerHost {
+  readonly dialogs = inject(DialogService);
+  lastResult: boolean | undefined;
+  customResult: string | undefined;
+
+  async ask(): Promise<void> {
+    this.lastResult = await this.dialogs.confirm({
+      title: 'Delete room',
+      message: 'This action cannot be undone.',
+      tone: 'danger',
+    });
+  }
+
+  async openCustom(presentation: 'dialog' | 'sheet-compact' = 'dialog'): Promise<void> {
+    const ref = this.dialogs.open<CustomDialogBody, { heading: string }, string>(CustomDialogBody, {
+      data: { heading: 'Custom heading' },
+      presentation,
+      size: 'mesh',
+      labelledBy: 'custom-title',
+    });
+    this.customResult = await ref.afterClosed();
+  }
+}
+
+describe('DialogService & dialog[mrDialog]', () => {
+  async function setup() {
+    TestBed.configureTestingModule({
+      providers: [
+        provideTranslation({
+          defaultLang: 'en',
+          supportedLangs: ['en'],
+          coreNamespaces: ['common'],
+          loader: async () => ({
+            actions: { cancel: 'Cancel', confirm: 'Confirm', close: 'Close' },
+          }),
+        }),
+      ],
+    });
+    await TestBed.inject(TranslationService).ensureNamespaces(['common']);
+    const fixture = TestBed.createComponent(DialogTriggerHost);
+    await fixture.whenStable();
+    const rootLoader = TestbedHarnessEnvironment.documentRootLoader(fixture);
+    return { fixture, rootLoader };
+  }
+
+  afterEach(() => {
+    document.documentElement.removeAttribute('data-theme');
+  });
+
+  it('opens in native top layer, focuses Cancel, closes on Escape, and restores focus to opener', async () => {
+    const { fixture, rootLoader } = await setup();
+    const trigger = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    trigger.focus();
+
+    const pending = fixture.componentInstance.ask();
+    await fixture.whenStable();
+
+    const harness = await rootLoader.getHarness(DialogHarness);
+    expect(await harness.isOpen()).toBe(true);
+    expect(await harness.isModal()).toBe(true);
+    expect(await harness.getTitleText()).toBe('Delete room');
+
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    const cancelBtn = dialog.querySelector('footer button') as HTMLButtonElement;
+    expect(document.activeElement).toBe(cancelBtn);
+
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await fixture.whenStable();
+    await pending;
+
+    expect(fixture.componentInstance.lastResult).toBe(false);
+    expect(document.querySelector('dialog[mrDialog]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('resolves true on confirm and false on backdrop click while restoring focus', async () => {
+    const { fixture, rootLoader } = await setup();
+    const trigger = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    trigger.focus();
+
+    const confirmPending = fixture.componentInstance.ask();
+    await fixture.whenStable();
+    const harness = await rootLoader.getHarness(DialogHarness);
+    await harness.confirm();
+    await fixture.whenStable();
+    await confirmPending;
+    expect(fixture.componentInstance.lastResult).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    const backdropPending = fixture.componentInstance.ask();
+    await fixture.whenStable();
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await fixture.whenStable();
+    await backdropPending;
+    expect(fixture.componentInstance.lastResult).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('opens custom components with desktop modal & compact sheet classes in light and dark themes', async () => {
+    const { fixture, rootLoader } = await setup();
+    document.documentElement.setAttribute('data-theme', 'dark');
+
+    const trigger = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    trigger.focus();
+
+    const pending = fixture.componentInstance.openCustom('sheet-compact');
+    await fixture.whenStable();
+
+    const harness = await rootLoader.getHarness(DialogHarness);
+    const classes = await harness.getClasses();
+    expect(classes).toContain('mr-dialog--sheet-compact');
+    expect(classes).toContain('mr-dialog--mesh');
+    expect(await harness.getTitleText()).toBe('Custom heading');
+
+    await harness.confirm();
+    await fixture.whenStable();
+    await pending;
+    expect(fixture.componentInstance.customResult).toBe('saved');
+    expect(document.activeElement).toBe(trigger);
+  });
+});

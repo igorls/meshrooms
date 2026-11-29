@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { cleanDisplayName, deviceFingerprint, foldDisplayName, MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, signerOf, UPGRADE_REQUIRED, type FormerDevice } from './protocol';
+import { cleanDisplayName, deviceFingerprint, encode, foldDisplayName, MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, signerOf, UPGRADE_REQUIRED, verify, type FormerDevice } from './protocol';
 
 describe('who may still sign a relayed record', () => {
   const current = { id: 'now', publicKey: 'k-now', memberId: 'sam', label: 'Desktop', admittedAt: 1 };
@@ -57,5 +57,33 @@ describe('SEC-8 display-name normalization and device fingerprints', () => {
     expect(MIN_PROTOCOL_VERSION).toBe(1);
     expect(PROTOCOL_HEADER).toBe('x-meshrooms-protocol');
     expect(UPGRADE_REQUIRED).toBe('upgrade-required');
+  });
+});
+
+describe('verify imported CryptoKey cache', () => {
+  test('caches imported P-256 public keys across verify calls without affecting validity checks', async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']) as CryptoKeyPair;
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64');
+    const sign = async (value: unknown) => Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, encode(value))).toString('base64');
+
+    const payloadA = { kind: 'message', n: 1 };
+    const payloadB = { kind: 'message', n: 2 };
+    const sigA = await sign(payloadA);
+    const sigB = await sign(payloadB);
+
+    const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+    let imports = 0;
+    crypto.subtle.importKey = ((...args: Parameters<typeof crypto.subtle.importKey>) => {
+      imports++;
+      return originalImportKey(...args);
+    }) as typeof crypto.subtle.importKey;
+    try {
+      expect(await verify(publicKey, payloadA, sigA)).toBe(true);
+      expect(await verify(publicKey, payloadB, sigB)).toBe(true);
+      expect(await verify(publicKey, { kind: 'message', n: 999 }, sigA)).toBe(false);
+      expect(imports).toBe(1);
+    } finally {
+      crypto.subtle.importKey = originalImportKey;
+    }
   });
 });

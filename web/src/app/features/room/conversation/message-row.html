@@ -1,0 +1,224 @@
+<div class="mr-message__avatar">
+  @if (!row().continuation) {
+    <mr-avatar [member]="avatarMember()" size="md" />
+  }
+</div>
+
+<div class="mr-message__body">
+  <header
+    class="mr-message__header"
+    [class.mr-message__header--continuation]="row().continuation"
+  >
+    @if (!row().continuation) {
+      <strong class="mr-message__author"><bdi>{{ authorLabel() }}</bdi></strong>
+
+      @if (row().authorRole === 'agent') {
+        <span class="mr-message__role" [attr.title]="agentRoleTitle()">
+          {{ text().rows.agentBadge }}
+        </span>
+      }
+
+      @if (forOperatorText(); as opText) {
+        <span class="mr-message__operator mr-muted"><bdi>{{ opText }}</bdi></span>
+      }
+
+      @if (row().mine) {
+        <span class="mr-message__you">{{ text().rows.you }}</span>
+      }
+
+      <time mrTimeAgo [at]="row().at" format="clock" class="mr-message__time mr-muted"></time>
+    }
+
+    <div class="mr-message__actions">
+      @if (!row().retracted && row().isCanonical && admitted()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-message__action-btn"
+          [attr.aria-label]="replyActionAria()"
+          [attr.title]="text().rows.replyAction"
+          (click)="reply.emit(row().id)"
+        >
+          {{ text().rows.replyAction }}
+        </button>
+      }
+
+      @if (canStartThread()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-message__action-btn"
+          [attr.aria-label]="threadActionAria()"
+          [attr.title]="text().rows.threadAction"
+          (click)="onStartThread()"
+        >
+          {{ text().rows.threadAction }}
+        </button>
+      }
+
+      @if (row().mine && !row().retracted && admitted()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-message__action-btn mr-message__delete-btn"
+          [attr.aria-label]="text().rows.deleteAriaLabel"
+          [attr.aria-expanded]="confirmingDelete()"
+          [attr.title]="text().rows.deleteAction"
+          (click)="toggleDeleteConfirm()"
+        >
+          {{ text().rows.deleteAction }}
+        </button>
+      }
+
+      @if (!row().retracted && row().isCanonical && admitted() && reactionButtons().length === 0) {
+        <mr-reaction-picker
+          placement="header"
+          [open]="pickerOpen()"
+          (openChange)="onPickerOpenChange($event)"
+          [disabled]="busy()"
+          [triggerLabel]="reactActionAria()"
+          [pickerLabel]="text().rows.reactPickerLabel"
+          (picked)="onPickReaction($event)"
+        />
+      }
+    </div>
+  </header>
+
+  @if (showThreadEyebrow()) {
+    <div class="mr-message__thread-context">
+      @if (row().surface === 'needs-human') {
+        <span class="mr-message__needs-human">{{ text().rows.threadNeedsHuman }}</span>
+      }
+      @if (threadContextLabel(); as label) {
+        @if (canOpenThreadContext()) {
+          <button
+            type="button"
+            class="mr-message__thread-link mr-focus-ring"
+            [attr.title]="text().rows.threadContextOpenTitle"
+            (click)="onOpenThreadContext()"
+          >
+            <span dir="auto">{{ label }}</span>
+          </button>
+        } @else {
+          <span class="mr-message__thread-label mr-muted" dir="auto">{{ label }}</span>
+        }
+      }
+    </div>
+  }
+
+  @if (row().replyTo; as rt) {
+    <p class="mr-message__reply-ref">
+      @if (replyPrefix(); as rp) {
+        <button
+          type="button"
+          class="mr-message__reply-btn mr-focus-ring"
+          (click)="jumpToMessage.emit(rt.key)"
+        >
+          <strong><bdi>{{ rp.author }}</bdi>:</strong>
+          <span dir="auto">{{ rp.quote }}</span>
+        </button>
+      } @else {
+        <span class="mr-muted">{{ text().rows.replyingToEarlier }}</span>
+      }
+    </p>
+  }
+
+  @if (row().equivocating) {
+    <p class="mr-message__warning" role="alert">{{ text().rows.equivocationWarning }}</p>
+  }
+
+  @if (row().idCollision) {
+    <p class="mr-message__warning" role="alert">{{ text().rows.collisionWarning }}</p>
+  }
+
+  @if (row().retracted) {
+    <p class="mr-message__deleted mr-muted">{{ text().rows.messageDeleted }}</p>
+  } @else if (row().blocks.length > 0) {
+    <div
+      mrMarkdown
+      class="mr-message__text"
+      [blocks]="row().blocks"
+      [participants]="participants()"
+      [viewerId]="viewerId()"
+      [highlightQuery]="highlightQuery()"
+    ></div>
+  }
+
+  @if (confirmingDelete() && !row().retracted) {
+    @defer (when confirmingDelete() && !row().retracted) {
+      <mr-inline-confirm
+        class="mr-message__confirm"
+        [message]="text().rows.deleteConfirmMessage"
+        [confirmLabel]="text().rows.deleteConfirmDelete"
+        [cancelLabel]="text().rows.deleteConfirmKeep"
+        [busy]="busy()"
+        tone="danger"
+        (confirmed)="confirmRetract()"
+        (cancelled)="cancelRetract()"
+      />
+    }
+  }
+
+  @if (attachmentItems().length > 0) {
+    @defer (when attachmentItems().length > 0) {
+      <mr-attachments
+        [items]="attachmentItems()"
+        [author]="row().ownDevice ? text().rows.youSubject : authorLabel()"
+        [fitLabel]="text().rows.attachmentFit"
+        [widthLabel]="text().rows.attachmentWidth"
+        [actualLabel]="text().rows.attachmentActual"
+        [downloadLabel]="text().rows.attachmentDownload"
+        (fetch)="onFetchAttachment($event)"
+      />
+    }
+  }
+
+  @if (reactionButtons().length > 0) {
+    <div class="mr-message__reactions">
+      @for (rb of reactionButtons(); track rb.chip.emoji) {
+        <button
+          type="button"
+          class="mr-message__reaction mr-focus-ring"
+          [class.is-mine]="rb.mine"
+          [disabled]="busy() || !admitted()"
+          [attr.title]="rb.tooltip"
+          [attr.aria-label]="rb.ariaLabel"
+          (click)="onToggleReactionChip(rb.chip.emoji)"
+        >
+          <span aria-hidden="true">{{ rb.chip.emoji }}</span>
+          <span class="mr-tabular">{{ rb.count }}</span>
+        </button>
+      }
+
+      @if (!row().retracted && row().isCanonical && admitted()) {
+        <mr-reaction-picker
+          placement="row"
+          [open]="pickerOpen()"
+          (openChange)="onPickerOpenChange($event)"
+          [disabled]="busy()"
+          [triggerLabel]="reactActionAria()"
+          [pickerLabel]="text().rows.reactPickerLabel"
+          (picked)="onPickReaction($event)"
+        />
+      }
+    </div>
+  }
+
+  @if (row().threadSummary; as summary) {
+    @if (summary.count > 0) {
+      <div class="mr-message__thread-pill">
+        <mr-thread-pill [summary]="summary" (openThread)="openThread.emit($event)" />
+      </div>
+    }
+  }
+
+  @if (receiptLabel(); as receipt) {
+    <span class="mr-message__receipt mr-muted">{{ receipt }}</span>
+  }
+</div>

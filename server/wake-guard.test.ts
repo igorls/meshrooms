@@ -14,7 +14,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentCli, insideDir } from './agent-cli';
+import { agentCli, insideDir, readTextOptions } from './agent-cli';
+import { RUNNER_ALIVE, writeVfsConfig } from './browser-agent';
 
 const ROOM = '00000000-0000-4000-8000-000000000001';
 const OTHER_ROOM = '00000000-0000-4000-8000-000000000002';
@@ -129,7 +130,7 @@ describe('wake mode — the refusals hold at the real CLI entry', () => {
     writeFileSync(wakeText, 'hello');
     writeFileSync(wakePatch, '[]');
 
-    const env = { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir };
+    const env = { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir, MESHROOMS_VFS: '1' };
     try {
       // Every vfs-* command is allowed past wakeGuard for the pinned wake room (never refused as non-wake or wrong room).
       for (const cmd of vfsCommands) {
@@ -147,8 +148,8 @@ describe('wake mode — the refusals hold at the real CLI entry', () => {
 
       // Direct file flags pointing into <roomDir>/vfs are strictly refused.
       for (const argv of [
-        ['vfs-write', '--room', ROOM, '--text-file', vfsFile],
-        ['vfs-patch', '--room', ROOM, '--patch-file', vfsFile],
+        ['vfs-write', '--room', ROOM, '--content-file', vfsFile],
+        ['vfs-patch', '--room', ROOM, '--edits-file', vfsFile],
         ['send', '--room', ROOM, '--attach', vfsFile],
       ]) {
         const msg = await refuse(argv, env);
@@ -160,19 +161,71 @@ describe('wake mode — the refusals hold at the real CLI entry', () => {
         const link = join(wakeDir, 'escape-vfs.wal');
         symlinkSync(vfsFile, link);
         expect(insideDir(link, wakeDir)).toBe(false);
-        const msg = await refuse(['vfs-patch', '--room', ROOM, '--patch-file', link], env);
-        expect(msg).toContain('must be in the wake folder');
+        expect(await refuse(['vfs-patch', '--room', ROOM, '--edits-file', link], env)).toContain('must be in the wake folder');
+        expect(await refuse(['vfs-write', '--room', ROOM, '--content-file', link], env)).toContain('must be in the wake folder');
       }
 
       // Regular files inside wakeDir pass the wakeGuard file check.
       for (const argv of [
-        ['vfs-write', '--room', ROOM, '--text-file', wakeText],
-        ['vfs-patch', '--room', ROOM, '--patch-file', wakePatch],
+        ['vfs-write', '--room', ROOM, '--content-file', wakeText],
+        ['vfs-patch', '--room', ROOM, '--edits-file', wakePatch],
       ]) {
         const msg = await refuse(argv, env);
         expect(msg ?? '').not.toContain('must be in the wake folder');
         expect(msg ?? '').not.toContain("isn't available");
       }
+
+      // F8: `--content-file` preserves trailing newline while `--text-file` strips one trailing newline.
+      const trailingFile = join(wakeDir, 'trailing.md');
+      writeFileSync(trailingFile, '# Doc\nline 2\n');
+      const contentVals: Record<string, string> = { '--content-file': trailingFile };
+      await readTextOptions(contentVals);
+      expect(contentVals['--content']).toBe('# Doc\nline 2\n');
+      const textVals: Record<string, string> = { '--text-file': trailingFile };
+      await readTextOptions(textVals);
+      expect(textVals['--text']).toBe('# Doc\nline 2');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('R2-B6: wakeGuard immediately refuses all vfs-* commands with VFS_DISABLED when disabled via env, vfs-config.json, or runner-alive.json', async () => {
+    const vfsCommands = ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete'] as const;
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'wake-vfs-off-')));
+    const wakeDir = join(root, 'wake');
+    mkdirSync(wakeDir, { recursive: true });
+    const saved = { ...process.env };
+    try {
+      const callWithCode = async (argv: string[], env: Record<string, string | undefined>) => {
+        Object.assign(process.env, env);
+        try {
+          await agentCli(argv);
+          return undefined;
+        } catch (err) {
+          return err as { message?: string; code?: string; status?: number };
+        } finally {
+          for (const key of Object.keys(env)) delete process.env[key];
+          Object.assign(process.env, saved);
+        }
+      };
+
+      // 1. MESHROOMS_VFS=0
+      for (const cmd of vfsCommands) {
+        const err = await callWithCode([cmd, '--room', ROOM], { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir, MESHROOMS_VFS: '0' });
+        expect(err?.code).toBe('VFS_DISABLED');
+        expect(err?.status).toBe(403);
+      }
+
+      // 2. Persisted <roomDir>/vfs-config.json
+      writeVfsConfig(root, false);
+      const errCfg = await callWithCode(['vfs-list', '--room', ROOM], { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir });
+      expect(errCfg?.code).toBe('VFS_DISABLED');
+
+      // 3. Re-enabled in vfs-config.json, disabled in fresh runner-alive.json
+      writeVfsConfig(root, true);
+      writeFileSync(join(root, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now(), vfsEnabled: false }));
+      const errProof = await callWithCode(['vfs-read', '--room', ROOM, '--path', 'a.md'], { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir });
+      expect(errProof?.code).toBe('VFS_DISABLED');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

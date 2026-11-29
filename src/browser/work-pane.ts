@@ -5,8 +5,19 @@
 import type { Task } from '../collab';
 import type { TaskEvent } from './board';
 import { decisionTaskTitle, type Decision } from './decisions';
+import { formatDecisionKeyThreadId, formatMessageThreadId, formatTaskThreadId } from './work-threads';
 
-export type WorkRef = { kind: 'task'; id: string } | { kind: 'decision'; key: string };
+export type WorkRef =
+  | { kind: 'task'; id: string }
+  | { kind: 'decision'; key: string }
+  | { kind: 'message'; id: string };
+
+/** Maps a `WorkRef` to its canonical `threadId`. */
+export function workRefToThreadId(ref: WorkRef): string {
+  if (ref.kind === 'task') return formatTaskThreadId(ref.id);
+  if (ref.kind === 'message') return formatMessageThreadId(ref.id);
+  return formatDecisionKeyThreadId(ref.key);
+}
 /** How long a finished task stays in the work list. */
 export const RECENT_DONE_MS = 3 * 24 * 60 * 60_000;
 /** To-do tasks the list shows before "Show all". */
@@ -30,12 +41,12 @@ export function workList(tasks: Task[], decisions: Decision[], now: number): Wor
 
 export const workCount = (list: WorkList) => list.doing.length + list.decisions.length + list.todo.length + list.done.length;
 
-/** The selected work as the room holds it now, or undefined once it is gone (a removed task, a decision not held). */
+/** The selected work as the room holds it now, or undefined once it is gone (a removed task, a decision not held, or a message thread). */
 export function resolveWork(ref: WorkRef | undefined, tasks: Task[], decisions: Decision[]) {
   if (!ref) return undefined;
   if (ref.kind === 'task') { const task = tasks.find(t => t.id === ref.id); return task && { kind: 'task' as const, task }; }
-  const decision = decisions.find(d => d.key === ref.key);
-  return decision && { kind: 'decision' as const, decision };
+  if (ref.kind === 'decision') { const decision = decisions.find(d => d.key === ref.key); return decision && { kind: 'decision' as const, decision }; }
+  return undefined;
 }
 
 /** One task's changes, oldest first. */

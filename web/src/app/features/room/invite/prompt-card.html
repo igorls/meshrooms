@@ -1,0 +1,43 @@
+@let a = text().agent;
+
+<div [class]="cardClass()">
+  <div class="mr-prompt-card__head">
+    <div class="mr-prompt-card__title-group">
+      <strong class="mr-prompt-card__title">{{ cardTitle() }}</strong>
+      <span class="mr-prompt-card__sub mr-muted">{{ cardSubtitle() }}</span>
+    </div>
+    <span [class]="pillClass()">
+      <svg mrIcon [name]="pillIcon()" [size]="12" />
+      <span>{{ pillLabel() }}</span>
+    </span>
+  </div>
+
+  @if (!spent()) {
+    <div class="mr-prompt-card__body">
+      <code class="mr-prompt-card__code" tabindex="0">{{ displayedCode() }}</code>
+      @if (secretText()) {
+        <button
+          type="button"
+          mrButton
+          variant="text"
+          size="compact"
+          (click)="toggleExpand()"
+        >
+          {{ toggleLabel() }}
+        </button>
+      }
+    </div>
+  }
+
+  @if (expiresAt(); as exp) {
+    @if (!spent()) {
+      <div class="mr-prompt-card__foot mr-muted">
+        <svg mrIcon name="clock" [size]="14" />
+        <span>
+          {{ a.expiresInPrefix }}
+          <b><time mrCountdown [until]="exp"></time></b>
+        </span>
+      </div>
+    }
+  }
+</div>

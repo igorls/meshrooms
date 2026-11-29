@@ -4,6 +4,8 @@
  * standard: data and error-correction codewords (Reed-Solomon over GF(256), polynomial 0x11D), interleaved, placed in
  * the zigzag, masked with the mask of lowest penalty, then format and version information.
  */
+import { domainError } from './errors';
+
 export type QrLevel = 'L' | 'M';
 export type QrMatrix = boolean[][];
 
@@ -112,7 +114,7 @@ export function qrMatrix(text: string, level: QrLevel = 'M', mask?: number): QrM
   const bytes = new TextEncoder().encode(text);
   let version = 1;
   while (version <= 40 && 4 + (version < 10 ? 8 : 16) + bytes.length * 8 > dataCodewords(version, level) * 8) version++;
-  if (version > 40) throw new Error('Too much data for a QR code.');
+  if (version > 40) throw domainError('qr-data-too-large', 'Too much data for a QR code.');
   const size = sizeOf(version);
   const modules: QrMatrix = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
   const reserved: boolean[][] = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));

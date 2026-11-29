@@ -1,0 +1,27 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+:host(:empty) {
+  display: none;
+}
+
+.mr-banner-stack__banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+}
+
+.mr-banner-stack__copy {
+  min-inline-size: 0;
+  flex: 1 1 120px;
+}
+
+.mr-banner-stack__hint {
+  margin-block-start: var(--space-1);
+  font-size: var(--text-meta);
+}

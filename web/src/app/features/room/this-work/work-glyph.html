@@ -1,0 +1,38 @@
+<svg
+  [attr.width]="size()"
+  [attr.height]="size()"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.8"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+>
+  @switch (kind()) {
+    @case ('todo') {
+      <svg:circle cx="12" cy="12" r="7.5" />
+    }
+    @case ('doing') {
+      <svg:circle cx="12" cy="12" r="7.5" />
+      <svg:path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none" />
+    }
+    @case ('done') {
+      <svg:circle cx="12" cy="12" r="7.5" />
+      <svg:path d="m8.6 12.3 2.4 2.4 4.4-4.9" />
+    }
+    @case ('decision') {
+      <svg:path d="M4.5 20h15M7 16.5V5.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v11M9.5 10.5l1.8 1.8 3.4-3.6" />
+    }
+    @case ('back') {
+      <svg:path d="M14.5 6.5 9 12l5.5 5.5" />
+    }
+    @case ('board') {
+      <svg:rect x="4" y="5" width="16" height="14" rx="2" />
+      <svg:path d="M9.5 5v14M14.5 5v14" />
+    }
+    @case ('chat') {
+      <svg:path d="M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5v8a1.5 1.5 0 0 1-1.5 1.5H10l-4 3.5V16h-.5A1.5 1.5 0 0 1 5 14.5z" />
+    }
+  }
+</svg>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { PROMPT_HARNESS_META, agentPrompt, defaultAgentName, isLinkOnlyHarness, isPromptHarness, type PromptHarness } from './agent-prompt';
 import { AGENT_LINK_TTL, agentLinkState, formatCountdown, inviteSteps, type AgentLinkState, type StepStatus } from './invite-state';
+import { readInviteHarness, saveInviteHarness } from './prefs';
 import type { RoomStatus } from './protocol';
 import { PhonePairing, type PhoneAsking } from './PhonePairing';
 import type { PairCommander, PairLinker } from './phone-pairing';
@@ -11,7 +12,6 @@ export type InviteTab = 'person' | 'agent' | 'phone';
 export type PhoneTab = { rooms: RecentRoom[]; name: string; device?: string; link: PairLinker; command: PairCommander; asking?: PhoneAsking; onActiveChange?(active: boolean): void; onUseCode(): void };
 /** The secret in the prompt is never shown until the person asks to see the whole prompt. */
 const MASK = 'https://●●●●●●●●●●●●●●●●●●●●●●●●';
-const HARNESS_PREF = 'meshrooms:invite-harness';
 
 type Link = { name: string; harness: PromptHarness; createdAt: number; expiresAt?: number; /** Dropped once the link is used, joined or expired: nothing secret is kept after that. */ prompt?: string; url?: string; preview: string };
 
@@ -61,7 +61,7 @@ export function InviteDialog({ open, tab, onTab, onClose, roomId, roomTitle, roo
   const tabs = useRef<Record<InviteTab, HTMLButtonElement | null>>({ person: null, agent: null, phone: null });
   const personInput = useRef<HTMLInputElement>(null);
   const [personCopied, setPersonCopied] = useState(false);
-  const [harness, setHarness] = useState<PromptHarness>(() => { try { const saved = localStorage.getItem(HARNESS_PREF); return isPromptHarness(saved) ? saved : 'claude'; } catch { return 'claude'; } });
+  const [harness, setHarness] = useState<PromptHarness>(() => readInviteHarness());
   const [name, setName] = useState(() => defaultAgentName(harness));
   const nameTouched = useRef(false);
   const [link, setLink] = useState<Link>();
@@ -127,7 +127,7 @@ export function InviteDialog({ open, tab, onTab, onClose, roomId, roomTitle, roo
   }, [state, open]);
 
   function pickHarness(next: PromptHarness) {
-    setHarness(next); try { localStorage.setItem(HARNESS_PREF, next); } catch { /* Not remembered. */ }
+    setHarness(next); saveInviteHarness(next);
     if (!nameTouched.current) setName(defaultAgentName(next));
   }
   async function make(chosenName: string, chosenHarness: PromptHarness) {

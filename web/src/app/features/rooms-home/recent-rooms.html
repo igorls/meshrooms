@@ -1,0 +1,15 @@
+<nav class="mr-recent-rooms" [attr.aria-label]="ariaLabel()">
+  @if (heading(); as title) {
+    <h2 class="mr-recent-rooms__heading">{{ title }}</h2>
+  }
+  <ul class="mr-recent-rooms__list">
+    @for (room of rooms(); track room.id) {
+      <li>
+        <a class="mr-recent-rooms__link mr-focus-ring" [routerLink]="['/r', room.id]">
+          <span class="mr-recent-rooms__title">{{ room.title }}</span>
+          <mr-room-badges [count]="counts()[room.id]" [inline]="true" />
+        </a>
+      </li>
+    }
+  </ul>
+</nav>

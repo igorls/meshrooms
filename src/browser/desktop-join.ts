@@ -8,6 +8,7 @@
 
 /** Set once this browser paired with the desktop app (DesktopPairing). Read here to offer opening rooms in the app. */
 export const PAIRED_FLAG = 'meshrooms:paired';
+export const DOWNLOAD_URL = 'https://github.com/igorls/meshrooms/releases';
 
 /** The app's join link for a room of this site. */
 export function joinLink(origin: string, roomId: string) {

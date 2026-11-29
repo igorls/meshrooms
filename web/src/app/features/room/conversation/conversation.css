@@ -1,0 +1,82 @@
+:host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/*
+ * Find no longer takes a full-width bar under the agent strip: it floats as a small pill in the
+ * transcript's top inline-end corner (in the gutter beside the message column on wide panes), so the
+ * room header, agent strip and transcript meet with a single divider. The bar keeps zero layout height.
+ */
+.mr-conversation__bar {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline-end: max(var(--room-gutter), calc((100% - var(--measure-column)) / 2));
+  z-index: var(--z-sticky);
+  display: flex;
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .mr-conversation__bar {
+    position: static;
+    justify-content: flex-end;
+    padding-block: var(--space-2);
+    padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+      max(var(--space-5), env(safe-area-inset-right, 0px));
+    border-block-end: 1px solid var(--color-border);
+  }
+}
+
+.mr-conversation__bar-end {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mr-conversation__bar .mr-conversation__find-btn {
+  pointer-events: auto;
+  gap: var(--space-1);
+  min-block-size: var(--control-height-compact);
+  padding-inline: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-tab);
+  color: var(--color-text-subtle);
+  font-weight: 600;
+}
+
+.mr-conversation__bar .mr-conversation__find-btn:hover {
+  border-color: var(--color-border-control);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+}
+
+.mr-drop-overlay {
+  position: absolute;
+  inset: var(--space-2);
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--color-accent);
+  border-radius: var(--radius-surface);
+  background: var(--color-accent-soft);
+  pointer-events: none;
+  z-index: var(--z-drop);
+}
+
+.mr-drop-overlay__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+  text-align: center;
+}

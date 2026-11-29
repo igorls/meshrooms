@@ -112,7 +112,7 @@ const ROOM_LINK = /\/r\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 // "name@2x.png" is an image, not an address.
 const FILE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'icns', 'js', 'mjs', 'cjs', 'ts', 'tsx',
   'json', 'md', 'css', 'html', 'txt', 'zip', 'tgz', 'gz', 'wasm', 'woff', 'woff2', 'lock', 'sh', 'ps1', 'exe', 'dll']);
-const TEST_FILE = /(\.test\.[cm]?[jt]sx?$|(^|\/)tests?\/|(^|\/)fixtures\/)/;
+const TEST_FILE = /(\.(?:test|spec)\.[cm]?[jt]sx?$|(^|\/)(?:tests?|e2e)\/|(^|\/)fixtures\/)/;
 
 function placeholderUser(name: string): boolean {
   return name === '' || /^[$%<{:.~]/.test(name) || PLACEHOLDER_USERS.has(name.toLowerCase());

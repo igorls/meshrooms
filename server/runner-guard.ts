@@ -102,7 +102,7 @@ export function findRunners(table: ProcessRow[], matches: (command: string, room
   managedPids: Set<number>, homeOf: (pid: number) => string | undefined = () => undefined): RunnerFinding[] {
   const found: RunnerFinding[] = [];
   for (const row of table) {
-    const m = /\s(run|person-run)\s+--room\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\s+--parent\s+\d+)?\s*$/i.exec(row.command);
+    const m = /\s(run|person-run)\s+--room\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\s+(?:--parent\s+\d+|--no-vfs|--vfs))*\s*$/i.exec(row.command);
     if (!m) continue;
     const verb = m[1] as 'run' | 'person-run', roomId = m[2];
     if (!matches(row.command, roomId, verb)) continue;

@@ -1,0 +1,81 @@
+@let rules = t().roomDetails.rules;
+@let s = settings();
+
+<div class="mr-rules-tab__sections">
+  <section class="mr-rules-tab__settings" [attr.aria-label]="rules.settingsHeading">
+    <h3 class="mr-rules-tab__heading">{{ rules.settingsHeading }}</h3>
+
+    @if (s) {
+      @if (isHost()) {
+        <mr-floor-control
+          [floor]="s.floor"
+          [disabled]="busy()"
+          (floorChange)="onFloorChange($event)"
+        />
+
+        <div class="mr-rules-tab__toggles">
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow [checked]="s.agentAssignmentsWake" [disabled]="busy()" (checkedChange)="onToggleSetting('agentAssignmentsWake', $event)">
+            <strong>{{ rules.agentAssignmentsWakeTitle }}</strong>
+            <span>{{ rules.agentAssignmentsWakeDetail }}</span>
+          </label>
+
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow [checked]="s.guestAgentApproval" [disabled]="busy()" (checkedChange)="onToggleSetting('guestAgentApproval', $event)">
+            <strong>{{ rules.guestAgentApprovalTitle }}</strong>
+            <span>{{ rules.guestAgentApprovalDetail }}</span>
+          </label>
+
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow [checked]="s.hostApprovesDevices" [disabled]="busy()" (checkedChange)="onToggleSetting('hostApprovesDevices', $event)">
+            <strong>{{ rules.hostApprovesDevicesTitle }}</strong>
+            <span>{{ rules.hostApprovesDevicesDetail }}</span>
+          </label>
+
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow [checked]="historyForNewcomers()" [disabled]="busy()" (checkedChange)="onToggleSetting('historyForNewcomers', $event)">
+            <strong>{{ rules.historyForNewcomersTitle }}</strong>
+            <span>{{ rules.historyForNewcomersDetail }}</span>
+          </label>
+        </div>
+      } @else {
+        <ul class="mr-rules-tab__summary">
+          @for (line of summaryLines(); track line) {
+            <li>{{ line }}</li>
+          }
+        </ul>
+      }
+    }
+  </section>
+
+  @if (isHost()) {
+    <section class="mr-rules-tab__danger">
+      <h3 class="mr-rules-tab__heading">{{ rules.dangerHeading }}</h3>
+      <p class="mr-rules-tab__danger-copy">{{ rules.dangerDescription }}</p>
+      @if (confirmingDelete()) {
+        <mr-inline-confirm
+          [message]="deleteConfirmMessage()"
+          [confirmLabel]="rules.deleteRoomButton"
+          [busy]="busy()"
+          tone="danger"
+          (confirmed)="onConfirmDeleteRoom()"
+          (cancelled)="confirmingDelete.set(false)"
+        />
+      } @else {
+        <button
+          mrButton
+          variant="danger"
+          type="button"
+          [disabled]="busy()"
+          (click)="confirmingDelete.set(true)"
+        >
+          {{ rules.deleteRoomButton }}
+        </button>
+      }
+    </section>
+  }
+
+  <p class="mr-rules-tab__storage">
+    {{ isDesktopBridge() ? rules.storageNoteLocal : rules.storageNoteHosted }}
+  </p>
+</div>

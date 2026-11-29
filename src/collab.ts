@@ -11,10 +11,9 @@ export const FLOORS: Floor[] = ['humans-first', 'people-and-agents', 'open'];
 /** What a room that records no floor reads as: rooms made before floors existed. */
 export const DEFAULT_FLOOR: Floor = 'humans-first';
 /**
- * What a browser room starts with: stored when the room is made, so rooms made before keep what they had. It becomes
- * `people-and-agents` once a bridge with the loop guard (#160) is on npm: older bridges let agents wake each other with no pause.
+ * What a browser room starts with: stored when the room is made, so rooms made before keep what they had.
  */
-export const NEW_ROOM_FLOOR: Floor = 'humans-first';
+export const NEW_ROOM_FLOOR: Floor = 'people-and-agents';
 
 /** People and agents: agent-to-agent wakes along one reply chain with no person speaking in it, before the chain pauses. */
 export const AGENT_CHAIN_LIMIT = 8;

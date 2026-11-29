@@ -1,0 +1,66 @@
+@let t = text();
+
+<section class="mr-local-agents mr-stack-tight" [attr.aria-label]="t.heading">
+  <h3 class="mr-local-agents__heading">{{ t.heading }}</h3>
+  <p class="mr-local-agents__intro mr-muted">
+    <span mrRichText [text]="introText()"></span>
+  </p>
+
+  @if (approvalsWaiting() > 0) {
+    <p mrNotice tone="info" live="status">{{ approvalsNotice() }}</p>
+  }
+
+  @if (visibleError(); as err) {
+    <p mrNotice tone="error" live="alert">{{ err }}</p>
+  }
+
+  @if (actionNotice(); as note) {
+    <p mrNotice tone="success" live="status">{{ note }}</p>
+  }
+
+  @if (agents().length > 0) {
+    <ul class="mr-local-agents__list">
+      @for (agent of agents(); track agent.id) {
+        <li
+          mrLocalAgent
+          [agent]="agent"
+          [roomId]="roomId()"
+          [busy]="busy()"
+          [pendingSession]="pendingFor(agent.id)"
+          [listing]="listingFor(agent)"
+          [loadingSessions]="loadingHarness() === agent.harness"
+          [expandedSessions]="expandedAgentId() === agent.id"
+          [confirmDelete]="confirmingAgentId() === agent.id"
+          [focused]="focusRequest()?.id === agent.id"
+          (putIntoRoom)="addToRoom(agent)"
+          (startNewSession)="startNew(agent)"
+          (toggleSessions)="toggleSessions(agent)"
+          (pickSession)="bindExisting(agent, $event)"
+          (stopWaking)="stopWaking(agent)"
+          (requestDelete)="confirmingAgentId.set(agent.id)"
+          (confirmDeleteAction)="removeAgent(agent)"
+          (cancelDelete)="confirmingAgentId.set(null)"
+        ></li>
+      }
+    </ul>
+  }
+
+  <mr-new-agent-form
+    [harnesses]="harnesses()"
+    [busy]="busy()"
+    [(open)]="newFormOpen"
+    (createAgent)="createAgent($event)"
+  />
+
+  <p class="mr-local-agents__foot mr-muted">
+    <span mrRichText [text]="t.footerNote">
+      <ng-template mrRichSlot="link">
+        <a
+          href="/agent-apps"
+          class="mr-local-agents__apps-link"
+          (click)="onOpenAgentApps($event)"
+        >{{ t.manageAgentAppsLink }}</a>
+      </ng-template>
+    </span>
+  </p>
+</section>

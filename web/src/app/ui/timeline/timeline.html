@@ -1,0 +1,40 @@
+<section
+  #scroller
+  class="mr-timeline__scroller mr-scroll-y"
+  role="log"
+  aria-live="off"
+  [attr.aria-label]="label()"
+  [attr.aria-busy]="loading() ? 'true' : null"
+  tabindex="0"
+>
+  @if (loading() && rows().length === 0) {
+    <mr-skeleton
+      [rows]="skeletonRows()"
+      [estimate]="skeletonEstimate()"
+      kind="transcript"
+      [ariaLabel]="loadingLabel()"
+    />
+  }
+  <div class="mr-timeline__inner" [mrTimelineInner]="v.getTotalSize()">
+    @for (item of v.getVirtualItems(); track item.key) {
+      @let row = rows()[item.index];
+      @if (row) {
+        <div
+          #rowEl
+          class="mr-timeline__item"
+          [mrTimelineItem]="item.start"
+          [attr.data-index]="item.index"
+          [attr.data-key]="item.key"
+          [attr.data-testid]="'row-' + item.key"
+          (focusin)="onRowFocusIn(item.index)"
+          (focusout)="onRowFocusOut($event, rowEl)"
+        >
+          <ng-container
+            [ngTemplateOutlet]="rowTemplate().templateRef"
+            [ngTemplateOutletContext]="{ $implicit: row, index: item.index, key: '' + item.key }"
+          />
+        </div>
+      }
+    }
+  </div>
+</section>

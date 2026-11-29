@@ -292,7 +292,7 @@ export async function packageRuntime(options: PackageOptions): Promise<PackageRe
     platform: target.platform,
     arch: target.arch,
     version: metadata.version,
-    bun: { version: '1.4.2', bundled: !options.externalBun },
+    bun: { version: '1.4.5', bundled: !options.externalBun },
     git: gitInfo,
     entry: `${target.bun} run server/cli.ts`,
     files: fileHashes,
@@ -310,7 +310,7 @@ export async function packageRuntime(options: PackageOptions): Promise<PackageRe
 export type BridgeOptions = {
   sourceDir: string;
   outputDir: string;
-  /** The Bun to bundle; defaults to the one running this script (the repository pins 1.4.2). */
+  /** The Bun to bundle; defaults to the one running this script (the repository pins 1.4.5). */
   bunPath?: string;
   /** macOS only: Developer ID identity for bun, applied before hashing. */
   codesignIdentity?: string;

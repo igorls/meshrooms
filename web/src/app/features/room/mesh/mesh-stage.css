@@ -1,0 +1,163 @@
+:host {
+  display: block;
+  min-inline-size: 0;
+  container-name: mesh-stage;
+  container-type: inline-size;
+}
+
+.mr-mesh-stage {
+  position: relative;
+  margin-block: var(--space-1) 0;
+  margin-inline: var(--space-6);
+  aspect-ratio: 720 / 440;
+  border-radius: var(--radius-surface);
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    var(--color-surface-soft) 0%,
+    var(--color-surface-2) 55%,
+    var(--color-surface) 100%
+  );
+}
+
+.mr-mesh-lines {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mr-mesh-lines path {
+  fill: none;
+  stroke-linecap: round;
+  transition:
+    opacity var(--dur-quick) var(--ease-out),
+    stroke var(--dur-quick) var(--ease-out),
+    stroke-width var(--dur-quick) var(--ease-out);
+}
+
+.mr-mesh-share {
+  stroke: var(--color-border-control);
+  stroke-width: 1.5;
+  stroke-dasharray: 0.006 0.018;
+  opacity: 0.9;
+}
+
+.mr-mesh-operates {
+  stroke: var(--color-border-field);
+  stroke-width: 1.6;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation-name: mr-mesh-draw;
+  animation-duration: var(--dur-draw);
+  animation-timing-function: var(--ease-out);
+  animation-delay: var(--line-delay, 0ms);
+  animation-fill-mode: forwards;
+}
+
+.mr-mesh-live {
+  stroke: var(--color-working);
+  stroke-width: 2.2;
+  stroke-dasharray: 5 7;
+  animation-name: mr-mesh-flow;
+  animation-duration: var(--dur-draw);
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.mr-mesh-path {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation-name: mr-mesh-draw;
+  animation-duration: var(--dur-arrival);
+  animation-timing-function: var(--ease-out);
+  animation-fill-mode: forwards;
+}
+
+.mr-mesh-path.is-direct {
+  stroke: var(--color-path-direct);
+}
+
+.mr-mesh-path.is-turn {
+  stroke: var(--color-path-turn);
+}
+
+.mr-mesh-path.is-relay {
+  stroke: var(--color-path-relay);
+  stroke-dasharray: 0.012 0.016;
+  stroke-dashoffset: 0;
+  animation: none;
+}
+
+.mr-mesh-stage.has-lit .mr-mesh-lines path {
+  opacity: 0.18;
+}
+
+.mr-mesh-stage.has-lit .mr-mesh-lines path.is-lit {
+  opacity: 1;
+}
+
+.mr-mesh-stage.has-lit .mr-mesh-operates.is-lit {
+  stroke: var(--color-accent);
+  stroke-width: 2.2;
+}
+
+.mr-mesh-stage.has-lit .mr-mesh-share.is-lit {
+  stroke: var(--color-text-secondary);
+}
+
+.mr-mesh-stage.has-lit .mr-mesh-path.is-lit {
+  stroke-width: 3.2;
+}
+
+.mr-mesh-stage.is-hidden .mr-mesh-live {
+  animation-play-state: paused;
+}
+
+.mr-mesh-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+@keyframes mr-mesh-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes mr-mesh-flow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-mesh-stage {
+    margin-block: var(--space-1) 0;
+    margin-inline: var(--space-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-mesh-operates,
+  .mr-mesh-live,
+  .mr-mesh-path {
+    animation: none;
+  }
+
+  .mr-mesh-operates,
+  .mr-mesh-path {
+    stroke-dashoffset: 0;
+  }
+
+  .mr-mesh-lines path {
+    transition: none;
+  }
+}

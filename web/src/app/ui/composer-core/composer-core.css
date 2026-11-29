@@ -1,0 +1,116 @@
+:host {
+  display: block;
+}
+
+.mr-composer-core__form {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'text text'
+    'files files'
+    'tools send';
+  align-items: center;
+  column-gap: var(--space-6);
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-field);
+  border-radius: var(--radius-surface);
+  padding-block: var(--space-5);
+  padding-inline: var(--space-6);
+  transition: border-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-composer-core__form:focus-within {
+  border-color: var(--color-accent);
+}
+
+:host(.is-dragover) .mr-composer-core__form {
+  border-style: dashed;
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.mr-composer-core__input {
+  grid-area: text;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--control-height);
+  max-block-size: calc(1.5em * 6 + var(--space-6));
+  padding-block: var(--space-1);
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-ui);
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+}
+
+.mr-composer-core__input:focus {
+  outline: none;
+}
+
+.mr-composer-core__files {
+  grid-area: files;
+  min-inline-size: 0;
+}
+
+.mr-composer-core__files:empty {
+  display: none;
+}
+
+.mr-composer-core__tools {
+  grid-area: tools;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-block-start: var(--space-3);
+  min-inline-size: 0;
+}
+
+.mr-composer-core__send {
+  grid-area: send;
+  margin-block-start: var(--space-3);
+}
+
+@media (max-width: 760px) {
+  .mr-composer-core__form {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'files files files'
+      'tools text send';
+    align-items: end;
+    column-gap: var(--space-1);
+    row-gap: var(--space-2);
+    padding: var(--chrome-pad);
+    border-radius: var(--chrome-radius);
+  }
+
+  .mr-composer-core__input {
+    min-block-size: var(--control-height);
+    max-block-size: calc(1.4em * 5 + 22px);
+    padding-block: 11px;
+    padding-inline: var(--space-3);
+    font-size: var(--text-input-phone);
+    line-height: 1.4;
+  }
+
+  .mr-composer-core__tools,
+  .mr-composer-core__send {
+    margin-block-start: 0;
+  }
+
+  .mr-composer-core__send-label {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-composer-core__form {
+    transition: none;
+  }
+}

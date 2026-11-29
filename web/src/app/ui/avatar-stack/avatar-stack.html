@@ -1,0 +1,19 @@
+@for (member of visible(); track member.id) {
+  <span
+    class="mr-avatar-stack__face"
+    [class.is-offline]="member.status === 'offline'"
+  >
+    <mr-avatar [member]="member" [size]="size()" />
+    @if (member.status) {
+      <span
+        mrStatusDot
+        class="mr-avatar-stack__dot"
+        [state]="member.status"
+        [quiet]="!!member.quiet"
+      ></span>
+    }
+  </span>
+}
+@if (overflow() > 0) {
+  <span class="mr-avatar-stack__more mr-tabular">+{{ overflow() }}</span>
+}

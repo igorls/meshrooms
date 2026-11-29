@@ -1,0 +1,54 @@
+:root {
+  --dur-feedback: 140ms;
+  --dur-quick: 180ms;
+  --dur-base: 220ms;
+  --dur-emphasis: 240ms;
+  --dur-sheet: 260ms;
+  --dur-overlay: 280ms;
+  --dur-layout: 340ms;
+  --dur-glide: 440ms;
+  --dur-bump: 480ms;
+  --dur-arrival: 560ms;
+  --dur-draw: 700ms;
+  --dur-highlight: 2400ms;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+  --stagger: 40ms;
+
+  --shift-1: 6px;
+  --shift-view: 8px;
+  --shift-2: 10px;
+  --slide: 28px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-feedback: 120ms;
+    --dur-quick: 120ms;
+    --dur-base: 0ms;
+    --dur-emphasis: 0ms;
+    --dur-sheet: 0ms;
+    --dur-overlay: 0ms;
+    --dur-layout: 0ms;
+    --dur-glide: 0ms;
+    --dur-bump: 0ms;
+    --dur-arrival: 0ms;
+    --dur-draw: 0ms;
+    --stagger: 0ms;
+
+    --shift-1: 0px;
+    --shift-view: 0px;
+    --shift-2: 0px;
+    --slide: 0px;
+  }
+
+  /* Design-PR surfaces stay fully off under reduced motion (03 §7.4 / P-33). */
+  mr-needs-you,
+  mr-invite-dialog,
+  mr-this-work,
+  mr-mesh-dialog {
+    --dur-feedback: 0ms;
+    --dur-quick: 0ms;
+  }
+}

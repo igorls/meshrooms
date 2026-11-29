@@ -50,10 +50,17 @@ import {
 } from '../src/browser/history-sync';
 import {
   FILE_CHANNEL_LABEL, IncomingGate, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, Resync, SYNC_REQUEST, SendQueue,
-  answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isLiveOpenPeer, isSyncRequest, nextPollBackoff, parseRetryAfter, sdpIceUfrag,
+  answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isLiveOpenPeer, isSyncRequest, isUnknownOuterPacketKind, nextPollBackoff, parseRetryAfter, sdpIceUfrag,
   type PeerHealthState, type SyncRequest,
 } from '../src/browser/pacer';
-import { QuotaDrops, ReceiveQuota, type QuotaKind } from '../src/browser/quota';
+import {
+  QuotaDrops,
+  ReceiveQuota,
+  VFS_SERVE_BURST_UNITS,
+  VFS_SERVE_UNITS_PER_MINUTE,
+  VfsServeCostLimiter,
+  type QuotaKind,
+} from '../src/browser/quota';
 import {
   SEALED_STATE_MAX_BYTES, canonicalJson, decodeAgentKeySecret, decryptRelayEnvelope, encodeAgentKeySecret, encryptRelayEnvelope,
   exportRawPublicKey, generateEncKeyPair, hashRosterBody, importEncPrivateJwk, parseHostPin, sealAgentState,
@@ -66,15 +73,18 @@ import { RelayReplayGuard, type RelayReplayRecord } from '../src/browser/relay-r
 import { VFS_PROTOCOL_VERSION, VfsError } from '../src/browser/vfs/constants';
 import { utf8Bytes } from '../src/browser/vfs/envelope';
 import {
-  VFS_RELAY_SEND_OPTS, assertVfsRelaySafeOptions, isVfsHavePacket, isVfsKeyEpochPacket,
+  VFS_RELAY_SEND_OPTS, assertVfsRelaySafeOptions, buildKeyGrantPackets, isVfsHavePacket, isVfsKeyEpochPacket,
   isVfsKeyGrantPacket, isVfsKeyWrapPacket, isVfsOpsPacket, isVfsPacketKind, isVfsRecordPacket,
   vfsPacketRelayLane,
   type VfsHavePacket, type VfsOpsPacket, type VfsPacket,
 } from '../src/browser/vfs/wire';
 import { VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from '../src/browser/vfs/pacing';
-import { VfsUnauthorizedError, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from '../src/browser/vfs/engine';
+import { VfsUnauthorizedError, type VfsAcceptOpsResult, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from '../src/browser/vfs/engine';
 import {
+  VFS_DISABLED_MESSAGE,
   VFS_RPC_DEFAULT_TIMEOUT_MS,
+  VFS_RPC_MAX_MUTATION_TTL_MS,
+  VFS_RPC_MIN_MUTATION_TTL_MS,
   VFS_RPC_STALE_MAX_AGE_MS,
   VfsRpcTimeoutError,
   awaitVfsRpcReply,
@@ -82,6 +92,7 @@ import {
   isVfsRpcOutboxItem,
   parseVfsOutboxItem,
   sweepStaleVfsRpcReplies,
+  vfsDisabledReply,
   writeVfsRpcMutation,
   writeVfsRpcQuery,
   writeVfsRpcReply,
@@ -92,6 +103,124 @@ import {
   type VfsRpcReply,
 } from './vfs-rpc';
 import { openBridgeVfsRuntime, type BridgeVfsRuntime, type OpenBridgeVfsRuntimeOptions } from './vfs-runtime';
+
+/** Single default toggle for Room VFS across CLI, runners, MCP, prompts, and confinement (opt-in for now via MESHROOMS_VFS=1 or --vfs). */
+export const DEFAULT_VFS_ENABLED = false;
+/** Durable per-room / per-agent-home VFS enable/disable config file (`{ "vfsEnabled": boolean }`). */
+export const VFS_CONFIG_FILE = 'vfs-config.json';
+
+/**
+ * The Room VFS is opt-in for now: a runner opens it only with `MESHROOMS_VFS=1` in its environment
+ * (or explicit `--vfs` / persisted `vfs-config.json`). Preserves `9e48945` strict `'1'` check.
+ */
+export const vfsOptedIn = (env: Record<string, string | undefined> = process.env): boolean =>
+  env.MESHROOMS_VFS === '1';
+
+/** Parses explicit `MESHROOMS_VFS` env values (`1` -> true, `0/false/off/no` -> false, else undefined). */
+export function parseVfsEnv(env: Record<string, string | undefined> = process.env): boolean | undefined {
+  if (env.MESHROOMS_VFS === '1') return true;
+  const raw = env.MESHROOMS_VFS?.trim().toLowerCase();
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false;
+  return undefined;
+}
+
+/** Explicit operator off switch (`MESHROOMS_VFS=0|false|off|no`). */
+export function isVfsDisabledByEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return parseVfsEnv(env) === false;
+}
+
+/** Reads persisted `{ vfsEnabled: boolean }` from a room folder or agent home folder (`vfs-config.json`). */
+export function readVfsConfig(dir: string | undefined): { vfsEnabled: boolean } | undefined {
+  if (!dir) return undefined;
+  const raw = readJson<{ vfsEnabled?: unknown } | undefined>(join(dir, VFS_CONFIG_FILE), undefined);
+  return typeof raw?.vfsEnabled === 'boolean' ? { vfsEnabled: raw.vfsEnabled } : undefined;
+}
+
+/** Persists `{ vfsEnabled: boolean }` durably (`0o600`, atomic rename) in a room folder or agent home folder. */
+export function writeVfsConfig(dir: string, vfsEnabled: boolean): void {
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  replaceFile(join(dir, VFS_CONFIG_FILE), JSON.stringify({ vfsEnabled }));
+}
+
+/**
+ * Reads Room VFS status from a fresh `runner-alive.json` proof if a live runner published it.
+ * Returns `undefined` when no fresh live runner proof exists. When a fresh live proof exists:
+ * - `{ vfs: true }` or `{ vfsEnabled: true }` -> `true`
+ * - `{ vfs: false }`, `{ vfsEnabled: false }`, or `{}` (live opt-in runner without VFS) -> `false`
+ */
+export function readRunnerVfsEnabled(roomDir: string | undefined, now = Date.now()): boolean | undefined {
+  if (!roomDir) return undefined;
+  const proof = readJson<{ pid?: unknown; at?: unknown; loopAt?: unknown; vfs?: unknown; vfsEnabled?: unknown } | undefined>(
+    join(roomDir, RUNNER_ALIVE),
+    undefined,
+  );
+  if (!proof || typeof proof.at !== 'number') return undefined;
+  if (now - proof.at > RUNNER_STALE_MS) return undefined;
+  if (processGone(proof.pid)) return undefined;
+  if (proof.vfsEnabled === true || proof.vfs === true) return true;
+  if (proof.vfsEnabled === false || proof.vfs === false) return false;
+  return false;
+}
+
+/**
+ * Resolves effective Room VFS enablement with strict precedence:
+ * 1. Explicit CLI flag (`--no-vfs` -> false, `--vfs` -> true)
+ * 2. Explicit env (`MESHROOMS_VFS=0|1`)
+ * 3. Live runner proof (`runner-alive.json` `vfsEnabled`, when `checkRunnerProof` is true)
+ * 4. Persisted room folder config (`<roomDir>/vfs-config.json`)
+ * 5. Persisted agent/person home config (`<agentHome>/vfs-config.json`)
+ * 6. `DEFAULT_VFS_ENABLED`
+ */
+export function resolveVfsEnabled(options: {
+  explicit?: boolean;
+  env?: Record<string, string | undefined>;
+  roomDir?: string;
+  agentHome?: string;
+  checkRunnerProof?: boolean;
+  now?: number;
+} = {}): boolean {
+  if (options.explicit !== undefined) return options.explicit;
+  const envVal = parseVfsEnv(options.env ?? process.env);
+  if (envVal !== undefined) return envVal;
+  if (options.checkRunnerProof) {
+    const liveVal = readRunnerVfsEnabled(options.roomDir, options.now);
+    if (liveVal !== undefined) return liveVal;
+  }
+  const roomCfg = readVfsConfig(options.roomDir);
+  if (roomCfg !== undefined) return roomCfg.vfsEnabled;
+  const homeDir = options.agentHome ?? (options.roomDir ? dirname(dirname(options.roomDir)) : undefined);
+  const homeCfg = readVfsConfig(homeDir);
+  if (homeCfg !== undefined) return homeCfg.vfsEnabled;
+  return DEFAULT_VFS_ENABLED;
+}
+
+/** Checks whether Room VFS is effectively enabled for an agent targeting its runner (fails closed if either env/config OR the live runner disables VFS). */
+export function isVfsEnabledForAgent(
+  agent: Pick<BrowserAgent, 'stateless' | 'dir' | 'agentHome'>,
+  env: Record<string, string | undefined> = process.env,
+  now = Date.now(),
+): boolean {
+  if (agent.stateless) return false;
+  // If a live runner explicitly published `vfsEnabled: false`, never wait on an absent VFS runtime even if env differs.
+  if (readRunnerVfsEnabled(agent.dir, now) === false) return false;
+  return resolveVfsEnabled({
+    env,
+    roomDir: agent.dir || undefined,
+    agentHome: agent.agentHome || undefined,
+    checkRunnerProof: true,
+    now,
+  });
+}
+
+/** Structured error thrown immediately (<5 ms) when VFS is disabled for a runner/room. */
+export function vfsDisabledError(): Error & { ok: false; code: 'VFS_DISABLED'; status: 403 } {
+  return Object.assign(new Error(VFS_DISABLED_MESSAGE), {
+    ok: false as const,
+    code: 'VFS_DISABLED' as const,
+    status: 403 as const,
+  });
+}
 
 export type AgentIdentity = {
   id: string;
@@ -279,6 +408,7 @@ function emptyMemoryRoomState(): MemoryRoomState {
  * and nothing is created or written on local disk.
  */
 export class BrowserAgent {
+  readonly agentHome: string;
   readonly dir: string;
   readonly person: boolean;
   readonly stateless: boolean;
@@ -295,6 +425,7 @@ export class BrowserAgent {
     this.stateless = !!options.stateless;
     this.secret = options.stateless;
     this.hostPin = options.hostPin ?? options.stateless?.hostPin;
+    this.agentHome = this.stateless ? '' : resolve(dataDir);
     this.dir = this.stateless ? '' : resolve(dataDir, 'browser-agents', roomId);
     this.person = !!options.person;
     this.identityFile = this.stateless ? '' : options.person ? resolve(options.person.identityFile) : join(this.dir, 'identity.json');
@@ -612,7 +743,7 @@ export class BrowserAgent {
       ? c as ListenCursor
       : undefined;
   }
-  saveListenCursor(cursor: ListenCursor, expected?: string, options: { monotonic?: boolean } = {}) {
+  saveListenCursor(cursor: ListenCursor, expected?: string, options: { monotonic?: boolean; allowVfsClamp?: boolean } = {}) {
     if (this.mem) {
       const current = this.listenCursor();
       if (expected !== undefined && JSON.stringify(current ?? null) !== expected) return false;
@@ -640,9 +771,11 @@ export class BrowserAgent {
             if (curIdx >= 0 && (nextIdx < 0 || curIdx > nextIdx)) after = current.after;
           }
         }
-        const vfsAfter = current.vfsAfter !== undefined || cursor.vfsAfter !== undefined
-          ? Math.max(current.vfsAfter ?? 0, cursor.vfsAfter ?? 0)
-          : undefined;
+        const vfsAfter = options.allowVfsClamp && cursor.vfsAfter !== undefined
+          ? cursor.vfsAfter
+          : (current.vfsAfter !== undefined || cursor.vfsAfter !== undefined
+            ? Math.max(current.vfsAfter ?? 0, cursor.vfsAfter ?? 0)
+            : undefined);
         next = {
           ...(after !== undefined ? { after } : {}),
           boardAfter: Math.max(curBoard, cursor.boardAfter),
@@ -1119,6 +1252,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     vfsEnabled?: boolean;
     /** Extra options forwarded to `openBridgeVfsRuntime` when `runBridge` owns the VFS runtime. */
     vfsOptions?: Partial<OpenBridgeVfsRuntimeOptions>;
+    /** Optional factory override for `openBridgeVfsRuntime` (primarily for deterministic failure/shutdown tests). */
+    openVfsRuntime?: typeof openBridgeVfsRuntime;
+    /** Base exponential backoff delay on VFS runtime open failure (default 2,000 ms, capped at 60,000 ms; F4). */
+    vfsOpenBackoffBaseMs?: number;
+    /** Bounded shutdown deadline for `BridgeVfsRuntime.close()` in `retireAll` (default 5,000 ms; F4). */
+    vfsCloseDeadlineMs?: number;
     vfsRelayBudget?: VfsRelayBudget;
     vfsSyncTracker?: VfsSyncTracker;
     onVfsTransportReady?: (transport: BridgeVfsTransport) => void;
@@ -1160,8 +1299,6 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** When this runner first tried to connect to each device session (`device:session`): see CONNECTING_POLL_MS. */
   const firstOffer = new Map<string, number>();
   const idlePollEvery = Math.max(1, options.idlePollEvery ?? IDLE_POLL_EVERY);
-  /** Whether this runner opens the Room VFS: opt-in for now (vfsOptedIn), or as the caller says. */
-  const vfsOn = options.vfsEnabled ?? (options.vfs !== undefined || vfsOptedIn());
   let iceServers: RTCIceServer[] = []; let iceKey = '[]';
   let verifiedRoster: SignedRoster | undefined;
   /** Highest version of a HOST-SIGNED roster this loop verified. Never raised from envelope metadata. */
@@ -1205,8 +1342,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const readReactionOps = () => readJsonStrict<ReactionPacket[]>(join(agent.dir, 'reactions.json'), []);
   const readRetractOps = () => readJsonStrict<RetractPacket[]>(join(agent.dir, 'retractions.json'), []);
   const authorSeqFile = join(agent.dir, 'author-seq.json');
-  const readAuthorSeq = () => readJson<{ seq?: number }>(authorSeqFile, {}).seq ?? 0;
-  const saveAuthorSeq = (seq: number) => { if (seq > readAuthorSeq()) writeJson(authorSeqFile, { seq }); };
+  const readAuthorSeq = () => (agent.stateless || !agent.dir) ? 0 : (readJson<{ seq?: number }>(authorSeqFile, {}).seq ?? 0);
+  const saveAuthorSeq = (seq: number) => { if (agent.stateless || !agent.dir) return; if (seq > readAuthorSeq()) writeJson(authorSeqFile, { seq }); };
   const historyServeLimiter = new PeerRateLimiter(now, HISTORY_SERVE_PER_MINUTE, HISTORY_SERVE_BURST);
   const historyAcceptLimiter = new PeerRateLimiter(now, HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ACCEPT_ENTRIES_BURST);
   const historyRounds = new Map<string, number>();
@@ -1216,17 +1353,44 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const historyInFlight = new Map<string, { sentAt: number; expectReply: boolean; timeouts: number }>();
   const relayHistorySynced = new Map<string, number>();
   const relayResync = new Map<string, Resync>();
+  const vfsEnabled = !agent.stateless && (
+    options.vfs !== undefined
+      ? options.vfsEnabled !== false
+      : resolveVfsEnabled({
+          explicit: options.vfsEnabled,
+          roomDir: agent.dir || undefined,
+          agentHome: agent.agentHome || undefined,
+        })
+  );
+  const vfsOpenBackoffBaseMs = Math.max(10, options.vfsOpenBackoffBaseMs ?? 2_000);
+  const VFS_OPEN_BACKOFF_MAX_MS = 60_000;
+  const vfsCloseDeadlineMs = Math.max(20, options.vfsCloseDeadlineMs ?? 5_000);
   let vfsEngine: VfsRoomEngine | undefined = options.vfs;
   let ownedVfsRuntime: BridgeVfsRuntime | undefined;
   let openingVfsRuntime: Promise<void> | undefined;
-  const vfsGrantedDevices = new Set<string>();
-  const vfsRotatedRevokedIds = new Set<string>();
+  let vfsOpenFailures = 0;
+  let vfsNextOpenAttemptAt = 0;
   const vfsRelayBudget = options.vfsRelayBudget ?? new VfsRelayBudget({ now });
   const vfsSyncTracker = options.vfsSyncTracker ?? new VfsSyncTracker({ now });
-  const vfsServeLimiter = new PeerRateLimiter(now, 60, 24);
+  // B1: Cost-weighted `vfs-have` serve rate limiter + bounded concurrency (mirrors `src/browser/peers.ts`).
+  const VFS_SERVE_MAX_CONCURRENT = 4;
+  const vfsServeLimiter = new VfsServeCostLimiter(now, VFS_SERVE_UNITS_PER_MINUTE, VFS_SERVE_BURST_UNITS);
+  const vfsServeInFlight = new Set<string>();
+  // R2-B1: Track peers to whom we sent an outbound `vfs-have` (60s TTL) so ONLY solicited `vfs-ops`
+  // pages enter catch-up mode; unsolicited `vfs-ops` pages always run strict live validation.
+  const VFS_PENDING_HAVE_TTL_MS = 60_000;
+  const VFS_REJECTED_RETRY_MS = 5_000;
+  const vfsPendingHavePeers = new Map<string, number>();
+  // R2-B4: Track multi-page sync cycles that had any rejected/deferred record so `more: false` never stamps synced.
+  const vfsSyncCycleIncomplete = new Set<string>();
   const vfsRelayQueue: Array<{ packet: VfsPacket; targetIds?: readonly string[] }> = [];
   const VFS_RELAY_QUEUE_MAX = 128;
   const VFS_RELAY_RETRY_MS = 15_000;
+  // M1: Bounded exponential retry deadlines for paused relay-only peers (30s -> 60s -> 120s + jitter).
+  const VFS_PAUSED_RETRY_BASE_MS = 30_000;
+  const VFS_PAUSED_RETRY_MAX_MS = 120_000;
+  const relayVfsPausedRetryAt = new Map<string, number>();
+  const relayVfsPauseCount = new Map<string, number>();
   let vfsRelayTimer: ReturnType<typeof setTimeout> | undefined;
   let vfsOutboxWatcher: FSWatcher | undefined;
   let vfsOutboxDebounce: ReturnType<typeof setTimeout> | undefined;
@@ -1421,9 +1585,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       && (!filter || filter.has(entry.id))
       && !hasLiveWebRtc(entry.id));
   };
-  const scheduleVfsRelayDrain = (wireBytes: number, budgetLane: VfsRelayBudgetLane) => {
+  const scheduleVfsRelayDrain = (wireBytes: number, budgetLane: VfsRelayBudgetLane, recipientCount = 1) => {
     if (vfsRelayTimer || !vfsRelayQueue.length) return;
-    const wait = vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane);
+    const wait = vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane, { recipientCount });
     if (!Number.isFinite(wait)) return;
     const delay = Math.max(25, Math.min(30_000, Math.ceil(wait)));
     vfsRelayTimer = setTimeout(() => {
@@ -1443,14 +1607,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const lane = vfsPacketRelayLane(head.packet);
       const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
       const wireBytes = utf8Bytes(JSON.stringify(head.packet)).byteLength;
-      if (!Number.isFinite(vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane))) {
+      if (!Number.isFinite(vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane, { recipientCount: recipients.length }))) {
         vfsRelayQueue.shift();
         continue;
       }
       if (sendVfsViaRelay(head.packet, head.targetIds, true)) {
         vfsRelayQueue.shift();
       } else {
-        scheduleVfsRelayDrain(wireBytes, budgetLane);
+        scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
         break;
       }
     }
@@ -1466,14 +1630,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (!bypassQueue && vfsRelayQueue.length > 0) {
       if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
       vfsRelayQueue.push({ packet, targetIds });
-      scheduleVfsRelayDrain(wireBytes, budgetLane);
+      scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
       return false;
     }
-    if (!vfsRelayBudget.consume(wireBytes, now(), budgetLane)) {
+    if (!vfsRelayBudget.consume(wireBytes, now(), budgetLane, { recipientCount: recipients.length })) {
       if (!bypassQueue) {
         if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
         vfsRelayQueue.push({ packet, targetIds });
-        scheduleVfsRelayDrain(wireBytes, budgetLane);
+        scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
       }
       return false;
     }
@@ -1498,38 +1662,73 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return false;
     }
   };
+  const canDeliverVfsToPeer = (peerId: string): boolean => {
+    const active = peers.get(peerId);
+    if (active && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') return true;
+    return !!(
+      relayClient?.isConnected()
+      && verifiedRoster?.body.devices.some(d => d.id === peerId)
+      && status?.devices?.some(d => d.id === peerId && d.session)
+    );
+  };
   const sendVfsPacketsToPeer = (peerId: string, packets: readonly VfsPacket[], peer?: Peer): boolean => {
     if (!packets.length) return false;
     const active = peer ?? peers.get(peerId);
     if (active?.queue && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') {
       return active.queue.push(packets.map(p => JSON.stringify(p)));
     }
-    if (relayClient?.isConnected() && verifiedRoster?.body.devices.some(d => d.id === peerId)) {
-      for (const packet of packets) sendVfsViaRelay(packet, [peerId]);
+    if (active && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') {
+      for (const packet of packets) {
+        try { active.channel.send(JSON.stringify(packet)); } catch { return false; }
+      }
       return true;
+    }
+    if (relayClient?.isConnected() && verifiedRoster?.body.devices.some(d => d.id === peerId)) {
+      let acceptedAll = true;
+      for (const packet of packets) {
+        const queuedBefore = vfsRelayQueue.length;
+        const sentNow = sendVfsViaRelay(packet, [peerId]);
+        if (!sentNow && vfsRelayQueue.length <= queuedBefore) acceptedAll = false;
+      }
+      return acceptedAll;
     }
     return false;
   };
-  const sendVfsPackets = (packets: readonly VfsPacket[], targetIds?: readonly string[]) => {
-    if (!packets.length) return;
+  const sendVfsPackets = (packets: readonly VfsPacket[], targetIds?: readonly string[]): boolean => {
+    if (!packets.length) return false;
     const filter = targetIds ? new Set(targetIds) : undefined;
     const encoded = packets.map(p => JSON.stringify(p));
+    let deliveredAny = false;
     for (const [id, peer] of peers) {
       if (filter && !filter.has(id)) continue;
       if (hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
         if (peer.queue) {
-          peer.queue.push(encoded);
+          if (peer.queue.push(encoded)) deliveredAny = true;
         } else {
+          let allOk = true;
           for (const frame of encoded) {
-            try { peer.channel.send(frame); } catch { break; }
+            try { peer.channel.send(frame); } catch { allOk = false; break; }
           }
+          if (allOk) deliveredAny = true;
         }
       }
     }
-    for (const packet of packets) sendVfsViaRelay(packet, targetIds);
+    let relayAllAccepted = true;
+    let relayAttempted = false;
+    for (const packet of packets) {
+      const recipients = relayRecipients(targetIds);
+      if (recipients.length > 0 && relayClient?.isConnected()) {
+        relayAttempted = true;
+        const queuedBefore = vfsRelayQueue.length;
+        const sentNow = sendVfsViaRelay(packet, targetIds);
+        if (!sentNow && vfsRelayQueue.length <= queuedBefore) relayAllAccepted = false;
+      }
+    }
+    if (relayAttempted && relayAllAccepted) deliveredAny = true;
     if (vfsEngine && packets.some(p => p.kind === 'vfs-record')) {
       void vfsEngine.getFrontierHash().then(h => vfsSyncTracker.notifyFrontierChanged(h)).catch(() => {});
     }
+    return deliveredAny;
   };
   const sendViaRelay = (packet: unknown, lane: RelayLane, targetIds?: readonly string[]) => {
     if (packet && typeof packet === 'object' && !Array.isArray(packet) && isVfsPacketKind((packet as { kind?: unknown }).kind)) {
@@ -1612,10 +1811,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (kept.length !== ops.length) writeJson(join(agent.dir, 'reactions.json'), kept);
   });
   // A runner that stopped between saving the log and the messages is finished here.
-  try { retractions.apply(); } catch (error) { log(`retractions: ${error instanceof Error ? error.message : String(error)}`); }
+  if (!agent.stateless && agent.dir) {
+    try { retractions.apply(); } catch (error) { log(`retractions: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   /** `attachment` asks for a file by writing wants/<sha256>; the bridge fetches only what an agent asked for or sent. */
   let wanted = new Set<string>();
   const fetchWanted = () => {
+    if (agent.stateless || !agent.dir) return;
     const refs = referenced(); wanted = new Set(readdirSync(join(agent.dir, 'wants')).filter(sha => refs.has(sha)));
     transfers.keep(sha => wanted.has(sha));
     for (const sha of wanted) transfers.want(refs.get(sha)!);
@@ -1625,6 +1827,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** Keep the files of the newest messages up to the room cap, as browsers do; recent files are left for `send` and `attachment`. */
   const prune = () => {
+    if (agent.stateless || !agent.dir) return;
     let held: Stored[];
     try { held = readMessages(); } catch (error) { log(`prune: ${error instanceof Error ? error.message : String(error)}`); return; }
     const keep = retainedFiles(held.map(m => m.packet.body.attachments), undefined, undefined, held.map(m => m.packet.body.memberId));
@@ -1640,6 +1843,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let shownStatus = '';
   /** Rewrites the person's status file only when what it says changed, so the local API's feed hears of real changes. */
   const keepStatus = (next: RoomStatus) => {
+    if (agent.stateless || !agent.dir) return;
     const open = [...peers].filter(([id, p]) => p.channel?.readyState === 'open' && next.devices?.some(d => d.id === id)).map(([id]) => id);
     const text = JSON.stringify(personStatusOf(next, open, Object.fromEntries([...heard].filter(([id]) => open.includes(id)))));
     if (text === shownStatus) return;
@@ -1666,13 +1870,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * gone; whether its loop still comes round is `loopAt`.
    */
   const prove = () => {
+    if (agent.stateless || !agent.dir) return;
     try {
-      writeJson(join(agent.dir, RUNNER_ALIVE), { pid: process.pid, at: Date.now(), startedAt, loopAt, ...(polledAt ? { polledAt } : {}),
+      writeJson(join(agent.dir, RUNNER_ALIVE), { pid: process.pid, at: Date.now(), startedAt, loopAt, vfsEnabled, ...(vfsEnabled ? { vfs: true } : {}), ...(polledAt ? { polledAt } : {}),
         ...(failingSince ? { failingSince, failure, ...(failureStatus !== undefined ? { failureStatus } : {}) } : {}),
         ...(upgradeRequired ? { upgradeRequired: true } : {}), ...(syncedAt ? { syncedAt } : {}),
         ...(removedSince ? { removedSince } : {}),
-        // The Room VFS is on in this runner (opt-in): the vfs-* commands refuse at once when it isn't.
-        ...(vfsOn ? { vfs: true } : {}),
         // What waits for the relay and what was given up, so `doctor` and soak tests can see the queue never fills.
         ...(relayClient ? { relayQueue: { ...relayClient.queueStats(), abandoned: relayClient.abandonedCursors } } : {}) });
     } catch { /* Written again next second. */ }
@@ -1910,12 +2113,29 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const resyncDue = (peer: Peer) => { if (peer.queue && peer.resync.due(peer.queue)) sendState(peer); };
   /** Packets waiting for the serialized handler are bounded (SEC-6); peers that lost some are asked for their state again. */
   const gate = new IncomingGate();
+  /** Verifies that `deviceId` matches SHA-256(raw P-256 sign public key) before trusting `formerDevices` (R2-M4). */
+  const deviceIdMatchesPublicKey = (deviceId: string, publicKey: string): boolean => {
+    if (!deviceId || !publicKey) return false;
+    try {
+      const derived = createHash('sha256').update(Buffer.from(publicKey, 'base64')).digest('hex');
+      return derived === deviceId.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
   const vfsSignerLookup = (fromRelay: boolean): VfsSignerLookup => {
     const roleOf = (memberId: string, former?: { role?: 'human' | 'agent' }): 'human' | 'agent' => {
       const m = status?.members?.find(member => member.id === memberId);
       if (m?.role === 'agent' || m?.role === 'human') return m.role;
       if (former?.role === 'agent' || former?.role === 'human') return former.role;
-      return 'human';
+      // R2-M4: Least privilege — unknown/missing roles ALWAYS default to 'agent', never 'human'.
+      return 'agent';
+    };
+    const verifiedFormerOf = (deviceId: string) => {
+      const former = status?.formerDevices?.find(d => d.id === deviceId);
+      if (!former) return undefined;
+      if (!deviceIdMatchesPublicKey(former.id, former.publicKey)) return undefined;
+      return former;
     };
     return (deviceId: string): VfsSignerInfo | undefined => {
       if (verifiedRoster) {
@@ -1931,9 +2151,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         }
         const removed = verifiedRoster.body.removed.find(r => r.id === deviceId);
         if (removed?.revoked) {
-          return { deviceId: removed.id, memberId: '', signPublicKey: '', role: 'human', revoked: true };
+          // H1 + R2-M4: Retain the revoked device's verified historical signing key & memberId ONLY when
+          // `former.id === sha256(former.publicKey)`, defaulting unknown roles to 'agent'.
+          const former = verifiedFormerOf(deviceId);
+          const formerRole = former ? roleOf(former.memberId, former as { role?: 'human' | 'agent' }) : 'agent';
+          return {
+            deviceId: removed.id,
+            memberId: former?.memberId ?? '',
+            signPublicKey: former?.publicKey ?? '',
+            role: formerRole,
+            revoked: true,
+          };
         }
-        const former = status?.formerDevices?.find(d => d.id === deviceId);
+        const former = verifiedFormerOf(deviceId);
         if (former) {
           return {
             deviceId: former.id,
@@ -1956,7 +2186,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           revoked: false,
         };
       }
-      const former = status?.formerDevices?.find(d => d.id === deviceId);
+      const former = verifiedFormerOf(deviceId);
       if (former) {
         return {
           deviceId: former.id,
@@ -1978,9 +2208,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const isWebRtc = !!(active?.queue && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
     const sent = sendVfsPacketsToPeer(peerId, [have], active);
     if (!sent) return false;
-    vfsSyncTracker.markHaveSent(peerId, have.frontierHash, now());
-    if (!isWebRtc) relayVfsSynced.set(peerId, now());
+    const sentAt = now();
+    if (cursor === undefined) vfsSyncCycleIncomplete.delete(peerId);
+    vfsPendingHavePeers.set(peerId, sentAt);
+    vfsSyncTracker.markHaveSent(peerId, have.frontierHash, sentAt);
+    if (!isWebRtc) relayVfsSynced.set(peerId, sentAt);
     return true;
+  };
+  const nextPausedRetryDelayMs = (peerId: string, pauseCount: number): number => {
+    const base = Math.min(VFS_PAUSED_RETRY_MAX_MS, VFS_PAUSED_RETRY_BASE_MS * (2 ** Math.min(2, pauseCount)));
+    const hashByte = Number.parseInt(peerId.slice(0, 2), 16);
+    const jitterRatio = Number.isFinite(hashByte) ? (hashByte / 255) * 0.25 : 0.125;
+    return Math.min(VFS_PAUSED_RETRY_MAX_MS, Math.round(base * (1 + jitterRatio)));
   };
   const syncVfsViaRelay = () => {
     if (!vfsEngine || !relayClient?.isConnected() || !verifiedRoster) return;
@@ -1989,6 +2228,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (entry.id === identity.id || hasLiveWebRtc(entry.id)) continue;
       if (!status?.devices?.some(d => d.id === entry.id && d.session)) {
         relayVfsSynced.delete(entry.id);
+        relayVfsPausedRetryAt.delete(entry.id);
+        relayVfsPauseCount.delete(entry.id);
         vfsSyncTracker.removePeer(entry.id);
         continue;
       }
@@ -2001,6 +2242,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (!vfsEngine) return;
     if (peerId !== undefined) {
       vfsSyncTracker.resetPeer(peerId);
+      relayVfsPausedRetryAt.delete(peerId);
+      relayVfsPauseCount.delete(peerId);
       await sendVfsHave(peerId, peers.get(peerId), undefined, true);
       return;
     }
@@ -2015,6 +2258,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     for (const id of targets) {
       vfsSyncTracker.resetPeer(id);
+      relayVfsPausedRetryAt.delete(id);
+      relayVfsPauseCount.delete(id);
       await sendVfsHave(id, peers.get(id), undefined, true);
     }
   };
@@ -2034,14 +2279,35 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     for (const peerId of reachable) {
       const state = vfsSyncTracker.getPeerState(peerId);
-      if (state && !state.paused && !state.inFlight && state.nextRetryAt > 0 && at >= state.nextRetryAt) {
+      if (!state) continue;
+      if (state.paused || !Number.isFinite(state.nextRetryAt)) {
+        // M1: Never leave a reachable relay-only peer permanently stuck at `nextRetryAt = Infinity`.
+        if (!hasLiveWebRtc(peerId)) {
+          let retryAt = relayVfsPausedRetryAt.get(peerId);
+          if (retryAt === undefined) {
+            const count = relayVfsPauseCount.get(peerId) ?? 0;
+            retryAt = at + nextPausedRetryDelayMs(peerId, count);
+            relayVfsPausedRetryAt.set(peerId, retryAt);
+            relayVfsPauseCount.set(peerId, count + 1);
+          }
+          if (at >= retryAt) {
+            relayVfsPausedRetryAt.delete(peerId);
+            const savedCursor = state.cursor;
+            vfsSyncTracker.resetPeer(peerId);
+            void sendVfsHave(peerId, peers.get(peerId), savedCursor, false).catch(() => {});
+          }
+        }
+        continue;
+      }
+      if (!state.inFlight && state.nextRetryAt > 0 && at >= state.nextRetryAt) {
         void sendVfsHave(peerId, peers.get(peerId), state.cursor, false).catch(() => {});
       }
     }
   };
+  /** Answers an inbound `vfs-have` probe outside `transaction` with cost-based rate limiting (B1). */
   const serveVfsHave = async (peerId: string, have: VfsHavePacket, peer?: Peer) => {
     if (!vfsEngine) return;
-    if (!vfsServeLimiter.take(peerId)) {
+    if (!vfsServeLimiter.admit(peerId, 1)) {
       if (vfsServeLimiter.report(peerId)) log(`over vfs-have quota: dropping vfs requests from ${peerId.slice(0, 8)}`);
       if (vfsServeLimiter.maySendRetryHint(peerId)) {
         const retryOps: VfsOpsPacket = {
@@ -2051,7 +2317,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           deviceId: identity.id,
           records: [],
           more: false,
-          retryAfterMs: vfsServeLimiter.retryAfterMs(peerId),
+          retryAfterMs: vfsServeLimiter.retryAfterMs(peerId, 1),
         };
         sendVfsPacketsToPeer(peerId, [retryOps], peer);
       }
@@ -2059,10 +2325,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     const selfFrontier = await vfsEngine.getFrontierHash();
     const { matched } = vfsSyncTracker.recordRemoteHave(peerId, have.frontierHash, selfFrontier);
-    const { keyPackets, opsPages } = await vfsEngine.handleHave(have);
+    if (matched) {
+      relayVfsPausedRetryAt.delete(peerId);
+      relayVfsPauseCount.delete(peerId);
+    }
+    const handleRes = await vfsEngine.handleHave(have);
+    const { keyPackets, opsPages } = handleRes;
+    const scannedRecords = (handleRes as { scannedRecords?: number }).scannedRecords ?? 0;
     const outbound: VfsPacket[] = [];
+    let pendingGrantTarget: { deviceId: string; epoch: number; encVersion: number } | undefined;
     // If an admitted human peer holds newer epochs whose original broadcast wrap excluded `peerId`
-    // (e.g. a newcomer admitted after Epoch 1 bootstrap), mint a delegated key grant on demand.
+    // (e.g. a newcomer admitted after Epoch 1 bootstrap), mint multi-packet delegated key grants on demand (H4/R2-M6).
     if (agent.person && verifiedRoster && have.latestEpoch < vfsEngine.keyring.activeEpoch) {
       const activeEpoch = vfsEngine.keyring.activeEpoch;
       const hasActiveWrap = keyPackets.some(
@@ -2074,8 +2347,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const target = verifiedRoster.body.devices.find(d => d.id === peerId);
         if (target) {
           try {
-            outbound.push(await vfsEngine.createKeyGrant(target, verifiedRoster));
-            vfsGrantedDevices.add(peerId);
+            const grants = await buildKeyGrantPackets(vfsEngine.keyring, { recipient: target, roster: verifiedRoster });
+            outbound.push(...grants);
+            if (grants.length > 0) {
+              pendingGrantTarget = { deviceId: target.id, epoch: activeEpoch, encVersion: target.encVersion ?? 1 };
+            }
           } catch (error) {
             log(`vfs key grant (${peerId.slice(0, 8)}): ${error instanceof Error ? error.message : String(error)}`);
           }
@@ -2083,8 +2359,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
     }
     outbound.push(...keyPackets);
+    let servedRecords = 0;
     if (opsPages.length > 0) {
       outbound.push(opsPages[0]!);
+      servedRecords = opsPages[0]!.records.length;
     } else if (have.cursor !== undefined) {
       outbound.push({
         kind: 'vfs-ops',
@@ -2095,7 +2373,25 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         more: false,
       });
     }
-    if (outbound.length > 0) sendVfsPacketsToPeer(peerId, outbound, peer);
+    const responseBytes = outbound.reduce((sum, pkt) => sum + utf8Bytes(JSON.stringify(pkt)).byteLength, 0);
+    const extraCost = VfsServeCostLimiter.responseExtraCost(responseBytes, servedRecords, scannedRecords);
+    if (extraCost > 0) {
+      vfsServeLimiter.charge(peerId, extraCost);
+    }
+    if (outbound.length > 0) {
+      const delivered = sendVfsPacketsToPeer(peerId, outbound, peer);
+      // R2-M6: Only mark device granted AFTER the send actually succeeds!
+      if (delivered && pendingGrantTarget) {
+        const confirmGrant = (vfsEngine as unknown as {
+          confirmKeyGrantSent?: (deviceId: string, encVersion: number, epoch: number) => Promise<void> | void;
+        }).confirmKeyGrantSent;
+        if (typeof confirmGrant === 'function') {
+          await confirmGrant.call(vfsEngine, pendingGrantTarget.deviceId, pendingGrantTarget.encVersion, pendingGrantTarget.epoch);
+        } else {
+          vfsEngine.keyring.markDeviceGranted(pendingGrantTarget.deviceId, pendingGrantTarget.epoch, pendingGrantTarget.encVersion);
+        }
+      }
+    }
     if (!matched && opsPages.length === 0 && vfsSyncTracker.shouldSendHave(peerId, selfFrontier, now())) {
       await sendVfsHave(peerId, peer);
     }
@@ -2129,16 +2425,45 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
       const cost = Math.max(1, packet.records.length);
       if (!allowed(memberId, 'vfs-sync', id, cost)) return true;
-      const res = await vfsEngine.acceptOps(packet, vfsSignerLookup(fromRelay));
+      // R2-B1: Only treat `vfs-ops` as solicited catch-up if it answers an outbound `vfs-have`
+      // sent to `id` within the last 60s; unsolicited `vfs-ops` run strict live validation!
+      const atNow = now();
+      const pendingHaveAt = vfsPendingHavePeers.get(id);
+      const solicited = pendingHaveAt !== undefined && atNow - pendingHaveAt <= VFS_PENDING_HAVE_TTL_MS;
+      if (!packet.more || !solicited) {
+        vfsPendingHavePeers.delete(id);
+      }
+      const acceptOpsWithMode = vfsEngine.acceptOps as (
+        opsPacket: VfsOpsPacket,
+        signerLookup: VfsSignerLookup,
+        opts?: { catchUpMode?: boolean },
+      ) => Promise<VfsAcceptOpsResult>;
+      const res = await acceptOpsWithMode.call(vfsEngine, packet, vfsSignerLookup(fromRelay), { catchUpMode: solicited });
       const frontierHash = await vfsEngine.getFrontierHash();
       if (res.applied > 0 || res.buffered > 0) {
         vfsSyncTracker.notifyFrontierChanged(frontierHash);
       }
+      // R2-B1: Unsolicited `vfs-ops` pages NEVER advance `vfsSyncTracker` (only solicited replies do).
+      if (!solicited) {
+        if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
+          await sendVfsHave(id, peer);
+        }
+        return true;
+      }
+      // R2-B4: NEVER mark a peer sync cycle synced when ANY page in the cycle returned rejected or deferred records!
+      const hadIncomplete = res.rejected.length > 0 || ((res as { deferred?: number }).deferred ?? 0) > 0;
+      if (hadIncomplete) vfsSyncCycleIncomplete.add(id);
+      const cycleIncomplete = !packet.more && (vfsSyncCycleIncomplete.delete(id) || hadIncomplete);
       const decision = vfsSyncTracker.recordOpsReceived(id, {
         more: packet.more,
         nextCursor: packet.nextCursor,
+        ...(cycleIncomplete ? { retryAfterMs: VFS_REJECTED_RETRY_MS } : {}),
         currentFrontierHash: frontierHash,
       }, now());
+      if (decision.action !== 'paused') {
+        relayVfsPausedRetryAt.delete(id);
+        relayVfsPauseCount.delete(id);
+      }
       if (decision.action === 'continue') {
         await sendVfsHave(id, peer, decision.cursor);
       } else if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
@@ -2174,6 +2499,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const res = await vfsEngine.acceptKeyEpoch(packet, { roster: verifiedRoster });
         if (res.installed) {
           vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
           await sendVfsHave(id, peer);
         }
       } catch (err) {
@@ -2189,6 +2516,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const res = await vfsEngine.acceptKeyWrap(packet, { roster: verifiedRoster });
         if (res.installed) {
           vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
           await sendVfsHave(id, peer);
         }
       } catch (err) {
@@ -2204,6 +2533,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const installed = await vfsEngine.acceptKeyGrant(packet, { roster: verifiedRoster });
         if (installed.length > 0) {
           vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
           await sendVfsHave(id, peer);
         }
       } catch (err) {
@@ -2225,6 +2556,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     if (vfsEngine) {
       vfsSyncTracker.resetPeer(id);
+      relayVfsPausedRetryAt.delete(id);
+      relayVfsPauseCount.delete(id);
       void sendVfsHave(id, peer, undefined, true).catch(() => {});
     }
     if (historyRetryAt.has(id)) return;
@@ -2342,9 +2675,31 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const packetKind = packet && typeof packet === 'object' && !Array.isArray(packet)
       ? (packet as { kind?: unknown }).kind
       : undefined;
-    if (isVfsPacketKind(packetKind) && !vfsEngine) {
+    if (isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind)) {
       if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
       return;
+    }
+    // B1: Serve read-only `vfs-have` probes OUTSIDE `gate` (64-slot backlog) and `transaction`
+    // so anti-entropy scanning NEVER stalls chat, receipts, tasks, decisions, or history replication.
+    if (isVfsHavePacket(packet, agent.roomId)) {
+      if (!status?.memberId || packet.deviceId !== id) return;
+      const authorized = fromRelay
+        ? !!verifiedRoster?.body.devices.some(d => d.id === id)
+        : !!(peer && peers.get(id) === peer && status.devices?.some(d => d.id === id));
+      if (!authorized) return;
+      if (vfsServeInFlight.has(id) || vfsServeInFlight.size >= VFS_SERVE_MAX_CONCURRENT) {
+        if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      vfsServeInFlight.add(id);
+      return serveVfsHave(id, packet, peer)
+        .then(() => {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        })
+        .catch(error => log(`vfs-have (${id.slice(0, 8)}): ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => {
+          vfsServeInFlight.delete(id);
+        });
     }
     if (!gate.admit(id)) {
       if (Date.now() - droppedLogged > 60_000) { log(`incoming backlog full: dropping packets from ${id.slice(0, 8)}; will ask for its state again`); droppedLogged = Date.now(); }
@@ -2458,6 +2813,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const packetKind = packet && typeof packet === 'object' && !Array.isArray(packet)
       ? (packet as { kind?: unknown }).kind
       : undefined;
+    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind);
     const volatileVfs = isVfsPacketKind(packetKind) && (
       !vfsEngine
       || packetKind === 'vfs-have'
@@ -2465,7 +2821,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       || packetKind === 'vfs-block-chunk'
       || packetKind === 'vfs-block-have'
     );
-    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs) {
+    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs || unknownOuterKind) {
       if (!relaySeenVolatile.add(envelope.from, envelope.id)) return;
       handlePacket(envelope.from, packet, true, undefined, undefined, { cursor: envCursor });
       return;
@@ -2559,9 +2915,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     peers.set(device.id, peer);
     const tried = `${device.id}:${device.session}`;
     if (!firstOffer.has(tried)) { if (firstOffer.size >= 256) firstOffer.clear(); firstOffer.set(tried, peer.started); }
-    pc.onDataChannel?.subscribe(channel => channel.label === FILE_CHANNEL_LABEL
-      ? connectFileChannel(peer, device.id, channel)
-      : connectChannel(peer, device.id, channel));
+    pc.onDataChannel?.subscribe(channel => {
+      if (channel.label === PRIMARY_CHANNEL_LABEL) connectChannel(peer, device.id, channel);
+      else if (channel.label === FILE_CHANNEL_LABEL) connectFileChannel(peer, device.id, channel);
+      else { try { channel.close?.(); } catch { /* Already closed or unsupported in mock. */ } }
+    });
     pc.connectionStateChange?.subscribe(() => healthOf(peer));
     pc.iceConnectionStateChange?.subscribe(() => healthOf(peer));
     return peer;
@@ -2583,7 +2941,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       peers.delete(id); transfers.closed(id); heard.delete(id);
       if (wasLiveWebRtc || !relayClient?.isConnected()) {
         vfsSyncTracker.removePeer(id);
+        vfsPendingHavePeers.delete(id);
         relayVfsSynced.delete(id);
+        relayVfsPausedRetryAt.delete(id);
+        relayVfsPauseCount.delete(id);
       }
     }
     return closeConnection(id, peer);
@@ -2606,14 +2967,34 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     pendingChatRelayIds.clear();
     pendingVfsRelayIds.clear();
     vfsPrimaryQueued = 0;
+    vfsPendingHavePeers.clear();
     relayVfsSynced.clear();
+    relayVfsPausedRetryAt.clear();
+    relayVfsPauseCount.clear();
+    vfsServeInFlight.clear();
     if (relayClient) { relayClient.stop(); relayClient = undefined; }
     await within(Promise.allSettled([...peers].map(([id, peer]) => retire(id, peer))), deadlines.close);
     if (ownedVfsRuntime) {
       const rt = ownedVfsRuntime;
       ownedVfsRuntime = undefined;
       vfsEngine = undefined;
-      try { await rt.close(); } catch (error) { log(`vfs close: ${error instanceof Error ? error.message : String(error)}`); }
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      let closeTimedOut = false;
+      try {
+        await Promise.race([
+          rt.close(),
+          new Promise<void>(resolve => {
+            closeTimer = setTimeout(() => { closeTimedOut = true; resolve(); }, vfsCloseDeadlineMs);
+          }),
+        ]);
+        if (closeTimedOut) {
+          log(`vfs close did not finish within ${Math.round(vfsCloseDeadlineMs / 100) / 10} s; continuing shutdown`);
+        }
+      } catch (error) {
+        log(`vfs close: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        if (closeTimer !== undefined) clearTimeout(closeTimer);
+      }
     }
   };
   /**
@@ -2707,15 +3088,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** Opens the runner-owned persistent `BridgeVfsRuntime` once admission (`memberId`) is known. */
   const ensureVfsRuntime = async (next: RoomStatus) => {
-    if (vfsEngine || !vfsOn || !next.memberId) return;
+    // F4: Stateless runners have no reachable filesystem IPC outbox and must not open a VFS runtime.
+    if (vfsEngine || !vfsEnabled || agent.stateless || !agent.dir || !next.memberId) return;
     if (openingVfsRuntime) { await openingVfsRuntime; return; }
+    if (now() < vfsNextOpenAttemptAt) return;
     openingVfsRuntime = (async () => {
       try {
         const encPrivateKey = await agent.encPrivateKey();
         const isHost = agent.person && next.ownerId === next.memberId;
-        const rt = await openBridgeVfsRuntime({
-          roomDir: agent.stateless ? undefined : agent.dir,
-          useMemoryOnly: agent.stateless,
+        const openVfs = options.openVfsRuntime ?? openBridgeVfsRuntime;
+        const rt = await openVfs({
+          roomDir: agent.dir,
           roomId: agent.roomId,
           selfMemberId: next.memberId!,
           selfDeviceId: identity.id,
@@ -2731,6 +3114,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         });
         ownedVfsRuntime = rt;
         vfsEngine = rt.engine;
+        vfsOpenFailures = 0;
+        vfsNextOpenAttemptAt = 0;
         // Initiate VFS anti-entropy immediately on any already-open channels and connected relay.
         for (const [id, peer] of peers) {
           if (hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
@@ -2741,7 +3126,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         syncVfsViaRelay();
         scheduleVfsOutboxDrain();
       } catch (error) {
-        log(`vfs open: ${error instanceof Error ? error.message : String(error)}`);
+        const delay = Math.min(VFS_OPEN_BACKOFF_MAX_MS, vfsOpenBackoffBaseMs * (2 ** vfsOpenFailures));
+        vfsOpenFailures++;
+        vfsNextOpenAttemptAt = now() + delay;
+        log(`vfs open (retry in ${Math.round(delay / 1000)} s): ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         openingVfsRuntime = undefined;
       }
@@ -2750,7 +3138,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /**
    * Host-side automatic Epoch 1 bootstrap, revocation rotation, and admitted-human key grants:
-   * runs whenever the verified roster updates or the VFS runtime opens.
+   * runs whenever the verified roster updates or the VFS runtime opens, backed by persisted
+   * `keyring` sync state (`hasRotatedRevoked` / `needsKeyGrant`) and multi-packet grants (H4).
    */
   const ensureVfsEpochAndGrants = () => transaction(async () => {
     if (!vfsEngine || !verifiedRoster || !status?.memberId) return;
@@ -2759,24 +3148,21 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (vfsEngine.keyring.activeEpoch === 0 && isRosterHost) {
       try {
         const boot = await vfsEngine.bootstrapEpoch1(verifiedRoster);
-        vfsGrantedDevices.clear();
-        for (const d of verifiedRoster.body.devices) vfsGrantedDevices.add(d.id);
-        for (const r of verifiedRoster.body.removed) if (r.revoked) vfsRotatedRevokedIds.add(r.id);
         sendVfsPackets(boot.packets);
       } catch (error) {
         log(`vfs bootstrap epoch 1: ${error instanceof Error ? error.message : String(error)}`);
       }
       return;
     }
-    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster.
+    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster
+    //    (checked against persisted `keyring.hasRotatedRevoked` so restarts never mint duplicate epochs).
     if (vfsEngine.keyring.activeEpoch >= 1 && isRosterHost) {
-      const newlyRevoked = verifiedRoster.body.removed.filter(r => r.revoked && !vfsRotatedRevokedIds.has(r.id));
+      const newlyRevoked = verifiedRoster.body.removed.filter(
+        r => r.revoked && !vfsEngine!.keyring.hasRotatedRevoked(r.id),
+      );
       if (newlyRevoked.length > 0) {
         try {
           const rot = await vfsEngine.rotateEpoch(verifiedRoster);
-          for (const r of newlyRevoked) vfsRotatedRevokedIds.add(r.id);
-          vfsGrantedDevices.clear();
-          for (const d of verifiedRoster.body.devices) vfsGrantedDevices.add(d.id);
           sendVfsPackets(rot.packets);
           return;
         } catch (error) {
@@ -2784,14 +3170,30 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         }
       }
     }
-    // 3. Admitted humans (including host) grant keys to newly admitted devices not yet wrapped.
+    // 3. Admitted humans (including host) grant keys to reachable newly admitted devices (or upgraded encVersion)
+    //    using multi-packet `buildKeyGrantPackets` (`<= 18 KB`/packet), marking granted ONLY after send succeeds (H4 + R2-M6).
     if (vfsEngine.keyring.activeEpoch >= 1 && agent.person) {
+      const activeEpoch = vfsEngine.keyring.activeEpoch;
       for (const entry of verifiedRoster.body.devices) {
-        if (entry.id === identity.id || vfsGrantedDevices.has(entry.id)) continue;
+        if (entry.id === identity.id) continue;
+        if (!vfsEngine.keyring.needsKeyGrant(entry.id, entry.encVersion ?? 1, activeEpoch)) continue;
+        if (!canDeliverVfsToPeer(entry.id)) continue;
         try {
-          const grant = await vfsEngine.createKeyGrant(entry, verifiedRoster);
-          vfsGrantedDevices.add(entry.id);
-          sendVfsPackets([grant], [entry.id]);
+          const grants = await buildKeyGrantPackets(vfsEngine.keyring, { recipient: entry, roster: verifiedRoster });
+          if (grants.length === 0) continue;
+          const delivered = sendVfsPackets(grants, [entry.id]);
+          if (delivered) {
+            const confirmGrant = (vfsEngine as unknown as {
+              confirmKeyGrantSent?: (deviceId: string, encVersion: number, epoch: number) => Promise<void> | void;
+            }).confirmKeyGrantSent;
+            if (typeof confirmGrant === 'function') {
+              await confirmGrant.call(vfsEngine, entry.id, entry.encVersion ?? 1, activeEpoch);
+            } else {
+              vfsEngine.keyring.markDeviceGranted(entry.id, activeEpoch, entry.encVersion ?? 1);
+            }
+          } else {
+            log(`vfs grant (${entry.id.slice(0, 8)}): send did not succeed; will retry`);
+          }
         } catch (error) {
           log(`vfs grant (${entry.id.slice(0, 8)}): ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -2801,10 +3203,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /**
    * Processes ephemeral VFS RPC queries (`outbox/q-<id>.json`) and VFS mutations (`type: 'vfs-mutation'`)
    * inside the serialized room transaction, enforcing `mayAgentSpeak` floor gating and writing atomic
-   * `0o600` replies to `live/vfs-reply/<id>.json`.
+   * `0o600` replies to `live/vfs-reply/<id>.json`. When VFS is disabled, immediately refuses any stray
+   * VFS outbox items with `403 VFS_DISABLED` so callers never hang for 10 s.
    */
   const deliverVfsOutbox = () => transaction(async () => {
-    if (agent.stateless || !ownedVfsRuntime || !status?.memberId) return;
+    if (agent.stateless || !agent.dir || !status?.memberId) return;
+    if (!ownedVfsRuntime && vfsEnabled) return;
     const outbox = join(agent.dir, 'outbox');
     let outboxStat;
     try { outboxStat = lstatSync(outbox); } catch { return; }
@@ -2813,6 +3217,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     try { files = readdirSync(outbox).filter(f => f.endsWith('.json')).sort(); } catch { return; }
     for (const file of files) {
       const filePath = join(outbox, file);
+      let reqId = '';
+      let reqOp: string | undefined;
+      let isVfsItem = false;
       try {
         let st;
         try { st = lstatSync(filePath); } catch { continue; }
@@ -2831,7 +3238,51 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           }
           continue;
         }
-        const reqId = typeof raw.id === 'string' ? raw.id : '';
+        isVfsItem = true;
+        reqId = typeof raw.id === 'string' ? raw.id : '';
+        reqOp = typeof raw.op === 'string' ? raw.op : undefined;
+
+        if (!vfsEnabled || !ownedVfsRuntime) {
+          if (isValidVfsRpcId(reqId)) {
+            try { writeVfsRpcReply(agent.dir, reqId, vfsDisabledReply(reqId, reqOp)); } catch { /* Best effort. */ }
+          }
+          try { unlinkSync(filePath); } catch { /* Already removed. */ }
+          continue;
+        }
+
+        // F3: Enforce bounded mutation expiry (`expiresAt` or fallback age cutoff) so stale
+        // queued writes NEVER execute hours later when the runner returns.
+        if (raw.type === 'vfs-mutation') {
+          const nowMs = now();
+          const rawExpiresAt = (raw as { expiresAt?: unknown }).expiresAt;
+          const expiredByField = typeof rawExpiresAt === 'number' && Number.isFinite(rawExpiresAt) && nowMs > rawExpiresAt;
+          const expiredByAge = rawExpiresAt === undefined && nowMs - st.mtimeMs > VFS_RPC_MAX_MUTATION_TTL_MS;
+          if (expiredByField || expiredByAge) {
+            log(`vfs outbox ${file}: expired VFS mutation, removed`);
+            if (isValidVfsRpcId(reqId)) {
+              try {
+                writeVfsRpcReply(agent.dir, reqId, {
+                  ok: false,
+                  id: reqId,
+                  ...(reqOp ? { op: reqOp } : {}),
+                  status: 408,
+                  code: 'VFS_REQUEST_EXPIRED',
+                  error: `Queued VFS mutation ${reqId} expired before delivery. Retry with the same --request-id ${reqId} or re-read the document.`,
+                });
+              } catch (error) {
+                log(`vfs reply ${reqId.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`);
+              }
+            }
+            try { unlinkSync(filePath); } catch { /* Already removed. */ }
+            continue;
+          }
+        }
+
+        // F7: Guard `canWrite()` and view reads inside try/catch so a throwing floor check
+        // writes a clean error reply, unlinks the bad item, and NEVER breaks other outbox items.
+        let defaultFloorRefusal = 'Floor policy currently forbids agent VFS mutations.';
+        try { defaultFloorRefusal = speakRefusal(agent.view().floor); } catch { /* Safe fallback. */ }
+
         const reply: VfsRpcReply = await ownedVfsRuntime.handleRpcRequest(raw, {
           canWrite: (req: VfsMutationRpc) => {
             if (agent.person) return true;
@@ -2840,10 +3291,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
               ? { allowed: true }
               : { allowed: false, reason: speakRefusal(view.floor) };
           },
-          floorRefusal: speakRefusal(agent.view().floor),
+          floorRefusal: defaultFloorRefusal,
           actorMemberId: status.memberId,
           actorRole: agent.person ? 'human' : 'agent',
-          broadcast: packets => sendVfsPackets(packets),
+          broadcast: packets => { sendVfsPackets(packets); },
           onVfsChange: () => agent.recordVfsAction(),
         });
         if (isValidVfsRpcId(reqId)) {
@@ -2852,19 +3303,35 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         }
         try { unlinkSync(filePath); } catch { /* Already removed. */ }
       } catch (error) {
-        log(`vfs outbox ${file}: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        log(`vfs outbox ${file}: ${message}`);
+        if (isVfsItem) {
+          if (isValidVfsRpcId(reqId)) {
+            try {
+              writeVfsRpcReply(agent.dir, reqId, {
+                ok: false,
+                id: reqId,
+                ...(reqOp ? { op: reqOp } : {}),
+                status: 500,
+                code: 'VFS_INTERNAL_ERROR',
+                error: message,
+              });
+            } catch { /* Best effort. */ }
+          }
+          try { unlinkSync(filePath); } catch { /* Already removed. */ }
+        }
       }
     }
   });
   const scheduleVfsOutboxDrain = () => {
-    if (agent.stateless || vfsOutboxDebounce) return;
+    if (agent.stateless || !agent.dir || vfsOutboxDebounce) return;
     vfsOutboxDebounce = setTimeout(() => {
       vfsOutboxDebounce = undefined;
       void deliverVfsOutbox().catch(error => log(`vfs outbox: ${error instanceof Error ? error.message : String(error)}`));
     }, 10);
   };
   const startVfsOutboxWatcher = () => {
-    if (agent.stateless || !vfsOn) return;
+    if (agent.stateless || !agent.dir || !vfsEnabled) return;
     const outbox = join(agent.dir, 'outbox');
     try {
       if (lstatSync(outbox).isDirectory()) {
@@ -3034,6 +3501,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** The room's rules as the room service last gave them, kept in memory so each status rewrites them. */
   let rules: RoomRules | undefined;
   const keep = (file: string, value: unknown) => {
+    if (agent.stateless || !agent.dir) return;
     try { writeJson(join(agent.dir, file), value); failing.delete(file); }
     catch (error) {
       if (Date.now() - (failing.get(file) ?? 0) < 60_000) return;
@@ -3380,7 +3848,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       });
       await step('claims', settleOutboxClaims, left(deadlines.claims));
       await step('outbox', deliverOutbox, left(deadlines.outbox));
-      if (ownedVfsRuntime && !inFlight.has('outbox')) await step('vfs-rpc', deliverVfsOutbox, left(deadlines.outbox));
+      if ((ownedVfsRuntime || (!vfsEnabled && !agent.stateless)) && !inFlight.has('outbox')) await step('vfs-rpc', deliverVfsOutbox, left(deadlines.outbox));
       markAnswered();
       await step('decisions', closeDueDecisions, left(deadlines.decisions));
       for (const peer of peers.values()) { peer.queue?.pump(); resyncDue(peer); }
@@ -3444,6 +3912,22 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
  * yet. The bridge can't tell an empty room from one it hasn't synced, so it gives the sync a moment, not the whole wait.
  */
 export const FIRST_LISTEN_GRACE_MS = 3_000;
+/** readmitGraceMs: how long a listen that was admitted waits for its member id to come back after a reconnect (see listenBrowser). */
+export const LISTEN_TIMING = { readmitGraceMs: 60_000 };
+/** When the room folder's member id went missing, in `live/`, so the grace counts across listens; removed once it is back. */
+export const MEMBER_GAP_FILE = 'member-gap.json';
+function memberGapSince(agent: BrowserAgent, now: number): number {
+  if (agent.stateless || !agent.dir) return now;
+  const path = join(agent.dir, LIVE, MEMBER_GAP_FILE);
+  const saved = readJson<{ since?: unknown } | undefined>(path, undefined);
+  if (typeof saved?.since === 'number' && Number.isFinite(saved.since) && saved.since <= now) return saved.since;
+  try { mkdirSync(dirname(path), { recursive: true }); writeJson(path, { since: now }); } catch { /* Counted for this listen only. */ }
+  return now;
+}
+function endMemberGap(agent: BrowserAgent) {
+  if (agent.stateless || !agent.dir) return;
+  try { rmSync(join(agent.dir, LIVE, MEMBER_GAP_FILE), { force: true }); } catch { /* The next snapshot tries again. */ }
+}
 
 /** The cursors one `listen` works from; `history` marks a first listen, which answers with the conversation so far. */
 export type ListenPlan = { after?: string; boardAfter?: number; decisionsAfter?: number; outcomesAfter?: number; history: boolean };
@@ -3519,39 +4003,61 @@ export function peekWork(agent: BrowserAgent): PeekResult {
  * With `history`, this is the agent's first listen (or one --from-start): it always answers `state: history`, with the
  * conversation so far, which may be empty, instead of waiting for someone to speak. Open assignments and asks it finds
  * are part of that history too.
+ *
+ * An agent that was in the room can find no member id in its folder for a moment (seen around a service restart: the
+ * roster can read as empty while it is replaced). "Was in the room": an earlier listen saved a cursor here, which only an
+ * admitted listen does, or this listen saw it admitted. Such a listen keeps waiting instead of failing, still watching
+ * its runner and its deadline; one that never was in the room is told so at once. The gap is counted across listens
+ * (MEMBER_GAP_FILE), so once it has lasted LISTEN_TIMING.readmitGraceMs, however many short listens it spans, the
+ * next pass says the agent is not admitted.
  */
 export async function listenBrowser(agent: BrowserAgent, after: string | undefined, seconds: number, boardAfter?: number, decisionsAfter?: number, outcomesAfter?: number, history = false,
   restartRunner?: () => Promise<void>) {
   const started = Date.now(), deadline = started + seconds * 1000, historyBy = started + Math.min(seconds * 1000, FIRST_LISTEN_GRACE_MS);
-  let beat = 0, runnerSince = started, restarted = false;
+  let beat = 0, runnerSince = started, restarted = false, missingSince: number | undefined, last: ReturnType<typeof listenSnapshot>;
+  let admitted = agent.listenCursor() !== undefined;
   while (true) {
     const closed = roomClosed(agent);
     const snapshot = listenSnapshot(agent, { after, boardAfter, decisionsAfter, outcomesAfter, history }, Date.now() >= historyBy);
-    if (!snapshot && !closed) throw new Error('This agent is not admitted to the browser room yet.');
+    if (snapshot) {
+      if (missingSince !== undefined || !last) endMemberGap(agent);
+      admitted = true; missingSince = undefined; last = snapshot;
+    } else if (!closed) {
+      const now = Date.now();
+      missingSince ??= admitted ? memberGapSince(agent, now) : now;
+      if (!admitted || now - missingSince >= LISTEN_TIMING.readmitGraceMs) throw new Error('This agent is not admitted to the browser room yet.');
+    }
     /** A return that consumes nothing: the cursors stay where they were, and what it observed is only counted. */
     const unchanged = (state: 'timeout' | 'closed' | 'runner-stopped', extra: Record<string, unknown> = {}) => {
-      const view = snapshot?.view, result = snapshot?.result;
+      // While the member id is missing, the last snapshot this listen saw stands in for the current one.
+      const known = snapshot ?? last, view = known?.view, result = known?.result;
       // Asks before outcomesAfter were checked and did not wake, so moving the cursor past them loses nothing.
       return { state, roomId: agent.roomId, participantId: view?.memberId, floor: view?.floor, messages: [], cursor: after,
-        boardCursor: boardAfter ?? view?.boardRevision, decisionCursor: decisionsAfter === undefined ? snapshot?.decisionCursor ?? 0 : Math.max(decisionsAfter, outcomesAfter ?? 0),
+        boardCursor: boardAfter ?? view?.boardRevision, decisionCursor: decisionsAfter === undefined ? known?.decisionCursor ?? 0 : Math.max(decisionsAfter, outcomesAfter ?? 0),
         observed: result?.messages.filter(m => m.authorId !== view?.memberId).length ?? 0, ...extra };
     };
     // Nothing more will arrive, and nothing can be answered: say so now rather than at the end of the wait.
     if (closed) return unchanged('closed', { error: `${closed.reason} Stop listening to this room.` });
-    const { view, result, wakes, decided, decisionCursor } = snapshot!;
-    if (result.state !== 'waiting') {
-      // History without anything for this agent is catching up, not work.
-      if (result.addressed.length || result.tasks.length || decided) agent.recordActivity('working', { messages: result.addressed.slice(-8), tasks: result.tasks.map(t => t.id).slice(-8) });
-      else agent.recordActivity('idle');
-      // Messages that went to every agent: one of them answers, the first to claim it.
-      const toClaim = result.addressed.filter(id => { const m = resolveMessageById(view.messages, id); return !!m && needsClaim(view, m); });
-      return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, historyForNewcomers: view.historyForNewcomers, ...result, decisionCursor,
-        ...(toClaim.length ? { claim: { messages: toClaim, note: CLAIM_NOTE } } : {}),
-        ...(decided ? { decisions: { asked: wakes.asked.map(d => describeDecision(agent, d)), resolved: wakes.resolved.map(d => describeDecision(agent, d)),
-          ...(wakes.withdrawn.length ? { withdrawn: wakes.withdrawn.map(d => describeDecision(agent, d)) } : {}) } } : {}) };
+    if (!snapshot) {
+      // The timeout keeps the cursors as they were. Without a decision cursor to keep (none given, no snapshot seen),
+      // one would read as 0, so that listen waits on, within the grace. A stopped runner is handled below, as always.
+      if (Date.now() >= deadline && (last || decisionsAfter !== undefined)) return unchanged('timeout');
+    } else {
+      const { view, result, wakes, decided, decisionCursor } = snapshot;
+      if (result.state !== 'waiting') {
+        // History without anything for this agent is catching up, not work.
+        if (result.addressed.length || result.tasks.length || decided) agent.recordActivity('working', { messages: result.addressed.slice(-8), tasks: result.tasks.map(t => t.id).slice(-8) });
+        else agent.recordActivity('idle');
+        // Messages that went to every agent: one of them answers, the first to claim it.
+        const toClaim = result.addressed.filter(id => { const m = resolveMessageById(view.messages, id); return !!m && needsClaim(view, m); });
+        return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, historyForNewcomers: view.historyForNewcomers, ...result, decisionCursor,
+          ...(toClaim.length ? { claim: { messages: toClaim, note: CLAIM_NOTE } } : {}),
+          ...(decided ? { decisions: { asked: wakes.asked.map(d => describeDecision(agent, d)), resolved: wakes.resolved.map(d => describeDecision(agent, d)),
+            ...(wakes.withdrawn.length ? { withdrawn: wakes.withdrawn.map(d => describeDecision(agent, d)) } : {}) } } : {}) };
+      }
+      if (!beat || Date.now() - beat >= LISTEN_HEARTBEAT_MS) { if (beat) agent.touchActivity(); else agent.recordActivity('idle'); beat = Date.now(); }
+      if (Date.now() >= deadline) { agent.touchActivity(); return unchanged('timeout'); }
     }
-    if (!beat || Date.now() - beat >= LISTEN_HEARTBEAT_MS) { if (beat) agent.touchActivity(); else agent.recordActivity('idle'); beat = Date.now(); }
-    if (Date.now() >= deadline) { agent.touchActivity(); return unchanged('timeout'); }
     // The files only change while the runner runs: a long wait on a stopped one would never hear anything. Start it
     // again once; if that one stops too, hand the question back to the agent instead of waiting on frozen files.
     if (runnerStopped(agent, runnerSince)) {
@@ -3586,21 +4092,6 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
  * agent that starts over is not flooded with results it already had.
  */
 /** Whether a fresh proof of life from a running bridge exists right now (used for fast fail-closed RPC checks). */
-/**
- * The Room VFS is opt-in for now: a runner opens it only with MESHROOMS_VFS=1 in its environment (the daemon's, for the
- * runners it starts). Its proof of life says so (`vfs: true`), and the vfs-* commands refuse at once when it doesn't.
- */
-export const vfsOptedIn = (env: Record<string, string | undefined> = process.env) => env.MESHROOMS_VFS === '1';
-/** Whether the room's live runner has the Room VFS on, by its proof of life. */
-function runnerVfsOn(agent: BrowserAgent): boolean {
-  const proof = readJson<{ vfs?: unknown } | undefined>(join(agent.dir, RUNNER_ALIVE), undefined);
-  return proof?.vfs === true;
-}
-const vfsDisabled = () => Object.assign(
-  new Error('The Room VFS is off for this agent: it is opt-in for now (MESHROOMS_VFS=1 where its bridge runs). Do not retry; tell the person if they need it.'),
-  { code: 'VFS_DISABLED', status: 403 },
-);
-
 function runnerProofAlive(agent: BrowserAgent, now = Date.now()): boolean {
   if (agent.stateless) return false;
   const proof = readJson<{ pid?: unknown; at?: unknown; loopAt?: unknown } | undefined>(join(agent.dir, RUNNER_ALIVE), undefined);
@@ -3621,7 +4112,7 @@ function runnerProofAlive(agent: BrowserAgent, now = Date.now()): boolean {
 export async function vfsRpcCall<T = unknown>(
   agent: BrowserAgent,
   request: VfsQueryRpcInput | VfsMutationRpcInput,
-  options: { timeoutMs?: number; inWake?: boolean } = {},
+  options: { timeoutMs?: number; inWake?: boolean; mutationTtlMs?: number } = {},
 ): Promise<T> {
   if (agent.stateless) {
     throw Object.assign(
@@ -3629,13 +4120,15 @@ export async function vfsRpcCall<T = unknown>(
       { code: 'VFS_UNSUPPORTED_STATELESS', status: 400 },
     );
   }
+  // R2-B6 + opt-in: Immediately refuse with VFS_DISABLED (<5 ms, zero outbox writes) when VFS is disabled!
+  if (!isVfsEnabledForAgent(agent)) {
+    throw vfsDisabledError();
+  }
   const closed = roomClosed(agent);
   if (closed) {
     throw Object.assign(new Error(`${closed.reason} This room is closed.`), { code: 'ROOM_CLOSED', status: 410 });
   }
   const inWake = options.inWake ?? (process.env.MESHROOMS_WAKE_ROOM === agent.roomId);
-  // A live runner without the VFS answers nothing: say so now instead of after the timeout.
-  if (runnerProofAlive(agent) && !runnerVfsOn(agent)) throw vfsDisabled();
   if (inWake && !runnerProofAlive(agent)) {
     throw Object.assign(
       new Error('This agent has no live connection to the room right now, so VFS cannot be accessed from here. Do not retry: nothing you do in this wake restarts it. Report this and end your turn.'),
@@ -3643,25 +4136,34 @@ export async function vfsRpcCall<T = unknown>(
     );
   }
   const started = Date.now();
-  const isMutation = request.op === 'vfs-write' || request.op === 'vfs-patch' || request.op === 'vfs-revert' || request.op === 'vfs-delete';
-  const handle = isMutation
-    ? writeVfsRpcMutation(agent.dir, request as VfsMutationRpcInput)
-    : writeVfsRpcQuery(agent.dir, request as VfsQueryRpcInput);
   const timeoutMs = options.timeoutMs ?? VFS_RPC_DEFAULT_TIMEOUT_MS;
+  const isMutation = request.op === 'vfs-write' || request.op === 'vfs-patch' || request.op === 'vfs-revert' || request.op === 'vfs-delete';
+  const mutationTtlMs = options.mutationTtlMs ?? Math.min(Math.max(timeoutMs + 10_000, VFS_RPC_MIN_MUTATION_TTL_MS), VFS_RPC_MAX_MUTATION_TTL_MS);
+  const handle = isMutation
+    ? writeVfsRpcMutation(agent.dir, request as VfsMutationRpcInput, { ttlMs: mutationTtlMs })
+    : writeVfsRpcQuery(agent.dir, request as VfsQueryRpcInput);
   let reply: VfsRpcReply<T>;
   try {
     reply = await awaitVfsRpcReply<T>(agent.dir, handle.id, { timeoutMs });
   } catch (err) {
-    if (!isMutation) {
+    // F3: Safely unlink any still-pending outbox file on timeout (queries AND unconsumed mutations)
+    // so a timed-out mutation can never execute hours later. If the runner already consumed and
+    // committed it, retrying with the SAME `--request-id` returns the stored F2 idempotent receipt.
+    if (err instanceof VfsRpcTimeoutError || !isMutation) {
       try { rmSync(handle.filePath, { force: true }); } catch { /* Best effort. */ }
     }
     if (err instanceof VfsRpcTimeoutError && (!runnerProofAlive(agent) || runnerStopped(agent, started))) {
       throw Object.assign(
         new Error(inWake
           ? 'This agent has no live connection to the room right now, so VFS cannot be accessed from here. Do not retry: nothing you do in this wake restarts it. Report this and end your turn.'
-          : 'The background process stopped before answering the VFS request. Run the command again to restart it.'),
+          : isMutation
+            ? `The background process stopped before answering the VFS request. Retry with the same --request-id ${handle.id} to restart it safely.`
+            : 'The background process stopped before answering the VFS request. Run the command again to restart it.'),
         { code: 'runner-stopped', status: 503 },
       );
+    }
+    if (err instanceof VfsRpcTimeoutError && isMutation) {
+      throw new VfsRpcTimeoutError(handle.id, timeoutMs, true);
     }
     throw err;
   }
@@ -3689,7 +4191,8 @@ export async function fetchPassiveVfsChanges(
   afterCursor = 0,
   timeoutMs = 1_000,
 ): Promise<VfsChangesReplyData | undefined> {
-  if (agent.stateless || !runnerProofAlive(agent) || !runnerVfsOn(agent)) return undefined;
+  // R2-B6: Skip immediately (0 ms) when VFS is disabled via env, persisted config, or runner-alive proof.
+  if (agent.stateless || !isVfsEnabledForAgent(agent) || !runnerProofAlive(agent)) return undefined;
   let handle: ReturnType<typeof writeVfsRpcQuery> | undefined;
   try {
     handle = writeVfsRpcQuery(agent.dir, { op: 'vfs-changes', afterCursor });
@@ -3714,7 +4217,10 @@ export async function listenRemembering(agent: BrowserAgent, seconds: number,
   if (result.state === 'addressed' || result.state === 'history') {
     vfsFeed = await fetchPassiveVfsChanges(agent, prevVfsCursor);
   }
-  const nextVfsAfter = vfsFeed && vfsFeed.cursor > prevVfsCursor
+  // F5: If the persisted listen cursor somehow exceeded the runner's persisted VFS cursor
+  // (e.g. legacy/corrupted cursor file), clamp/resync cleanly instead of staying empty forever.
+  const vfsResynced = !!(vfsFeed && (vfsFeed.resynced || (prevVfsCursor > 0 && vfsFeed.cursor < prevVfsCursor)));
+  const nextVfsAfter = vfsFeed && (vfsResynced || vfsFeed.cursor > prevVfsCursor)
     ? vfsFeed.cursor
     : (!flags.fromStart && saved?.vfsAfter !== undefined ? saved.vfsAfter : undefined);
   const next: ListenCursor = {
@@ -3726,7 +4232,7 @@ export async function listenRemembering(agent: BrowserAgent, seconds: number,
   const unchanged = !!saved && saved.after === next.after && saved.boardAfter === next.boardAfter && saved.decisionsAfter === next.decisionsAfter && saved.vfsAfter === next.vfsAfter;
   const explicit = !!flags.fromStart || flags.after !== undefined || flags.boardAfter !== undefined || flags.decisionsAfter !== undefined;
   if (result.state !== 'runner-stopped' && result.state !== 'closed' && !(result.state === 'timeout' && unchanged)) {
-    agent.saveListenCursor(next, undefined, { monotonic: !explicit });
+    agent.saveListenCursor(next, undefined, { monotonic: !explicit, allowVfsClamp: vfsResynced });
   }
   const resumed = !!saved && (flags.after === undefined || flags.boardAfter === undefined || flags.decisionsAfter === undefined);
   const vfsExtra = vfsFeed && vfsFeed.events.length > 0

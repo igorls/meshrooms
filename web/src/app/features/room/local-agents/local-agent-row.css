@@ -1,0 +1,54 @@
+:host {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+}
+
+:host(.is-here) {
+  background: var(--color-surface);
+  border-color: var(--color-accent-line);
+}
+
+:host(:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-local-agent__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mr-local-agent__name {
+  font-size: var(--text-body);
+  font-weight: 650;
+}
+
+.mr-local-agent__badge {
+  font-size: var(--text-micro);
+}
+
+.mr-local-agent__status {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-meta);
+}
+
+.mr-local-agent__pending {
+  color: var(--color-working-ink);
+  font-weight: 500;
+}
+
+.mr-local-agent__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block-start: var(--space-1);
+}

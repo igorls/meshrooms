@@ -1,0 +1,20 @@
+:host {
+  display: block;
+}
+
+.mr-boot-fallback {
+  min-block-size: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--space-8) var(--room-gutter);
+}
+
+.mr-boot-fallback__card {
+  max-inline-size: 480px;
+  inline-size: 100%;
+}
+
+.mr-boot-fallback__title {
+  font-size: var(--text-heading);
+  line-height: 1.25;
+}

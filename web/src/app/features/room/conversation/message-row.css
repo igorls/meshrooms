@@ -1,0 +1,281 @@
+:host {
+  display: grid;
+  grid-template-columns: var(--space-8) minmax(0, 1fr);
+  column-gap: var(--space-4);
+  align-items: start;
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  padding-block: var(--space-3) var(--space-1);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+:host(.mr-message--continuation) {
+  padding-block: var(--space-1);
+}
+
+:host(.mr-message--for-you) {
+  background: var(--color-accent-soft);
+}
+
+:host(.mr-message--highlighted) {
+  background-color: var(--color-find-active-bg);
+  box-shadow: inset 0 0 0 1px var(--color-find-active-ring);
+}
+
+.mr-message__avatar {
+  padding-block-start: 2px;
+}
+
+.mr-message__body {
+  min-inline-size: 0;
+}
+
+.mr-message__thread-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-1) var(--space-2);
+  font-size: var(--text-meta);
+}
+
+.mr-message__needs-human {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-working-soft);
+  color: var(--color-working-ink);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.mr-message__thread-link {
+  color: var(--color-accent-ink);
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.mr-message__thread-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mr-message__thread-label {
+  overflow-wrap: anywhere;
+}
+
+.mr-message__thread-pill {
+  margin-block-start: var(--space-2);
+}
+
+.mr-message__header {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin-block-end: var(--space-1);
+}
+
+.mr-message__header--continuation {
+  min-block-size: 0;
+  margin-block-end: 0;
+}
+
+.mr-message__author {
+  font-size: var(--text-ui);
+  overflow-wrap: anywhere;
+}
+
+.mr-message__role {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-label);
+  background: var(--color-agent-soft);
+  border: 1px solid var(--color-agent-line);
+  color: var(--color-agent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.mr-message__operator,
+.mr-message__you,
+.mr-message__time {
+  font-size: var(--text-meta);
+}
+
+.mr-message__you {
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
+/* P-28: Hover/focus action bar overlaid at inline-end so invisible actions never wrap on narrow viewports */
+.mr-message__actions {
+  position: absolute;
+  inset-block-start: calc(var(--space-1) * -1);
+  inset-inline-end: 0;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding-inline: var(--space-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-feedback) var(--ease-out);
+}
+
+:host(:hover) .mr-message__actions,
+:host(:focus-within) .mr-message__actions,
+:host(.is-action-active) .mr-message__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .mr-message__actions {
+    position: static;
+    margin-inline-start: auto;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.mr-message__delete-btn {
+  color: var(--color-error-text);
+}
+
+/* The quoted reply sits on a quiet neutral tint, not behind a heavy bar. */
+.mr-message__reply-ref {
+  display: flex;
+  max-inline-size: min(100%, var(--measure-message));
+  inline-size: fit-content;
+  margin-block-end: var(--space-2);
+  padding-block: 2px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-tint-soft);
+  font-size: var(--text-meta);
+}
+
+.mr-message__reply-btn {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  text-align: start;
+  color: var(--color-text-secondary);
+}
+
+.mr-message__reply-btn > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-message__reply-btn > strong {
+  flex-shrink: 0;
+}
+
+.mr-message__reply-btn:hover {
+  color: var(--color-text);
+}
+
+.mr-message__warning {
+  margin-block: var(--space-1);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-label);
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+  font-size: var(--text-meta);
+}
+
+.mr-message__deleted {
+  font-style: italic;
+  font-size: var(--text-body);
+}
+
+.mr-message__text {
+  font-size: var(--text-body);
+  line-height: 1.65;
+  max-inline-size: var(--measure-message);
+}
+
+.mr-message__confirm {
+  margin-block: var(--space-2);
+}
+
+.mr-message__reactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.mr-message__reaction {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--target-min);
+  padding-block: 2px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-control);
+  background: var(--color-surface);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-message__reaction:hover:not(:disabled) {
+  background: var(--color-surface-soft);
+}
+
+.mr-message__reaction.is-mine {
+  background: var(--color-accent-tint);
+  border-color: var(--color-accent-line);
+  color: var(--color-accent-ink);
+}
+
+.mr-message__receipt {
+  display: block;
+  margin-block-start: var(--space-1);
+  font-size: var(--text-micro);
+}
+
+@media (pointer: coarse) {
+  .mr-message__reaction {
+    min-inline-size: var(--target-min);
+    justify-content: center;
+  }
+
+  .mr-message__reply-btn::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: min(0px, calc((var(--target-min) - 100%) / -2));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host,
+  .mr-message__actions {
+    transition: none;
+  }
+}

@@ -1,0 +1,102 @@
+<section
+  class="mr-stack-card"
+  [class.is-expanded]="row().expanded"
+  [class.is-for-you]="row().hasUnreadForYou"
+  [attr.aria-label]="ariaLabel()"
+>
+  <header class="mr-stack-card__header">
+    <mr-avatar-stack
+      class="mr-stack-card__faces"
+      [members]="avatars()"
+      [max]="4"
+      [overlap]="false"
+      size="xs"
+    />
+
+    <p class="mr-stack-card__summary">
+      <strong class="mr-stack-card__title">{{ titleText() }}</strong>
+      <span class="mr-stack-card__sub">
+        <bdi>{{ namesSummary() }}</bdi>
+        @if (filesSummary(); as files) {
+          <span> · {{ files }}</span>
+        }
+        <span> · <time mrTimeAgo [at]="row().at" format="clock"></time></span>
+      </span>
+    </p>
+
+    <button
+      mrButton
+      variant="quiet"
+      size="compact"
+      type="button"
+      class="mr-stack-card__toggle"
+      [attr.aria-expanded]="row().expanded"
+      (click)="toggled.emit(row().stackId)"
+    >
+      {{ row().expanded ? text().rows.stackHideReplies : text().rows.stackShowReplies }}
+    </button>
+  </header>
+
+  @if (showPins()) {
+    <ul class="mr-stack-card__pins" [attr.aria-label]="text().rows.stackPinsLabel">
+      @for (entry of pinnedEntries(); track entry.key) {
+        <li class="mr-stack-card__pin" [attr.data-kind]="entry.kind">
+          <span class="mr-stack-card__pin-badge">{{ entry.badgeLabel }}</span>
+          <strong class="mr-stack-card__pin-author"><bdi>{{ entry.authorName }}</bdi></strong>
+          <span class="mr-stack-card__pin-snippet" dir="auto">
+            @for (span of entry.spans; track $index) {
+              @if (span.marked) {
+                <mark class="mr-find-mark">{{ span.text }}</mark>
+              } @else {
+                {{ span.text }}
+              }
+            }
+          </span>
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            class="mr-stack-card__pin-open"
+            [attr.aria-label]="entry.openAria"
+            (click)="openMessage.emit(entry.messageKey)"
+          >
+            {{ text().rows.stackPinOpen }}
+          </button>
+        </li>
+      }
+
+      @if (row().hiddenPinnedCount > 0) {
+        <li class="mr-stack-card__pin-more">
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            (click)="toggled.emit(row().stackId)"
+          >
+            {{ moreNotesLabel() }}
+          </button>
+        </li>
+      }
+    </ul>
+  } @else if (showChips()) {
+    <div
+      class="mr-stack-card__chips"
+      role="group"
+      [attr.aria-label]="text().rows.stackJumpGroup"
+    >
+      @for (chip of row().jumpChips; track chip.messageKey) {
+        <button
+          type="button"
+          class="mr-stack-card__chip mr-focus-ring"
+          [attr.title]="previewText(chip.preview)"
+          (click)="openMessage.emit(chip.messageKey)"
+        >
+          <strong><bdi>{{ chip.authorKnown && chip.authorName ? chip.authorName : text().rows.formerMember }}</bdi></strong>
+          <span class="mr-stack-card__chip-text" dir="auto">{{ previewText(chip.preview, 64) }}</span>
+        </button>
+      }
+    </div>
+  }
+</section>

@@ -1,0 +1,7 @@
+<mr-select
+  [options]="options()"
+  [value]="themeStore.choice()"
+  (valueChange)="onSelect($event)"
+  [ariaLabel]="ariaLabel() ?? text().theme.label"
+  [size]="size()"
+/>

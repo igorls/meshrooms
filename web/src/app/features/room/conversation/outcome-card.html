@@ -1,0 +1,99 @@
+@let r = row();
+
+<article
+  [id]="domId()"
+  class="mr-outcome-card"
+  [class.is-highlighted]="highlighted()"
+  [attr.data-anchor-msg]="r.id"
+  [attr.aria-label]="ariaLabel()"
+  [attr.aria-posinset]="posInSet()"
+  [attr.aria-setsize]="setSize()"
+>
+  <header class="mr-outcome-card__header">
+    <span class="mr-outcome-card__badge">
+      <svg mrIcon name="check" [size]="12" [stroke]="2.2" />
+      <span>{{ text().rows.threadOutcome }}</span>
+    </span>
+
+    @if (canOpenThread()) {
+      <button
+        type="button"
+        class="mr-outcome-card__work mr-focus-ring"
+        [attr.title]="text().rows.threadContextOpenTitle"
+        (click)="onOpenThread()"
+      >
+        <span dir="auto">{{ workLabel() }}</span>
+      </button>
+    } @else {
+      <span class="mr-outcome-card__work-static" dir="auto">{{ workLabel() }}</span>
+    }
+
+    <span class="mr-outcome-card__by">
+      <mr-avatar [member]="avatarMember()" size="xs" />
+      <strong class="mr-outcome-card__author"><bdi>{{ authorLabel() }}</bdi></strong>
+      <time mrTimeAgo [at]="r.at" format="clock" class="mr-outcome-card__time mr-muted"></time>
+    </span>
+  </header>
+
+  @if (r.blocks.length > 0) {
+    <div
+      mrMarkdown
+      class="mr-outcome-card__body"
+      [blocks]="r.blocks"
+      [participants]="participants()"
+      [viewerId]="viewerId()"
+      [highlightQuery]="highlightQuery()"
+    ></div>
+  }
+
+  @if (attachmentItems().length > 0) {
+    @defer (when attachmentItems().length > 0) {
+      <mr-attachments
+        [items]="attachmentItems()"
+        [author]="r.ownDevice ? text().rows.youSubject : authorLabel()"
+        [fitLabel]="text().rows.attachmentFit"
+        [widthLabel]="text().rows.attachmentWidth"
+        [actualLabel]="text().rows.attachmentActual"
+        [downloadLabel]="text().rows.attachmentDownload"
+        (fetch)="onFetchAttachment($event)"
+      />
+    }
+  }
+
+  @if (reactionButtons().length > 0 || canOpenThread()) {
+    <footer class="mr-outcome-card__footer">
+      @if (reactionButtons().length > 0) {
+        <div class="mr-outcome-card__reactions">
+          @for (rb of reactionButtons(); track rb.chip.emoji) {
+            <button
+              type="button"
+              class="mr-outcome-card__reaction mr-focus-ring"
+              [class.is-mine]="rb.mine"
+              [disabled]="busy() || !admitted()"
+              [attr.title]="rb.tooltip"
+              [attr.aria-label]="rb.ariaLabel"
+              (click)="onToggleReaction(rb.chip.emoji)"
+            >
+              <span aria-hidden="true">{{ rb.chip.emoji }}</span>
+              <span class="mr-tabular">{{ rb.count }}</span>
+            </button>
+          }
+        </div>
+      }
+
+      @if (canOpenThread()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-outcome-card__thread-btn"
+          (click)="onOpenThread()"
+        >
+          <span class="mr-tabular">{{ viewThreadLabel() }}</span>
+          <svg mrIcon name="chevron-right" [size]="14" />
+        </button>
+      }
+    </footer>
+  }
+</article>

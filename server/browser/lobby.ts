@@ -787,11 +787,15 @@ export class BrowserLobby {
             if (!actor || !isPerson(room, actor.memberId)) fail(403, 'Only people in this room can connect agents.');
             const invites = activeInvites();
             const name = memberName(c.payload.name, 64);
-            nameAvailable(room, name, invites);
-            if (invites.filter(i => i.operatorId === actor.memberId).length >= INVITES_PER_PERSON) fail(429, 'You already have four unused agent links. Use one or wait for them to expire.');
+            // Replacing the operator's own unused invite for the same name lets them regenerate a lost link or switch
+            // agent apps without keeping the name (or an invite slot) locked for 15 minutes; the old token is invalidated.
+            const folded = foldDisplayName(name);
+            const remaining = invites.filter(i => !(i.operatorId === actor.memberId && foldDisplayName(i.name) === folded));
+            nameAvailable(room, name, remaining);
+            if (remaining.filter(i => i.operatorId === actor.memberId).length >= INVITES_PER_PERSON) fail(429, 'You already have four unused agent links. Use one or wait for them to expire.');
             if (room.members.filter(m => m.role === 'agent' && m.operatorId === actor.memberId).length >= this.agentsPerOperator) fail(429, `You already have ${this.agentsPerOperator} agents in this room.`);
             const token = randomBytes(32).toString('base64url');
-            room.invites = [...invites, { tokenHash: tokenHash(token), operatorId: actor.memberId, name, expiresAt: this.now() + INVITE_TTL }];
+            room.invites = [...remaining, { tokenHash: tokenHash(token), operatorId: actor.memberId, name, expiresAt: this.now() + INVITE_TTL }];
             saveRoom(this.db, room, false);
             // Deliberately no receipt: the token is returned once and never retained. A retry creates a new link.
             return { roomId: room.id, token };

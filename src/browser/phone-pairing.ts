@@ -11,8 +11,15 @@
  * may be empty), and the rooms (16 bytes each, base64url, 22 each, at most PHONE_MAX_ROOMS). The page it opens is the
  * same origin that showed it, so the origin travels as the page itself.
  */
-import { DEVICE_ID, OFFER_MAX_ROOMS, PAIRING_PROOF, decodeSecret, encodeSecret, normalOfferCode, offerLookup, offerSecret, pairingName, pairingProof, pairingSas } from './pairing';
+import { domainError } from './errors';
+import { DEVICE_ID, OFFER_ALPHABET, OFFER_CODE_LENGTH, OFFER_MAX_ROOMS, PAIRING_PROOF, decodeSecret, encodeSecret, normalOfferCode, offerLookup, offerSecret, pairingName, pairingProof, pairingSas, showOfferCode } from './pairing';
 import { PAIRING_NOT_FOUND, PAIR_OFFER_NOT_FOUND, type PairingOffer, type PairingPreview } from './protocol';
+
+/** What the field holds as it is typed: upper case, Crockford's look-alikes folded, XXXXX-XXXXX. */
+export function typedOfferCode(text: string): string {
+  const letters = text.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0').split('').filter(c => OFFER_ALPHABET.includes(c)).slice(0, OFFER_CODE_LENGTH).join('');
+  return letters.length > 5 ? showOfferCode(letters) : letters;
+}
 
 /** How long a code lives. The requests the phone makes expire at the room service after 10 minutes in any case. */
 export const PHONE_TTL_MS = 5 * 60_000;
@@ -39,7 +46,7 @@ function unb64url(text: string): Uint8Array | undefined {
 /** The fragment (without the leading `#`) for a pairing. */
 export function phoneFragment(link: PhoneLink) {
   const rooms = [...new Set(link.rooms)].filter(id => ROOM_ID.test(id)).slice(0, PHONE_MAX_ROOMS);
-  if (!DEVICE_ID.test(link.device)) throw new Error('A pairing names the trusted device by its id.');
+  if (!DEVICE_ID.test(link.device)) throw domainError('pairing-invalid-device', 'A pairing names the trusted device by its id.');
   const name = new TextEncoder().encode(pairingName(link.name));
   return `pair=p1.${encodeSecret(link.secret)}.${encodeSecret(hexToBytes(link.device))}.${b64url(name)}.${rooms.map(id => b64url(hexToBytes(id.replace(/-/g, '')))).join('')}`;
 }
@@ -125,7 +132,7 @@ export async function askPhoneRooms(input: {
   for (const id of input.rooms) {
     try {
       const pairing = await pairingProof(input.secret, id, input.publicKey, input.trustedDevice);
-      if (!PAIRING_PROOF.test(pairing)) throw new Error('Could not make the proof.');
+      if (!PAIRING_PROOF.test(pairing)) throw domainError('pairing-proof-failed', 'Could not make the proof.');
       await input.request(id, { name: 'Companion device', label: input.label, kind: 'companion', pairing });
       input.report(id, 'asked');
     } catch (error) { input.report(id, 'failed', (error as Error).message); }
@@ -184,7 +191,7 @@ export async function revokePhoneRooms(input: { rooms: string[]; secret: string;
 /** Files a typed code with the room service: only the lookup derived from it goes there, never the code or the secret. */
 export async function fileOffer(input: { code: string; rooms: string[]; command: PairCommander }) {
   const rooms = [...new Set(input.rooms)].slice(0, OFFER_MAX_ROOMS);
-  if (!rooms.length) throw new Error('Choose a room.');
+  if (!rooms.length) throw domainError('offer-no-rooms', 'Choose a room.');
   await input.command('pair-offer', rooms[0], { lookup: await offerLookup(input.code), rooms });
 }
 /** Withdraws a code the person no longer wants (best effort: it expires in five minutes anyway). */
@@ -201,12 +208,12 @@ export const OFFER_GONE = 'That code was not found. It may have been mistyped, a
  */
 export async function redeemOffer(typed: string, command: PairCommander): Promise<PhoneLink> {
   const code = normalOfferCode(typed);
-  if (!code) throw Object.assign(new Error(OFFER_TYPO), { code: 'offer-typo' });
+  if (!code) throw domainError('offer-typo', OFFER_TYPO);
   let offer: Partial<PairingOffer> | undefined;
   try { offer = (await command('pair-redeem', crypto.randomUUID(), { lookup: await offerLookup(code) })).offer as Partial<PairingOffer> | undefined; }
-  catch (error) { if ((error as LinkProblem).code === PAIR_OFFER_NOT_FOUND) throw Object.assign(new Error(OFFER_GONE), { code: PAIR_OFFER_NOT_FOUND }); throw error; }
+  catch (error) { if ((error as LinkProblem).code === PAIR_OFFER_NOT_FOUND) throw domainError(PAIR_OFFER_NOT_FOUND, OFFER_GONE); throw error; }
   const rooms = Array.isArray(offer?.rooms) ? offer.rooms : [];
   if (!offer || typeof offer.device !== 'string' || !DEVICE_ID.test(offer.device) || typeof offer.name !== 'string' || !rooms.length || rooms.length > PHONE_MAX_ROOMS
-    || !rooms.every(id => typeof id === 'string' && ROOM_ID.test(id)) || new Set(rooms).size !== rooms.length) throw new Error('The room service sent something this phone can’t use. Make a new code.');
+    || !rooms.every(id => typeof id === 'string' && ROOM_ID.test(id)) || new Set(rooms).size !== rooms.length) throw domainError('offer-invalid-response', 'The room service sent something this phone can’t use. Make a new code.');
   return { secret: await offerSecret(code), device: offer.device, name: pairingName(offer.name), rooms, ...(typeof offer.expiresAt === 'number' ? { expiresAt: offer.expiresAt } : {}) };
 }

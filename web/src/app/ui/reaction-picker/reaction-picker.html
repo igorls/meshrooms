@@ -1,0 +1,54 @@
+<button
+  #triggerBtn
+  #origin="cdkOverlayOrigin"
+  cdkOverlayOrigin
+  mrButton
+  variant="icon"
+  size="compact"
+  type="button"
+  class="mr-reaction-picker__trigger"
+  [disabled]="disabled()"
+  [attr.aria-label]="triggerLabel()"
+  aria-haspopup="listbox"
+  [attr.aria-expanded]="open()"
+  (click)="toggle()"
+>
+  <svg mrIcon name="react" [size]="16" />
+</button>
+
+<ng-template
+  cdkConnectedOverlay
+  [cdkConnectedOverlayOrigin]="origin"
+  [cdkConnectedOverlayOpen]="open()"
+  [cdkConnectedOverlayPositions]="positions()"
+  [cdkConnectedOverlayUsePopover]="'inline'"
+  [cdkConnectedOverlayHasBackdrop]="false"
+  (overlayOutsideClick)="onOutsideClick($event)"
+  (detach)="close()"
+>
+  <div
+    ngListbox
+    tabindex="-1"
+    orientation="horizontal"
+    [multi]="false"
+    [wrap]="true"
+    selectionMode="explicit"
+    class="mr-reaction-picker__popup mr-popover-surface"
+    [attr.aria-label]="pickerLabel()"
+    (valueChange)="onSelection($event)"
+    (keydown)="onListKeyDown($event)"
+  >
+    @for (item of emoji(); track item) {
+      <button
+        ngOption
+        type="button"
+        class="mr-reaction-picker__option"
+        [value]="item"
+        [label]="item"
+        (click)="onOptionClick(item)"
+      >
+        {{ item }}
+      </button>
+    }
+  </div>
+</ng-template>

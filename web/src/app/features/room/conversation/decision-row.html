@@ -1,0 +1,236 @@
+<article
+  [id]="domId()"
+  class="mr-decision-card mr-card"
+  [class.is-closed]="!isOpen()"
+  [class.is-highlighted]="highlighted()"
+  [attr.aria-label]="ariaLabel()"
+>
+  <header class="mr-decision-card__header">
+    <span class="mr-decision-card__kind mr-eyebrow">{{ kindLabel() }}</span>
+    <span class="mr-decision-card__by mr-muted">
+      {{ askedByPrefix() }}<bdi>{{ creatorName() }}</bdi>{{ askedBySuffix() }}
+    </span>
+    <span class="mr-decision-card__state" [class.is-final]="!isOpen()">
+      {{ stateLabel() }}
+    </span>
+  </header>
+
+  <h3 class="mr-decision-card__question" dir="auto">@for (span of questionSpans(); track $index) {@if (span.marked) {<mark class="mr-find-mark">{{ span.text }}</mark>} @else {{{ span.text }}}}</h3>
+
+  @if (contextBlocks().length > 0) {
+    <div
+      mrMarkdown
+      class="mr-decision-card__context"
+      [blocks]="contextBlocks()"
+      [participants]="participants()"
+      [viewerId]="viewerId()"
+      [highlightQuery]="highlightQuery()"
+    ></div>
+  }
+
+  <ol class="mr-decision-card__options">
+    @for (opt of optionItems(); track opt.option.id) {
+      <li
+        class="mr-decision-card__option"
+        [class.is-chosen]="opt.chosen"
+        [class.is-winner]="opt.winner"
+      >
+        <button
+          type="button"
+          class="mr-decision-card__option-btn mr-focus-ring"
+          [disabled]="!isOpen() || busy() || !viewerId()"
+          [attr.aria-pressed]="opt.chosen"
+          [attr.title]="opt.title"
+          (click)="vote(opt.option.id, opt.chosen)"
+        >
+          <span class="mr-decision-card__option-label" dir="auto">{{ opt.option.label }}</span>
+          <span class="mr-decision-card__option-count mr-tabular">{{ opt.count }}</span>
+          <span class="mr-decision-card__bar" aria-hidden="true">
+            <span class="mr-decision-card__bar-fill" [mrDecisionShare]="opt.share"></span>
+          </span>
+        </button>
+
+        @if (opt.voters.length > 0) {
+          <span class="mr-decision-card__voters">
+            @for (v of opt.voters; track v.memberId) {
+              <span [attr.title]="v.tooltip">
+                <mr-avatar [member]="v.member" size="xs" />
+              </span>
+            }
+          </span>
+        }
+      </li>
+    }
+  </ol>
+
+  @if (adviceVotes().length > 0) {
+    <div class="mr-decision-card__advice">
+      <h4 class="mr-decision-card__advice-title">
+        {{ text().rows.decisionAdviceHeading }}
+        <span class="mr-muted">{{ text().rows.decisionAdviceNote }}</span>
+      </h4>
+      <ul class="mr-decision-card__advice-list">
+        @for (adv of adviceVotes(); track adv.memberId) {
+          <li class="mr-decision-card__advice-item">
+            <mr-avatar [member]="adv.member" size="xs" />
+            <span dir="auto">
+              <strong><bdi>{{ adv.name }}</bdi></strong> · {{ adv.optionLabel }}
+              @if (adv.comment) {
+                <span> — {{ adv.comment }}</span>
+              }
+            </span>
+          </li>
+        }
+      </ul>
+    </div>
+  }
+
+  @if (peopleReasons().length > 0) {
+    <details class="mr-decision-card__reasons">
+      <summary>{{ text().rows.decisionReasonsSummary }}</summary>
+      <ul>
+        @for (reason of peopleReasons(); track reason.memberId) {
+          <li dir="auto">
+            <strong><bdi>{{ reason.name }}</bdi></strong> · {{ reason.optionLabel }} — {{ reason.comment }}
+          </li>
+        }
+      </ul>
+    </details>
+  }
+
+  @if (isOpen() && viewerId()) {
+    <div class="mr-decision-card__actions">
+      <span class="mr-decision-card__links">
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-expanded]="panel() === 'reason'"
+          (click)="toggleReasonPanel()"
+        >
+          {{ mine()?.comment ? text().rows.decisionChangeReason : text().rows.decisionAddReason }}
+        </button>
+
+        @if (row().mode === 'choice' && row().options.length < 8) {
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [attr.aria-expanded]="panel() === 'option'"
+            (click)="toggleOptionPanel()"
+          >
+            {{ text().rows.decisionAddOption }}
+          </button>
+        }
+      </span>
+
+      @if (row().canManage) {
+        <span class="mr-decision-card__links">
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [disabled]="busy()"
+            (click)="closeNow()"
+          >
+            {{ text().rows.decisionCloseNow }}
+          </button>
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            class="mr-decision-card__withdraw"
+            [disabled]="busy()"
+            (click)="withdraw()"
+          >
+            {{ text().rows.decisionWithdraw }}
+          </button>
+        </span>
+      }
+    </div>
+  }
+
+  @if (isOpen() && viewerId() && panel() === 'reason') {
+    <form class="mr-decision-card__inline" (submit)="saveReason($event)">
+      <label class="sr-only" [attr.for]="domId() + '-comment'">
+        {{ text().rows.decisionReasonLabel }}
+      </label>
+      <input
+        #reasonInput
+        [id]="domId() + '-comment'"
+        type="text"
+        class="mr-field-control"
+        [value]="commentDraft()"
+        maxlength="500"
+        [placeholder]="
+          mine()?.optionId
+            ? text().rows.decisionReasonPlaceholderChosen
+            : text().rows.decisionReasonPlaceholderUnchosen
+        "
+        (input)="onReasonInput($event)"
+      />
+      @if (mine()?.optionId) {
+        <button mrButton variant="secondary" size="compact" type="submit" [disabled]="busy()">
+          {{ text().rows.decisionSaveReason }}
+        </button>
+      }
+    </form>
+  }
+
+  @if (isOpen() && viewerId() && panel() === 'option') {
+    <form class="mr-decision-card__inline" (submit)="addOption($event)">
+      <label class="sr-only" [attr.for]="domId() + '-add'">
+        {{ text().rows.decisionNewOptionLabel }}
+      </label>
+      <input
+        #optionInput
+        [id]="domId() + '-add'"
+        type="text"
+        class="mr-field-control"
+        [value]="newOptionDraft()"
+        maxlength="120"
+        [placeholder]="text().rows.decisionNewOptionPlaceholder"
+        (input)="onOptionInput($event)"
+      />
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="submit"
+        [disabled]="busy() || !newOptionDraft().trim()"
+      >
+        {{ text().rows.decisionAddOptionSubmit }}
+      </button>
+    </form>
+  }
+
+  @if (row().state === 'closed' && !row().verified) {
+    <p class="mr-decision-card__note mr-muted">{{ text().rows.decisionCheckingResult }}</p>
+  }
+
+  @if (uncountedNote(); as uncounted) {
+    <p class="mr-decision-card__note mr-muted">{{ uncounted }}</p>
+  }
+
+  @if (canTurnIntoTask()) {
+    <div class="mr-decision-card__actions">
+      <button mrButton variant="secondary" size="compact" type="button" (click)="turnIntoTask()">
+        {{ text().rows.decisionTurnIntoTask }}
+      </button>
+    </div>
+  }
+
+  @if (error(); as errMsg) {
+    <p class="mr-decision-card__error" role="alert">{{ errMsg }}</p>
+  }
+
+  @if (row().threadSummary; as summary) {
+    @if (summary.count > 0) {
+      <mr-thread-pill [summary]="summary" (openThread)="openThread.emit($event)" />
+    }
+  }
+</article>

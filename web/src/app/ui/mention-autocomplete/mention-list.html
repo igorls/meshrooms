@@ -1,0 +1,22 @@
+@for (item of renderedOptions(); track item.option.key) {
+  <li
+    ngOption
+    class="mr-popover-option mr-mention-list__item"
+    [class.is-active]="item.active"
+    [id]="item.id"
+    [value]="item.option.key"
+    [label]="item.option.label"
+    [attr.aria-selected]="item.active"
+    (mousedown)="onPick($event, item.option)"
+  >
+    <span
+      class="mr-mention-list__avatar"
+      [class.mr-mention-list__avatar--agent]="item.option.agent"
+      aria-hidden="true"
+    >
+      {{ item.initial }}
+    </span>
+    <strong class="mr-mention-list__name">&#64;{{ item.option.label }}</strong>
+    <span class="mr-mention-list__detail mr-muted">{{ item.option.detail }}</span>
+  </li>
+}

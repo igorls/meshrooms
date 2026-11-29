@@ -9,9 +9,11 @@ import { base64ToBytes, type RelayLane } from '../relay-crypto';
 import {
   VFS_BINARY_MAX_BYTES,
   VFS_ENVELOPE_OVERHEAD_BYTES,
+  VFS_KEY_PACKET_MAX_BYTES,
   VFS_MAX_FRONTIER_MAP,
   VFS_MAX_OPS_PER_RESPONSE,
   VFS_MAX_SEQ,
+  VFS_OP_MAX_PLAINTEXT_BYTES,
   VFS_PROTOCOL_VERSION,
   VFS_WIRE_CHUNK_CHARS,
   VFS_WIRE_SLICE_BYTES,
@@ -24,10 +26,14 @@ import {
   isValidKeyEpochHeaderShape,
   isValidKeyGrantPacketShape,
   isValidKeyWrapChunkShape,
+  type VfsCreateKeyGrantPacketsOptions,
   type VfsKeyEpochHeader,
   type VfsKeyGrantPacket as KeyringVfsKeyGrantPacket,
   type VfsKeyWrapChunk,
+  type VfsKeyring,
 } from './keyring';
+
+export { VFS_KEY_PACKET_MAX_BYTES } from './constants';
 
 // ---------------------------------------------------------------------------
 // Wire Bounds & Constants
@@ -35,22 +41,37 @@ import {
 
 /** Hard UTF-8 JSON byte cap per `vfs-ops` / `vfs-have` packet (`<= 14 KB`, safe under WebRTC 20 KB & Relay 21 KiB). */
 export const VFS_OPS_MAX_BYTES = VFS_WIRE_CHUNK_CHARS;
+/** Alias matching spec naming for the `vfs-ops` page ceiling (`14,000` UTF-8 bytes). */
+export const VFS_OPS_PAGE_MAX_BYTES = VFS_OPS_MAX_BYTES;
 /** Hard record count cap per `vfs-ops` page (`<= 64`). */
 export const VFS_OPS_MAX_RECORDS = VFS_MAX_OPS_PER_RESPONSE;
 /** Hard max entries in `VfsHavePacket.heads`. */
 export const VFS_HAVE_MAX_HEADS = VFS_MAX_FRONTIER_MAP;
+/** Hard max device keys in `VfsHavePacket.haveSeqs`. */
+export const VFS_HAVE_MAX_SEQS_DEVICES = 64;
+/** Hard max out-of-order seqs advertised per device in `VfsHavePacket.haveSeqs`. */
+export const VFS_HAVE_MAX_SEQS_PER_DEVICE = 128;
+/** Hard max device keys in `VfsHavePacket.haveSeqRanges`. */
+export const VFS_HAVE_MAX_SEQ_RANGES_DEVICES = 64;
+/** Hard max non-overlapping contiguous `[from, to]` ranges advertised per device in `VfsHavePacket.haveSeqRanges`. */
+export const VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE = 64;
 /** Hard max equivocation digests in `VfsHavePacket.conflictIds`. */
 export const VFS_HAVE_MAX_CONFLICT_IDS = 128;
 /** Hard max CIDs advertised/requested in `VfsBlockWantPacket` / `VfsBlockHavePacket`. */
 export const VFS_BLOCK_MAX_CIDS = 128;
-/** Hard max base64 length for a single `VfsRecordPacket.env` (`<= 18,000` chars ≈ `13,500` B raw envelope). */
-export const VFS_RECORD_MAX_ENV_B64_CHARS = 18_000;
+/**
+ * Hard max base64 length for a single `VfsRecordPacket.env`, derived strictly from
+ * `VFS_OP_MAX_PLAINTEXT_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES` (`9,216 + 56 = 9,272 B` ->
+ * `12,364` base64 chars) so EVERY accepted record fits inside `VFS_OPS_MAX_BYTES` (`14,000 B`).
+ */
+export const VFS_RECORD_MAX_ENV_B64_CHARS =
+  Math.ceil((VFS_OP_MAX_PLAINTEXT_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES) / 3) * 4;
+/** Alias for `VFS_RECORD_MAX_ENV_B64_CHARS`. */
+export const VFS_MAX_RECORD_ENV_BASE64_CHARS = VFS_RECORD_MAX_ENV_B64_CHARS;
 /** Hard max raw byte length for a single `VfsBlockChunkPacket` slice (`12,000 B`). */
 export const VFS_BLOCK_CHUNK_MAX_BYTES = VFS_WIRE_SLICE_BYTES;
 /** Hard max total encrypted block size accepted in `VfsBlockChunkPacket` (`10 MiB + 56 B`). */
 export const VFS_BLOCK_MAX_TOTAL_BYTES = VFS_BINARY_MAX_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES;
-/** Hard max serialized UTF-8 byte size for key-distribution wire packets. */
-export const VFS_KEY_PACKET_MAX_BYTES = 18_000;
 /** Hard max length for opaque pagination cursors. */
 export const VFS_CURSOR_MAX_CHARS = 256;
 /** Hard max `retryAfterMs` hint accepted on `vfs-ops` (10 minutes). */
@@ -90,7 +111,7 @@ export type VfsRecordPacket = {
   env: string;
 };
 
-/** Anti-entropy state advertisement (`frontierHash` O(1) fast-path + sparse `heads` + pagination `cursor`). */
+/** Anti-entropy state advertisement (`frontierHash` O(1) fast-path + sparse `heads` + out-of-order `haveSeqs` + pagination `cursor`). */
 export type VfsHavePacket = {
   kind: 'vfs-have';
   v: typeof VFS_PROTOCOL_VERSION;
@@ -98,8 +119,12 @@ export type VfsHavePacket = {
   deviceId: string;
   frontierHash: string;
   latestEpoch: number;
-  /** Maps `deviceId` or `nodeId:deviceId` -> highest known `seq` for sparse anti-entropy. */
+  /** Maps `deviceId` or `nodeId:deviceId` -> highest known contiguous `seq` for sparse anti-entropy. */
   heads: Record<string, number>;
+  /** Optional bounded per-device list of known out-of-order seqs (`1..VFS_MAX_SEQ`, strictly ascending) above `heads`. */
+  haveSeqs?: Record<string, number[]>;
+  /** Optional compact per-device list of known out-of-order contiguous `[from, to]` seq ranges (`<= 64` ranges/device) above `heads`. */
+  haveSeqRanges?: Record<string, Array<[number, number]>>;
   cursor?: string;
   nodeId?: string;
   conflictIds?: string[];
@@ -341,7 +366,13 @@ export function isVfsRecordPacket(value: unknown, roomId?: string): value is Vfs
   if (typeof value.env !== 'string' || value.env.length === 0) return false;
 
   const envBytes = decodeStrictBase64(value.env, VFS_RECORD_MAX_ENV_B64_CHARS);
-  if (!envBytes || envBytes.byteLength < VFS_ENVELOPE_OVERHEAD_BYTES) return false;
+  if (
+    !envBytes
+    || envBytes.byteLength < VFS_ENVELOPE_OVERHEAD_BYTES
+    || envBytes.byteLength > VFS_OP_MAX_PLAINTEXT_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES
+  ) {
+    return false;
+  }
 
   try {
     const header = parseVfsEnvelopeHeader(envBytes);
@@ -351,6 +382,114 @@ export function isVfsRecordPacket(value: unknown, roomId?: string): value is Vfs
   }
 
   return true;
+}
+
+/**
+ * Normalizes a `deviceId -> seq[]` map for `VfsHavePacket.haveSeqs` (strictly ascending,
+ * deduplicated positive ints in `1..VFS_MAX_SEQ`, bounded to `VFS_HAVE_MAX_SEQS_DEVICES` devices
+ * and `VFS_HAVE_MAX_SEQS_PER_DEVICE` seqs per device). Returns `undefined` when empty.
+ */
+export function normalizeHaveSeqs(
+  raw: Readonly<Record<string, readonly number[]>>,
+): Record<string, number[]> | undefined {
+  const keys = Object.keys(raw).filter(k => HEX_64.test(k)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const out: Record<string, number[]> = {};
+  let devCount = 0;
+  for (const devId of keys) {
+    if (devCount >= VFS_HAVE_MAX_SEQS_DEVICES) break;
+    const list = raw[devId];
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const dedup = new Set<number>();
+    for (const s of list) {
+      if (typeof s === 'number' && Number.isSafeInteger(s) && s >= 1 && s <= VFS_MAX_SEQ) {
+        dedup.add(s);
+      }
+    }
+    if (dedup.size === 0) continue;
+    const sorted = [...dedup].sort((a, b) => a - b).slice(0, VFS_HAVE_MAX_SEQS_PER_DEVICE);
+    out[devId] = sorted;
+    devCount++;
+  }
+  return devCount > 0 ? out : undefined;
+}
+
+/**
+ * Normalizes per-device out-of-order seqs or `[from, to]` ranges into compact, minimal,
+ * non-overlapping strictly ascending `[from, to]` tuples (merging overlapping & adjacent intervals,
+ * bounded to `VFS_HAVE_MAX_SEQ_RANGES_DEVICES` devices and `VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE`
+ * ranges per device). Returns `undefined` when empty.
+ */
+export function normalizeHaveSeqRanges(
+  raw: Readonly<Record<string, readonly (number | readonly [number, number])[]>>,
+): Record<string, Array<[number, number]>> | undefined {
+  const keys = Object.keys(raw).filter(k => HEX_64.test(k)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const out: Record<string, Array<[number, number]>> = {};
+  let devCount = 0;
+
+  for (const devId of keys) {
+    if (devCount >= VFS_HAVE_MAX_SEQ_RANGES_DEVICES) break;
+    const list = raw[devId];
+    if (!Array.isArray(list) || list.length === 0) continue;
+
+    const pairs: Array<[number, number]> = [];
+    for (const item of list) {
+      if (typeof item === 'number') {
+        if (Number.isSafeInteger(item) && item >= 1 && item <= VFS_MAX_SEQ) {
+          pairs.push([item, item]);
+        }
+      } else if (Array.isArray(item) && item.length === 2) {
+        const [from, to] = item;
+        if (
+          typeof from === 'number'
+          && typeof to === 'number'
+          && Number.isSafeInteger(from)
+          && Number.isSafeInteger(to)
+          && from >= 1
+          && to >= from
+          && to <= VFS_MAX_SEQ
+        ) {
+          pairs.push([from, to]);
+        }
+      }
+    }
+    if (pairs.length === 0) continue;
+
+    pairs.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+    const merged: Array<[number, number]> = [];
+    for (const [from, to] of pairs) {
+      const prev = merged[merged.length - 1];
+      if (prev && from <= prev[1] + 1) {
+        if (to > prev[1]) prev[1] = to;
+      } else {
+        if (merged.length >= VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE) break;
+        merged.push([from, to]);
+      }
+    }
+    if (merged.length > 0) {
+      out[devId] = merged;
+      devCount++;
+    }
+  }
+
+  return devCount > 0 ? out : undefined;
+}
+
+/** O(log R) membership test for `seq` against a validated ascending non-overlapping `haveSeqRanges` list. */
+export function isSeqInHaveRanges(
+  seq: number,
+  ranges?: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  if (!ranges || ranges.length === 0) return false;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [from, to] = ranges[mid]!;
+    if (seq < from) hi = mid - 1;
+    else if (seq > to) lo = mid + 1;
+    else return true;
+  }
+  return false;
 }
 
 export function isVfsHavePacket(value: unknown, roomId?: string): value is VfsHavePacket {
@@ -373,6 +512,50 @@ export function isVfsHavePacket(value: unknown, roomId?: string): value is VfsHa
   for (const [k, seq] of headEntries) {
     if (!HEAD_KEY_RE.test(k)) return false;
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || seq > VFS_MAX_SEQ) return false;
+  }
+  if (value.haveSeqs !== undefined) {
+    if (!isPlainObject(value.haveSeqs)) return false;
+    const seqEntries = Object.entries(value.haveSeqs);
+    if (seqEntries.length > VFS_HAVE_MAX_SEQS_DEVICES) return false;
+    for (const [devId, seqs] of seqEntries) {
+      if (!HEX_64.test(devId)) return false;
+      if (!Array.isArray(seqs) || seqs.length === 0 || seqs.length > VFS_HAVE_MAX_SEQS_PER_DEVICE) return false;
+      let prev = 0;
+      for (const s of seqs) {
+        if (typeof s !== 'number' || !Number.isSafeInteger(s) || s < 1 || s > VFS_MAX_SEQ) return false;
+        if (s <= prev) return false;
+        prev = s;
+      }
+    }
+  }
+  if (value.haveSeqRanges !== undefined) {
+    if (!isPlainObject(value.haveSeqRanges)) return false;
+    const rangeEntries = Object.entries(value.haveSeqRanges);
+    if (rangeEntries.length > VFS_HAVE_MAX_SEQ_RANGES_DEVICES) return false;
+    for (const [devId, ranges] of rangeEntries) {
+      if (!HEX_64.test(devId)) return false;
+      if (!Array.isArray(ranges) || ranges.length === 0 || ranges.length > VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE) {
+        return false;
+      }
+      let prevTo = 0;
+      for (const r of ranges) {
+        if (!Array.isArray(r) || r.length !== 2) return false;
+        const [from, to] = r;
+        if (
+          typeof from !== 'number'
+          || typeof to !== 'number'
+          || !Number.isSafeInteger(from)
+          || !Number.isSafeInteger(to)
+          || from < 1
+          || to < from
+          || to > VFS_MAX_SEQ
+        ) {
+          return false;
+        }
+        if (from <= prevTo) return false;
+        prevTo = to;
+      }
+    }
   }
   if (value.cursor !== undefined && !isValidCursor(value.cursor)) return false;
   if (value.nodeId !== undefined && (typeof value.nodeId !== 'string' || !LOWER_UUID.test(value.nodeId))) {
@@ -576,6 +759,46 @@ export function wrapKeyGrantPacket(grant: KeyringVfsKeyGrantPacket): VfsKeyGrant
   };
 }
 
+/**
+ * Splits a delegated key grant across one or more independently signed `VfsKeyGrantPacket` wire
+ * envelopes, each strictly `<= options.maxPacketBytes` (default `VFS_KEY_PACKET_MAX_BYTES = 18,000`).
+ */
+export async function buildKeyGrantPackets(
+  keyring: Pick<VfsKeyring, 'createKeyGrantPackets'>,
+  options: VfsCreateKeyGrantPacketsOptions,
+): Promise<VfsKeyGrantPacket[]> {
+  const grants = await keyring.createKeyGrantPackets(options);
+  return grants.map(grant => wrapKeyGrantPacket(grant));
+}
+
+export type VfsOpsSkipReason = 'invalid' | 'oversize';
+
+export type BuildSingleVfsOpsPageOptions = {
+  /** Max UTF-8 JSON byte budget per `vfs-ops` page (default & max: `VFS_OPS_MAX_BYTES` = 14,000). */
+  maxBytes?: number;
+  /** Max records per `vfs-ops` page (default & max: `VFS_OPS_MAX_RECORDS` = 64). */
+  maxRecords?: number;
+  /** Optional cursor derivation for the page's last record when `hasMore` is `true`. */
+  cursorOf?: (record: VfsRecordPacket) => string;
+  /** Called whenever a malformed or single-record oversized entry is skipped instead of throwing. */
+  onSkip?: (record: VfsRecordPacket, byteLength: number, reason: VfsOpsSkipReason) => void;
+};
+
+export type BuiltVfsOpsPage = {
+  /** Built `VfsOpsPacket` (`undefined` when zero valid/fittable records were produced). */
+  packet?: VfsOpsPacket;
+  /** Records placed into this page (`[]` when empty). */
+  entries: VfsRecordPacket[];
+  /** `true` when at least one more valid/fittable record remains in `records` after this page. */
+  hasMore: boolean;
+  /** Count of invalid or oversized single records skipped while building this page. */
+  skippedCount: number;
+  /** Exact UTF-8 JSON byte length of `packet` (`0` when empty). */
+  byteLength: number;
+  /** Derived pagination cursor when `hasMore` is `true` and `cursorOf` was supplied. */
+  nextCursor?: string;
+};
+
 export type ChunkVfsOpsOptions = {
   /** Max UTF-8 JSON byte budget per `vfs-ops` page (default & max: `VFS_OPS_MAX_BYTES` = 14,000). */
   maxBytes?: number;
@@ -587,96 +810,256 @@ export type ChunkVfsOpsOptions = {
   nextCursor?: string;
   /** Optional cursor derivation for each page's last record when `more` is `true`. */
   cursorOf?: (record: VfsRecordPacket) => string;
+  /** Called whenever a malformed or oversized single record is safely skipped instead of throwing. */
+  onSkip?: (record: VfsRecordPacket, byteLength: number, reason: VfsOpsSkipReason) => void;
 };
 
-/**
- * Splits `records` into bounded `VfsOpsPacket` pages strictly honoring BOTH `<= maxBytes`
- * (default/max `14,000` UTF-8 JSON bytes) and `<= maxRecords` (default/max `64` records/page).
- */
-export function chunkVfsOpsPages(
+function safeRecordByteLength(record: unknown): number {
+  try {
+    const s = JSON.stringify(record);
+    return s === undefined ? 0 : utf8Bytes(s).byteLength;
+  } catch {
+    return 0;
+  }
+}
+
+function cursorOverheadBytes(cursor: string | undefined): number {
+  if (cursor === undefined) return 0;
+  return 14 + utf8Bytes(JSON.stringify(cursor)).byteLength; // `,"nextCursor":` (14 B) + JSON string
+}
+
+function validatePageBuilderArgs(
   roomId: string,
   deviceId: string,
-  records: readonly VfsRecordPacket[],
-  opts?: ChunkVfsOpsOptions,
-): VfsOpsPacket[] {
+  maxBytes: number,
+  maxRecords: number,
+  caller: string,
+): void {
   if (!isValidRoomId(roomId)) {
-    throw new VfsError('VFS_INVALID_KEY', 'Invalid roomId for chunkVfsOpsPages.');
+    throw new VfsError('VFS_INVALID_KEY', `Invalid roomId for ${caller}.`);
   }
   if (typeof deviceId !== 'string' || !HEX_64.test(deviceId)) {
-    throw new VfsError('VFS_INVALID_KEY', 'Invalid deviceId for chunkVfsOpsPages.');
+    throw new VfsError('VFS_INVALID_KEY', `Invalid deviceId for ${caller}.`);
   }
-  const maxBytes = opts?.maxBytes ?? VFS_OPS_MAX_BYTES;
-  const maxRecords = opts?.maxRecords ?? VFS_OPS_MAX_RECORDS;
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > VFS_OPS_MAX_BYTES) {
     throw new VfsError('VFS_LIMIT_EXCEEDED', `maxBytes must be in 1..${VFS_OPS_MAX_BYTES}.`);
   }
   if (!Number.isSafeInteger(maxRecords) || maxRecords <= 0 || maxRecords > VFS_OPS_MAX_RECORDS) {
     throw new VfsError('VFS_LIMIT_EXCEEDED', `maxRecords must be in 1..${VFS_OPS_MAX_RECORDS}.`);
   }
-  if (opts?.nextCursor !== undefined && !isValidCursor(opts.nextCursor)) {
-    throw new VfsError('VFS_INVALID_KEY', 'Invalid nextCursor for chunkVfsOpsPages.');
-  }
+}
 
-  if (records.length === 0) return [];
+/**
+ * Lazily consumes ONLY enough records from `records` to pack a single bounded `VfsOpsPacket` page
+ * (`<= maxBytes` UTF-8 JSON bytes and `<= maxRecords` records) in O(page) work using exact
+ * incremental UTF-8 byte accounting, peeking at most 1 valid record past the page to set `hasMore`.
+ * Never throws on malformed or oversized single records — skips them and invokes `opts.onSkip`.
+ */
+export function buildSingleVfsOpsPage(
+  roomId: string,
+  deviceId: string,
+  records: Iterable<VfsRecordPacket>,
+  opts?: BuildSingleVfsOpsPageOptions,
+): BuiltVfsOpsPage {
+  const maxBytes = opts?.maxBytes ?? VFS_OPS_MAX_BYTES;
+  const maxRecords = opts?.maxRecords ?? VFS_OPS_MAX_RECORDS;
+  validatePageBuilderArgs(roomId, deviceId, maxBytes, maxRecords, 'buildSingleVfsOpsPage');
 
-  for (const rec of records) {
-    if (!isVfsRecordPacket(rec, roomId)) {
-      throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid VfsRecordPacket passed to chunkVfsOpsPages.');
-    }
-  }
-
-  const buildCandidate = (batch: VfsRecordPacket[], more: boolean, cursor?: string): VfsOpsPacket => ({
+  const baseTrue = jsonUtf8Bytes({
     kind: 'vfs-ops',
     v: VFS_PROTOCOL_VERSION,
     roomId,
     deviceId,
-    records: batch,
-    more,
-    ...(cursor !== undefined ? { nextCursor: cursor } : {}),
+    records: [],
+    more: true,
+  });
+  const baseFalse = jsonUtf8Bytes({
+    kind: 'vfs-ops',
+    v: VFS_PROTOCOL_VERSION,
+    roomId,
+    deviceId,
+    records: [],
+    more: false,
   });
 
-  // Account for cursor overhead while packing so finalizing `more`/`nextCursor` never exceeds `maxBytes`.
-  const reservedCursorFor = (lastRec: VfsRecordPacket, isFinalCandidate: boolean): string | undefined => {
-    if (isFinalCandidate) {
-      if (opts?.nextCursor !== undefined) return opts.nextCursor;
-      if (opts?.hasMore && opts.cursorOf) return opts.cursorOf(lastRec);
-      return undefined;
+  const entries: VfsRecordPacket[] = [];
+  let recordsBytes = 0;
+  let hasMore = false;
+  let skippedCount = 0;
+  let lastCursor: string | undefined;
+
+  for (const rec of records) {
+    if (!isVfsRecordPacket(rec, roomId)) {
+      skippedCount++;
+      opts?.onSkip?.(rec, safeRecordByteLength(rec), 'invalid');
+      continue;
     }
-    return opts?.cursorOf ? opts.cursorOf(lastRec) : undefined;
+
+    const recBytes = jsonUtf8Bytes(rec);
+    const cursorForRec = opts?.cursorOf ? opts.cursorOf(rec) : undefined;
+    if (cursorForRec !== undefined && !isValidCursor(cursorForRec)) {
+      throw new VfsError('VFS_INVALID_KEY', 'cursorOf returned an invalid VFS pagination cursor.');
+    }
+    const recCursorDelta = cursorOverheadBytes(cursorForRec);
+    // Reserve worst-case frame overhead (`more: false` vs `more: true` + `nextCursor`) so finalizing never exceeds `maxBytes`.
+    const worstSingleBase = Math.max(baseFalse, baseTrue + recCursorDelta);
+    const singleBytes = worstSingleBase + recBytes;
+    if (singleBytes > maxBytes) {
+      skippedCount++;
+      opts?.onSkip?.(rec, singleBytes, 'oversize');
+      continue;
+    }
+
+    // If page is already full by record count, finding 1 more valid fittable record proves `hasMore = true`!
+    if (entries.length >= maxRecords) {
+      hasMore = true;
+      break;
+    }
+
+    const nextRecordsBytes = entries.length === 0 ? recBytes : recordsBytes + 1 + recBytes;
+    const tentativeTotal = worstSingleBase + nextRecordsBytes;
+    if (tentativeTotal <= maxBytes) {
+      entries.push(rec);
+      recordsBytes = nextRecordsBytes;
+      lastCursor = cursorForRec;
+      continue;
+    }
+
+    // Current page already holds >= 1 record and `rec` is valid & fittable in the next page -> stop immediately!
+    hasMore = true;
+    break;
+  }
+
+  if (entries.length === 0) {
+    return {
+      entries: [],
+      hasMore: false,
+      skippedCount,
+      byteLength: 0,
+    };
+  }
+
+  const nextCursor = hasMore ? lastCursor : undefined;
+  const packet: VfsOpsPacket = {
+    kind: 'vfs-ops',
+    v: VFS_PROTOCOL_VERSION,
+    roomId,
+    deviceId,
+    records: entries,
+    more: hasMore,
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+  };
+  const byteLength = (hasMore ? baseTrue : baseFalse) + cursorOverheadBytes(nextCursor) + recordsBytes;
+
+  return {
+    packet,
+    entries,
+    hasMore,
+    skippedCount,
+    byteLength,
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+  };
+}
+
+/**
+ * Splits `records` into bounded `VfsOpsPacket` pages in O(N) time using exact incremental UTF-8
+ * byte accounting, strictly honoring BOTH `<= maxBytes` (default/max `14,000` UTF-8 JSON bytes)
+ * and `<= maxRecords` (default/max `64` records/page).
+ *
+ * Never throws on an invalid or single-record oversized entry: skips it safely and calls `opts.onSkip`.
+ */
+export function chunkVfsOpsPages(
+  roomId: string,
+  deviceId: string,
+  records: Iterable<VfsRecordPacket>,
+  opts?: ChunkVfsOpsOptions,
+): VfsOpsPacket[] {
+  const maxBytes = opts?.maxBytes ?? VFS_OPS_MAX_BYTES;
+  const maxRecords = opts?.maxRecords ?? VFS_OPS_MAX_RECORDS;
+  validatePageBuilderArgs(roomId, deviceId, maxBytes, maxRecords, 'chunkVfsOpsPages');
+  if (opts?.nextCursor !== undefined && !isValidCursor(opts.nextCursor)) {
+    throw new VfsError('VFS_INVALID_KEY', 'Invalid nextCursor for chunkVfsOpsPages.');
+  }
+
+  const baseTrue = jsonUtf8Bytes({
+    kind: 'vfs-ops',
+    v: VFS_PROTOCOL_VERSION,
+    roomId,
+    deviceId,
+    records: [],
+    more: true,
+  });
+  const baseFalse = jsonUtf8Bytes({
+    kind: 'vfs-ops',
+    v: VFS_PROTOCOL_VERSION,
+    roomId,
+    deviceId,
+    records: [],
+    more: false,
+  });
+  const explicitTailCursorDelta = cursorOverheadBytes(opts?.nextCursor);
+
+  type MeasuredRec = {
+    rec: VfsRecordPacket;
+    bytes: number;
+    cursor?: string;
+    cursorDelta: number;
   };
 
-  const rawBatches: VfsRecordPacket[][] = [];
-  let current: VfsRecordPacket[] = [];
+  // Pass 1: validate and measure each record ONCE in O(record size), skipping invalid/oversize records safely.
+  const validRecs: MeasuredRec[] = [];
+  for (const rec of records) {
+    if (!isVfsRecordPacket(rec, roomId)) {
+      opts?.onSkip?.(rec, safeRecordByteLength(rec), 'invalid');
+      continue;
+    }
+    const bytes = jsonUtf8Bytes(rec);
+    const cursor = opts?.cursorOf ? opts.cursorOf(rec) : undefined;
+    if (cursor !== undefined && !isValidCursor(cursor)) {
+      throw new VfsError('VFS_INVALID_KEY', 'cursorOf returned an invalid VFS pagination cursor.');
+    }
+    const cursorDelta = cursorOverheadBytes(cursor);
+    const worstBase = Math.max(
+      baseFalse,
+      baseTrue + cursorDelta,
+      (opts?.hasMore ? baseTrue : baseFalse) + explicitTailCursorDelta,
+    );
+    const singleBytes = worstBase + bytes;
+    if (singleBytes > maxBytes) {
+      opts?.onSkip?.(rec, singleBytes, 'oversize');
+      continue;
+    }
+    validRecs.push({ rec, bytes, cursor, cursorDelta });
+  }
 
-  for (let i = 0; i < records.length; i++) {
-    const rec = records[i];
-    const isLastInput = i === records.length - 1;
-    const tentative = [...current, rec];
-    const tentativeMore = !isLastInput || Boolean(opts?.hasMore);
-    const tentativeCursor = reservedCursorFor(rec, isLastInput);
-    const tentativeSize = jsonUtf8Bytes(buildCandidate(tentative, tentativeMore, tentativeCursor));
+  if (validRecs.length === 0) return [];
 
-    if (tentative.length <= maxRecords && tentativeSize <= maxBytes) {
-      current = tentative;
+  // Pass 2: pack into pages in O(N) using exact incremental record byte totals (zero full-page re-stringify).
+  const rawBatches: MeasuredRec[][] = [];
+  let current: MeasuredRec[] = [];
+  let currentRecBytes = 0;
+
+  for (let i = 0; i < validRecs.length; i++) {
+    const item = validRecs[i]!;
+    const isLast = i === validRecs.length - 1;
+    const tentativeMore = !isLast || Boolean(opts?.hasMore);
+    const tentativeCursor = isLast
+      ? (opts?.nextCursor ?? (opts?.hasMore ? item.cursor : undefined))
+      : item.cursor;
+    const tentativeBase = (tentativeMore ? baseTrue : baseFalse) + cursorOverheadBytes(tentativeCursor);
+    const tentativeRecBytes = current.length === 0 ? item.bytes : currentRecBytes + 1 + item.bytes;
+
+    if (current.length + 1 <= maxRecords && tentativeBase + tentativeRecBytes <= maxBytes) {
+      current.push(item);
+      currentRecBytes = tentativeRecBytes;
       continue;
     }
 
     if (current.length > 0) {
       rawBatches.push(current);
-      current = [];
     }
-
-    // Verify the single record fits inside an empty page under `maxBytes`.
-    const singleMore = !isLastInput || Boolean(opts?.hasMore);
-    const singleCursor = reservedCursorFor(rec, isLastInput);
-    const singleSize = jsonUtf8Bytes(buildCandidate([rec], singleMore, singleCursor));
-    if (singleSize > maxBytes) {
-      throw new VfsError(
-        'VFS_LIMIT_EXCEEDED',
-        `Single VfsRecordPacket (${singleSize} bytes) exceeds vfs-ops page budget (${maxBytes} bytes).`,
-      );
-    }
-    current = [rec];
+    current = [item];
+    currentRecBytes = item.bytes;
   }
 
   if (current.length > 0) {
@@ -686,18 +1069,19 @@ export function chunkVfsOpsPages(
   return rawBatches.map((batch, idx) => {
     const isFinal = idx === rawBatches.length - 1;
     const more = !isFinal || Boolean(opts?.hasMore);
-    const lastRec = batch[batch.length - 1];
+    const last = batch[batch.length - 1]!;
     const nextCursor = isFinal
-      ? (opts?.nextCursor ?? (opts?.hasMore && opts.cursorOf ? opts.cursorOf(lastRec) : undefined))
-      : (opts?.cursorOf ? opts.cursorOf(lastRec) : undefined);
-    if (nextCursor !== undefined && !isValidCursor(nextCursor)) {
-      throw new VfsError('VFS_INVALID_KEY', 'cursorOf returned an invalid VFS pagination cursor.');
-    }
-    const page = buildCandidate(batch, more, nextCursor);
-    if (jsonUtf8Bytes(page) > maxBytes) {
-      throw new VfsError('VFS_LIMIT_EXCEEDED', 'Finalized vfs-ops page exceeds maxBytes budget.');
-    }
-    return page;
+      ? (opts?.nextCursor ?? (opts?.hasMore ? last.cursor : undefined))
+      : last.cursor;
+    return {
+      kind: 'vfs-ops',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId,
+      records: batch.map(item => item.rec),
+      more,
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+    };
   });
 }
 

@@ -1,0 +1,22 @@
+:host {
+  display: block;
+}
+
+.mr-history-note {
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  margin-block: var(--space-2);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-5);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+}
+
+.mr-history-note.is-alert {
+  background: var(--color-error-bg);
+  border-color: var(--color-error-text);
+  color: var(--color-error-text);
+}

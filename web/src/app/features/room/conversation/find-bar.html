@@ -1,0 +1,60 @@
+<div class="mr-find-bar" role="search" [attr.aria-label]="text().find.barLabel">
+  <div class="mr-find-bar__inner">
+    <svg mrIcon name="search" [size]="16" class="mr-find-bar__icon" />
+
+    <label class="sr-only" [attr.for]="inputId">{{ text().find.inputLabel }}</label>
+    <input
+      #inputEl
+      [id]="inputId"
+      type="search"
+      class="mr-find-bar__input mr-field-control"
+      [value]="query()"
+      [placeholder]="text().find.inputPlaceholder"
+      (input)="onInput($event)"
+      (keydown)="onKeyDown($event)"
+    />
+
+    @if (statusLabel(); as status) {
+      <span class="mr-find-bar__count mr-muted mr-tabular" role="status">
+        {{ status }}
+      </span>
+    }
+
+    <div class="mr-find-bar__actions">
+      <button
+        mrButton
+        variant="icon"
+        size="compact"
+        type="button"
+        [disabled]="matches().length === 0"
+        [attr.aria-label]="text().find.prevMatch"
+        [attr.title]="text().find.prevMatch"
+        (click)="prev()"
+      >
+        <svg mrIcon name="chevron-up" [size]="16" />
+      </button>
+      <button
+        mrButton
+        variant="icon"
+        size="compact"
+        type="button"
+        [disabled]="matches().length === 0"
+        [attr.aria-label]="text().find.nextMatch"
+        [attr.title]="text().find.nextMatch"
+        (click)="next()"
+      >
+        <svg mrIcon name="chevron-down" [size]="16" />
+      </button>
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        [attr.aria-label]="text().find.close"
+        [attr.title]="text().find.close"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="16" />
+      </button>
+    </div>
+  </div>
+</div>

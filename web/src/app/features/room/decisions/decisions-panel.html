@@ -1,0 +1,61 @@
+@let dec = t().decisions;
+<aside
+  mrSidePanel
+  id="browser-decisions"
+  [heading]="dec.panelHeading"
+  [closeLabel]="dec.closePanel"
+  [open]="open()"
+  (dismiss)="closed.emit()"
+>
+  <section class="mr-decisions-panel__section" role="region" aria-labelledby="mr-decisions-open-heading">
+    <h3 id="mr-decisions-open-heading" class="mr-decisions-panel__heading">
+      {{ dec.openSection }}
+      <span class="mr-muted mr-tabular">{{ openDecisions().length }}</span>
+    </h3>
+    @if (openDecisions().length > 0) {
+      <ul class="mr-decisions-panel__list">
+        @for (item of openDecisions(); track item.key) {
+          <li>
+            <button
+              type="button"
+              class="mr-decisions-panel__row mr-focus-ring-inset"
+              (click)="select(item.key)"
+            >
+              <strong>{{ item.question }}</strong>
+              <span>{{ item.summary }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+    } @else {
+      <p class="mr-decisions-panel__empty mr-muted">{{ dec.emptyOpen }}</p>
+    }
+  </section>
+
+  @if (closedDecisions().length > 0) {
+    <section
+      class="mr-decisions-panel__section mr-divider"
+      role="region"
+      aria-labelledby="mr-decisions-closed-heading"
+    >
+      <h3 id="mr-decisions-closed-heading" class="mr-decisions-panel__heading">
+        {{ dec.closedSection }}
+        <span class="mr-muted mr-tabular">{{ closedDecisions().length }}</span>
+      </h3>
+      <ul class="mr-decisions-panel__list">
+        @for (item of closedDecisions(); track item.key) {
+          <li>
+            <button
+              type="button"
+              class="mr-decisions-panel__row mr-focus-ring-inset"
+              (click)="select(item.key)"
+            >
+              <strong>{{ item.question }}</strong>
+              <span>{{ item.summary }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+    </section>
+  }
+</aside>

@@ -1,0 +1,38 @@
+@let tw = t().thisWork;
+
+@if (!hasWork()) {
+  <div class="mr-work-list__empty">
+    <mr-work-glyph kind="board" [size]="28" />
+    <h3>{{ tw.emptyHeading }}</h3>
+    <p>{{ tw.emptyBody }}</p>
+    <button #emptyBtn mrButton variant="secondary" type="button" (click)="openBoard.emit()">
+      {{ emptyActionLabel() }}
+    </button>
+  </div>
+} @else {
+  <div class="mr-work-list">
+    @for (group of groups(); track group.id) {
+      <section class="mr-work-list__group" [attr.aria-labelledby]="'work-group-' + group.id">
+        <h3 [attr.id]="'work-group-' + group.id">
+          <span>{{ group.label }}</span>
+          <span class="mr-work-list__count mr-tabular">{{ group.totalCount }}</span>
+        </h3>
+        <ul class="mr-work-list__items">
+          @for (row of group.rows; track row.workKey) {
+            <li mrWorkRow [item]="row" (picked)="onRowPicked($event)"></li>
+          }
+        </ul>
+        @if (group.hasMoreTodo) {
+          <button
+            type="button"
+            class="mr-work-list__more mr-focus-ring"
+            [attr.aria-expanded]="allTodo()"
+            (click)="toggleAllTodo()"
+          >
+            {{ todoToggleLabel() }}
+          </button>
+        }
+      </section>
+    }
+  </div>
+}

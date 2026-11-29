@@ -1,4 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { attachmentUrl, formatBytes, imageViews, uploadName, VIEW_SIZES, type ImageView } from '../browser/attachments-view';
+import { readBoardDone, saveBoardDone } from '../browser/prefs';
 import { AGENTS_MENTION, TASK_STATUSES, groupTasks, matchesTaskFilter, mentionSegments, type Floor, type Task, type TaskFilter, type TaskStatus } from '../collab';
 import { parseMarkdown, repoRef, safeHref, type Block, type Inline, type RepoRef, type TableAlign } from '../markdown';
 import type { Attachment, Participant, RoomSnapshot, TaskDraft } from '../room';
@@ -231,7 +233,6 @@ type BoardActions = {
 const DONE_PREVIEW = 10;
 /** Board width at which the statuses sit side by side as columns. */
 const WIDE_BOARD = 700;
-const DONE_KEY = 'meshrooms:board-done';
 const emptyText: Record<TaskStatus, string> = { todo: 'Nothing waiting.', doing: 'Nobody is working on a task.', done: 'No finished tasks yet.' };
 
 function Chevron({ open }: { open: boolean }) {
@@ -245,7 +246,7 @@ function Chevron({ open }: { open: boolean }) {
 export function TaskBoard({ room, viewerId, disabled, onClose, actions, highlight, working, repositories }: { room: RoomSnapshot; viewerId?: string; disabled: boolean; onClose: () => void; actions: BoardActions; highlight?: string; working?: Record<string, string[]>; repositories?: string[] }) {
   const [title, setTitle] = useState(''); const [assignee, setAssignee] = useState(''); const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<TaskFilter>('all');
-  const [doneOpen, setDoneOpen] = useState(() => { try { return localStorage.getItem(DONE_KEY) === 'open'; } catch { return false; } });
+  const [doneOpen, setDoneOpen] = useState(() => readBoardDone());
   const [allDone, setAllDone] = useState(false);
   const [wide, setWide] = useState(false);
   const board = useCallback((node: HTMLElement | null) => {
@@ -274,7 +275,7 @@ export function TaskBoard({ room, viewerId, disabled, onClose, actions, highligh
   }, [highlight]);
   function toggleDone() {
     const next = !doneOpen; setDoneOpen(next);
-    try { localStorage.setItem(DONE_KEY, next ? 'open' : 'closed'); } catch { /* storage may be unavailable */ }
+    saveBoardDone(next);
   }
   // A pasted issue or pull request link becomes a task linked to it; its title can be edited after.
   const pastedIssue = repositories ? issueLinkFrom(title) : undefined, tooLong = !pastedIssue && title.trim().length > 120;
@@ -402,17 +403,7 @@ function TaskIssue({ task, repositories, disabled, link }: { task: Task; reposit
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const MAX_MESSAGE_FILES = 4;
 export type PendingFile = { key: string; file: File; name: string; preview?: string; status: 'uploading' | 'ready' | 'failed'; attachment?: Attachment; error?: string };
-
-export function formatBytes(size: number) {
-  return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${Math.round(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
-/** Clipboard screenshots arrive as "image.png"; give them a name that says what and when. */
-export function uploadName(file: File) {
-  if (file.name && !/^image\.(png|jpe?g|gif|webp)$/i.test(file.name)) return file.name;
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
-  return `screenshot-${stamp}.${file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'}`;
-}
-export const attachmentUrl = (roomId: string, id: string) => `/api/node/attachments/${roomId}/${id}`;
+export { attachmentUrl, formatBytes, imageViews, uploadName };
 
 function FileIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5" /></svg>;
@@ -458,22 +449,6 @@ export function MessageAttachments({ roomId, attachments, author, source }: { ro
     })}
     {open && viewing && <ImageViewer url={viewing} image={open} author={author} onClose={() => setOpen(null)} />}
   </div>;
-}
-
-/** The whole image on screen, the viewer's width with the rest scrolling, or the image's own pixels. */
-type ImageView = 'fit' | 'width' | 'actual';
-/** Views from smallest to largest, for the zoom cursor. */
-const VIEW_SIZES: ImageView[] = ['fit', 'width', 'actual'];
-
-/**
- * Fitting a long page or a log on screen shrinks it to a sliver, so an image that would show at less than half the
- * width it could have opens at the viewer's width instead, scrolling down. A click switches to the other useful view:
- * actual size when the width still scales it down (phones), otherwise the whole image; a second click switches back.
- */
-export function imageViews(image: { width: number; height: number }, stage: { width: number; height: number }): { start: ImageView; other?: ImageView } {
-  const across = Math.min(stage.width / image.width, 1), whole = Math.min(across, stage.height / image.height);
-  if (whole < across / 2) return { start: 'width', other: across < 1 ? 'actual' : 'fit' };
-  return whole < 1 ? { start: 'fit', other: 'actual' } : { start: 'fit' };
 }
 
 function ImageViewer({ url, image, author, onClose }: { url: string; image: Attachment; author: string; onClose: () => void }) {

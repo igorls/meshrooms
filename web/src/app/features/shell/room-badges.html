@@ -1,0 +1,15 @@
+@if (unread() > 0) {
+  <span
+    class="mr-room-badges__count mr-tabular"
+    [class.is-mention]="mentions() > 0"
+    aria-hidden="true"
+  >{{ unreadDisplay() }}</span>
+  <span class="sr-only">{{ srUnreadLabel() }}</span>
+}
+@if (waiting() > 0) {
+  <span class="mr-room-badges__waiting mr-tabular" aria-hidden="true">
+    <svg mrIcon name="clock" [size]="11" [stroke]="2"></svg>
+    <span>{{ waiting() }}</span>
+  </span>
+  <span class="sr-only">{{ srWaitingLabel() }}</span>
+}

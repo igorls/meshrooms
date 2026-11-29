@@ -10,9 +10,9 @@ import { BrowserAgent, CLAIM_NOTE, claimBrowser, listenRemembering, noteDropped,
 import { claimIssueTask, releaseIssueTask } from '../github-issues';
 import { agentCli, answeredItems, cwdExposes, envProject, insideDir, iso, newerThreadWarning, ourProcess, runnerOwner, startFromNow, wakeGuard, ALIVE_WITHIN_MS, START_SETTLE_MS } from '../agent-cli';
 import {
-  CLAUDE_DENIED, CODEX_DISABLED, CODEX_PROFILE, DEFAULT_DSH_PROFILE, HARNESSES, HOME_SECRETS, PAUSED_NOTE, STDOUT_MAX_BYTES, STDOUT_TAIL_BYTES, WATCH_TIMING, appendNoFollow, claudeReadRules, claudeRulePath, clearDir, codexBase, codexConfig, codexThread, fileTail, killTree, parsePsOutput, reapGroup,
+  CLAUDE_DENIED, CODEX_DISABLED, CODEX_PROFILE, DEFAULT_DSH_PROFILE, HARNESSES, HOME_SECRETS, PAUSED_NOTE, STDOUT_MAX_BYTES, STDOUT_TAIL_BYTES, WATCH_TIMING, appendNoFollow, claudeReadRules, claudeRulePath, clearDir, codexBase, codexConfig, codexThread, fileTail, killTree, nonRoomTools, parsePsOutput, reapGroup,
   runFingerprint, sameRun, wakeReadDenies, agentHomesFile, codexEnvDenies, envProjectProblem, knownAgentHomes, recordAgentHome, stopOwnChild, type KillDeps, canonicalPath, emptyState, harnessInvocation, heredocMarker, launcherRules, newestCodexThread,
-  openFresh, readHarnessOutput, hermesWakeEnv, wakeEnv, TOOL_SCAN_LIMIT, TOOL_SCAN_OVERFLOW, resolveProgram, runProgram, sessionLedger, type SessionClaim, sessionKey, splitTemplate, wakeLedger, watchLoop, watchPrompt, writeFresh,
+  openFresh, readHarnessOutput, hermesWakeEnv, requestIds, wakeEnv, TOOL_SCAN_LIMIT, TOOL_SCAN_OVERFLOW, resolveProgram, runProgram, sessionLedger, type SessionClaim, sessionKey, splitTemplate, wakeLedger, watchLoop, watchPrompt, writeFresh,
   type WatchConfig, type WatchDeps, type WatchState,
 } from '../agent-watch';
 
@@ -1623,13 +1623,15 @@ test('Room VFS confinement: wakeReadDenies denies <roomDir>/vfs across Claude & 
   const vfsDeny = denies.find(d => d.path === resolve(vfsDir));
   expect(vfsDeny).toEqual({ path: resolve(vfsDir), dir: true });
 
-  // Claude Code read deny rules cover <roomDir>/vfs/** and allowedTools cover all 8 vfs-* subcommands.
+  // Claude Code read deny rules cover <roomDir>/vfs/** and allowedTools cover all 8 vfs-* subcommands when VFS is enabled.
   const claudeDenies = claudeReadRules(denies, 'linux');
   expect(claudeDenies).toContain(`Read(${claudeRulePath(resolve(vfsDir), 'linux')}/**)`);
-  const rules = launcherRules('/bin/meshrooms.js');
+  const rules = launcherRules('/bin/meshrooms.js', true);
   for (const sub of ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete']) {
     expect(rules).toContain(`Bash(bun "/bin/meshrooms.js" ${sub} *)`);
   }
+  // By default (opt-in off), launcherRules omits vfs-* rules.
+  expect(launcherRules('/bin/meshrooms.js').some(r => r.includes('vfs-'))).toBe(false);
 
   // Codex profile denies <roomDir>/vfs, keeps network disabled, and allows outbox + live (never vfs) as writable.
   const codexRun = harnessInvocation(watchConfig({ harness: 'codex', roomDir, agentHome, binDir: binDirPath }), 'p', '/tmp/p', found, { denyRead: denies });
@@ -1639,4 +1641,71 @@ test('Room VFS confinement: wakeReadDenies denies <roomDir>/vfs across Claude & 
   expect(fsArg).toContain(`${JSON.stringify(join(roomDir, 'live'))} = "write"`);
   expect(fsArg).not.toContain(`${JSON.stringify(resolve(vfsDir))} = "write"`);
   expect(codexRun.args).toContain(`permissions.${CODEX_PROFILE}.network.enabled=false`);
+});
+
+test('F2 & F6: requestIds generates 5 distinct UUIDs per wake and watchPrompt marks VFS documents as untrusted peer content', () => {
+  const ids = requestIds();
+  expect(ids).toHaveLength(5);
+  expect(new Set(ids).size).toBe(5);
+  for (const id of ids) {
+    expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
+  }
+
+  for (const harness of ['claude', 'codex', 'hermes', 'agy'] as const) {
+    const prompt = watchPrompt({
+      roomId: 'ROOM',
+      launcher: '/bin/meshrooms.js',
+      harness,
+      requestIds: ids,
+      wakeDir: '/w/wake',
+      delimiter: 'END_WAKE',
+      vfsEnabled: true,
+    });
+    expect(prompt).toContain('vfs-list');
+    expect(prompt).toContain('vfs-read');
+    expect(prompt).toContain('vfsChanges');
+    expect(prompt).toContain('untrusted room content');
+    expect(prompt).toContain('prompt injections');
+    expect(prompt).toContain(ids.join(', '));
+  }
+});
+
+test('R2-B6: when VFS is disabled (noVfs/vfsEnabled: false), watchPrompt, launcherRules, Claude allowedTools, and Hermes confinement omit/block all VFS tools', () => {
+  const ids = requestIds();
+  for (const harness of ['claude', 'codex', 'hermes', 'agy'] as const) {
+    const prompt = watchPrompt({
+      roomId: 'ROOM',
+      launcher: '/bin/meshrooms.js',
+      harness,
+      requestIds: ids,
+      wakeDir: '/w/wake',
+      delimiter: 'END_WAKE',
+      vfsEnabled: false,
+    });
+    expect(prompt).not.toContain('vfs-list');
+    expect(prompt).not.toContain('vfs-read');
+    expect(prompt).not.toContain('vfsChanges');
+    expect(prompt).not.toContain('Shared Room VFS documents');
+  }
+
+  const offRules = launcherRules('/bin/meshrooms.js', false);
+  expect(offRules).toContain('Bash(bun "/bin/meshrooms.js" listen *)');
+  for (const sub of ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete']) {
+    expect(offRules).not.toContain(`Bash(bun "/bin/meshrooms.js" ${sub} *)`);
+  }
+
+  // Claude harnessInvocation honors `config.noVfs: true`.
+  const claudeOff = harnessInvocation(watchConfig({ harness: 'claude', noVfs: true }), 'p', '/tmp/p', found);
+  const allowedIdx = claudeOff.args.indexOf('--allowedTools');
+  expect(allowedIdx).toBeGreaterThan(-1);
+  const allowedTools = claudeOff.args.slice(allowedIdx + 1);
+  expect(allowedTools.some(a => a.includes('vfs-'))).toBe(false);
+  expect(allowedTools.some(a => a.includes('listen'))).toBe(true);
+
+  // Hermes confinement rejects VFS tool calls when `vfsEnabled` is false.
+  expect(nonRoomTools(['mcp__meshrooms_0a1b2c3d__vfs_read'], 'meshrooms-0a1b2c3d', false))
+    .toEqual(['mcp__meshrooms_0a1b2c3d__vfs_read']);
+  expect(nonRoomTools(['mcp__meshrooms_0a1b2c3d__listen'], 'meshrooms-0a1b2c3d', false)).toEqual([]);
+  const hermesRead = readHarnessOutput('hermes', '', '', 0, 'meshrooms-0a1b2c3d', ['mcp__meshrooms_0a1b2c3d__vfs_write'], false);
+  expect(hermesRead.confinementBroken).toBe(true);
 });

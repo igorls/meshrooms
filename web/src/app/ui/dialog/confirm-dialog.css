@@ -1,0 +1,9 @@
+:host {
+  display: block;
+}
+
+.mr-confirm-dialog__message {
+  font-size: var(--text-body);
+  line-height: 1.5;
+  color: var(--color-text);
+}

@@ -6,6 +6,10 @@
  */
 
 import {
+  RELAY_MAX_PADDED_PLAINTEXT_BYTES,
+  RELAY_PADDING_BUCKETS,
+} from '../relay-crypto';
+import {
   VFS_COALESCE_RELAY_MS,
   VFS_COALESCE_WEBRTC_MS,
   VFS_RELAY_MAX_BLOCK_FRAMES_PER_MIN,
@@ -16,10 +20,51 @@ import {
 } from './constants';
 
 // ---------------------------------------------------------------------------
+// Relay Wire Padding Estimator (matches `src/browser/relay-crypto.ts`)
+// ---------------------------------------------------------------------------
+
+const RELAY_GCM_TAG_BYTES = 16;
+const RELAY_ENVELOPE_BASE_OVERHEAD_BYTES = 480;
+const RELAY_ENVELOPE_PER_RECIPIENT_BYTES = 152;
+
+/**
+ * Computes the conservative post-padding E2E relay wire byte size for a plaintext JSON frame of
+ * `rawBytes` addressed to `recipientCount` devices, matching `relay-crypto.ts`'s `padPlaintext`
+ * buckets (`[1024, 4096, 16384, 32768]`, capped at `RELAY_MAX_PADDED_PLAINTEXT_BYTES = 21 KiB`),
+ * AES-256-GCM 16-byte tag, base64 ciphertext expansion, and signed `RelayEnvelope` JSON overhead.
+ */
+export function paddedRelayWireBytes(rawBytes: number, recipientCount = 1): number {
+  if (typeof rawBytes !== 'number' || !Number.isFinite(rawBytes) || rawBytes < 0) {
+    return Infinity;
+  }
+  const recipients = Number.isInteger(recipientCount) && recipientCount > 0 ? recipientCount : 1;
+  const needed = 4 + Math.ceil(rawBytes);
+  let bucketSize = 0;
+  for (const rawBucket of RELAY_PADDING_BUCKETS) {
+    const effective = Math.min(rawBucket, RELAY_MAX_PADDED_PLAINTEXT_BYTES);
+    if (needed <= effective) {
+      bucketSize = effective;
+      break;
+    }
+  }
+  const overhead = RELAY_ENVELOPE_BASE_OVERHEAD_BYTES + recipients * RELAY_ENVELOPE_PER_RECIPIENT_BYTES;
+  const effectivePlaintext = bucketSize > 0 ? bucketSize : needed;
+  const ctB64 = Math.ceil((effectivePlaintext + RELAY_GCM_TAG_BYTES) / 3) * 4;
+  return ctB64 + overhead;
+}
+
+// ---------------------------------------------------------------------------
 // VfsRelayBudget — Sliding-Window Relay Frame & Byte Pacer with Chat Yield
 // ---------------------------------------------------------------------------
 
 export type VfsRelayBudgetLane = 'ops' | 'block';
+
+export type VfsRelayBudgetChargeOptions = {
+  /** Number of relay recipients for envelope wrap overhead (default `1`). */
+  recipientCount?: number;
+  /** Set `true` when `bytes` is already post-padding relay wire bytes (prevents double-padding). */
+  alreadyPadded?: boolean;
+};
 
 export type VfsRelayBudgetOptions = {
   /** Max combined VFS frames per rolling window (default `48` / min, reserving >= 50% of relay 120/min for chat). */
@@ -34,6 +79,12 @@ export type VfsRelayBudgetOptions = {
   windowMs?: number;
   /** Suggested wait hint returned by `nextAvailableMs` when yielding to queued chat frames (default `250`). */
   chatPriorityYieldMs?: number;
+  /**
+   * When `true` (default), converts raw JSON `bytes` arguments via `paddedRelayWireBytes()` so
+   * relay byte accounting reflects actual post-padding relay wire cost. Pass `false` (or
+   * `{ alreadyPadded: true }` per call) when the caller already computed post-padding wire bytes.
+   */
+  accountPaddedWireBytes?: boolean;
   /** Optional hook returning `true` when primary chat frames are waiting to send, pausing VFS immediately. */
   chatPriorityPending?: () => boolean;
   /** Clock function (injectable for deterministic tests). */
@@ -68,6 +119,7 @@ export class VfsRelayBudget {
   readonly maxBytesPerMin: number;
   readonly windowMs: number;
   readonly chatPriorityYieldMs: number;
+  readonly accountPaddedWireBytes: boolean;
 
   private chatPriorityPending?: () => boolean;
   private readonly nowFn: () => number;
@@ -83,6 +135,7 @@ export class VfsRelayBudget {
     this.maxBytesPerMin = opts.maxBytesPerMin ?? VFS_RELAY_MAX_BYTES_PER_MIN;
     this.windowMs = opts.windowMs ?? 60_000;
     this.chatPriorityYieldMs = opts.chatPriorityYieldMs ?? 250;
+    this.accountPaddedWireBytes = opts.accountPaddedWireBytes ?? true;
     this.chatPriorityPending = opts.chatPriorityPending;
     this.nowFn = opts.now ?? (() => Date.now());
     this.randomFn = opts.random ?? (() => Math.random());
@@ -96,6 +149,16 @@ export class VfsRelayBudget {
     if (!Number.isSafeInteger(this.windowMs) || this.windowMs < 1) {
       throw new VfsError('VFS_LIMIT_EXCEEDED', 'VfsRelayBudget windowMs must be a positive integer.');
     }
+  }
+
+  private resolveWireBytes(bytes: number, chargeOpts?: VfsRelayBudgetChargeOptions): number {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+      return Infinity;
+    }
+    if (!this.accountPaddedWireBytes || chargeOpts?.alreadyPadded) {
+      return bytes;
+    }
+    return paddedRelayWireBytes(bytes, chargeOpts?.recipientCount);
   }
 
   setChatPriorityPending(hook: (() => boolean) | undefined): void {
@@ -137,8 +200,14 @@ export class VfsRelayBudget {
    * Returns `true` when sending a VFS relay frame of `bytes` fits within the sliding frame/byte
    * budget, no rate-limit backoff is active, and chat has no higher-priority outbound frames queued.
    */
-  canSend(bytes: number, now?: number, lane?: VfsRelayBudgetLane): boolean {
-    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0 || bytes > this.maxBytesPerMin) {
+  canSend(
+    bytes: number,
+    now?: number,
+    lane?: VfsRelayBudgetLane,
+    chargeOpts?: VfsRelayBudgetChargeOptions,
+  ): boolean {
+    const wireBytes = this.resolveWireBytes(bytes, chargeOpts);
+    if (!Number.isFinite(wireBytes) || wireBytes < 0 || wireBytes > this.maxBytesPerMin) {
       return false;
     }
     const t = now ?? this.nowFn();
@@ -147,7 +216,7 @@ export class VfsRelayBudget {
 
     this.prune(t);
     if (this.entries.length + 1 > this.maxFramesPerMin) return false;
-    if (this.sumBytes() + bytes > this.maxBytesPerMin) return false;
+    if (this.sumBytes() + wireBytes > this.maxBytesPerMin) return false;
     if (lane !== undefined) {
       const cap = this.laneLimit(lane)!;
       if (this.countLane(lane) + 1 > cap) return false;
@@ -158,20 +227,32 @@ export class VfsRelayBudget {
   /**
    * Consumes budget for one VFS relay frame if allowed; returns `true` if admitted, `false` otherwise.
    */
-  consume(bytes: number, now?: number, lane?: VfsRelayBudgetLane): boolean {
+  consume(
+    bytes: number,
+    now?: number,
+    lane?: VfsRelayBudgetLane,
+    chargeOpts?: VfsRelayBudgetChargeOptions,
+  ): boolean {
     const t = now ?? this.nowFn();
-    if (!this.canSend(bytes, t, lane)) return false;
-    this.entries.push(lane !== undefined ? { at: t, bytes, lane } : { at: t, bytes });
+    if (!this.canSend(bytes, t, lane, chargeOpts)) return false;
+    const wireBytes = this.resolveWireBytes(bytes, chargeOpts);
+    this.entries.push(lane !== undefined ? { at: t, bytes: wireBytes, lane } : { at: t, bytes: wireBytes });
     this.rateLimitStreak = 0;
     return true;
   }
 
   /**
    * Computes milliseconds until a VFS relay frame of `bytes` may be sent (`0` if sendable now,
-   * `Infinity` if `bytes` exceeds the total per-window byte ceiling).
+   * `Infinity` if the effective wire size exceeds the total per-window byte ceiling).
    */
-  nextAvailableMs(bytes: number, now?: number, lane?: VfsRelayBudgetLane): number {
-    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0 || bytes > this.maxBytesPerMin) {
+  nextAvailableMs(
+    bytes: number,
+    now?: number,
+    lane?: VfsRelayBudgetLane,
+    chargeOpts?: VfsRelayBudgetChargeOptions,
+  ): number {
+    const wireBytes = this.resolveWireBytes(bytes, chargeOpts);
+    if (!Number.isFinite(wireBytes) || wireBytes < 0 || wireBytes > this.maxBytesPerMin) {
       return Infinity;
     }
     const t = now ?? this.nowFn();
@@ -192,7 +273,7 @@ export class VfsRelayBudget {
 
     const fits = () =>
       frames + 1 <= this.maxFramesPerMin
-      && usedBytes + bytes <= this.maxBytesPerMin
+      && usedBytes + wireBytes <= this.maxBytesPerMin
       && (laneCap === undefined || laneFrames + 1 <= laneCap);
 
     if (!fits()) {

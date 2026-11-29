@@ -1,0 +1,8 @@
+:host {
+  display: block;
+}
+
+.mr-expiry-notice {
+  margin-block: var(--space-3) 0;
+  margin-inline: var(--room-gutter);
+}

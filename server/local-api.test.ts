@@ -582,24 +582,46 @@ test('pages come only from the built UI folder, under the page CSP; without one 
   expect((await page(localApiHandler({ access, port, feed, home }), '/')).status).toBe(404);
   const dist = join(daemon, 'dist');
   mkdirSync(join(dist, 'assets'), { recursive: true });
-  writeFileSync(join(dist, 'index.html'), '<!doctype html><title>Meshrooms</title>');
+  writeFileSync(join(dist, 'index.html'), '<!doctype html><head><title>Meshrooms</title></head><body><mr-root ngCspNonce="__MESHROOMS_CSP_NONCE__"></mr-root></body>');
   writeFileSync(join(dist, 'assets', 'app.js'), 'console.log(1)');
   writeFileSync(join(daemon, 'secret.txt'), 'not for pages');
   const handler = localApiHandler({ access, port, feed, home, distDir: dist });
   const index = await page(handler, '/');
   expect(index.status).toBe(200);
-  expect(index.headers.get('content-security-policy')).toBe(PAGE_CSP);
+  const csp = index.headers.get('content-security-policy')!;
+  const nonceMatch = /style-src 'self' 'nonce-([^']+)'/.exec(csp);
+  expect(nonceMatch).not.toBeNull();
+  const nonce = nonceMatch![1];
+  expect(Buffer.from(nonce, 'base64').length).toBe(16);
+  expect(csp).not.toContain("'unsafe-inline'");
+  expect(csp).toContain("connect-src 'self'");
+  expect(index.headers.get('etag')).toBeNull();
+  expect(index.headers.get('last-modified')).toBeNull();
   expect(index.headers.get('set-cookie')).toBeNull();
-  expect((await page(handler, '/assets/app.js')).status).toBe(200);
+  const indexBody = await index.text();
+  expect(indexBody).toContain(`ngCspNonce="${nonce}"`);
+  expect(indexBody).not.toContain('__MESHROOMS_CSP_NONCE__');
+
+  // A second request receives a distinct nonce.
+  const second = await page(handler, '/');
+  const secondNonce = /style-src 'self' 'nonce-([^']+)'/.exec(second.headers.get('content-security-policy')!)?.[1];
+  expect(secondNonce).toBeTruthy();
+  expect(secondNonce).not.toBe(nonce);
+
+  const asset = await page(handler, '/assets/app.js');
+  expect(asset.status).toBe(200);
+  expect(asset.headers.get('content-security-policy')).toBe(PAGE_CSP);
   expect(new URL(`http://127.0.0.1:${port}/assets/..%2f..%2fsecret.txt`).pathname).toBe('/assets/..%2f..%2fsecret.txt');
   // Only built assets by name: no escapes, no traversal, nothing else in the folder.
   for (const path of ['/../secret.txt', '/%2e%2e/secret.txt', '/assets/%2e%2e/%2e%2e/secret.txt', '/assets/..%2f..%2fsecret.txt', '/..%2fsecret.txt', '/..%5csecret.txt',
     '/assets/..%5c..%5csecret.txt', '/missing.js', '/%E0%A4%A', '/assets/%00app.js']) expect((await page(handler, path)).status).toBe(404);
-  // The page's routes are index.html, marked as the local page.
-  for (const path of ['/', '/rooms', `/r/${roomId}`]) {
+  // The page's routes (including /devices) are index.html, marked as the local page with a fresh nonce.
+  for (const path of ['/', '/rooms', '/devices', `/r/${roomId}`]) {
     const html = await page(handler, path);
     expect(html.status).toBe(200);
     expect(html.headers.get('content-type')).toStartWith('text/html');
+    expect(html.headers.get('etag')).toBeNull();
+    expect(html.headers.get('last-modified')).toBeNull();
     expect(await html.text()).toContain(LOCAL_PAGE_FLAG);
   }
   mkdirSync(join(dist, 'agent'), { recursive: true });
@@ -612,20 +634,68 @@ test('pages come only from the built UI folder, under the page CSP; without one 
 test('a release serves its verified UI from memory only: listed files, never the disk', async () => {
   const { home } = await personWithRoom();
   const access = new LocalAccess(), feed = new EventFeed(home), port = 4998;
-  const uiFiles = new Map([['index.html', new TextEncoder().encode('<!doctype html><html><head><title>Meshrooms</title></head></html>')], ['assets/index-abc.js', new TextEncoder().encode('console.log(1)')]]);
+  const uiFiles = new Map([
+    ['index.html', new TextEncoder().encode('<!doctype html><html><head><title>Meshrooms</title></head><body><mr-root ngCspNonce="__MESHROOMS_CSP_NONCE__"></mr-root></body></html>')],
+    ['assets/index-abc.js', new TextEncoder().encode('console.log(1)')],
+  ]);
   const handler = localApiHandler({ access, port, feed, home, uiFiles });
   const page = (path: string) => handler(new Request(`http://127.0.0.1:${port}${path}`, { headers: { Host: `127.0.0.1:${port}` } }));
-  for (const path of ['/', '/rooms', `/r/${roomId}`]) {
+  const seenNonces = new Set<string>();
+  for (const path of ['/', '/rooms', '/devices', `/r/${roomId}`]) {
     const html = await page(path);
     expect(html.status).toBe(200);
-    expect(html.headers.get('content-security-policy')).toBe(PAGE_CSP);
-    expect(await html.text()).toContain(LOCAL_PAGE_FLAG);
+    const csp = html.headers.get('content-security-policy')!;
+    const nonce = /style-src 'self' 'nonce-([^']+)'/.exec(csp)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(Buffer.from(nonce!, 'base64').length).toBe(16);
+    expect(csp).not.toContain("'unsafe-inline'");
+    expect(html.headers.get('etag')).toBeNull();
+    expect(html.headers.get('last-modified')).toBeNull();
+    seenNonces.add(nonce!);
+    const text = await html.text();
+    expect(text).toContain(LOCAL_PAGE_FLAG);
+    expect(text).toContain(`ngCspNonce="${nonce}"`);
+    expect(text).not.toContain('__MESHROOMS_CSP_NONCE__');
   }
+  expect(seenNonces.size).toBe(4);
   const script = await page('/assets/index-abc.js');
   expect(script.status).toBe(200);
+  expect(script.headers.get('content-security-policy')).toBe(PAGE_CSP);
   expect(script.headers.get('content-type')).toStartWith('text/javascript');
   expect(await script.text()).toBe('console.log(1)');
   for (const path of ['/assets/other.js', '/index.html', '/assets/..%2findex.html', '/notes.txt']) expect((await page(path)).status).toBe(404);
+});
+
+test('Decision D7: local API JSON error responses carry a stable machine-readable code', async () => {
+  const { call, origin, as, control, ticket, signIn, api } = await served();
+  const assertError = async (res: Response, expectedStatus: number, expectedCode?: string) => {
+    expect(res.status).toBe(expectedStatus);
+    const body = await res.json() as { error?: unknown; code?: unknown };
+    expect(typeof body.error).toBe('string');
+    expect((body.error as string).length).toBeGreaterThan(0);
+    expect(typeof body.code).toBe('string');
+    expect(body.code).toMatch(/^[a-z0-9-]+$/);
+    if (expectedCode) expect(body.code).toBe(expectedCode);
+    return body;
+  };
+  await assertError(await call('/api/local/health', { headers: { Host: 'evil.example' } }), 403, 'unexpected-host');
+  await assertError(await call('/api/local/health', { headers: { Host: `127.0.0.1:${api.port}`, Origin: 'http://evil.example' } }), 403, 'forbidden-origin');
+  await assertError(await call('/api/local/rooms', { headers: { Origin: origin } }), 401, 'session-required');
+  await assertError(await call('/api/local/rooms', { headers: { Authorization: 'Basic abc' } }), 401, 'invalid-auth-header');
+  await assertError(await call('/api/local/ticket', { method: 'POST', headers: { Origin: origin } }), 401, 'control-token-required');
+  await assertError(await call('/api/local/rooms', { headers: { ...control(), Origin: origin } }), 403, 'control-token-forbidden');
+  await assertError(await call('/api/local/session', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: 'bad' }) }), 401, 'invalid-ticket');
+  await assertError(await call('/api/local/session', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'text/plain' }, body: '{}' }), 415, 'unsupported-media-type');
+  await assertError(await call('/api/local/session', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: 'not-json' }), 400, 'invalid-json');
+
+  const token = await signIn();
+  await assertError(await call(`/api/local/rooms/${crypto.randomUUID()}/messages`, { headers: as(token) }), 404, 'room-not-found');
+  await assertError(await call('/api/local/events?after=bad', { headers: as(token) }), 400, 'invalid-cursor');
+  await assertError(await call('/api/local/unknown', { headers: as(token) }), 404, 'not-found');
+  await assertError(await call(`/api/local/rooms/${roomId}/send`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ text: '' }) }), 400, 'invalid-message');
+  await assertError(await call('/', { method: 'POST', headers: { Host: `127.0.0.1:${api.port}`, Origin: origin } }), 405, 'method-not-allowed');
+  await assertError(await call('/rooms', { headers: { Host: `127.0.0.1:${api.port}` } }), 404, 'ui-not-built');
+  expect(await ticket()).toBeTruthy();
 });
 
 test('a person room the list doesn\'t name is not served', async () => {

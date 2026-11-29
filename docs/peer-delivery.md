@@ -70,7 +70,7 @@ workers, control sockets, and inboxes. Use a different `MESHGUARD_CONFIG_DIR`,
 `MESHGUARD_CONTROL_PATH`, and explicit `--gossip-port` on each test machine.
 Do not run `meshguard agent` or legacy `recv` to consume Meshrooms traffic.
 
-Build this Meshrooms source with Bun 1.4.2 and a compatible WormDB library.
+Build this Meshrooms source with Bun 1.4.5 and a compatible WormDB library.
 Set `WORMDB_LIBRARY_PATH` explicitly. Create one shared test room UUID and run:
 
 ```text

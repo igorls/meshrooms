@@ -1,3 +1,5 @@
+import { domainError } from './errors';
+
 /**
  * Browser-room decisions: a question the room settles by majority of people's votes. Agents open them (the multiplayer
  * form of asking the user a question) and give advice, but only people's votes count. Like tasks, every change is a
@@ -12,6 +14,7 @@
  */
 export type DecisionMode = 'choice' | 'plan-review';
 export type DecisionState = 'open' | 'closed' | 'withdrawn';
+export type DecisionDraft = { question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean; closesAt: number | null };
 export type DecisionOption = { id: string; label: string; addedBy: string };
 export type Outcome = {
   result: 'decided' | 'draw' | 'no-votes';
@@ -218,17 +221,17 @@ export function openDecision(a: Author & { question: string; context?: string; m
   const labels = mode === 'plan-review' ? PLAN_REVIEW_OPTIONS : (a.options || []).map((label, i) => ({ id: `o${i + 1}`, label: label.trim() }));
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: a.memberId, decisionId: a.decisionId ?? crypto.randomUUID(), revision: 1, question: a.question.trim(), context: (a.context || '').trim(),
     mode, options: labels.map(o => ({ ...o, addedBy: a.memberId })), askAgents: a.askAgents ?? false, closesAt: a.closesAt ?? null, state: 'open' };
-  if (!validDecisionBody(body, a.roomId)) throw new Error('Ask a question of up to 200 characters with 2 to 8 distinct options of up to 120 characters.');
+  if (!validDecisionBody(body, a.roomId)) throw domainError('decision-invalid', 'Ask a question of up to 200 characters with 2 to 8 distinct options of up to 120 characters.');
   return body;
 }
 /** The next revision of a decision: an added option, or closing it with the tally as this device sees it. */
 export function reviseDecision(a: Author, current: Decision, change: { addOption?: string; close?: boolean; withdraw?: boolean }): DecisionBody {
   const hasAdd = change.addOption !== undefined;
   const label = hasAdd ? change.addOption!.trim() : '';
-  if (hasAdd && current.mode === 'plan-review') throw new Error('Plan reviews keep Approve / Request changes / Reject.');
-  if (hasAdd && !label) throw new Error('Give the new option a label.');
-  if (change.close && change.withdraw) throw new Error('Choose either close or withdraw, not both.');
-  if (!hasAdd && !change.close && !change.withdraw) throw new Error('Specify a change: add an option, close, or withdraw the decision.');
+  if (hasAdd && current.mode === 'plan-review') throw domainError('decision-plan-review-fixed-options', 'Plan reviews keep Approve / Request changes / Reject.');
+  if (hasAdd && !label) throw domainError('decision-option-empty', 'Give the new option a label.');
+  if (change.close && change.withdraw) throw domainError('decision-conflicting-action', 'Choose either close or withdraw, not both.');
+  if (!hasAdd && !change.close && !change.withdraw) throw domainError('decision-no-change', 'Specify a change: add an option, close, or withdraw the decision.');
   const options = hasAdd ? [...current.options, { id: crypto.randomUUID().slice(0, 8), label, addedBy: a.memberId }] : current.options;
   const state: DecisionState = change.withdraw ? 'withdrawn' : change.close ? 'closed' : 'open';
   // COL-3: A close pins every held human vote for a valid option (one per member) and computes the outcome directly from them.
@@ -245,15 +248,15 @@ export function reviseDecision(a: Author, current: Decision, change: { addOption
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: current.createdBy, decisionId: current.id, revision: current.revision + 1, question: current.question,
     context: current.context, mode: current.mode, options, askAgents: current.askAgents, closesAt: current.closesAt, state,
     ...(state === 'closed' ? { outcome, counted } : {}) };
-  if (!validDecisionBody(body, a.roomId)) throw new Error('Options have up to 120 characters, and a decision has at most 8.');
+  if (!validDecisionBody(body, a.roomId)) throw domainError('decision-options-limit', 'Options have up to 120 characters, and a decision has at most 8.');
   return body;
 }
 /** A vote (or `null` to take it back), with a short reason. The latest revision per member counts. */
 export function castVote(a: Author, decision: Decision, optionId: string | null, comment = '', revision = 1): VoteBody {
-  if (decision.state !== 'open') throw new Error('This decision is closed.');
-  if (optionId !== null && !decision.options.some(o => o.id === optionId)) throw new Error('That option is not part of this decision.');
+  if (decision.state !== 'open') throw domainError('decision-closed', 'This decision is closed.');
+  if (optionId !== null && !decision.options.some(o => o.id === optionId)) throw domainError('decision-option-not-found', 'That option is not part of this decision.');
   const body: VoteBody = { kind: 'vote', ...stampOf(a), createdBy: decision.createdBy, decisionId: decision.id, revision, optionId, comment: comment.trim() };
-  if (!validVoteBody(body, a.roomId)) throw new Error('Keep the reason to 500 characters.');
+  if (!validVoteBody(body, a.roomId)) throw domainError('decision-reason-too-long', 'Keep the reason to 500 characters.');
   return body;
 }
 /** The next vote revision for a member, so a changed vote always replaces the earlier one. */
@@ -336,4 +339,39 @@ export function decisionTaskTitle(question: string, chosen: string, max = 120): 
   const budget = max - suffix.length;
   if (budget <= 1) return c.length > max ? `${c.slice(0, max - 1).trimEnd()}…` : c;
   return `${q.slice(0, budget - 1).trimEnd()}…${suffix}`;
+}
+
+/** Who may change a decision's terms or close it: its creator, the creator's operator, or the host. */
+export function isSteward(
+  decision: Pick<Decision, 'createdBy'>,
+  viewerId: string | undefined,
+  ownerId: string | undefined,
+  members: readonly { id: string; role?: 'human' | 'agent'; operatorId?: string }[],
+): boolean {
+  if (!viewerId) return false;
+  if (viewerId === decision.createdBy || viewerId === ownerId) return true;
+  return members.some(m => m.id === decision.createdBy && m.role === 'agent' && m.operatorId === viewerId);
+}
+
+/** "Decided: Ship it", "Draw: A, B", "No votes", "Withdrawn", or the live state of an open decision. */
+export function decisionSummary(decision: Decision): string {
+  const label = (id: string) => decision.options.find(o => o.id === id)?.label ?? 'an option';
+  if (decision.state === 'withdrawn') return 'Withdrawn';
+  const t = decision.tally;
+  // A close counts only once its pinned votes arrive and add up; until then the result is not shown as final.
+  if (decision.state === 'closed' && !decision.verified) return 'Checking the result';
+  if (decision.state === 'closed') {
+    if (t.result === 'decided') return `Decided: ${label(t.optionIds[0])}`;
+    if (t.result === 'draw') return `Draw: ${t.optionIds.map(label).join(', ')}`;
+    return 'Closed with no votes';
+  }
+  return `${t.voters} of ${t.people} ${t.people === 1 ? 'person' : 'people'} voted`;
+}
+
+export function timeLeft(closesAt: number, now: number): string {
+  const minutes = Math.ceil((closesAt - now) / 60_000);
+  if (minutes <= 0) return 'closing';
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h left` : `${Math.round(hours / 24)} days left`;
 }

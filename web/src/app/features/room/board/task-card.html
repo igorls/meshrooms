@@ -1,0 +1,144 @@
+@let b = t().board;
+@let item = task();
+<div class="mr-task-card__top">
+  <button
+    #titleBtn
+    type="button"
+    class="mr-task-card__title mr-focus-ring"
+    [attr.aria-expanded]="expanded()"
+    (click)="toggleExpanded()"
+  >
+    {{ item.title }}
+  </button>
+  <button
+    mrButton
+    variant="text"
+    size="compact"
+    type="button"
+    class="mr-task-card__advance"
+    [disabled]="locked()"
+    (click)="advance()"
+  >
+    {{ advanceLabel() }}
+  </button>
+</div>
+
+<div class="mr-task-card__meta">
+  @if (assigneeAvatar(); as avatar) {
+    <span class="mr-task-card__assignee">
+      <mr-avatar [member]="avatar" size="xs" />
+      <span class="mr-truncate"><bdi>{{ assigneeLabel() }}</bdi></span>
+      @if (avatar.role === 'agent') {
+        <span class="mr-pill">{{ b.agentSuffix }}</span>
+      }
+    </span>
+  } @else {
+    <span class="mr-task-card__assignee mr-muted">{{ assigneeLabel() }}</span>
+  }
+
+  @if (item.issue) {
+    <mr-issue-chip [link]="item.issue" />
+  }
+
+  @if (workingText()) {
+    <span class="mr-task-card__working">{{ workingText() }}</span>
+  }
+
+  @if (item.notes && !expanded()) {
+    <button
+      mrButton
+      variant="quiet"
+      size="compact"
+      type="button"
+      class="mr-task-card__notes-toggle"
+      [attr.aria-expanded]="notesOpen()"
+      (click)="notesOpen.set(!notesOpen())"
+    >
+      {{ b.notesToggle }}
+      <svg mrIcon [name]="notesOpen() ? 'chevron-down' : 'chevron-right'" [size]="12" />
+    </button>
+  }
+</div>
+
+@if (notesOpen() && item.notes && !expanded()) {
+  <p class="mr-task-card__notes">{{ item.notes }}</p>
+}
+
+@if (expanded()) {
+  <div class="mr-task-card__details mr-divider">
+    <div class="mr-task-card__field">
+      <span class="mr-task-card__label">{{ b.assigneeLabel }}</span>
+      <mr-select
+        size="compact"
+        [options]="assigneeOptions()"
+        [value]="item.assigneeId ?? ''"
+        [ariaLabel]="b.assigneeLabel"
+        [disabled]="locked()"
+        (valueChange)="onAssigneeChange($event)"
+      />
+    </div>
+
+    <div class="mr-task-card__field">
+      <span class="mr-task-card__label">{{ b.statusLabel }}</span>
+      <mr-select
+        size="compact"
+        [options]="statusOptions()"
+        [value]="item.status"
+        [ariaLabel]="b.statusLabel"
+        [disabled]="locked()"
+        (valueChange)="onStatusChange($event)"
+      />
+    </div>
+
+    <div class="mr-task-card__field">
+      <label class="mr-task-card__label" [attr.for]="notesFieldId()">{{ b.notesLabel }}</label>
+      <textarea
+        class="mr-field-control mr-task-card__textarea"
+        [attr.id]="notesFieldId()"
+        [value]="currentNotes()"
+        maxlength="2000"
+        rows="3"
+        [placeholder]="b.notesPlaceholder"
+        (input)="notesDraft.set($any($event.target).value)"
+      ></textarea>
+    </div>
+
+    @if (repositories(); as repos) {
+      <mr-task-issue
+        [task]="item"
+        [repositories]="repos"
+        [disabled]="locked()"
+        (linkChanged)="onIssueChange($event)"
+      />
+    }
+
+    <div class="mr-task-card__actions">
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        class="mr-task-card__remove"
+        [disabled]="locked()"
+        (click)="remove()"
+      >
+        {{ b.removeTask }}
+      </button>
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [disabled]="locked() || !notesChanged()"
+        (click)="saveNotes()"
+      >
+        {{ b.saveNotes }}
+      </button>
+    </div>
+
+    <p class="mr-task-card__history mr-muted">
+      {{ historyPrefix() }}
+      <time mrTimeAgo [at]="updatedAtMs()" format="clock"></time>
+    </p>
+  </div>
+}

@@ -1,0 +1,7 @@
+<p
+  class="mr-history-note"
+  [class.is-alert]="isAlert()"
+  [attr.role]="isAlert() ? 'alert' : 'status'"
+>
+  {{ noteText() }}
+</p>

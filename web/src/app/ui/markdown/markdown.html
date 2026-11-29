@@ -1,0 +1,87 @@
+<ng-template #spansTpl let-spans>@for (span of spans; track $index) {@if (span.marked) {<mark class="mr-find-mark">{{ span.text }}</mark>} @else {{{ span.text }}}}</ng-template>
+
+<ng-template #inlineTpl let-nodes>
+  @for (node of nodes; track $index) {{{ node.plain }}@switch (node.type) {
+      @case ('mark') {<mark class="mr-find-mark">{{ node.text }}</mark>}
+      @case ('mention') {<span class="mention" [class.you]="node.you">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</span>}
+      @case ('strong') {<strong><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></strong>}
+      @case ('em') {<em><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></em>}
+      @case ('code') {<code>@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</code>}
+      @case ('br') {<br />}
+      @case ('link') {
+        @if (node.refKind) {
+          <a [class]="'md-ref md-ref-' + node.refKind" [href]="node.href" [attr.title]="node.href" target="_blank" rel="noopener noreferrer"><svg class="md-ref-icon" mrIcon [name]="node.refIcon" [size]="14" [stroke]="1.5" />@if (node.bareSpans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.bareSpans }" />} @else if (node.bareLabel) {{{ node.bareLabel }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</a>
+        } @else {
+          <a [href]="node.href" target="_blank" rel="noopener noreferrer"><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></a>
+        }
+      }
+    }}
+</ng-template>
+
+<ng-template #blocksTpl let-list>
+  @for (block of list; track $index) {
+    @switch (block.type) {
+      @case ('paragraph') {
+        <p>@if (block.children.length === 1 && block.children[0].type === 'text') {{{ block.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" />}</p>
+      }
+      @case ('heading') {
+        <p class="md-heading"><strong>@if (block.children.length === 1 && block.children[0].type === 'text') {{{ block.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" />}</strong></p>
+      }
+      @case ('code') {
+        <figure class="md-code">
+          @if (block.lang) {<figcaption>{{ block.lang }}</figcaption>}
+          <pre><code>@if (block.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: block.spans }" />} @else {{{ block.text }}}</code></pre>
+        </figure>
+      }
+      @case ('quote') {<blockquote><ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" /></blockquote>}
+      @case ('rule') {<hr />}
+      @case ('list') {
+        @if (block.ordered) {
+          <ol [attr.start]="block.start === 1 ? null : block.start">
+            @for (item of block.items; track $index) {
+              <li>
+                @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
+                @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
+              </li>
+            }
+          </ol>
+        } @else {
+          <ul>
+            @for (item of block.items; track $index) {
+              <li>
+                @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
+                @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
+              </li>
+            }
+          </ul>
+        }
+      }
+      @case ('table') {
+        <div class="md-table" tabindex="0" role="region" [attr.aria-label]="tableLabel()">
+          <table>
+            <thead>
+              <tr>
+                @for (cell of block.header; track $index) {
+                  <th scope="col" [class]="cell.alignClass">@if (cell.nodes.length === 1 && cell.nodes[0].type === 'text') {{{ cell.nodes[0].plain }}} @else if (cell.nodes.length) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: cell.nodes }" />}</th>
+                }
+              </tr>
+            </thead>
+            @if (block.rows.length > 0) {
+              <tbody>
+                @for (row of block.rows; track $index) {
+                  <tr>
+                    @for (cell of row; track $index) {
+                      <td [class]="cell.alignClass">@if (cell.nodes.length === 1 && cell.nodes[0].type === 'text') {{{ cell.nodes[0].plain }}} @else if (cell.nodes.length) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: cell.nodes }" />}</td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            }
+          </table>
+        </div>
+      }
+    }
+  }
+</ng-template>
+
+<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: renderedBlocks() }" />

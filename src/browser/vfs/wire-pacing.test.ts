@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { base64, deviceId, encode } from '../protocol';
 import {
   bytesToBase64,
+  encryptRelayEnvelope,
   exportRawPublicKey,
   generateEncKeyPair,
   signEncBinding,
@@ -14,7 +15,10 @@ import {
 import {
   VFS_COALESCE_RELAY_MS,
   VFS_COALESCE_WEBRTC_MS,
+  VFS_ENVELOPE_OVERHEAD_BYTES,
+  VFS_KEY_PACKET_MAX_BYTES,
   VFS_MAX_SEQ,
+  VFS_OP_MAX_PLAINTEXT_BYTES,
   VFS_RELAY_MAX_BLOCK_FRAMES_PER_MIN,
   VFS_RELAY_MAX_BYTES_PER_MIN,
   VFS_RELAY_MAX_FRAMES_PER_MIN,
@@ -30,20 +34,30 @@ import {
   VfsEditCoalescer,
   VfsRelayBudget,
   VfsSyncTracker,
+  paddedRelayWireBytes,
   type VfsFlushReason,
 } from './pacing';
 import {
   VFS_BLOCK_CHUNK_MAX_BYTES,
   VFS_BLOCK_MAX_CIDS,
+  VFS_CURSOR_MAX_CHARS,
   VFS_HAVE_MAX_HEADS,
+  VFS_HAVE_MAX_SEQ_RANGES_DEVICES,
+  VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE,
+  VFS_HAVE_MAX_SEQS_DEVICES,
+  VFS_HAVE_MAX_SEQS_PER_DEVICE,
   VFS_OPS_MAX_BYTES,
   VFS_OPS_MAX_RECORDS,
   VFS_PACKET_KINDS,
+  VFS_RECORD_MAX_ENV_B64_CHARS,
   VFS_RELAY_SEND_OPTS,
   assertVfsRelaySafeOptions,
+  buildKeyGrantPackets,
+  buildSingleVfsOpsPage,
   chunkVfsOpsPages,
   computeVfsFrontierHash,
   decodeVfsRecordEnvelope,
+  isSeqInHaveRanges,
   isVfsBlockChunkPacket,
   isVfsBlockHavePacket,
   isVfsBlockWantPacket,
@@ -55,6 +69,8 @@ import {
   isVfsPacket,
   isVfsPacketKind,
   isVfsRecordPacket,
+  normalizeHaveSeqRanges,
+  normalizeHaveSeqs,
   vfsPacketRelayLane,
   wrapKeyEpochPacket,
   wrapKeyGrantPacket,
@@ -64,6 +80,7 @@ import {
   type VfsBlockWantPacket,
   type VfsHavePacket,
   type VfsOpsPacket,
+  type VfsOpsSkipReason,
   type VfsRecordObjKind,
   type VfsRecordPacket,
 } from './wire';
@@ -293,11 +310,44 @@ describe('VFS Wire Protocol Validators (wire.ts)', () => {
     const sixtyFive = Array.from({ length: VFS_OPS_MAX_RECORDS + 1 }, () => rec);
     expect(isVfsOpsPacket({ ...valid, records: sixtyFive }, ROOM_1)).toBe(false);
 
-    // > 14,000 B JSON rejected even with 1 record
-    const hugeRec = await makeRecordPacket({ payloadBytes: new Uint8Array(10_800).fill(0x41) });
-    const hugeOps: VfsOpsPacket = { ...valid, records: [hugeRec] };
+    // > 14,000 B JSON rejected when multiple records exceed page cap
+    const bigRec1 = await makeRecordPacket({ seq: 1, payloadBytes: new Uint8Array(6_000).fill(0x41) });
+    const bigRec2 = await makeRecordPacket({ seq: 2, payloadBytes: new Uint8Array(6_000).fill(0x42) });
+    const hugeOps: VfsOpsPacket = { ...valid, records: [bigRec1, bigRec2] };
     expect(utf8Bytes(JSON.stringify(hugeOps)).byteLength).toBeGreaterThan(VFS_OPS_MAX_BYTES);
     expect(isVfsOpsPacket(hugeOps, ROOM_1)).toBe(false);
+
+    // B2 size-parity invariant: EVERY max-sized accepted record (9 KiB plaintext, 128-char opId,
+    // max seq/epoch, 256-char cursor) MUST strictly fit inside <= 14,000 B VfsOpsPacket!
+    const maxPlain = new Uint8Array(VFS_OP_MAX_PLAINTEXT_BYTES).fill(0x5a);
+    const worstRec = await makeRecordPacket({
+      epoch: 0xffff_ffff,
+      seq: VFS_MAX_SEQ,
+      opId: 'x'.repeat(128),
+      payloadBytes: maxPlain,
+    });
+    expect(worstRec.env.length).toBeLessThanOrEqual(VFS_RECORD_MAX_ENV_B64_CHARS);
+    expect(isVfsRecordPacket(worstRec, ROOM_1)).toBe(true);
+    const worstOps: VfsOpsPacket = {
+      kind: 'vfs-ops',
+      v: 1,
+      roomId: ROOM_1,
+      deviceId: DEV_A,
+      records: [worstRec],
+      more: true,
+      nextCursor: 'c'.repeat(VFS_CURSOR_MAX_CHARS),
+    };
+    const worstOpsBytes = utf8Bytes(JSON.stringify(worstOps)).byteLength;
+    expect(worstOpsBytes).toBeLessThanOrEqual(VFS_OPS_MAX_BYTES);
+    expect(isVfsOpsPacket(worstOps, ROOM_1)).toBe(true);
+
+    // Plaintext > VFS_OP_MAX_PLAINTEXT_BYTES (9,216 B) fails closed at seal time, and env > max base64 fails wire check
+    await expectVfsErrorAsync(
+      makeRecordPacket({ payloadBytes: new Uint8Array(VFS_OP_MAX_PLAINTEXT_BYTES + 1).fill(0x5b) }),
+      'VFS_LIMIT_EXCEEDED',
+    );
+    const oversizeRaw = new Uint8Array(VFS_OP_MAX_PLAINTEXT_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES + 1).fill(0x5c);
+    expect(isVfsRecordPacket({ ...worstRec, env: bytesToBase64(oversizeRaw) }, ROOM_1)).toBe(false);
 
     // Nested record from wrong room rejected
     const otherRoomRec = await makeRecordPacket({ roomId: ROOM_2 });
@@ -450,9 +500,186 @@ describe('VFS Wire Protocol Validators (wire.ts)', () => {
       expect(utf8Bytes(JSON.stringify(p)).byteLength).toBeLessThanOrEqual(VFS_OPS_MAX_BYTES);
     }
 
-    // Single record exceeding maxBytes fails closed with VFS_LIMIT_EXCEEDED
-    const tooBigRec = await makeRecordPacket({ payloadBytes: new Uint8Array(11_000).fill(0xaa) });
-    expectVfsErrorSync(() => chunkVfsOpsPages(ROOM_1, DEV_A, [tooBigRec]), 'VFS_LIMIT_EXCEEDED');
+    // B2 skip-and-log: chunkVfsOpsPages NEVER throws on an oversized or malformed single record!
+    const mediumRec = await makeRecordPacket({ seq: 99, payloadBytes: new Uint8Array(1_500).fill(0xaa) });
+    const invalidRec = { ...smallRecs[0], roomId: ROOM_2 };
+    const skipped: Array<{ seq: number; bytes: number; reason: VfsOpsSkipReason }> = [];
+    const safePages = chunkVfsOpsPages(ROOM_1, DEV_A, [smallRecs[0], mediumRec, invalidRec, smallRecs[1]], {
+      maxBytes: 1_800,
+      onSkip: (rec, byteLength, reason) => {
+        skipped.push({ seq: rec.seq, bytes: byteLength, reason });
+      },
+    });
+    expect(skipped.length).toBe(2);
+    expect(skipped[0].seq).toBe(99);
+    expect(skipped[0].reason).toBe('oversize');
+    expect(skipped[0].bytes).toBeGreaterThan(1_800);
+    expect(skipped[1].reason).toBe('invalid');
+    expect(safePages.flatMap(p => p.records.map(r => r.seq))).toEqual([1, 2]);
+  });
+
+  test('B1 + M2 + H4: lazy buildSingleVfsOpsPage stops after 1 page, validates haveSeqs, and packs multi-packet key grants', async () => {
+    // 1. B1 lazy buildSingleVfsOpsPage consumes ONLY page records + 1 lookahead from a 10,000-record stream!
+    const sampleRec = await makeRecordPacket({ seq: 1, payloadBytes: utf8Bytes('{"ok":1}') });
+    let yielded = 0;
+    function* streamTenThousand(): Generator<VfsRecordPacket> {
+      for (let i = 1; i <= 10_000; i++) {
+        yielded++;
+        yield { ...sampleRec, seq: i, opId: `op-${i}` };
+      }
+    }
+
+    const page = buildSingleVfsOpsPage(ROOM_1, DEV_A, streamTenThousand(), {
+      maxRecords: 10,
+      cursorOf: r => `cur:${r.seq}`,
+    });
+    expect(page.entries.length).toBe(10);
+    expect(page.hasMore).toBe(true);
+    expect(page.skippedCount).toBe(0);
+    expect(page.nextCursor).toBe('cur:10');
+    expect(page.packet).toBeDefined();
+    expect(isVfsOpsPacket(page.packet, ROOM_1)).toBe(true);
+    expect(page.byteLength).toBe(utf8Bytes(JSON.stringify(page.packet)).byteLength);
+    // Proves O(page) laziness: 10 records + 1 lookahead = 11 yielded, NOT 10,000!
+    expect(yielded).toBe(11);
+
+    // Skipping invalid/oversized entries in buildSingleVfsOpsPage never throws
+    const skippedReasons: VfsOpsSkipReason[] = [];
+    const emptyPage = buildSingleVfsOpsPage(
+      ROOM_1,
+      DEV_A,
+      [{ ...sampleRec, roomId: ROOM_2 }],
+      { onSkip: (_rec, _bytes, reason) => skippedReasons.push(reason) },
+    );
+    expect(emptyPage.entries).toEqual([]);
+    expect(emptyPage.packet).toBeUndefined();
+    expect(emptyPage.hasMore).toBe(false);
+    expect(emptyPage.skippedCount).toBe(1);
+    expect(skippedReasons).toEqual(['invalid']);
+
+    // 2. M2 VfsHavePacket.haveSeqs strict validation & normalizeHaveSeqs
+    const frontier = await computeVfsFrontierHash([CID_A]);
+    const baseHave: VfsHavePacket = {
+      kind: 'vfs-have',
+      v: 1,
+      roomId: ROOM_1,
+      deviceId: DEV_A,
+      frontierHash: frontier,
+      latestEpoch: 1,
+      heads: { [DEV_A]: 2 },
+      haveSeqs: { [DEV_A]: [4, 7, 12], [DEV_B]: [3] },
+    };
+    expect(isVfsHavePacket(baseHave, ROOM_1)).toBe(true);
+    // Unsorted, duplicate, zero, negative, > VFS_MAX_SEQ, empty array, bad deviceId rejected!
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: [7, 4] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: [4, 4] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: [0, 2] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: [VFS_MAX_SEQ + 1] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: [] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { 'bad-dev': [1] } }, ROOM_1)).toBe(false);
+    const tooManySeqs = Array.from({ length: VFS_HAVE_MAX_SEQS_PER_DEVICE + 1 }, (_, i) => i + 1);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: { [DEV_A]: tooManySeqs } }, ROOM_1)).toBe(false);
+    const tooManyDevs: Record<string, number[]> = {};
+    for (let i = 0; i <= VFS_HAVE_MAX_SEQS_DEVICES; i++) {
+      tooManyDevs[i.toString(16).padStart(64, '0')] = [1];
+    }
+    expect(isVfsHavePacket({ ...baseHave, haveSeqs: tooManyDevs }, ROOM_1)).toBe(false);
+
+    expect(
+      normalizeHaveSeqs({
+        [DEV_B]: [9, 3, 9, 0, -1, 5],
+        'invalid-key': [1, 2],
+        [DEV_A]: [],
+      }),
+    ).toEqual({ [DEV_B]: [3, 5, 9] });
+    expect(normalizeHaveSeqs({ 'invalid-key': [1] })).toBeUndefined();
+
+    // 2b. R2-M10 VfsHavePacket.haveSeqRanges strict validation, normalization & O(log R) lookup
+    const haveWithRanges: VfsHavePacket = {
+      ...baseHave,
+      haveSeqRanges: {
+        [DEV_A]: [
+          [4, 10],
+          [12, 5_000],
+        ],
+        [DEV_B]: [[3, 3]],
+      },
+    };
+    expect(isVfsHavePacket(haveWithRanges, ROOM_1)).toBe(true);
+    // Reject overlapping, unsorted, inverted, zero, > VFS_MAX_SEQ, empty, bad devId, > 64 ranges, > 64 devs
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [[4, 10], [10, 12]] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [[10, 12], [4, 8]] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [[10, 5]] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [[0, 5]] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [[1, VFS_MAX_SEQ + 1]] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: [] } }, ROOM_1)).toBe(false);
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { 'bad-dev': [[1, 2]] } }, ROOM_1)).toBe(false);
+    const tooManyRanges: Array<[number, number]> = Array.from(
+      { length: VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE + 1 },
+      (_, i) => [i * 2 + 1, i * 2 + 1],
+    );
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: { [DEV_A]: tooManyRanges } }, ROOM_1)).toBe(false);
+    const tooManyRangeDevs: Record<string, Array<[number, number]>> = {};
+    for (let i = 0; i <= VFS_HAVE_MAX_SEQ_RANGES_DEVICES; i++) {
+      tooManyRangeDevs[i.toString(16).padStart(64, '0')] = [[1, 2]];
+    }
+    expect(isVfsHavePacket({ ...baseHave, haveSeqRanges: tooManyRangeDevs }, ROOM_1)).toBe(false);
+
+    // normalizeHaveSeqRanges collapses raw seqs + overlapping/adjacent ranges into minimal disjoint tuples
+    const normalizedRanges = normalizeHaveSeqRanges({
+      [DEV_A]: [5, 6, 7, [10, 20], [15, 25], 26, 2, 3, 1000, [1001, 5000]],
+      'bad-key': [1, 2],
+      [DEV_B]: [],
+    });
+    expect(normalizedRanges).toEqual({
+      [DEV_A]: [
+        [2, 3],
+        [5, 7],
+        [10, 26],
+        [1000, 5000],
+      ],
+    });
+    expect(isSeqInHaveRanges(1, normalizedRanges?.[DEV_A])).toBe(false);
+    expect(isSeqInHaveRanges(2, normalizedRanges?.[DEV_A])).toBe(true);
+    expect(isSeqInHaveRanges(4, normalizedRanges?.[DEV_A])).toBe(false);
+    expect(isSeqInHaveRanges(18, normalizedRanges?.[DEV_A])).toBe(true);
+    expect(isSeqInHaveRanges(3500, normalizedRanges?.[DEV_A])).toBe(true);
+    expect(isSeqInHaveRanges(5001, normalizedRanges?.[DEV_A])).toBe(false);
+    expect(normalizeHaveSeqRanges({ 'bad-key': [[1, 2]] })).toBeUndefined();
+
+    // 3. H4 buildKeyGrantPackets wire wrapper splits 30+ epochs into <= 18,000 B packets
+    const host = await makePeerIdentity('aaaa1111-1111-4111-8111-111111111111');
+    const guest = await makePeerIdentity('bbbb2222-2222-4222-8222-222222222222');
+    const roster = await signRoster(
+      {
+        v: 1,
+        room: ROOM_1,
+        version: 1,
+        prev: '',
+        at: 1_750_000_000_000,
+        host: host.id,
+        devices: [host.entry, guest.entry],
+        removed: [],
+      },
+      host.sign,
+    );
+    const kr = new VfsKeyring({
+      roomId: ROOM_1,
+      selfDeviceId: host.id,
+      selfEncPrivateKey: host.encKeys.privateKey,
+      selfEncVersion: 1,
+      sign: host.sign,
+    });
+    await kr.bootstrapEpoch1(roster);
+    for (let ep = 2; ep <= 32; ep++) {
+      await kr.rotateEpoch(roster);
+    }
+    const grantPackets = await buildKeyGrantPackets(kr, { recipient: guest.entry, roster });
+    expect(grantPackets.length).toBeGreaterThanOrEqual(2);
+    for (const pkt of grantPackets) {
+      expect(isVfsKeyGrantPacket(pkt, ROOM_1)).toBe(true);
+      expect(utf8Bytes(JSON.stringify(pkt)).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+    }
   });
 
   test('computeVfsFrontierHash is deterministic, order-invariant, and duplicate-invariant', async () => {
@@ -525,16 +752,16 @@ describe('VFS Relay Pacing, Edit Coalescing & Sync Tracking (pacing.ts)', () => 
     expect(budget.canSend(1_000, now)).toBe(true);
     expect(budget.nextAvailableMs(1_000, now)).toBe(0);
 
-    // 2) Byte cap: fresh window, 900 KiB total ceiling
+    // 2) Byte cap: fresh window, 900 KiB total ceiling (alreadyPadded: true verifies exact raw byte cap)
     now += 120_000;
     const chunkBytes = 30 * 1024; // 30 * 30 KiB = 900 KiB exactly
     for (let i = 0; i < 30; i++) {
-      expect(budget.consume(chunkBytes, now)).toBe(true);
+      expect(budget.consume(chunkBytes, now, undefined, { alreadyPadded: true })).toBe(true);
       now += 50;
     }
     expect(budget.stats(now).bytesUsed).toBe(VFS_RELAY_MAX_BYTES_PER_MIN);
-    expect(budget.canSend(1, now)).toBe(false);
-    expect(budget.nextAvailableMs(1, now)).toBeGreaterThan(0);
+    expect(budget.canSend(1, now, undefined, { alreadyPadded: true })).toBe(false);
+    expect(budget.nextAvailableMs(1, now, undefined, { alreadyPadded: true })).toBeGreaterThan(0);
     // Single frame larger than entire window cap is never sendable
     expect(budget.canSend(VFS_RELAY_MAX_BYTES_PER_MIN + 1, now)).toBe(false);
     expect(budget.nextAvailableMs(VFS_RELAY_MAX_BYTES_PER_MIN + 1, now)).toBe(Infinity);
@@ -574,6 +801,75 @@ describe('VFS Relay Pacing, Edit Coalescing & Sync Tracking (pacing.ts)', () => 
     expect(budget.consume(100, now)).toBe(true);
     // Streak reset after successful consume
     expect(budget.noteRateLimited(now)).toBe(2_000);
+  });
+
+  test('M4: paddedRelayWireBytes matches relay-crypto.ts buckets and VfsRelayBudget charges post-padding wire bytes', async () => {
+    // Verify exact bucket steps matching RELAY_PADDING_BUCKETS = [1024, 4096, 16384, 32768 -> 21 KiB cap]
+    const b1k = paddedRelayWireBytes(100, 1);
+    expect(paddedRelayWireBytes(1020, 1)).toBe(b1k);
+    expect(b1k).toBe(Math.ceil((1024 + 16) / 3) * 4 + 480 + 152);
+
+    const b4k = paddedRelayWireBytes(1021, 1);
+    expect(paddedRelayWireBytes(4092, 1)).toBe(b4k);
+    expect(b4k).toBe(Math.ceil((4096 + 16) / 3) * 4 + 480 + 152);
+
+    const b16k = paddedRelayWireBytes(4093, 1);
+    expect(paddedRelayWireBytes(14_000, 1)).toBe(b16k);
+    expect(paddedRelayWireBytes(16_380, 1)).toBe(b16k);
+    expect(b16k).toBe(Math.ceil((16_384 + 16) / 3) * 4 + 480 + 152);
+
+    const b21k = paddedRelayWireBytes(16_381, 1);
+    expect(paddedRelayWireBytes(21 * 1024 - 4, 1)).toBe(b21k);
+    expect(b21k).toBe(Math.ceil((21 * 1024 + 16) / 3) * 4 + 480 + 152);
+
+    // Multi-recipient overhead scales by +152 B per recipient
+    expect(paddedRelayWireBytes(100, 4) - paddedRelayWireBytes(100, 1)).toBe(3 * 152);
+    expect(paddedRelayWireBytes(-1)).toBe(Infinity);
+
+    // Cross-check against REAL encryptRelayEnvelope() across all 4 padding buckets!
+    const sender = await makePeerIdentity('aaaa1111-1111-4111-8111-111111111111');
+    const recip1 = await makePeerIdentity('bbbb2222-2222-4222-8222-222222222222');
+    const recip2 = await makePeerIdentity('cccc3333-3333-4333-8333-333333333333');
+    for (const payloadLen of [100, 2_000, 5_000, 17_000]) {
+      const packet = { kind: 'vfs-test', data: 'x'.repeat(payloadLen) };
+      const rawBytes = utf8Bytes(JSON.stringify(packet)).byteLength;
+      const env = await encryptRelayEnvelope(packet, {
+        room: ROOM_1,
+        from: sender.id,
+        id: `env-${payloadLen}`,
+        seq: 1,
+        rosterVersion: 1,
+        lane: 'primary',
+        recipients: [recip1.entry, recip2.entry],
+        sign: sender.sign,
+      });
+      const actualWireBytes = utf8Bytes(JSON.stringify(env)).byteLength;
+      const estimated = paddedRelayWireBytes(rawBytes, 2);
+      expect(estimated).toBeGreaterThanOrEqual(actualWireBytes);
+      expect(estimated - actualWireBytes).toBeLessThan(160);
+    }
+
+    // Default VfsRelayBudget accounts for post-padding wire bytes (e.g. 5 KB raw -> 22.5 KB padded!)
+    let now = 10_000;
+    const budget = new VfsRelayBudget({ now: () => now, maxFramesPerMin: 100 });
+    expect(budget.accountPaddedWireBytes).toBe(true);
+    expect(budget.consume(100, now)).toBe(true);
+    expect(budget.stats(now).bytesUsed).toBe(paddedRelayWireBytes(100, 1));
+
+    // Fresh window: 5,000 B raw packets pad to 22,500 B -> 900 KiB (921,600 B) admits 40 frames (900,000 B), rejecting #41!
+    now += 120_000;
+    const max5kFrames = Math.floor(VFS_RELAY_MAX_BYTES_PER_MIN / paddedRelayWireBytes(5_000, 1));
+    expect(max5kFrames).toBe(40);
+    for (let i = 0; i < max5kFrames; i++) {
+      expect(budget.consume(5_000, now)).toBe(true);
+    }
+    expect(budget.canSend(5_000, now)).toBe(false);
+    expect(budget.stats(now).bytesUsed).toBe(max5kFrames * paddedRelayWireBytes(5_000, 1));
+
+    // accountPaddedWireBytes: false disables internal re-padding for callers passing pre-padded wire bytes
+    const prePaddedBudget = new VfsRelayBudget({ now: () => now, accountPaddedWireBytes: false });
+    expect(prePaddedBudget.consume(b16k, now)).toBe(true);
+    expect(prePaddedBudget.stats(now).bytesUsed).toBe(b16k);
   });
 
   test('VfsEditCoalescer coalesces per-node (300ms WebRTC / 1000ms Relay), caps at 2000ms max window, and flushes on commit/revert/close', async () => {

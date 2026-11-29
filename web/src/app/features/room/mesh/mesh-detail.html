@@ -1,0 +1,42 @@
+<div class="mr-mesh-detail">
+  @if (chosen(); as node) {
+    <div class="mr-mesh-detail__who">
+      @if (chosenMemberView(); as member) {
+        <mr-avatar [member]="member" size="md" />
+      }
+      <div class="mr-mesh-detail__identity">
+        <strong class="mr-mesh-detail__name"><bdi>{{ chosenDisplayName() }}</bdi></strong>
+        <span class="mr-mesh-detail__kind">{{ node.kind }}</span>
+      </div>
+    </div>
+
+    <p
+      class="mr-mesh-detail__doing"
+      [class.is-working]="node.state === 'working' && !node.quiet"
+    >
+      {{ node.doing }}
+    </p>
+
+    @if (node.path && node.pathDescription) {
+      <p [class]="'mr-mesh-detail__path is-' + node.path">
+        <span class="mr-mesh-swatch" aria-hidden="true"></span>
+        {{ node.pathDescription }}
+      </p>
+    }
+
+    <div class="mr-mesh-detail__actions">
+      @if (!node.you) {
+        <button mrButton variant="primary" type="button" (click)="mention.emit(node.name)">
+          {{ t().mentionAction }}
+        </button>
+      }
+      <button mrButton variant="secondary" type="button" (click)="details.emit()">
+        {{ t().detailsAction }}
+      </button>
+    </div>
+  } @else {
+    <p class="mr-mesh-detail__hint">
+      {{ mode() === 'agents' ? t().hintAgents : t().hintLinks }}
+    </p>
+  }
+</div>

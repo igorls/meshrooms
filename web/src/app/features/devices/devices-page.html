@@ -1,0 +1,284 @@
+@let copy = t();
+@let c = common();
+<main id="main-content" class="mr-devices-page mr-stack" tabindex="-1">
+  @if (loadFailure?.failed()) {
+    <section mrNotice tone="upgrade" live="alert" [attr.aria-label]="c.notices.updateAvailable">
+      <div class="mr-stack-tight">
+        <strong>{{ c.notices.updateAvailable }}</strong>
+        <p>{{ c.notices.chunkLoadFailed }}</p>
+      </div>
+      <button mrButton actions variant="primary" size="compact" type="button" (click)="reloadPage()">
+        {{ c.actions.reloadPage }}
+      </button>
+    </section>
+  }
+
+  <header class="mr-devices-page__header">
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ copy.page.eyebrow }}</span>
+      <h1 class="mr-devices-page__title">{{ copy.page.title }}</h1>
+      <p class="mr-muted">{{ isLocal ? copy.page.localSubtitle : copy.page.subtitle }}</p>
+    </div>
+
+    <div class="mr-cluster">
+      @if (supported()) {
+        <span class="mr-pill">
+          <span mrStatusDot [state]="connectionDotState()"></span>
+          <span>{{ connectionLabel() }}</span>
+        </span>
+      }
+      <button
+        mrButton
+        type="button"
+        variant="secondary"
+        size="compact"
+        [disabled]="busy() || localBusy()"
+        (click)="refreshAll()"
+      >
+        {{ copy.page.refreshButton }}
+      </button>
+      @if (supported()) {
+        <button
+          mrButton
+          type="button"
+          variant="primary"
+          size="compact"
+          (click)="openEnrolDialog()"
+        >
+          <svg mrIcon name="plus" [size]="16" />
+          <span>{{ copy.page.enrolButton }}</span>
+        </button>
+      }
+    </div>
+  </header>
+
+  @if (pageError(); as err) {
+    <div mrNotice tone="error" live="alert">
+      <span>{{ err }}</span>
+    </div>
+  }
+
+  @if (supported() && unlinkedOffers().length > 0) {
+    <section class="mr-card mr-stack" [attr.aria-label]="copy.offers.title">
+      <header class="mr-stack-tight">
+        <h2 class="mr-devices-page__section-title">{{ copy.offers.title }}</h2>
+        <p class="mr-muted">{{ copy.offers.subtitle }}</p>
+      </header>
+      <ul class="mr-stack-tight">
+        @for (offerId of unlinkedOffers(); track offerId) {
+          <li class="mr-devices-page__offer-row">
+            <div class="mr-stack-tight">
+              <span class="mr-eyebrow">{{ copy.offers.deviceIdLabel }}</span>
+              <code class="mr-code mr-code--fingerprint">{{ offerId }}</code>
+            </div>
+            <button
+              mrButton
+              type="button"
+              variant="primary"
+              size="compact"
+              (click)="openEnrolDialog(offerId)"
+            >
+              {{ copy.offers.controlAction }}
+            </button>
+          </li>
+        }
+      </ul>
+    </section>
+  }
+
+  @if (supported()) {
+    <div class="mr-devices-page__workspace">
+      <section class="mr-stack" [attr.aria-label]="copy.machines.title">
+        <div class="mr-section-header">
+          <div class="mr-cluster">
+            <h2 class="mr-devices-page__section-title">{{ copy.machines.title }}</h2>
+            <span class="mr-pill mr-tabular">{{ machinesCountLabel() }}</span>
+          </div>
+          <mr-select
+            [options]="filterOptions()"
+            [value]="filter()"
+            [ariaLabel]="copy.page.filterLabel"
+            size="compact"
+            (valueChange)="onFilterChange($event)"
+          />
+        </div>
+
+        @for (card of filteredMachineCards(); track card.record.device) {
+          <mr-device-card
+            [machine]="card"
+            [selectedSessionKey]="selectedSessionKey()"
+            [roomsBySession]="roomsBySession()"
+            [busy]="busy()"
+            (selectHarness)="onSelectMachineHarness($event)"
+            (openSession)="onOpenSession($event)"
+            (refreshMachine)="refreshMachineData($event)"
+            (revokeMachine)="onRevokeMachine($event)"
+          />
+        } @empty {
+          @if (machines().length === 0) {
+            <section class="mr-card">
+              <mr-empty-state icon="info">
+                <span title>{{ copy.machines.emptyTitle }}</span>
+                <span>{{ copy.machines.emptyBody }}</span>
+                <button
+                  actions
+                  mrButton
+                  type="button"
+                  variant="primary"
+                  (click)="openEnrolDialog()"
+                >
+                  {{ copy.offers.controlAction }}
+                </button>
+              </mr-empty-state>
+            </section>
+          } @else {
+            <section class="mr-card">
+              <mr-empty-state icon="search">
+                <span title>{{ copy.machines.emptyFilteredTitle }}</span>
+                <span>{{ copy.machines.emptyFilteredBody }}</span>
+              </mr-empty-state>
+            </section>
+          }
+        }
+      </section>
+
+      <div class="mr-devices-page__pane">
+        <mr-session-pane
+          [context]="sessionPaneContext()"
+          [sending]="sendingPrompt()"
+          [cancellingTurnId]="cancellingTurnId()"
+          (sendPrompt)="onSendPrompt($event)"
+          (cancelTurn)="onCancelTurn($event)"
+        />
+      </div>
+    </div>
+  }
+
+  @if (isLocal) {
+    <section class="mr-stack mr-divider mr-devices-page__local" aria-labelledby="mr-local-machine-title">
+      <header class="mr-section-header">
+        <div class="mr-stack-tight">
+          <span class="mr-eyebrow">{{ copy.localMachine.eyebrow }}</span>
+          <h2 class="mr-devices-page__section-title" id="mr-local-machine-title">
+            {{ copy.localMachine.title }}
+          </h2>
+          <p class="mr-muted">{{ copy.localMachine.subtitle }}</p>
+        </div>
+        <button
+          mrButton
+          type="button"
+          variant="secondary"
+          size="compact"
+          [busy]="localBusy()"
+          [disabled]="localBusy()"
+          (click)="refreshLocalApps()"
+        >
+          {{ localBusy() ? copy.localMachine.checkingAppsButton : copy.localMachine.checkAppsButton }}
+        </button>
+      </header>
+
+      @if (localAppsListing(); as listing) {
+        <div class="mr-cluster">
+          <span class="mr-pill mr-tabular">{{ localStats().available }}</span>
+          <span class="mr-pill mr-tabular">{{ localStats().enabled }}</span>
+          <span class="mr-pill mr-tabular">{{ localStats().deliveries }}</span>
+        </div>
+      }
+
+      @if (!localAppsAvailable()) {
+        <div mrNotice tone="warn" live="status">
+          <span>{{ copy.localMachine.appsUnavailable }}</span>
+        </div>
+      }
+
+      @if (localProblem(); as problem) {
+        <div mrNotice tone="error" live="alert">
+          <span>{{ problem }}</span>
+          <button
+            mrButton
+            actions
+            type="button"
+            variant="secondary"
+            size="compact"
+            (click)="refreshLocalApps()"
+          >
+            {{ copy.page.refreshButton }}
+          </button>
+        </div>
+      }
+
+      @if (localNotice(); as notice) {
+        <div mrNotice tone="success" live="status">
+          <span>{{ notice }}</span>
+        </div>
+      }
+
+      @if (localAppsListing(); as listing) {
+        <mr-delivery-review
+          [deliveries]="listing.deliveries"
+          [busy]="localBusy()"
+          (resolveDelivery)="onResolveDelivery($event)"
+        />
+
+        <section class="mr-devices-page__apps-grid" [attr.aria-label]="copy.localMachine.appsGridLabel">
+          @for (app of listing.apps; track app.id) {
+            <mr-agent-app-card
+              [app]="app"
+              [busy]="localBusy()"
+              (configure)="onConfigureApp($event)"
+            />
+          }
+        </section>
+      }
+
+      <section class="mr-card mr-stack" [attr.aria-label]="copy.localMachine.sessionsHeading">
+        <div class="mr-section-header">
+          <h3 class="mr-devices-page__section-title">{{ copy.localMachine.sessionsHeading }}</h3>
+          <mr-select
+            [options]="localHarnessOptions()"
+            [value]="localHarness()"
+            [ariaLabel]="copy.localMachine.harnessSelectLabel"
+            size="compact"
+            (valueChange)="onLocalHarnessChange($event)"
+          />
+        </div>
+
+        @if (localSessionListing() && !localSessionListing()?.sessionsAvailable) {
+          <p class="mr-muted">{{ copy.localMachine.sessionsUnavailable }}</p>
+        } @else if (localSessionRows().length === 0) {
+          <mr-empty-state icon="clock">
+            <span title>{{ copy.localMachine.sessionsEmpty }}</span>
+          </mr-empty-state>
+        } @else {
+          <ul class="mr-stack-tight">
+            @for (row of localSessionRows(); track row.session.id) {
+              <li class="mr-devices-page__local-session">
+                <div class="mr-devices-page__local-session-top">
+                  <strong class="mr-truncate">
+                    <bdi dir="auto">{{ row.session.title || copy.machines.untitledSession }}</bdi>
+                  </strong>
+                  @if (row.activeAtMs !== null) {
+                    <time class="mr-muted" mrTimeAgo [at]="row.activeAtMs"></time>
+                  } @else if (row.session.lastActiveLabel) {
+                    <span class="mr-muted">{{ row.session.lastActiveLabel }}</span>
+                  }
+                </div>
+                <code class="mr-code mr-code--fingerprint" dir="auto">
+                  {{ row.session.folder || copy.machines.folderUnknown }}
+                </code>
+                @if (row.rooms.length > 0) {
+                  <div class="mr-cluster">
+                    <span class="mr-eyebrow">{{ copy.machines.roomsServedLabel }}:</span>
+                    @for (rm of row.rooms; track rm.roomId) {
+                      <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </section>
+    </section>
+  }
+</main>

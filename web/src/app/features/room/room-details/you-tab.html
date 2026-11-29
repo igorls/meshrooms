@@ -1,0 +1,186 @@
+@let you = t().roomDetails.you;
+
+<input
+  #avatarInput
+  type="file"
+  accept="image/*"
+  class="sr-only"
+  tabindex="-1"
+  aria-hidden="true"
+  (change)="onAvatarPicked($event)"
+/>
+
+<div class="mr-you-tab__sections">
+  <section class="mr-you-tab__section" [attr.aria-label]="you.pictureHeading">
+    <h3 class="mr-you-tab__heading">{{ you.pictureHeading }}</h3>
+    <div class="mr-you-tab__picture-row">
+      <mr-avatar [member]="avatarView()" size="md" />
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [disabled]="busy() || !selfMember()"
+        (click)="openChoosePicture()"
+      >
+        {{ selfMember()?.avatar ? you.changePicture : you.choosePicture }}
+      </button>
+      @if (selfMember()?.avatar) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [disabled]="busy()"
+          (click)="removePicture()"
+        >
+          {{ you.removePicture }}
+        </button>
+      }
+    </div>
+    <p class="mr-you-tab__hint">{{ you.pictureHint }}</p>
+  </section>
+
+  <mr-notification-level [roomId]="roomId()" [active]="active()" />
+
+  @if (active() && browserNotifySupported() && isHost()) {
+    <section class="mr-you-tab__section" [attr.aria-label]="you.browserNotificationsHeading">
+      <h3 class="mr-you-tab__heading">{{ you.browserNotificationsHeading }}</h3>
+      <p class="mr-you-tab__hint">{{ you.browserNotificationsHint }}</p>
+      @if (notifyPermission() === 'denied') {
+        <p class="mr-you-tab__hint">{{ you.browserNotificationsBlocked }}</p>
+      } @else {
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label
+          mrCheckboxRow
+          [checked]="joinNotifyEnabled() && notifyPermission() === 'granted'"
+          (checkedChange)="onJoinNotifyToggle($event)"
+        >
+          <strong>{{ you.browserNotificationsToggleTitle }}</strong>
+          <span>{{ you.browserNotificationsToggleDetail }}</span>
+        </label>
+      }
+    </section>
+  }
+
+  <section class="mr-you-tab__section" [attr.aria-label]="you.preferencesHeading">
+    <h3 class="mr-you-tab__heading">{{ you.preferencesHeading }}</h3>
+    <div class="mr-you-tab__pickers">
+      <mr-locale-picker />
+      <mr-theme-picker />
+    </div>
+  </section>
+
+  <section class="mr-you-tab__section">
+    <h3 class="mr-you-tab__heading">{{ you.devicesHeading }}</h3>
+    <p class="mr-you-tab__hint">
+      {{ isDesktopBridge() ? you.devicesHintLocal : you.devicesHintHosted }}
+    </p>
+
+    @if (isHost() && ownDevices().length === 1) {
+      <p class="mr-you-tab__only-device">
+        <span>{{ isDesktopBridge() ? you.onlyDeviceLocal : you.onlyDeviceHosted }}</span>
+        <span>{{ you.onlyDeviceAdvice }}</span>
+        @if (isDesktopBridge()) {
+          <button
+            type="button"
+            class="mr-you-tab__text-link mr-focus-ring"
+            (click)="openCodeLink()"
+          >
+            {{ you.linkAnotherDevice }}
+          </button>
+        }
+      </p>
+    }
+
+    @if (!isDesktopBridge()) {
+      <button
+        mrButton
+        variant="secondary"
+        type="button"
+        class="mr-you-tab__connect-phone"
+        aria-haspopup="dialog"
+        (click)="connectPhone.emit()"
+      >
+        <svg mrIcon name="devices" />
+        <span>{{ you.connectPhone }}</span>
+      </button>
+    }
+
+    <mr-history-pairing
+      [roomId]="roomId()"
+      [isLocal]="isDesktopBridge()"
+      [canSelfApprove]="canSelfApproveDevices()"
+      [(open)]="codeDisclosureOpen"
+      (approved)="onHistoryApproved($event)"
+      (failed)="onHistoryFailed($event)"
+    />
+
+    @if (!isDesktopBridge()) {
+      <details
+        mrDisclosure
+        [(open)]="desktopDisclosureOpen"
+        class="mr-you-tab__disclosure"
+      >
+        <summary>{{ you.useDesktopApp }}</summary>
+        <div class="mr-you-tab__disclosure-body">
+          <ng-content select="[desktopPairing]" />
+        </div>
+      </details>
+    }
+
+    <details mrDisclosure class="mr-you-tab__disclosure">
+      <summary>{{ you.manageDevices }}</summary>
+      <div class="mr-you-tab__device-list">
+        @for (device of ownDevices(); track device.id) {
+          <div class="mr-you-tab__device-row">
+            <div class="mr-you-tab__device-info">
+              <strong>{{ deviceRowTitle(device.label, device.id) }}</strong>
+              <span>{{ deviceStateLabel(device.id) }}</span>
+            </div>
+            @if (device.id !== currentDeviceId()) {
+              <button
+                mrButton
+                variant="danger"
+                size="compact"
+                type="button"
+                [disabled]="busy()"
+                [attr.aria-label]="removeDeviceAriaLabel(device.label, device.id)"
+                (click)="removeDevice(device.id)"
+              >
+                {{ you.removeDevice }}
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </details>
+
+    @if (!isHost() && selfMember()) {
+      <div class="mr-you-tab__leave">
+        @if (confirmingLeave()) {
+          <mr-inline-confirm
+            [message]="confirmLeaveMessage()"
+            [confirmLabel]="you.leaveRoom"
+            [busy]="busy()"
+            tone="danger"
+            (confirmed)="onConfirmLeaveRoom()"
+            (cancelled)="onCancelLeave()"
+          />
+        } @else {
+          <button
+            #leaveBtn
+            id="browser-leave-room-btn"
+            mrButton
+            variant="danger"
+            type="button"
+            [disabled]="busy()"
+            (click)="confirmingLeave.set(true)"
+          >
+            {{ you.leaveRoom }}
+          </button>
+        }
+      </div>
+    }
+  </section>
+</div>

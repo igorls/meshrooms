@@ -1,0 +1,12 @@
+@if (icon(); as iconName) {
+  <svg mrIcon class="mr-empty-state__icon" [name]="iconName" [size]="28" />
+}
+<div class="mr-empty-state__title">
+  <ng-content select="[title]" />
+</div>
+<div class="mr-empty-state__body">
+  <ng-content />
+</div>
+<div class="mr-empty-state__actions">
+  <ng-content select="[actions]" />
+</div>

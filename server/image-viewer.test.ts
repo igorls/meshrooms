@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { imageViews } from '../src/prototype/Collaboration';
+import { imageViews } from '../src/browser/attachments-view';
 
 const desktop = { width: 1400, height: 800 }, phone = { width: 358, height: 700 };
 

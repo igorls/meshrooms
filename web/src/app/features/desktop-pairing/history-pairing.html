@@ -1,0 +1,45 @@
+@let h = text().history;
+
+<details mrDisclosure [(open)]="open" class="mr-disclosure mr-history-pairing mr-you-tab__disclosure">
+  <summary>{{ summaryLabel() }}</summary>
+
+  <div class="mr-history-pairing__body mr-stack-tight">
+    <p class="mr-history-pairing__lead mr-muted">
+      <span mrRichText [text]="h.instructions"></span>
+    </p>
+
+    <form class="mr-history-pairing__form" (submit)="submit($event)">
+      <mr-field [label]="h.codeLabel" [errorText]="errorMessage()">
+        <input
+          #codeInput
+          id="mr-device-code-input"
+          class="mr-field-control mr-history-pairing__input"
+          type="text"
+          [value]="code()"
+          (input)="onCodeInput($event)"
+          required
+          maxlength="16"
+          autocomplete="off"
+          spellcheck="false"
+          [placeholder]="h.codePlaceholder"
+        />
+      </mr-field>
+
+      <div class="mr-history-pairing__actions">
+        <button
+          type="submit"
+          mrButton
+          variant="secondary"
+          [busy]="submitting()"
+          [disabled]="submitting() || trimmedCode().length !== 16"
+        >
+          {{ submitting() ? h.approvingButton : h.approveButton }}
+        </button>
+      </div>
+    </form>
+
+    @if (noticeMessage(); as notice) {
+      <p mrNotice tone="success" live="status">{{ notice }}</p>
+    }
+  </div>
+</details>

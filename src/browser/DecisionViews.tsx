@@ -1,38 +1,10 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { MentionText } from '../prototype/Collaboration';
 import type { Participant } from '../room';
-import { MAX_OPTIONS, type Decision, type DecisionMode } from './decisions';
+import { MAX_OPTIONS, decisionSummary, isSteward, timeLeft, type Decision, type DecisionDraft, type DecisionMode } from './decisions';
 import type { BrowserMember } from './protocol';
 
-/** Who may change a decision's terms or close it: its creator, the creator's operator, or the host. */
-export function isSteward(decision: Decision, viewerId: string | undefined, ownerId: string | undefined, members: BrowserMember[]) {
-  if (!viewerId) return false;
-  if (viewerId === decision.createdBy || viewerId === ownerId) return true;
-  return members.some(m => m.id === decision.createdBy && m.role === 'agent' && m.operatorId === viewerId);
-}
-
-/** "Decided: Ship it", "Draw: A, B", "No votes", "Withdrawn", or the live state of an open decision. */
-export function decisionSummary(decision: Decision) {
-  const label = (id: string) => decision.options.find(o => o.id === id)?.label ?? 'an option';
-  if (decision.state === 'withdrawn') return 'Withdrawn';
-  const t = decision.tally;
-  // A close counts only once its pinned votes arrive and add up; until then the result is not shown as final.
-  if (decision.state === 'closed' && !decision.verified) return 'Checking the result';
-  if (decision.state === 'closed') {
-    if (t.result === 'decided') return `Decided: ${label(t.optionIds[0])}`;
-    if (t.result === 'draw') return `Draw: ${t.optionIds.map(label).join(', ')}`;
-    return 'Closed with no votes';
-  }
-  return `${t.voters} of ${t.people} ${t.people === 1 ? 'person' : 'people'} voted`;
-}
-
-export function timeLeft(closesAt: number, now: number) {
-  const minutes = Math.ceil((closesAt - now) / 60_000);
-  if (minutes <= 0) return 'closing';
-  if (minutes < 60) return `${minutes} min left`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours} h left` : `${Math.round(hours / 24)} days left`;
-}
+export { decisionSummary, isSteward, timeLeft, type DecisionDraft };
 
 type CardProps = {
   decision: Decision; viewerId?: string; ownerId?: string; members: BrowserMember[]; participants: Participant[]; now: number; highlight?: boolean;
@@ -130,8 +102,6 @@ export function DecisionCard({ decision, viewerId, ownerId, members, participant
     {error && <p className="browser-decision-error" role="alert">{error}</p>}
   </article>;
 }
-
-export type DecisionDraft = { question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean; closesAt: number | null };
 
 /** Open a decision from the composer: a question with options, or a plan to approve. */
 export function DecisionForm({ agents, onSubmit, onCancel }: { agents: number; onSubmit: (draft: DecisionDraft) => Promise<void>; onCancel: () => void }) {

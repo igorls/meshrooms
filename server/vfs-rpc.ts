@@ -44,16 +44,30 @@ export const VFS_RPC_REPLY_DIR = 'vfs-reply';
 export const VFS_RPC_DEFAULT_TIMEOUT_MS = 10_000;
 export const VFS_RPC_DEFAULT_POLL_MS = 25;
 export const VFS_RPC_STALE_MAX_AGE_MS = 30_000;
+/** Default bounded TTL for queued VFS mutations before runner expiry (F3). */
+export const VFS_RPC_DEFAULT_MUTATION_TTL_MS = 60_000;
+export const VFS_RPC_MIN_MUTATION_TTL_MS = 15_000;
+export const VFS_RPC_MAX_MUTATION_TTL_MS = 120_000;
+/** Grace period before sweeping crashed atomic `*.tmp` files in `outbox/` and `live/vfs-reply/` (F7). */
+export const VFS_RPC_TMP_SWEEP_AGE_MS = 60_000;
 
 /** Default page size for `vfs-read` (64 KiB UTF-8). */
 export const VFS_RPC_DEFAULT_READ_LIMIT = 65_536;
 /** Hard upper bound per `vfs-read` page (256 KiB UTF-8). */
 export const VFS_RPC_MAX_READ_LIMIT = 256 * 1024;
-/** Hard upper bound for `vfs-history` entries returned in one reply. */
+/** Default output byte cap for `vfs-diff` (256 KiB UTF-8, well below 4 MiB reply cap; F6). */
+export const VFS_RPC_DEFAULT_DIFF_MAX_BYTES = 256 * 1024;
+/** Hard output byte ceiling for `vfs-diff` (512 KiB UTF-8; F6). */
+export const VFS_RPC_MAX_DIFF_BYTES = 512 * 1024;
+/** Default and hard upper bound for `vfs-diff` context lines. */
+export const VFS_RPC_DEFAULT_DIFF_CONTEXT_LINES = 3;
+export const VFS_RPC_MAX_DIFF_CONTEXT_LINES = 20;
+/** Default and hard upper bound for `vfs-history` entries returned in one reply. */
+export const VFS_RPC_DEFAULT_HISTORY_LIMIT = 20;
 export const VFS_RPC_MAX_HISTORY_LIMIT = 200;
 /** Hard upper bound for reply JSON payload read by CLI (4 MiB). */
 export const VFS_RPC_MAX_REPLY_BYTES = 4 * 1024 * 1024;
-/** Hard upper bound for commit messages and target strings in RPC envelopes. */
+/** Hard upper bound for commit summaries and target strings in RPC envelopes. */
 export const VFS_RPC_MAX_MESSAGE_CHARS = 512;
 export const VFS_RPC_MAX_TARGET_CHARS = 512;
 export const VFS_RPC_MAX_HUNKS = 64;
@@ -75,6 +89,7 @@ export type VfsListRpc = {
   type: 'vfs-query';
   id: string;
   op: 'vfs-list';
+  prefix?: string;
   includeDeleted?: boolean;
 };
 
@@ -85,8 +100,9 @@ export type VfsReadRpc = {
   nodeIdOrPath: string;
   targetKind?: VfsRpcTargetKind;
   rev?: string;
-  offset?: number;
-  limit?: number;
+  startLine?: number;
+  endLine?: number;
+  maxBytes?: number;
 };
 
 export type VfsHistoryRpc = {
@@ -96,6 +112,7 @@ export type VfsHistoryRpc = {
   nodeIdOrPath: string;
   targetKind?: VfsRpcTargetKind;
   limit?: number;
+  before?: string;
 };
 
 export type VfsDiffRpc = {
@@ -106,6 +123,8 @@ export type VfsDiffRpc = {
   targetKind?: VfsRpcTargetKind;
   fromRev: string;
   toRev?: string;
+  contextLines?: number;
+  maxBytes?: number;
 };
 
 export type VfsChangesRpc = {
@@ -122,7 +141,12 @@ export type VfsQueryRpc =
   | VfsDiffRpc
   | VfsChangesRpc;
 
-export type VfsWriteRpc = {
+type VfsMutationTiming = {
+  createdAt?: number;
+  expiresAt?: number;
+};
+
+export type VfsWriteRpc = VfsMutationTiming & {
   type: 'vfs-mutation';
   id: string;
   op: 'vfs-write';
@@ -130,43 +154,43 @@ export type VfsWriteRpc = {
   targetKind?: VfsRpcTargetKind;
   content: string;
   baseRev?: string;
-  message?: string;
+  createOnly?: boolean;
+  summary?: string;
   replyTo?: string;
 };
 
-export type VfsPatchRpc = {
+export type VfsPatchRpc = VfsMutationTiming & {
   type: 'vfs-mutation';
   id: string;
   op: 'vfs-patch';
   nodeIdOrPath: string;
   targetKind?: VfsRpcTargetKind;
   baseRev: string;
-  hunks: VfsEditHunk[];
-  message?: string;
+  edits: VfsEditHunk[];
+  summary?: string;
   replyTo?: string;
 };
 
-export type VfsRevertRpc = {
+export type VfsRevertRpc = VfsMutationTiming & {
   type: 'vfs-mutation';
   id: string;
   op: 'vfs-revert';
   nodeIdOrPath: string;
   targetKind?: VfsRpcTargetKind;
-  targetCommitId: string;
-  baseRev?: string;
-  message?: string;
+  toRev: string;
+  baseRev: string;
+  summary?: string;
   replyTo?: string;
 };
 
-export type VfsDeleteRpc = {
+export type VfsDeleteRpc = VfsMutationTiming & {
   type: 'vfs-mutation';
   id: string;
   op: 'vfs-delete';
   nodeIdOrPath: string;
   targetKind?: VfsRpcTargetKind;
-  restore?: boolean;
-  path?: string;
-  message?: string;
+  baseRev: string;
+  summary?: string;
   replyTo?: string;
 };
 
@@ -194,26 +218,33 @@ export type VfsMutationRpcInput =
   | (Omit<VfsDeleteRpc, 'type'> & { type?: 'vfs-mutation' });
 
 export type VfsListReplyData = {
+  roomId: string;
+  vfsCursor: number;
   docs: VfsDocSummary[];
   activeEpoch: number;
 };
 
 export type VfsReadReplyData = {
+  roomId: string;
   nodeId: string;
   path: string;
   rawPath: string;
   rev: string;
-  text: string;
-  /** UTF-8 byte length of the returned `text` slice. */
+  content: string;
+  /** UTF-8 byte length of the returned `content` slice. */
   bytes: number;
   /** Total UTF-8 byte length of the full document at `rev`. */
-  totalBytes: number;
-  /** Starting UTF-8 byte offset of this slice. */
-  offset: number;
-  /** Effective UTF-8 byte limit applied to this read. */
-  limit: number;
+  sizeBytes: number;
+  /** Total line count of the full document at `rev`. */
+  totalLines: number;
+  /** 1-based starting line returned (0 when the document or slice is empty). */
+  startLine: number;
+  /** 1-based inclusive ending line returned (0 when the document or slice is empty). */
+  endLine: number;
+  /** Effective UTF-8 byte ceiling applied to this read. */
+  maxBytes: number;
   truncated: boolean;
-  nextOffset?: number;
+  nextStartLine?: number;
   overSoftLimit: boolean;
   deleted: boolean;
   createdBy: string;
@@ -227,11 +258,19 @@ export type VfsHistoryReplyData = {
   entries: VfsHistoryEntry[];
 };
 
-export type VfsDiffReplyData = VfsDiffResult;
+export type VfsDiffReplyData = VfsDiffResult & {
+  diff: string;
+  contextLines: number;
+  truncated: boolean;
+  diffBytes: number;
+  totalDiffBytes: number;
+};
 
 export type VfsChangesReplyData = {
   events: VfsChangeEvent[];
   cursor: number;
+  /** True when the caller's `afterCursor` exceeded the runner's persisted cursor and was resynced. */
+  resynced?: boolean;
 };
 
 export type VfsWriteReplyData = Omit<VfsWriteResult, 'outbound'> & {
@@ -239,7 +278,9 @@ export type VfsWriteReplyData = Omit<VfsWriteResult, 'outbound'> & {
 };
 
 export type VfsPatchReplyData = Omit<VfsPatchResult, 'outbound'>;
-export type VfsRevertReplyData = Omit<VfsRevertResult, 'outbound'>;
+export type VfsRevertReplyData = Omit<VfsRevertResult, 'outbound'> & {
+  restored?: boolean;
+};
 export type VfsDeleteReplyData = Omit<VfsDeleteResult, 'outbound'>;
 
 export type VfsRpcReplyDataByOp = {
@@ -256,13 +297,31 @@ export type VfsRpcReplyDataByOp = {
 
 export type VfsRpcErrorCode =
   | VfsErrorCode
+  | 'VFS_DISABLED'
   | 'VFS_UNAUTHORIZED'
   | 'VFS_FLOOR_BLOCKED'
+  | 'VFS_BASE_REV_REQUIRED'
+  | 'VFS_REQUEST_ID_CONFLICT'
+  | 'VFS_REQUEST_EXPIRED'
   | 'VFS_INVALID_REQUEST'
   | 'VFS_INVALID_OP'
   | 'VFS_SIZE_LIMIT'
   | 'VFS_TIMEOUT'
   | 'VFS_INTERNAL_ERROR';
+
+export const VFS_DISABLED_MESSAGE =
+  'The Room VFS is off for this agent: it is opt-in for now (MESHROOMS_VFS=1 where its bridge runs). Do not retry; tell the person if they need it.';
+
+export function vfsDisabledReply(id: string, op?: VfsRpcOp | string): VfsRpcErrorReply {
+  return {
+    ok: false,
+    id,
+    ...(op !== undefined ? { op } : {}),
+    status: 403,
+    code: 'VFS_DISABLED',
+    error: VFS_DISABLED_MESSAGE,
+  };
+}
 
 export type VfsRpcSuccessReply<T = unknown> = {
   ok: true;
@@ -307,8 +366,12 @@ export class VfsRpcTimeoutError extends Error {
   readonly status = 504 as const;
   readonly id: string;
 
-  constructor(id: string, timeoutMs: number) {
-    super(`Timed out after ${timeoutMs} ms waiting for VFS RPC reply ${id}.`);
+  constructor(id: string, timeoutMs: number, isMutation = false) {
+    super(
+      isMutation
+        ? `Timed out after ${timeoutMs} ms waiting for VFS RPC reply ${id}. Retry with the same --request-id ${id} so the change is never applied twice.`
+        : `Timed out after ${timeoutMs} ms waiting for VFS RPC reply ${id}.`,
+    );
     this.id = id;
   }
 }
@@ -347,10 +410,30 @@ function validateNonEmptyString(
   return null;
 }
 
-function validateOptionalMessage(value: unknown): string | null {
+function validateOptionalSummary(value: unknown): string | null {
   if (value === undefined) return null;
   if (typeof value !== 'string' || value.length > VFS_RPC_MAX_MESSAGE_CHARS || value.includes('\0')) {
-    return `message must be a string of at most ${VFS_RPC_MAX_MESSAGE_CHARS} characters`;
+    return `summary must be a string of at most ${VFS_RPC_MAX_MESSAGE_CHARS} characters`;
+  }
+  return null;
+}
+
+function validateOptionalMutationTiming(
+  createdAt: unknown,
+  expiresAt: unknown,
+): string | null {
+  if (createdAt !== undefined) {
+    if (typeof createdAt !== 'number' || !Number.isSafeInteger(createdAt) || createdAt < 0) {
+      return 'createdAt must be a non-negative integer';
+    }
+  }
+  if (expiresAt !== undefined) {
+    if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt < 0) {
+      return 'expiresAt must be a non-negative integer';
+    }
+  }
+  if (createdAt !== undefined && expiresAt !== undefined && (expiresAt as number) < (createdAt as number)) {
+    return 'expiresAt must be greater than or equal to createdAt';
   }
   return null;
 }
@@ -427,12 +510,17 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
         if (item.includeDeleted !== undefined && typeof item.includeDeleted !== 'boolean') {
           return { ok: false, id: item.id, op: item.op, error: 'includeDeleted must be a boolean' };
         }
+        if (item.prefix !== undefined) {
+          const prefixErr = validateNonEmptyString(item.prefix, 'prefix', VFS_RPC_MAX_TARGET_CHARS);
+          if (prefixErr) return { ok: false, id: item.id, op: item.op, error: prefixErr };
+        }
         return {
           ok: true,
           request: {
             type: 'vfs-query',
             id: item.id,
             op: 'vfs-list',
+            ...(item.prefix !== undefined ? { prefix: item.prefix as string } : {}),
             ...(item.includeDeleted !== undefined ? { includeDeleted: item.includeDeleted } : {}),
           },
         };
@@ -446,14 +534,26 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
           const revErr = validateNonEmptyString(item.rev, 'rev', 128);
           if (revErr) return { ok: false, id: item.id, op: item.op, error: revErr };
         }
-        if (item.offset !== undefined) {
-          if (typeof item.offset !== 'number' || !Number.isSafeInteger(item.offset) || item.offset < 0) {
-            return { ok: false, id: item.id, op: item.op, error: 'offset must be a non-negative integer' };
+        if (item.startLine !== undefined) {
+          if (typeof item.startLine !== 'number' || !Number.isSafeInteger(item.startLine) || item.startLine < 1) {
+            return { ok: false, id: item.id, op: item.op, error: 'startLine must be a positive integer' };
           }
         }
-        if (item.limit !== undefined) {
-          if (typeof item.limit !== 'number' || !Number.isSafeInteger(item.limit) || item.limit < 1) {
-            return { ok: false, id: item.id, op: item.op, error: 'limit must be a positive integer' };
+        if (item.endLine !== undefined) {
+          if (typeof item.endLine !== 'number' || !Number.isSafeInteger(item.endLine) || item.endLine < 1) {
+            return { ok: false, id: item.id, op: item.op, error: 'endLine must be a positive integer' };
+          }
+        }
+        if (
+          item.startLine !== undefined
+          && item.endLine !== undefined
+          && (item.endLine as number) < (item.startLine as number)
+        ) {
+          return { ok: false, id: item.id, op: item.op, error: 'endLine must be >= startLine' };
+        }
+        if (item.maxBytes !== undefined) {
+          if (typeof item.maxBytes !== 'number' || !Number.isSafeInteger(item.maxBytes) || item.maxBytes < 1) {
+            return { ok: false, id: item.id, op: item.op, error: 'maxBytes must be a positive integer' };
           }
         }
         return {
@@ -465,8 +565,9 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             ...(item.rev !== undefined ? { rev: item.rev as string } : {}),
-            ...(item.offset !== undefined ? { offset: item.offset } : {}),
-            ...(item.limit !== undefined ? { limit: item.limit } : {}),
+            ...(item.startLine !== undefined ? { startLine: item.startLine as number } : {}),
+            ...(item.endLine !== undefined ? { endLine: item.endLine as number } : {}),
+            ...(item.maxBytes !== undefined ? { maxBytes: item.maxBytes as number } : {}),
           },
         };
       }
@@ -480,6 +581,10 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             return { ok: false, id: item.id, op: item.op, error: 'limit must be a positive integer' };
           }
         }
+        if (item.before !== undefined) {
+          const beforeErr = validateNonEmptyString(item.before, 'before', 128);
+          if (beforeErr) return { ok: false, id: item.id, op: item.op, error: beforeErr };
+        }
         return {
           ok: true,
           request: {
@@ -489,6 +594,7 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             ...(item.limit !== undefined ? { limit: item.limit } : {}),
+            ...(item.before !== undefined ? { before: item.before as string } : {}),
           },
         };
       }
@@ -503,6 +609,26 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
           const toErr = validateNonEmptyString(item.toRev, 'toRev', 128);
           if (toErr) return { ok: false, id: item.id, op: item.op, error: toErr };
         }
+        if (item.contextLines !== undefined) {
+          if (
+            typeof item.contextLines !== 'number'
+            || !Number.isSafeInteger(item.contextLines)
+            || item.contextLines < 0
+            || item.contextLines > VFS_RPC_MAX_DIFF_CONTEXT_LINES
+          ) {
+            return {
+              ok: false,
+              id: item.id,
+              op: item.op,
+              error: `contextLines must be an integer between 0 and ${VFS_RPC_MAX_DIFF_CONTEXT_LINES}`,
+            };
+          }
+        }
+        if (item.maxBytes !== undefined) {
+          if (typeof item.maxBytes !== 'number' || !Number.isSafeInteger(item.maxBytes) || item.maxBytes < 1) {
+            return { ok: false, id: item.id, op: item.op, error: 'maxBytes must be a positive integer' };
+          }
+        }
         return {
           ok: true,
           request: {
@@ -513,6 +639,8 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             fromRev: item.fromRev as string,
             ...(item.toRev !== undefined ? { toRev: item.toRev as string } : {}),
+            ...(item.contextLines !== undefined ? { contextLines: item.contextLines } : {}),
+            ...(item.maxBytes !== undefined ? { maxBytes: item.maxBytes } : {}),
           },
         };
       }
@@ -540,8 +668,14 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
   if (type === 'vfs-mutation') {
     const replyToErr = validateOptionalReplyTo(item.replyTo);
     if (replyToErr) return { ok: false, id: item.id, op, error: replyToErr };
-    const messageErr = validateOptionalMessage(item.message);
-    if (messageErr) return { ok: false, id: item.id, op, error: messageErr };
+    const summaryErr = validateOptionalSummary(item.summary);
+    if (summaryErr) return { ok: false, id: item.id, op, error: summaryErr };
+    const timingErr = validateOptionalMutationTiming(item.createdAt, item.expiresAt);
+    if (timingErr) return { ok: false, id: item.id, op, error: timingErr };
+    const timing: VfsMutationTiming = {
+      ...(item.createdAt !== undefined ? { createdAt: item.createdAt as number } : {}),
+      ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt as number } : {}),
+    };
 
     switch (item.op) {
       case 'vfs-write': {
@@ -552,9 +686,15 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
         if (typeof item.content !== 'string') {
           return { ok: false, id: item.id, op: item.op, error: 'content must be a string' };
         }
+        if (item.createOnly !== undefined && typeof item.createOnly !== 'boolean') {
+          return { ok: false, id: item.id, op: item.op, error: 'createOnly must be a boolean' };
+        }
         if (item.baseRev !== undefined) {
           const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
           if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
+        }
+        if (item.createOnly === true && item.baseRev !== undefined) {
+          return { ok: false, id: item.id, op: item.op, error: 'Cannot combine createOnly with baseRev' };
         }
         return {
           ok: true,
@@ -566,8 +706,10 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             content: item.content,
             ...(item.baseRev !== undefined ? { baseRev: item.baseRev as string } : {}),
-            ...(item.message !== undefined ? { message: item.message as string } : {}),
+            ...(item.createOnly !== undefined ? { createOnly: item.createOnly } : {}),
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
           },
         };
       }
@@ -578,21 +720,21 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
         if (kindErr) return { ok: false, id: item.id, op: item.op, error: kindErr };
         const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
         if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
-        if (!Array.isArray(item.hunks) || item.hunks.length === 0 || item.hunks.length > VFS_RPC_MAX_HUNKS) {
+        if (!Array.isArray(item.edits) || item.edits.length === 0 || item.edits.length > VFS_RPC_MAX_HUNKS) {
           return {
             ok: false,
             id: item.id,
             op: item.op,
-            error: `hunks must be a non-empty array of at most ${VFS_RPC_MAX_HUNKS} edit hunks`,
+            error: `edits must be a non-empty array of at most ${VFS_RPC_MAX_HUNKS} edit hunks`,
           };
         }
-        const normalizedHunks: VfsEditHunk[] = [];
-        for (let i = 0; i < item.hunks.length; i++) {
-          const rawHunk = item.hunks[i];
+        const normalizedEdits: VfsEditHunk[] = [];
+        for (let i = 0; i < item.edits.length; i++) {
+          const rawHunk = item.edits[i];
           if (!isValidEditHunk(rawHunk)) {
             return { ok: false, id: item.id, op: item.op, error: `Invalid edit hunk at index ${i}` };
           }
-          normalizedHunks.push(normalizeEditHunk(rawHunk));
+          normalizedEdits.push(normalizeEditHunk(rawHunk));
         }
         return {
           ok: true,
@@ -603,9 +745,10 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             baseRev: item.baseRev as string,
-            hunks: normalizedHunks,
-            ...(item.message !== undefined ? { message: item.message as string } : {}),
+            edits: normalizedEdits,
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
           },
         };
       }
@@ -614,12 +757,10 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
         if (targetErr) return { ok: false, id: item.id, op: item.op, error: targetErr };
         const kindErr = validateOptionalTargetKind(item.targetKind);
         if (kindErr) return { ok: false, id: item.id, op: item.op, error: kindErr };
-        const commitErr = validateNonEmptyString(item.targetCommitId, 'targetCommitId', 128);
-        if (commitErr) return { ok: false, id: item.id, op: item.op, error: commitErr };
-        if (item.baseRev !== undefined) {
-          const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
-          if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
-        }
+        const toRevErr = validateNonEmptyString(item.toRev, 'toRev', 128);
+        if (toRevErr) return { ok: false, id: item.id, op: item.op, error: toRevErr };
+        const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
+        if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
         return {
           ok: true,
           request: {
@@ -628,10 +769,11 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             op: 'vfs-revert',
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
-            targetCommitId: item.targetCommitId as string,
-            ...(item.baseRev !== undefined ? { baseRev: item.baseRev as string } : {}),
-            ...(item.message !== undefined ? { message: item.message as string } : {}),
+            toRev: item.toRev as string,
+            baseRev: item.baseRev as string,
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
           },
         };
       }
@@ -640,13 +782,8 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
         if (targetErr) return { ok: false, id: item.id, op: item.op, error: targetErr };
         const kindErr = validateOptionalTargetKind(item.targetKind);
         if (kindErr) return { ok: false, id: item.id, op: item.op, error: kindErr };
-        if (item.restore !== undefined && typeof item.restore !== 'boolean') {
-          return { ok: false, id: item.id, op: item.op, error: 'restore must be a boolean' };
-        }
-        if (item.path !== undefined) {
-          const pathErr = validateNonEmptyString(item.path, 'path', VFS_RPC_MAX_TARGET_CHARS);
-          if (pathErr) return { ok: false, id: item.id, op: item.op, error: pathErr };
-        }
+        const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
+        if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
         return {
           ok: true,
           request: {
@@ -655,10 +792,10 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             op: 'vfs-delete',
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
-            ...(item.restore !== undefined ? { restore: item.restore } : {}),
-            ...(item.path !== undefined ? { path: item.path as string } : {}),
-            ...(item.message !== undefined ? { message: item.message as string } : {}),
+            baseRev: item.baseRev as string,
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
           },
         };
       }
@@ -848,23 +985,39 @@ export function writeVfsRpcQuery(
   return { id: parsed.request.id, fileName, filePath, request: parsed.request };
 }
 
+export type WriteVfsRpcMutationOptions = {
+  now?: () => number;
+  ttlMs?: number;
+};
+
 /**
- * Writes a mutating VFS RPC request to `<roomDir>/outbox/<ts>-<requestId>.json` (`0o600`, atomic).
+ * Writes a mutating VFS RPC request to `<roomDir>/outbox/<ts>-<requestId>.json` (`0o600`, atomic),
+ * stamped with bounded `createdAt` and `expiresAt` (F3) so stale mutations never execute hours later.
  * Refuses symlinked `outbox/` or target paths.
  */
 export function writeVfsRpcMutation(
   roomDir: string,
   mutation: VfsMutationRpcInput,
-  now: () => number = () => Date.now(),
+  nowOrOptions: (() => number) | WriteVfsRpcMutationOptions = () => Date.now(),
 ): VfsRpcWriteHandle<VfsMutationRpc> {
-  const candidate = { ...mutation, type: 'vfs-mutation' as const };
+  const opts: WriteVfsRpcMutationOptions = typeof nowOrOptions === 'function'
+    ? { now: nowOrOptions }
+    : nowOrOptions;
+  const nowFn = opts.now ?? (() => Date.now());
+  const nowMs = Math.max(0, Math.floor(nowFn()));
+  const ttlMs = opts.ttlMs !== undefined
+    ? Math.max(1, Math.min(VFS_RPC_MAX_MUTATION_TTL_MS, Math.floor(opts.ttlMs)))
+    : VFS_RPC_DEFAULT_MUTATION_TTL_MS;
+  const createdAt = mutation.createdAt ?? nowMs;
+  const expiresAt = mutation.expiresAt ?? (createdAt + ttlMs);
+  const candidate = { ...mutation, type: 'vfs-mutation' as const, createdAt, expiresAt };
   const parsed = parseVfsOutboxItem(candidate);
   if (!parsed.ok || parsed.request.type !== 'vfs-mutation') {
     throw new VfsError('VFS_INVALID_KEY', `Invalid VFS RPC mutation: ${parsed.ok ? 'unexpected type' : parsed.error}.`);
   }
   const baseReal = prepareBaseDir(roomDir);
   const outboxDir = ensureSafeDir(baseReal, [VFS_RPC_OUTBOX_DIR]);
-  const ts = String(Math.max(0, Math.floor(now()))).padStart(15, '0');
+  const ts = String(nowMs).padStart(15, '0');
   const fileName = `${ts}-${parsed.request.id}.json`;
   const payload = Buffer.from(JSON.stringify(parsed.request), 'utf8');
   const filePath = writeAtomicRpcFile(outboxDir, fileName, payload, false);
@@ -1035,20 +1188,29 @@ export async function awaitVfsRpcReply<T = unknown>(
 }
 
 /**
- * Purges orphaned replies older than `maxAgeMs` (default 30s) in `<roomDir>/live/vfs-reply/`
- * and stale `q-*.json` queries older than `maxAgeMs` in `<roomDir>/outbox/`.
+ * Purges:
+ * 1. Orphaned replies older than `maxAgeMs` (default 30s) and stale `*.tmp` files (>60s) in `<roomDir>/live/vfs-reply/`.
+ * 2. Stale `q-*.json` queries (> `maxAgeMs`), expired queued `vfs-mutation` files (`now > expiresAt`
+ *    or age > `mutationMaxAgeMs`), and stale `*.tmp` files (>60s) in `<roomDir>/outbox/`.
  *
  * Refuses to follow symlinked `live/`, `live/vfs-reply/`, or `outbox/` directories; unlinks any
- * planted symlinks found *inside* `live/vfs-reply/` immediately without following their targets.
+ * planted symlinks found *inside* them immediately without following their targets.
  */
 export function sweepStaleVfsRpcReplies(
   roomDir: string,
   maxAgeMs = VFS_RPC_STALE_MAX_AGE_MS,
   now: () => number = () => Date.now(),
-): { removedReplies: number; removedQueries: number } {
-  const cutoff = now() - Math.max(0, maxAgeMs);
+  mutationMaxAgeMs = VFS_RPC_MAX_MUTATION_TTL_MS,
+  tmpMaxAgeMs = VFS_RPC_TMP_SWEEP_AGE_MS,
+): { removedReplies: number; removedQueries: number; removedMutations: number; removedTemps: number } {
+  const nowMs = now();
+  const cutoff = nowMs - Math.max(0, maxAgeMs);
+  const mutationCutoff = nowMs - Math.max(0, mutationMaxAgeMs);
+  const tmpCutoff = nowMs - Math.max(0, tmpMaxAgeMs);
   let removedReplies = 0;
   let removedQueries = 0;
+  let removedMutations = 0;
+  let removedTemps = 0;
 
   // 1. Sweep `<roomDir>/live/vfs-reply/`.
   try {
@@ -1068,7 +1230,14 @@ export function sweepStaleVfsRpcReplies(
           try { fs.unlinkSync(entryPath); removedReplies++; } catch { /* Best effort. */ }
           continue;
         }
-        if (st.isFile() && st.mtimeMs <= cutoff) {
+        if (!st.isFile()) continue;
+        if (entry.endsWith('.tmp')) {
+          if (st.mtimeMs <= tmpCutoff) {
+            try { fs.unlinkSync(entryPath); removedTemps++; } catch { /* Best effort. */ }
+          }
+          continue;
+        }
+        if (st.mtimeMs <= cutoff) {
           try { fs.unlinkSync(entryPath); removedReplies++; } catch { /* Best effort. */ }
         }
       }
@@ -1077,12 +1246,11 @@ export function sweepStaleVfsRpcReplies(
     // Refuse to descend into a symlinked live/ or live/vfs-reply/ directory without throwing in prune().
   }
 
-  // 2. Sweep stale `q-*.json` query files in `<roomDir>/outbox/`.
+  // 2. Sweep stale `q-*.json` queries, expired `vfs-mutation` items, and stale `*.tmp` files in `<roomDir>/outbox/`.
   try {
     const outboxDir = inspectSafeSubdir(roomDir, [VFS_RPC_OUTBOX_DIR]);
     if (outboxDir) {
       for (const entry of fs.readdirSync(outboxDir)) {
-        if (!entry.startsWith('q-') || !entry.endsWith('.json')) continue;
         const entryPath = path.join(outboxDir, entry);
         let st: fs.Stats | undefined;
         try {
@@ -1091,18 +1259,57 @@ export function sweepStaleVfsRpcReplies(
           continue;
         }
         if (!st) continue;
-        if (st.isSymbolicLink()) {
-          try { fs.unlinkSync(entryPath); removedQueries++; } catch { /* Best effort. */ }
+        if (entry.endsWith('.tmp')) {
+          if (st.isSymbolicLink() || (st.isFile() && st.mtimeMs <= tmpCutoff)) {
+            try { fs.unlinkSync(entryPath); removedTemps++; } catch { /* Best effort. */ }
+          }
           continue;
         }
-        if (st.isFile() && st.mtimeMs <= cutoff) {
-          try { fs.unlinkSync(entryPath); removedQueries++; } catch { /* Best effort. */ }
+        if (!entry.endsWith('.json')) continue;
+        if (entry.startsWith('q-')) {
+          if (st.isSymbolicLink()) {
+            try { fs.unlinkSync(entryPath); removedQueries++; } catch { /* Best effort. */ }
+            continue;
+          }
+          if (st.isFile() && st.mtimeMs <= cutoff) {
+            try { fs.unlinkSync(entryPath); removedQueries++; } catch { /* Best effort. */ }
+          }
+          continue;
         }
+        // Inspect non-`q-` JSON files only to expire queued `vfs-mutation` items (never chat/task/decision outbox files).
+        if (!st.isFile()) continue;
+        let parsedJson: unknown;
+        try {
+          const bytes = readRegularFileNoFollow(entryPath, VFS_RPC_MAX_REPLY_BYTES);
+          if (!bytes) continue;
+          parsedJson = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        } catch {
+          continue;
+        }
+        if (!isPlainRecord(parsedJson) || parsedJson.type !== 'vfs-mutation') continue;
+        const rawExpiresAt = parsedJson.expiresAt;
+        const expiredByField = typeof rawExpiresAt === 'number' && Number.isFinite(rawExpiresAt) && nowMs > rawExpiresAt;
+        const expiredByAge = rawExpiresAt === undefined && st.mtimeMs <= mutationCutoff;
+        if (!expiredByField && !expiredByAge) continue;
+        const reqId = typeof parsedJson.id === 'string' ? parsedJson.id : '';
+        if (isValidVfsRpcId(reqId)) {
+          try {
+            writeVfsRpcReply(roomDir, reqId, {
+              ok: false,
+              id: reqId,
+              op: typeof parsedJson.op === 'string' ? parsedJson.op : undefined,
+              status: 408,
+              code: 'VFS_REQUEST_EXPIRED',
+              error: `Queued VFS mutation ${reqId} expired before delivery. Retry with the same --request-id ${reqId} or re-read the document.`,
+            });
+          } catch { /* Best effort. */ }
+        }
+        try { fs.unlinkSync(entryPath); removedMutations++; } catch { /* Best effort. */ }
       }
     }
   } catch {
     // Refuse to descend into a symlinked outbox/ directory.
   }
 
-  return { removedReplies, removedQueries };
+  return { removedReplies, removedQueries, removedMutations, removedTemps };
 }

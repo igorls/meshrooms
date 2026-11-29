@@ -1,0 +1,160 @@
+@let b = t().board;
+<aside id="task-board" class="mr-task-board__aside" aria-labelledby="task-board-title">
+  <header class="mr-task-board__header">
+    <div>
+      <h2 id="task-board-title" class="mr-task-board__title">{{ b.heading }}</h2>
+      <p class="mr-task-board__subtitle mr-muted">{{ subtitle() }}</p>
+    </div>
+    <button
+      mrButton
+      variant="close"
+      type="button"
+      [attr.aria-label]="b.closeBoard"
+      (click)="closed.emit()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  @if (boardError(); as err) {
+    <p mrNotice tone="error" live="alert">{{ err }}</p>
+  }
+
+  <form class="mr-task-board__add" (submit)="submitNewTask($event)">
+    <label class="sr-only" for="task-title">{{ b.newTaskLabel }}</label>
+    <input
+      id="task-title"
+      class="mr-field-control mr-task-board__input"
+      [value]="titleDraft()"
+      [placeholder]="effectiveRepositories() ? b.newTaskPlaceholderRepos : b.newTaskPlaceholder"
+      [attr.maxlength]="effectiveRepositories() ? 200 : 120"
+      [attr.aria-describedby]="addHint() ? 'task-title-hint' : null"
+      (input)="titleDraft.set($any($event.target).value)"
+    />
+    <div class="mr-task-board__add-row">
+      <div class="mr-task-board__assign">
+        <mr-select
+          size="compact"
+          [options]="assigneeOptions()"
+          [value]="assigneeDraft()"
+          [ariaLabel]="b.assignToLabel"
+          [disabled]="disabled() || busy()"
+          (valueChange)="assigneeDraft.set($event ?? '')"
+        />
+      </div>
+      <button
+        mrButton
+        variant="primary"
+        size="compact"
+        type="submit"
+        [disabled]="disabled() || busy() || !titleDraft().trim() || titleTooLong()"
+      >
+        {{ busy() ? b.addingButton : b.addButton }}
+      </button>
+    </div>
+    @if (addHint()) {
+      <p id="task-title-hint" class="mr-task-board__hint mr-muted">{{ addHint() }}</p>
+    }
+  </form>
+
+  @if (effectiveTasks().length > 0) {
+    <div class="mr-task-board__filters">
+      <mr-segmented-toggle
+        [options]="segmentedFilterOptions()"
+        [value]="segmentedFilterValue()"
+        [ariaLabel]="b.filtersToolbar"
+        [groupLabel]="b.filtersGroup"
+        [compact]="true"
+        [wrap]="true"
+        (valueChange)="onSegmentedFilterChange($event)"
+      />
+      @if (useAgentSelect()) {
+        <div class="mr-task-board__agent-filter">
+          <mr-select
+            size="compact"
+            [options]="agentSelectOptions()"
+            [value]="agentSelectValue()"
+            [ariaLabel]="b.filterAgentSelectLabel"
+            [placeholder]="b.filterAgentSelectAll"
+            (valueChange)="onAgentSelectChange($event)"
+          />
+        </div>
+      }
+    </div>
+  }
+
+  <div class="mr-task-board__columns">
+    @for (col of columns(); track col.status) {
+      <section class="mr-task-board__column" role="region" [attr.aria-labelledby]="col.headingId">
+        <h3 [attr.id]="col.headingId" class="mr-task-board__col-heading">
+          @if (col.status === 'done' && !isWide()) {
+            <button
+              mrButton
+              variant="quiet"
+              size="compact"
+              type="button"
+              class="mr-task-board__disclosure"
+              [attr.aria-expanded]="!col.folded"
+              [attr.aria-controls]="col.folded ? null : 'board-done-list'"
+              (click)="toggleDoneFold()"
+            >
+              <svg
+                mrIcon
+                [name]="col.folded ? 'chevron-right' : 'chevron-down'"
+                [size]="12"
+              />
+              <span>{{ col.label }}</span>
+              <span class="mr-muted mr-tabular">{{ col.total }}</span>
+            </button>
+          } @else {
+            <span>{{ col.label }}</span>
+            <span class="mr-muted mr-tabular">{{ col.total }}</span>
+          }
+        </h3>
+
+        @if (!col.folded) {
+          <div
+            class="mr-task-board__list mr-scroll-y"
+            [attr.id]="col.status === 'done' ? 'board-done-list' : null"
+          >
+            @if (col.items.length === 0) {
+              <p class="mr-task-board__empty mr-muted">{{ col.emptyText }}</p>
+            } @else {
+              <ul class="mr-task-board__cards">
+                @for (task of col.items; track task.id) {
+                  <li
+                    mrTaskCard
+                    [task]="task"
+                    [members]="effectiveMembers()"
+                    [viewerId]="effectiveViewerId()"
+                    [disabled]="disabled()"
+                    [busy]="busy()"
+                    [highlighted]="task.id === highlight()"
+                    [working]="working()[task.id] ?? []"
+                    [repositories]="effectiveRepositories()"
+                    [avatarUrls]="avatarUrls()"
+                    (taskUpdated)="onTaskUpdated($event)"
+                    (taskRemoved)="onTaskRemoved($event)"
+                  ></li>
+                }
+              </ul>
+            }
+
+            @if (col.canExpandAll) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                class="mr-task-board__more"
+                (click)="allDone.set(!allDone())"
+              >
+                {{ allDone() ? b.showRecentOnly : paneCopy.format(b.showAllDone, { n: col.total }) }}
+              </button>
+            }
+          </div>
+        }
+      </section>
+    }
+  </div>
+</aside>

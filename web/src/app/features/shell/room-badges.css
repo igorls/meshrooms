@@ -1,0 +1,53 @@
+:host {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+:host(.mr-room-badges--inline) {
+  flex-direction: row;
+  align-items: center;
+  margin-inline-start: var(--space-3);
+}
+
+.mr-room-badges__count {
+  min-inline-size: var(--space-7);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: var(--space-7);
+  text-align: center;
+}
+
+:host(.mr-room-badges--inline) .mr-room-badges__count {
+  background: var(--color-surface-switch);
+  color: var(--color-text);
+}
+
+.mr-room-badges__count.is-mention {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.mr-room-badges__count.is-mention::before {
+  content: '@';
+}
+
+.mr-room-badges__waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-working-3);
+  color: var(--color-rail);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: var(--space-7);
+}

@@ -1,0 +1,52 @@
+@let l = text().lobby;
+<div class="mr-join-wait__head">
+  <span class="mr-join-seal" aria-hidden="true">
+    <svg class="mr-join-seal__ring" viewBox="0 0 72 72">
+      <circle class="mr-join-seal__track" cx="36" cy="36" r="33" />
+      <circle class="mr-join-seal__time" cx="36" cy="36" r="33" />
+    </svg>
+    <span class="mr-join-seal__ripple"></span>
+    @for (spark of sparks; track $index) {
+      <i class="mr-join-seal__spark"></i>
+    }
+    <span class="mr-join-seal__disc">
+      <svg mrIcon name="check" class="mr-join-seal__check" [size]="28" [stroke]="2.6" />
+    </span>
+  </span>
+  <div class="mr-join-wait__title">
+    <p class="mr-join-wait__sent">{{ l.requestSentEyebrow }}</p>
+    <h2 class="mr-join-wait__heading">{{ heading() }}</h2>
+  </div>
+</div>
+
+@if (companion()) {
+  <p class="mr-join-wait__copy mr-muted">
+    <span mrRichText [text]="l.confirmOtherDeviceBody"></span>
+  </p>
+  <code mrCode kind="link-code" class="mr-join-wait__code">{{ request().code }}</code>
+} @else {
+  <p class="mr-join-wait__copy mr-muted">{{ hostOnline() ? l.waitingBodyOnline : l.waitingBodyOffline }}</p>
+}
+
+<ol mrSteps class="mr-join-wait__steps" [steps]="steps()" [ariaLabel]="l.progressLabel"></ol>
+
+<footer class="mr-join-wait__foot">
+  <div class="mr-join-wait__actions">
+    <button mrButton variant="secondary" type="button" [disabled]="busy()" (click)="askCancel()">
+      {{ l.cancelRequest }}
+    </button>
+    <a mrButton variant="link" routerLink="/rooms">{{ l.backToRooms }}</a>
+  </div>
+  <p class="mr-join-wait__clock">
+    <svg mrIcon name="clock" [size]="14" />
+    @if (remaining() > 0) {
+      <span mrRichText [text]="l.expiresIn">
+        <ng-template mrRichSlot="time">
+          <time mrCountdown class="mr-join-wait__time" [until]="request().expiresAt"></time>
+        </ng-template>
+      </span>
+    } @else {
+      <span>{{ l.expiringNow }}</span>
+    }
+  </p>
+</footer>

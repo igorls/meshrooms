@@ -20,6 +20,7 @@ umask 022
 
 ROOT=/opt/meshrooms
 RELEASES=$ROOT/releases
+ASSET_POOL=$ROOT/asset-pool
 INCOMING=$ROOT/incoming
 APP_LINK=$ROOT/current
 BUN=$ROOT/bin/bun
@@ -48,6 +49,7 @@ ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.wormdb.dev}
 HOST_HEADER=${ORIGIN#https://}
 CANDIDATE_PORT=${MESHROOMS_CANDIDATE_PORT:-4329}
 KEEP_RELEASES=${MESHROOMS_KEEP_RELEASES:-10}
+ASSET_POOL_DAYS=${MESHROOMS_ASSET_POOL_DAYS:-14}
 SELF=$(readlink -f "${BASH_SOURCE[0]:-}" 2>/dev/null || true)
 
 log() { printf '[host %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2 || true; }
@@ -57,6 +59,7 @@ die() { log "ERROR: $*"; exit 1; }
 [[ $ORIGIN =~ ^https://[a-z0-9.-]+$ ]] || die "unexpected origin $ORIGIN"
 [[ $CANDIDATE_PORT =~ ^[0-9]+$ && $CANDIDATE_PORT -ne $LIVE_PORT ]] || die "bad candidate port $CANDIDATE_PORT"
 [[ $KEEP_RELEASES =~ ^[0-9]+$ && $KEEP_RELEASES -ge 2 ]] || die "MESHROOMS_KEEP_RELEASES must be at least 2"
+[[ $ASSET_POOL_DAYS =~ ^[0-9]+$ && $ASSET_POOL_DAYS -ge 1 ]] || die "MESHROOMS_ASSET_POOL_DAYS must be at least 1"
 [[ -n $SELF && -f $SELF ]] || die "run this script from a file (it re-executes itself), not from standard input"
 
 command=${1:-}
@@ -193,6 +196,7 @@ run_candidate() {
   wait_health "$CANDIDATE_PORT" "$sha" || ok=0
   if ((ok)); then
     expect_status "$CANDIDATE_PORT" /rooms 200 || ok=0
+    expect_status "$CANDIDATE_PORT" /devices 200 || ok=0
     expect_status "$CANDIDATE_PORT" /r/00000000-0000-4000-8000-000000000000 200 || ok=0
     asset=$(find "$release/dist/assets" -maxdepth 1 -type f -name '*.js' -printf '%f\n' | head -n 1)
     [[ -n $asset ]] && { expect_status "$CANDIDATE_PORT" "/assets/$asset" 200 || ok=0; }
@@ -291,11 +295,55 @@ detach() {
   systemd-run --quiet --wait --collect --unit="$unit" -p StandardOutput="append:$logfile" -p StandardError="append:$logfile" \
     --setenv=MESHROOMS_DEPLOY_DETACHED=1 --setenv=MESHROOMS_PUBLIC_ORIGIN="$ORIGIN" \
     --setenv=MESHROOMS_CANDIDATE_PORT="$CANDIDATE_PORT" --setenv=MESHROOMS_KEEP_RELEASES="$KEEP_RELEASES" \
+    --setenv=MESHROOMS_ASSET_POOL_DAYS="$ASSET_POOL_DAYS" \
     --setenv=MESHROOMS_ALLOW_NO_ROLLBACK="${MESHROOMS_ALLOW_NO_ROLLBACK:-0}" \
     /bin/bash "$SELF" "$command" "$sha" || status=$?
   sleep 1
   kill "$tailer" 2>/dev/null || true
   return "$status"
+}
+
+# Copy hashed assets from the previous and incoming releases into a shared fallback pool (Decision D5)
+# so in-flight tabs survive deploy skew without mutating any SHA256SUMS-verified release directory.
+sync_asset_pool() {
+  local prev=${1:-} dir f base synced=0
+  install -d -m 0755 "$ASSET_POOL"
+  for dir in "$prev" "$release"; do
+    [[ -n $dir && -d $dir/dist/assets ]] || continue
+    while IFS= read -r -d '' f; do
+      base=$(basename "$f")
+      [[ $base =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+      cp -f "$f" "$ASSET_POOL/$base.tmp.$$"
+      chmod 0644 "$ASSET_POOL/$base.tmp.$$"
+      mv -f "$ASSET_POOL/$base.tmp.$$" "$ASSET_POOL/$base"
+      synced=$((synced + 1))
+    done < <(find "$dir/dist/assets" -maxdepth 1 -type f -print0)
+  done
+  log "synced $synced hashed asset(s) into $ASSET_POOL"
+}
+
+prune_asset_pool() {
+  [[ -d $ASSET_POOL ]] || return 0
+  local removed
+  removed=$(find "$ASSET_POOL" -maxdepth 1 -type f -mtime +"$ASSET_POOL_DAYS" -print -delete | wc -l | tr -d ' ')
+  ((removed > 0)) && log "pruned $removed expired asset(s) older than ${ASSET_POOL_DAYS}d from $ASSET_POOL" || true
+}
+
+ensure_asset_fallback_env() {
+  [[ -f $ENV_FILE ]] || { log "WARNING: $ENV_FILE does not exist; cannot configure MESHROOMS_ASSET_FALLBACK_DIR"; return 0; }
+  if grep -q '^MESHROOMS_ASSET_FALLBACK_DIR=' "$ENV_FILE"; then
+    if ! grep -qx "MESHROOMS_ASSET_FALLBACK_DIR=$ASSET_POOL" "$ENV_FILE"; then
+      local tmp
+      tmp=$(mktemp "$(dirname "$ENV_FILE")/.browser.env.XXXXXX")
+      sed "s|^MESHROOMS_ASSET_FALLBACK_DIR=.*|MESHROOMS_ASSET_FALLBACK_DIR=$ASSET_POOL|" "$ENV_FILE" > "$tmp"
+      chmod --reference="$ENV_FILE" "$tmp" 2>/dev/null || chmod 0600 "$tmp"
+      mv -f "$tmp" "$ENV_FILE"
+      log "updated MESHROOMS_ASSET_FALLBACK_DIR=$ASSET_POOL in $ENV_FILE"
+    fi
+  else
+    printf '\nMESHROOMS_ASSET_FALLBACK_DIR=%s\n' "$ASSET_POOL" >> "$ENV_FILE"
+    log "added MESHROOMS_ASSET_FALLBACK_DIR=$ASSET_POOL to $ENV_FILE"
+  fi
 }
 
 cmd_activate() {
@@ -356,6 +404,10 @@ cmd_activate() {
   warn_drift "$BACKUP_TIMER_FILE" "$release/deploy/systemd/meshrooms-backup.timer" 1
   warn_drift "$TURN_UNIT_FILE" "$release/deploy/systemd/meshrooms-turn.service" 1
 
+  sync_asset_pool "$prev_app"
+  prune_asset_pool
+  ensure_asset_fallback_env
+
   # From the first change on, any error or stop request restores the previous release.
   trap 'trap - ERR INT TERM; log "activation failed"; restore "$prev_app" "$prev_site" "$prev_revision"; exit 1' ERR
   trap 'trap - ERR INT TERM; log "activation interrupted"; restore "$prev_app" "$prev_site" "$prev_revision"; exit 1' INT TERM
@@ -366,6 +418,7 @@ cmd_activate() {
   systemctl restart "$SERVICE"
   wait_health "$LIVE_PORT" "$sha"
   expect_status "$LIVE_PORT" /rooms 200
+  expect_status "$LIVE_PORT" /devices 200
   if systemctl is-active --quiet "$ADMIN_SERVICE"; then
     log "restarting $ADMIN_SERVICE"
     # The public service is already live and healthy: a failing admin panel is reported, never a reason to roll it back.
@@ -424,6 +477,7 @@ cmd_prune() {
     fi
     rm -f "$INCOMING/meshrooms-browser-$name.tar.gz" "$INCOMING/deploy-browser-remote-$name.sh"
   done < <(find "$RELEASES" -mindepth 2 -maxdepth 2 -name "$MARKER" -printf '%T@ %h\n' | sort -rn | cut -d' ' -f2- | grep -E '/[0-9a-f]{40}$')
+  prune_asset_pool
   log "pruning done: kept $kept releases, removed $removed"
 }
 

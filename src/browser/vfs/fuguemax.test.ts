@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   computeDocOpHash,
   computeFrontierRev,
+  FUGUEMAX_MAX_APPLIED_OPS,
+  FUGUEMAX_MAX_LAMPORT,
+  FUGUEMAX_MAX_OP_PLAINTEXT_BYTES,
   FugueMaxDoc,
   sha256Hex,
   VfsInvalidOpError,
@@ -726,8 +729,10 @@ describe('FugueMax text CRDT (fuguemax.ts)', () => {
     expect(applied.drained).toEqual([p2.opHash]);
     expect(receiver.getText()).toBe('12345678');
 
-    // 7. VFS_OP_MAX_PLAINTEXT_BYTES (12 KiB) & VFS_OP_MAX_SUBOPS (64) enforced
-    const tooLargeOp = makeRaw({ ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'a'.repeat(12 * 1024 + 1) }] });
+    // 7. VFS_OP_MAX_PLAINTEXT_BYTES (9 KiB) & VFS_OP_MAX_SUBOPS (64) enforced
+    const tooLargeOp = makeRaw({
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'a'.repeat(FUGUEMAX_MAX_OP_PLAINTEXT_BYTES + 1) }],
+    });
     expect(() => doc.applyOp(tooLargeOp)).toThrow(VfsInvalidOpError);
 
     const tooManySubs = makeRaw({
@@ -787,6 +792,7 @@ describe('FugueMax text CRDT (fuguemax.ts)', () => {
       maxPendingOps: 10,
       pendingOpTtlMs: 5_000,
       maxAppliedOps: 4,
+      autoCompact: false,
       now: () => clock,
     });
 
@@ -988,5 +994,659 @@ describe('FugueMax text CRDT (fuguemax.ts)', () => {
       }
     }
     expect(expectedText).toBe('AAAAAAAAAABBBBBBBBBB');
+  });
+
+  test('N1 + M5/M6: validates seq/lamport jumps against room counters and supports historical catchUpMode', () => {
+    // 1. Create doc after roomLamport > 10_000 and roomSeq > 50_000
+    const docNew = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-new' });
+    const createOp: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-new',
+      opId: 'create-late',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 75_001,
+      lamport: 25_001,
+      at: 1_700_000_001_000,
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'hello late room' }],
+    };
+
+    // Without room counters, live op fails jump check
+    expect(() => docNew.validateOp(createOp)).toThrow(VfsInvalidOpError);
+    expect(() => docNew.applyOp(createOp)).toThrow(VfsInvalidOpError);
+
+    // With roomSeq & roomLamport, live op validates and applies cleanly!
+    expect(docNew.validateOp(createOp, undefined, { roomSeq: 75_000, roomLamport: 25_000 }).valid).toBe(true);
+    const res1 = docNew.applyOp(createOp, undefined, { roomSeq: 75_000, roomLamport: 25_000 });
+    expect(res1.applied).toBe(true);
+    expect(docNew.getText()).toBe('hello late room');
+
+    // 2. Idle doc edited after 10,000+ room ops on other docs
+    const idleDoc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-idle' });
+    const init = idleDoc.localInsert(0, 'v1', {
+      roomId: 'room-1',
+      nodeId: 'doc-idle',
+      opId: 'idle-1',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 1,
+      lamport: 5,
+      at: 1_700_000_000_001,
+    });
+    const lateEdit: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-idle',
+      opId: 'idle-2',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 60_001,
+      lamport: 30_001,
+      at: 1_700_000_010_000,
+      visibility: 'room',
+      parents: [init.opHash],
+      counterStart: 2,
+      ops: [{ t: 'ins', parent: ['dev-a', 1], side: 'R', rightOrigin: null, text: '-v2' }],
+    };
+    const resIdle = idleDoc.applyOp(lateEdit, undefined, { roomSeq: 60_000, roomLamport: 30_000 });
+    expect(resIdle.applied).toBe(true);
+    expect(idleDoc.getText()).toBe('v1-v2');
+    // Historical materialization at parent & head works even with high room lamport/seq!
+    expect(idleDoc.materializeAt([init.opHash]).text).toBe('v1');
+    expect(idleDoc.materializeAt([resIdle.opHash]).text).toBe('v1-v2');
+
+    // 3. Live forward jump ABOVE room baseline (+10_000 lamport / +50_000 seq) is STILL rejected!
+    const badLamportJump: VfsDocOpBody = {
+      ...lateEdit,
+      opId: 'bad-lamp',
+      parents: [resIdle.opHash],
+      counterStart: 5,
+      seq: 60_002,
+      lamport: 30_001 + 10_001,
+      ops: [{ t: 'ins', parent: ['dev-a', 4], side: 'R', rightOrigin: null, text: '!' }],
+    };
+    expect(() => idleDoc.applyOp(badLamportJump, undefined, { roomSeq: 60_001, roomLamport: 30_001 })).toThrow(
+      VfsInvalidOpError,
+    );
+    const badSeqJump: VfsDocOpBody = {
+      ...badLamportJump,
+      opId: 'bad-seq',
+      seq: 60_001 + 50_001,
+      lamport: 30_002,
+    };
+    expect(() => idleDoc.applyOp(badSeqJump, undefined, { roomSeq: 60_001, roomLamport: 30_001 })).toThrow(
+      VfsInvalidOpError,
+    );
+
+    // 4. Concurrent older branch (lamport below doc/room maxLamport) applies cleanly live!
+    const olderConcurrent: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-idle',
+      opId: 'older-branch',
+      deviceId: 'dev-b',
+      memberId: 'bob',
+      epoch: 1,
+      seq: 10,
+      lamport: 15_000,
+      at: 1_700_000_005_000,
+      visibility: 'room',
+      parents: [init.opHash],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-a', 1], side: 'R', rightOrigin: null, text: '-old' }],
+    };
+    expect(idleDoc.applyOp(olderConcurrent, undefined, { roomSeq: 10, roomLamport: 30_001 }).applied).toBe(true);
+
+    // 5. R2-B1: catchUpMode MUST NEVER skip lamport/seq jump bounds (blocks lamport=1e9 room-freeze DoS!)
+    const catchupDoc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-catchup' });
+    const rootLamportBomb: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-catchup',
+      opId: 'bomb-root',
+      deviceId: 'dev-evil',
+      memberId: 'mallory',
+      epoch: 1,
+      seq: 1,
+      lamport: FUGUEMAX_MAX_LAMPORT, // 1e9!
+      at: 1_700_000_000_100,
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'freeze' }],
+    };
+    // Root op with lamport = 1e9 MUST be rejected even in catchUpMode!
+    expect(() => catchupDoc.validateOp(rootLamportBomb, undefined, { catchUpMode: true })).toThrow(VfsInvalidOpError);
+    expect(() => catchupDoc.applyOp(rootLamportBomb, undefined, { catchUpMode: true })).toThrow(VfsInvalidOpError);
+    expect(catchupDoc.currentMaxLamport()).toBe(0);
+
+    // Valid historical parent + child (with roomLamport/roomSeq context) apply cleanly in catchUpMode
+    const hist1: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-catchup',
+      opId: 'hist-1',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 250_000,
+      lamport: 400_000,
+      at: 1_700_000_000_100,
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'part1-' }],
+    };
+    const hist1Hash = computeDocOpHash(hist1);
+    const hist2: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-catchup',
+      opId: 'hist-2',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 250_001,
+      lamport: 400_001,
+      at: 1_700_000_000_200,
+      visibility: 'room',
+      parents: [hist1Hash],
+      counterStart: 6,
+      ops: [{ t: 'ins', parent: ['dev-a', 5], side: 'R', rightOrigin: null, text: 'part2' }],
+    };
+    // Buffered child with lamport = 1e9 MUST be rejected when parent drains it!
+    const childLamportBomb: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-catchup',
+      opId: 'bomb-child',
+      deviceId: 'dev-evil',
+      memberId: 'mallory',
+      epoch: 1,
+      seq: 2,
+      lamport: FUGUEMAX_MAX_LAMPORT, // 1e9!
+      at: 1_700_000_000_250,
+      visibility: 'room',
+      parents: [hist1Hash],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-a', 5], side: 'R', rightOrigin: null, text: 'BOOM' }],
+    };
+    const childBombHash = computeDocOpHash(childLamportBomb);
+
+    // Both valid hist2 and malicious childLamportBomb arrive before hist1 -> buffer
+    expect(
+      catchupDoc.applyOp(hist2, undefined, { roomSeq: 250_000, roomLamport: 400_000, catchUpMode: true }).buffered,
+    ).toBe(true);
+    expect(
+      catchupDoc.applyOp(childLamportBomb, childBombHash, {
+        roomSeq: 1,
+        roomLamport: 400_000,
+        catchUpMode: true,
+      }).buffered,
+    ).toBe(true);
+
+    // Parent hist1 arrives -> hist2 drains cleanly, while childLamportBomb is REJECTED in rejectedPending!
+    const histRes = catchupDoc.applyOp(hist1, hist1Hash, {
+      roomSeq: 250_000,
+      roomLamport: 400_000,
+      catchUpMode: true,
+    });
+    expect(histRes.applied).toBe(true);
+    expect(histRes.drained).toEqual([computeDocOpHash(hist2)]);
+    expect(histRes.rejectedPending.length).toBe(1);
+    expect(histRes.rejectedPending[0]?.opHash).toBe(childBombHash);
+    expect(histRes.rejectedPending[0]?.opId).toBe('bomb-child');
+    expect(histRes.rejectedPending[0]?.deviceId).toBe('dev-evil');
+    expect(catchupDoc.getText()).toBe('part1-part2');
+    expect(catchupDoc.currentMaxLamport()).toBe(400_001);
+
+    // Direct child op with lamport = 1e9 after parent is applied MUST also throw in catchUpMode!
+    expect(() =>
+      catchupDoc.applyOp(childLamportBomb, childBombHash, {
+        roomSeq: 1,
+        roomLamport: 400_001,
+        catchUpMode: true,
+      }),
+    ).toThrow(VfsInvalidOpError);
+
+    // Absolute ceiling FUGUEMAX_MAX_LAMPORT + 1 is STILL rejected
+    const absurdLamport: VfsDocOpBody = { ...hist1, opId: 'absurd', lamport: FUGUEMAX_MAX_LAMPORT + 1 };
+    expect(() =>
+      catchupDoc.applyOp(absurdLamport, undefined, { roomSeq: 250_000, roomLamport: 400_001, catchUpMode: true }),
+    ).toThrow(VfsInvalidOpError);
+  });
+
+  test('N2: pending TTL expiry returns expired opIds and allows clean re-application when re-fetched', () => {
+    let clock = 1_000_000;
+    const author = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-n2', now: () => clock });
+    const meta = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-n2');
+    const op1 = author.localInsert(0, 'Hello', meta());
+    const op2 = author.localInsert(5, ' World', meta());
+
+    const receiver = new FugueMaxDoc({
+      roomId: 'room-1',
+      nodeId: 'doc-n2',
+      pendingOpTtlMs: 5 * 60_000,
+      now: () => clock,
+    });
+
+    // op2 arrives first without parent op1 -> buffered
+    const bufRes = receiver.applyOp(op2.op, op2.opHash, { nowMs: clock });
+    expect(bufRes.buffered).toBe(true);
+    expect(bufRes.expiredOpIds).toEqual([]);
+    expect(receiver.pendingCount()).toBe(1);
+
+    // Advance past 5-minute TTL -> pruneExpiredPending returns op2.op.opId & clears state cleanly
+    clock += 5 * 60_000;
+    const expiredIds = receiver.pruneExpiredPending(clock);
+    expect(expiredIds).toEqual([op2.op.opId]);
+    expect(receiver.pendingCount()).toBe(0);
+    expect(receiver.pendingCountForMember('alice')).toBe(0);
+
+    // Also test expiry surfaced directly inside applyOp() result when parent arrives after TTL
+    const op3 = author.localInsert(11, '!', meta());
+    expect(receiver.applyOp(op3.op, op3.opHash, { nowMs: clock }).buffered).toBe(true);
+    clock += 5 * 60_000;
+    const p1Res = receiver.applyOp(op1.op, op1.opHash, { nowMs: clock });
+    expect(p1Res.applied).toBe(true);
+    expect(p1Res.expiredOpIds).toEqual([op3.op.opId]);
+    expect(p1Res.expiredPending.map((e) => e.opHash)).toEqual([op3.opHash]);
+    expect(receiver.pendingCount()).toBe(0);
+
+    // Now re-fetched op2 and op3 apply cleanly (neither was stuck in knownOpHashes/appliedOps)!
+    const r2 = receiver.applyOp(op2.op, op2.opHash, { nowMs: clock });
+    expect(r2.applied).toBe(true);
+    expect(r2.duplicate).toBe(false);
+    const r3 = receiver.applyOp(op3.op, op3.opHash, { nowMs: clock });
+    expect(r3.applied).toBe(true);
+    expect(r3.duplicate).toBe(false);
+    expect(receiver.getText()).toBe('Hello World!');
+    expect(receiver.frontierRev()).toBe(author.frontierRev());
+  });
+
+  test('N3 + N4: auto-compacts past 20,000-op ceiling, coalesces fragmented runs, and validates without cloning', () => {
+    // 1. Small threshold autoCompact (default true) compacts smoothly without locking
+    const small = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-auto', maxAppliedOps: 4 });
+    const smallMeta = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-auto');
+    for (let i = 0; i < 4; i++) {
+      const r = small.applyOp(small.buildLocalOp([small.planInsertAt(i, `${i}`)], smallMeta()));
+      expect(r.compacted).toBe(false);
+    }
+    expect(small.appliedOpCount()).toBe(4);
+    expect(small.runCount()).toBe(4);
+    const r5 = small.applyOp(small.buildLocalOp([small.planInsertAt(4, '4')], smallMeta()));
+    expect(r5.applied).toBe(true);
+    expect(r5.compacted).toBe(true);
+    expect(small.compactionCount()).toBe(1);
+    expect(small.appliedOpCount()).toBe(1);
+    // Coalescing collapsed the 4 sequential runs into 1 + 1 new run = 2 runs!
+    expect(small.runCount()).toBe(2);
+    expect(small.getText()).toBe('01234');
+
+    // 2. Non-cloning validateOp catches invalid ops with zero mutation and accepts valid ops
+    const beforeRev = small.frontierRev();
+    const beforeText = small.getText();
+    const validNext = small.buildLocalOp([small.planInsertAt(5, '5')], smallMeta());
+    const vOk = small.validateOp(validNext);
+    expect(vOk.valid).toBe(true);
+    expect(vOk.duplicate).toBe(false);
+    expect(vOk.wouldBuffer).toBe(false);
+    // State is 100% untouched after validateOp!
+    expect(small.getText()).toBe(beforeText);
+    expect(small.frontierRev()).toBe(beforeRev);
+    expect(small.appliedOpCount()).toBe(1);
+
+    const badJump = { ...validNext, lamport: 99_999 };
+    expect(() => small.validateOp(badJump)).toThrow(VfsInvalidOpError);
+    expect(small.getText()).toBe(beforeText);
+    expect(small.frontierRev()).toBe(beforeRev);
+
+    // 3. Performance & run-coalescing regression: 2,500 fragmented single-char ops + compact()
+    const fragDoc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-frag' });
+    const fragMirror = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-frag' });
+    const fragMeta = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-frag');
+    const fragStart = performance.now();
+    for (let i = 0; i < 2_500; i++) {
+      const ch = String.fromCharCode(97 + (i % 26));
+      const { op, opHash } = fragDoc.localInsert(i, ch, fragMeta());
+      fragMirror.applyOp(op, opHash);
+    }
+    const fragElapsed = performance.now() - fragStart;
+    expect(fragElapsed).toBeLessThan(2_000);
+    expect(fragDoc.runCount()).toBe(2_500);
+
+    // Compacting collapses 2,500 contiguous sequential runs down to 1 single run!
+    fragDoc.compact();
+    expect(fragDoc.runCount()).toBe(1);
+    expect(fragDoc.appliedOpCount()).toBe(0);
+    expect(fragDoc.getText()).toBe(fragMirror.getText());
+
+    // Subsequent interior insert & delete on coalesced doc still splits cleanly & converges with uncompacted peer!
+    const midIns = fragDoc.localInsert(1_250, '[MID]', fragMeta());
+    fragMirror.applyOp(midIns.op, midIns.opHash);
+    const midDel = fragDoc.localDelete(1_248, 9, fragMeta());
+    fragMirror.applyOp(midDel.op, midDel.opHash);
+    expect(fragDoc.getText()).toBe(fragMirror.getText());
+    expect(fragDoc.frontierRev()).toBe(fragMirror.frontierRev());
+
+    // 4. Full default 20,000-op ceiling (FUGUEMAX_MAX_APPLIED_OPS) NEVER locks!
+    expect(FUGUEMAX_MAX_APPLIED_OPS).toBe(20_000);
+    const bigDoc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-20k' });
+    const bigMeta = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-20k');
+    const t20kStart = performance.now();
+    for (let i = 0; i < FUGUEMAX_MAX_APPLIED_OPS + 5; i++) {
+      bigDoc.localInsert(i, 'a', bigMeta());
+    }
+    const t20kElapsed = performance.now() - t20kStart;
+    expect(t20kElapsed).toBeLessThan(5_000);
+    expect(bigDoc.compactionCount()).toBe(1);
+    expect(bigDoc.appliedOpCount()).toBe(5);
+    expect(bigDoc.runCount()).toBeLessThanOrEqual(6);
+    expect(bigDoc.getText().length).toBe(FUGUEMAX_MAX_APPLIED_OPS + 5);
+  });
+
+  test('N8: equivocation rebuild validates every retained op against its own causal cone for exact convergence', () => {
+    // Device E equivocates at counterStart = 0 with two distinct ops: eLow < eHigh.
+    const cand1: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-n8',
+      opId: 'eq-a',
+      deviceId: 'dev-e',
+      memberId: 'eve',
+      epoch: 1,
+      seq: 1,
+      lamport: 1,
+      at: 1_700_000_000_001,
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'ALPHA' }],
+    };
+    const cand2: VfsDocOpBody = {
+      ...cand1,
+      opId: 'eq-b',
+      at: 1_700_000_000_002,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'OMEGA' }],
+    };
+    const h1 = computeDocOpHash(cand1);
+    const h2 = computeDocOpHash(cand2);
+    const [eLow, eLowHash, eHigh, eHighHash] = h1 < h2 ? [cand1, h1, cand2, h2] : [cand2, h2, cand1, h1];
+    const winnerText = eLow.ops[0]!.t === 'ins' ? eLow.ops[0]!.text : '';
+
+    // Honest peer M authored mIns (referencing (dev-e, 0)) strictly on top of loser eHigh (NOT eLow),
+    // plus a transitive child mChild on top of mIns, and a delete mDel targeting (dev-e, 0) on top of eHigh.
+    const mIns: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-n8',
+      opId: 'm-ins',
+      deviceId: 'dev-m',
+      memberId: 'bob',
+      epoch: 1,
+      seq: 1,
+      lamport: 2,
+      at: 1_700_000_000_010,
+      visibility: 'room',
+      parents: [eHighHash],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-e', 0], side: 'R', rightOrigin: ['dev-e', 1], text: '!' }],
+    };
+    const mInsHash = computeDocOpHash(mIns);
+
+    const mChild: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-n8',
+      opId: 'm-child',
+      deviceId: 'dev-m',
+      memberId: 'bob',
+      epoch: 1,
+      seq: 2,
+      lamport: 3,
+      at: 1_700_000_000_011,
+      visibility: 'room',
+      parents: [mInsHash],
+      counterStart: 1,
+      ops: [{ t: 'ins', parent: ['dev-m', 0], side: 'R', rightOrigin: ['dev-e', 1], text: '?' }],
+    };
+    const mChildHash = computeDocOpHash(mChild);
+
+    const mDel: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-n8',
+      opId: 'm-del',
+      deviceId: 'dev-d',
+      memberId: 'carol',
+      epoch: 1,
+      seq: 1,
+      lamport: 2,
+      at: 1_700_000_000_012,
+      visibility: 'room',
+      parents: [eHighHash],
+      counterStart: 0,
+      ops: [{ t: 'del', runs: [['dev-e', 0, 5]] }],
+    };
+    const mDelHash = computeDocOpHash(mDel);
+
+    // Order A (rebuild path): Peer 1 receives eHigh -> mIns -> mChild -> mDel -> then eLow arrives!
+    const peer1 = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-n8' });
+    expect(peer1.applyOp(eHigh, eHighHash).applied).toBe(true);
+    expect(peer1.applyOp(mIns, mInsHash).applied).toBe(true);
+    expect(peer1.applyOp(mChild, mChildHash).applied).toBe(true);
+    expect(peer1.applyOp(mDel, mDelHash).applied).toBe(true);
+    const eqRes1 = peer1.applyOp(eLow, eLowHash);
+    expect(eqRes1.equivocationDetected).toBe(true);
+    // R2-H3: exact rebuildDroppedOps surfaced for durable store/frontier purging!
+    expect(eqRes1.rebuildDroppedOps.map((d) => d.opId).sort()).toEqual(['m-child', 'm-del', 'm-ins']);
+    expect(eqRes1.rebuildDroppedOps.map((d) => d.opHash).sort()).toEqual([mChildHash, mDelHash, mInsHash].sort());
+
+    // Order B (winner-first path): Peer 2 receives eLow -> eHigh -> then mIns / mDel fail causal-cone check!
+    const peer2 = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-n8' });
+    expect(peer2.applyOp(eLow, eLowHash).applied).toBe(true);
+    expect(peer2.applyOp(eHigh, eHighHash).equivocationDetected).toBe(true);
+    expect(() => peer2.applyOp(mIns, mInsHash)).toThrow(VfsInvalidOpError);
+    expect(() => peer2.applyOp(mDel, mDelHash)).toThrow(VfsInvalidOpError);
+
+    // BOTH peers MUST converge to 100% identical text, frontier, and frontierRev!
+    expect(peer1.getText()).toBe(winnerText);
+    expect(peer2.getText()).toBe(winnerText);
+    expect(peer1.frontier()).toEqual(peer2.frontier());
+    expect(peer1.frontierRev()).toBe(peer2.frontierRev());
+    expect(peer1.getAppliedOp(mInsHash)).toBeUndefined();
+    expect(peer1.getAppliedOp(mChildHash)).toBeUndefined();
+    expect(peer1.getAppliedOp(mDelHash)).toBeUndefined();
+
+    // A subsequent op referencing BOTH [eLow, eHigh] in its parents applies identically on BOTH peers!
+    const mergedFollowup: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-n8',
+      opId: 'merged-ok',
+      deviceId: 'dev-z',
+      memberId: 'zoe',
+      epoch: 1,
+      seq: 1,
+      lamport: 4,
+      at: 1_700_000_000_020,
+      visibility: 'room',
+      parents: [eLowHash, eHighHash].sort(),
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-e', 4], side: 'R', rightOrigin: null, text: '-ok' }],
+    };
+    const mergedHash = computeDocOpHash(mergedFollowup);
+    expect(peer1.applyOp(mergedFollowup, mergedHash).applied).toBe(true);
+    expect(peer2.applyOp(mergedFollowup, mergedHash).applied).toBe(true);
+    expect(peer1.getText()).toBe(`${winnerText}-ok`);
+    expect(peer2.getText()).toBe(`${winnerText}-ok`);
+    expect(peer1.frontierRev()).toBe(peer2.frontierRev());
+  });
+
+  test('R2-H1: hasCheckpointBase() survives compact -> exportCheckpoint -> fromCheckpoint -> 250 ops -> restart', () => {
+    const doc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-h1' });
+    const meta = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-h1');
+    expect(doc.hasCheckpointBase()).toBe(false);
+
+    for (let i = 0; i < 10; i++) {
+      doc.localInsert(i, 'a', meta());
+    }
+    expect(doc.hasCheckpointBase()).toBe(false);
+
+    // Compact sets checkpointBase
+    doc.compact();
+    expect(doc.hasCheckpointBase()).toBe(true);
+
+    // Export (even with includeOpLog: true!) preserves hasCheckpointBase across restart #1
+    const cp1 = doc.exportCheckpoint({ includeOpLog: true });
+    expect(cp1.hasCheckpointBase).toBe(true);
+    expect(cp1.opLog).toBeUndefined();
+    const restarted1 = FugueMaxDoc.fromCheckpoint(cp1);
+    expect(restarted1.hasCheckpointBase()).toBe(true);
+    expect(restarted1.compactionCount()).toBe(0); // fresh instance, yet hasCheckpointBase() is true!
+    expect(restarted1.getText()).toBe('aaaaaaaaaa');
+
+    // Apply 250 more ops and restart #2
+    for (let i = 0; i < 250; i++) {
+      restarted1.localInsert(10 + i, 'b', meta());
+    }
+    const cp2 = restarted1.exportCheckpoint({ includeOpLog: true });
+    expect(cp2.hasCheckpointBase).toBe(true);
+    expect(cp2.opLog).toBeUndefined();
+    const restarted2 = FugueMaxDoc.fromCheckpoint(cp2);
+    expect(restarted2.hasCheckpointBase()).toBe(true);
+    expect(restarted2.getText()).toBe('aaaaaaaaaa' + 'b'.repeat(250));
+    expect(restarted2.frontierRev()).toBe(restarted1.frontierRev());
+  });
+
+  test('R2-H2 & R2-H3: incremental O(n log n) rebuildTreeDeterministic handles 5,000+ ops in < 500ms', () => {
+    const doc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-h2' });
+    const metaA = makeMetaFactory('dev-a', 'alice', 'room-1', 'doc-h2');
+
+    // Build 5,000 sequential honest ops
+    let lastHash = '';
+    for (let i = 0; i < 5_000; i++) {
+      const r = doc.localInsert(i, 'x', metaA());
+      lastHash = r.opHash;
+    }
+
+    // Add equivocating pair from dev-e (eLow < eHigh) + dependent op on eHigh
+    const cand1: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-h2',
+      opId: 'eq-5k-1',
+      deviceId: 'dev-e',
+      memberId: 'eve',
+      epoch: 1,
+      seq: 1,
+      lamport: 5_001,
+      at: 1_700_000_010_001,
+      visibility: 'room',
+      parents: [lastHash],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-a', 4_999], side: 'R', rightOrigin: null, text: 'WIN' }],
+    };
+    const cand2: VfsDocOpBody = {
+      ...cand1,
+      opId: 'eq-5k-2',
+      at: 1_700_000_010_002,
+      ops: [{ t: 'ins', parent: ['dev-a', 4_999], side: 'R', rightOrigin: null, text: 'LOSE' }],
+    };
+    const h1 = computeDocOpHash(cand1);
+    const h2 = computeDocOpHash(cand2);
+    const [eLow, eLowHash, eHigh, eHighHash] = h1 < h2 ? [cand1, h1, cand2, h2] : [cand2, h2, cand1, h1];
+    const winText = eLow.ops[0]!.t === 'ins' ? eLow.ops[0]!.text : '';
+
+    // Apply eHigh and a dependent op referencing (dev-e, 0)
+    expect(doc.applyOp(eHigh, eHighHash).applied).toBe(true);
+    const depOnLoser: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-h2',
+      opId: 'dep-loser-5k',
+      deviceId: 'dev-b',
+      memberId: 'bob',
+      epoch: 1,
+      seq: 1,
+      lamport: 5_002,
+      at: 1_700_000_010_003,
+      visibility: 'room',
+      parents: [eHighHash],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: ['dev-e', 0], side: 'R', rightOrigin: ['dev-e', 1], text: '!' }],
+    };
+    const depHash = computeDocOpHash(depOnLoser);
+    expect(doc.applyOp(depOnLoser, depHash).applied).toBe(true);
+
+    // Trigger rebuildTreeDeterministic across all 5,003 ops by applying eLow -> MUST finish in < 500ms!
+    const t0 = performance.now();
+    const res = doc.applyOp(eLow, eLowHash);
+    const elapsedMs = performance.now() - t0;
+
+    expect(res.equivocationDetected).toBe(true);
+    expect(elapsedMs).toBeLessThan(500);
+    expect(res.rebuildDroppedOps.map((d) => d.opId)).toEqual(['dep-loser-5k']);
+    expect(res.rebuildDroppedOps.map((d) => d.opHash)).toEqual([depHash]);
+    expect(doc.getText()).toBe('x'.repeat(5_000) + winText);
+  });
+
+  test('R2-M8: FugueApplyOptions.maxOpPlaintextBytes tolerates legacy 9-12 KiB persisted ops while clamping at 12 KiB', () => {
+    const doc = new FugueMaxDoc({ roomId: 'room-1', nodeId: 'doc-legacy' });
+    const legacy10kOp: VfsDocOpBody = {
+      v: 1,
+      kind: 'vfs-doc-op',
+      roomId: 'room-1',
+      nodeId: 'doc-legacy',
+      opId: 'legacy-10k',
+      deviceId: 'dev-a',
+      memberId: 'alice',
+      epoch: 1,
+      seq: 1,
+      lamport: 1,
+      at: 1_700_000_000_001,
+      visibility: 'room',
+      parents: [],
+      counterStart: 0,
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'L'.repeat(10 * 1024) }],
+    };
+    const over12kOp: VfsDocOpBody = {
+      ...legacy10kOp,
+      opId: 'over-12k',
+      ops: [{ t: 'ins', parent: null, side: 'R', rightOrigin: null, text: 'Z'.repeat(12 * 1024 + 1) }],
+    };
+
+    // Default (9 KiB) rejects 10 KiB op
+    expect(() => doc.applyOp(legacy10kOp)).toThrow(VfsInvalidOpError);
+
+    // Explicit legacy 12 KiB hydrate override accepts 10 KiB op and preserves materializeAt()
+    const applied = doc.applyOp(legacy10kOp, undefined, { maxOpPlaintextBytes: 12 * 1024 });
+    expect(applied.applied).toBe(true);
+    expect(doc.getText().length).toBe(10 * 1024);
+    expect(doc.materializeAt([applied.opHash]).text.length).toBe(10 * 1024);
+
+    // Clamped strictly at 12 KiB even if caller passes 64 KiB!
+    expect(() => doc.applyOp(over12kOp, undefined, { maxOpPlaintextBytes: 64 * 1024 })).toThrow(VfsInvalidOpError);
   });
 });

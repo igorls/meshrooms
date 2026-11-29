@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.d.ts"
+  ],
+  "exclude": [
+    "src/**/*.spec.ts",
+    "src/worker/**/*.ts",
+    "src/render/**/*.ts",
+    "../src/**/*.test.ts",
+    "../src/browser/test-indexeddb.ts",
+    "../src/browser/vfs/store-conformance.ts"
+  ]
+}

@@ -1765,4 +1765,116 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     expect(acked).toContain(12);
     await reloaded.close();
   });
+
+  test('C17: backed-off relay resend still delivers when target comes back online and stops after signed receipt', async () => {
+    const stack = startTestStack();
+    const { roomId, host, agent, hostId, agentId, publishRoster } = await setupRoomWithAgents(stack, 'BackoffBot');
+    const roster = await publishRoster();
+    const hostStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+
+    installFakeIndexedDB();
+    fakeStorage.records.clear();
+    let clock = Date.now();
+    const hostBrowser = await browserIdentity();
+    const { sign, signDeviceEncKey } = await import('../../src/browser/storage');
+    const hostEncSig = await signDeviceEncKey(roomId);
+    const invite = await host.command('agent-invite', { name: 'HostBrowser' }) as { token: string };
+    const redeemCmd = {
+      protocol: 'meshrooms-browser-v1', origin: stack.origin, id: crypto.randomUUID(), at: Date.now(),
+      action: 'agent-redeem', roomId,
+      payload: { token: invite.token, label: 'Host Browser', ...hostEncSig },
+    };
+    const redeemRes = await fetch(`${stack.origin}/api/lobby`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: stack.origin, 'X-Meshrooms-Protocol': '1' },
+      body: JSON.stringify({ command: redeemCmd, publicKey: hostBrowser.publicKey, signature: await sign(redeemCmd) }),
+    });
+    expect(redeemRes.ok).toBe(true);
+    const latestStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+    const browserMemberId = latestStatus.devices!.find(d => d.id === hostBrowser.id)!.memberId;
+    const browserRoster = await publishRoster(roster);
+
+    let engine!: any;
+    const hostRelay = new RelayClient({
+      origin: stack.origin,
+      relayUrl: stack.relayUrl,
+      roomId,
+      deviceId: hostBrowser.id,
+      publicKey: hostBrowser.publicKey,
+      sign,
+      rosterVersion: () => browserRoster.body.version,
+      onEnvelope: (env, meta) => engine.handleRelayEnvelope(env, meta.cursor),
+    });
+    engine = new BrowserPeers(
+      {} as never,
+      roomId,
+      hostBrowser.id,
+      'host-browser-sess',
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => clock,
+      { hostPin: hostId.id.slice(0, 16), createRelayClient: () => hostRelay },
+    ) as any;
+    cleanups.push(() => engine.close());
+    engine.fenced(await claimFence(`owner:${hostBrowser.id}:${roomId}`));
+    await engine.load();
+    const engineStatus: RoomStatus = {
+      ...latestStatus,
+      deviceId: hostBrowser.id,
+      memberId: browserMemberId,
+      roster: browserRoster,
+      relayUrl: stack.relayUrl,
+      devices: browserRoster.body.devices.map(d => ({
+        id: d.id, publicKey: d.sign, label: d.id.slice(0, 4), memberId: d.memberId, admittedAt: 1,
+        ...(d.id === hostBrowser.id ? { session: 'host-browser-sess' } : {}),
+      })),
+    };
+    engine.status = engineStatus;
+    await engine.verifyIncomingRoster(engineStatus);
+    engine.relayClient = hostRelay;
+    hostRelay.start();
+    await waitFor(() => hostRelay.transportState === 'wss');
+
+    // Target agent is offline when host sends the message (so initial send goes out and enters 5s -> 30s -> 5min backoff).
+    await engine.send('message while offline');
+    const msgId = engine.messages[0].packet.body.id;
+
+    // Resend at 5 s still finds agent offline (backs off to 30 s).
+    clock += 5_000;
+    engine.flush();
+
+    // Target agent comes back online later (connected to WSS relay), then the backed-off resend at +30 s delivers it!
+    const receivedTexts: string[] = [];
+    const agentRelay = await agent.createRelayClient({
+      relayUrl: stack.relayUrl,
+      rosterVersion: () => browserRoster.body.version,
+      onEnvelope: async env => {
+        const { packet } = await agent.decryptRelay<{ body: any; signature: string }>(env, { senderSignKey: hostBrowser.publicKey });
+        if (packet.body.kind === 'message' && !receivedTexts.includes(packet.body.text)) {
+          receivedTexts.push(packet.body.text);
+          const recBody = { kind: 'receipt', roomId, id: packet.body.id, deviceId: agentId.id };
+          agentRelay.enqueuePacket(
+            { body: recBody, signature: await agent.sign(recBody) },
+            { rosterVersion: browserRoster.body.version, lane: 'primary', recipients: [browserRoster.body.devices.find(d => d.id === hostBrowser.id)!] },
+          );
+        }
+      },
+    });
+    cleanups.push(() => agentRelay.stop());
+    agentRelay.start();
+    await waitFor(() => agentRelay.transportState === 'wss', 4_000);
+
+    clock += 30_000;
+    engine.flush();
+
+    await waitFor(() => receivedTexts.includes('message while offline'), 6_000);
+    await waitFor(() => engine.messages[0].receipts.includes(agentId.id), 6_000);
+    expect(engine.messages[0].receipts).toContain(agentId.id);
+    expect(engine.relayTargetSent.has(`${msgId}:${agentId.id}`)).toBe(false);
+  });
 });

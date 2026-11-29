@@ -1,0 +1,45 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
+.mr-transcript__stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mr-transcript__timeline {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mr-transcript__empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  pointer-events: auto;
+}
+
+.mr-transcript__empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.mr-transcript__new-pill {
+  position: sticky;
+  inset-block-end: var(--space-3);
+  align-self: center;
+  margin-block-start: calc(-1 * var(--space-6));
+  z-index: 3;
+  box-shadow: var(--shadow-float);
+}

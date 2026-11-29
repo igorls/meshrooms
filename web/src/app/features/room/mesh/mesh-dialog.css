@@ -1,0 +1,61 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  max-block-size: inherit;
+}
+
+.mr-mesh-dialog {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  max-block-size: inherit;
+}
+
+.mr-mesh-dialog__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding-block: var(--space-7) var(--space-2);
+  padding-inline: var(--space-7);
+}
+
+.mr-mesh-dialog__heading {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-mesh-dialog__summary {
+  margin-block-start: 2px;
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.mr-mesh-dialog__switch {
+  order: 2;
+  align-self: center;
+}
+
+.mr-mesh-dialog__close {
+  order: 3;
+  flex: none;
+}
+
+.mr-mesh-dialog__scroll {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+@media (max-width: 760px) {
+  .mr-mesh-dialog__head {
+    padding-block: var(--space-6) var(--space-1);
+    padding-inline: var(--space-6);
+  }
+
+  .mr-mesh-dialog__switch {
+    order: 4;
+    flex: 1 0 100%;
+  }
+}

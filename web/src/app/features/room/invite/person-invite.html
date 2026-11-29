@@ -1,0 +1,66 @@
+@let p = text().person;
+
+<div class="mr-person-invite">
+  <div class="mr-person-invite__body mr-scroll-y">
+    <p class="mr-person-invite__lead mr-muted">
+      <span mrRichText [text]="p.lead"></span>
+    </p>
+
+    <div class="mr-person-invite__link-row">
+      <label class="mr-eyebrow" for="mr-person-invite-url">{{ p.linkLabel }}</label>
+      <div class="mr-person-invite__input-row">
+        <input
+          #urlInput
+          id="mr-person-invite-url"
+          class="mr-field-control mr-person-invite__url"
+          type="text"
+          readonly
+          [value]="shareUrl()"
+          (focus)="selectAll(urlInput)"
+        />
+        <button
+          type="button"
+          mrButton
+          [variant]="copiedState() ? 'secondary' : 'primary'"
+          (click)="copyLink(urlInput)"
+        >
+          {{ copiedState() ? p.copied : p.copyLink }}
+        </button>
+      </div>
+    </div>
+
+    <ul class="mr-person-invite__facts">
+      <li>
+        <svg mrIcon name="check" [size]="16" />
+        <span>{{ p.factApproval }}</span>
+      </li>
+      <li>
+        <svg mrIcon name="clock" [size]="16" />
+        <span>{{ p.factExpiry }}</span>
+      </li>
+      <li>
+        <svg mrIcon name="info" [size]="16" />
+        <span>{{ historyForNewcomers() ? p.factHistoryOn : p.factHistoryOff }}</span>
+      </li>
+    </ul>
+
+    <p class="mr-person-invite__cross mr-muted">
+      <span mrRichText [text]="p.cross">
+        <ng-template mrRichSlot="link">
+          <button type="button" mrButton variant="link" (click)="switchToAgent.emit()">
+            {{ p.crossLink }}
+          </button>
+        </ng-template>
+      </span>
+    </p>
+  </div>
+
+  <footer class="mr-person-invite__foot">
+    <span class="mr-person-invite__foot-note mr-muted">
+      <span mrRichText [text]="p.footNote"></span>
+    </span>
+    <button type="button" mrButton variant="secondary" (click)="done.emit()">
+      {{ text().done }}
+    </button>
+  </footer>
+</div>

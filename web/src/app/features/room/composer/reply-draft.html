@@ -1,0 +1,14 @@
+<div class="mr-reply-draft">
+  <span class="mr-reply-draft__label">
+    {{ prefixText() }}<strong><bdi>{{ targetLabel() }}</bdi></strong>{{ suffixText() }}
+  </span>
+  <button
+    mrButton
+    variant="close"
+    type="button"
+    [attr.aria-label]="text().composer.cancelReply"
+    (click)="cancelled.emit()"
+  >
+    <svg mrIcon name="close" [size]="16" />
+  </button>
+</div>

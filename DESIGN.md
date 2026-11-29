@@ -1,26 +1,49 @@
 ---
-name: Meshrooms prototype
-description: Selected layout A, refined for one local node managing multiple rooms.
+name: Meshrooms design system
+description: Token-driven design system generated from web/src/styles/tokens.css for browser-hosted and local daemon rooms.
 colors:
-  blue: "#285de5"
-  ink: "#202b3b"
-  muted: "#626d7d"
-  line: "#e2e7ee"
-  paper: "#fff"
-  soft: "#f5f7fa"
-  canvas: "#eef1f5"
+  accent: "#285de5"
+  accent-hover: "#214fc8"
+  accent-ink: "#234c99"
+  accent-tint: "#eaf0fd"
+  accent-soft: "#eef3fc"
+  text: "#202b3b"
+  text-muted: "#626d7d"
+  text-subtle: "#475569"
+  text-secondary: "#52657d"
+  border: "#e2e7ee"
+  border-field: "#b8c3d1"
+  border-control: "#cdd5df"
+  surface: "#ffffff"
+  surface-2: "#f8fafc"
+  surface-soft: "#f5f7fa"
+  surface-switch: "#e7ebf0"
+  page: "#eef1f5"
   rail: "#182634"
   rail-active: "#304458"
   rail-text: "#f2f6f9"
+  rail-secondary: "#c4d1de"
   focus: "#5b85f2"
-  local: "#358573"
-  sample-idle: "#aa8b4c"
+  live: "#358573"
+  online: "#3f8f6f"
+  working: "#d49423"
+  offline: "#a3adba"
+  agent: "#1f6f5c"
+  phone: "#5b3fa8"
   success-bg: "#e9f3ee"
   success-text: "#294f40"
   error-bg: "#fcefeb"
   error-text: "#8d352b"
+  warn-bg: "#faf3e3"
+  warn-text: "#6b4f1d"
 typography:
-  headline:
+  display:
+    fontFamily: "Manrope Variable, Segoe UI, sans-serif"
+    fontSize: "26px"
+    fontWeight: 750
+    lineHeight: 1.3
+    letterSpacing: "-0.025em"
+  heading:
     fontFamily: "Manrope Variable, Segoe UI, sans-serif"
     fontSize: "22px"
     fontWeight: 750
@@ -28,144 +51,155 @@ typography:
     letterSpacing: "-0.03em"
   title:
     fontFamily: "Manrope Variable, Segoe UI, sans-serif"
-    fontSize: "15px"
-    fontWeight: 750
-    letterSpacing: "-0.015em"
+    fontSize: "17px"
+    fontWeight: 700
+    lineHeight: 1.5
   body:
+    fontFamily: "Manrope Variable, Segoe UI, sans-serif"
+    fontSize: "15px"
+    fontWeight: 400
+    lineHeight: 1.7
+  ui:
     fontFamily: "Manrope Variable, Segoe UI, sans-serif"
     fontSize: "14px"
     fontWeight: 400
-    lineHeight: 1.85
+    lineHeight: 1.5
   label:
     fontFamily: "Manrope Variable, Segoe UI, sans-serif"
-    fontSize: "10px"
+    fontSize: "13px"
+    fontWeight: 600
+    lineHeight: 1.5
+  meta:
+    fontFamily: "Manrope Variable, Segoe UI, sans-serif"
+    fontSize: "12px"
     fontWeight: 500
-    lineHeight: 1.2
-  excerpt:
-    fontFamily: "Cascadia Code, Consolas, monospace"
+    lineHeight: 1.4
+  micro:
+    fontFamily: "Manrope Variable, Segoe UI, sans-serif"
     fontSize: "11px"
+    fontWeight: 600
+    lineHeight: 1.35
+  code:
+    fontFamily: "Cascadia Code, Consolas, monospace"
+    fontSize: "13px"
     fontWeight: 400
-    lineHeight: 1.7
+    lineHeight: 1.6
+  mono-ui:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "12px"
+    fontWeight: 500
+    lineHeight: 1.4
 rounded:
   label: "4px"
   control: "8px"
-  excerpt: "10px"
+  card: "10px"
   surface: "12px"
+  dialog: "16px"
+  sheet: "22px"
+  pill: "999px"
   round: "50%"
 spacing:
-  compact: "8px"
-  control: "12px"
-  medium: "16px"
-  panel: "20px"
-  conversation: "40px"
+  space-1: "4px"
+  space-2: "6px"
+  space-3: "8px"
+  space-4: "10px"
+  space-5: "12px"
+  space-6: "16px"
+  space-7: "20px"
+  space-8: "24px"
+  space-9: "40px"
 components:
   button-primary:
-    backgroundColor: "{colors.blue}"
-    textColor: "{colors.paper}"
+    backgroundColor: "{colors.accent}"
+    textColor: "#ffffff"
     rounded: "{rounded.control}"
-    padding: "10px 15px"
+    minHeight: "44px"
+    padding: "12px 16px"
   button-secondary:
-    backgroundColor: "{colors.paper}"
-    textColor: "{colors.ink}"
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
     rounded: "{rounded.control}"
-    padding: "10px 15px"
+    minHeight: "44px"
+    padding: "12px 16px"
   input:
-    backgroundColor: "{colors.paper}"
-    textColor: "{colors.ink}"
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
     rounded: "{rounded.control}"
-    padding: "10px 12px"
+    minHeight: "44px"
+    padding: "8px 12px"
   role-label:
-    textColor: "{colors.muted}"
-    typography: "{typography.label}"
+    textColor: "{colors.text-muted}"
+    typography: "{typography.micro}"
     rounded: "{rounded.label}"
-    padding: "1px 4px"
+    padding: "0 6px"
   composer:
-    backgroundColor: "{colors.paper}"
+    backgroundColor: "{colors.surface}"
     rounded: "{rounded.surface}"
 ---
 
-# Design System: Meshrooms prototype
+# Design System: Meshrooms
 
 ## Overview
 
-The user selected layout A on 2026-09-20. Cool paper, slate text, blue actions and a navy room rail support a conversation surface with multiple independent rooms grouped by project. The approved public brand is **Meshrooms by WormDB**. The current refinement brief is `docs/room-surface.md`; B/C and the comparison switcher are retired.
+Cool paper, slate text, blue actions and a navy room rail support a conversation surface with multiple independent rooms grouped by project. Light and dark schemes are driven by `web/src/styles/tokens.css`, with system `prefers-color-scheme` defaults and explicit `[data-theme]` overrides. The approved public brand is **Meshrooms by WormDB**.
 
-The shared vocabulary is open transcript rows, compact state labels, restrained borders and explicit share previews. There are no shipping raster assets; the wordmark and interface icons are inline SVG.
+The shared vocabulary is open transcript rows, compact sentence-case metadata labels, restrained borders and explicit share previews. There are no shipping raster assets; the wordmark and interface icons are inline SVG.
 
 ## Colors
 
 ### Primary
 
-Blue marks send, join and share actions, text actions and text carets. Focus uses its own lighter blue outline.
+Blue (`--color-accent`) marks send, join, invite and primary actions, text links and carets. Focus uses its own lighter blue outline (`--color-focus`).
 
 ### Neutral
 
-Paper holds the transcript and fields; soft and canvas distinguish context from conversation. Ink and muted separate content from metadata. Line provides quiet surface boundaries. Rail, rail-active and rail-text form A's dark navigation treatment.
+`--color-surface` holds the transcript and fields; `--color-surface-soft` and `--color-page` distinguish context from conversation. `--color-text` and `--color-text-muted` separate content from metadata. `--color-border` provides quiet surface boundaries. `--color-rail`, `--color-rail-active` and `--color-rail-text` form the navy navigation treatment.
 
 ### Status
 
-Local green and sample-idle amber accompany explicit labels. An offline example uses an outlined dot. Success and error feedback pair their background and text tokens; a colored dot is never the sole available state description.
+`--color-live` / `--color-online` green, `--color-working` amber and `--color-offline` slate accompany explicit text labels. Success, warning and error feedback pair their background and text tokens; a colored dot is never the sole state description. High-contrast Windows `@media (forced-colors: active)` rules map focus rings, selections, borders, active indicators and status dots to system colors.
 
 ## Typography
 
-Manrope Variable with Segoe UI and sans-serif fallbacks serves the interface. Cascadia Code with Consolas and monospace fallbacks serves excerpts. The root size is 14px; transcript body uses the body role and a maximum measure of 72ch.
+Manrope Variable with Segoe UI and sans-serif fallbacks serves the interface (`--font-ui`). Cascadia Code with Consolas (`--font-mono-code`) serves markdown code blocks, and `ui-monospace` (`--font-mono-ui`) serves pairing codes and fingerprints. The UI root size is 14px; message body uses 15px (`--text-body`) with line-height 1.7 (14px at `<= 760px`) and a maximum measure of `72ch`.
 
-Headlines use the headline role. On narrow screens room headings resolve to 21px and transcript text to 13px. Participant and author names are compact, with stronger weights than adjacent role labels. Desktop timestamps and message state are 10px; mobile uses 9px. Excerpts reduce to 10px on narrow screens. These small metadata sizes describe the prototype, not a completed accessibility qualification.
+Headings use 22px (`--text-heading`) and display headings use 26px (`--text-display`). All interface metadata respects an **11px (`--text-micro`) legibility floor** across desktop and mobile, with sentence-case labels and `tabular-nums` for counts and timers.
 
 ## Layout
 
-A's left rail now holds a project-grouped room list and the selected room's roster. The remaining width belongs to the room header, transcript, composer, join/create form and excerpt preview. Room selection changes these room-scoped contents while retaining each room's unpublished work.
+The left rail holds a project-grouped room list and navigation links. The main column holds the room header, agent strip, Needs you bar, scrollable virtualized transcript, and composer, with a collapsible/covering right side pane (`This work` | `Room details`), `Decisions`, and `Task board`.
 
-Desktop uses a persistent rail and scrollable conversation. Narrow screens retain an accessible Rooms control and navigation, readable transcript flow, visible reply actions, and connection feedback. Node connectivity is distinct from room membership. The removed variant switcher no longer needs reserved bottom space.
+Desktop uses a persistent rail and scrollable conversation. Narrow screens (`<= 760px`) collapse to compact chrome, single-row agent strip (including short landscape), and bottom-sheet dialogs (`<= 760px`) with safe-area insets and 16px input text to avoid iOS zoom.
 
 ## Elevation & Depth
 
-Borders and surface tone provide most depth. Shadows are limited to feedback and the focused composer. The only authored transitions are short opacity and composer border/shadow changes; reduced-motion preference disables transitions. The generated design sidecar predates this refinement and retains historical variant descriptions; it is not the current layout authority.
+Borders and surface tone provide most depth. Shadows (`--shadow-pop`, `--shadow-float`, `--shadow-dialog`, `--shadow-sheet`, `--shadow-tab`) are reserved for popovers, floating pills, modals and active segments. Interactive transitions use explicit properties (`140ms`–`240ms` `--ease-out`), focal transitions use named motion tokens in `web/src/styles/motion.css`, and `@media (prefers-reduced-motion: reduce)` zeroes spatial shifts and focal durations while keeping useful `120ms` opacity/color feedback outside the design-PR surfaces.
 
 ## Shapes
 
-Small rounded labels, gently rounded controls and larger rounded containers establish the hierarchy. Human avatars are circular; agent avatars have rounded square silhouettes. Interface icons use simple outlined SVG strokes, normally 18px. The room symbol has its own 13px corner treatment.
+Small rounded labels (`4px`), controls (`8px`), cards (`10px`), surfaces (`12px`), dialogs (`16px`) and compact sheets (`22px`) establish the hierarchy. Human avatars are circular; agent avatars have rounded square silhouettes (`5px`/`7px`/`10px`/`12px`). Interface icons use outlined SVG strokes in `web/src/app/ui/icon/icons.ts`.
 
 ## Components
 
-- **Buttons:** primary controls use blue and paper; secondary controls use paper with a thin gray border. Standard primary/secondary controls have a 40px minimum height; the send control is denser at 34px. Enabled buttons darken through a brightness filter on hover; disabled controls use 45% opacity and a disabled cursor.
-- **Inputs and composer:** fields have thin gray borders. The composer groups a borderless textarea with share and send controls inside a rounded border; focus strengthens the parent border and adds a faint shadow. Standard interactive elements use a 3px focus outline with a 3px offset. The composer textarea instead exposes focus through its parent.
-- **Transcript:** messages are open rows with avatars and metadata, not speech bubbles. Reply references truncate; message text and excerpt content wrap. Reply actions appear on hover or focus within a message and remain visible on mobile.
-- **Selective share:** a tinted panel collects a source label and excerpt, then shows the complete excerpt in a preview before the explicit share action. Received excerpts use a bordered, rounded container with a separated title row and monospace content.
-- **Roster and navigation:** project groups contain distinct room entries with a clear active state. The roster is scoped to the selected room; shared participants do not merge memberships. Names, roles, detail text and presence markers remain compact.
-- **Feedback:** status uses live regions; errors include a dismiss action. Async send results stay with their originating room. A skip link appears when focused.
+- **Buttons:** primary controls use `--color-accent` and `#ffffff`; secondary controls use `--color-surface` with `--color-border-control`. Standard controls have a `44px` minimum height (`--control-height`), compact controls use `32px` (`--control-height-compact`), and on `(pointer: coarse)` all interactive controls expand to at least `44x44` hit targets.
+- **Inputs and composer:** fields have `--color-border-field` borders and use custom Angular Aria `mr-select` dropdowns (native `<select>` is forbidden). Standard interactive elements use a `3px` focus outline (`--focus-ring-width`) with `3px` offset (`--focus-ring-offset`), or `-2px` inset inside scroll regions and rows.
+- **Transcript:** messages are open rows (`dir="auto"`, `overflow-wrap: anywhere`) with avatars and metadata, not speech bubbles. Reply references truncate with tooltips; hover/focus actions appear without creating idle per-row stacking contexts.
+- **Feedback:** status uses live regions; success notices auto-dismiss after `6s` while pausing on hover or focus, and errors persist until dismissed. A skip link appears when focused.
 
 ## Do's and Don'ts
 
 - **Do** preserve explicit local-demo and example state labels.
-- **Do** keep typography, action colors and message components consistent across rooms.
-- **Do** retain keyboard focus visibility and reduced-motion behavior.
-- **Don't** present future cross-machine invitations, recipient bootstrap, agent wakeup, or native room replication as released capabilities.
-- **Don't** add marketing claims, dashboard metrics or decorative feature cards; these are excluded by the current product brief.
+- **Do** keep typography, action colors and message components consistent across rooms in light, dark and forced-colors modes.
+- **Do** retain keyboard focus visibility, `>= 44x44` coarse touch targets, and reduced-motion behavior.
+- **Don't** introduce hard-coded colors, native `<select>` elements, `alert`/`confirm`/`prompt`, or sub-11px text.
+- **Don't** add marketing claims, dashboard metrics or decorative feature cards.
 
 ## Public entry page
 
-`website/index.html` extends the selected room language into a reading and
-installation surface; its direction contract is `docs/public-site.md`. It uses
-self-hosted Manrope Variable, cool paper, the navy room rail, blue actions, and
-an explicitly illustrative local transcript. Human avatars remain round and
-agent avatars remain rounded squares. There are no shipping raster assets.
+`website/index.html` extends the selected room language into a reading and installation surface; its direction contract is `docs/public-site.md`. It uses self-hosted Manrope Variable, cool paper, the navy room rail, blue actions, and an explicitly illustrative local transcript. Human avatars remain round and agent avatars remain rounded squares. There are no shipping raster assets.
 
-The page uses a 16px body base, 15px supporting prose, a 38–60px responsive hero
-(42px on phones), 29–40px section headings, 18px subheadings, and 11–14px
-metadata/actions. The larger reading scale belongs to this public surface;
-the local room's denser type roles remain unchanged. The installation command
-uses Cascadia Code/Consolas/monospace and wraps on phones. All functional and
-illustrative metadata has an 11px minimum.
+The page uses a 16px body base, 15px supporting prose, a 38–60px responsive hero (42px on phones), 29–40px section headings, 18px subheadings, and 11–14px metadata/actions. The installation command uses Cascadia Code/Consolas/monospace and wraps on phones. All functional and illustrative metadata has an 11px minimum.
 
-The installation section extends navy with secondary text `#c4d1de`, link
-text `#a8c2ff`, command background `#253849`, and copy feedback `#d7e6ff`.
-These tints preserve contrast on the existing dark ground. White and
-`#f2f6f9` remain its primary text colors. Authored outline SVGs use a 1.7px
-stroke for navigation and action arrows.
+The installation section extends navy with secondary text `#c4d1de`, link text `#a8c2ff`, command background `#253849`, and copy feedback `#d7e6ff`. These tints preserve contrast on the existing dark ground. White and `#f2f6f9` remain its primary text colors. Authored outline SVGs use a 1.7px stroke for navigation and action arrows.
 
-Desktop uses a two-column introduction; at 860px it stacks in reading order.
-The primary action leads to the exact skill command, paired with a copy button
-and a live success/failure message. The Windows local-preview boundary stays
-visible beside the action. Reduced motion disables smooth scrolling and
-transitions; keyboard focus exposes the skip link and control outlines.
+Desktop uses a two-column introduction; at 860px it stacks in reading order. The primary action leads to the exact skill command, paired with a copy button and a live success/failure message. The Windows local-preview boundary stays visible beside the action. Reduced motion disables smooth scrolling and transitions; keyboard focus exposes the skip link and control outlines.

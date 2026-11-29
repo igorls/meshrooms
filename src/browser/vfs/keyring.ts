@@ -34,10 +34,16 @@ import {
   VFS_GRANT_WRAP_DOMAIN,
   VFS_KEY_BYTES,
   VFS_KEY_COMMIT_DOMAIN,
+  VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS,
   VFS_KEY_GRANT_SIG_DOMAIN,
+  VFS_KEY_PACKET_MAX_BYTES,
   VFS_KEY_WRAP_MAX_RECIPIENTS_PER_CHUNK,
   VFS_KEY_WRAP_SIG_DOMAIN,
+  VFS_MAX_LAMPORT,
+  VFS_MAX_SEQ,
   VFS_PROTOCOL_VERSION,
+  VFS_REVOCATION_CUTOFF_MAX_CIDS,
+  VFS_REVOCATION_PREFIX_DIGEST_DOMAIN,
   VfsError,
   VfsObjKind,
   vfsEpochKey,
@@ -68,6 +74,24 @@ const textDecoder = new TextDecoder('utf-8', { fatal: true });
 // Wire & persistence types
 // ---------------------------------------------------------------------------
 
+export type VfsRevocationCutoff = {
+  /** Contiguous head seq (`1..seq` all held by host without holes; `0` if seq 1 missing or no ops held). */
+  seq: number;
+  /** Highest Lamport timestamp among host-held pre-revocation ops for this device (`0` if none held). */
+  lamport: number;
+  /** When total host-held ops <= 128: sorted exact 64-hex CIDs (100% exact pre-revocation allowlist). */
+  exactCids?: string[];
+  /** When total host-held ops > 128: SHA-256 hex digest of `1..seq` CIDs (`computeRevocationPrefixCidDigest`). */
+  contiguousCidDigest?: string;
+  /** When total host-held ops > 128: sorted exact 64-hex CIDs for any host-held ops with `seq > seq`. */
+  extraCids?: string[];
+};
+
+export type VfsRevocationCutoffRecord = VfsRevocationCutoff & {
+  /** Earliest epoch whose host-signed header established this revocation cutoff. */
+  epoch: number;
+};
+
 export type VfsKeyEpochHeaderBody = {
   kind: 'vfs-key-epoch';
   v: typeof VFS_PROTOCOL_VERSION;
@@ -79,6 +103,8 @@ export type VfsKeyEpochHeaderBody = {
   at: number;
   epk: string;
   keyCommit: string;
+  /** Optional host-signed per-device revocation cutoffs (`deviceId -> { seq, lamport }`). Omitted when empty. */
+  revocationCutoffs?: Record<string, VfsRevocationCutoff>;
 };
 
 export type VfsKeyEpochHeader = {
@@ -124,6 +150,24 @@ export type VfsKeyGrantBody = {
 export type VfsKeyGrantPacket = {
   body: VfsKeyGrantBody;
   signature: string;
+};
+
+export type VfsCreateKeyGrantPacketsOptions = {
+  recipient: RosterEntry;
+  roster: SignedRoster;
+  epochs?: readonly number[];
+  /** Max UTF-8 JSON bytes for each wire-wrapped `vfs-key-grant` packet (default & max: `VFS_KEY_PACKET_MAX_BYTES` = 18,000). */
+  maxPacketBytes?: number;
+};
+
+export type VfsKeyringGrantedDevice = {
+  epoch: number;
+  encVersion: number;
+};
+
+export type VfsKeyringSyncState = {
+  rotatedRevokedIds: string[];
+  grantedDevices: Record<string, VfsKeyringGrantedDevice>;
 };
 
 export type VfsEpochRecord = {
@@ -197,6 +241,184 @@ function isPlainObj(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+const ALLOWED_REVOCATION_CUTOFF_KEYS = new Set([
+  'seq',
+  'lamport',
+  'exactCids',
+  'contiguousCidDigest',
+  'extraCids',
+]);
+
+function isStrictSortedCidList(value: unknown, maxLen: number): value is string[] {
+  if (!Array.isArray(value) || value.length > maxLen) return false;
+  let prev = '';
+  for (const cid of value) {
+    if (typeof cid !== 'string' || !HEX_64.test(cid)) return false;
+    if (prev !== '' && cid <= prev) return false;
+    prev = cid;
+  }
+  return true;
+}
+
+/**
+ * Computes the canonical SHA-256 digest committing to the host's held contiguous prefix `1..seq`
+ * CIDs for a revoked device when total ops exceed `VFS_REVOCATION_CUTOFF_MAX_CIDS` (128).
+ */
+export async function computeRevocationPrefixCidDigest(cids: Iterable<string>): Promise<string> {
+  const unique = new Set<string>();
+  for (const cid of cids) {
+    if (typeof cid !== 'string' || !HEX_64.test(cid)) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', 'Revocation prefix CID digest requires 64-char lowercase hex CIDs.');
+    }
+    unique.add(cid);
+  }
+  const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return sha256Hex(utf8Bytes(`${VFS_REVOCATION_PREFIX_DIGEST_DOMAIN}${sorted.join('\n')}`));
+}
+
+/**
+ * Evaluates whether a signed record from a revoked device is permitted by the host-signed
+ * `VfsRevocationCutoffRecord` (R2-B3):
+ * - ALWAYS requires `rec.epoch < cutoff.epoch` and `rec.lamport <= cutoff.lamport`.
+ * - When `cutoff.exactCids` is defined (`<= 128` ops): requires exact CID membership, blocking
+ *   ALL unused seq holes and ALL post-revocation equivocations.
+ * - When digest mode (`contiguousCidDigest` / `extraCids`) is used (`> 128` ops):
+ *   - `rec.seq > cutoff.seq`: requires exact membership in `cutoff.extraCids`.
+ *   - `1 <= rec.seq <= cutoff.seq`: provisionally allowed (caller verifies `contiguousCidDigest`
+ *     once the `1..cutoff.seq` prefix completes).
+ * - Legacy cutoffs without CID fields fall back to `rec.seq <= cutoff.seq`.
+ */
+export function isRecordAllowedByRevocationCutoff(
+  cutoff: VfsRevocationCutoffRecord,
+  rec: { epoch: number; seq: number; lamport: number; cid: string },
+): boolean {
+  if (
+    typeof rec.epoch !== 'number'
+    || typeof rec.seq !== 'number'
+    || typeof rec.lamport !== 'number'
+    || typeof rec.cid !== 'string'
+    || !HEX_64.test(rec.cid)
+  ) {
+    return false;
+  }
+  if (rec.epoch >= cutoff.epoch || rec.lamport > cutoff.lamport) {
+    return false;
+  }
+  if (cutoff.exactCids !== undefined) {
+    return cutoff.exactCids.includes(rec.cid);
+  }
+  if (cutoff.contiguousCidDigest !== undefined || cutoff.extraCids !== undefined) {
+    if (rec.seq > cutoff.seq) {
+      return Boolean(cutoff.extraCids && cutoff.extraCids.includes(rec.cid));
+    }
+    return rec.seq >= 1;
+  }
+  return rec.seq >= 1 && rec.seq <= cutoff.seq;
+}
+
+function cloneRevocationCutoff(c: VfsRevocationCutoff): VfsRevocationCutoff {
+  return {
+    seq: c.seq,
+    lamport: c.lamport,
+    ...(c.exactCids !== undefined ? { exactCids: [...c.exactCids] } : {}),
+    ...(c.contiguousCidDigest !== undefined ? { contiguousCidDigest: c.contiguousCidDigest } : {}),
+    ...(c.extraCids !== undefined ? { extraCids: [...c.extraCids] } : {}),
+  };
+}
+
+function isValidRevocationCutoffValue(value: unknown): value is VfsRevocationCutoff {
+  if (!isPlainObj(value)) return false;
+  for (const k of Object.keys(value)) {
+    if (!ALLOWED_REVOCATION_CUTOFF_KEYS.has(k)) return false;
+  }
+  const seq = value.seq;
+  const lamport = value.lamport;
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || seq > VFS_MAX_SEQ) return false;
+  if (typeof lamport !== 'number' || !Number.isSafeInteger(lamport) || lamport < 0 || lamport > VFS_MAX_LAMPORT) return false;
+
+  const hasExact = value.exactCids !== undefined;
+  const hasDigest = value.contiguousCidDigest !== undefined;
+  const hasExtra = value.extraCids !== undefined;
+  if (hasExact && (hasDigest || hasExtra)) return false;
+
+  if (hasExact && !isStrictSortedCidList(value.exactCids, VFS_REVOCATION_CUTOFF_MAX_CIDS)) return false;
+  if (hasDigest && (typeof value.contiguousCidDigest !== 'string' || !HEX_64.test(value.contiguousCidDigest))) return false;
+  if (hasExtra && !isStrictSortedCidList(value.extraCids, VFS_REVOCATION_CUTOFF_MAX_CIDS)) return false;
+  return true;
+}
+
+function isValidRevocationCutoffsMap(value: unknown): value is Record<string, VfsRevocationCutoff> {
+  if (!isPlainObj(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS) return false;
+  for (const [devId, cutoff] of entries) {
+    if (!HEX_64.test(devId)) return false;
+    if (!isValidRevocationCutoffValue(cutoff)) return false;
+  }
+  return true;
+}
+
+function normalizeCidListForCutoff(cids: readonly string[], fieldName: string): string[] {
+  if (!Array.isArray(cids)) {
+    throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid ${fieldName} array in revocation cutoff.`);
+  }
+  const unique = new Set<string>();
+  for (const cid of cids) {
+    if (typeof cid !== 'string' || !HEX_64.test(cid)) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid 64-hex CID in revocation cutoff ${fieldName}.`);
+    }
+    unique.add(cid);
+  }
+  if (unique.size > VFS_REVOCATION_CUTOFF_MAX_CIDS) {
+    throw new VfsError(
+      'VFS_LIMIT_EXCEEDED',
+      `Revocation cutoff ${fieldName} (${unique.size}) exceeds limit (${VFS_REVOCATION_CUTOFF_MAX_CIDS}).`,
+    );
+  }
+  return [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function normalizeRevocationCutoffs(
+  raw?: Readonly<Record<string, VfsRevocationCutoff>>,
+): Record<string, VfsRevocationCutoff> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObj(raw)) {
+    throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid revocationCutoffs map.');
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  if (entries.length > VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS) {
+    throw new VfsError(
+      'VFS_LIMIT_EXCEEDED',
+      `revocationCutoffs exceeds maximum of ${VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS} entries.`,
+    );
+  }
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const out: Record<string, VfsRevocationCutoff> = {};
+  for (const [devId, cutoff] of entries) {
+    if (!HEX_64.test(devId) || !isPlainObj(cutoff)) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid revocation cutoff entry for device "${devId}".`);
+    }
+    for (const k of Object.keys(cutoff)) {
+      if (!ALLOWED_REVOCATION_CUTOFF_KEYS.has(k)) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', `Unknown key "${k}" in revocation cutoff for "${devId}".`);
+      }
+    }
+    const normalized: VfsRevocationCutoff = {
+      seq: cutoff.seq,
+      lamport: cutoff.lamport,
+      ...(cutoff.exactCids !== undefined ? { exactCids: normalizeCidListForCutoff(cutoff.exactCids, 'exactCids') } : {}),
+      ...(cutoff.contiguousCidDigest !== undefined ? { contiguousCidDigest: cutoff.contiguousCidDigest } : {}),
+      ...(cutoff.extraCids !== undefined ? { extraCids: normalizeCidListForCutoff(cutoff.extraCids, 'extraCids') } : {}),
+    };
+    if (!isValidRevocationCutoffValue(normalized)) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid revocation cutoff entry for device "${devId}".`);
+    }
+    out[devId] = normalized;
+  }
+  return out;
+}
+
 export function isValidKeyEpochHeaderShape(value: unknown): value is VfsKeyEpochHeader {
   if (!isPlainObj(value) || !isPlainObj(value.body) || typeof value.signature !== 'string' || value.signature.length !== 88) {
     return false;
@@ -213,6 +435,7 @@ export function isValidKeyEpochHeaderShape(value: unknown): value is VfsKeyEpoch
   if (typeof b.at !== 'number' || !Number.isSafeInteger(b.at) || b.at <= 0 || b.at > MAX_TIME) return false;
   if (typeof b.epk !== 'string' || b.epk.length !== 88) return false;
   if (typeof b.keyCommit !== 'string' || !HEX_64.test(b.keyCommit)) return false;
+  if (b.revocationCutoffs !== undefined && !isValidRevocationCutoffsMap(b.revocationCutoffs)) return false;
   return true;
 }
 
@@ -531,6 +754,53 @@ export async function openEpochRecordFromStorage(
   };
 }
 
+const PLACEHOLDER_SIG_88 = 'A'.repeat(88);
+const PLACEHOLDER_EPK_88 = 'B'.repeat(88);
+const WRAP_STUB = 'C'.repeat(80);
+
+function estimateWireGrantPacketBytes(
+  roomId: string,
+  rosterVersion: number,
+  granterDeviceId: string,
+  recipientDeviceId: string,
+  recipientEncVersion: number,
+  at: number,
+  entries: readonly VfsKeyGrantEntry[],
+): number {
+  const wireStub = {
+    kind: 'vfs-key-grant',
+    v: VFS_PROTOCOL_VERSION,
+    roomId,
+    grant: {
+      body: canonicalize({
+        kind: 'vfs-key-grant',
+        v: VFS_PROTOCOL_VERSION,
+        roomId,
+        rosterVersion,
+        granterDeviceId,
+        recipientDeviceId,
+        recipientEncVersion,
+        epk: PLACEHOLDER_EPK_88,
+        at,
+        entries,
+      }),
+      signature: PLACEHOLDER_SIG_88,
+    },
+  };
+  return utf8Bytes(JSON.stringify(wireStub)).byteLength;
+}
+
+function wireGrantPacketBytes(roomId: string, grant: VfsKeyGrantPacket): number {
+  return utf8Bytes(
+    JSON.stringify({
+      kind: 'vfs-key-grant',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      grant,
+    }),
+  ).byteLength;
+}
+
 // ---------------------------------------------------------------------------
 // VfsKeyring — Room Epoch Key State Machine
 // ---------------------------------------------------------------------------
@@ -546,6 +816,8 @@ export class VfsKeyring {
   private epochs = new Map<number, VfsEpochRecord>();
   private currentEpoch = 0;
   private highestRosterVersion = 0;
+  private rotatedRevokedIds = new Set<string>();
+  private grantedDevices = new Map<string, VfsKeyringGrantedDevice>();
 
   constructor(options: VfsKeyringOptions) {
     if (!options.roomId || !HEX_64.test(options.selfDeviceId)) {
@@ -591,6 +863,140 @@ export class VfsKeyring {
 
   getKey(epoch: number): Uint8Array<ArrayBuffer> | undefined {
     return this.epochs.get(epoch)?.key;
+  }
+
+  /**
+   * Returns the earliest epoch's host-signed revocation cutoff (`{ epoch, seq, lamport, exactCids?,
+   * contiguousCidDigest?, extraCids? }`) recorded for `deviceId`, or `undefined` if not revoked.
+   */
+  getRevocationCutoff(deviceId: string): VfsRevocationCutoffRecord | undefined {
+    if (!HEX_64.test(deviceId)) return undefined;
+    for (const epoch of this.listEpochs()) {
+      const cutoffs = this.epochs.get(epoch)?.header.body.revocationCutoffs;
+      if (!cutoffs || !Object.prototype.hasOwnProperty.call(cutoffs, deviceId)) continue;
+      return { epoch, ...cloneRevocationCutoff(cutoffs[deviceId]) };
+    }
+    return undefined;
+  }
+
+  /**
+   * Returns all cumulative host-signed revocation cutoffs across ALL held epochs (`deviceId ->
+   * earliest epoch's cutoff`). Supports >128 cumulative revoked devices across epochs when each
+   * epoch header carries only newly revoked devices (`<= 128` per epoch).
+   */
+  getAllRevocationCutoffs(): Record<string, VfsRevocationCutoffRecord> {
+    const out: Record<string, VfsRevocationCutoffRecord> = {};
+    for (const epoch of this.listEpochs()) {
+      const cutoffs = this.epochs.get(epoch)?.header.body.revocationCutoffs;
+      if (!cutoffs) continue;
+      for (const [devId, c] of Object.entries(cutoffs)) {
+        if (!out[devId]) {
+          out[devId] = { epoch, ...cloneRevocationCutoff(c) };
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Marks revoked `deviceId`s whose epoch rotation has already been processed (persisted across restarts). */
+  markRevokedRotated(deviceIds: Iterable<string>): void {
+    for (const id of deviceIds) {
+      if (typeof id === 'string' && HEX_64.test(id)) {
+        this.rotatedRevokedIds.add(id);
+      }
+    }
+  }
+
+  hasRotatedRevoked(deviceId: string): boolean {
+    return this.rotatedRevokedIds.has(deviceId);
+  }
+
+  getRotatedRevokedIds(): string[] {
+    return [...this.rotatedRevokedIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /** Records that `deviceId` (at `encVersion`) was granted room keys up through `epoch`. */
+  markDeviceGranted(deviceId: string, epoch: number, encVersion = 1): void {
+    if (!HEX_64.test(deviceId)) {
+      throw new VfsError('VFS_INVALID_KEY', 'Invalid deviceId for markDeviceGranted.');
+    }
+    if (!Number.isInteger(epoch) || epoch < 1 || epoch > MAX_U32) {
+      throw new VfsError('VFS_INVALID_KEY', 'Invalid epoch for markDeviceGranted.');
+    }
+    if (!Number.isInteger(encVersion) || encVersion < 1 || encVersion > MAX_U32) {
+      throw new VfsError('VFS_INVALID_KEY', 'Invalid encVersion for markDeviceGranted.');
+    }
+    const prev = this.grantedDevices.get(deviceId);
+    if (!prev || encVersion > prev.encVersion || (encVersion === prev.encVersion && epoch > prev.epoch)) {
+      this.grantedDevices.set(deviceId, { epoch, encVersion });
+    }
+  }
+
+  getGrantedDevice(deviceId: string): VfsKeyringGrantedDevice | undefined {
+    const rec = this.grantedDevices.get(deviceId);
+    return rec ? { ...rec } : undefined;
+  }
+
+  /** Returns `true` when `deviceId` at `encVersion` has not yet been granted keys through `targetEpoch`. */
+  needsKeyGrant(deviceId: string, encVersion: number, targetEpoch = this.currentEpoch): boolean {
+    if (targetEpoch < 1) return false;
+    const prev = this.grantedDevices.get(deviceId);
+    if (!prev) return true;
+    return prev.encVersion !== encVersion || prev.epoch < targetEpoch;
+  }
+
+  /** Exports durable keyring sync bookkeeping (`rotatedRevokedIds` & `grantedDevices`) for KV persistence. */
+  exportSyncState(): VfsKeyringSyncState {
+    const grantedDevices: Record<string, VfsKeyringGrantedDevice> = {};
+    const keys = [...this.grantedDevices.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const devId of keys) {
+      const rec = this.grantedDevices.get(devId)!;
+      grantedDevices[devId] = { epoch: rec.epoch, encVersion: rec.encVersion };
+    }
+    return {
+      rotatedRevokedIds: this.getRotatedRevokedIds(),
+      grantedDevices,
+    };
+  }
+
+  /** Restores persisted keyring sync bookkeeping (`rotatedRevokedIds` & `grantedDevices`), merging monotonically. */
+  importSyncState(state: unknown): void {
+    if (!isPlainObj(state)) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid VfsKeyringSyncState object.');
+    }
+    if (state.rotatedRevokedIds !== undefined) {
+      if (!Array.isArray(state.rotatedRevokedIds)) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', 'VfsKeyringSyncState.rotatedRevokedIds must be an array.');
+      }
+      for (const id of state.rotatedRevokedIds) {
+        if (typeof id !== 'string' || !HEX_64.test(id)) {
+          throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid deviceId in VfsKeyringSyncState.rotatedRevokedIds.');
+        }
+      }
+      this.markRevokedRotated(state.rotatedRevokedIds as string[]);
+    }
+    if (state.grantedDevices !== undefined) {
+      if (!isPlainObj(state.grantedDevices)) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', 'VfsKeyringSyncState.grantedDevices must be an object.');
+      }
+      for (const [devId, val] of Object.entries(state.grantedDevices)) {
+        if (!HEX_64.test(devId)) {
+          throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid deviceId in VfsKeyringSyncState.grantedDevices.');
+        }
+        if (typeof val === 'number') {
+          this.markDeviceGranted(devId, val, 1);
+        } else if (isPlainObj(val)) {
+          const epoch = val.epoch;
+          const encVersion = val.encVersion === undefined ? 1 : val.encVersion;
+          if (typeof epoch !== 'number' || typeof encVersion !== 'number') {
+            throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid grantedDevices entry in VfsKeyringSyncState.');
+          }
+          this.markDeviceGranted(devId, epoch, encVersion);
+        } else {
+          throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid grantedDevices value in VfsKeyringSyncState.');
+        }
+      }
+    }
   }
 
   /**
@@ -667,10 +1073,13 @@ export class VfsKeyring {
 
   /**
    * Host-only forward epoch rotation (`epoch -> epoch + 1`) on member/device revocation.
-   * Wraps the fresh independent `RK_{e+1}` strictly to active devices in `roster.body.devices`.
+   * Wraps the fresh independent `RK_{e+1}` strictly to active devices in `roster.body.devices`
+   * and optionally signs per-device `revocationCutoffs` (`deviceId -> { seq, lamport }`) inside
+   * the epoch header so all peers reject post-revocation backdated ops under older epochs.
    */
   async rotateEpoch(
     roster: SignedRoster,
+    options?: { revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>> },
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     if (roster.body.room !== this.roomId) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
@@ -694,8 +1103,9 @@ export class VfsKeyring {
     if (removedIds.has(this.selfDeviceId)) {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Removed host device cannot rotate VFS key epochs.', { status: 403 });
     }
+    const normalizedCutoffs = normalizeRevocationCutoffs(options?.revocationCutoffs);
     const at = this.now();
-    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at);
+    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs);
     prev.revokedAt = at;
     this.pinnedHost = this.selfDeviceId;
     return minted;
@@ -706,6 +1116,7 @@ export class VfsKeyring {
     prevEpochHash: string,
     roster: SignedRoster,
     at = this.now(),
+    revocationCutoffs?: Record<string, VfsRevocationCutoff>,
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     const roomKey = generateVfsKey();
     const keyCommit = await computeVfsKeyCommit(this.roomId, epoch, roomKey);
@@ -723,7 +1134,22 @@ export class VfsKeyring {
       at,
       epk,
       keyCommit,
+      ...(revocationCutoffs !== undefined ? { revocationCutoffs } : {}),
     });
+    const estimatedWireBytes = utf8Bytes(
+      JSON.stringify({
+        kind: 'vfs-key-epoch',
+        v: VFS_PROTOCOL_VERSION,
+        roomId: this.roomId,
+        header: { body: headerBody, signature: PLACEHOLDER_SIG_88 },
+      }),
+    ).byteLength;
+    if (estimatedWireBytes > VFS_KEY_PACKET_MAX_BYTES) {
+      throw new VfsError(
+        'VFS_LIMIT_EXCEEDED',
+        `Key epoch header wire size (${estimatedWireBytes} bytes) exceeds VFS_KEY_PACKET_MAX_BYTES (${VFS_KEY_PACKET_MAX_BYTES}).`,
+      );
+    }
     const headerSig = await this.signFn(epochHeaderSigPayload(headerBody));
     const header: VfsKeyEpochHeader = { body: headerBody, signature: headerSig };
     const headerHash = await hashEpochHeaderBody(headerBody);
@@ -875,17 +1301,11 @@ export class VfsKeyring {
     return record;
   }
 
-  /**
-   * Creates a delegated `VfsKeyGrantPacket` from any online admitted **human** device holding
-   * `RK_1..RK_e` to a newly admitted member, companion device, or agent while the host is offline.
-   * Each entry carries the original host-signed `VfsKeyEpochHeader` so the recipient verifies
-   * every unwrapped key against the pinned host's `keyCommit`.
-   */
-  async createKeyGrant(options: {
+  private async validateKeyGrantRequest(options: {
     recipient: RosterEntry;
     roster: SignedRoster;
     epochs?: readonly number[];
-  }): Promise<VfsKeyGrantPacket> {
+  }): Promise<VfsEpochRecord[]> {
     const { recipient, roster } = options;
     if (roster.body.room !== this.roomId) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
@@ -938,17 +1358,30 @@ export class VfsKeyring {
       throw new VfsError('VFS_EPOCH_UNINITIALIZED', 'No room key epochs available to grant.');
     }
 
-    const epkPair = await generateEncKeyPair(false);
-    const epk = await exportRawPublicKey(epkPair.publicKey);
-    const entries: VfsKeyGrantEntry[] = [];
-
+    const records: VfsEpochRecord[] = [];
     for (const epoch of requestedEpochs) {
       const rec = this.epochs.get(epoch);
       if (!rec) {
         throw new VfsError('VFS_EPOCH_UNKNOWN', `Keyring does not hold epoch ${epoch}.`);
       }
-      const salt = grantWrapSalt(this.roomId, epoch, rec.headerHash);
-      const info = grantWrapInfo(this.roomId, epoch, this.selfDeviceId, recipient.id, recipient.encVersion);
+      records.push(rec);
+    }
+    return records;
+  }
+
+  private async signGrantBatch(
+    records: readonly VfsEpochRecord[],
+    recipient: RosterEntry,
+    rosterVersion: number,
+    at: number,
+  ): Promise<VfsKeyGrantPacket> {
+    const epkPair = await generateEncKeyPair(false);
+    const epk = await exportRawPublicKey(epkPair.publicKey);
+    const entries: VfsKeyGrantEntry[] = [];
+
+    for (const rec of records) {
+      const salt = grantWrapSalt(this.roomId, rec.epoch, rec.headerHash);
+      const info = grantWrapInfo(this.roomId, rec.epoch, this.selfDeviceId, recipient.id, recipient.encVersion);
       const wrappedKey = await wrapRoomKeyForRecipient(epkPair.privateKey, recipient.enc, rec.key, salt, info);
       entries.push({ header: rec.header, wrappedKey });
     }
@@ -957,17 +1390,118 @@ export class VfsKeyring {
       kind: 'vfs-key-grant',
       v: VFS_PROTOCOL_VERSION,
       roomId: this.roomId,
-      rosterVersion: roster.body.version,
+      rosterVersion,
       granterDeviceId: this.selfDeviceId,
       recipientDeviceId: recipient.id,
       recipientEncVersion: recipient.encVersion,
       epk,
-      at: this.now(),
+      at,
       entries,
     });
     const signature = await this.signFn(keyGrantSigPayload(body));
-    this.highestRosterVersion = Math.max(this.highestRosterVersion, roster.body.version);
     return { body, signature };
+  }
+
+  /**
+   * Creates a single delegated `VfsKeyGrantPacket` from any online admitted **human** device holding
+   * `RK_1..RK_e` to a newly admitted member, companion device, or agent while the host is offline.
+   * For rooms with many epochs (where a single grant would exceed `VFS_KEY_PACKET_MAX_BYTES`),
+   * prefer `createKeyGrantPackets()` to pack across multiple bounded packets.
+   */
+  async createKeyGrant(options: {
+    recipient: RosterEntry;
+    roster: SignedRoster;
+    epochs?: readonly number[];
+  }): Promise<VfsKeyGrantPacket> {
+    const records = await this.validateKeyGrantRequest(options);
+    const packet = await this.signGrantBatch(records, options.recipient, options.roster.body.version, this.now());
+    this.highestRosterVersion = Math.max(this.highestRosterVersion, options.roster.body.version);
+    return packet;
+  }
+
+  /**
+   * Creates one or more independently signed `VfsKeyGrantPacket`s packing `epochs` so EVERY
+   * wire-wrapped `vfs-key-grant` packet stays strictly `<= maxPacketBytes` (default
+   * `VFS_KEY_PACKET_MAX_BYTES = 18,000` UTF-8 JSON bytes). Recipients may apply the resulting
+   * packets in any arrival order via `acceptKeyGrant()`.
+   */
+  async createKeyGrantPackets(options: VfsCreateKeyGrantPacketsOptions): Promise<VfsKeyGrantPacket[]> {
+    const maxPacketBytes = options.maxPacketBytes ?? VFS_KEY_PACKET_MAX_BYTES;
+    if (!Number.isSafeInteger(maxPacketBytes) || maxPacketBytes <= 0 || maxPacketBytes > VFS_KEY_PACKET_MAX_BYTES) {
+      throw new VfsError('VFS_LIMIT_EXCEEDED', `maxPacketBytes must be in 1..${VFS_KEY_PACKET_MAX_BYTES}.`);
+    }
+    const records = await this.validateKeyGrantRequest(options);
+    const at = this.now();
+    const rosterVersion = options.roster.body.version;
+
+    // Group epochs using exact serialized wire-size estimation (signatures, epk, wrappedKey are fixed-width base64).
+    const batches: VfsEpochRecord[][] = [];
+    let currentBatch: VfsEpochRecord[] = [];
+    let currentStubEntries: VfsKeyGrantEntry[] = [];
+
+    for (const rec of records) {
+      const stubEntry: VfsKeyGrantEntry = { header: rec.header, wrappedKey: WRAP_STUB };
+      const tentativeEntries = [...currentStubEntries, stubEntry];
+      const tentativeBytes = estimateWireGrantPacketBytes(
+        this.roomId,
+        rosterVersion,
+        this.selfDeviceId,
+        options.recipient.id,
+        options.recipient.encVersion,
+        at,
+        tentativeEntries,
+      );
+
+      if (tentativeBytes <= maxPacketBytes) {
+        currentBatch.push(rec);
+        currentStubEntries = tentativeEntries;
+        continue;
+      }
+
+      if (currentBatch.length > 0) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentStubEntries = [];
+      }
+
+      const singleBytes = estimateWireGrantPacketBytes(
+        this.roomId,
+        rosterVersion,
+        this.selfDeviceId,
+        options.recipient.id,
+        options.recipient.encVersion,
+        at,
+        [stubEntry],
+      );
+      if (singleBytes > maxPacketBytes) {
+        throw new VfsError(
+          'VFS_LIMIT_EXCEEDED',
+          `Single epoch ${rec.epoch} key grant (${singleBytes} bytes) exceeds maxPacketBytes (${maxPacketBytes}).`,
+        );
+      }
+      currentBatch = [rec];
+      currentStubEntries = [stubEntry];
+    }
+
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
+    }
+
+    const packets: VfsKeyGrantPacket[] = [];
+    for (const batch of batches) {
+      const packet = await this.signGrantBatch(batch, options.recipient, rosterVersion, at);
+      const actualBytes = wireGrantPacketBytes(this.roomId, packet);
+      if (actualBytes > maxPacketBytes) {
+        throw new VfsError(
+          'VFS_LIMIT_EXCEEDED',
+          `Finalized key grant packet (${actualBytes} bytes) exceeds maxPacketBytes (${maxPacketBytes}).`,
+        );
+      }
+      packets.push(packet);
+    }
+
+    this.highestRosterVersion = Math.max(this.highestRosterVersion, rosterVersion);
+    return packets;
   }
 
   /**

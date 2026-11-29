@@ -1,0 +1,20 @@
+<div class="mr-copy-field__wrap">
+  <input
+    #fieldInput
+    class="mr-copy-field__input"
+    [type]="masked() ? 'password' : 'text'"
+    readonly
+    [value]="value()"
+    [attr.aria-label]="label()"
+  />
+  <button
+    mrButton
+    type="button"
+    size="compact"
+    [variant]="isCopied() ? 'primary' : 'secondary'"
+    class="mr-copy-field__btn"
+    (click)="copy()"
+  >
+    {{ buttonText() }}
+  </button>
+</div>

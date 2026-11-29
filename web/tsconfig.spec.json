@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vitest/globals"]
+  },
+  "include": [
+    "src/**/*.d.ts",
+    "src/**/*.spec.ts"
+  ],
+  "exclude": [
+    "../src/**/*.test.ts",
+    "../src/browser/test-indexeddb.ts",
+    "../src/browser/vfs/store-conformance.ts"
+  ]
+}

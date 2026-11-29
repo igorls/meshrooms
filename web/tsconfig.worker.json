@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "WebWorker"],
+    "types": [],
+    "rootDir": ".."
+  },
+  "include": [
+    "src/env.d.ts",
+    "src/worker/**/*.ts",
+    "src/render/**/*.ts",
+    "src/i18n/messages.ts"
+  ],
+  "exclude": [
+    "src/**/*.spec.ts",
+    "../src/**/*.test.ts",
+    "../src/browser/test-indexeddb.ts",
+    "../src/browser/vfs/store-conformance.ts"
+  ]
+}

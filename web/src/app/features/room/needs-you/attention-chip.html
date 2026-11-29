@@ -1,0 +1,17 @@
+<button
+  type="button"
+  class="mr-attention-chip__btn mr-focus-ring"
+  [attr.title]="chip().title"
+  (click)="activate.emit()"
+>
+  <svg mrIcon [name]="chip().icon" [size]="16" [stroke]="1.8" class="mr-attention-chip__icon"></svg>
+  <span class="mr-attention-chip__text mr-truncate">
+    {{ chip().label }}
+    @if (chip().quoted; as quoted) {
+      <q class="mr-attention-chip__quote"><bdi>{{ quoted }}</bdi></q>
+    }
+    @if (chip().suffix; as suffix) {
+      <small class="mr-attention-chip__suffix"> · {{ suffix }}</small>
+    }
+  </span>
+</button>

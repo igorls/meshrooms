@@ -1,0 +1,198 @@
+:host {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  animation-name: mr-mesh-pop;
+  animation-duration: var(--dur-bump);
+  animation-timing-function: var(--ease-arrive);
+  animation-delay: var(--node-delay, 0ms);
+  animation-fill-mode: both;
+  transition: opacity var(--dur-quick) var(--ease-out);
+}
+
+:host(.is-dim) {
+  opacity: 0.35;
+}
+
+:host:focus-visible {
+  outline: none;
+}
+
+:host:focus-visible .mr-mesh-node__face {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-mesh-node__face {
+  position: relative;
+  display: inline-flex;
+  border-radius: var(--radius-avatar-lg);
+  transition:
+    transform var(--dur-quick) var(--ease-out),
+    box-shadow var(--dur-quick) var(--ease-out);
+}
+
+:host(.is-person) .mr-mesh-node__face {
+  border-radius: var(--radius-round);
+}
+
+:host:hover .mr-mesh-node__face,
+:host([aria-pressed='true']) .mr-mesh-node__face {
+  transform: translateY(-2px);
+}
+
+:host([aria-pressed='true']) .mr-mesh-node__face {
+  box-shadow: 0 0 0 3px var(--color-surface), 0 0 0 5px var(--color-accent);
+}
+
+.mr-mesh-node__dot {
+  position: absolute;
+  inset-inline-end: -3px;
+  inset-block-end: -3px;
+  inline-size: var(--space-5);
+  block-size: var(--space-5);
+  border: 2px solid var(--color-surface);
+}
+
+:host(.is-offline) .mr-mesh-node__face mr-avatar {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+:host(.is-working:not(.is-quiet)) .mr-mesh-node__face::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--radius-dialog);
+  border: 2px solid var(--color-working-3);
+  opacity: 0;
+  animation-name: mr-mesh-breathe;
+  animation-duration: var(--dur-highlight);
+  animation-timing-function: var(--ease-out);
+  animation-iteration-count: infinite;
+  pointer-events: none;
+}
+
+.mr-mesh-node__name {
+  max-inline-size: 120px;
+  padding-block: 1px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  font-size: var(--text-micro);
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:host(.is-person) .mr-mesh-node__name {
+  font-size: var(--text-meta);
+  font-weight: 700;
+}
+
+:host(.is-you) .mr-mesh-node__name {
+  color: var(--color-accent-ink);
+}
+
+.mr-mesh-node__tag {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  margin-block-start: -2px;
+  padding-block: 0;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.mr-mesh-node__tag.is-direct {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.mr-mesh-node__tag.is-turn {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-mesh-node__tag.is-relay {
+  background: var(--color-surface-soft);
+  color: var(--color-text-subtle);
+}
+
+@container mesh-stage (max-width: 520px) {
+  :host(.is-agent) .mr-mesh-node__name {
+    display: none;
+  }
+
+  :host(.is-agent[aria-pressed='true']) .mr-mesh-node__name,
+  :host(.is-agent:focus-visible) .mr-mesh-node__name {
+    display: block;
+  }
+}
+
+@media (pointer: coarse) {
+  :host {
+    min-inline-size: var(--target-min);
+    min-block-size: var(--target-min);
+  }
+}
+
+@keyframes mr-mesh-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+}
+
+@keyframes mr-mesh-breathe {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.92);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+@media (forced-colors: active) {
+  :host([aria-pressed='true']) .mr-mesh-node__face {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .mr-mesh-node__name {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host,
+  :host(.is-working:not(.is-quiet)) .mr-mesh-node__face::after {
+    animation: none;
+  }
+
+  :host,
+  .mr-mesh-node__face {
+    transition: none;
+  }
+}

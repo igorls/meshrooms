@@ -10,7 +10,7 @@ the static site's connect-src 'none' must not be inherited by these routes.
 - /opt/meshrooms/releases/<git-sha>: immutable browser source, built dist,
   static website, deployment files, and release.env with MESHROOMS_REVISION.
 - /opt/meshrooms/current: active release symlink.
-- /opt/meshrooms/bin/bun: pinned Bun 1.4.2, checked against upstream SHA-256.
+- /opt/meshrooms/bin/bun: pinned Bun 1.4.5, checked against upstream SHA-256.
 - /etc/meshrooms/browser.env: origin, state path, proxy trust, STUN/TURN URLs,
   and the shared TURN secret. Mode 0640, root:meshrooms. Never publish it.
   With the HTTPS origin it must set MESHROOMS_TRUST_LOOPBACK_PROXY=1, or the

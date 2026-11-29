@@ -1,0 +1,103 @@
+<nav id="browser-room-nav" class="mr-room-nav__nav" [attr.aria-label]="text().shell.yourRooms">
+  <button
+    type="button"
+    class="mr-room-nav__jump mr-focus-ring"
+    aria-haspopup="dialog"
+    [attr.aria-keyshortcuts]="shortcutKeys() || null"
+    [attr.aria-label]="collapsed() ? text().shell.jumpToRoom : null"
+    [attr.title]="collapsed() ? text().shell.jumpToRoom : null"
+    (click)="requestJump()"
+  >
+    <svg mrIcon name="search" [size]="15"></svg>
+    <span class="mr-room-nav__jump-label">{{ text().shell.jumpToRoom }}</span>
+    @if (shortcutLabel()) {
+      <kbd class="mr-room-nav__kbd" aria-hidden="true">{{ shortcutLabel() }}</kbd>
+    }
+  </button>
+
+  @if (attentionRooms().length > 0) {
+    <h2 class="mr-room-nav__heading is-attention">
+      <span>{{ text().shell.needsYou }}</span>
+      <span class="mr-room-nav__heading-count mr-tabular">{{ attentionRooms().length }}</span>
+    </h2>
+    @for (room of attentionRooms(); track room.id) {
+      <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+    }
+    @if (otherRooms().length > 0) {
+      <span class="mr-room-nav__divider" aria-hidden="true"></span>
+      <h2 class="mr-room-nav__heading">
+        <span>{{ text().shell.rooms }}</span>
+        <span class="mr-room-nav__heading-count mr-tabular">{{ otherRooms().length }}</span>
+      </h2>
+    }
+  } @else {
+    <h2 class="mr-room-nav__heading">{{ text().shell.yourRooms }}</h2>
+  }
+  @for (room of otherRooms(); track room.id) {
+    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+  }
+
+  <a
+    class="mr-room-nav__item mr-room-nav__create mr-focus-ring"
+    [routerLink]="createLink()"
+    [fragment]="createFragment()"
+    [attr.title]="collapsed() ? text().shell.createRoom : null"
+  >
+    <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="plus" [size]="16"></svg></span>
+    <span class="mr-room-nav__label">{{ text().shell.createRoom }}</span>
+  </a>
+  <a
+    class="mr-room-nav__item mr-room-nav__devices mr-focus-ring"
+    routerLink="/devices"
+    [attr.title]="collapsed() ? text().nav.devices : null"
+  >
+    <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="devices" [size]="16"></svg></span>
+    <span class="mr-room-nav__label">{{ text().nav.devices }}</span>
+  </a>
+</nav>
+
+<ng-template #row let-room>
+  @if (fullPageRooms) {
+    <a
+      class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
+      [class.has-unread]="room.unread"
+      [class.needs-you]="room.attention"
+      [href]="'/r/' + room.id"
+      [attr.title]="room.hint"
+      [attr.aria-current]="room.isOpen ? 'page' : null"
+      [attr.aria-describedby]="room.status || room.draft ? 'room-status-' + room.id : null"
+    >
+      <ng-container [ngTemplateOutlet]="rowBody" [ngTemplateOutletContext]="{ $implicit: room }" />
+    </a>
+  } @else {
+    <a
+      class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
+      [class.has-unread]="room.unread"
+      [class.needs-you]="room.attention"
+      [routerLink]="['/r', room.id]"
+      [attr.title]="room.hint"
+      [attr.aria-current]="room.isOpen ? 'page' : null"
+      [attr.aria-describedby]="room.status || room.draft ? 'room-status-' + room.id : null"
+    >
+      <ng-container [ngTemplateOutlet]="rowBody" [ngTemplateOutletContext]="{ $implicit: room }" />
+    </a>
+  }
+</ng-template>
+
+<ng-template #rowBody let-room>
+  <span class="mr-room-nav__mono" [attr.data-tone]="room.tone" aria-hidden="true">{{ room.mono }}</span>
+  <span class="mr-room-nav__text">
+    <span class="mr-room-nav__label" dir="auto" [attr.title]="collapsed() ? null : room.title">{{ room.title }}</span>
+    @if (room.status || room.draft) {
+      <span [id]="'room-status-' + room.id" class="mr-room-nav__status" aria-hidden="true">
+        @if (room.status) {
+          <span class="mr-room-nav__status-text mr-tabular">{{ room.status }}</span>
+        }
+        @if (room.draft) {
+          <span class="mr-room-nav__draft">{{ text().shell.draft }}</span>
+        }
+      </span>
+    }
+  </span>
+  <mr-room-badges [count]="room.count" />
+</ng-template>

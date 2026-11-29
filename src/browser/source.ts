@@ -10,17 +10,18 @@
  * reaction operations, FileView), so neither page draws anything differently.
  */
 import type { Task } from '../collab';
+import type { AgentAppListing } from './agent-app-listing';
 import type { TaskBody, TaskChange } from './board';
 import { BrowserApi, UPGRADE_REQUIRED, type ApiError } from './client';
-import type { DecisionDraft } from './DecisionViews';
-import type { Decision, DecisionBody, VoteBody } from './decisions';
+import type { Decision, DecisionBody, DecisionDraft, VoteBody } from './decisions';
+import { domainError, type DomainErrorCode } from './errors';
 import type { ActivityRecord } from './activity';
 import type { AttachmentRef } from './files';
-import { BrowserPeers, type FileView, type SavedMessage } from './peers';
+import { BrowserPeers, type FileView, type SavedMessage, type SendThreadOptions } from './peers';
 import type { ReactionChip, ReactionEmoji } from './reactions';
 import type { RetractBody } from './retractions';
 import { identity, persistStorage, read, readArray, write } from './storage';
-import { BackgroundRooms, announceRooms, announceVisibility, claimRoom, forgetRoom, holdConnection, onRoomsChanged, recordOpened, type RecentRoom } from './background';
+import { BACKGROUND_POLL_MS, BackgroundRooms, announceRooms, announceVisibility, claimRoom, forgetRoom, holdConnection, onRoomsChanged, recordOpened, type RecentRoom } from './background';
 import { clearWaiting, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, type ReadPosition, type UnreadCount } from './unread';
 import { ROOM_CLOSED, type Command, type JoinRequest, type RoomStatus } from './protocol';
 
@@ -54,7 +55,7 @@ export type RoomEvents = {
 };
 /** What the person can do in an open room. */
 export interface RoomSession {
-  send(text: string, replyTo?: string, files?: { ref: AttachmentRef; bytes: Uint8Array }[]): Promise<void>;
+  send(text: string, replyTo?: string, files?: { ref: AttachmentRef; bytes: Uint8Array }[], thread?: SendThreadOptions): Promise<void>;
   react(messageId: string, emoji: ReactionEmoji): Promise<void>;
   /** Delete one of this person's messages for everyone. */
   retract(messageId: string): Promise<void>;
@@ -97,8 +98,8 @@ export type AgentBinding = {
 export type AgentRoom = { roomId: string; title: string | null; memberId: string | null; state: 'connected' | 'waiting' | 'closed' | 'removed'; runner: 'alive' | 'down'; binding: AgentBinding };
 export type LocalAgent = { id: string; name: string; harness: HarnessId; label: string; model: string | null; custom: boolean; createdAt: string; rooms: AgentRoom[] };
 export interface LocalAgents {
-  apps?(): Promise<import('../../server/harness-apps').AgentAppListing>;
-  deliveries?(): Promise<import('../../server/harness-apps').AgentAppListing['deliveries']>;
+  apps?(): Promise<AgentAppListing>;
+  deliveries?(): Promise<AgentAppListing['deliveries']>;
   configureApp?(harness: HarnessId, preference: { enabled: boolean; codexDelivery?: 'desktop' | 'headless' }): Promise<void>;
   resolveDelivery?(id: string, action: 'received' | 'retry'): Promise<void>;
   list(): Promise<{ agents: LocalAgent[]; approvalsWaiting: number }>;
@@ -195,10 +196,16 @@ export class BrowserSource implements RoomSource {
         : response.status === 426
           ? 'This Meshrooms client is out of date. Reload to upgrade.'
           : 'Room unavailable.';
-      const code = typeof info.code === 'string' ? info.code : response.status === 426 ? UPGRADE_REQUIRED : undefined;
-      throw Object.assign(new Error(info.error || fallback), { status: response.status, ...(code ? { code } : {}) });
+      const code = typeof info.code === 'string'
+        ? info.code
+        : response.status === 426
+          ? UPGRADE_REQUIRED
+          : response.status === 429
+            ? ('rate-limited' satisfies DomainErrorCode)
+            : ('room-unavailable' satisfies DomainErrorCode);
+      throw Object.assign(new Error(info.error || fallback), { status: response.status, code });
     }
-    if (typeof info.title !== 'string') throw new Error('Room unavailable.');
+    if (typeof info.title !== 'string') throw domainError('room-unavailable', 'Room unavailable.');
     return { title: info.title, ...(typeof info.historyForNewcomers === 'boolean' ? { historyForNewcomers: info.historyForNewcomers } : {}) };
   }
   /** Each open room's loop, woken when the person acts in that room. */
@@ -231,7 +238,7 @@ export class BrowserSource implements RoomSource {
     let engine: BrowserPeers | undefined, lastRequest: JoinRequest | undefined;
     const api = this.api, abort = new AbortController();
     const wakeNow = () => { clearTimeout(timer); timer = undefined; const resolve = wake; wake = undefined; resolve?.(); };
-    const onVisible = () => { if (document.visibilityState === 'visible' && backoff === 0) wakeNow(); };
+    const onVisible = () => { if (typeof document !== 'undefined' && document.visibilityState === 'visible' && backoff === 0) wakeNow(); };
     const onOnline = () => { if (backoff === 0) wakeNow(); };
     const refresh = () => { if (backoff === 0) wakeNow(); };
     this.refreshes.set(urlRoom, refresh);
@@ -244,7 +251,7 @@ export class BrowserSource implements RoomSource {
     const done = (async () => {
       try {
       await navigator.locks.request(`meshrooms-room:${urlRoom}`, { ifAvailable: true }, async lock => {
-        if (!lock) throw new Error('This room is already open in another tab of this browser. Close that tab, then retry here.');
+        if (!lock) throw domainError('room-open-in-other-tab', 'This room is already open in another tab of this browser. Close that tab, then retry here.');
         if (disposed) return;
         // The leader tab may hold this room in the background: it hands the connection over first.
         await holdConnection(urlRoom, async () => {
@@ -263,7 +270,7 @@ export class BrowserSource implements RoomSource {
         engine.fenced(fence);
         const peers = engine;
         events.ready({
-          send: (text, replyTo, files) => peers.send(text, replyTo, files),
+          send: (text, replyTo, files, thread) => peers.send(text, replyTo, files, thread),
           react: (messageId, emoji) => peers.react(messageId, emoji),
           retract: messageId => peers.retract(messageId),
           changeTask: (change, current, removed) => peers.changeTask(change, current, removed),
@@ -305,22 +312,21 @@ export class BrowserSource implements RoomSource {
               else if (prior.state === 'pending' && prior.expiresAt <= Date.now()) next.request = { ...prior, state: 'expired', code: undefined };
             }
             lastRequest = next.request;
-            events.status(next);
-            if (next.memberId) {
-              if (!recorded) {
-                const joined = await navigator.locks.request('meshrooms-recent', async () => {
-                  const all = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
-                  // Opening a room keeps its place in the list (only its title refreshes); a newly joined room goes first.
-                  const known = all.some(r => r.id === urlRoom);
-                  await write('recent-rooms', (known ? all.map(r => r.id === urlRoom ? { ...r, title: next.title } : r) : [{ id: urlRoom, title: next.title }, ...all]).slice(0, 64));
-                  return !known;
-                });
-                await recordOpened(urlRoom); // The background keeps the most recently opened rooms.
-                if (joined) announceRooms();
-                recorded = true;
-                persistStorage(); // This browser now holds a room key; ask it not to evict site storage.
-              }
+            if (next.memberId && !recorded) {
+              const joined = await navigator.locks.request('meshrooms-recent', async () => {
+                const all = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
+                // Opening a room keeps its place in the list (only its title refreshes); a newly joined room goes first.
+                const known = all.some(r => r.id === urlRoom);
+                await write('recent-rooms', (known ? all.map(r => r.id === urlRoom ? { ...r, title: next.title } : r) : [{ id: urlRoom, title: next.title }, ...all]).slice(0, 64));
+                return !known;
+              });
+              await recordOpened(urlRoom); // The background keeps the most recently opened rooms.
+              if (joined) announceRooms();
+              recorded = true;
+              persistStorage(); // This browser now holds a room key; ask it not to evict site storage.
+              if (disposed) break;
             }
+            events.status(next);
             await engine.update(next);
             for (const signal of next.signals || []) cursor = Math.max(cursor, signal.seq);
             pushable = !!next.relayUrl;
@@ -351,9 +357,18 @@ export class BrowserSource implements RoomSource {
             }
             if (!disposed) events.network((e as Error).message, false, e as ApiError);
           }
-          // With pushes, wait for the next one (the service pushes at least every 10 s); without, poll slowly, and at the
-          // fast rate only while waiting to be admitted or setting up a peer connection.
-          const waitMs = engine.statusLive() ? engine.statusLiveRemainingMs() : !watching || !pushable || engine.connecting() ? this.pollMs : Math.max(this.pollMs, this.fallbackPollMs);
+          // With pushes, wait for the next one (the service pushes at least every 10 s); without, poll slowly when
+          // hidden or after pushable fallback, and at the fast rate only while waiting to be admitted or connecting.
+          const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+          const waitMs = engine.statusLive()
+            ? engine.statusLiveRemainingMs()
+            : !watching || engine.connecting()
+              ? this.pollMs
+              : pushable
+                ? Math.max(this.pollMs, this.fallbackPollMs)
+                : hidden
+                  ? Math.max(this.pollMs, BACKGROUND_POLL_MS)
+                  : this.pollMs;
           if (!disposed && !(engine.statusLive() && engine.hasPushedStatus()))
             await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(() => { timer = undefined; wake = undefined; resolve(); }, waitMs + backoff); });
         }

@@ -1,0 +1,114 @@
+:host {
+  display: block;
+  padding-block-start: var(--space-5);
+  border-block-start: 1px solid var(--color-rail-active);
+}
+
+/* Avatar beside a name that takes the whole width; the role and the two actions share the second line, so the name
+   is not squeezed to a few letters by the buttons. */
+.mr-self-card__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'avatar name name'
+    'avatar role actions';
+  align-items: center;
+  column-gap: var(--space-3);
+}
+
+.mr-self-card__row > mr-avatar {
+  grid-area: avatar;
+  align-self: start;
+}
+
+.mr-self-card__meta {
+  display: contents;
+}
+
+.mr-self-card__name {
+  grid-area: name;
+  display: block;
+  min-inline-size: 0;
+  font-size: var(--text-label);
+  color: var(--color-rail-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-self-card__role {
+  grid-area: role;
+  display: block;
+  min-inline-size: 0;
+  font-size: var(--text-meta);
+  color: var(--color-rail-secondary);
+  line-height: var(--control-height-compact);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-self-card__actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.mr-self-card__btn {
+  color: var(--color-rail-secondary);
+}
+
+.mr-self-card__btn:hover:not(:disabled) {
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
+}
+
+.mr-self-card__popover {
+  min-inline-size: var(--rail-width);
+  padding: var(--space-5);
+  color: var(--color-text);
+}
+
+:host(.is-collapsed) {
+  padding-inline: 0;
+}
+
+:host(.is-collapsed) .mr-self-card__row {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+:host(.is-collapsed) .mr-self-card__actions {
+  flex-direction: column;
+}
+
+:host(.is-collapsed) .mr-self-card__meta {
+  display: block;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  :host {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :host {
+    border-block-start-color: CanvasText;
+  }
+
+  .mr-self-card__name,
+  .mr-self-card__role,
+  .mr-self-card__btn {
+    color: CanvasText;
+  }
+}

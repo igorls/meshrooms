@@ -1,0 +1,56 @@
+@let t = text();
+<div
+  #triggerEl
+  ngCombobox
+  #combobox="ngCombobox"
+  #triggerOrigin="cdkOverlayOrigin"
+  cdkOverlayOrigin
+  class="mr-select__trigger"
+  [class.mr-select__trigger--compact]="size() === 'compact'"
+  [disabled]="disabled()"
+  [attr.aria-label]="ariaLabel()"
+  [(expanded)]="expanded"
+>
+  <span class="mr-select__value mr-truncate">{{ selectedLabel() }}</span>
+  <svg mrIcon name="chevron-down" [size]="16" />
+</div>
+
+<ng-template ngComboboxPopup [combobox]="combobox">
+  <ng-template
+    cdkConnectedOverlay
+    [cdkConnectedOverlayOrigin]="triggerOrigin"
+    [cdkConnectedOverlayOpen]="true"
+    [cdkConnectedOverlayUsePopover]="'inline'"
+    [cdkConnectedOverlayMinWidth]="popupMinWidth()"
+    [cdkConnectedOverlayHasBackdrop]="false"
+    (overlayOutsideClick)="onOutsideClick($event, triggerEl)"
+    (detach)="close()"
+  >
+    <div
+      ngComboboxWidget
+      ngListbox
+      #listbox="ngListbox"
+      class="mr-select__popup mr-popover-surface"
+      [activeDescendant]="listbox.activeDescendant()"
+      [value]="$any(selectedValues())"
+      (valueChange)="onSelection($event)"
+    >
+      @for (opt of options(); track opt.value) {
+        <div
+          ngOption
+          class="mr-select__option"
+          [value]="opt.value"
+          [label]="opt.label"
+          [disabled]="!!opt.disabled"
+        >
+          <span class="mr-select__option-label">{{ opt.label }}</span>
+          @if (opt.value === value()) {
+            <svg mrIcon name="check" [size]="16" />
+          }
+        </div>
+      } @empty {
+        <div class="mr-select__empty">{{ t.select.empty }}</div>
+      }
+    </div>
+  </ng-template>
+</ng-template>

@@ -20,8 +20,9 @@ test('versions order like semver, prereleases before their release', () => {
   expect(compareVersions('1.0.0-1', '1.0.0-alpha')).toBe(-1);
   expect(() => compareVersions('latest', '1.0.0')).toThrow('Not a version');
   expect(bunTooOld('1.3.9')).toBe(true);
-  expect(bunTooOld('1.4.2')).toBe(false);
-  expect(bunTooOld('1.4.2-canary.3+abc')).toBe(false);
+  expect(bunTooOld('1.4.4')).toBe(true);
+  expect(bunTooOld('1.4.5')).toBe(false);
+  expect(bunTooOld('1.4.5-canary.3+abc')).toBe(false);
   expect(bunTooOld('1.5.0')).toBe(false);
 });
 
@@ -33,7 +34,7 @@ test('the room service never rejects the bridge this repository ships', () => {
   // The npm package, not the private repository root, is what `bunx @wormdb/meshrooms` runs.
   expect(packageJson.name).toBe('@wormdb/meshrooms');
   expect(packageJson.bin).toEqual({ meshrooms: 'bin/meshrooms.js' });
-  expect(packageJson.engines.bun).toBe('>=1.4.2');
+  expect(packageJson.engines.bun).toBe('>=1.4.5');
   expect(JSON.parse(readFileSync(join(import.meta.dir, '../../package.json'), 'utf8')).private).toBe(true);
 });
 

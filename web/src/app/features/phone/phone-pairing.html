@@ -1,0 +1,377 @@
+@let p = t().phone;
+@let current = run();
+
+<div class="mr-phone-pairing">
+  <div class="mr-phone-pairing__body mr-scroll-y" #bodyEl>
+    @if (!device() && !current) {
+      <p class="mr-phone-pairing__lead mr-muted" role="status">{{ p.notReady }}</p>
+    } @else if (!current) {
+      <!-- Empty QR layout kept before first visit so switching tabs never jumps dialog height (9126511). -->
+      <div class="mr-phone-pairing__layout">
+        <div class="mr-phone-pairing__code-col">
+          <div class="mr-phone-pairing__qr-card">
+            <span class="mr-phone-pairing__qr-empty mr-muted" role="status">{{ p.makingCode }}</span>
+          </div>
+          <p class="mr-phone-pairing__ttl">
+            <svg mrIcon name="clock" [size]="16" />
+            <span>
+              {{ p.worksOnceLasts }}
+              <b><time mrCountdown [until]="placeholderDeadline()"></time></b>
+            </span>
+          </p>
+        </div>
+
+        <ol class="mr-phone-pairing__steps">
+          <li>
+            <span class="mr-phone-pairing__step-num">1</span>
+            <div><span mrRichText [text]="p.step1"></span></div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">2</span>
+            <div>
+              <span mrRichText [text]="p.step2"></span>
+              <small>{{ p.step2Note }}</small>
+            </div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">3</span>
+            <div><span mrRichText [text]="p.step3"></span></div>
+          </li>
+        </ol>
+      </div>
+
+      <div class="mr-stack-tight">
+        <span class="mr-eyebrow">{{ previewCountLabel() }}</span>
+        <div class="mr-phone-pairing__chips">
+          @for (room of previewRooms(); track room.id) {
+            <span class="mr-phone-pairing__preview-chip">
+              <svg mrIcon name="check" [size]="12" [stroke]="2.4" />
+              <span class="mr-truncate">{{ room.title }}</span>
+            </span>
+          }
+        </div>
+      </div>
+
+      <div class="mr-phone-pairing__alt mr-phone-pairing__placeholder" aria-hidden="true">
+        <span>{{ p.cantScanLabel }}</span>
+        <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.typeCodeInstead }}</span>
+        <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.copyOneTimeLink }}</span>
+        <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.useLongDeviceCode }}</span>
+      </div>
+    } @else if (current.stage === 'expired') {
+      <div mrNotice tone="error" live="alert">
+        <span mrRichText [text]="expiredMessage()"></span>
+      </div>
+    } @else if (current.stage === 'done') {
+      <div class="mr-phone-pairing__done">
+        <span class="mr-phone-pairing__big-check" aria-hidden="true">
+          <svg mrIcon name="check" [size]="26" [stroke]="2.6" />
+        </span>
+        <strong class="mr-phone-pairing__done-title">{{ p.doneHeading }}</strong>
+        <span class="mr-muted">{{ p.doneSubheading }}</span>
+      </div>
+
+      <ul class="mr-pairing-rooms" [attr.aria-label]="p.roomsListLabel">
+        @for (row of resultRows(); track row.id) {
+          <li [class]="'mr-pairing-room is-' + row.state">
+            <span class="mr-pairing-tick" aria-hidden="true">
+              @if (row.state === 'joined') {
+                <svg mrIcon name="check" [size]="12" [stroke]="2.6" />
+              } @else if (row.state === 'host') {
+                <svg mrIcon name="clock" [size]="12" />
+              } @else {
+                !
+              }
+            </span>
+            <span class="mr-truncate">{{ row.title }}</span>
+            <small class="mr-pairing-room-status">{{ row.statusText }}</small>
+          </li>
+        }
+      </ul>
+
+      <ul class="mr-phone-pairing__facts">
+        <li>
+          <svg mrIcon name="info" [size]="16" />
+          <span mrRichText [text]="p.removeHint"></span>
+        </li>
+      </ul>
+    } @else if (current.stage === 'confirm' || current.stage === 'linking') {
+      <div class="mr-stack-tight">
+        <strong class="mr-phone-pairing__question">{{ p.confirmQuestion }}</strong>
+        <p class="mr-phone-pairing__lead mr-muted">{{ p.confirmExplanation }}</p>
+      </div>
+
+      <mr-word-grid [words]="words()" [columns]="4" [ariaLabel]="p.wordsGroupLabel" />
+
+      @if (current.seen; as seen) {
+        <div class="mr-phone-pairing__device">
+          <span class="mr-phone-pairing__device-badge" aria-hidden="true">
+            <svg mrIcon name="devices" [size]="18" />
+          </span>
+          <div class="mr-stack-tight">
+            <strong>{{ seen.label }}</strong>
+            <code mrCode kind="fingerprint">{{ seenFingerprint() }}</code>
+          </div>
+        </div>
+      }
+
+      @if (current.stage === 'linking') {
+        <ul class="mr-pairing-rooms" [attr.aria-label]="p.roomsListLabel" aria-live="polite">
+          @for (row of resultRows(); track row.id) {
+            <li [class]="'mr-pairing-room is-' + row.state">
+              <span class="mr-pairing-tick" aria-hidden="true">
+                @if (row.state === 'joined') {
+                  <svg mrIcon name="check" [size]="12" [stroke]="2.6" />
+                } @else if (row.state === 'host') {
+                  <svg mrIcon name="clock" [size]="12" />
+                } @else if (row.state === 'waiting') {
+                  …
+                } @else {
+                  !
+                }
+              </span>
+              <span class="mr-truncate">{{ row.title }}</span>
+              <small class="mr-pairing-room-status">{{ row.statusText }}</small>
+            </li>
+          }
+        </ul>
+      }
+
+      <p mrNotice tone="warn" live="status">
+        <span mrRichText [text]="p.mismatchWarn"></span>
+      </p>
+
+      @if (current.problem; as msg) {
+        <p mrNotice tone="error" live="alert">{{ msg }}</p>
+      }
+    } @else if (current.mode === 'code') {
+      <div class="mr-phone-pairing__layout mr-phone-pairing__layout--typed">
+        <div class="mr-phone-pairing__code-col">
+          <div class="mr-phone-pairing__offer" [class.is-low]="isLowTime()">
+            <span class="mr-eyebrow" id="mr-phone-offer-label">{{ p.yourCodeLabel }}</span>
+            @if (current.filing || !formattedOfferCode()) {
+              <span class="mr-muted" role="status">{{ p.makingCode }}</span>
+            } @else {
+              <output
+                mrCode
+                kind="offer"
+                class="mr-phone-pairing__offer-code"
+                aria-labelledby="mr-phone-offer-label"
+              >
+                {{ formattedOfferCode() }}
+              </output>
+            }
+          </div>
+          <p class="mr-phone-pairing__ttl">
+            <svg mrIcon name="clock" [size]="16" />
+            <span>
+              {{ p.worksOnceExpires }}
+              <b><time mrCountdown [until]="current.expiresAt"></time></b>
+            </span>
+          </p>
+        </div>
+
+        <ol class="mr-phone-pairing__steps">
+          <li>
+            <span class="mr-phone-pairing__step-num">1</span>
+            <div><span mrRichText [text]="typedStep1()"></span></div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">2</span>
+            <div><span mrRichText [text]="p.typedStep2"></span></div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">3</span>
+            <div><span mrRichText [text]="p.typedStep3"></span></div>
+          </li>
+        </ol>
+      </div>
+
+      <div class="mr-stack-tight">
+        <span class="mr-eyebrow" id="mr-phone-rooms-label">{{ chosenCountLabel() }}</span>
+        <div class="mr-phone-pairing__chips" role="group" aria-labelledby="mr-phone-rooms-label">
+          @for (chip of roomChips(); track chip.id) {
+            <button
+              mrChip
+              variant="toggle"
+              type="button"
+              [selected]="chip.selected"
+              [disabled]="true"
+              [attr.aria-pressed]="chip.selected"
+            >
+              @if (chip.selected) {
+                <svg mrIcon name="check" [size]="12" [stroke]="2.4" />
+              }
+              <span class="mr-truncate">{{ chip.title }}</span>
+            </button>
+          }
+        </div>
+        @if (rooms().length > current.chosen.length) {
+          <p class="mr-phone-pairing__note mr-muted">{{ typedMaxRoomsNote() }}</p>
+        }
+      </div>
+
+      <div class="mr-phone-pairing__alt">
+        <span>{{ p.canScanLabel }}</span>
+        <button mrButton variant="link" size="compact" type="button" (click)="startQr()">
+          {{ p.showQrInstead }}
+        </button>
+        <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
+          {{ p.useLongDeviceCode }}
+        </button>
+      </div>
+
+      @if (current.problem; as msg) {
+        <p mrNotice tone="error" live="alert">{{ msg }}</p>
+      }
+    } @else {
+      <div class="mr-phone-pairing__layout">
+        <div class="mr-phone-pairing__code-col">
+          <div class="mr-phone-pairing__qr-card" [class.is-low]="isLowTime()">
+            @if (qrUrl(); as url) {
+              <svg mrQrCode [text]="url" [label]="p.qrLabel" class="mr-phone-pairing__qr" />
+            } @else {
+              <span class="mr-phone-pairing__qr-empty mr-muted">{{ p.chooseRoom }}</span>
+            }
+          </div>
+          <p class="mr-phone-pairing__ttl">
+            <svg mrIcon name="clock" [size]="16" />
+            <span>
+              {{ p.worksOnceExpires }}
+              <b><time mrCountdown [until]="current.expiresAt"></time></b>
+            </span>
+          </p>
+        </div>
+
+        <ol class="mr-phone-pairing__steps">
+          <li>
+            <span class="mr-phone-pairing__step-num">1</span>
+            <div><span mrRichText [text]="p.step1"></span></div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">2</span>
+            <div>
+              <span mrRichText [text]="p.step2"></span>
+              <small>{{ p.step2Note }}</small>
+            </div>
+          </li>
+          <li>
+            <span class="mr-phone-pairing__step-num">3</span>
+            <div><span mrRichText [text]="p.step3"></span></div>
+          </li>
+        </ol>
+      </div>
+
+      <div class="mr-stack-tight">
+        <span class="mr-eyebrow" id="mr-phone-rooms-label">{{ chosenCountLabel() }}</span>
+        <div class="mr-phone-pairing__chips" role="group" aria-labelledby="mr-phone-rooms-label">
+          @for (chip of roomChips(); track chip.id) {
+            <button
+              mrChip
+              variant="toggle"
+              type="button"
+              [selected]="chip.selected"
+              [attr.aria-pressed]="chip.selected"
+              (click)="toggleRoom(chip.id)"
+            >
+              @if (chip.selected) {
+                <svg mrIcon name="check" [size]="12" [stroke]="2.4" />
+              }
+              <span class="mr-truncate">{{ chip.title }}</span>
+            </button>
+          }
+        </div>
+        @if (rooms().length > current.shown.length) {
+          <p class="mr-phone-pairing__note mr-muted">{{ qrMaxRoomsNote() }}</p>
+        }
+      </div>
+
+      <div class="mr-phone-pairing__alt">
+        <span>{{ p.cantScanLabel }}</span>
+        <button mrButton variant="link" size="compact" type="button" (click)="startCode()">
+          {{ p.typeCodeInstead }}
+        </button>
+        <button
+          mrButton
+          variant="link"
+          size="compact"
+          type="button"
+          [disabled]="!qrUrl()"
+          (click)="copyOneTimeLink()"
+        >
+          {{ current.copied ? p.copiedOneTimeLink : p.copyOneTimeLink }}
+        </button>
+        <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
+          {{ p.useLongDeviceCode }}
+        </button>
+      </div>
+
+      @if (current.problem; as msg) {
+        <p mrNotice tone="error" live="alert">{{ msg }}</p>
+      }
+    }
+  </div>
+
+  <footer class="mr-phone-pairing__foot">
+    @if (!current) {
+      <button mrButton variant="secondary" type="button" (click)="closeDialog.emit()">
+        {{ common().actions.close }}
+      </button>
+      <span class="mr-phone-pairing__foot-note mr-muted mr-phone-pairing__placeholder" aria-hidden="true">
+        {{ p.footNote }}
+      </span>
+    } @else if (current.stage === 'expired') {
+      <button mrButton variant="primary" type="button" (click)="restart()">
+        {{ p.makeNewCode }}
+      </button>
+      <button mrButton variant="text" type="button" (click)="closeDialog.emit()">
+        {{ common().actions.close }}
+      </button>
+    } @else if (current.stage === 'done') {
+      <button mrButton variant="primary" type="button" (click)="closeDialog.emit()">
+        {{ common().actions.close }}
+      </button>
+      <button mrButton variant="text" type="button" (click)="restart()">
+        {{ p.connectAnotherPhone }}
+      </button>
+    } @else if (current.stage === 'confirm' || current.stage === 'linking') {
+      <button
+        mrButton
+        variant="primary"
+        type="button"
+        [busy]="current.stage === 'linking'"
+        [disabled]="current.stage === 'linking'"
+        (click)="confirmConnect()"
+      >
+        @if (current.stage === 'linking') {
+          {{ p.connecting }}
+        } @else {
+          <svg mrIcon name="check" [size]="16" [stroke]="2.4" />
+          {{ p.theyMatchConnect }}
+        }
+      </button>
+      <button
+        mrButton
+        variant="text"
+        type="button"
+        class="mr-pairing-danger"
+        [disabled]="current.stage === 'linking'"
+        (click)="restart()"
+      >
+        {{ p.notMyPhone }}
+      </button>
+    } @else {
+      <button
+        mrButton
+        variant="secondary"
+        type="button"
+        [busy]="current.looking"
+        [disabled]="current.looking || current.filing"
+        (click)="checkWords()"
+      >
+        {{ current.looking ? p.lookingForPhone : p.phoneShowsFourWords }}
+      </button>
+      <span class="mr-phone-pairing__foot-note mr-muted">{{ p.footNote }}</span>
+    }
+  </footer>
+</div>

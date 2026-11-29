@@ -1,0 +1,127 @@
+@let sh = t().roomDetails.shared;
+
+<div class="mr-shared-tab__sections">
+  <section class="mr-shared-tab__section" [attr.aria-label]="sh.filesHeading">
+    <h3 class="mr-shared-tab__heading">
+      <span>{{ sh.filesHeading }}</span>
+      @if (sharedFiles().length > 0) {
+        <span class="mr-tabular">{{ sharedFiles().length }}</span>
+      }
+    </h3>
+    @if (sharedFiles().length === 0) {
+      <p class="mr-shared-tab__empty">{{ sh.filesEmpty }}</p>
+    } @else {
+      <ul class="mr-shared-tab__file-list">
+        @for (item of sharedFiles(); track item.ref.sha256) {
+          <li class="mr-shared-tab__file">
+            @if (item.isImage && item.thumbnailUrl) {
+              <img class="mr-shared-tab__thumb" [src]="item.thumbnailUrl" alt="" />
+            } @else {
+              <span class="mr-shared-tab__badge" aria-hidden="true">{{ item.extension }}</span>
+            }
+            <div class="mr-shared-tab__file-meta">
+              <strong [attr.title]="item.ref.name">{{ item.ref.name }}</strong>
+              <span>{{ fileMeta(item) }}</span>
+            </div>
+            <button
+              mrButton
+              variant="text"
+              size="compact"
+              type="button"
+              (click)="showMessage.emit(item.messageId)"
+            >
+              {{ sh.showMessage }}
+            </button>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+
+  <section class="mr-shared-tab__section" role="region" aria-labelledby="mr-repositories-title">
+    <h3 id="mr-repositories-title" class="mr-shared-tab__heading">
+      <span>{{ sh.repositoriesHeading }}</span>
+      @if (pinned().length > 0) {
+        <span class="mr-tabular">{{ pinned().length }}</span>
+      }
+    </h3>
+    <p class="mr-shared-tab__desc">{{ sh.repositoriesDescription }}</p>
+
+    @if (pinned().length > 0) {
+      <ul class="mr-shared-tab__repo-list">
+        @for (repo of pinned(); track repo) {
+          <li class="mr-shared-tab__repo-item">
+            <a
+              [attr.href]="'https://github.com/' + repo"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="mr-shared-tab__repo-link mr-focus-ring"
+            >
+              {{ repo }}
+            </a>
+            @if (!viewerIsAgent()) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                [disabled]="busy()"
+                [attr.aria-label]="unpinLabel(repo)"
+                (click)="pinRepository({ unpin: repo })"
+              >
+                {{ sh.unpin }}
+              </button>
+            }
+          </li>
+        }
+      </ul>
+    }
+
+    @if (!viewerIsAgent() && pinned().length < maxRepositories) {
+      @if (mentionedRepos().length > 0) {
+        <div
+          class="mr-shared-tab__mentioned"
+          role="group"
+          [attr.aria-label]="sh.mentionedGroupLabel"
+        >
+          <span class="mr-shared-tab__mentioned-label">{{ sh.mentionedHeading }}</span>
+          <div class="mr-shared-tab__chips">
+            @for (repo of mentionedRepos(); track repo) {
+              <button
+                mrChip
+                type="button"
+                [disabled]="busy()"
+                (click)="pinRepository({ pin: repo })"
+              >
+                {{ pinChipLabel(repo) }}
+              </button>
+            }
+          </div>
+        </div>
+      }
+
+      <form class="mr-shared-tab__repo-form" (submit)="onSubmitRepo($event)">
+        <label class="sr-only" for="mr-repo-name">{{ sh.repoInputLabel }}</label>
+        <input
+          id="mr-repo-name"
+          class="mr-input mr-shared-tab__repo-input"
+          type="text"
+          [value]="draft()"
+          [placeholder]="sh.repoPlaceholder"
+          maxlength="300"
+          autocomplete="off"
+          (input)="onDraftInput($event)"
+        />
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="submit"
+          [disabled]="busy() || !parsedDraftRepo()"
+        >
+          {{ sh.pinButton }}
+        </button>
+      </form>
+    }
+  </section>
+</div>

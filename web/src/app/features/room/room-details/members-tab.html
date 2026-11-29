@@ -1,0 +1,95 @@
+@let rm = t().roomDetails.members;
+
+<input
+  #avatarInput
+  type="file"
+  accept="image/*"
+  class="sr-only"
+  tabindex="-1"
+  aria-hidden="true"
+  (change)="onAvatarFilePicked($event)"
+/>
+
+@if (effectiveLoading()) {
+  <div class="mr-members-tab__loading" aria-busy="true">
+    <mr-skeleton [rows]="4" [estimate]="56" kind="list" />
+  </div>
+} @else {
+<div class="mr-members-tab__sections">
+  <section class="mr-members-tab__group" [attr.aria-label]="rm.peopleSectionLabel">
+    <h3 class="mr-members-tab__heading">
+      <span>{{ rm.peopleHeading }}</span>
+      <span class="mr-tabular">{{ people().length }}</span>
+    </h3>
+    <div class="mr-members-tab__list">
+      @for (member of people(); track member.id) {
+        <mr-person-row
+          [member]="member"
+          [selfId]="selfId()"
+          [ownerId]="ownerId()"
+          [isHostViewer]="isHostViewer()"
+          [deviceCount]="deviceCountFor(member.id)"
+          [agentCount]="agentCountFor(member.id)"
+          [busy]="busy()"
+          [avatarUrl]="avatarUrlFor(member.id)"
+          (transferHost)="onTransferHost($event)"
+          (removePicture)="onRemovePicture($event)"
+          (removeMember)="onRemoveMember($event)"
+        />
+      }
+    </div>
+  </section>
+
+  <section class="mr-members-tab__group" [attr.aria-label]="rm.agentsSectionLabel">
+    <h3 class="mr-members-tab__heading">
+      <span>{{ rm.agentsHeading }}</span>
+      <span class="mr-tabular">{{ agents().length }}</span>
+    </h3>
+    @if (agents().length === 0) {
+      <p class="mr-members-tab__empty">
+        @if (isDesktopBridge()) {
+          {{ rm.noAgentsLocal }}
+        } @else {
+          <span>{{ rm.noAgentsHosted }}</span>
+          <button
+            type="button"
+            class="mr-members-tab__connect mr-focus-ring"
+            (click)="connectAgent.emit()"
+          >
+            {{ rm.connectAgent }}
+          </button>
+        }
+      </p>
+    } @else {
+      <div class="mr-members-tab__list">
+        @for (agent of agents(); track agent.id) {
+          <mr-agent-row
+            [member]="agent"
+            [self]="selfMember()"
+            [ownerId]="ownerId()"
+            [members]="members()"
+            [reservedNames]="reservedNames()"
+            [tasks]="tasks()"
+            [activity]="activityFor(agent.id)"
+            [now]="now()"
+            [replyAuthors]="replyLinksFor(agent.id)"
+            [managedAgent]="managedFor(agent.id)"
+            [busy]="busy()"
+            [renamingError]="renameErrorFor(agent.id)"
+            [avatarUrl]="avatarUrlFor(agent.id)"
+            (renameAgent)="onRenameAgent($event)"
+            (setPicture)="onSetPicture($event)"
+            (removePicture)="onRemovePicture($event)"
+            (removeAgent)="onRemoveMember($event)"
+            (openTask)="openTask.emit($event)"
+            (showMessage)="showMessage.emit($event)"
+            (openSessions)="openSessions.emit($event)"
+          />
+        }
+      </div>
+    }
+  </section>
+
+  <ng-content select="[localAgents]" />
+</div>
+}

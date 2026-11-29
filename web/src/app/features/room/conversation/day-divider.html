@@ -1,0 +1,7 @@
+<div class="mr-day-divider">
+  @if (isToday()) {
+    <span class="mr-day-divider__pill mr-pill">{{ text().rows.dayToday }}</span>
+  } @else {
+    <time mrTimeAgo [at]="row().at" format="day" class="mr-day-divider__pill mr-pill"></time>
+  }
+</div>

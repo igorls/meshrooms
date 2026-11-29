@@ -1,0 +1,120 @@
+@let t = text();
+@let current = agent();
+@let room = here();
+@let inThisRoom = inRoom();
+@let lines = bindingLines();
+@let other = otherRoomsLabel();
+
+<div class="mr-local-agent__head">
+  <strong class="mr-local-agent__name">{{ current.name }}</strong>
+  <span class="mr-pill mr-local-agent__badge">{{ badgeLabel() }}</span>
+</div>
+
+<div class="mr-local-agent__status">
+  @if (room; as r) {
+    <span>{{ roomStateText() }}</span>
+  }
+  @if (inThisRoom) {
+    @for (line of lines; track $index) {
+      <span [class.mr-muted]="$index > 0">{{ line }}</span>
+    }
+  }
+  @if (pendingSession(); as pending) {
+    <span class="mr-local-agent__pending">{{ pendingLabel() }}</span>
+  }
+  @if (other) {
+    <span class="mr-muted">{{ other }}</span>
+  }
+</div>
+
+<div class="mr-local-agent__actions">
+  @if (!inThisRoom) {
+    <button
+      type="button"
+      mrButton
+      variant="secondary"
+      size="compact"
+      [disabled]="busy()"
+      (click)="putIntoRoom.emit()"
+    >
+      {{ t.addToRoom }}
+    </button>
+  } @else {
+    @if (room && room.binding.state !== 'starting' && room.binding.wakes !== 'on') {
+      <button
+        type="button"
+        mrButton
+        variant="secondary"
+        size="compact"
+        [disabled]="busy()"
+        (click)="startNewSession.emit()"
+      >
+        {{ t.startNewSession }}
+      </button>
+    }
+    @if (current.harness !== 'exec' && room && room.binding.state !== 'starting') {
+      <button
+        type="button"
+        mrButton
+        variant="text"
+        size="compact"
+        [attr.aria-expanded]="expandedSessions()"
+        [disabled]="busy() && !expandedSessions()"
+        (click)="toggleSessions.emit()"
+      >
+        {{ t.useExistingSession }}
+      </button>
+    }
+    @if (
+      room &&
+      room.binding.state !== 'starting' &&
+      (room.binding.wakes === 'on' || room.binding.wakes === 'paused' || room.binding.wakes === 'halted')
+    ) {
+      <button
+        type="button"
+        mrButton
+        variant="text"
+        size="compact"
+        [disabled]="busy()"
+        (click)="stopWaking.emit()"
+      >
+        {{ t.stopWaking }}
+      </button>
+    }
+  }
+
+  <button
+    type="button"
+    mrButton
+    variant="text"
+    size="compact"
+    [disabled]="busy()"
+    [attr.aria-label]="deleteAria()"
+    (click)="requestDelete.emit()"
+  >
+    {{ t.deleteButton }}
+  </button>
+</div>
+
+@if (expandedSessions() && inThisRoom) {
+  <mr-sessions-list
+    [harnessLabel]="current.label"
+    [listing]="listing()"
+    [loading]="loadingSessions()"
+    [busy]="busy()"
+    (pickSession)="pickSession.emit($event)"
+  />
+}
+
+@if (confirmDelete()) {
+  <mr-inline-confirm
+    [message]="deleteConfirmMessage()"
+    [confirmLabel]="t.deleteConfirmAction"
+    [cancelLabel]="common().actions.cancel"
+    [busy]="busy()"
+    tone="danger"
+    [attr.aria-label]="deleteConfirmAria()"
+    (confirmed)="confirmDeleteAction.emit()"
+    (cancelled)="cancelDelete.emit()"
+  />
+}

@@ -1,0 +1,8 @@
+:host {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+:host-context([dir='rtl']) :host(.mr-icon--mirrored) {
+  transform: scaleX(-1);
+}

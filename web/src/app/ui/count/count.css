@@ -1,0 +1,46 @@
+:host {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 20px;
+  block-size: 20px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
+}
+:host(.mr-count--neutral) {
+  background: var(--color-surface-switch);
+  color: var(--color-text-subtle);
+}
+:host(.mr-count--warn) {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+}
+:host(.mr-count--mention)::before {
+  content: '@';
+}
+:host(.mr-count--bump-a) {
+  animation-name: mr-count-bump-a;
+  animation-duration: var(--dur-bump);
+  animation-timing-function: var(--ease-arrive);
+}
+:host(.mr-count--bump-b) {
+  animation-name: mr-count-bump-b;
+  animation-duration: var(--dur-bump);
+  animation-timing-function: var(--ease-arrive);
+}
+@keyframes mr-count-bump-a {
+  0% { transform: scale(0.55); }
+  100% { transform: scale(1); }
+}
+@keyframes mr-count-bump-b {
+  0% { transform: scale(0.55); }
+  100% { transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :host(.mr-count--bump-a),
+  :host(.mr-count--bump-b) { animation: none; }
+}

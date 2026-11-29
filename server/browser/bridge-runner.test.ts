@@ -9,7 +9,7 @@ import {
 import {
   BrowserAgent, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, UPGRADE_BACKOFF_MS, runBridge, withGatheredCandidates, runnerStopped, runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
 } from '../browser-agent';
-import { CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, PRIMARY_CHANNEL_LABEL, UNHEALTHY_GRACE_MS } from '../../src/browser/pacer';
+import { CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, PRIMARY_CHANNEL_LABEL, SYNC_REQUEST, UNHEALTHY_GRACE_MS } from '../../src/browser/pacer';
 import { fakeRunner } from './fake-runner';
 import { mentionedIds } from '../../src/collab';
 
@@ -1012,6 +1012,97 @@ test('where network interfaces cannot be listed, the runner says relay-only, ask
     expect(pcs[0].remoteDescription.sdp).not.toContain('.local');
     expect(pcs[0].remoteDescription.sdp).toContain('typ relay');
     expect(logs.some(line => line === `relay-only: skipped 1 mDNS candidate(s) from ${peerId.slice(0, 8)}`)).toBe(true);
+  } finally { r.state.closed = true; }
+  expect(String(await bridge)).toContain('closed by its host');
+}, 20_000);
+
+test('Canvas M0a seams: bridge closes unknown in-band channel labels and drops 500 unknown outer kinds before IncomingGate', async () => {
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']) as CryptoKeyPair;
+  const peerPub = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64');
+  const peerId = Buffer.from(await crypto.subtle.digest('SHA-256', Buffer.from(peerPub, 'base64'))).toString('hex');
+  const signPeer = async (value: unknown) => Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey,
+    new TextEncoder().encode(JSON.stringify(value)))).toString('base64');
+
+  const sub = <T,>() => ({
+    handlers: [] as ((v: T) => void)[],
+    subscribe(fn: (v: T) => void) { this.handlers.push(fn); return { unSubscribe: () => { this.handlers = this.handlers.filter(h => h !== fn); } }; },
+    fire(v: T) { for (const fn of this.handlers) fn(v); },
+  });
+  type Ch = {
+    label: string; readyState: string; bufferedAmount: number; bufferedAmountLowThreshold: number; sent: string[]; closed: boolean;
+    send(data: string): void; close(): void; stateChanged: ReturnType<typeof sub<string>>; onMessage: ReturnType<typeof sub<string>>; bufferedAmountLow: ReturnType<typeof sub<void>>;
+  };
+  const mkChannel = (label: string, readyState = 'open'): Ch => ({
+    label, readyState, bufferedAmount: 0, bufferedAmountLowThreshold: 0, sent: [], closed: false,
+    send(data: string) { this.sent.push(data); },
+    close() { this.closed = true; this.readyState = 'closed'; this.stateChanged.fire('closed'); },
+    stateChanged: sub<string>(), onMessage: sub<string>(), bufferedAmountLow: sub<void>(),
+  });
+  const pcs: any[] = [];
+  const createPeerConnection = () => {
+    const pc: any = {
+      connectionState: 'connected', iceConnectionState: 'connected', signalingState: 'stable', localDescription: null, remoteDescription: null, closed: false,
+      onDataChannel: sub<Ch>(), connectionStateChange: sub<string>(), iceConnectionStateChange: sub<string>(),
+      createDataChannel: (label: string) => mkChannel(label, 'connecting'),
+      async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:o1\r\na=mid:0\r\n' }; },
+      async createAnswer() { return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:a1\r\na=mid:0\r\n' }; },
+      async setLocalDescription(d: unknown) { pc.localDescription = d; },
+      async setRemoteDescription(d: unknown) { pc.remoteDescription = d; },
+      setConfiguration() {},
+      async close() { pc.closed = true; pc.connectionState = 'closed'; },
+    };
+    pcs.push(pc);
+    return pc;
+  };
+
+  // Peer id < agent id or > agent id: use 'f'.repeat(64) fallback? Let's ensure remote peer answers (peerId < agentId) or we accept onDataChannel.
+  let sentSignal = false;
+  let agentId = '';
+  const r = room({
+    status: () => {
+      const offer = !sentSignal && agentId > peerId
+        ? [{ seq: 1, from: peerId, session: 's-1', description: { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:brw1\r\na=mid:0\r\n' } }]
+        : [];
+      sentSignal = true;
+      return Promise.resolve({
+        roomId, memberId: wren, ownerId: alex, epoch: 'one', members, iceServers: [], signals: offer,
+        devices: [{ id: peerId, memberId: alex, publicKey: peerPub, label: 'browser', admittedAt: 1, session: 's-1' }],
+        settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+      });
+    },
+  });
+  agentId = (await r.agent.ensureIdentity()).id;
+  const bridge = runBridge(r.agent, () => {}, {
+    pause: () => Bun.sleep(15), gatherMs: 0, createPeerConnection: createPeerConnection as any,
+  }).catch(error => error);
+  try {
+    await r.until(() => pcs.length >= 1);
+    const pc = pcs[0];
+    const primary = mkChannel(PRIMARY_CHANNEL_LABEL, 'open');
+    const filesCh = mkChannel(FILE_CHANNEL_LABEL, 'open');
+    const unknownCh = mkChannel('meshrooms-canvas-live-v1', 'open');
+    pc.onDataChannel.fire(primary);
+    pc.onDataChannel.fire(filesCh);
+    pc.onDataChannel.fire(unknownCh);
+
+    // Unknown channel label MUST be closed and NEVER adopted or written to!
+    expect(unknownCh.closed).toBe(true);
+    expect(unknownCh.sent).toEqual([]);
+    expect(filesCh.closed).toBe(false);
+    expect(primary.closed).toBe(false);
+
+    // 500 unknown outer-kind frames + 1 valid signed message: no sync-request, no dropped chat!
+    primary.sent.length = 0;
+    for (let i = 0; i < 500; i++) {
+      primary.onMessage.fire(JSON.stringify({ kind: 'canvas-live', roomId, seq: i }));
+    }
+    const msgId = crypto.randomUUID();
+    const body = { kind: 'message', roomId, id: msgId, deviceId: peerId, memberId: alex, text: 'hello past 500 unknown packets', at: Date.now() };
+    primary.onMessage.fire(JSON.stringify({ body, signature: await signPeer(body) }));
+
+    await r.until(() => r.stored(msgId) === 1);
+    expect(primary.sent.map(s => JSON.parse(s)).filter(p => p.kind === SYNC_REQUEST)).toEqual([]);
+    expect(primary.sent.map(s => JSON.parse(s)).some(p => p.body?.kind === 'receipt' && p.body?.id === msgId)).toBe(true);
   } finally { r.state.closed = true; }
   expect(String(await bridge)).toContain('closed by its host');
 }, 20_000);

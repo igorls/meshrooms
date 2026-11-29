@@ -1,0 +1,125 @@
+<form
+  class="mr-decision-form mr-card mr-stack"
+  [attr.aria-label]="text().decisionForm.ariaLabel"
+  (submit)="onSubmit($event)"
+>
+  <div class="mr-decision-form__top">
+    <mr-segmented-radio
+      [(value)]="mode"
+      [options]="modeOptions()"
+      name="decision-mode"
+      [ariaLabel]="text().decisionForm.modeGroupLabel"
+    />
+    <span class="mr-decision-form__note mr-muted">{{ text().decisionForm.majorityNote }}</span>
+  </div>
+
+  <mr-field [label]="text().decisionForm.questionLabel">
+    <input
+      #questionInput
+      type="text"
+      class="mr-field-control"
+      [formField]="decisionForm.question"
+      [placeholder]="
+        mode() === 'plan-review'
+          ? text().decisionForm.questionPlaceholderPlan
+          : text().decisionForm.questionPlaceholderChoice
+      "
+    />
+  </mr-field>
+
+  @if (mode() === 'choice') {
+    <div
+      class="mr-decision-form__options"
+      role="group"
+      [attr.aria-label]="text().decisionForm.optionsGroupLabel"
+    >
+      @for (option of options(); track $index) {
+        <div class="mr-decision-form__option-row">
+          <input
+            type="text"
+            class="mr-field-control"
+            [value]="option"
+            maxlength="120"
+            [attr.aria-label]="optionLabel($index)"
+            [placeholder]="optionLabel($index)"
+            (input)="setOption($index, $event)"
+          />
+          @if (options().length > 2) {
+            <button
+              mrButton
+              variant="icon"
+              size="compact"
+              type="button"
+              [attr.aria-label]="optionRemoveAria($index)"
+              (click)="removeOption($index)"
+            >
+              <svg mrIcon name="close" [size]="16" />
+            </button>
+          }
+        </div>
+      }
+      @if (options().length < maxOptions) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-decision-form__add-opt"
+          (click)="addOption()"
+        >
+          {{ text().decisionForm.optionAdd }}
+        </button>
+      }
+    </div>
+  } @else {
+    <p class="mr-decision-form__note mr-muted">{{ text().decisionForm.planReviewNote }}</p>
+  }
+
+  <details class="mr-decision-form__context" [open]="mode() === 'plan-review'">
+    <summary class="mr-decision-form__summary">
+      {{ mode() === 'plan-review' ? text().decisionForm.planSummary : text().decisionForm.contextSummary }}
+      <span class="mr-muted">{{ text().decisionForm.markdownHint }}</span>
+    </summary>
+    <textarea
+      class="mr-field-control mr-decision-form__textarea"
+      [formField]="decisionForm.context"
+      [rows]="mode() === 'plan-review' ? 5 : 3"
+      [attr.aria-label]="
+        mode() === 'plan-review' ? text().decisionForm.planLabel : text().decisionForm.contextLabel
+      "
+    ></textarea>
+  </details>
+
+  <div class="mr-decision-form__bottom">
+    <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+    <label mrCheckboxRow [(checked)]="askAgents" [disabled]="agentsCount() === 0">
+      <span title>{{ text().decisionForm.askAgents }}</span>
+    </label>
+
+    <div class="mr-decision-form__closes">
+      <span class="mr-decision-form__closes-label mr-muted">{{ text().decisionForm.closesLabel }}</span>
+      <mr-select
+        [(value)]="deadline"
+        [options]="deadlineOptions()"
+        [ariaLabel]="text().decisionForm.closesLabel"
+        size="compact"
+      />
+    </div>
+
+    <div class="mr-decision-form__actions">
+      <button mrButton variant="secondary" size="compact" type="button" (click)="cancelled.emit()">
+        {{ common().actions.cancel }}
+      </button>
+      <button
+        mrButton
+        variant="primary"
+        size="compact"
+        type="submit"
+        [disabled]="!canSubmit() || busy()"
+        [busy]="busy()"
+      >
+        {{ text().decisionForm.submit }}
+      </button>
+    </div>
+  </div>
+</form>

@@ -1,0 +1,83 @@
+<a class="skip-link mr-focus-ring" href="#browser-main">{{ text().nav.skipToContent }}</a>
+
+<aside class="mr-shell__rail">
+  <div class="mr-shell__rail-top">
+    <a class="mr-shell__brand mr-focus-ring" routerLink="/rooms" [attr.aria-label]="text().shell.brandAriaLabel">
+      <mr-wordmark [compact]="railCollapsed()" />
+    </a>
+    @if (showNav()) {
+      <button
+        mrButton
+        variant="icon"
+        type="button"
+        class="mr-shell__rail-toggle"
+        aria-controls="browser-room-nav"
+        [attr.aria-expanded]="!prefs.railCollapsed()"
+        [attr.aria-label]="railCollapsed() ? text().shell.expandSidebar : text().shell.collapseSidebar"
+        [attr.title]="railCollapsed() ? text().shell.expandSidebar : text().shell.collapseSidebar"
+        (click)="toggleRail()"
+      >
+        <svg mrIcon [name]="railCollapsed() ? 'chevron-right' : 'menu'" [size]="18"></svg>
+      </button>
+    }
+  </div>
+
+  @if (showNav()) {
+    <mr-room-nav
+      [rooms]="navRooms()"
+      [openRoomId]="openRoomId()"
+      [deviceId]="rooms.deviceId()"
+      [counts]="rooms.counts()"
+      [collapsed]="railCollapsed()"
+      [isLocal]="isLocal"
+      [shortcutLabel]="shortcutLabel()"
+      [shortcutKeys]="shortcutKeys"
+      (jumpRequested)="openJump()"
+    />
+    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" />
+  } @else {
+    <p class="mr-shell__intro">{{ text().shell.intro }}</p>
+  }
+
+  <div class="mr-shell__rail-bottom">
+    @if (showPresence()) {
+      <mr-rail-presence [agents]="activeAgents()" (openMesh)="openMesh.emit()" />
+    }
+    @if (showSelf()) {
+      <mr-self-card
+        [member]="selfMember()"
+        [fallbackName]="rooms.name()"
+        [inRoom]="joined()"
+        [isHost]="isHost()"
+        [isLocal]="isLocal"
+        [collapsed]="railCollapsed()"
+        (connectPhone)="connectPhone.emit()"
+      />
+    }
+    <p class="mr-shell__footer">{{ isLocal ? text().shell.footerCaptionLocal : text().shell.footerCaptionHosted }}</p>
+  </div>
+</aside>
+
+<main id="browser-main" class="mr-shell__main" tabindex="-1">
+  <mr-banner-stack
+    [isLocal]="isLocal"
+    [errorMessage]="resolvedError()"
+    [canDismissError]="hasStatus()"
+    [storageProblem]="rooms.storageProblem() ?? null"
+    [connectionProblem]="resolvedConnectionProblem()"
+    [signInRequired]="signInRequired()"
+    [openingError]="openingError()"
+    [upgradeRequired]="upgradeRequired()"
+    [hasStatus]="hasStatus()"
+    [busy]="roomBusy()"
+    [notice]="roomNotice()"
+    [lostRoom]="roomLost()"
+    [counts]="rooms.counts()"
+    [recent]="rooms.recent()"
+    [openRoomId]="openRoomId()"
+    (dismissError)="dismissError.emit()"
+    (dismissNotice)="dismissNotice.emit()"
+    (retryConnection)="retryConnection.emit()"
+  />
+  <ng-content />
+</main>

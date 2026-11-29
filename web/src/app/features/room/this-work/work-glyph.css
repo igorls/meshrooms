@@ -1,0 +1,23 @@
+:host {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* To do: a muted ring. In progress: the amber of working, like the agent strip's working state. */
+:host(.is-todo) {
+  color: var(--color-text-muted);
+}
+
+:host(.is-doing) {
+  color: var(--color-working-ink);
+}
+
+:host(.is-done) {
+  color: var(--color-live);
+}
+
+:host(.is-decision) {
+  color: var(--color-working-ink);
+}

@@ -1,0 +1,9 @@
+:host {
+  display: block;
+}
+
+.mr-history-anchor {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--space-3);
+}

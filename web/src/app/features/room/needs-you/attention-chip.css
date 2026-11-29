@@ -1,0 +1,86 @@
+:host {
+  display: flex;
+  flex: 0 1 auto;
+  min-inline-size: min(168px, 100%);
+}
+
+:host(.is-message) {
+  flex-shrink: 0;
+  max-inline-size: min(280px, 100%);
+}
+
+.mr-attention-chip__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  min-block-size: 34px;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4) var(--space-6);
+  border: 1px solid var(--color-accent-pressed-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-label);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow-tab);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-quick) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-arrive);
+}
+
+.mr-attention-chip__btn:hover {
+  border-color: var(--color-accent-line);
+  box-shadow: var(--shadow-float);
+  transform: translateY(-1px);
+}
+
+.mr-attention-chip__btn:active {
+  transform: none;
+  box-shadow: var(--shadow-tab);
+}
+
+.mr-attention-chip__icon {
+  color: var(--color-accent);
+  flex-shrink: 0;
+}
+
+.mr-attention-chip__text {
+  min-inline-size: 0;
+}
+
+.mr-attention-chip__quote {
+  font-weight: 500;
+}
+
+.mr-attention-chip__suffix {
+  font-size: var(--text-meta);
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+@container conversation (max-width: 600px) {
+  :host {
+    flex-shrink: 0;
+    max-inline-size: min(300px, 78cqi);
+  }
+}
+
+@media (pointer: coarse) {
+  .mr-attention-chip__btn {
+    min-block-size: var(--target-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-attention-chip__btn {
+    transition: none;
+  }
+
+  .mr-attention-chip__btn:hover {
+    transform: none;
+  }
+}

@@ -15,7 +15,7 @@
  */
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
-import { AGY_ALLOWED_TOOLS, WAKE_COMMANDS, launcherPath, nonAgyRoomTools, writeFresh } from './agent-watch';
+import { AGY_ALLOWED_TOOLS, WAKE_COMMANDS, launcherPath, nonAgyRoomTools, wakeCommands, writeFresh } from './agent-watch';
 
 export { AGY_ALLOWED_TOOLS, nonAgyRoomTools };
 
@@ -24,6 +24,8 @@ export type AgyHookPolicy = {
   launcher: string;
   wakeDir: string;
   delimiter?: string;
+  /** Whether Room VFS subcommands are enabled for this wake (opt-in, default `false`). When not `true`, `vfs-*` are denied. */
+  vfsEnabled?: boolean;
 };
 
 export type AgyHookDecision =
@@ -33,8 +35,8 @@ export type AgyHookDecision =
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const DELIMITER_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const WAKE_SUBCOMMANDS = new Set<string>(WAKE_COMMANDS);
-const STDIN_FLAGS = new Set(['--text', '--notes', '--comment', '--question', '--context', '--patch']);
-const PATH_FLAGS = new Set(['--attach', '--out', '--text-file', '--notes-file', '--comment-file', '--question-file', '--context-file', '--plan-file', '--patch-file']);
+const STDIN_FLAGS = new Set(['--text', '--content', '--edits', '--notes', '--comment', '--question', '--context']);
+const PATH_FLAGS = new Set(['--attach', '--out', '--text-file', '--content-file', '--edits-file', '--notes-file', '--comment-file', '--question-file', '--context-file', '--plan-file']);
 const isPathFlag = (flag: string) => PATH_FLAGS.has(flag) || (flag.startsWith('--') && flag.endsWith('-file'));
 
 const deny = (reason: string): AgyHookDecision => ({ decision: 'deny', reason });
@@ -159,7 +161,16 @@ export function checkAgyCommand(commandLine: string, policy: AgyHookPolicy, cwd?
   const [prog, script, subcommand, ...rest] = tokens;
   if (prog !== 'bun' && prog !== 'bun.exe') return { ok: false, reason: 'Only bun running the Meshrooms launcher is allowed.' };
   if (launcherPath(script) !== launcherPath(policy.launcher)) return { ok: false, reason: 'Only the configured Meshrooms launcher path is allowed.' };
-  if (!WAKE_SUBCOMMANDS.has(subcommand)) return { ok: false, reason: `Subcommand '${subcommand}' is not allowed during a wake.` };
+  const vfsOn = policy.vfsEnabled === true;
+  const allowedSubcommands = vfsOn ? WAKE_SUBCOMMANDS : new Set<string>(wakeCommands(false));
+  if (!allowedSubcommands.has(subcommand)) {
+    return {
+      ok: false,
+      reason: !vfsOn && WAKE_SUBCOMMANDS.has(subcommand)
+        ? `Subcommand '${subcommand}' is not allowed when Room VFS is disabled.`
+        : `Subcommand '${subcommand}' is not allowed during a wake.`,
+    };
+  }
 
   if (subcommand === 'help' || subcommand === 'version') {
     if (usedHeredoc || rest.length > 0) return { ok: false, reason: `'${subcommand}' takes no extra arguments during a wake.` };
@@ -285,7 +296,7 @@ function hookShellArg(value: string, platform = process.platform): string {
  */
 export function writeAgyWakeHooks(
   wakeDirPath: string,
-  options: { bun?: string; launcher: string; roomId: string; delimiter?: string; platform?: NodeJS.Platform },
+  options: { bun?: string; launcher: string; roomId: string; delimiter?: string; vfsEnabled?: boolean; platform?: NodeJS.Platform },
 ): string {
   const platform = options.platform ?? process.platform;
   const bun = options.bun ?? process.execPath;
@@ -295,6 +306,7 @@ export function writeAgyWakeHooks(
     '--launcher', launcherPath(options.launcher),
     '--wake-dir', resolve(wakeDirPath),
     ...(options.delimiter ? ['--delimiter', options.delimiter] : []),
+    ...(options.vfsEnabled === true ? ['--vfs'] : ['--no-vfs']),
   ];
   const command = args.map(part => hookShellArg(part, platform)).join(' ');
   const dir = join(wakeDirPath, '.agents');
@@ -327,6 +339,7 @@ export async function runAgyHookCli(values: Record<string, string>, stdin: () =>
       launcher: values['--launcher'] ?? '',
       wakeDir: values['--wake-dir'] ?? '',
       ...(values['--delimiter'] ? { delimiter: values['--delimiter'] } : {}),
+      ...(values['--vfs'] !== undefined ? { vfsEnabled: true } : values['--no-vfs'] !== undefined ? { vfsEnabled: false } : {}),
     };
     const raw = await stdin();
     const parsed = JSON.parse(raw);

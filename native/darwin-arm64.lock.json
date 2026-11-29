@@ -25,8 +25,13 @@
       "wormdb_set",
       "wormdb_get",
       "wormdb_free",
-      "wormdb_delete"
+      "wormdb_delete",
+      "wormdb_get_meta",
+      "wormdb_scan_prefix"
+    ],
+    "optionalSymbols": [
+      "wormdb_checkpoint_sync"
     ]
   },
-  "notes": "macOS arm64 candidate built with std.crypto from the same source commits as the Windows and Linux pins; it links libSystem only. Qualified on macOS 27.3 with bun test ./server/persistence (20 pass, 2 skip, 0 fail). The linker's ad hoc signature is part of the hashed file, and signing it for release changes the hash. A second build from the same inputs produced a different hash, so this pin records the qualified artifact and does not promise bit-identical rebuilding. Does not replace the Windows artifact in wormdb.lock.json or the Linux one in linux-x64.lock.json."
+  "notes": "macOS arm64 candidate built with std.crypto from the same source commits as the Windows and Linux pins; it links libSystem only and exports wormdb_get_meta and wormdb_scan_prefix (wormdb_checkpoint_sync from wormdb PR #103 commit 3a298e2 is optional and probed via probeWormDbCapabilities until all platform pins bump together). Qualified on macOS 27.3 with bun test ./server/persistence (20 pass, 2 skip, 0 fail). The linker's ad hoc signature is part of the hashed file, and signing it for release changes the hash. A second build from the same inputs produced a different hash, so this pin records the qualified artifact and does not promise bit-identical rebuilding. Does not replace the Windows artifact in wormdb.lock.json or the Linux one in linux-x64.lock.json."
 }

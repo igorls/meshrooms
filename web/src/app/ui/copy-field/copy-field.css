@@ -1,0 +1,40 @@
+:host {
+  display: block;
+}
+
+.mr-copy-field__wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1);
+  border: 1px solid var(--color-border-field);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.mr-copy-field__input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  border: 0;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3);
+  font-family: var(--font-mono-ui);
+  font-size: var(--text-label);
+  text-overflow: ellipsis;
+  background: transparent;
+  color: var(--color-text);
+}
+
+.mr-copy-field__input:focus-visible {
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-copy-field__btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 760px) {
+  .mr-copy-field__input {
+    font-size: var(--text-input-phone);
+  }
+}

@@ -1,0 +1,55 @@
+:host {
+  display: block;
+}
+
+.mr-mesh-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin-block: var(--space-4) 0;
+  margin-inline: var(--space-7);
+  padding: 0;
+  list-style: none;
+  color: var(--color-text-subtle);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-mesh-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mr-mesh-legend__swatch {
+  display: inline-block;
+  inline-size: 18px;
+  block-size: 3px;
+  border-radius: var(--radius-label);
+  background: var(--color-path-relay);
+}
+
+.mr-mesh-legend__item.is-direct > .mr-mesh-legend__swatch {
+  background: var(--color-path-direct);
+}
+
+.mr-mesh-legend__item.is-turn > .mr-mesh-legend__swatch {
+  background: var(--color-path-turn);
+}
+
+.mr-mesh-legend__item.is-relay > .mr-mesh-legend__swatch {
+  background: repeating-linear-gradient(90deg, var(--color-path-relay) 0 3px, transparent 3px 6px);
+}
+
+.mr-mesh-legend__item.is-none > .mr-mesh-legend__swatch {
+  background: none;
+  border: 1px solid var(--color-border-control);
+  block-size: 5px;
+}
+
+@media (max-width: 760px) {
+  .mr-mesh-legend {
+    margin-block: var(--space-4) 0;
+    margin-inline: var(--space-6);
+  }
+}

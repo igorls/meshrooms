@@ -1,0 +1,68 @@
+@let t = text();
+<a class="skip-link" href="#main-content">{{ t.nav.skipToContent }}</a>
+
+<main id="main-content" class="mr-shell-placeholder mr-stack">
+  <header class="mr-section-header">
+    <div class="mr-row">
+      <svg mrIcon name="globe" [size]="20" />
+      <h1 class="mr-shell-placeholder__title">{{ t.appName }}</h1>
+    </div>
+    <div class="mr-cluster">
+      <mr-select
+        [options]="localeOptions()"
+        [value]="selectedLocale()"
+        [ariaLabel]="t.locale.label"
+        size="compact"
+        (valueChange)="onLocaleChange($event)"
+      />
+      <mr-select
+        [options]="themeOptions()"
+        [value]="themeStore.choice()"
+        [ariaLabel]="t.theme.label"
+        size="compact"
+        (valueChange)="onThemeChange($event)"
+      />
+      <button
+        mrButton
+        mrMenuTrigger
+        #menuTrigger="mrMenuTrigger"
+        [menu]="actionsMenu()?.ariaMenu"
+        type="button"
+        size="compact"
+      >
+        <svg mrIcon name="menu" [size]="16" />
+        <span>{{ t.actions.menu }}</span>
+      </button>
+      <ng-template
+        cdkConnectedOverlay
+        [cdkConnectedOverlayOrigin]="menuTrigger.origin"
+        [cdkConnectedOverlayOpen]="menuTrigger.expanded()"
+        [cdkConnectedOverlayUsePopover]="'inline'"
+        [cdkConnectedOverlayHasBackdrop]="false"
+        (overlayOutsideClick)="menuTrigger.close()"
+        (detach)="menuTrigger.close()"
+      >
+        <div mrMenu (picked)="onMenuPick($event)">
+          <button mrMenuItem type="button" value="reload">{{ t.actions.reload }}</button>
+          <button mrMenuItem type="button" value="close">{{ t.actions.close }}</button>
+        </div>
+      </ng-template>
+      <button mrButton type="button" variant="primary" size="compact" (click)="openConfirm()">
+        {{ t.actions.confirm }}
+      </button>
+    </div>
+  </header>
+
+  @if (failure.failed()) {
+    <div mrNotice tone="upgrade" live="alert">
+      <span>{{ t.notices.chunkLoadFailed }}</span>
+      <button mrButton actions type="button" variant="primary" size="compact" (click)="reload()">
+        {{ t.actions.reload }}
+      </button>
+    </div>
+  }
+
+  @if (entry && !entry.isLocal) {
+    <p class="mr-muted">{{ t.nav.rooms }}</p>
+  }
+</main>

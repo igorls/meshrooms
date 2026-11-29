@@ -1,0 +1,14 @@
+<p
+  class="mr-connection-line"
+  [class.is-alert]="isAlert()"
+  [class.is-quiet]="!isAlert()"
+  role="status"
+  [attr.title]="label()"
+>
+  <span
+    class="mr-connection-line__dot"
+    [class.is-connected]="isConnected()"
+    aria-hidden="true"
+  ></span>
+  <span class="mr-connection-line__text">{{ label() }}</span>
+</p>

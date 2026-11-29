@@ -1,6 +1,7 @@
 import { TASK_STATUSES, type Task, type TaskStatus } from '../collab';
 import { issueNumberAt } from '../markdown';
 import { validRepository } from './protocol';
+import { domainError } from './errors';
 import { newestPerMember } from './markers';
 
 /**
@@ -84,7 +85,7 @@ export function issueLabel(link: string) {
 }
 /** GitHub's own new-issue page, prefilled; the person submits it with their own account, so Meshrooms holds no token. */
 export function newIssueUrl(repository: string, title: string, body: string) {
-  if (!validRepository(repository)) throw new Error('Link a repository as owner/name first.');
+  if (!validRepository(repository)) throw domainError('board-invalid-repository', 'Link a repository as owner/name first.');
   const query = new URLSearchParams({ title, body });
   return `https://github.com/${repository}/issues/new?${query}`;
 }
@@ -315,14 +316,14 @@ export function mayAddTask(held: TaskBody[], body: TaskBody, cap = MAX_LIVE_TASK
 export function taskBody(input: { roomId: string; deviceId: string; memberId: string; current?: Task; taskId?: string; change: TaskChange; removed?: boolean; repositories?: readonly string[] }): TaskBody {
   const { current, change } = input;
   const title = (change.title ?? current?.title ?? '').trim(), notes = (change.notes ?? current?.notes ?? '').trim();
-  if (!title || title.length > 120) throw new Error('Give the task a title of up to 120 characters.');
-  if (notes.length > 2000) throw new Error('Keep task notes to 2,000 characters.');
+  if (!title || title.length > 120) throw domainError('task-title-invalid', 'Give the task a title of up to 120 characters.');
+  if (notes.length > 2000) throw domainError('task-notes-too-long', 'Keep task notes to 2,000 characters.');
   let issue = change.issue !== undefined ? change.issue : current?.issue ?? null;
   if (change.issue === undefined && !issue && change.title !== undefined && !input.removed) {
     const found = issueFromTitle(title, input.repositories);
     if (found && (!current || found !== issueFromTitle(current.title, input.repositories))) issue = found;
   }
-  if (issue !== null && !validIssueLink(issue)) throw new Error('Link a GitHub issue or pull request, like https://github.com/owner/name/issues/42.');
+  if (issue !== null && !validIssueLink(issue)) throw domainError('task-issue-invalid', 'Link a GitHub issue or pull request, like https://github.com/owner/name/issues/42.');
   return { kind: 'task', roomId: input.roomId, id: crypto.randomUUID(), deviceId: input.deviceId, memberId: input.memberId, at: Date.now(),
     taskId: current?.id ?? input.taskId ?? crypto.randomUUID(), revision: (current?.revision ?? 0) + 1, title, notes,
     status: change.status ?? current?.status ?? 'todo', assigneeId: change.assigneeId !== undefined ? change.assigneeId : current?.assigneeId ?? null,

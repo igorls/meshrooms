@@ -1,0 +1,45 @@
+<button
+  #triggerBtn
+  mrButton
+  mrMenuTrigger
+  #trigger="mrMenuTrigger"
+  variant="icon"
+  size="compact"
+  type="button"
+  class="mr-member-menu__trigger"
+  [menu]="panel()?.ariaMenu"
+  [disabled]="disabled()"
+  [attr.aria-label]="ariaLabel()"
+>
+  <svg mrIcon name="more" [size]="16" [stroke]="2.2" />
+</button>
+
+<ng-template
+  cdkConnectedOverlay
+  [cdkConnectedOverlayOrigin]="trigger.origin"
+  [cdkConnectedOverlayOpen]="trigger.expanded()"
+  [cdkConnectedOverlayPositions]="positions"
+  [cdkConnectedOverlayUsePopover]="'inline'"
+  [cdkConnectedOverlayHasBackdrop]="false"
+  (overlayOutsideClick)="trigger.close()"
+  (detach)="trigger.close()"
+>
+  <div
+    mrMenu
+    class="mr-member-menu__panel"
+    [attr.aria-label]="ariaLabel()"
+    (picked)="onPicked($event)"
+  >
+    @for (action of actions(); track action.id) {
+      <button
+        mrMenuItem
+        type="button"
+        [class.mr-menu-entry--danger]="action.tone === 'danger'"
+        [value]="action.id"
+        [disabled]="!!action.disabled"
+      >
+        {{ action.label }}
+      </button>
+    }
+  </div>
+</ng-template>

@@ -1,0 +1,16 @@
+@for (idx of rowIndices(); track idx) {
+  @if (kind() === 'transcript') {
+    <div class="mr-skeleton__row mr-skeleton__row--transcript">
+      <span class="mr-skeleton__avatar"></span>
+      <div class="mr-skeleton__lines">
+        <span class="mr-skeleton__line mr-skeleton__line--short"></span>
+        <span class="mr-skeleton__line"></span>
+      </div>
+    </div>
+  } @else {
+    <div class="mr-skeleton__row mr-skeleton__row--list">
+      <span class="mr-skeleton__line mr-skeleton__line--short"></span>
+      <span class="mr-skeleton__line"></span>
+    </div>
+  }
+}

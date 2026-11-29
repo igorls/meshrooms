@@ -45,7 +45,7 @@ export async function readPosition(deviceId: string, roomId: string, bodies: Pic
 }
 
 /** Participants in the shape the shared mention helper expects. Members from before agents existed are people. */
-const mentionable = (members: BrowserMember[]) => members.map(m => ({ id: m.id, name: m.name, role: m.role ?? 'human' as const }));
+export const mentionable = (members: BrowserMember[]) => members.map(m => ({ id: m.id, name: m.name, role: m.role ?? 'human' as const }));
 
 /** A message for this member: it @mentions them, or replies to one of their messages. Their own messages never are. */
 export function mentionsMember(body: UnreadBody, memberId: string, participants: ReturnType<typeof mentionable>, authorOf: (messageId: string) => string | undefined) {
@@ -162,26 +162,106 @@ export function tabTitle(roomTitle: string, unread: number, waiting = 0) {
 const COUNT_PREFIX = 'meshrooms:unread:', LOCAL_EVENT = 'meshrooms-counts';
 const countKey = (deviceId: string, roomId: string) => `${COUNT_PREFIX}${deviceId}:${roomId}`;
 function storage(): Storage | undefined { try { return globalThis.localStorage; } catch { return undefined; } }
+
+type PublishedEntry = { json: string; waitingAt?: number; unread: number; mentions: number; hasWaiting: boolean };
+const publishedCache = new WeakMap<Storage, Map<string, PublishedEntry | null>>();
+let storageListenerInstalled = false;
+
+function cacheFor(store: Storage): Map<string, PublishedEntry | null> {
+  let map = publishedCache.get(store);
+  if (!map) {
+    map = new Map();
+    publishedCache.set(store, map);
+  }
+  if (store.length === 0 && map.size > 0) {
+    for (const v of map.values()) {
+      if (v !== null) { map.clear(); break; }
+    }
+  }
+  if (!storageListenerInstalled && typeof addEventListener === 'function') {
+    storageListenerInstalled = true;
+    addEventListener('storage', (event: StorageEvent) => {
+      const current = storage();
+      const currentMap = current ? publishedCache.get(current) : undefined;
+      if (!currentMap) return;
+      if (event.key === null) currentMap.clear();
+      else if (event.key.startsWith(COUNT_PREFIX)) currentMap.delete(event.key);
+    });
+  }
+  return map;
+}
+
 /** Record a room's count, or clear it (`undefined`) when nobody holds the room live any more. */
 export function publishCount(deviceId: string, roomId: string, count: UnreadCount | undefined, now = Date.now()) {
   try {
     const store = storage(); if (!store) return;
+    const cache = cacheFor(store);
     const key = countKey(deviceId, roomId);
     const entry = count && { unread: count.unread, mentions: count.mentions, ...(count.waiting?.length ? { waiting: count.waiting.slice(0, MAX_WAITING) } : {}) };
-    let stored: (UnreadCount & { waitingAt?: number }) | null = null;
-    try { stored = JSON.parse(store.getItem(key) || 'null'); } catch { /* Damaged: replaced below. */ }
-    const same = !!entry && !!stored && JSON.stringify(entry) === JSON.stringify({ unread: stored.unread, mentions: stored.mentions, ...(stored.waiting ? { waiting: stored.waiting } : {}) });
+    const entryJson = entry ? JSON.stringify(entry) : undefined;
+    if (!cache.has(key)) {
+      let stored: (UnreadCount & { waitingAt?: number }) | null = null;
+      const raw = store.getItem(key);
+      if (raw) {
+        try { stored = JSON.parse(raw); } catch { /* Damaged: replaced below. */ }
+      }
+      if (stored && typeof stored === 'object' && Number.isSafeInteger(stored.unread) && Number.isSafeInteger(stored.mentions)) {
+        const normalized = { unread: stored.unread, mentions: stored.mentions, ...(stored.waiting ? { waiting: stored.waiting } : {}) };
+        cache.set(key, {
+          json: JSON.stringify(normalized),
+          waitingAt: typeof stored.waitingAt === 'number' ? stored.waitingAt : undefined,
+          unread: stored.unread,
+          mentions: stored.mentions,
+          hasWaiting: Array.isArray(stored.waiting) && stored.waiting.length > 0,
+        });
+      } else {
+        cache.set(key, raw === null ? null : { json: '', unread: -1, mentions: -1, hasWaiting: false });
+      }
+    }
+    const cached = cache.get(key) ?? null;
+    if (!entry) {
+      if (cached === null) return;
+      store.removeItem(key);
+      cache.set(key, null);
+      dispatchEvent(new Event(LOCAL_EVENT));
+      return;
+    }
+    const same = cached !== null && cached.json === entryJson;
     // Unchanged: written again only to keep a waiting list fresh.
-    if ((same && !(entry.waiting && now - (stored?.waitingAt ?? 0) >= WAITING_REFRESH_MS)) || (!entry && !store.getItem(key))) return;
-    if (entry) store.setItem(key, JSON.stringify(entry.waiting ? { ...entry, waitingAt: now } : entry)); else store.removeItem(key);
+    if (same && !(entry.waiting && now - (cached?.waitingAt ?? 0) >= WAITING_REFRESH_MS)) return;
+    store.setItem(key, entry.waiting ? JSON.stringify({ ...entry, waitingAt: now }) : entryJson!);
+    cache.set(key, {
+      json: entryJson!,
+      waitingAt: entry.waiting ? now : undefined,
+      unread: entry.unread,
+      mentions: entry.mentions,
+      hasWaiting: !!entry.waiting?.length,
+    });
     // Other tabs hear of it through the storage event; this one through its own.
     dispatchEvent(new Event(LOCAL_EVENT));
   } catch { /* Storage unavailable, or a damaged entry that the next write replaces. */ }
 }
 /** This tab stops holding a room (it closes or moves on): whoever holds it next says who is waiting. */
 export function clearWaiting(deviceId: string, roomId: string) {
-  const count = publishedCounts(deviceId)[roomId];
-  if (count?.waiting) publishCount(deviceId, roomId, { unread: count.unread, mentions: count.mentions });
+  try {
+    const store = storage(); if (!store) return;
+    const cache = cacheFor(store);
+    const key = countKey(deviceId, roomId);
+    if (cache.has(key)) {
+      const cached = cache.get(key);
+      if (!cached || !cached.hasWaiting) return;
+      publishCount(deviceId, roomId, { unread: cached.unread, mentions: cached.mentions });
+      return;
+    }
+    const raw = store.getItem(key);
+    if (!raw) { cache.set(key, null); return; }
+    let value: (UnreadCount & { waitingAt?: unknown }) | null = null;
+    try { value = JSON.parse(raw); } catch { return; }
+    if (!value || !Number.isSafeInteger(value.unread) || !Number.isSafeInteger(value.mentions)) return;
+    if (Array.isArray(value.waiting) && value.waiting.length > 0) {
+      publishCount(deviceId, roomId, { unread: value.unread, mentions: value.mentions });
+    }
+  } catch { /* Storage unavailable. */ }
 }
 /** Every published count for this device, by room. */
 export function publishedCounts(deviceId: string, now = Date.now()): Record<string, UnreadCount> {

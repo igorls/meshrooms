@@ -1,0 +1,89 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-invite-dialog {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-invite-dialog.is-tone-person {
+  --tone: var(--color-accent);
+}
+
+.mr-invite-dialog.is-tone-agent {
+  --tone: var(--color-agent);
+}
+
+.mr-invite-dialog.is-tone-phone {
+  --tone: var(--color-phone);
+}
+
+.mr-invite-dialog__titles {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.mr-invite-dialog__sub {
+  margin-block: 0;
+  font-size: var(--text-meta);
+}
+
+.mr-invite-dialog__tabs {
+  padding-inline: var(--space-8);
+  padding-block-end: var(--space-4);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.mr-invite-stage__panel {
+  grid-area: 1 / 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(0);
+  transition-property: transform, opacity;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out);
+}
+
+.mr-invite-stage__panel.is-before {
+  transform: translateX(-28px);
+}
+
+.mr-invite-stage__panel.is-after {
+  transform: translateX(28px);
+}
+
+.mr-invite-stage__panel.is-active {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+.mr-invite-dialog.is-reduced-motion .mr-invite-stage__panel {
+  transition-duration: 0s;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-invite-stage__panel {
+    transition-duration: 0s;
+    transform: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-invite-dialog__tabs {
+    padding-inline: var(--space-6);
+  }
+}

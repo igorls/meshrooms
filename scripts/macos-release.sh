@@ -82,8 +82,20 @@ if [[ "$notarize" -eq 1 ]]; then
   xcrun stapler validate "$app_path"
   spctl --assess --type execute --verbose=4 "$app_path"
 fi
-printf '%s\n' "==> DMG"
 mkdir -p "$ROOT_DIR/.release"
+printf '%s\n' "==> Update archive"
+# What installed apps update from (docs/desktop-updates.md): the signed (and, when notarized, stapled) app as a gzipped
+# tar, which scripts/desktop-update-publish.ts signs with the update key. No AppleDouble or extended-attribute entries:
+# the updater would unpack them into the app.
+update_path="$ROOT_DIR/.release/Meshrooms_${version}_aarch64.app.tar.gz"
+move_aside "$update_path"
+COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$update_path" -C "$(dirname "$app_path")" "$(basename "$app_path")"
+# Listed first, then checked: a pipe into grep -q could end tar early and hide the answer.
+entries="$(tar -tzf "$update_path")"
+if grep -qv '^Meshrooms\.app/' <<<"$entries" || grep -q '/\._' <<<"$entries"; then
+  printf '%s\n' "The update archive holds something besides Meshrooms.app, or AppleDouble files."; exit 1
+fi
+printf '%s\n' "==> DMG"
 move_aside "$dmg_path"
 bun "$source_dir/scripts/package-macos-dmg.ts" --app "$app_path" --out "$dmg_path"
 codesign --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg_path"
@@ -95,4 +107,4 @@ if [[ "$notarize" -eq 1 ]]; then
   spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg_path"
 fi
 printf '%s\n' "==> Done"
-shasum -a 256 "$dmg_path"
+shasum -a 256 "$dmg_path" "$update_path"

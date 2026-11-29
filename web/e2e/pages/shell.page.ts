@@ -1,0 +1,73 @@
+import type { Locator, Page } from '@playwright/test';
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export class ShellPage {
+  constructor(private readonly page: Page) {}
+
+  rail(): Locator {
+    return this.page.locator('aside.mr-shell__rail');
+  }
+
+  host(): Locator {
+    return this.page.locator('mr-rooms-shell');
+  }
+
+  roomNav(): Locator {
+    return this.page.locator('#browser-room-nav');
+  }
+
+  roomLink(title: string): Locator {
+    return this.roomNav().getByRole('link', { name: new RegExp(escapeRegex(title)) });
+  }
+
+  railToggle(): Locator {
+    return this.page.locator('.mr-shell__rail-toggle');
+  }
+
+  mobileRoomsBar(): Locator {
+    return this.page.locator('mr-mobile-rooms-bar');
+  }
+
+  devicesLink(): Locator {
+    return this.roomNav().getByRole('link', { name: /^(Devices|Dispositivos)$/ });
+  }
+
+  mobileDevicesLink(): Locator {
+    return this.mobileRoomsBar().getByRole('link', { name: /^(Devices|Dispositivos)$/ });
+  }
+
+  selfCard(): Locator {
+    return this.page.locator('mr-self-card');
+  }
+
+  preferencesButton(): Locator {
+    return this.selfCard().locator('button[aria-haspopup="dialog"]').last();
+  }
+
+  localeCombobox(): Locator {
+    return this.page.locator('mr-locale-picker').getByRole('combobox').first();
+  }
+
+  themeCombobox(): Locator {
+    return this.page.locator('mr-theme-picker').getByRole('combobox').first();
+  }
+
+  bannerStack(): Locator {
+    return this.page.locator('mr-banner-stack');
+  }
+
+  joinAlertBanner(): Locator {
+    return this.bannerStack().locator('.mr-notice--info');
+  }
+
+  upgradeBanner(): Locator {
+    return this.bannerStack().locator('.mr-notice--upgrade');
+  }
+
+  recoveryBanner(): Locator {
+    return this.bannerStack().locator('.mr-notice--recovery');
+  }
+}

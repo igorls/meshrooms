@@ -1,0 +1,8 @@
+:host {
+  display: inline;
+}
+
+:host(.is-low) {
+  color: var(--color-warn-text);
+  font-weight: 700;
+}

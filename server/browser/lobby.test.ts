@@ -602,6 +602,52 @@ test('agent links are capped per person, and agents leave with their operator', 
   } finally { lobby.close(); }
 });
 
+test('an operator can switch agent apps by creating another invite or replacing their own unused invite for the same name', async () => {
+  let now = Date.now();
+  const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
+  try {
+    const host = await client(lobby, () => now), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    await host.send('settings', room, { guestAgentApproval: false });
+    const sam = await admitPerson(lobby, host, room, 'Sam', () => now);
+    const pat = await admitPerson(lobby, host, room, 'Pat', () => now);
+
+    // Sam creates an invite for Claude Code, does not complete it, then switches to Codex CLI (different name).
+    const { token: claudeToken } = await sam.send('agent-invite', room, { name: 'Claude Code' }) as { token: string };
+    const { token: codexToken } = await sam.send('agent-invite', room, { name: 'Codex CLI' }) as { token: string };
+    expect((await sam.status(room)).agentInvites?.map(i => i.name)).toEqual(['Claude Code', 'Codex CLI']);
+
+    // Sam replaces their own unused invite for the same (folded) name: old token is invalidated, new token works, slot count does not grow.
+    now += 5_000;
+    const { token: replacedToken } = await sam.send('agent-invite', room, { name: 'claude code' }) as { token: string };
+    expect(replacedToken).not.toBe(claudeToken);
+    expect((await sam.status(room)).agentInvites).toEqual([
+      { name: 'Codex CLI', expiresAt: now - 5_000 + 900_000 },
+      { name: 'claude code', expiresAt: now + 900_000 },
+    ]);
+    // Pat still cannot take a name held by Sam's unused invite.
+    await expect(pat.send('agent-invite', room, { name: 'Claude Code' })).rejects.toMatchObject({ status: 409 });
+    // Even with 4 distinct unused invites, Sam can replace one of their own unused invites by name, while a 5th distinct name is still refused.
+    await sam.send('agent-invite', room, { name: 'BentoKit' });
+    await sam.send('agent-invite', room, { name: 'Grok Bot' });
+    await expect(sam.send('agent-invite', room, { name: 'Hermes Agent' })).rejects.toThrow('four unused agent links');
+    const { token: refreshedBento } = await sam.send('agent-invite', room, { name: 'BentoKit' }) as { token: string };
+    expect(refreshedBento).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Old replaced token is rejected; replacement token redeems cleanly.
+    const agent = await client(lobby, () => now);
+    await expect(agent.send('agent-redeem', room, { token: claudeToken, label: 'Node' })).rejects.toMatchObject({ status: 410 });
+    await agent.send('agent-redeem', room, { token: replacedToken, label: 'Node' });
+    expect((await agent.status(room)).memberId).toBeDefined();
+    // Once the agent has joined, even Sam cannot invite that same active name again.
+    await expect(sam.send('agent-invite', room, { name: 'Claude Code' })).rejects.toMatchObject({ status: 409 });
+    // The unrelated Codex CLI invite remains valid.
+    const secondAgent = await client(lobby, () => now);
+    await secondAgent.send('agent-redeem', room, { token: codexToken, label: 'Node 2' });
+    expect((await secondAgent.status(room)).memberId).toBeDefined();
+  } finally { lobby.close(); }
+});
+
 test('the agent explainer and bridge are served per room, naming the room by id (never its title), without a same-origin bundle hash', async () => {
   const lobby = new BrowserLobby(':memory:', { origin });
   const dir = testDirectory('agent-explainer');
@@ -713,15 +759,15 @@ test('the host controls room settings, and can require approval for guests’ ag
     const host = await client(lobby), room = crypto.randomUUID();
     await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
     const sam = await admitPerson(lobby, host, room, 'Sam');
-    // SEC-12: new rooms approve guests' agents by default.
-    expect((await sam.status(room)).settings).toEqual({ floor: 'humans-first', agentAssignmentsWake: false, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false });
+    // SEC-12: new rooms approve guests' agents by default; D10: new rooms start on people-and-agents floor.
+    expect((await sam.status(room)).settings).toEqual({ floor: 'people-and-agents', agentAssignmentsWake: false, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false });
     await expect(sam.send('settings', room, { floor: 'open' })).rejects.toThrow('Only the host');
     await expect(host.send('settings', room, { floor: 'loud' })).rejects.toThrow('who wakes agents');
     await expect(host.send('settings', room, { guestAgentApproval: 'yes' })).rejects.toThrow('on or off');
     await host.send('settings', room, { guestAgentApproval: false, agentAssignmentsWake: true });
-    expect((await sam.status(room)).settings).toEqual({ floor: 'humans-first', agentAssignmentsWake: true, guestAgentApproval: false, hostApprovesDevices: false, historyForNewcomers: false });
+    expect((await sam.status(room)).settings).toEqual({ floor: 'people-and-agents', agentAssignmentsWake: true, guestAgentApproval: false, hostApprovesDevices: false, historyForNewcomers: false });
     await host.send('settings', room, { guestAgentApproval: true });
-    expect((await sam.status(room)).settings).toEqual({ floor: 'humans-first', agentAssignmentsWake: true, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false });
+    expect((await sam.status(room)).settings).toEqual({ floor: 'people-and-agents', agentAssignmentsWake: true, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false });
 
     // A guest's agent waits for the host; the host's own agent joins right away.
     const samAgent = await client(lobby), hostAgent = await client(lobby), orphan = await client(lobby);

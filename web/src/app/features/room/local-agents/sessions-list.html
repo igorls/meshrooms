@@ -1,0 +1,42 @@
+@let t = text();
+@let current = listing();
+
+<div class="mr-sessions-list" role="group" [attr.aria-label]="groupLabel()">
+  @if (loading() && !current) {
+    <p class="mr-sessions-list__note mr-muted">{{ readingLabel() }}</p>
+  } @else if (current && !current.sessionsAvailable) {
+    <p class="mr-sessions-list__note mr-muted">{{ unavailableLabel() }}</p>
+  } @else if (current && current.sessions.length === 0) {
+    <p class="mr-sessions-list__note mr-muted">{{ emptyLabel() }}</p>
+  } @else if (current) {
+    <p class="mr-sessions-list__note mr-muted">{{ t.sessionsApprovalNote }}</p>
+    <ul class="mr-sessions-list__items">
+      @for (session of current.sessions; track session.id) {
+        <li class="mr-sessions-list__item">
+          <div class="mr-sessions-list__meta">
+            <span class="mr-sessions-list__title mr-truncate">
+              {{ session.title || t.untitledSession }}
+            </span>
+            @if (metaLine(session); as meta) {
+              <small class="mr-muted mr-truncate">{{ meta }}</small>
+            }
+          </div>
+          <button
+            type="button"
+            mrButton
+            variant="text"
+            size="compact"
+            [disabled]="busy()"
+            [attr.aria-label]="useAria(session)"
+            (click)="pickSession.emit(session)"
+          >
+            {{ t.useSessionButton }}
+          </button>
+        </li>
+      }
+    </ul>
+    @if (current.truncated) {
+      <p class="mr-sessions-list__note mr-muted">{{ truncatedLabel() }}</p>
+    }
+  }
+</div>

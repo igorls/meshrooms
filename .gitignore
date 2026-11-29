@@ -36,3 +36,9 @@ packages/meshrooms/ui/
 .claude/
 .playwright-mcp/
 motion/
+
+# Angular workspace (web/) and UI license staging
+.angular/
+web/node_modules/
+web/dist/
+dist-licenses/
