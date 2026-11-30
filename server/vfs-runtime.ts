@@ -66,13 +66,18 @@ import {
   type VfsChangesReplyData,
   type VfsDeleteReplyData,
   type VfsDiffReplyData,
+  type VfsDocReplyData,
   type VfsHistoryReplyData,
   type VfsListReplyData,
   type VfsMutationOp,
   type VfsMutationRpc,
   type VfsPatchReplyData,
   type VfsReadReplyData,
+  type VfsRemoveReplyData,
+  type VfsRestoreReplyData,
   type VfsRevertReplyData,
+  type VfsStateReplyData,
+  type VfsUpsertReplyData,
   type VfsRpcErrorReply,
   type VfsRpcOp,
   type VfsRpcReply,
@@ -692,9 +697,10 @@ function buildBoundedUnifiedDiff(
 
 /** Deterministic SHA-256 fingerprint over the logical operation, target, and payload (F2). */
 async function computeMutationFingerprint(req: VfsMutationRpc): Promise<string> {
-  const targetKind = req.targetKind ?? 'path';
+  const givenKind = 'targetKind' in req ? req.targetKind : undefined;
+  const targetKind = givenKind ?? 'path';
   let normalizedTarget = req.nodeIdOrPath;
-  if (targetKind === 'nodeId' || (req.targetKind === undefined && VFS_RPC_UUID_RE.test(req.nodeIdOrPath.toLowerCase()))) {
+  if (targetKind === 'nodeId' || (givenKind === undefined && VFS_RPC_UUID_RE.test(req.nodeIdOrPath.toLowerCase()))) {
     normalizedTarget = req.nodeIdOrPath.toLowerCase();
   } else {
     try {
@@ -743,6 +749,26 @@ async function computeMutationFingerprint(req: VfsMutationRpc): Promise<string> 
         targetKind,
         target: normalizedTarget,
         baseRev: req.baseRev,
+        summary: req.summary ?? null,
+      };
+      break;
+    case 'vfs-upsert':
+      payload = {
+        op: req.op,
+        targetKind,
+        target: normalizedTarget,
+        baseRev: req.baseRev ?? null,
+        createOnly: req.createOnly === true,
+        contentSha256: await sha256Hex(utf8Bytes(req.content)),
+        summary: req.summary ?? null,
+      };
+      break;
+    case 'vfs-remove':
+    case 'vfs-restore':
+      payload = {
+        op: req.op,
+        targetKind,
+        target: normalizedTarget,
         summary: req.summary ?? null,
       };
       break;
@@ -1321,6 +1347,17 @@ export async function openBridgeVfsRuntime(
           return { ok: true, id: req.id, op: req.op, status: 200, data };
         }
 
+        case 'vfs-state': {
+          await flushChangeFeedPersist();
+          const data: VfsStateReplyData = { roomId: options.roomId, epoch: engine.keyring.activeEpoch, cursor: persistentCursor };
+          return { ok: true, id: req.id, op: req.op, status: 200, data };
+        }
+
+        case 'vfs-doc': {
+          const data: VfsDocReplyData = engine.readDoc(req.nodeIdOrPath, req.rev !== undefined ? { rev: req.rev } : undefined);
+          return { ok: true, id: req.id, op: req.op, status: 200, data };
+        }
+
         case 'vfs-changes': {
           await flushChangeFeedPersist();
           const afterCursor = req.afterCursor ?? 0;
@@ -1703,6 +1740,46 @@ export async function openBridgeVfsRuntime(
           }
           const { outbound: _outbound, ...rest } = result;
           const data: VfsDeleteReplyData = rest;
+          if (!result.replayed && mutationFingerprint) {
+            await saveRuntimeReceipt(actorMemberId, req.id, req.op, mutationFingerprint, data);
+          }
+          return { ok: true, id: req.id, op: req.op, status: 200, data };
+        }
+
+        // The desktop page's changes: the engine calls a browser's Documents panel makes (vfs-browser.ts), with
+        // its rules (only live documents take a write; `baseRev` only when given), not the CLI's stricter ones.
+        case 'vfs-upsert':
+        case 'vfs-remove':
+        case 'vfs-restore': {
+          // The person's own page only: an agent's outbox is writable from its harness, and these ops skip the CLI's
+          // base-revision rule, which agents keep.
+          if (actorRole !== 'human') {
+            return {
+              ok: false,
+              id: req.id,
+              op: req.op,
+              status: 403,
+              code: 'VFS_UNAUTHORIZED',
+              error: `${req.op} is for a person's own page; agents use vfs-write, vfs-delete and vfs-revert.`,
+            };
+          }
+          const common = { nodeIdOrPath: req.nodeIdOrPath, requestId: req.id, message: req.summary, actorMemberId, actorRole };
+          const result = req.op === 'vfs-upsert'
+            ? await engine.upsertDoc({
+              ...common,
+              content: req.content,
+              ...(req.createOnly !== undefined ? { createOnly: req.createOnly } : {}),
+              ...(req.baseRev !== undefined ? { baseRev: req.baseRev } : {}),
+            })
+            : req.op === 'vfs-remove' ? await engine.deleteDoc(common) : await engine.restoreDoc(common);
+          if (result.outbound.length > 0) {
+            await ctx.broadcast(result.outbound);
+          }
+          if (!result.replayed) {
+            ctx.onVfsChange?.(req.op, result.nodeId);
+          }
+          const { outbound: _outbound, ...rest } = result;
+          const data: VfsUpsertReplyData | VfsRemoveReplyData | VfsRestoreReplyData = rest;
           if (!result.replayed && mutationFingerprint) {
             await saveRuntimeReceipt(actorMemberId, req.id, req.op, mutationFingerprint, data);
           }

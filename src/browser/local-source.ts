@@ -4,7 +4,8 @@
  * for its one-time ticket, kept in sessionStorage (this origin's, port included) and sent as a bearer token. No cookie,
  * no key here: the person device signs, connects, stores and keeps presence, with or without this page.
  *
- * What changes reaches the page through the API's events long poll; the open room is then read again (its view).
+ * What changes reaches the page through the API's events long poll; the open room is then read again (its view). The
+ * room's shared documents are the person device's too (local-room-vfs.ts): a `vfs` event reads what changed in them.
  */
 import { foldBoard, type TaskBody } from './board';
 import { domainError, type DomainErrorCode } from './errors';
@@ -19,6 +20,7 @@ import type { RecentRoom } from './background';
 import type { UnreadCount, Waiting } from './unread';
 import type { BrowserDevice, RoomStatus } from './protocol';
 import type { HarnessScan, LocalAgent, LocalAgents, MessageNotificationLevel, RoomAction, RoomEvents, RoomNotifications, RoomSession, RoomSource, SessionListing } from './source';
+import { localRoomVfs } from './local-room-vfs';
 
 const TOKEN_KEY = 'meshrooms:local-session';
 const SIGN_IN = 'Open Meshrooms and choose Open your rooms to sign in again. Keep this tab open if you have an unsent draft.';
@@ -30,7 +32,7 @@ type View = {
   memberId: string | null; status: PersonStatus | null; messages: SavedMessage[]; deleted: string[]; more: boolean; taskOps: TaskBody[]; decisionOps: (DecisionBody | VoteBody)[];
   reactions: ReactionChip[]; retractOps?: RetractBody[]; files: Record<string, { held: boolean; transfer?: FileView['transfer'] }>; read: { id?: string; at: number };
 };
-type LocalEvent = { type: 'message' | 'members' | 'room'; roomId: string } | { type: 'rooms'; roomIds: string[] };
+type LocalEvent = { type: 'message' | 'members' | 'room' | 'vfs'; roomId: string } | { type: 'rooms'; roomIds: string[] };
 export type ApiFailure = Error & { status?: number };
 
 function storedToken() { try { return sessionStorage.getItem(TOKEN_KEY) ?? undefined; } catch { return undefined; } }
@@ -220,6 +222,7 @@ export class LocalSource implements RoomSource {
     // Any room's change can change its badge: the list is read again, at most every 300 ms.
     // While hidden, defer non-message/room-list ticks until the tab is visible again.
     const stop = this.subscribe((list, reset) => {
+      if (!reset && list.every(e => e.type === 'vfs')) return;
       const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms');
       if (!urgent && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         dirtyWhileHidden = true;
@@ -431,12 +434,14 @@ export class LocalSource implements RoomSource {
       }
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    const vfs = localRoomVfs(roomId, (path, init) => this.call(path, init));
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
       clearTimeout(timer);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       stopEvents();
+      vfs.dispose();
       revokeAllFiles();
       this.revokeRoomAvatars(roomId);
       resolveDone();
@@ -507,11 +512,14 @@ export class LocalSource implements RoomSource {
         return more;
       },
       hasOlder: () => more,
+      vfs,
       stop: cleanup,
     };
     events.ready(session);
     stopEvents = this.subscribe((list, reset) => {
-      if (!(reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId)))) return;
+      // The documents are read on their own: their change is no reason to read the room's view again.
+      if (reset || list.some(e => e.type === 'vfs' && e.roomId === roomId)) vfs.refresh(reset);
+      if (!(reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId && e.type !== 'vfs')))) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         dirtyWhileHidden = true;
       } else {

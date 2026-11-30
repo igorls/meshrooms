@@ -21,7 +21,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
+      - run: bun run web:install
       - run: bun run check
       - run: bun run test:source
       - run: bun run build
@@ -84,98 +89,36 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
+      - run: bun run web:install
       - run: bun run check
       - run: bun run test:source
       - run: bun run build
       - run: bun run build:agent
       - name: Install Chromium
+        working-directory: web
         run: bunx playwright install --with-deps chromium
-      - name: Browser room smoke (loopback coordinator on 14330)
+      # The browser rooms, background rooms, local page, local agents, desktop pairing, phone pairing and history
+      # checks: the web app's Playwright specs, on the `e2e` build, desktop and mobile (they start their own
+      # coordinators and daemons).
+      - name: Web app checks
         run: |
-          mkdir -p .impeccable/review
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14330 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14330/api/lobby/health && break; sleep 0.5; done
-          node scripts/browser-room-smoke.mjs
-      # Its own coordinator, so the two checks never share one address's rate limit window.
-      - name: Background rooms smoke (loopback coordinator on 14331)
+          bun run web:check
+          bun run web:test
+      - name: Web app end-to-end (Chromium desktop and mobile)
         run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14331 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-background.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14331/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14331 node scripts/browser-background-smoke.mjs
-      # The desktop's local UI: a person device (the daemon, from this checkout, in a scratch home) joins a room a
-      # browser hosts, and the page it serves on 127.0.0.1 sends, reacts, adds a task and admits a guest.
-      - name: Local UI smoke (loopback coordinator on 14332)
-        run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14332 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-local.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14332/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14332 node scripts/local-ui-smoke.mjs
-      # The same, from the npm package as a release runs it: `daemon start` installs the bundle and its UI into the
-      # scratch ~/.meshrooms/bin, and the daemon serves the UI it verified against the bundle's hashes.
-      - name: Local UI smoke from the bridge package (loopback coordinator on 14333)
-        run: |
-          bun run build:bridge
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14333 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-release.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14333/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_SMOKE_BRIDGE=packages/meshrooms MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14333 node scripts/local-ui-smoke.mjs
-      # Agents and sessions from the local page: the daemon (with the app's approval routes) makes an agent, puts it into
-      # a room, starts and binds a session, and the agent replies to a mention. The harnesses are the smoke's own fakes.
-      - name: Local agents smoke (loopback coordinator on 14334)
-        run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14334 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-agents.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14334/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14334 node scripts/local-agents-smoke.mjs
-      # Pairing the hosted browser with this machine's person device. The app's side is `person pair`, as its window
-      # runs it, so no desktop app is needed. Three rooms: its own coordinator keeps it under the create-room limit.
-      - name: Pairing smoke (loopback coordinator on 14335)
-        run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14335 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-pairing.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14335/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14335 node scripts/pairing-smoke.mjs
-      # "Connect your phone": the invite dialog's QR and typed code, key-bound words, "Not my phone", and a phone that
-      # becomes a device of the same person in every room. Two browser profiles, one an iPhone.
-      - name: Phone pairing smoke (loopback coordinator on 14339)
-        run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14339 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-phone.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14339/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14339 node scripts/phone-pairing-smoke.mjs
-      # History after pairing: a newly paired person device shows the earlier messages of the rooms it joined, and a
-      # newcomer with history for newcomers off sees none of them.
-      - name: History after pairing smoke (loopback coordinator on 14340)
-        run: |
-          data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14340 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-history.log 2>&1 &
-          coordinator=$!
-          trap 'kill "$coordinator" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14340/api/lobby/health && break; sleep 0.5; done
-          MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14340 node scripts/history-pairing-smoke.mjs
+          bun run --cwd web build:e2e
+          bun run e2e --project=chromium-desktop --project=chromium-mobile
       - name: Upload smoke evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-smoke-linux
-          path: .impeccable/review
+          name: web-e2e-linux
+          path: web/test-results
           retention-days: 7
       - name: Deploy and probe scripts
         run: |
@@ -222,7 +165,12 @@ jobs:
       - name: Run desktop Rust tests
         working-directory: desktop/src-tauri
         run: cargo test --locked
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
+      - run: bun run web:install
       - run: bun run build
       - run: bun run build:agent
       - run: bun run build:bridge
@@ -290,7 +238,12 @@ jobs:
       - name: Run desktop Rust tests
         working-directory: desktop/src-tauri
         run: cargo test --locked -- --include-ignored
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
+      - run: bun run web:install
       - name: Bundle the bridge
         run: bun run desktop:bridge
       - name: Build the installer

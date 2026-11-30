@@ -20,6 +20,7 @@
   /* Borders */
   --color-border: #e2e7ee;
   --color-border-field: #b8c3d1;
+  --color-border-field-hover: #8b98aa;
   --color-border-control: #cdd5df;
   --color-border-popover: #c7d1de;
 
@@ -206,6 +207,11 @@
   --focus-ring-width: 3px;
   --focus-ring-offset: 3px;
   --focus-ring-inset: 2px;
+  /* A text field's focus: a soft accent halo hugging its border, instead of a detached outline. */
+  --field-halo-width: 3px;
+  --field-halo-mix: 16%;
+  --field-halo: 0 0 0 var(--field-halo-width) color-mix(in srgb, var(--color-accent) var(--field-halo-mix), transparent);
+  --field-halo-invalid: 0 0 0 var(--field-halo-width) color-mix(in srgb, var(--color-error-text) var(--field-halo-mix), transparent);
 
   /* Layers */
   --z-skip: 30;
@@ -248,6 +254,8 @@
 
     --color-border: #223146;
     --color-border-field: #3c4f69;
+    --color-border-field-hover: #5a7090;
+    --field-halo-mix: 36%;
     --color-border-control: #2b3c54;
     --color-border-popover: #3d516c;
 
@@ -351,6 +359,8 @@
 
   --color-border: #223146;
   --color-border-field: #3c4f69;
+  --color-border-field-hover: #5a7090;
+  --field-halo-mix: 36%;
   --color-border-control: #2b3c54;
   --color-border-popover: #3d516c;
 

@@ -101,6 +101,7 @@
       [addingToApp]="desktopAdd.adding() === id()"
       (inviteRequested)="openInvite($event)"
       (meshRequested)="openMesh()"
+      (findRequested)="findTick.set(findTick() + 1)"
       (addToApp)="addToApp()"
       (desktopApp)="openDesktopApp()"
     />
@@ -159,6 +160,7 @@
           <mr-conversation
             [roomId]="id()"
             [jumpLatestTick]="jumpLatestTick()"
+            [findTick]="findTick()"
             [jumpToKeyRequest]="jumpToKeyRequest()"
             (replyRequested)="onReplyRequested($event)"
             (openTaskRequested)="openTask($event)"

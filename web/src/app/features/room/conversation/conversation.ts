@@ -86,6 +86,8 @@ export class Conversation {
 
   readonly roomId = input.required<string>();
   readonly jumpLatestTick = input<number>(0);
+  /** Opens Find: picked from the phone's room actions menu, where the Find button over the transcript is not shown. */
+  readonly findTick = input<number>(0);
   readonly jumpToKeyRequest = input<{ readonly seq: number; readonly key: string } | null>(null);
 
   readonly replyRequested = output<string>();
@@ -106,6 +108,14 @@ export class Conversation {
       if (tick > 0) {
         untracked(() => {
           void this.jumpToLatest();
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.findTick() > 0) {
+        untracked(() => {
+          if (this.roomStore.admitted()) this.openFind();
         });
       }
     });

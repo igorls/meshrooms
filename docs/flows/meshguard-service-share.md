@@ -8,8 +8,8 @@ Date: 2026-09-25
 ## Goal
 
 An operator on a native Meshrooms node can share **one** localhost TCP port with
-the paired peer so the other machine can open a frontend preview (prefer
-`vite preview` or a static build). Sharing stays **outside** the browser site.
+the paired peer so the other machine can open a frontend preview (prefer a
+static build or a production preview server). Sharing stays **outside** the browser site.
 The room shows who is sharing, which port, and how to reach it, with an explicit
 stop and an expiry.
 
@@ -41,8 +41,9 @@ peer can reach the shared port on this node's mesh IP.
    `127.0.0.1` is unreachable over WireGuard; binding to `0.0.0.0` would expose
    the port on LAN interfaces outside MeshGuard's per-peer rule. Do not treat
    `0.0.0.0` as acceptable without a separate OS firewall guarantee.
-4. Prefer `vite preview` / static builds. Raw Vite dev servers expose `/@fs/` and
-   similar paths; a share is filesystem access unless the operator accepts that.
+4. Prefer static builds or production preview servers. Raw development servers can
+   expose source and filesystem paths; a share is filesystem access unless the operator
+   accepts that.
 
 ## Product rules
 
@@ -108,8 +109,8 @@ Do not claim the port is closed while status is `pending-disable`.
   share/stop does not restart the daemon.
 - Authenticated share announce/stop events on the Meshrooms peer bridge (new
   packet kinds, verified like file-ack).
-- Binding helper: optional wrapper that runs `vite preview --host <mesh-ip>`
-  (mesh IP only).
+- Binding helper: optional wrapper that starts a preview server with
+  `--host <mesh-ip>` (mesh IP only).
 - Multi-port or multi-peer shares.
 - Browser-room agent-to-agent TCP tunnel (separate design).
 
@@ -126,5 +127,5 @@ Do not claim the port is closed while status is `pending-disable`.
    hand-written allows the operator made are still present. Cross-node stop
    announce is a follow-up (see above), not required of this slice.
 5. Docs state the restart limitation (including lag after stop) and the
-   `vite preview` recommendation.
+   static-build / preview-server recommendation.
 6. No change to the browser site origin or to browser-room signaling.

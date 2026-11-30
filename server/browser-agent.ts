@@ -92,6 +92,7 @@ import {
   isVfsRpcOutboxItem,
   parseVfsOutboxItem,
   sweepStaleVfsRpcReplies,
+  isVfsMutationOp,
   vfsDisabledReply,
   writeVfsRpcMutation,
   writeVfsRpcQuery,
@@ -372,6 +373,16 @@ export const ADMISSION_FILE = 'admission.json';
  * device's presence over.
  */
 export const PERSON_STATUS_FILE = 'status.json';
+/**
+ * Rewritten by a person device's runner when its room documents change (a change of its own or a peer's, a new key
+ * epoch) and when it opens them: the active epoch and a count, nothing of the documents. The local API's events feed
+ * (server/local-api.ts) watches it, so the desktop page reads the changes (`vfs-changes`) only when there are some.
+ */
+export const VFS_CHANGED_FILE = 'vfs-changed.json';
+/** How long VFS_CHANGED_FILE waits for more changes before it is written. */
+export const VFS_CHANGED_COALESCE_MS = 100;
+/** The longest VFS_CHANGED_FILE waits while changes keep coming. */
+export const VFS_CHANGED_MAX_WAIT_MS = 1_000;
 export type PersonStatus = Omit<RoomStatus, 'signals' | 'iceServers' | 'devices'> & {
   devices?: (BrowserDevice & { online: boolean })[]; connected: string[]; activity: Record<string, ActivityRecord> };
 /** The status a person device's runner keeps for the local API (see PERSON_STATUS_FILE). */
@@ -1379,6 +1390,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let vfsEngine: VfsRoomEngine | undefined = options.vfs;
   let ownedVfsRuntime: BridgeVfsRuntime | undefined;
   let openingVfsRuntime: Promise<void> | undefined;
+  /** Stops a person device's VFS_CHANGED_FILE marks (set while its runtime is open). */
+  let unwatchVfsChanges: (() => void) | undefined;
   let vfsOpenFailures = 0;
   let vfsNextOpenAttemptAt = 0;
   let vfsOpenError: string | undefined;
@@ -2990,6 +3003,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const rt = ownedVfsRuntime;
       ownedVfsRuntime = undefined;
       vfsEngine = undefined;
+      unwatchVfsChanges?.();
+      unwatchVfsChanges = undefined;
       let closeTimer: ReturnType<typeof setTimeout> | undefined;
       let closeTimedOut = false;
       try {
@@ -3126,6 +3141,25 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         });
         ownedVfsRuntime = rt;
         vfsEngine = rt.engine;
+        if (agent.person) {
+          // One write for a burst of changes (a peer's sync brings many), shortly after its last one, and at least
+          // once a second while a long burst goes on.
+          let changes = 0, timer: ReturnType<typeof setTimeout> | undefined, burstSince: number | undefined;
+          const mark = () => {
+            timer = undefined;
+            burstSince = undefined;
+            try { replaceFile(join(agent.dir, VFS_CHANGED_FILE), JSON.stringify({ epoch: rt.engine.keyring.activeEpoch, changes: ++changes })); }
+            catch (error) { log(`vfs changed marker: ${error instanceof Error ? error.message : String(error)}`); }
+          };
+          const unsubscribe = rt.engine.onChange(() => {
+            burstSince ??= Date.now();
+            clearTimeout(timer);
+            timer = setTimeout(mark, Math.max(0, Math.min(VFS_CHANGED_COALESCE_MS, burstSince + VFS_CHANGED_MAX_WAIT_MS - Date.now())));
+            timer.unref?.();
+          });
+          unwatchVfsChanges = () => { unsubscribe(); clearTimeout(timer); timer = undefined; };
+          mark();
+        }
         vfsOpenFailures = 0;
         vfsNextOpenAttemptAt = 0;
         vfsOpenError = undefined;
@@ -4168,7 +4202,7 @@ export async function vfsRpcCall<T = unknown>(
   }
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? VFS_RPC_DEFAULT_TIMEOUT_MS;
-  const isMutation = request.op === 'vfs-write' || request.op === 'vfs-patch' || request.op === 'vfs-revert' || request.op === 'vfs-delete';
+  const isMutation = isVfsMutationOp(request.op);
   const mutationTtlMs = options.mutationTtlMs ?? Math.min(Math.max(timeoutMs + 10_000, VFS_RPC_MIN_MUTATION_TTL_MS), VFS_RPC_MAX_MUTATION_TTL_MS);
   const handle = isMutation
     ? writeVfsRpcMutation(agent.dir, request as VfsMutationRpcInput, { ttlMs: mutationTtlMs })

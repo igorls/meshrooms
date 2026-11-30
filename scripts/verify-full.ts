@@ -2,7 +2,7 @@
  * `bun run verify:full`: the milestone-exit gate (internal/docs/design/angular-rewrite/05-testing.md §6).
  *
  * Runs, in order and stopping at the first failure:
- *   verify (check, test:source, build), verify:react, web check, the gzip size gate on the shaped
+ *   verify (check, test:source, build), web check, the gzip size gate on the shaped
  *   production build, the web unit and browser suites, then the Playwright gate on the `e2e` build:
  *   every functional project, the 34-row parity check, pt-BR, and the perf project; and finally the
  *   public-export scan.
@@ -26,7 +26,6 @@ const steps: Step[] = [
   { name: 'check', cmd: [bun, 'run', 'check'] },
   { name: 'test:source', cmd: [bun, 'run', 'test:source'] },
   { name: 'build', cmd: [bun, 'run', 'build'] },
-  { name: 'verify:react', cmd: [bun, 'run', 'verify:react'] },
   { name: 'web check', cmd: [bun, 'run', 'check'], cwd: web },
   { name: 'web build:shaped', cmd: [bun, 'run', 'build:shaped'], cwd: web },
   { name: 'size-report', cmd: [bun, 'tools/size-report.ts'], cwd: web },
@@ -37,8 +36,7 @@ const steps: Step[] = [
 if (!args.has('--skip-e2e')) {
   const playwright = [bun, 'run', 'e2e'];
   steps.push(
-    // The functional and perf projects run against the `e2e` configuration (MR_PERF_HOOKS); React's `dist/` is
-    // already built above for the compat specs.
+    // The functional and perf projects run against the `e2e` configuration (MR_PERF_HOOKS).
     { name: 'web build:e2e', cmd: [bun, 'run', 'build:e2e'], cwd: web },
     {
       name: 'e2e functional',

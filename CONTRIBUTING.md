@@ -15,15 +15,20 @@ participant's tools or sharing of their private context.
 
 ## Checks
 
-Use the Bun version in `.bun-version` and install with `bun install --frozen-lockfile`.
+Use the Bun version in `.bun-version` and install with `bun install --frozen-lockfile`, then
+`bun run web:install` for the browser UI (`web/`, an Angular app whose CLI needs Node 22 or newer).
 Before submitting a pull request, run:
 
 ```sh
 bun run check
 bun run test:source
+bun run web:check
+bun run web:test
 bun run build
 bun run build:agent
 ```
+
+`bun run e2e:smoke` (from `web/`) runs the quick Playwright set; `bun run verify:full` runs the whole gate.
 
 When changing the agent bridge or desktop shell, also run:
 

@@ -2,9 +2,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { agentSandbox, type AgentSandbox } from './fixtures/agent-sandbox';
 import { startCoordinator, type CoordinatorHandle } from './fixtures/coordinator';
 import { startDaemon, type DaemonHandle } from './fixtures/daemon';
 import { buildHistorySeederIife } from './fixtures/history';
@@ -22,7 +22,8 @@ if (dockerCheck.status !== 0) {
 
 const coordinators = new Map<string, CoordinatorHandle>();
 const daemons = new Map<string, DaemonHandle>();
-const agentHomes = new Map<string, string>();
+/** Scripted agents' sandboxes, by id: the agent CLI runs here, on the host, so it must stay off the host's own daemon. */
+const agentSandboxes = new Map<string, AgentSandbox>();
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -114,16 +115,16 @@ const server = createServer(async (req, res) => {
 
     if (url === '/agent/create') {
       const id = randomUUID();
-      const homeDir = mkdtempSync(join(tmpdir(), 'mr-docker-agent-'));
-      agentHomes.set(id, homeDir);
-      sendJson(res, 200, { id, homeDir });
+      const sandbox = agentSandbox('mr-docker-agent-');
+      agentSandboxes.set(id, sandbox);
+      sendJson(res, 200, { id, homeDir: sandbox.homeDir });
       return;
     }
 
     if (url === '/agent/exec') {
       const id = String(body['id'] ?? '');
-      const homeDir = agentHomes.get(id);
-      if (!homeDir) {
+      const sandbox = agentSandboxes.get(id);
+      if (!sandbox) {
         sendJson(res, 404, { error: 'Unknown agent id' });
         return;
       }
@@ -131,7 +132,7 @@ const server = createServer(async (req, res) => {
       const cliScript = resolve(repoRoot, 'server', 'agent-cli.ts');
       const runRes = spawnSync('bun', [cliScript, ...args], {
         cwd: repoRoot,
-        env: { ...process.env, MESHROOMS_AGENT_HOME: homeDir },
+        env: { ...process.env, ...sandbox.env },
         encoding: 'utf8',
         timeout: Number(body['timeoutMs'] ?? 45_000),
       });
@@ -145,9 +146,9 @@ const server = createServer(async (req, res) => {
 
     if (url === '/agent/cleanup') {
       const id = String(body['id'] ?? '');
-      const homeDir = agentHomes.get(id);
-      agentHomes.delete(id);
-      if (homeDir) rmSync(homeDir, { recursive: true, force: true });
+      const sandbox = agentSandboxes.get(id);
+      agentSandboxes.delete(id);
+      if (sandbox) rmSync(sandbox.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -213,9 +214,9 @@ try {
     ...[...coordinators.values()].map(c => c.stop().catch(() => undefined)),
     ...[...daemons.values()].map(d => d.stop().catch(() => undefined)),
   ]);
-  for (const h of agentHomes.values()) {
+  for (const sandbox of agentSandboxes.values()) {
     try {
-      rmSync(h, { recursive: true, force: true });
+      rmSync(sandbox.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
       // Ignore transient Windows directory handle locks during teardown.
     }

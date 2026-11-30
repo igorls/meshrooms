@@ -121,6 +121,8 @@ export class RoomPage implements LeaveRoomCheck {
 
   protected readonly replyToId = signal<string | null>(null);
   protected readonly jumpLatestTick = signal(0);
+  /** Find, asked for from the phone's room actions menu. */
+  protected readonly findTick = signal(0);
   protected readonly jumpToKeyRequest = signal<{ readonly seq: number; readonly key: string } | null>(null);
   protected readonly mentionRequest = signal<{ readonly seq: number; readonly name: string } | null>(null);
   protected readonly droppedFiles = signal<{ readonly seq: number; readonly files: readonly File[] } | null>(null);

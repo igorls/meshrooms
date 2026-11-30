@@ -1,6 +1,7 @@
 /**
  * Persisted browser UI preference keys and their parse/serialize helpers.
- * Kept framework-free so both React and Angular share exact storage names and formats.
+ * Kept framework-free, with the exact storage names and formats the earlier React UI wrote, so existing
+ * browsers keep their preferences.
  */
 import { isPromptHarness, type PromptHarness } from './agent-prompt';
 import type { DetailsTab, TimelineZoom } from './work-stream';
@@ -105,7 +106,7 @@ export function saveBoardDone(open: boolean, storage: Pick<Storage, 'setItem'> |
   try { storage?.setItem(BOARD_DONE_KEY, serializeBoardDone(open)); } catch { /* storage may be unavailable */ }
 }
 
-/** Approved additive preference for Angular i18n; React never reads it. */
+/** Approved additive preference for the UI's language. */
 export function readLocalePref(storage: StorageRead | undefined = localStore()): string | undefined {
   try {
     const value = storage?.getItem(LOCALE_KEY);
@@ -121,7 +122,7 @@ export function writeLocalePref(locale: string | null | undefined, storage: Stor
 
 export type ThemePref = 'light' | 'dark';
 
-/** Approved additive preference for Angular theming; React never reads it. */
+/** Approved additive preference for the UI's theme. */
 export function parseThemePref(raw: string | null | undefined): ThemePref | undefined {
   return raw === 'light' || raw === 'dark' ? raw : undefined;
 }

@@ -83,9 +83,18 @@
   cursor: not-allowed;
 }
 
+/* Touch: the 44px target is the button's hit area, not its drawn height. Drawn at 44px plus the group's padding and
+   border, the toggle grew to 52px and spilled out of 44px rows (the agent strip); the overlay keeps the target. */
 @media (pointer: coarse) {
   .mr-segmented-toggle__btn {
-    min-block-size: var(--target-min);
+    min-block-size: calc(var(--target-min) - 10px);
+  }
+
+  .mr-segmented-toggle__btn::after {
+    content: '';
+    position: absolute;
+    inset-block: -5px;
+    inset-inline: 0;
   }
 }
 

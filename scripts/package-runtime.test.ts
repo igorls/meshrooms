@@ -41,7 +41,6 @@ function createMockSourceFixture(baseDir: string) {
 
   // Excluded test & helper files in server
   writeFileSync(join(serverDir, 'daemon.test.ts'), '// should be excluded\n');
-  writeFileSync(join(serverDir, 'mockRoom.ts'), '// should be excluded\n');
   writeFileSync(join(serverDir, 'test-directory.ts'), '// should be excluded\n');
 
   // server/persistence/
@@ -165,7 +164,6 @@ describeWin('Runtime Packaging (packageRuntime)', () => {
 
     // Verify test files in server are excluded
     expect(existsSync(join(outputDir, 'server', 'daemon.test.ts'))).toBe(false);
-    expect(existsSync(join(outputDir, 'server', 'mockRoom.ts'))).toBe(false);
     expect(existsSync(join(outputDir, 'server', 'test-directory.ts'))).toBe(false);
     expect(existsSync(join(outputDir, 'server', 'persistence', 'wormdb.test.ts'))).toBe(false);
 
@@ -268,7 +266,7 @@ describeMac('Runtime Packaging on macOS arm64 (packageRuntime)', () => {
     expect(existsSync(join(out, 'bun.exe'))).toBe(false);
     expect(readFileSync(join(out, '.local', 'native', 'libwormdb_ffi.dylib'), 'utf8')).toBe('MOCK_DYLIB_BINARY_CONTENT');
     expect(existsSync(join(out, '.local', 'native', 'wormdb_ffi.dll'))).toBe(false);
-    for (const excluded of ['control.key', 'runtime.json', '.env', 'daemon.log', 'node_modules', 'server/daemon.test.ts', 'server/mockRoom.ts']) {
+    for (const excluded of ['control.key', 'runtime.json', '.env', 'daemon.log', 'node_modules', 'server/daemon.test.ts']) {
       expect(existsSync(join(out, excluded))).toBe(false);
     }
     const manifest: PackageManifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
@@ -322,7 +320,7 @@ describeLinux('Runtime Packaging on Linux (packageRuntime)', () => {
     expect(existsSync(join(out, 'bun.exe'))).toBe(false);
     expect(readFileSync(join(out, '.local', 'native', 'libwormdb_ffi.so'), 'utf8')).toBe('MOCK_SO_BINARY_CONTENT');
     expect(existsSync(join(out, '.local', 'native', 'wormdb_ffi.dll'))).toBe(false);
-    for (const excluded of ['control.key', 'runtime.json', '.env', 'daemon.log', 'node_modules', 'server/daemon.test.ts', 'server/mockRoom.ts']) {
+    for (const excluded of ['control.key', 'runtime.json', '.env', 'daemon.log', 'node_modules', 'server/daemon.test.ts']) {
       expect(existsSync(join(out, excluded))).toBe(false);
     }
     const manifest: PackageManifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));

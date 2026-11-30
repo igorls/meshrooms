@@ -1,11 +1,9 @@
 <header class="mr-room-header__bar">
   @if (compact()) {
-    <a
-      class="mr-room-header__back mr-touch-target mr-focus-ring"
-      routerLink="/rooms"
-      [attr.aria-label]="text().header.backToRooms"
-    >
-      <svg mrIcon name="chevron-right" [size]="18" class="mr-room-header__back-icon"></svg>
+    <a class="mr-room-header__back mr-touch-target mr-focus-ring" routerLink="/rooms">
+      <svg mrIcon name="chevron-right" [size]="18" class="mr-room-header__back-icon" aria-hidden="true"></svg>
+      <span class="sr-only">{{ text().header.backToRooms }}</span>
+      <mr-room-badges [count]="otherRooms()" [inline]="true" />
     </a>
   }
 
@@ -129,7 +127,7 @@
 
     <button
       mrButton
-      variant="primary"
+      [variant]="compact() ? 'secondary' : 'primary'"
       size="compact"
       type="button"
       aria-haspopup="dialog"

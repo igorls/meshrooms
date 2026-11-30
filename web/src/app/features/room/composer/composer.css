@@ -36,6 +36,19 @@
     padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
       max(var(--space-5), env(safe-area-inset-right, 0px));
   }
+
+  /* The short lines under the composer (who will see this, the draft, the connection) share one line on a phone and
+     wrap only when they don't fit, instead of stacking a line each. */
+  .mr-composer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-5);
+  }
+
+  .mr-composer > mr-composer-core {
+    flex: 1 0 100%;
+  }
 }
 
 @media (max-height: 500px) {

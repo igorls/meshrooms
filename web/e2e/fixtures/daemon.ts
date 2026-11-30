@@ -26,7 +26,7 @@ export async function startDaemon(
     const distDir = options.distDir ?? resolve(import.meta.dirname, '..', '..', 'dist-served');
     const binPath = resolve(repoRoot, 'packages', 'meshrooms', 'bin', 'meshrooms.js');
     if (mode === 'release' && !existsSync(binPath)) {
-      throw new Error(`Release bridge bundle not found at ${binPath}. Run \`MESHROOMS_UI=angular bun run build:bridge\` first.`);
+      throw new Error(`Release bridge bundle not found at ${binPath}. Run \`bun run build:bridge\` first.`);
     }
     mkdirSync(apiDir, { recursive: true });
     mkdirSync(homeDir, { recursive: true });

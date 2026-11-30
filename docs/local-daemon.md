@@ -38,12 +38,11 @@ Configuration, in precedence order:
 
 For UI development, run the daemon with
 `bun run daemon --dev-origin http://127.0.0.1:4317`, then `bun run dev` in a second
-terminal. Vite's `/api/node` proxy attaches to the existing daemon on 4318.
-Restarting Vite does not restart the node or its store. The explicit
-`http://127.0.0.1:4317/prototype/room?demo=1` route retains the disposable sample
-adapter; it is separate from real local rooms. Run `bun run meshrooms open` for
-a fresh browser ticket and change its URL port to 4317 for the development view.
-An existing daemon must already allow that development origin.
+terminal (the Angular dev server in `web/`). Its `/api/node` proxy
+(`web/proxy.conf.json`) attaches to the existing daemon on 4318. Restarting the dev
+server does not restart the node or its store. Run `bun run meshrooms open` for a
+fresh browser ticket and change its URL port to 4317 for the development view. An
+existing daemon must already allow that development origin.
 
 The CLI `ensure` verifies and reuses the running daemon, or starts it detached.
 `start` also persists one pending room request and a private agent credential.

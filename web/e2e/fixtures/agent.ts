@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { agentSandbox, type AgentSandbox } from './agent-sandbox';
 
 export interface ConnectResult {
   roomId: string;
@@ -35,7 +35,8 @@ export interface AgentStatusResult {
 
 /**
  * Scripted agent fixture driving `server/agent-cli.ts` (`connect`, `listen`, `send`,
- * activity updates via `status --note`, and `stop`) under an isolated scratch `MESHROOMS_AGENT_HOME`.
+ * activity updates via `status --note`, and `stop`) in a scratch sandbox (agentSandbox): its own agent folder, and
+ * its own agent registry, daemon folder and person home, so the machine's daemon never learns of it.
  */
 export class ScriptedAgent {
   readonly homeDir: string;
@@ -43,6 +44,8 @@ export class ScriptedAgent {
   private readonly cliScript: string;
   private readonly bridgePort: string | undefined;
   private readonly bridgeAgentId: string | undefined;
+  /** Set when the CLI runs here; under the Docker host bridge the bridge keeps the sandbox. */
+  private readonly sandbox: AgentSandbox | undefined;
   private connectedRoomId: string | undefined;
 
   constructor(scratchPrefix = 'mr-e2e-agent-') {
@@ -54,7 +57,8 @@ export class ScriptedAgent {
       this.bridgeAgentId = String(created['id']);
       this.homeDir = String(created['homeDir']);
     } else {
-      this.homeDir = mkdtempSync(join(tmpdir(), scratchPrefix));
+      this.sandbox = agentSandbox(scratchPrefix);
+      this.homeDir = this.sandbox.homeDir;
     }
   }
 
@@ -95,10 +99,7 @@ export class ScriptedAgent {
     }
     const res = spawnSync('bun', [this.cliScript, ...args], {
       cwd: this.repoRoot,
-      env: {
-        ...process.env,
-        MESHROOMS_AGENT_HOME: this.homeDir,
-      },
+      env: { ...process.env, ...this.sandbox?.env },
       encoding: 'utf8',
       timeout: timeoutMs,
     });
@@ -236,8 +237,9 @@ export class ScriptedAgent {
       }
       return;
     }
+    if (!this.sandbox) return;
     try {
-      rmSync(this.homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(this.sandbox.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
       // best-effort scratch dir cleanup when Windows holds a brief runner handle
     }

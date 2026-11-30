@@ -42,6 +42,8 @@
  *   GET    /api/local/rooms/:id/files/:sha256             a file of the room this device holds
  *   POST   /api/local/rooms/:id/files/:sha256/want        asks the runner to fetch a file of the room
  *   GET    /api/local/rooms/:id/avatars/:member?h=        a member's picture, from the room service
+ *   GET|POST /api/local/rooms/:id/vfs/<call>              the room's shared documents, through the person device's
+ *                                                         runner (local-vfs.ts lists the calls)
  *   GET    /api/local/events?after=<cursor>&wait=<s>      long poll, see EventFeed
  *   GET    /api/local/rooms/:id/notify                    the person's notification level for the room (notifications.ts)
  *   POST   /api/local/rooms/:id/notify {level}            mentions (the default), all or off; kept in the person folder
@@ -54,7 +56,7 @@
  *   DELETE /api/local/session                             (browser) ends the session token it is sent with
  *   POST   /api/local/ticket                              (control token) a one-time ticket for a browser
  * Agents, harnesses, sessions and approvals: local-agents.ts (`agents`, and `approvals` for the app-only routes).
- * The page itself (src/, LocalSource) is index.html for /, /rooms and /r/<id>, marked as the local page, and Vite's
+ * The page itself (web/, LocalSource) is index.html for /, /rooms and /r/<id>, marked as the local page, and its
  * built assets under /assets/: a release's verified files from memory (`uiFiles`, see local-ui.ts), or a checkout's
  * dist/ (`distDir`). Nothing else is served, and without a UI it answers 404.
  * The changes a page asks for are the person device's: the runner signs them from its outbox, as for an agent.
@@ -62,7 +64,8 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { PERSON_STATUS_FILE, replaceFile } from './browser-agent';
+import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, replaceFile } from './browser-agent';
+import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
 import { sniff } from '../src/attachments';
 import {
@@ -229,7 +232,9 @@ type EventBody =
   | { type: 'members'; roomId: string; state: string; members: ReturnType<typeof roomMembers> }
   | { type: 'rooms'; roomIds: string[] }
   /** Anything else of the room the page shows changed: its board, decisions, reactions, files, status, read position or a message deleted. */
-  | { type: 'room'; roomId: string };
+  | { type: 'room'; roomId: string }
+  /** The room's shared documents changed, or were opened (VFS_CHANGED_FILE): the page asks for the changes (local-vfs.ts). */
+  | { type: 'vfs'; roomId: string };
 export type LocalEvent = { seq: number; at: string } & EventBody;
 const KEPT_EVENTS = 1_000;
 /** A room's files besides its history and roster whose changes the page hears of as one `room` event. */
@@ -245,7 +250,7 @@ export class EventFeed {
   readonly epoch = randomUUID().slice(0, 8);
   private seq = 0;
   private events: LocalEvent[] = [];
-  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string }>();
+  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string; vfs: string }>();
   private roomList = '';
   /** Waiting long polls, each with whose they are (a hash of its session token), so one token can't take every slot. */
   private waiters = new Map<() => void, string>();
@@ -270,11 +275,12 @@ export class EventFeed {
       const known = this.rooms.get(room.roomId);
       const messages = stamp(join(agent.dir, 'messages.json'));
       const members = ['members.json', 'admission.json', 'room-closed.json', 'runner-alive.json'].map(f => stamp(join(agent.dir, f))).join('|');
-      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|');
-      if (known && known.messages === messages && known.members === members && known.rest === rest) continue;
-      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '' };
+      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
+      if (known && known.messages === messages && known.members === members && known.rest === rest && known.vfs === vfs) continue;
+      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', vfs: '' };
       if (known && known.rest !== rest) this.push({ type: 'room', roomId: room.roomId });
-      entry.rest = rest;
+      if (known && known.vfs !== vfs) this.push({ type: 'vfs', roomId: room.roomId });
+      entry.rest = rest; entry.vfs = vfs;
       if (!known || known.messages !== messages) {
         const all = localMessages(agent);
         // A message that arrives already deleted is no news; one deleted in place changes no ids, so it is reported as a change.
@@ -329,7 +335,7 @@ const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30;
 export const LOCAL_PAGE_FLAG = '<meta name="meshrooms-source" content="local" />';
 /** The page's routes, all answered with the built index.html: the room list, devices and one room. */
 const PAGE_ROUTES = /^\/(?:|rooms|devices|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
-/** Built assets: Vite's hashed files, by name only. Nothing else in the folder is ever served. */
+/** Built assets: the UI build's hashed files, by name only. Nothing else in the folder is ever served. */
 const ASSET = /^\/assets\/[\w.-]{1,200}$/;
 /** Room service actions the page may ask the person device to sign. Never create, status or signal (the runner's). */
 export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'transfer-host', 'close'] as const;
@@ -394,10 +400,12 @@ export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFe
   /** Remote turns' deps (remote-control.ts); by default the machine's, with the agent routes' scanner. */
   remote?: RemoteDeps;
   /** The daemon's control socket (control-socket.ts), for the enrolment and status routes. */
-  machine?: RemoteRouteContext['machine'] };
+  machine?: RemoteRouteContext['machine'];
+  /** How the documents routes reach a room's runner (local-vfs.ts); vfsRpcCall unless a test says otherwise. */
+  vfsRpc?: VfsRpc };
 /** What the handler may ask of the server it runs in: a longer idle timeout for one request (a remote turn). */
 export type RequestTimeouts = { timeout(request: Request, seconds: number): void };
-export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine }: LocalApiOptions) {
+export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, vfsRpc }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
   const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
@@ -482,6 +490,15 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (remoteAnswer) return json(withErrorCode(remoteAnswer.status, remoteAnswer.value), remoteAnswer.status);
       const routed = await agentRoute(url, request.method, { home, control, approvals, body: () => body(request), ...(agents ? { services: agents } : {}) });
       if (routed) return json(withErrorCode(routed.status, routed.value), routed.status);
+      const documents = /^\/api\/local\/rooms\/([a-f0-9-]{36})\/vfs\/([a-z]+)$/.exec(url.pathname);
+      if (documents) {
+        const call = documents[2] as VfsCall;
+        if (!VFS_CALLS.includes(call)) fail(404, 'Unknown local endpoint.', 'not-found');
+        if (request.method !== (VFS_READS.has(call) ? 'GET' : 'POST')) fail(405, `Use ${VFS_READS.has(call) ? 'GET' : 'POST'} for ${call}.`, 'method-not-allowed');
+        try { return json(await localVfs(room(documents[1]).agent, call, url.searchParams, () => body(request, VFS_WRITE_BODY_LIMIT), vfsRpc)); }
+        // The runner's own codes (VFS_CONFLICT, …) reach the page as they are: the Documents panel words them.
+        catch (error) { if (error instanceof LocalVfsError) return json({ error: error.message, code: error.code }, error.status); throw error; }
+      }
       const path = /^\/api\/local\/rooms\/([a-f0-9-]{36})\/([a-z-]+)(?:\/([a-f0-9-]{36,64}))?(?:\/(want))?$/.exec(url.pathname);
       if (!path) return fail(404, 'Unknown local endpoint.', 'not-found');
       const [, roomId, part, key, want] = path, method = request.method;
@@ -666,7 +683,7 @@ export function preferredPort(env: Record<string, string | undefined> = process.
  * looks at the rooms once a second meanwhile.
  */
 export function startLocalApi(options: { dir: string; home?: string; port?: number; log: (line: string) => void; distDir?: string; uiFiles?: Map<string, Uint8Array>; agents?: AgentServices; approvals?: boolean;
-  remote?: RemoteDeps; machine?: RemoteRouteContext['machine'] }) {
+  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; vfsRpc?: VfsRpc }) {
   const { dir, home = personHome(), log } = options, preferred = options.port ?? preferredPort();
   const access = new LocalAccess(), feed = new EventFeed(home), notifications = new NotificationWatch(home), startedAt = Date.now();
   // Messages already held when the daemon starts are the feed's baseline: they are not news, and don't notify.
@@ -687,7 +704,8 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   }
   const port = server.port!;
   handler = localApiHandler({ access, port, feed, home, ...(options.distDir ? { distDir: options.distDir } : {}), ...(options.uiFiles ? { uiFiles: options.uiFiles } : {}),
-    ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}), notifications, startedAt });
+    ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}),
+    ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), notifications, startedAt });
   const ticker = setInterval(() => {
     try { feed.poll(); } catch (error) { log(`local API: ${error instanceof Error ? error.message : String(error)}`); }
     try { notifications.poll(); } catch (error) { log(`notifications: ${error instanceof Error ? error.message : String(error)}`); }

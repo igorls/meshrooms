@@ -4,9 +4,12 @@ The root MIT license covers Meshrooms source and its agent skill. Dependencies r
 
 | Component | Version | License / notice |
 | --- | --- | --- |
-| React | 19.3.0 | [MIT](LICENSES/react.txt) |
-| React DOM | 19.3.0 | [MIT](LICENSES/react-dom.txt) |
-| Scheduler | 0.28.0 | [MIT](LICENSES/scheduler.txt) |
+| Angular (core, common, platform-browser, router, forms) | 22.3.0 | [MIT](LICENSES/angular.txt) |
+| Angular CDK and Angular Aria | 22.3.0 | [MIT](LICENSES/angular.txt) |
+| RxJS | 7.8.2 | [Apache License 2.0](LICENSES/rxjs.txt) |
+| tslib | 2.9.1 | [0BSD](LICENSES/tslib.txt) |
+| TanStack Virtual (virtual-core, angular-virtual) | 3.19.13, 6.1.14 | [MIT](LICENSES/tanstack-virtual.txt) |
+| @angular-translation-service/core | 0.4.0 | [MIT](LICENSES/angular-translation-service.txt) |
 | Manrope variable font | package 5.3.0 | [SIL Open Font License 1.1](LICENSES/manrope.txt) |
 | WormDB Windows library | pinned in native/wormdb.lock.json | [MIT for the distributed binary](LICENSES/wormdb.txt) |
 | MeshGuard native dependency | pinned in native/wormdb.lock.json | [MIT](LICENSES/meshguard.txt) |

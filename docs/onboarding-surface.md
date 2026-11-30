@@ -1,6 +1,6 @@
 # First-run setup and local settings
 
-Mode: Operate. Target: `src/FirstRun.tsx`.
+Mode: Operate. Historical: the React `src/FirstRun.tsx` this brief targeted was removed with the React UI; the Angular app (`web/`) owns first run.
 
 The approved creator flow gets a human from an agent-opened local link into the requested room with a distinct agent participant. Preserve selected layout A: navy rail, white working surface, Manrope, existing action colors and restrained borders. This is a focused setup form, with no tour, variants, marketing content or new visual world.
 

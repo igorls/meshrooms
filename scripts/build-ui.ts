@@ -2,56 +2,30 @@
  * Build the Meshrooms browser UI into a flat served contract (`<out>/index.html` + `<out>/assets/*`)
  * and assemble third-party UI notices into `dist-licenses/ui.txt`.
  *
+ * The UI is the Angular app in web/.
+ *
  * Switches:
- *   MESHROOMS_UI=react|angular   UI implementation to build (default: react)
- *   MESHROOMS_LOCALES            Comma-separated offered locales for Angular (default: en,pt-BR)
+ *   MESHROOMS_LOCALES            Comma-separated offered locales (default: en,pt-BR)
  *
  * Usage: bun run scripts/build-ui.ts [outDir] [--out DIR] [--licenses FILE]
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { uiManifestOf, type UiManifest } from '../server/local-ui';
 
-export type UiTarget = 'react' | 'angular';
-
 export interface BuildUiOptions {
-  ui?: UiTarget;
   locales?: string[];
   outDir?: string;
   licensesFile?: string;
   root?: string;
 }
 
-const REACT_LICENSE_FILES = [
-  { name: 'react', file: 'react.txt' },
-  { name: 'react-dom', file: 'react-dom.txt' },
-  { name: 'scheduler', file: 'scheduler.txt' },
-  { name: '@fontsource-variable/manrope', file: 'manrope.txt' },
-] as const;
-
 export function parseLocales(raw = process.env.MESHROOMS_LOCALES): string[] {
   const value = raw?.trim() || 'en,pt-BR';
   const locales = value.split(',').map(s => s.trim()).filter(Boolean);
   if (!locales.length) throw new Error('MESHROOMS_LOCALES must list at least one locale.');
   return [...new Set(locales)];
-}
-
-export function resolveUiTarget(raw = process.env.MESHROOMS_UI): UiTarget {
-  const value = raw?.trim() || 'react';
-  if (value === 'react' || value === 'angular') return value;
-  throw new Error(`MESHROOMS_UI must be "react" or "angular" (got "${value}").`);
-}
-
-function writeReactLicenses(root: string, licensesFile: string) {
-  const sections: string[] = [];
-  for (const { name, file } of REACT_LICENSE_FILES) {
-    const path = join(root, 'LICENSES', file);
-    if (!existsSync(path)) continue;
-    sections.push(`${'-'.repeat(78)}\n${name} (LICENSES/${file})\n\n${readFileSync(path, 'utf8').trim()}`);
-  }
-  mkdirSync(dirname(licensesFile), { recursive: true });
-  writeFileSync(licensesFile, `${sections.join('\n\n')}\n`);
 }
 
 function runCommand(command: string, args: string[], cwd: string, env: Record<string, string | undefined>) {
@@ -67,7 +41,7 @@ function ensureNode(webDir: string) {
     return;
   }
   const probe = spawnSync('node', ['-p', 'process.versions.node'], { encoding: 'utf8' });
-  if (probe.status !== 0) throw new Error('Node.js is required to build the Angular UI (MESHROOMS_UI=angular).');
+  if (probe.status !== 0) throw new Error('Node.js is required to build the UI (Angular CLI).');
   const major = Number((probe.stdout || '').trim().split('.')[0]);
   if (!Number.isInteger(major) || major < 22) {
     throw new Error(`Node.js >= 22 is required for Angular CLI (found ${probe.stdout.trim() || 'unknown'}).`);
@@ -76,23 +50,15 @@ function ensureNode(webDir: string) {
 
 export async function buildUi(options: BuildUiOptions = {}): Promise<UiManifest> {
   const root = resolve(options.root ?? join(import.meta.dir, '..'));
-  const ui = options.ui ?? resolveUiTarget();
   const locales = options.locales ?? parseLocales();
   const outDir = resolve(options.outDir ?? join(root, 'dist'));
   const licensesFile = resolve(options.licensesFile ?? join(root, 'dist-licenses', 'ui.txt'));
 
   rmSync(outDir, { recursive: true, force: true });
 
-  if (ui === 'react') {
-    const { build } = await import('vite');
-    await build({ root, logLevel: 'warn', build: { outDir, emptyOutDir: true, sourcemap: false } });
-    writeReactLicenses(root, licensesFile);
-    return uiManifestOf(outDir);
-  }
-
   const webDir = join(root, 'web');
   if (!existsSync(join(webDir, 'package.json'))) {
-    throw new Error('Cannot build Angular UI: web/package.json does not exist.');
+    throw new Error('Cannot build the UI: web/package.json does not exist.');
   }
   ensureNode(webDir);
 
@@ -108,7 +74,7 @@ export async function buildUi(options: BuildUiOptions = {}): Promise<UiManifest>
 
   const shapeScript = join(webDir, 'tools', 'shape-output.ts');
   if (!existsSync(shapeScript)) {
-    throw new Error('Cannot shape Angular UI output: web/tools/shape-output.ts does not exist.');
+    throw new Error('Cannot shape the UI output: web/tools/shape-output.ts does not exist.');
   }
   runCommand(process.execPath, ['run', shapeScript, outDir, '--licenses', licensesFile], webDir, process.env);
   return uiManifestOf(outDir);
@@ -141,9 +107,8 @@ function parseArgs(argv: string[]) {
 if (import.meta.main) {
   try {
     const { outDir, licensesFile } = parseArgs(process.argv.slice(2));
-    const ui = resolveUiTarget();
-    const manifest = await buildUi({ outDir, licensesFile, ui });
-    console.log(JSON.stringify({ ui, outDir: resolve(outDir ?? 'dist'), files: Object.keys(manifest).length }));
+    const manifest = await buildUi({ outDir, licensesFile });
+    console.log(JSON.stringify({ outDir: resolve(outDir ?? 'dist'), files: Object.keys(manifest).length }));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

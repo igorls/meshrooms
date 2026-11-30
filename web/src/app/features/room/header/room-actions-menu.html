@@ -13,9 +13,6 @@
   [attr.title]="text().header.roomActions"
 >
   <svg mrIcon name="menu" [size]="16"></svg>
-  @if (totalBadgeCount() > 0) {
-    <span class="mr-room-actions-menu__badge mr-tabular" aria-hidden="true">{{ totalBadgeCount() }}</span>
-  }
 </button>
 
 <ng-template
@@ -28,6 +25,10 @@
   (detach)="trigger.close()"
 >
   <div mrMenu (picked)="onPicked($event)" class="mr-room-actions-menu__panel">
+    <button mrMenuItem value="find" type="button" [attr.title]="text().find.openTitle">
+      <svg mrIcon name="search" [size]="16"></svg>
+      <span>{{ text().find.openButton }}</span>
+    </button>
     <button mrMenuItem value="invite" type="button" aria-haspopup="dialog">
       <svg mrIcon name="plus" [size]="16"></svg>
       <span>{{ text().header.invite }}</span>

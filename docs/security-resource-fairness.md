@@ -83,7 +83,7 @@ changing authentication, durable writes, pairing, or message formats.
 ### 3. Legitimate behavior and owning-package checks
 
 - `bun run test:source`: **49 pass**, zero failures.
-- `bun run build`: pass (TypeScript and production Vite build).
+- `bun run build`: pass (TypeScript and the production UI build, at the time of this review).
 - `bun test ./server ./scripts`: **76 pass**, zero failures, zero skips,
   478 assertions on Windows with the reviewed native dependency.
 - Native dependency verification:

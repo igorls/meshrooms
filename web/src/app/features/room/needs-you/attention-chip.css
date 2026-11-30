@@ -10,6 +10,7 @@
 }
 
 .mr-attention-chip__btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-3);
@@ -69,9 +70,13 @@
   }
 }
 
+/* Touch: the chip keeps its 34px pill and gains a 44px hit area, so the Needs-you band stays one 44px row. */
 @media (pointer: coarse) {
-  .mr-attention-chip__btn {
-    min-block-size: var(--target-min);
+  .mr-attention-chip__btn::after {
+    content: '';
+    position: absolute;
+    inset-block: -5px;
+    inset-inline: 0;
   }
 }
 

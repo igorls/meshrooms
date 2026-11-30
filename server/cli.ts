@@ -307,7 +307,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     });
     return {
       state: 'share-pending-enable', share, meshguardConfig: configDir, peerPolicy: share.ownedRules[0]?.path,
-      note: 'Peer allow written with an ownership marker. Restart MeshGuard to load the policy before the mesh URL is reachable, then run share-status --confirm-reload. Prefer vite preview / a static build bound to the mesh IP only.',
+      note: 'Peer allow written with an ownership marker. Restart MeshGuard to load the policy before the mesh URL is reachable, then run share-status --confirm-reload. Prefer a static build bound to the mesh IP only.',
     };
   }
   if (agentCommands.includes(command)) {

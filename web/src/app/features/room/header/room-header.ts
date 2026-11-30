@@ -13,16 +13,19 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { joinLink } from '@domain/browser/desktop-join';
+import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../../platform/i18n/copy';
 import { LayoutState } from '../../../platform/layout-state';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
+import { RoomsStore } from '../../../state/rooms/rooms-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
+import { RoomBadges } from '../../shell/room-badges';
 import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
 
 @Component({
   selector: 'mr-room-header',
-  imports: [RouterLink, Button, Icon, RoomActionsMenu],
+  imports: [RouterLink, Button, Icon, RoomActionsMenu, RoomBadges],
   templateUrl: './room-header.html',
   styleUrl: './room-header.css',
   host: {
@@ -62,6 +65,8 @@ export class RoomHeader {
 
   readonly inviteRequested = output<'person' | 'phone'>();
   readonly meshRequested = output();
+  /** Find in the conversation, picked from the phone's actions menu (wide layouts keep the Find button over the transcript). */
+  readonly findRequested = output();
   /** Add to Meshrooms, pressed in the header or its menu. */
   readonly addToApp = output();
   /** The desktop app's dialog: what it is, its installer, and pairing this browser with it. */
@@ -69,6 +74,16 @@ export class RoomHeader {
 
   /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */
   protected readonly compact = this.layout.compact;
+
+  private readonly rooms = inject(RoomsStore);
+  /** What waits in the other rooms, on the phone's back link: inside a room the rooms bar is not shown. */
+  protected readonly otherRooms = computed<UnreadCount>(() => {
+    const openId = this.roomId();
+    const waiting = Object.entries(this.rooms.counts())
+      .filter(([id]) => id !== openId)
+      .flatMap(([, entry]) => entry.waiting ?? []);
+    return { unread: this.rooms.otherUnread(), mentions: this.rooms.otherMentions(), waiting };
+  });
 
   protected readonly decisionsOpen = computed(
     () => this.sidePanel.kind() === 'decisions'
@@ -192,6 +207,8 @@ export class RoomHeader {
   protected onMenuAction(action: RoomMenuAction): void {
     if (action === 'invite') {
       this.inviteRequested.emit('person');
+    } else if (action === 'find') {
+      this.findRequested.emit();
     } else if (action === 'phone') {
       this.inviteRequested.emit('phone');
     } else if (action === 'work') {

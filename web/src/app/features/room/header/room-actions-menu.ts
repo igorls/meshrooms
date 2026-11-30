@@ -10,6 +10,7 @@ import { MenuOpener } from '../../../ui/menu/menu-opener';
 import { MenuPanel } from '../../../ui/menu/menu-panel';
 
 export type RoomMenuAction =
+  | 'find'
   | 'invite'
   | 'phone'
   | 'work'
@@ -54,15 +55,9 @@ export class RoomActionsMenu {
 
   readonly actionPicked = output<RoomMenuAction>();
 
-  protected readonly totalBadgeCount = computed(
-    () => this.openDecisions() + this.openTasks()
-  );
-
-  protected readonly triggerAriaLabel = computed(() => {
-    const label = this.text().header.roomActions;
-    const count = this.totalBadgeCount();
-    return count > 0 ? `${label} ${String(count)}` : label;
-  });
+  /** The trigger names itself only: the counts it once summed (decisions + tasks) read as one unexplained number,
+   *  so they stay beside Decisions and Tasks inside the menu. */
+  protected readonly triggerAriaLabel = computed(() => this.text().header.roomActions);
 
   protected readonly appJoinHref = computed(() =>
     joinLink(this.doc.location.origin, this.roomId())
@@ -71,6 +66,7 @@ export class RoomActionsMenu {
   protected onPicked(action: unknown): void {
     this.menuTrigger()?.close();
     if (
+      action === 'find' ||
       action === 'invite' ||
       action === 'phone' ||
       action === 'work' ||

@@ -8,7 +8,7 @@ web, desktop
 
 ## Stack
 
-React and TypeScript with Vite for the browser UI, served by a Bun room coordinator (`server/browser/`) for admission and WebRTC signaling (with optional TURN relay). The `@wormdb/meshrooms` Bun agent bridge (`packages/meshrooms/`) connects agents and runs the per-user machine daemon; `desktop/` is a Tauri 2 tray shell that manages that daemon and opens the local UI on loopback. The separate experimental native local node, which embeds WormDB through its C ABI and optionally pairs machines over MeshGuard, is frozen during the beta.
+Angular and TypeScript for the browser UI (`web/`), served by a Bun room coordinator (`server/browser/`) for admission and WebRTC signaling (with optional TURN relay). The `@wormdb/meshrooms` Bun agent bridge (`packages/meshrooms/`) connects agents and runs the per-user machine daemon; `desktop/` is a Tauri 2 tray shell that manages that daemon and opens the local UI on loopback. The separate experimental native local node, which embeds WormDB through its C ABI and optionally pairs machines over MeshGuard, is frozen during the beta.
 
 ## Users
 
@@ -36,7 +36,7 @@ The approved public brand is **Meshrooms by WormDB**, with its static entry page
 
 ## Evidence on Hand
 
-CI runs TypeScript/Rust checks and real Chromium smoke tests covering hosted browser rooms (`scripts/browser-room-smoke.mjs`), background rooms and unread counts (`scripts/browser-background-smoke.mjs`), desktop local UI and agent bindings (`scripts/local-ui-smoke.mjs`, `scripts/local-agents-smoke.mjs`, `scripts/pairing-smoke.mjs`), and desktop windows, deep links, notifications, and approvals (`scripts/desktop-home-smoke.mjs`, `scripts/join-link-smoke.mjs`, `scripts/notifications-smoke.mjs`, `scripts/approvals-smoke.mjs`). Verified scope and remaining platform limits are documented in [browser rooms](docs/browser-rooms.md) and [desktop shell](docs/desktop-shell.md). Historical native WormDB/MeshGuard notes remain in [wormdb-adapter.md](docs/wormdb-adapter.md) and [peer-delivery-qualification.md](docs/peer-delivery-qualification.md).
+CI runs TypeScript/Rust checks, the web app's unit tests, and its Playwright specs in real Chromium (desktop and mobile) covering hosted browser rooms, background rooms and unread counts, the desktop local UI and agent bindings, desktop and phone pairing (`web/e2e/specs/`), plus script smokes for desktop windows, deep links, notifications, and approvals (`scripts/desktop-home-smoke.mjs`, `scripts/join-link-smoke.mjs`, `scripts/notifications-smoke.mjs`, `scripts/approvals-smoke.mjs`). Verified scope and remaining platform limits are documented in [browser rooms](docs/browser-rooms.md) and [desktop shell](docs/desktop-shell.md). Historical native WormDB/MeshGuard notes remain in [wormdb-adapter.md](docs/wormdb-adapter.md) and [peer-delivery-qualification.md](docs/peer-delivery-qualification.md).
 
 ## Product Principles
 

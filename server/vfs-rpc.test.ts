@@ -2078,3 +2078,121 @@ describe('VFS beta.13 blockers (F1, F2, F5, F6, F7)', () => {
     expect((retryRevert.data as VfsRevertReplyData).commitId).toBe(rData.commitId);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The desktop page's ops (server/local-vfs.ts): the engine calls a browser's Documents panel makes
+// ---------------------------------------------------------------------------
+
+describe('desktop page ops', () => {
+  const id = () => randomUUID().toLowerCase();
+  const okData = <T>(reply: VfsRpcReply): T => {
+    if (!reply.ok) throw new Error(`${reply.code}: ${reply.error}`);
+    return reply.data as T;
+  };
+  const failure = (reply: VfsRpcReply) => (reply.ok ? 'ok' : `${reply.status} ${reply.code}`);
+  type Doc = { nodeId: string; path: string; rev: string; text: string; deleted: boolean };
+  type Saved = { nodeId: string; rev: string; replayed: boolean };
+  type Removed = { nodeId: string; deleted: boolean; replayed: boolean };
+
+  async function personRuntime() {
+    const roomId = randomUUID().toLowerCase();
+    const host = await createTestActor('human');
+    const rt = await openBridgeVfsRuntime({
+      roomId, selfMemberId: host.memberId, selfDeviceId: host.deviceId, selfRole: 'human',
+      selfEncPrivateKey: host.encPrivateKey, sign: host.sign, isHost: true, useMemoryOnly: true,
+    });
+    openRuntimes.push(rt);
+    return { rt, roomId, roster: await buildSignedRoster(roomId, host, [host]) };
+  }
+
+  test('parses the page ops, and refuses them without what they need', () => {
+    const accepted = [
+      { type: 'vfs-query', id: id(), op: 'vfs-state' },
+      { type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: 'notes.md', rev: 'abc' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes.md', content: '', createOnly: true, summary: 'new' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes.md', content: 'x', baseRev: 'r1' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-remove', nodeIdOrPath: 'notes.md' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-restore', nodeIdOrPath: 'notes.md', summary: 'back' },
+    ];
+    for (const item of accepted) expect(parseVfsOutboxItem(item).ok).toBe(true);
+    const refused = [
+      { type: 'vfs-query', id: id(), op: 'vfs-doc' },
+      { type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: 'notes.md', rev: '' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes.md' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes.md', content: 'x', createOnly: 'yes' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-remove', nodeIdOrPath: '' },
+      { type: 'vfs-mutation', id: id(), op: 'vfs-restore' },
+    ];
+    for (const item of refused) expect(parseVfsOutboxItem(item).ok).toBe(false);
+  });
+
+  test('state, whole documents, writes, deletes and restores behave as in a browser', async () => {
+    const { rt, roomId, roster } = await personRuntime();
+    const { ctx, broadcasted, changes } = makeRpcCtx({ actorRole: 'human' });
+
+    expect(okData<{ epoch: number }>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-state' }, ctx)).epoch).toBe(0);
+    await rt.engine.bootstrapEpoch1(roster);
+    const ready = okData<{ roomId: string; epoch: number; cursor: number }>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-state' }, ctx));
+    expect(ready).toMatchObject({ roomId, epoch: 1 });
+
+    // Create only: a second document at the same path is refused.
+    const created = okData<Saved>(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes/plan.md', content: 'one\n', createOnly: true }, ctx));
+    expect(broadcasted.length).toBeGreaterThan(0);
+    expect(failure(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'notes/plan.md', content: 'again\n', createOnly: true }, ctx))).toBe('409 VFS_ALREADY_EXISTS');
+
+    // A write with the revision the person edited; a stale one is a conflict.
+    const second = okData<Saved>(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: created.nodeId, content: 'two\n', baseRev: created.rev }, ctx));
+    expect(failure(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: created.nodeId, content: 'stale\n', baseRev: created.rev }, ctx))).toBe('409 VFS_CONFLICT');
+    // Without a revision, as a browser's panel may write: the CLI's vfs-write refuses that, the page's write takes it.
+    expect(failure(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-write', nodeIdOrPath: created.nodeId, targetKind: 'nodeId', content: 'cli\n' }, ctx))).toBe('409 VFS_BASE_REV_REQUIRED');
+    const third = okData<Saved>(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: created.nodeId, content: 'three\n' }, ctx));
+
+    // The whole document, and an earlier revision of it.
+    const head = okData<Doc>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: created.nodeId }, ctx));
+    expect(head).toMatchObject({ nodeId: created.nodeId, path: 'notes/plan.md', rev: third.rev, text: 'three\n', deleted: false });
+    expect(okData<Doc>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: created.nodeId, rev: second.rev }, ctx)).text).toBe('two\n');
+
+    // Deleted: still readable, no longer written to, and back with a restore (whose retry is the same restore).
+    const removed = okData<Removed>(await rt.handleRpcRequest({ type: 'vfs-mutation', id: id(), op: 'vfs-remove', nodeIdOrPath: created.nodeId }, ctx));
+    expect(removed.deleted).toBe(true);
+    expect(okData<Doc>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: created.nodeId }, ctx)).deleted).toBe(true);
+    expect(failure(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: created.nodeId, content: 'ghost\n' }, ctx))).toBe('404 VFS_NOT_FOUND');
+    const restoreId = id();
+    const restored = okData<Removed>(await rt.handleRpcRequest({ type: 'vfs-mutation', id: restoreId, op: 'vfs-restore', nodeIdOrPath: created.nodeId }, ctx));
+    expect(restored).toMatchObject({ nodeId: created.nodeId, deleted: false, replayed: false });
+    expect(okData<Removed>(await rt.handleRpcRequest({ type: 'vfs-mutation', id: restoreId, op: 'vfs-restore', nodeIdOrPath: created.nodeId }, ctx)).replayed).toBe(true);
+
+    // Every change reached the change feed and the runner's hook, once each.
+    const feed = okData<{ events: { kind: string }[]; cursor: number }>(await rt.handleRpcRequest(
+      { type: 'vfs-query', id: id(), op: 'vfs-changes', afterCursor: ready.cursor }, ctx));
+    expect(feed.events.map(e => e.kind)).toEqual(expect.arrayContaining(['doc-created', 'doc-updated', 'doc-deleted', 'doc-restored']));
+    expect(changes.map(c => c.op)).toEqual(['vfs-upsert', 'vfs-upsert', 'vfs-upsert', 'vfs-remove', 'vfs-restore']);
+    expect(okData<{ cursor: number }>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-state' }, ctx)).cursor).toBe(feed.cursor);
+  });
+
+  test('the page changes are a person\'s only: an agent keeps the CLI\'s base-revision rule', async () => {
+    const { rt, roster } = await personRuntime();
+    await rt.engine.bootstrapEpoch1(roster);
+    const person = makeRpcCtx({ actorRole: 'human' }).ctx;
+    const made = okData<Saved>(await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: id(), op: 'vfs-upsert', nodeIdOrPath: 'a.md', content: 'a\n', createOnly: true }, person));
+    const agent = makeRpcCtx({ actorRole: 'agent' });
+    // An agent's harness can write raw outbox items: none of the page ops is taken from it, not even on its own document.
+    for (const item of [
+      { op: 'vfs-upsert', nodeIdOrPath: made.nodeId, content: 'overwritten\n' },
+      { op: 'vfs-upsert', nodeIdOrPath: 'mine.md', content: 'new\n', createOnly: true },
+      { op: 'vfs-remove', nodeIdOrPath: made.nodeId },
+      { op: 'vfs-restore', nodeIdOrPath: made.nodeId },
+    ]) expect(failure(await rt.handleRpcRequest({ type: 'vfs-mutation', id: id(), ...item }, agent.ctx))).toBe('403 VFS_UNAUTHORIZED');
+    expect(agent.broadcasted).toEqual([]);
+    expect(agent.changes).toEqual([]);
+    expect(okData<Doc>(await rt.handleRpcRequest({ type: 'vfs-query', id: id(), op: 'vfs-doc', nodeIdOrPath: made.nodeId }, person)).text).toBe('a\n');
+  });
+});

@@ -107,6 +107,18 @@
   .mr-composer-core__send-label {
     display: none;
   }
+
+  /* The phone composer is a pill (radius 27px around a 4px pad): its buttons are circles of the inner radius, so they
+     sit inside the curve. Square 32px buttons at its ends poked out of the rounded corners. */
+  .mr-composer-core__send {
+    inline-size: var(--control-height);
+    min-inline-size: var(--control-height);
+    block-size: var(--control-height);
+    min-block-size: var(--control-height);
+    padding: 0;
+    justify-content: center;
+    border-radius: calc(var(--chrome-radius) - var(--chrome-pad) - 1px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

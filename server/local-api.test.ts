@@ -8,7 +8,8 @@ import {
 import { MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
 import type { AttachmentRef } from '../src/browser/files';
-import { PERSON_STATUS_FILE, personStatusOf } from './browser-agent';
+import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, personStatusOf } from './browser-agent';
+import type { VfsRpc } from './local-vfs';
 import { testDirectory } from './test-directory';
 import { retractedStub } from '../src/browser/retractions';
 import { BrowserLobby } from './browser/lobby';
@@ -828,4 +829,96 @@ test('the page creates a room on the person\'s room service, which says whether 
     expect((await call(path, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: '{}' })).status).toBe(404);
   // Only the page's own session may: no token, no room.
   expect((await call('/api/local/rooms', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(401);
+});
+
+test('the room documents routes ask the person device\'s runner, and pass its codes on for the page to word', async () => {
+  const room = await personWithRoom();
+  const asked: Record<string, unknown>[] = [];
+  let next: (request: Record<string, unknown>) => unknown = () => ({});
+  const vfsRpc = (async (_agent: unknown, request: Record<string, unknown>) => { asked.push(request); return next(request); }) as unknown as VfsRpc;
+  const api = startLocalApi({ dir: room.daemon, home: room.home, port: 0, log: () => {}, vfsRpc });
+  cleanups.push(() => api.stop());
+  const base = `http://127.0.0.1:${api.port}`, origin = base;
+  const control = { Authorization: `Bearer ${localControlToken(readLocalApi(room.daemon)!.secret)}` };
+  const { ticket } = await (await fetch(`${base}/api/local/ticket`, { method: 'POST', headers: control })).json() as { ticket: string };
+  const { token } = await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string };
+  const docs = `${base}/api/local/rooms/${roomId}/vfs`;
+  const get = (path: string) => fetch(`${docs}/${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  const post = (path: string, json: unknown) => fetch(`${docs}/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(json) });
+
+  next = () => ({ roomId, epoch: 1, cursor: 4 });
+  expect(await (await get('state')).json()).toEqual({ roomId, epoch: 1, cursor: 4 });
+  next = () => ({ roomId, vfsCursor: 4, activeEpoch: 1, docs: [{ nodeId: 'n1', path: 'notes/plan.md' }] });
+  expect(await (await get('list?deleted=1')).json()).toEqual({ docs: [{ nodeId: 'n1', path: 'notes/plan.md' }] });
+  next = () => ({ nodeId: 'n1', rev: 'r2', text: 'two' });
+  expect((await get(`doc?target=${encodeURIComponent('notes/plan.md')}&rev=r1`)).status).toBe(200);
+  next = () => ({ nodeId: 'n1', path: 'notes/plan.md', entries: [{ commitId: 'c1' }] });
+  expect(await (await get('history?target=n1')).json()).toEqual({ entries: [{ commitId: 'c1' }] });
+  next = () => ({ events: [], cursor: 4 });
+  expect((await get('changes?after=2')).status).toBe(200);
+  expect(asked.splice(0)).toEqual([
+    { op: 'vfs-state' }, { op: 'vfs-list', includeDeleted: true }, { op: 'vfs-doc', nodeIdOrPath: 'notes/plan.md', rev: 'r1' },
+    { op: 'vfs-history', nodeIdOrPath: 'n1', limit: 200 }, { op: 'vfs-changes', afterCursor: 2 },
+  ]);
+
+  // A change: the page's own request id, and a whole text far over the API's usual 32 KB.
+  const requestId = crypto.randomUUID(), text = 'x'.repeat(200_000);
+  next = () => ({ nodeId: 'n1', rev: 'r3', replayed: false });
+  expect((await post('write', { target: 'n1', text, baseRev: 'r2', requestId })).status).toBe(200);
+  expect(asked.splice(0)).toEqual([{ op: 'vfs-upsert', id: requestId, nodeIdOrPath: 'n1', content: text, baseRev: 'r2' }]);
+  // A revert names the head it saw; without one, the head now.
+  next = request => (request.op === 'vfs-doc' ? { nodeId: 'n1', rev: 'r3' } : { nodeId: 'n1', rev: 'r4', commitId: 'c4' });
+  expect((await post('revert', { target: 'n1', commitId: 'c1' })).status).toBe(200);
+  expect(asked.splice(0).map(r => [r.op, r.baseRev, r.toRev])).toEqual([['vfs-doc', undefined, undefined], ['vfs-revert', 'r3', 'c1']]);
+  // Never a deleted document's revert, as in a browser (the CLI's revert would restore it first).
+  next = request => (request.op === 'vfs-doc' ? { nodeId: 'n1', rev: 'r5', deleted: true } : { unexpected: true });
+  const gone = await post('revert', { target: 'n1', commitId: 'c1', baseRev: 'r5' });
+  expect(gone.status).toBe(404);
+  expect(await gone.json()).toMatchObject({ code: 'VFS_NOT_FOUND' });
+  expect(asked.splice(0).map(r => r.op)).toEqual(['vfs-doc']);
+  next = () => ({ nodeId: 'n1', deleted: true, replayed: false });
+  expect((await post('remove', { target: 'n1', message: 'gone' })).status).toBe(200);
+  expect(asked.splice(0)).toEqual([expect.objectContaining({ op: 'vfs-remove', nodeIdOrPath: 'n1', summary: 'gone' })]);
+
+  // The runner's codes reach the page as they are; its CLI advice is put in a person's words.
+  next = () => { throw Object.assign(new Error('Document changed since baseRev "r1".'), { code: 'VFS_CONFLICT', status: 409 }); };
+  const conflict = await post('write', { target: 'n1', text: 'mine', baseRev: 'r1' });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({ code: 'VFS_CONFLICT' });
+  next = () => { throw Object.assign(new Error('Run the command again to restart it.'), { code: 'runner-stopped', status: 503 }); };
+  const stopped = await get('state');
+  expect(stopped.status).toBe(503);
+  expect(await stopped.json()).toEqual({ code: 'runner-stopped', error: expect.stringContaining('isn’t connected to this room') });
+  // The runner's own failure keeps its code; its message is for the logs.
+  next = () => { throw Object.assign(new Error('store write failed at the runner'), { code: 'VFS_INTERNAL_ERROR', status: 500 }); };
+  const broke = await get('state');
+  expect(broke.status).toBe(500);
+  expect(await broke.json()).toEqual({ code: 'VFS_INTERNAL_ERROR', error: 'Meshrooms on this computer couldn’t do that with this room’s documents.' });
+  // A 503 of the engine's keeps its explanation: the panel shows the message of a code it doesn't word itself.
+  next = () => { throw Object.assign(new Error('No peer online holds that version.'), { code: 'VFS_NO_ONLINE_PEER', status: 503 }); };
+  expect(await (await get('state')).json()).toEqual({ code: 'VFS_NO_ONLINE_PEER', error: 'No peer online holds that version.' });
+
+  // Refused before the runner is asked: a wrong method, an unknown call, a bad request id, no target, no session.
+  const refusedAt = asked.length;
+  expect((await get('write')).status).toBe(405);
+  expect((await post('state', {})).status).toBe(405);
+  expect((await get('rename')).status).toBe(404);
+  expect(await (await post('remove', { target: 'n1', requestId: 'not-a-uuid' })).json()).toMatchObject({ code: 'VFS_INVALID_REQUEST' });
+  expect((await get('doc')).status).toBe(400);
+  expect((await fetch(`${docs}/state`)).status).toBe(401);
+  expect((await fetch(`${base}/api/local/rooms/${crypto.randomUUID()}/vfs/state`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(404);
+  expect(asked.length).toBe(refusedAt);
+});
+
+test('the feed tells the page when the room\'s documents change, and nothing else of the room', async () => {
+  const { home, agent } = await personWithRoom();
+  const feed = new EventFeed(home);
+  feed.poll();
+  const cursor = feed.cursor;
+  writeFileSync(join(agent.dir, VFS_CHANGED_FILE), JSON.stringify({ epoch: 1, changes: 1 }));
+  feed.poll();
+  expect((await feed.since(cursor, 0)).events.map(e => ({ type: e.type, roomId: 'roomId' in e ? e.roomId : undefined }))).toEqual([{ type: 'vfs', roomId }]);
+  const after = feed.cursor;
+  feed.poll();
+  expect(feed.cursor).toBe(after);
 });

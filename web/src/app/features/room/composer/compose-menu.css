@@ -6,3 +6,16 @@
 .mr-compose-menu__panel {
   min-inline-size: 168px;
 }
+
+/* Phone: a circle of the composer pill's inner radius, matching Send (composer-core.css), so it sits inside the curve. */
+@media (max-width: 760px) {
+  .mr-compose-menu__trigger {
+    inline-size: var(--control-height);
+    min-inline-size: var(--control-height);
+    block-size: var(--control-height);
+    min-block-size: var(--control-height);
+    padding: 0;
+    justify-content: center;
+    border-radius: calc(var(--chrome-radius) - var(--chrome-pad) - 1px);
+  }
+}

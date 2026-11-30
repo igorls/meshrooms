@@ -151,15 +151,10 @@
     gap: var(--space-6);
   }
 
+  /* Inside a room the phone gives the conversation the height: the room header's back link leads to the rooms and
+     carries what waits there, so the rooms bar would only repeat it. */
   :host(.is-joined) .mr-shell__rail {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    flex-shrink: 0;
-    padding-block: var(--space-3);
-    padding-inline: var(--space-4);
-    gap: var(--space-3);
+    display: none;
   }
 
   .mr-shell__rail-top {
@@ -179,12 +174,6 @@
 
   :host(.is-joined) .mr-shell__main {
     padding: 0;
-  }
-}
-
-@media (max-height: 600px) and (max-width: 760px) {
-  :host(.is-joined) .mr-shell__rail {
-    display: none;
   }
 }
 

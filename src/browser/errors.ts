@@ -1,6 +1,6 @@
 /**
  * Machine-readable error codes for user-reachable domain errors in `src/browser/`.
- * English `Error.message` strings stay unchanged for bridge, CLI, and React compatibility;
+ * English `Error.message` strings stay unchanged for bridge and CLI compatibility;
  * the Angular UI maps `code` to localized copy (EN and pt-BR).
  */
 export const DOMAIN_ERROR_CODES = [

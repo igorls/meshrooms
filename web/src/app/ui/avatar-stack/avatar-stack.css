@@ -47,6 +47,12 @@
   margin-inline-start: calc(var(--space-3) * -1);
 }
 
+/* At 22px a letter avatar's glyph sits within 8px of its edge: the usual overlap hid half of it ("C" read as a
+   reversed C). The smallest stack overlaps by 4px, so every initial stays whole. */
+:host(.mr-avatar-stack--overlap.mr-avatar-stack--xs) .mr-avatar-stack__face:not(:first-child) {
+  margin-inline-start: calc(var(--space-1) * -1);
+}
+
 :host(.mr-avatar-stack--overlap):hover .mr-avatar-stack__face:not(:first-child),
 :host(.mr-avatar-stack--overlap):focus-within .mr-avatar-stack__face:not(:first-child) {
   margin-inline-start: calc(var(--space-1) * -1);

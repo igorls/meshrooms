@@ -74,7 +74,7 @@ separately pinned synchronous WormDB candidate documented in `wormdb-adapter.md`
 ## Invariants & Safety
 
 1. **No Overwrite / No Deletion:** Packaging fails closed immediately if `outputDir` already exists. It never recursively deletes or modifies existing directories.
-2. **Strict Exclusions:** Sensitive files (`control.key`, `runtime.json`), user data directories, log files (`*.log`), development dependencies (`node_modules`), and tests (`*.test.ts`, `test-directory.ts`, `mockRoom.ts`) are excluded.
+2. **Strict Exclusions:** Sensitive files (`control.key`, `runtime.json`), user data directories, log files (`*.log`), development dependencies (`node_modules`), and tests (`*.test.ts`, `test-directory.ts`) are excluded.
 3. **Execution Seam:** Commands run directly via `./bun.exe run server/cli.ts`. Daemon defaults for relative paths (`.local/native/wormdb_ffi.dll`, `dist/`) resolve naturally within the bundle.
 
 ## Usage

@@ -73,6 +73,7 @@ jobs:
           if ! [[ "$DIST_TAG" =~ ^[a-z][a-z0-9-]*$ ]]; then echo "::error::Invalid dist-tag."; exit 1; fi
           echo "BRIDGE_VERSION=$version" >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile
+      - run: bun run web:install
       - run: bun run check
       # The bridge's own install and connect tests, on Linux (runner detection uses ps here).
       - run: bun test --retry=2 ./server/browser/bridge-install.test.ts ./server/browser/agent-connect.test.ts
@@ -87,7 +88,7 @@ jobs:
           # Scoped, so npm publish needs --access public (passed below); the bin stays `meshrooms`.
           if [ "$name" != "@wormdb/meshrooms" ]; then echo "::error::Packed $name, expected @wormdb/meshrooms."; exit 1; fi
           if [ "$(jq -r '.bin | keys | join(",")' package.json)" != meshrooms ]; then echo "::error::The package must have exactly one bin, meshrooms."; exit 1; fi
-          # The bridge's files exactly, plus the built UI the daemon serves on 127.0.0.1: index.html and Vite's assets by
+          # The bridge's files exactly, plus the built UI the daemon serves on 127.0.0.1: index.html and its hashed assets by
           # name, no source maps, and exactly the files build:bridge made (their hashes are compiled into the bundle).
           rest=$(jq -r '.[0].files | map(.path) | map(select(startswith("ui/") | not)) | sort | join(",")' "$RUNNER_TEMP/pack.json")
           ui=$(jq -r '.[0].files | map(.path) | map(select(startswith("ui/"))) | sort | .[]' "$RUNNER_TEMP/pack.json")

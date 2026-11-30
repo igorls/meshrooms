@@ -24,7 +24,8 @@ type RunFile = {
 const here = import.meta.dir;
 const webRoot = resolve(here, '..', '..');
 const angularDir = resolve(process.argv[2] ?? join(webRoot, 'dist-served'));
-const reactDir = resolve(process.argv[3] ?? join(webRoot, '..', 'dist'));
+// The React build was removed: its bundle sizes are measured only when an old React dist/ is passed explicitly.
+const reactDir = process.argv[3] ? resolve(process.argv[3]) : join(here, 'no-react-dist');
 const react = JSON.parse(readFileSync(join(here, 'baseline-react.json'), 'utf8')) as RunFile;
 const angular = JSON.parse(readFileSync(join(here, 'm7-angular.json'), 'utf8')) as RunFile;
 

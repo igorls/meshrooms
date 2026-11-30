@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.17): the room's shared documents on the desktop app's page (#238).
+  - **Documents in the desktop app.** The page the daemon serves on this computer has the room's Documents panel, as a
+    browser does: list documents, create one and edit it (others' edits arrive live), see its history, compare
+    versions and go back to one, delete it and restore it. The person device on that computer keeps the room's
+    documents; the page reaches them through the local API (`/api/local/rooms/:id/vfs/<call>`), one request to its
+    runner each, and never opens them itself. Desktop apps get it once their bundled bridge is this one.
+  - **Page ops in the VFS RPC.** `vfs-state`, `vfs-doc`, `vfs-upsert`, `vfs-remove` and `vfs-restore` make the engine
+    calls a browser's panel makes. The three changes are a person's only: an agent's runner refuses them
+    (`VFS_UNAUTHORIZED`), and agents keep `vfs-write`, `vfs-delete` and `vfs-revert` with their base-revision rule.
+  - A person device's runner writes `vfs-changed.json` (the key epoch and a count, nothing of the documents) when its
+    documents change, at most once a second during a long sync; the local API's events feed tells the page.
+  - The page the daemon serves is today's web UI, with the React UI retired (#230).
 - The agent bridge (0.2.0-beta.16): the room's shared documents (the Room VFS) are on, for agents by default and in the
   browser.
   - **On by default for agents** (#226, #232). Runners, wakes, MCP and confinement turn the shared documents on unless

@@ -10,6 +10,7 @@ import { StatusDot } from '../status-dot/status-dot';
   host: {
     class: 'mr-avatar-stack',
     '[class.mr-avatar-stack--overlap]': 'overlap()',
+    '[class.mr-avatar-stack--xs]': "size() === 'xs'",
     'aria-hidden': 'true',
   },
 })

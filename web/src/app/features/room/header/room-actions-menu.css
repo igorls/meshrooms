@@ -7,7 +7,6 @@
   position: relative;
 }
 
-.mr-room-actions-menu__badge,
 .mr-room-actions-menu__count {
   display: inline-block;
   min-inline-size: var(--space-7);

@@ -4,7 +4,10 @@
  * Bridges sandboxed CLI / MCP commands (`vfs-list`, `vfs-read`, `vfs-write`, `vfs-patch`,
  * `vfs-history`, `vfs-diff`, `vfs-revert`, `vfs-delete`, `vfs-changes`) to the single
  * persistent `VfsRoomEngine` owned by `runBridge` without letting sandboxed harnesses touch
- * `identity.json` or the WormDB/VFS store directly:
+ * `identity.json` or the WormDB/VFS store directly. The desktop app's page reaches its person
+ * device's engine the same way, through the daemon's local API (server/local-api.ts), with the
+ * page ops (`vfs-state`, `vfs-doc`, `vfs-upsert`, `vfs-remove`, `vfs-restore`): the engine calls a
+ * browser's own Documents panel makes (src/browser/vfs-browser.ts), so both behave alike.
  *
  * - Read queries land in `<roomDir>/outbox/q-<id>.json` (`0o600`, atomic temp + rename).
  * - Mutations land in `<roomDir>/outbox/<ts>-<requestId>.json` (`0o600`, atomic temp + rename).
@@ -26,6 +29,7 @@ import type {
   VfsDocSummary,
   VfsHistoryEntry,
   VfsPatchResult,
+  VfsReadDocResult,
   VfsRevertResult,
   VfsWriteResult,
 } from '../src/browser/vfs/engine.ts';
@@ -80,8 +84,14 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 // RPC Request & Reply Types
 // ---------------------------------------------------------------------------
 
-export type VfsQueryOp = 'vfs-list' | 'vfs-read' | 'vfs-history' | 'vfs-diff' | 'vfs-changes';
-export type VfsMutationOp = 'vfs-write' | 'vfs-patch' | 'vfs-revert' | 'vfs-delete';
+export type VfsQueryOp = 'vfs-list' | 'vfs-read' | 'vfs-history' | 'vfs-diff' | 'vfs-changes' | VfsPageQueryOp;
+export type VfsMutationOp = 'vfs-write' | 'vfs-patch' | 'vfs-revert' | 'vfs-delete' | VfsPageMutationOp;
+/** The desktop page's ops (see the header): where the documents stand, and one whole document. */
+export type VfsPageQueryOp = 'vfs-state' | 'vfs-doc';
+/** The desktop page's changes, as `upsertDoc`, `deleteDoc` and `restoreDoc` make them in a browser. */
+export type VfsPageMutationOp = 'vfs-upsert' | 'vfs-remove' | 'vfs-restore';
+export const VFS_MUTATION_OPS: readonly VfsMutationOp[] = ['vfs-write', 'vfs-patch', 'vfs-revert', 'vfs-delete', 'vfs-upsert', 'vfs-remove', 'vfs-restore'];
+export const isVfsMutationOp = (op: unknown): op is VfsMutationOp => (VFS_MUTATION_OPS as readonly unknown[]).includes(op);
 export type VfsRpcOp = VfsQueryOp | VfsMutationOp;
 export type VfsRpcTargetKind = 'path' | 'nodeId';
 
@@ -134,12 +144,30 @@ export type VfsChangesRpc = {
   afterCursor?: number;
 };
 
+/** Where the room's documents stand: the active key epoch and the change feed's cursor. */
+export type VfsStateRpc = {
+  type: 'vfs-query';
+  id: string;
+  op: 'vfs-state';
+};
+
+/** One whole document (the engine's `readDoc`, deleted ones included), or an earlier revision with `rev`. */
+export type VfsDocRpc = {
+  type: 'vfs-query';
+  id: string;
+  op: 'vfs-doc';
+  nodeIdOrPath: string;
+  rev?: string;
+};
+
 export type VfsQueryRpc =
   | VfsListRpc
   | VfsReadRpc
   | VfsHistoryRpc
   | VfsDiffRpc
-  | VfsChangesRpc;
+  | VfsChangesRpc
+  | VfsStateRpc
+  | VfsDocRpc;
 
 type VfsMutationTiming = {
   createdAt?: number;
@@ -194,11 +222,47 @@ export type VfsDeleteRpc = VfsMutationTiming & {
   replyTo?: string;
 };
 
+/** The whole text, as the engine's `upsertDoc`: only live documents count (see RoomVfsApi.write). */
+export type VfsUpsertRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'vfs-upsert';
+  nodeIdOrPath: string;
+  content: string;
+  baseRev?: string;
+  createOnly?: boolean;
+  summary?: string;
+  replyTo?: string;
+};
+
+/** A soft delete, as the engine's `deleteDoc`. */
+export type VfsRemoveRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'vfs-remove';
+  nodeIdOrPath: string;
+  summary?: string;
+  replyTo?: string;
+};
+
+/** A deleted document back under its path, as the engine's `restoreDoc` (people only). */
+export type VfsRestoreRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'vfs-restore';
+  nodeIdOrPath: string;
+  summary?: string;
+  replyTo?: string;
+};
+
 export type VfsMutationRpc =
   | VfsWriteRpc
   | VfsPatchRpc
   | VfsRevertRpc
-  | VfsDeleteRpc;
+  | VfsDeleteRpc
+  | VfsUpsertRpc
+  | VfsRemoveRpc
+  | VfsRestoreRpc;
 
 export type VfsRpcRequest = VfsQueryRpc | VfsMutationRpc;
 
@@ -208,14 +272,19 @@ export type VfsQueryRpcInput =
   | (Omit<VfsReadRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
   | (Omit<VfsHistoryRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
   | (Omit<VfsDiffRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
-  | (Omit<VfsChangesRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string });
+  | (Omit<VfsChangesRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
+  | (Omit<VfsStateRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
+  | (Omit<VfsDocRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string });
 
 /** Input shape for `writeVfsRpcMutation` (`type` may be omitted; `id` is required for idempotency). */
 export type VfsMutationRpcInput =
   | (Omit<VfsWriteRpc, 'type'> & { type?: 'vfs-mutation' })
   | (Omit<VfsPatchRpc, 'type'> & { type?: 'vfs-mutation' })
   | (Omit<VfsRevertRpc, 'type'> & { type?: 'vfs-mutation' })
-  | (Omit<VfsDeleteRpc, 'type'> & { type?: 'vfs-mutation' });
+  | (Omit<VfsDeleteRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<VfsUpsertRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<VfsRemoveRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<VfsRestoreRpc, 'type'> & { type?: 'vfs-mutation' });
 
 export type VfsListReplyData = {
   roomId: string;
@@ -282,6 +351,11 @@ export type VfsRevertReplyData = Omit<VfsRevertResult, 'outbound'> & {
   restored?: boolean;
 };
 export type VfsDeleteReplyData = Omit<VfsDeleteResult, 'outbound'>;
+export type VfsStateReplyData = { roomId: string; epoch: number; cursor: number };
+export type VfsDocReplyData = VfsReadDocResult;
+export type VfsUpsertReplyData = Omit<VfsWriteResult, 'outbound'>;
+export type VfsRemoveReplyData = Omit<VfsDeleteResult, 'outbound'>;
+export type VfsRestoreReplyData = Omit<VfsDeleteResult, 'outbound'>;
 
 export type VfsRpcReplyDataByOp = {
   'vfs-list': VfsListReplyData;
@@ -293,6 +367,11 @@ export type VfsRpcReplyDataByOp = {
   'vfs-patch': VfsPatchReplyData;
   'vfs-revert': VfsRevertReplyData;
   'vfs-delete': VfsDeleteReplyData;
+  'vfs-state': VfsStateReplyData;
+  'vfs-doc': VfsDocReplyData;
+  'vfs-upsert': VfsUpsertReplyData;
+  'vfs-remove': VfsRemoveReplyData;
+  'vfs-restore': VfsRestoreReplyData;
 };
 
 export type VfsRpcErrorCode =
@@ -660,6 +739,26 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
           },
         };
       }
+      case 'vfs-state':
+        return { ok: true, request: { type: 'vfs-query', id: item.id, op: 'vfs-state' } };
+      case 'vfs-doc': {
+        const targetErr = validateNonEmptyString(item.nodeIdOrPath, 'nodeIdOrPath', VFS_RPC_MAX_TARGET_CHARS);
+        if (targetErr) return { ok: false, id: item.id, op: item.op, error: targetErr };
+        if (item.rev !== undefined) {
+          const revErr = validateNonEmptyString(item.rev, 'rev', 128);
+          if (revErr) return { ok: false, id: item.id, op: item.op, error: revErr };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-query',
+            id: item.id,
+            op: 'vfs-doc',
+            nodeIdOrPath: item.nodeIdOrPath as string,
+            ...(item.rev !== undefined ? { rev: item.rev as string } : {}),
+          },
+        };
+      }
       default:
         return { ok: false, id: item.id, op, error: `Unknown VFS query op "${String(item.op)}"` };
     }
@@ -793,6 +892,52 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.targetKind !== undefined ? { targetKind: item.targetKind as VfsRpcTargetKind } : {}),
             baseRev: item.baseRev as string,
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'vfs-upsert': {
+        const targetErr = validateNonEmptyString(item.nodeIdOrPath, 'nodeIdOrPath', VFS_RPC_MAX_TARGET_CHARS);
+        if (targetErr) return { ok: false, id: item.id, op: item.op, error: targetErr };
+        if (typeof item.content !== 'string') {
+          return { ok: false, id: item.id, op: item.op, error: 'content must be a string' };
+        }
+        if (item.createOnly !== undefined && typeof item.createOnly !== 'boolean') {
+          return { ok: false, id: item.id, op: item.op, error: 'createOnly must be a boolean' };
+        }
+        if (item.baseRev !== undefined) {
+          const baseErr = validateNonEmptyString(item.baseRev, 'baseRev', 128);
+          if (baseErr) return { ok: false, id: item.id, op: item.op, error: baseErr };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'vfs-upsert',
+            nodeIdOrPath: item.nodeIdOrPath as string,
+            content: item.content,
+            ...(item.baseRev !== undefined ? { baseRev: item.baseRev as string } : {}),
+            ...(item.createOnly !== undefined ? { createOnly: item.createOnly } : {}),
+            ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'vfs-remove':
+      case 'vfs-restore': {
+        const targetErr = validateNonEmptyString(item.nodeIdOrPath, 'nodeIdOrPath', VFS_RPC_MAX_TARGET_CHARS);
+        if (targetErr) return { ok: false, id: item.id, op: item.op, error: targetErr };
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: item.op,
+            nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
             ...timing,

@@ -53,7 +53,7 @@ export type PackageManifest = {
 
 const REQUIRED_SERVER_FILES = ['daemon.ts', 'cli.ts', 'runtime.ts'];
 // The browser-room agent bridge ships separately as dist/agent/meshrooms-agent.js; the local runtime never loads it.
-const EXCLUDED_SERVER_FILES = new Set(['test-directory.ts', 'mockRoom.ts', 'browser-agent.ts', 'agent-cli.ts', 'github-issues.ts']);
+const EXCLUDED_SERVER_FILES = new Set(['test-directory.ts', 'browser-agent.ts', 'agent-cli.ts', 'github-issues.ts']);
 
 function computeSha256(filePath: string): string {
   const content = readFileSync(filePath);
@@ -174,7 +174,7 @@ export async function packageRuntime(options: PackageOptions): Promise<PackageRe
   // 3. Copy dist/
   copyRecursive(distDir, join(outputDir, 'dist'), relativeFiles, outputDir);
 
-  // 4. Copy server/*.ts (excluding tests, mockRoom, test-directory)
+  // 4. Copy server/*.ts (excluding tests and test-directory)
   const destServerDir = join(outputDir, 'server');
   mkdirSync(destServerDir, { recursive: true });
   for (const file of readdirSync(serverDir)) {

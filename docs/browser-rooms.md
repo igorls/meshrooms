@@ -41,8 +41,8 @@ first confirmation, expires after five minutes, and the device list shows the ph
 label and key fingerprint so it can be removed. For a phone that cannot scan, **Type a
 code instead** files a typed code (`pair-offer`, below) and shows `XXXXX-XXXXX`; the phone
 types it under **Connect this phone with a code** on `/rooms` (`pair-redeem`), then
-follows the same consent and four-word steps. `scripts/phone-pairing-smoke.mjs`
-runs the flow end to end.
+follows the same consent and four-word steps. The web app's `pairing/phone-pairing` spec
+(`web/e2e/specs/`) runs the flow end to end.
 
 Three room-service additions make the phone flow stronger and shorter (the browser uses
 all of them):
@@ -87,7 +87,7 @@ satisfy the browser crypto/storage requirements.
 | MESHROOMS_ROOM_IDLE_DAYS | Days without an admitted device opening a room before it is removed, default 30. |
 
 The browser runtime is separate from the domain's static website. Its HTTPS
-deployment uses proxy routes for /rooms, /r/:id, /api/lobby, and the Vite assets,
+deployment uses proxy routes for /rooms, /r/:id, /api/lobby, and the built UI's assets,
 preserved Host/Origin, and a CSP permitting same-origin coordination requests.
 Keep the public website's existing assets available. Browser assets and API are
 served by this runtime; private admission data must never be in the web root.
@@ -397,27 +397,19 @@ bun run check
 bun run build
 ```
 
-For the real browser smoke test, run an isolated coordinator on port 14330 (set
-MESHROOMS_BROWSER_PORT and a separate MESHROOMS_BROWSER_DATA), install Chromium for the
-pinned Playwright devDependency, then run the script. The Linux CI job does exactly this:
+The browser checks are the web app's Playwright specs (`web/e2e/specs/`): room admission and
+messaging, background rooms and unread counts, the local page, local agents, and desktop, phone
+and history pairing. They start their own coordinators and daemons. The Linux CI job runs them
+on Chromium, desktop and mobile:
 
 ```sh
-bunx playwright install chromium   # add --with-deps on a fresh Linux machine
-MESHROOMS_BROWSER_PORT=14330 MESHROOMS_BROWSER_DATA="$(mktemp -d)" bun run server/browser/main.ts &
-node scripts/browser-room-smoke.mjs
+bun run web:install
+(cd web && bunx playwright install chromium)   # add --with-deps on a fresh Linux machine
+bun run --cwd web build:e2e
+bun run e2e --project=chromium-desktop --project=chromium-mobile
 ```
 
-`scripts/browser-background-smoke.mjs` checks background rooms and unread counts with
-two profiles in two shared rooms: a badge for the other room, the mention style and
-tab title, stored history on opening it, one leader and one session per room across
-two tabs, leader handover on close, a foreground takeover with no lost message, and,
-with a third profile asking to join, the waiting badge, title and notice for a room
-its host holds in the background.
-CI runs it against its own coordinator on port 14331 (set
-MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14331), so the two checks don't share a
-rate limit window.
-
-MESHROOMS_PLAYWRIGHT_MODULE can point to an already installed Playwright package.
+`bun run verify:full` runs every project, pt-BR, the parity check and the perf budgets.
 MESHROOMS_BROWSER_TEST_ORIGIN selects a different loopback test origin. With a
 configured TURN service, MESHROOMS_TEST_FORCE_RELAY=1 forces relay candidates and
 asserts the selected route. Evidence and screenshots go under the ignored

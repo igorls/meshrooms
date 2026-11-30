@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 declare const __MESHROOMS_UI__: string | undefined;
 /** The UI's files by path (`index.html`, `assets/<name>`), each with its SHA-256. */
 export type UiManifest = Record<string, string>;
-/** The paths a UI holds: Vite's index.html and its hashed assets, by name only. */
+/** The paths a UI holds: the built index.html and its hashed assets, by name only. */
 export const UI_FILE = /^(?:index\.html|assets\/[\w.-]{1,200})$/;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const validManifest = (value: unknown): value is UiManifest => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -86,7 +86,7 @@ export function localUi(version: string, options: { manifest?: UiManifest; bundl
     return undefined;
   }
   const checkout = existsSync(join(here, '..', 'package.json'))
-    && (existsSync(join(here, '..', 'web', 'src', 'main.ts')) || existsSync(join(here, '..', 'src', 'main.tsx')));
+    && existsSync(join(here, '..', 'web', 'src', 'main.ts'));
   const dir = [env.MESHROOMS_LOCAL_UI_DIR, checkout ? join(here, '..', 'dist') : undefined].find((d): d is string => !!d && existsSync(join(d, 'index.html')));
   return dir ? { dir } : undefined;
 }

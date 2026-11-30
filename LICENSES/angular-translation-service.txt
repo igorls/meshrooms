@@ -1,6 +1,11 @@
+@angular-translation-service/core
+
+The package declares the MIT license in its package.json ("license": "MIT") and ships no separate license file.
+Source: https://github.com/igorls/angular-translation-service (packages/core)
+
 MIT License
 
-Copyright (c) Meta Platforms, Inc. and affiliates.
+Copyright (c) Igor LS
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

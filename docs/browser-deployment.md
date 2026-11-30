@@ -50,7 +50,7 @@ script refuses modified tracked files (untracked files are ignored, since it bui
 What it does, and what to do by hand if it can't:
 
 1. Build the exact revision in a clean export: `bun install --frozen-lockfile`, `bun run build`,
-   then `bun run build:agent` (it writes dist/agent, so it must run after the Vite build).
+   then `bun run build:agent` (it writes dist/agent, so it must run after the UI build, which empties dist/).
 2. Package only what the runtime needs. The coordinator's files come from the import graph of the
    service and the operator commands (`scripts/release-files.ts`, which also fails on any package
    import, since the release has no node_modules), plus dist, website, deploy, .bun-version,

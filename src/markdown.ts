@@ -1,6 +1,6 @@
 /**
- * A small markdown subset for room messages. It yields a plain tree that the UI turns into React
- * elements, so peer text never becomes HTML: tags stay literal text, images are never produced, and
+ * A small markdown subset for room messages. It yields a plain tree that the UI turns into DOM
+ * nodes, so peer text never becomes HTML: tags stay literal text, images are never produced, and
  * links survive only with http, https or mailto targets. Scanning is linear apart from bounded
  * lookups, and nesting is capped, so a hostile 4000-character message stays cheap.
  */

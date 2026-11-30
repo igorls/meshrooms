@@ -72,17 +72,36 @@
   border-radius: var(--radius-control);
   color: var(--color-text);
   font-size: var(--text-ui);
-  transition: border-color var(--dur-feedback) var(--ease-out);
+  transition-property: border-color, box-shadow;
+  transition-duration: var(--dur-feedback);
+  transition-timing-function: var(--ease-out);
+}
+
+/* A quiet border that firms up on hover, and turns accent with a soft halo on focus. The outline stays, transparent,
+   so forced-colors mode (which drops box-shadow) still draws a ring. */
+.mr-field-control:not(:disabled, :read-only):hover {
+  border-color: var(--color-border-field-hover);
 }
 
 .mr-field-control:focus-visible {
-  border-color: var(--color-border-field);
-  outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: var(--focus-ring-offset);
+  border-color: var(--color-accent);
+  box-shadow: var(--field-halo);
+  outline: 2px solid transparent;
+  outline-offset: 0;
 }
 
 .mr-field-control[aria-invalid='true'] {
   border-color: var(--color-error-text);
+}
+
+.mr-field-control[aria-invalid='true']:focus-visible {
+  box-shadow: var(--field-halo-invalid);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-field-control {
+    transition: none;
+  }
 }
 
 @media (max-width: 760px) {

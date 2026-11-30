@@ -89,6 +89,19 @@
   margin-inline-start: auto;
 }
 
+/* Phone: one 44px row, and the chips scroll sideways rather than wrap. */
+@media (max-width: 760px) {
+  .mr-needs-you {
+    padding-inline: var(--space-5);
+  }
+
+  .mr-needs-you__inner {
+    min-block-size: var(--control-height);
+    padding-block: 0;
+    gap: var(--space-3);
+  }
+}
+
 @keyframes mr-needs-you-open {
   from {
     grid-template-rows: 0fr;
