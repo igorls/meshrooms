@@ -56,6 +56,12 @@
         <span class="mr-room-actions-menu__count mr-tabular">{{ openTasks() }}</span>
       }
     </button>
+    @if (documentsAvailable()) {
+      <button mrMenuItem value="documents" type="button" [attr.aria-expanded]="documentsOpen()">
+        <svg mrIcon name="file" [size]="16"></svg>
+        <span>{{ text().header.documents }}</span>
+      </button>
+    }
     <button mrMenuItem value="details" type="button" [attr.aria-expanded]="detailsOpen()">
       <svg mrIcon name="menu" [size]="16"></svg>
       <span>{{ text().header.roomDetails }}</span>
@@ -67,13 +73,18 @@
       </button>
     }
     @if (!isLocal()) {
-      @if (appPaired() && !desktopPairingActive()) {
+      @if (appPaired() && appInRoom()) {
         <a class="mr-room-actions-menu__link mr-focus-ring" role="menuitem" [href]="appJoinHref()">
           {{ text().header.openInApp }}
         </a>
+      } @else if (appPaired()) {
+        <button mrMenuItem value="add-to-app" type="button" [disabled]="addingToApp()">
+          <span>{{ addingToApp() ? text().header.addingToApp : text().header.addToApp }}</span>
+        </button>
       } @else {
-        <button mrMenuItem value="desktop" type="button">
-          <span>{{ desktopPairingActive() ? text().header.finishDesktopPairing : text().header.haveDesktopApp }}</span>
+        <button mrMenuItem value="desktop" type="button" aria-haspopup="dialog">
+          <svg mrIcon name="devices" [size]="16"></svg>
+          <span>{{ text().header.desktopApp }}</span>
         </button>
       }
     }

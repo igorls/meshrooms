@@ -1,7 +1,7 @@
 import { Service, signal } from '@angular/core';
 import type { PromptHarness } from '@domain/browser/agent-prompt';
 import { loadSeen, markSeen } from '@domain/browser/attention';
-import { pairedHere } from '@domain/browser/desktop-join';
+import { desktopSync, pairedHere, type DesktopSync } from '@domain/browser/desktop-join';
 import { saveBoardWidth, savedBoardWidth } from '@domain/browser/panel';
 import {
   readAnnouncedRequests,
@@ -26,6 +26,7 @@ export class PrefsStore {
   private readonly _inviteHarness = signal<PromptHarness>(readInviteHarness());
   private readonly _timelineZoom = signal<TimelineZoom>(readTimelineZoom());
   private readonly _paired = signal<boolean>(pairedHere());
+  private readonly _desktopSync = signal<DesktopSync | undefined>(desktopSync());
   private readonly _announced = signal<ReadonlySet<string>>(readAnnouncedRequests());
 
   readonly railCollapsed = this._railCollapsed.asReadonly();
@@ -34,6 +35,8 @@ export class PrefsStore {
   readonly inviteHarness = this._inviteHarness.asReadonly();
   readonly timelineZoom = this._timelineZoom.asReadonly();
   readonly paired = this._paired.asReadonly();
+  /** The sync key Add to Meshrooms uses (desktop-join.ts), once a pairing left one. */
+  readonly desktopSync = this._desktopSync.asReadonly();
   readonly announced = this._announced.asReadonly();
 
   setRailCollapsed(collapsed: boolean): void {
@@ -69,6 +72,7 @@ export class PrefsStore {
   refreshPaired(): boolean {
     const next = pairedHere();
     this._paired.set(next);
+    this._desktopSync.set(desktopSync());
     return next;
   }
 

@@ -122,5 +122,12 @@
     "localLead": "The agents you keep on this computer join from the Meshrooms app: no link and no prompt. Pick one of them, or set up a new one.",
     "chooseLocalAgents": "Choose from my agents"
   },
+  "mesh": {
+    "approvalHost": "Waits for your approval",
+    "approvalGuest": "Waits for the host’s approval",
+    "operated": "Operated by you",
+    "joined": "{name} is in the room",
+    "sameYou": "Same you, all rooms"
+  },
   "done": "Done"
 }

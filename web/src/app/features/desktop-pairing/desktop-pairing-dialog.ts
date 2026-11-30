@@ -1,0 +1,82 @@
+import { DOCUMENT } from '@angular/common';
+import { Component, computed, inject, signal } from '@angular/core';
+import { DOWNLOAD_URL, desktopDownloads, desktopPlatform, type DesktopDownloads } from '@domain/browser/desktop-join';
+import { PrefsStore } from '../../state/prefs/prefs-store';
+import { RoomsStore } from '../../state/rooms/rooms-store';
+import { Button } from '../../ui/button/button';
+import { DIALOG_DATA, DIALOG_REF, type DialogRef, type DialogService } from '../../ui/dialog/dialog';
+import { Icon } from '../../ui/icon/icon';
+import { Notice } from '../../ui/notice/notice';
+import { DesktopPairing } from './desktop-pairing';
+import { DesktopPairingCopy } from './desktop-pairing-copy';
+
+/**
+ * Why the dialog opened, when it isn't simply asked for: `needs-key`, Add to Meshrooms in a browser paired before sync
+ * keys; `no-answer`, Add to Meshrooms that the app never answered (closed, too old, or unpaired since).
+ */
+export type DesktopPairingDialogData = { readonly reason?: 'needs-key' | 'no-answer' };
+
+export function openDesktopPairingDialog(dialogs: DialogService, data: DesktopPairingDialogData = {}): DialogRef {
+  return dialogs.open<DesktopPairingDialog, DesktopPairingDialogData>(DesktopPairingDialog, {
+    data,
+    size: 'invite',
+    presentation: 'sheet-compact',
+    labelledBy: 'mr-desktop-app-title',
+    describedBy: 'mr-desktop-app-lead',
+  });
+}
+
+/**
+ * The desktop app, the way to use Meshrooms (internal/docs/design/desktop-first.md): why, the installer for this
+ * computer (from the room service's own update manifests), and pairing this browser with it, all in one place. A
+ * browser already paired with a sync key is told how rooms reach the app, and can pair again.
+ */
+@Component({
+  selector: 'mr-desktop-pairing-dialog',
+  imports: [Button, Icon, Notice, DesktopPairing],
+  providers: [DesktopPairingCopy],
+  templateUrl: './desktop-pairing-dialog.html',
+  styleUrl: './desktop-pairing-dialog.css',
+})
+export class DesktopPairingDialog {
+  private readonly ref = inject<DialogRef>(DIALOG_REF);
+  private readonly data = inject<DesktopPairingDialogData | undefined>(DIALOG_DATA, { optional: true });
+  private readonly doc = inject(DOCUMENT);
+  private readonly prefs = inject(PrefsStore);
+  protected readonly rooms = inject(RoomsStore);
+  private readonly copy = inject(DesktopPairingCopy);
+
+  protected readonly t = computed(() => this.copy.text().desktopApp);
+  protected readonly reason = this.data?.reason;
+  /** Paired, with a sync key of this browser's own device: rooms reach the app with one press. */
+  protected readonly ready = computed(() => {
+    const sync = this.prefs.desktopSync();
+    return this.prefs.paired() && !!sync && sync.device === this.rooms.deviceId();
+  });
+  /** The pairing shows unless this browser is ready and nothing went wrong; once shown it stays, through its outcome. */
+  protected readonly pairing = signal(!this.ready() || !!this.reason);
+  protected readonly downloads = signal<DesktopDownloads | null>(null);
+  protected readonly platform = desktopPlatform(this.doc.defaultView?.navigator);
+  protected readonly otherDownloads = DOWNLOAD_URL;
+
+  /** This computer's installer first, then the other one. */
+  protected readonly offers = computed(() => {
+    const found = this.downloads(), t = this.t();
+    if (!found) return [];
+    const windows = found.windows ? [{ key: 'windows', label: t.downloadWindows, note: null, ...found.windows }] : [];
+    const mac = found.mac ? [{ key: 'mac', label: t.downloadMac, note: t.macNote, ...found.mac }] : [];
+    return this.platform === 'mac' ? [...mac, ...windows] : [...windows, ...mac];
+  });
+
+  constructor() {
+    void desktopDownloads(this.doc.location.origin).then(found => { this.downloads.set(found); });
+  }
+
+  protected format(template: string, params: Record<string, string | number>): string {
+    return this.copy.format(template, params);
+  }
+
+  protected close(): void {
+    this.ref.close();
+  }
+}

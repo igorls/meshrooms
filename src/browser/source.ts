@@ -18,6 +18,7 @@ import { domainError, type DomainErrorCode } from './errors';
 import type { ActivityRecord } from './activity';
 import type { AttachmentRef } from './files';
 import { BrowserPeers, type FileView, type SavedMessage, type SendThreadOptions } from './peers';
+import { clearPersistedVfsRoomMarker, createBrowserVfsSession, type RoomSessionVfs } from './vfs-browser';
 import type { ReactionChip, ReactionEmoji } from './reactions';
 import type { RetractBody } from './retractions';
 import { identity, persistStorage, read, readArray, write } from './storage';
@@ -77,6 +78,8 @@ export interface RoomSession {
   loadOlder(): Promise<boolean>;
   /** Whether older messages can be loaded. */
   hasOlder(): boolean;
+  /** Optional Room VFS engine handle for this room session (present in browser rooms). */
+  readonly vfs?: RoomSessionVfs;
   stop(): void;
 }
 /**
@@ -216,7 +219,10 @@ export class BrowserSource implements RoomSource {
     if (action !== 'status') this.refreshes.get(roomId)?.();
     return answer;
   }
-  forget(roomId: string) { return forgetRoom(roomId); }
+  forget(roomId: string) {
+    clearPersistedVfsRoomMarker(roomId);
+    return forgetRoom(roomId);
+  }
   counts(deviceId: string) { return publishedCounts(deviceId); }
   watch(deviceId: string, openRoom: string, on: { counts(counts: Record<string, UnreadCount>): void; recent(rooms: RecentRoom[]): void }) {
     const refresh = () => on.counts(publishedCounts(deviceId));
@@ -269,6 +275,17 @@ export class BrowserSource implements RoomSource {
         const fence = await claimRoom(deviceId, urlRoom);
         engine.fenced(fence);
         const peers = engine;
+        const vfsSession = createBrowserVfsSession({
+          roomId: urlRoom,
+          broadcast: packets => peers.sendVfsPackets(packets),
+          attachEngine: (vfsEngine, opts) => peers.setVfsEngine(vfsEngine, opts ? { allowBootstrapEpoch1: opts.allowBootstrapEpoch1 } : undefined),
+          clearFrameHint: () => {
+            peers.setVfsFrameHint(undefined);
+            peers.setVfsRosterHint(undefined);
+          },
+        });
+        peers.setVfsFrameHint(() => { void vfsSession.activate({ reason: 'frame' }); });
+        peers.setVfsRosterHint(() => { void vfsSession.activate({ reason: 'revocation-check' }); });
         events.ready({
           send: (text, replyTo, files, thread) => peers.send(text, replyTo, files, thread),
           react: (messageId, emoji) => peers.react(messageId, emoji),
@@ -285,7 +302,8 @@ export class BrowserSource implements RoomSource {
           // A browser holds its whole history: there is never an older page to load.
           loadOlder: async () => false,
           hasOlder: () => false,
-          stop: () => peers.stop(),
+          vfs: vfsSession,
+          stop: () => { void vfsSession.close(); peers.stop(); },
         });
         await engine.load();
         const stored = await readPosition(deviceId, urlRoom, latest.map(m => m.packet.body), fence);
@@ -328,6 +346,13 @@ export class BrowserSource implements RoomSource {
             }
             events.status(next);
             await engine.update(next);
+            if (next.memberId && !disposed) {
+              vfsSession.setAdmittedParams({
+                memberId: next.memberId,
+                isHost: next.ownerId === next.memberId,
+                relayEnabled: Boolean(next.relayUrl || next.roster),
+              });
+            }
             for (const signal of next.signals || []) cursor = Math.max(cursor, signal.seq);
             pushable = !!next.relayUrl;
             if (next.memberId && !watching) { watching = true; engine.watchStatus({ session, epoch, cursor }, () => wakeNow()); }
@@ -337,6 +362,7 @@ export class BrowserSource implements RoomSource {
             // The host closed the room, or the service removed it: stop polling and say so, instead of retrying forever.
             if (closedError(e)) {
               engine.stop(); publishCount(deviceId, urlRoom, undefined);
+              clearPersistedVfsRoomMarker(urlRoom);
               if (!disposed) { events.closed((e as Error).message); void forgetRoom(urlRoom).then(rooms => { if (!disposed) events.recent(rooms); }); }
               break;
             }
@@ -374,6 +400,7 @@ export class BrowserSource implements RoomSource {
         }
         if (engine.lostRoom() && !disposed) events.lost();
         // Every write finishes before the connection is handed back to the background.
+        await vfsSession.close();
         await engine.close();
         if (upgradeFailure) throw upgradeFailure;
         });

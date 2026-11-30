@@ -43,11 +43,11 @@ export function saveAnnouncedRequests(ids: Iterable<string>, storage: Pick<Stora
 }
 
 const DETAILS_TAB_SET = new Set<DetailsTab>(['members', 'shared', 'rules', 'you']);
-export type SavedSidePanel = { panel?: 'details' | 'work' | 'tasks' | 'decisions'; tab?: DetailsTab };
+export type SavedSidePanel = { panel?: 'details' | 'work' | 'tasks' | 'decisions' | 'documents'; tab?: DetailsTab };
 
 export function parseSidePanel(raw: string | null | undefined): SavedSidePanel {
   const [panel, tab] = (raw || '').split(':');
-  if (panel === 'tasks' || panel === 'decisions' || panel === 'work') return { panel };
+  if (panel === 'tasks' || panel === 'decisions' || panel === 'work' || panel === 'documents') return { panel };
   if (panel === 'details') return { panel, ...(DETAILS_TAB_SET.has(tab as DetailsTab) ? { tab: tab as DetailsTab } : {}) };
   return {};
 }

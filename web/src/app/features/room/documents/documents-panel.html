@@ -1,0 +1,100 @@
+@let d = t().documents;
+<aside
+  mrSidePanel
+  id="browser-documents"
+  [heading]="d.panelHeading"
+  [closeLabel]="d.closePanel"
+  [open]="open()"
+  (dismiss)="closed.emit()"
+>
+  @if (!vfs()) {
+    <p class="mr-documents__status mr-muted">{{ d.unavailable }}</p>
+  } @else if (selected(); as doc) {
+    <mr-document-editor
+      [roomId]="roomId()"
+      [vfs]="vfs()"
+      [doc]="doc"
+      [nameOf]="nameOf"
+      (back)="back($event)"
+      (created)="openDoc($event)"
+    />
+  } @else if (state().status === 'loading') {
+    <p class="mr-documents__status mr-muted" role="status">{{ d.loading }}</p>
+  } @else if (state().status === 'waiting-epoch') {
+    <p class="mr-documents__status mr-muted" role="status">{{ d.waitingEpoch }}</p>
+  } @else if (state().status === 'unavailable') {
+    <p mrNotice tone="error" live="alert">
+      {{ state().error ? paneFormat(d.failed, state().error ?? '') : d.unavailable }}
+    </p>
+  } @else {
+    @if (problem(); as message) {
+      <p mrNotice tone="error" live="alert">{{ message }}</p>
+    }
+
+    @if (creating()) {
+      <form class="mr-documents__new" (submit)="create($event)">
+        <mr-field [label]="d.nameLabel">
+          <input
+            class="mr-field-control"
+            type="text"
+            dir="auto"
+            autocomplete="off"
+            spellcheck="false"
+            data-documents-name
+            [placeholder]="d.namePlaceholder"
+            [value]="newName()"
+            (input)="onNameInput($event)"
+          />
+        </mr-field>
+        <div class="mr-documents__actions">
+          <button mrButton variant="primary" size="compact" type="submit" [disabled]="!newName().trim()">
+            {{ d.create }}
+          </button>
+          <button mrButton variant="text" size="compact" type="button" (click)="creating.set(false)">
+            {{ d.cancel }}
+          </button>
+        </div>
+      </form>
+    } @else {
+      <div class="mr-documents__toolbar">
+        <button mrButton variant="secondary" size="compact" type="button" data-documents-new (click)="startNew()">
+          <svg mrIcon name="plus" [size]="16"></svg>
+          <span>{{ d.newDocument }}</span>
+        </button>
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label mrCheckboxRow [(checked)]="showDeleted">{{ d.showDeleted }}</label>
+      </div>
+    }
+
+    @if (rows().length === 0) {
+      <p class="mr-documents__empty mr-muted">{{ d.empty }}</p>
+    } @else {
+      <ul class="mr-documents__list">
+        @for (doc of rows(); track doc.nodeId) {
+          <li class="mr-documents__item" [class.is-deleted]="doc.deleted">
+            <button
+              type="button"
+              class="mr-documents__row mr-focus-ring-inset"
+              data-documents-row
+              [attr.data-node]="doc.nodeId"
+              [disabled]="doc.deleted"
+              (click)="openDoc(doc.nodeId)"
+            >
+              <strong dir="auto">
+                <svg mrIcon name="file" [size]="14"></svg>
+                <span>{{ doc.path }}</span>
+              </strong>
+              <span>{{ nameOf(doc.updatedBy) }} · <time mrTimeAgo [at]="doc.updatedAt"></time></span>
+            </button>
+            @if (doc.deleted) {
+              <span class="mr-documents__badge">{{ d.deletedBadge }}</span>
+              <button mrButton variant="text" size="compact" type="button" (click)="restore(doc.nodeId)">
+                {{ d.restore }}
+              </button>
+            }
+          </li>
+        }
+      </ul>
+    }
+  }
+</aside>

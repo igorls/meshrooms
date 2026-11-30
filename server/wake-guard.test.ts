@@ -230,4 +230,28 @@ describe('wake mode — the refusals hold at the real CLI entry', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('wakeGuard allows all 8 vfs-* commands by default WITHOUT MESHROOMS_VFS in env', async () => {
+    const vfsCommands = ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete'] as const;
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'wake-vfs-default-')));
+    const wakeDir = join(root, 'wake');
+    mkdirSync(wakeDir, { recursive: true });
+    const savedVfs = process.env.MESHROOMS_VFS;
+    const savedHome = process.env.MESHROOMS_AGENT_HOME;
+    try {
+      delete process.env.MESHROOMS_VFS;
+      process.env.MESHROOMS_AGENT_HOME = root;
+      const env = { MESHROOMS_WAKE_ROOM: ROOM, MESHROOMS_WAKE_DIR: wakeDir };
+      for (const cmd of vfsCommands) {
+        const msg = await refuse([cmd, '--room', ROOM], env);
+        expect(msg ?? '').not.toContain('VFS_DISABLED');
+        expect(msg ?? '').not.toContain("isn't available");
+        expect(msg ?? '').not.toContain('use --room');
+      }
+    } finally {
+      if (savedVfs === undefined) delete process.env.MESHROOMS_VFS; else process.env.MESHROOMS_VFS = savedVfs;
+      if (savedHome === undefined) delete process.env.MESHROOMS_AGENT_HOME; else process.env.MESHROOMS_AGENT_HOME = savedHome;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

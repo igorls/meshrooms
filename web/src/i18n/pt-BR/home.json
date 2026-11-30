@@ -27,5 +27,7 @@
   "localRoomServiceNote": "Esta sala será criada em <b>{service}</b>, e não no serviço público do Meshrooms.",
   "inviteBetaNote": "Informe seu convite beta uma vez. Depois crie mais salas sem código. Entrar em uma sala pelo link não precisa de código.",
   "desktopAppHeading": "Aplicativo para computador",
-  "desktopAppHint": "Pareie este navegador com o aplicativo Meshrooms para computador em Detalhes da sala."
+  "desktopAppHint": "O Meshrooms funciona melhor com o aplicativo para computador: ele mantém você nas suas salas sem nenhuma aba aberta.",
+  "desktopAppButton": "Configurar o aplicativo",
+  "desktopAppPaired": "Este navegador está pareado com o aplicativo."
 }

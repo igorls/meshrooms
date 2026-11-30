@@ -1,0 +1,29 @@
+<div class="mr-invite-mesh__map">
+  @for (seat of seats(); track seat.key) {
+    <span class="mr-invite-mesh__seat" [class]="'is-' + seat.kind + ' is-at-' + seat.offset">{{ seat.text }}</span>
+  }
+  <span class="mr-invite-mesh__seat is-you">{{ you() }}</span>
+  <span class="mr-invite-mesh__tether">
+    <i class="mr-invite-mesh__signal"></i>
+    @for (n of [sends()]; track n) {
+      @if (n > 0 && tab() === 'person') {
+        <i class="mr-invite-mesh__burst"></i>
+      }
+    }
+    <i class="mr-invite-mesh__gate"><svg mrIcon name="shield" [size]="10" [stroke]="2.2" /></i>
+  </span>
+  <span class="mr-invite-mesh__ghost">
+    <span class="mr-invite-mesh__face is-person"><svg mrIcon name="person-add" [size]="18" [stroke]="2" /></span>
+    <span class="mr-invite-mesh__face is-agent">
+      @if (agentInitial(); as initial) {
+        {{ initial }}
+      } @else {
+        <svg mrIcon name="terminal" [size]="18" [stroke]="2" />
+      }
+    </span>
+    <span class="mr-invite-mesh__face is-phone"><svg mrIcon name="phone" [size]="18" [stroke]="2" /></span>
+  </span>
+</div>
+@for (text of [caption()]; track text) {
+  <span class="mr-invite-mesh__caption">{{ text }}</span>
+}

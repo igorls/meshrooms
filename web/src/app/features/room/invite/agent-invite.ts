@@ -33,7 +33,7 @@ import { RichText } from '../../../ui/rich-text/rich-text';
 import { Steps } from '../../../ui/steps/steps';
 import type { StepItem } from '../../../ui/steps/steps.model';
 import { InviteCopy } from './invite-copy';
-import type { AgentInviteLink } from './invite.model';
+import type { AgentInviteLink, InviteAgentSeat } from './invite.model';
 import { PromptCard } from './prompt-card';
 
 @Component({
@@ -66,6 +66,8 @@ export class AgentInvite {
   readonly openLocalAgents = output();
   readonly done = output();
   readonly notice = output<string>();
+  /** The link being followed, for the masthead's room map; null when there is none. */
+  readonly seat = output<InviteAgentSeat | null>();
 
   protected readonly text = this.copy.text;
   protected readonly common = this.copy.common;
@@ -254,6 +256,12 @@ export class AgentInvite {
 
   constructor() {
     let releaseClock: (() => void) | undefined;
+
+    effect(() => {
+      const current = this.link();
+      const state = this.linkState();
+      this.seat.emit(current && !this.isLocal() ? { name: current.name, joined: state === 'joined' } : null);
+    });
 
     effect(() => {
       if (this.listedInvite()) {

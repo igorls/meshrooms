@@ -41,6 +41,7 @@ export class RoomHeader {
 
   private readonly decisionsBtn = viewChild<ElementRef<HTMLButtonElement>>('decisionsBtn');
   private readonly tasksBtn = viewChild<ElementRef<HTMLButtonElement>>('tasksBtn');
+  private readonly documentsBtn = viewChild<ElementRef<HTMLButtonElement>>('documentsBtn');
   private readonly detailsBtn = viewChild<ElementRef<HTMLButtonElement>>('detailsBtn');
 
   readonly roomId = input.required<string>();
@@ -53,10 +54,18 @@ export class RoomHeader {
   readonly openTasks = input<number>(0);
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);
-  readonly desktopPairingActive = input<boolean>(false);
+  /** Whether the room's shared documents are offered here (the data plane runs them). */
+  readonly documentsAvailable = input<boolean>(false);
+  /** Whether the paired app is in this room: Open in Meshrooms if so, else Add to Meshrooms. */
+  readonly appInRoom = input<boolean>(true);
+  readonly addingToApp = input<boolean>(false);
 
   readonly inviteRequested = output<'person' | 'phone'>();
   readonly meshRequested = output();
+  /** Add to Meshrooms, pressed in the header or its menu. */
+  readonly addToApp = output();
+  /** The desktop app's dialog: what it is, its installer, and pairing this browser with it. */
+  readonly desktopApp = output();
 
   /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */
   protected readonly compact = this.layout.compact;
@@ -66,6 +75,7 @@ export class RoomHeader {
   );
   protected readonly workOpen = computed(() => this.sidePanel.kind() === 'work');
   protected readonly tasksOpen = computed(() => this.sidePanel.kind() === 'tasks');
+  protected readonly documentsOpen = computed(() => this.sidePanel.kind() === 'documents');
   protected readonly detailsOpen = computed(
     () => this.sidePanel.kind() === 'details'
   );
@@ -127,6 +137,8 @@ export class RoomHeader {
             this.decisionsBtn()?.nativeElement.focus({ preventScroll: true });
           } else if (target === 'tasks') {
             this.tasksBtn()?.nativeElement.focus({ preventScroll: true });
+          } else if (target === 'documents') {
+            this.documentsBtn()?.nativeElement.focus({ preventScroll: true });
           } else if (target === 'details') {
             this.detailsBtn()?.nativeElement.focus({ preventScroll: true });
           }
@@ -142,6 +154,14 @@ export class RoomHeader {
       return;
     }
     this.sidePanel.openDecisions('decisions');
+  }
+
+  protected toggleDocuments(): void {
+    if (this.documentsOpen()) {
+      this.sidePanel.close();
+      return;
+    }
+    this.sidePanel.openDocuments('documents');
   }
 
   protected toggleTasks(): void {
@@ -168,9 +188,6 @@ export class RoomHeader {
     this.sidePanel.openWork(undefined, 'work');
   }
 
-  protected openDesktopPairing(): void {
-    this.sidePanel.openDetails('you', 'details');
-  }
 
   protected onMenuAction(action: RoomMenuAction): void {
     if (action === 'invite') {
@@ -183,12 +200,16 @@ export class RoomHeader {
       this.toggleDecisions();
     } else if (action === 'tasks') {
       this.toggleTasks();
+    } else if (action === 'documents') {
+      this.toggleDocuments();
     } else if (action === 'details') {
       this.toggleDetails();
     } else if (action === 'mesh') {
       this.meshRequested.emit();
+    } else if (action === 'add-to-app') {
+      this.addToApp.emit();
     } else {
-      this.openDesktopPairing();
+      this.desktopApp.emit();
     }
   }
 }

@@ -2,9 +2,11 @@
  * Pairing the hosted browser with the desktop app (internal/docs/design/desktop-first.md, "Identity and pairing").
  * One convention for the browser, the room service and the app (desktop/src-tauri/src/pair.rs reads pair-words.json):
  *
- * - The browser makes a secret N of 32 random bytes, and hands it to the app in the link
- *   `meshrooms://pair?v=2&origin=<origin>&name=<name>&device=<browser device id>&rooms=<uuid,uuid>&secret=<N>`:
- *   the browser's device id is its one identity key's id (64 lowercase hex), N is base64url without padding (43 chars).
+ * - The browser makes a secret N of 32 random bytes, and a sync key K of 32 more (see "Adding a room later" below),
+ *   and hands both to the app in the link
+ *   `meshrooms://pair?v=3&origin=<origin>&name=<name>&device=<browser device id>&rooms=<uuid,uuid>&secret=<N>&sync=<K>`:
+ *   the browser's device id is its one identity key's id (64 lowercase hex), N and K are base64url without padding (43
+ *   chars). The app still takes v=2, the same link without K, from browsers that predate it.
  * - The app's companion request in a room carries `pairing: hex(HMAC-SHA256(key = N, "meshrooms-pair-v2:" + roomId +
  *   ":" + appPublicKey + ":" + browserDeviceId))` (pairingProof), never N: appPublicKey is the requesting device's key as
  *   the room service stores it (base64 of the raw P-256 point). The browser then links each of its rooms with
@@ -20,7 +22,7 @@
 import WORDS from './pair-words.json';
 
 export const PAIR_WORDS: readonly string[] = WORDS;
-export const PAIRING_VERSION = '2';
+export const PAIRING_VERSION = '3';
 /** How long the browser keeps the pairing open (the requests themselves expire after 10 minutes). */
 export const PAIRING_TTL_MS = 15 * 60_000;
 /** Rooms one pairing link names at most. */
@@ -66,11 +68,50 @@ export function pairingName(name: string) {
   return [...name.replace(INVISIBLE, '').replace(/\s+/g, ' ').trim()].slice(0, PAIRING_NAME_MAX).join('').trim();
 }
 
-export function pairLink(input: { origin: string; name: string; device: string; rooms: string[]; secret: Uint8Array }) {
+export function pairLink(input: { origin: string; name: string; device: string; rooms: string[]; secret: Uint8Array; sync: Uint8Array }) {
   const rooms = [...new Set(input.rooms)].slice(0, PAIRING_MAX_ROOMS);
   const query = new URLSearchParams({ v: PAIRING_VERSION, origin: input.origin, name: pairingName(input.name) || 'Meshrooms', device: input.device, rooms: rooms.join(','),
-    secret: encodeSecret(input.secret) });
+    secret: encodeSecret(input.secret), sync: encodeSecret(input.sync) });
   return `meshrooms://pair?${query}`;
+}
+
+/**
+ * Adding a room later, with no phrase (internal/docs/design/desktop-first.md, "Rooms added after pairing"). A pairing
+ * leaves the browser and the app one more shared key, the sync key K: 32 random bytes the browser makes and hands over
+ * in the pairing link only. The room service never sees it (unlike N, which the browser sends it to link), so neither it
+ * nor anything that reads its traffic can make an add link. The browser keeps K once a room of that pairing linked; the
+ * app once that pairing asked in a room.
+ *
+ * - *Add to Meshrooms* sends `meshrooms://add?v=1&origin=<origin>&room=<uuid>&device=<browser device id>&at=<ms>&mac=<hex>`,
+ *   where mac = hex(HMAC-SHA256(K, "meshrooms-add-v1:" + origin + ":" + room + ":" + device + ":" + at)). The app acts on it
+ *   only when the MAC checks out under one of its keys, the device and room service are the paired ones, and `at` is at
+ *   most ADD_TTL_MS old: anything else that fires such a link gets nothing done.
+ * - The app then asks to join that room as a companion exactly as a pairing does (pairingProof), with the room secret
+ *   N' = HMAC-SHA256(K, "meshrooms-add-secret-v1:" + room + ":" + at) in place of N, and the browser links it with N'.
+ *   The room service sees N', which is good for that room and moment only; K never leaves the two devices.
+ */
+export const ADD_VERSION = '1';
+/** How old an add link may be when the app reads it (a companion request waits 10 minutes too). */
+export const ADD_TTL_MS = 10 * 60_000;
+/** How far ahead of the app's clock an add link may be: both run on the same computer. */
+export const ADD_SKEW_MS = 60_000;
+/** An add link's time: milliseconds since the epoch, as decimal digits with no leading zero. */
+export const ADD_AT = /^[1-9][0-9]{0,15}$/;
+/** The label the app's companion requests carry, and so its devices in a room. */
+export const APP_DEVICE_LABEL = 'Meshrooms app';
+
+async function hmac(key: Uint8Array, message: string) {
+  const imported = await crypto.subtle.importKey('raw', key as Uint8Array<ArrayBuffer>, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', imported, new TextEncoder().encode(message)));
+}
+export const addMessage = (origin: string, roomId: string, browserDeviceId: string, at: string) => `meshrooms-add-v1:${origin}:${roomId}:${browserDeviceId}:${at}`;
+/** The MAC an add link carries, as 64 lowercase hex. */
+export const addMac = async (key: Uint8Array, origin: string, roomId: string, browserDeviceId: string, at: string) => hex(await hmac(key, addMessage(origin, roomId, browserDeviceId, at)));
+/** N' for one add: the secret the app's request answers and the browser links with. */
+export const roomSecret = (key: Uint8Array, roomId: string, at: string) => hmac(key, `meshrooms-add-secret-v1:${roomId}:${at}`);
+export async function addLink(input: { origin: string; room: string; device: string; at: string; key: Uint8Array }) {
+  const mac = await addMac(input.key, input.origin, input.room, input.device, input.at);
+  return `meshrooms://add?${new URLSearchParams({ v: ADD_VERSION, origin: input.origin, room: input.room, device: input.device, at: input.at, mac })}`;
 }
 
 /**

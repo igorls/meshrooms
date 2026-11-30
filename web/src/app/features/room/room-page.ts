@@ -16,6 +16,7 @@ import {
 import { Router, RouterLink } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
 import { BOARD_DEFAULT, BOARD_MIN, BOARD_STEP, boardLimits } from '@domain/browser/panel';
+import { APP_DEVICE_LABEL } from '@domain/browser/pairing';
 import { deviceLabel } from '@domain/browser/phone-pairing';
 import { deviceFingerprint } from '@domain/browser/protocol';
 import { parseThreadId } from '@domain/browser/work-threads';
@@ -45,7 +46,8 @@ import { RoomsStore } from '../../state/rooms/rooms-store';
 import type { MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
 import { DialogService, type ConfirmDialogOptions } from '../../ui/dialog/dialog';
-import { DesktopPairing } from '../desktop-pairing/desktop-pairing';
+import { DesktopRoomAdd } from '../desktop-pairing/desktop-pairing';
+import { openDesktopPairingDialog, type DesktopPairingDialogData } from '../desktop-pairing/desktop-pairing-dialog';
 import { Lobby } from '../lobby/lobby';
 import { RoomsShell, type RailAgent } from '../shell/shell';
 import { AgentStrip, type AgentMessageSummary } from './agent-strip/agent-strip';
@@ -54,6 +56,7 @@ import { Composer } from './composer/composer';
 import { Conversation } from './conversation/conversation';
 import { RoomAvatarUrls } from './conversation/room-avatar-urls';
 import { DecisionsPanel } from './decisions/decisions';
+import { DocumentsPanel } from './documents/documents';
 import { RoomHeader } from './header/room-header';
 import { LocalAgents, type LocalAgentFocusRequest } from './local-agents/local-agents';
 import { NeedsYou } from './needs-you/needs-you';
@@ -86,10 +89,10 @@ import { RecentRooms } from '../rooms-home/rooms-home';
     NeedsYou,
     SidePane,
     DecisionsPanel,
+    DocumentsPanel,
     TaskBoard,
     ResizeHandle,
     LocalAgents,
-    DesktopPairing,
     DeferError,
     RecentRooms,
   ],
@@ -103,6 +106,7 @@ import { RecentRooms } from '../rooms-home/rooms-home';
     FilesStore,
     AttentionStore,
     RoomAvatarUrls,
+    DesktopRoomAdd,
   ],
   templateUrl: './room-page.html',
   styleUrl: './room-page.css',
@@ -120,7 +124,6 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly jumpToKeyRequest = signal<{ readonly seq: number; readonly key: string } | null>(null);
   protected readonly mentionRequest = signal<{ readonly seq: number; readonly name: string } | null>(null);
   protected readonly droppedFiles = signal<{ readonly seq: number; readonly files: readonly File[] } | null>(null);
-  protected readonly desktopPairingActive = signal(false);
   protected readonly localAgentFocusRequest = signal<LocalAgentFocusRequest | null>(null);
   protected readonly paneI18nReady = signal(false);
   /**
@@ -158,10 +161,19 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly decisionsStore = inject(DecisionsStore);
   protected readonly filesStore = inject(FilesStore);
   protected readonly attentionStore = inject(AttentionStore);
+  protected readonly desktopAdd = inject(DesktopRoomAdd);
 
   protected readonly text = this.copy.select('room');
   protected readonly common = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
+  /** Whether this data plane runs the room's shared documents (Room VFS): only then does the header offer them. */
+  protected readonly documentsAvailable = !!this.plane.vfs;
+  /** A Documents panel saved from another visit reopens only where this data plane runs them. */
+  private readonly closeUnavailableDocuments = effect(() => {
+    if (!this.documentsAvailable && this.sidePanel.kind() === 'documents') {
+      untracked(() => { this.sidePanel.close(); });
+    }
+  });
   protected readonly boardMin = BOARD_MIN;
   protected readonly boardStep = BOARD_STEP;
   protected readonly boardDefault = BOARD_DEFAULT;
@@ -698,6 +710,43 @@ export class RoomPage implements LeaveRoomCheck {
 
   protected onChildNotice(message: string): void {
     this.roomStore.setNotice(message);
+  }
+
+  /**
+   * Whether the paired app is in this room: another device of this person here carries the app's label. Until the room's
+   * status is known it counts as in, so the header does not flash Add to Meshrooms.
+   */
+  protected readonly appInRoom = computed(() => {
+    const me = this.roomStore.memberId(), self = this.roomStore.deviceId();
+    if (!this.roomStore.hasStatus() || !me) return true;
+    return this.roomStore.devices().some(d => d.memberId === me && d.id !== self && d.label === APP_DEVICE_LABEL);
+  });
+
+  /** The desktop app's dialog: why to use it, its installer, and pairing this browser with it. */
+  protected openDesktopApp(data: DesktopPairingDialogData = {}): void {
+    void this.i18n.ensureNamespaces(['pairing']).then(() => {
+      openDesktopPairingDialog(this.dialogs, data);
+    });
+  }
+
+  /**
+   * Add to Meshrooms: with the sync key of this browser's pairing, one press adds the room to the app. A pairing from
+   * before sync keys (or from another browser device) left none, so the desktop app's dialog opens to pair again, which
+   * adds this room and the rest and leaves the key; so does an add the app never answered.
+   */
+  protected async addToApp(): Promise<void> {
+    const sync = this.prefs.desktopSync(), room = this.id(), h = this.text().header;
+    if (!sync || sync.device !== this.roomStore.deviceId()) {
+      this.openDesktopApp({ reason: 'needs-key' });
+      return;
+    }
+    const outcome = await this.desktopAdd.add(room, sync);
+    if (!outcome || this.id() !== room) return;
+    if (outcome.kind === 'added') this.roomStore.setNotice(h.addedToApp);
+    else if (outcome.kind === 'host') this.roomStore.setNotice(h.addedToAppHostApproves);
+    else if (outcome.kind === 'no-answer') this.openDesktopApp({ reason: 'no-answer' });
+    else if (outcome.kind === 'rate-limited') this.roomStore.setNotice(h.addToAppRateLimited);
+    else this.roomStore.setNotice(outcome.message);
   }
 
   private ensurePaneI18n(): Promise<void> {

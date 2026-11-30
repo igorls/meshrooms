@@ -1,7 +1,7 @@
 @let p = text().person;
 
 <div class="mr-person-invite">
-  <div class="mr-person-invite__body mr-scroll-y">
+  <div class="mr-person-invite__body mr-scroll-y mr-stagger">
     <p class="mr-person-invite__lead mr-muted">
       <span mrRichText [text]="p.lead"></span>
     </p>
@@ -13,6 +13,7 @@
           #urlInput
           id="mr-person-invite-url"
           class="mr-field-control mr-person-invite__url"
+          [class.is-done]="copiedState()"
           type="text"
           readonly
           [value]="shareUrl()"
@@ -24,6 +25,9 @@
           [variant]="copiedState() ? 'secondary' : 'primary'"
           (click)="copyLink(urlInput)"
         >
+          @if (copiedState()) {
+            <svg mrIcon name="check" class="mr-person-invite__pop" [size]="16" [stroke]="2.4" />
+          }
           {{ copiedState() ? p.copied : p.copyLink }}
         </button>
       </div>

@@ -47,7 +47,7 @@ function collectFeatureFolders(dir: string, acc: FeatureEntry[]): void {
     const full = join(dir, name);
     if (!statSync(full).isDirectory()) continue;
     const rel = relative(featuresRoot, full).replaceAll('\\', '/');
-    const files = readdirSync(full);
+    const files = readdirSync(full).sort();
     const hasTs = files.some(f => f.endsWith('.ts') && !f.endsWith('.spec.ts'));
     if (hasTs) {
       acc.push({ dir: full, relPosix: rel, publicBase: name });
@@ -65,7 +65,7 @@ const overrides = folders.map(current => {
     if (other.relPosix === current.relPosix) continue;
     // Allow importing from ancestor or descendant within the same feature? Only siblings/unrelated features:
     if (current.relPosix.startsWith(`${other.relPosix}/`) || other.relPosix.startsWith(`${current.relPosix}/`)) continue;
-    const files = readdirSync(other.dir).filter(f => f.endsWith('.ts') && !f.endsWith('.spec.ts'));
+    const files = readdirSync(other.dir).filter(f => f.endsWith('.ts') && !f.endsWith('.spec.ts')).sort();
     for (const file of files) {
       const stem = file.replace(/\.ts$/, '');
       if (stem === other.publicBase || stem === `${other.publicBase}-dialog` || stem === `${other.publicBase}-page`) {

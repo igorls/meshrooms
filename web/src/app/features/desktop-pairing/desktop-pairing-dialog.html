@@ -1,0 +1,63 @@
+@let d = t();
+<div class="mr-desktop-app">
+  <header class="mr-desktop-app__head">
+    <h2 id="mr-desktop-app-title" class="mr-dialog-title">{{ ready() && !reason ? d.titlePaired : d.title }}</h2>
+    <button mrButton variant="close" type="button" [attr.aria-label]="d.close" (click)="close()">
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  <p id="mr-desktop-app-lead" class="mr-desktop-app__lead">{{ ready() && !reason ? d.pairedLead : d.lead }}</p>
+
+  @if (reason === 'needs-key') {
+    <p mrNotice tone="info" data-desktop-app-reason>{{ d.needsKey }}</p>
+  } @else if (reason === 'no-answer') {
+    <p mrNotice tone="warn" data-desktop-app-reason>{{ d.noAnswer }}</p>
+  }
+
+  @if (pairing()) {
+    <ol class="mr-desktop-app__steps">
+      <li class="mr-desktop-app__step">
+        <h3 class="mr-desktop-app__step-heading">{{ d.installHeading }}</h3>
+        <div class="mr-desktop-app__downloads">
+          @for (offer of offers(); track offer.key; let first = $first) {
+            <a
+              mrButton
+              [variant]="first ? 'primary' : 'secondary'"
+              size="compact"
+              [href]="offer.url"
+              [attr.data-desktop-app-download]="offer.key"
+              download
+            >
+              <svg mrIcon name="download" [size]="16"></svg>
+              <span>{{ offer.label }}</span>
+            </a>
+          }
+          <a class="mr-desktop-app__other" [href]="otherDownloads" target="_blank" rel="noreferrer">{{ d.otherDownloads }}</a>
+        </div>
+        @if (offers()[0]; as main) {
+          <p class="mr-desktop-app__hint mr-muted">
+            {{ format(d.version, { version: main.version }) }}@if (main.note) {. {{ main.note }}}
+          </p>
+        }
+        <p class="mr-desktop-app__hint mr-muted">{{ d.installHint }}</p>
+      </li>
+
+      <li class="mr-desktop-app__step">
+        <h3 class="mr-desktop-app__step-heading">{{ d.pairHeading }}</h3>
+        @if (rooms.recent().length > 0) {
+          <p class="mr-desktop-app__hint mr-muted">{{ d.pairHint }}</p>
+          <mr-desktop-pairing [rooms]="rooms.recent()" [name]="rooms.name()" [device]="rooms.deviceId()" />
+        } @else {
+          <p class="mr-desktop-app__hint mr-muted">{{ d.noRooms }}</p>
+        }
+      </li>
+    </ol>
+  } @else {
+    <div class="mr-desktop-app__actions">
+      <button mrButton variant="secondary" size="compact" type="button" data-desktop-app-pair-again (click)="pairing.set(true)">
+        {{ d.pairAgain }}
+      </button>
+    </div>
+  }
+</div>

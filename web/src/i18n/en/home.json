@@ -27,5 +27,7 @@
   "localRoomServiceNote": "This room will be made on <b>{service}</b>, not the public Meshrooms service.",
   "inviteBetaNote": "Enter your beta invite once. Then create more rooms without a code. Joining a room from its link doesn’t need one.",
   "desktopAppHeading": "Desktop app",
-  "desktopAppHint": "Pair this browser with the Meshrooms desktop app from any room under Room details."
+  "desktopAppHint": "Meshrooms works best with the desktop app: it keeps you in your rooms with no tab open.",
+  "desktopAppButton": "Set up the desktop app",
+  "desktopAppPaired": "This browser is paired with the desktop app."
 }

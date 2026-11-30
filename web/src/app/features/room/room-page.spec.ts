@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
-import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from '@domain/browser/desktop-join';
+import { addLink, encodeSecret, roomSecret } from '@domain/browser/pairing';
+import { DEFAULT_ROOM_SETTINGS, type BrowserDevice } from '@domain/browser/protocol';
 import { BOOT_NAMESPACES } from '../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
@@ -9,6 +11,7 @@ import { loadCatalog } from '../../platform/i18n/catalog-loader';
 import { SidePanelStore } from '../../state/prefs/side-panel-store';
 import { PresenceStore } from '../../state/room/presence-store';
 import { RoomStore } from '../../state/room/room-store';
+import { FakeRoomVfs } from '../../data-plane/fake-room-vfs';
 import { RoomPage } from './room-page';
 
 const ROOM_ID = '11111111-1111-4111-8111-111111111111';
@@ -304,5 +307,212 @@ describe('RoomPage & RoomHeader', () => {
     expect(openCalls).toBeGreaterThanOrEqual(2);
     expect(roomStore.network()).toBeNull();
     expect(el.querySelector('mr-banner-stack section.mr-notice--recovery')).toBeNull();
+  });
+
+  it('offers Documents in the header only where the data plane runs them, and opens the panel', async () => {
+    const mountWith = async (vfs: FakeRoomVfs | undefined) => {
+      const plane: DataPlane = {
+        isLocal: false,
+        label: 'Meshrooms',
+        start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
+        health: async () => ({}),
+        roomInfo: async () => ({ title: 'Docs Room', historyForNewcomers: false }),
+        roomOrigin: () => 'http://localhost',
+        open: async () => undefined,
+        close: async () => undefined,
+        leave: () => undefined,
+        forget: async () => [],
+        setView: () => undefined,
+        page: async () => ({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
+        command: async () => ({}),
+        session: async () => undefined as never,
+        avatars: { acquire: () => '', release: () => undefined },
+        livePort: async () => new MessageChannel().port1,
+        setVisibility: () => undefined,
+        events: () => () => undefined,
+        ...(vfs ? { vfs } : {}),
+      };
+      TestBed.configureTestingModule({
+        imports: [RoomPage],
+        providers: [
+          provideTranslation({ defaultLang: 'en', supportedLangs: ['en', 'pt-BR'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog, detectLanguage: false }),
+          provideRouter([]),
+          { provide: DATA_PLANE, useValue: plane },
+        ],
+      });
+      await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'mesh', 'pane', 'pairing']);
+      const fixture = TestBed.createComponent(RoomPage);
+      fixture.componentRef.setInput('id', ROOM_ID);
+      await fixture.whenStable();
+      fixture.debugElement.injector.get(RoomStore).applyStatus(1, {
+        title: 'Docs Room', epoch: '1', hostOnline: true, memberId: 'm-1', ownerId: 'm-1', deviceId: 'd-self', requests: [],
+        members: [{ id: 'm-1', name: 'Ada', role: 'human' }], devices: [], formerDevices: [], renames: [], settings: DEFAULT_ROOM_SETTINGS,
+        historyForNewcomers: false, repositories: [], claims: [], agentInvites: [], expiresAt: undefined, relayUrl: undefined,
+      });
+      await fixture.whenStable();
+      return fixture;
+    };
+    const button = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('button[aria-controls="browser-documents"]');
+
+    const without = await mountWith(undefined);
+    expect(button(without.nativeElement as HTMLElement)).toBeNull();
+    // A Documents panel saved from another visit closes again here.
+    TestBed.inject(SidePanelStore).openDocuments();
+    await without.whenStable();
+    expect(TestBed.inject(SidePanelStore).kind()).toBe('none');
+    TestBed.resetTestingModule();
+
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM_ID, 'notes/plan.md', 'Plan\n');
+    const fixture = await mountWith(vfs);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(button(el)?.textContent).toContain('Documents');
+    button(el)!.click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(el.querySelector('mr-documents-panel')?.textContent).toContain('notes/plan.md');
+    });
+    expect(TestBed.inject(SidePanelStore).kind()).toBe('documents');
+    expect(button(el)?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  describe('with the desktop app paired', () => {
+    const SELF = 'a'.repeat(64), APP = 'b'.repeat(64), KEY = new Uint8Array(32).map((_, i) => 32 - i);
+    let opened: string[];
+
+    const storage = () => document.defaultView!.localStorage;
+
+    afterEach(() => {
+      storage().removeItem(PAIRED_FLAG);
+      storage().removeItem(SYNC_KEY);
+      storage().removeItem(ADD_TRIES_KEY);
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    async function openRoom(command: DataPlane['command']) {
+      opened = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        opened.push(this.href);
+      });
+      const plane: DataPlane = {
+        isLocal: false,
+        label: 'Meshrooms',
+        start: async () => ({ deviceId: SELF, recent: [], name: 'Ada' }),
+        health: async () => ({}),
+        roomInfo: async () => ({ title: 'Later Room', historyForNewcomers: false }),
+        roomOrigin: () => 'http://localhost',
+        open: async () => undefined,
+        close: async () => undefined,
+        leave: () => undefined,
+        forget: async () => [],
+        setView: () => undefined,
+        page: async () => ({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
+        command,
+        session: async () => undefined as never,
+        avatars: { acquire: () => '', release: () => undefined },
+        livePort: async () => new MessageChannel().port1,
+        setVisibility: () => undefined,
+        events: () => () => undefined,
+      };
+      TestBed.configureTestingModule({
+        imports: [RoomPage],
+        providers: [
+          provideTranslation({ defaultLang: 'en', supportedLangs: ['en', 'pt-BR'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog, detectLanguage: false }),
+          provideRouter([]),
+          { provide: DATA_PLANE, useValue: plane },
+        ],
+      });
+      await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'mesh', 'pane', 'pairing']);
+      const fixture = TestBed.createComponent(RoomPage);
+      fixture.componentRef.setInput('id', ROOM_ID);
+      await fixture.whenStable();
+      const roomStore = fixture.debugElement.injector.get(RoomStore);
+      const status = async (rev: number, devices: BrowserDevice[]) => {
+        roomStore.applyStatus(rev, {
+          title: 'Later Room', epoch: '1', hostOnline: true, memberId: 'm-1', ownerId: 'm-1', deviceId: SELF, requests: [],
+          members: [{ id: 'm-1', name: 'Ada', role: 'human' }], devices, formerDevices: [], renames: [], settings: DEFAULT_ROOM_SETTINGS,
+          historyForNewcomers: false, repositories: [], claims: [], agentInvites: [], expiresAt: undefined, relayUrl: undefined,
+        });
+        await fixture.whenStable();
+      };
+      const desktopButton = () => (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.mr-room-header__desktop');
+      return { fixture, roomStore, status, desktopButton };
+    }
+    const device = (id: string, label: string, memberId = 'm-1') => ({ id, memberId, label, publicKey: 'k', admittedAt: 1 }) as BrowserDevice;
+
+    it('offers Add to Meshrooms where the app is not, adds the room with one press, then offers to open it', async () => {
+      storage().setItem(PAIRED_FLAG, '1');
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY) }));
+      const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: true } : {}));
+      const { fixture, status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      // Another person's app in the room is not this person's.
+      await status(1, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2')]);
+      expect(desktopButton()?.tagName).toBe('BUTTON');
+      expect(desktopButton()?.textContent?.trim()).toBe('Add to Meshrooms');
+
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_764_460_800_000);
+      desktopButton()!.click();
+      // The link goes out once the add's keys are made (WebCrypto, outside the fake clock); the first try 4 s later.
+      await vi.waitFor(() => expect(opened.length).toBe(1));
+      expect(desktopButton()?.textContent?.trim()).toBe('Adding to Meshrooms…');
+      await vi.advanceTimersByTimeAsync(4_500);
+      await fixture.whenStable();
+      const at = '1764460800000';
+      expect(opened).toEqual([await addLink({ origin: location.origin, room: ROOM_ID, device: SELF, at, key: KEY })]);
+      expect(command).toHaveBeenCalledWith(ROOM_ID, 'link', { pairing: encodeSecret(await roomSecret(KEY, ROOM_ID, at)) });
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Added to Meshrooms');
+
+      // The app's device arrives in the room as this person's: the header opens the room there instead.
+      await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')]);
+      expect(desktopButton()?.tagName).toBe('A');
+      expect(desktopButton()?.getAttribute('href')).toContain('//join?origin=');
+    });
+
+    /** The desktop app's dialog, as DialogService puts it on the page; closed again by its own button. */
+    async function desktopDialog() {
+      if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal !== 'function') {
+        HTMLDialogElement.prototype.showModal = function showModal() {
+          this.setAttribute('open', '');
+        };
+        HTMLDialogElement.prototype.close = function close() {
+          this.removeAttribute('open');
+        };
+      }
+      let dialog: HTMLElement | null = null;
+      await vi.waitFor(() => {
+        dialog = document.querySelector<HTMLElement>('mr-desktop-pairing-dialog');
+        expect(dialog).toBeTruthy();
+      });
+      return dialog as unknown as HTMLElement;
+    }
+
+    it('explains and pairs in the desktop app’s dialog when this browser holds no sync key', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      storage().setItem(PAIRED_FLAG, '1');
+      const command = vi.fn(async () => ({}));
+      const { status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      await status(1, [device(SELF, 'Browser')]);
+      desktopButton()!.click();
+      const dialog = await desktopDialog();
+      expect(dialog.textContent).toContain('Pair it once more to turn that on');
+      expect(dialog.textContent).toContain('Pair this browser');
+      expect(TestBed.inject(SidePanelStore).kind()).not.toBe('details');
+      expect(opened).toEqual([]);
+      expect(command).not.toHaveBeenCalledWith(ROOM_ID, 'link', expect.anything());
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    });
+
+    it('offers the desktop app from the header to a browser that never paired', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      const { status, desktopButton } = await openRoom(vi.fn(async () => ({})) as unknown as DataPlane['command']);
+      await status(1, [device(SELF, 'Browser')]);
+      expect(desktopButton()?.textContent).toContain('Desktop app');
+      desktopButton()!.click();
+      const dialog = await desktopDialog();
+      expect(dialog.querySelector('#mr-desktop-app-title')?.textContent).toContain('Use Meshrooms on this computer');
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    });
   });
 });

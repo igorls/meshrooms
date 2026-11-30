@@ -8,8 +8,9 @@ import type { TabSwitchOption } from '../../../ui/tab-switch/tab-switch.model';
 import { PhonePairing } from '../../phone/phone';
 import { AgentInvite } from './agent-invite';
 import { InviteCopy } from './invite-copy';
+import { InviteMesh } from './invite-mesh';
 import { InviteStage } from './invite-stage';
-import type { InviteDialogData, InviteDialogResult, InviteTab } from './invite.model';
+import type { InviteAgentSeat, InviteDialogData, InviteDialogResult, InviteTab } from './invite.model';
 import { PersonInvite } from './person-invite';
 
 export { AgentInvite } from './agent-invite';
@@ -31,7 +32,7 @@ const TAB_ORDER: readonly InviteTab[] = ['person', 'agent', 'phone'];
   selector: 'mr-invite-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [InviteCopy],
-  imports: [Button, Icon, TabSwitch, InviteStage, PersonInvite, AgentInvite, PhonePairing],
+  imports: [Button, Icon, TabSwitch, InviteStage, InviteMesh, PersonInvite, AgentInvite, PhonePairing],
   templateUrl: './invite-dialog.html',
   styleUrl: './invite-dialog.css',
 })
@@ -48,6 +49,11 @@ export class InviteDialog {
   protected readonly tab = signal<InviteTab>(
     this.data.initialTab === 'phone' && !this.data.phone ? 'person' : (this.data.initialTab ?? 'person')
   );
+
+  /** The agent link being followed, for the room map's seat. */
+  protected readonly agentSeat = signal<InviteAgentSeat | null>(null);
+  /** Counts room-link copies: each one sends a burst along the room map's link. */
+  protected readonly sends = signal(0);
 
   protected readonly members = computed(
     () => this.data.store?.members() ?? this.data.members ?? []
@@ -78,13 +84,17 @@ export class InviteDialog {
       {
         value: 'person',
         label: tabs.person.label,
+        compactLabel: tabs.person.compactLabel,
         description: tabs.person.description,
+        icon: 'person-add',
         tone: 'person',
       },
       {
         value: 'agent',
         label: tabs.agent.label,
+        compactLabel: tabs.agent.compactLabel,
         description: tabs.agent.description,
+        icon: 'terminal',
         tone: 'agent',
       },
     ];
@@ -92,7 +102,9 @@ export class InviteDialog {
       base.push({
         value: 'phone',
         label: tabs.phone.label,
+        compactLabel: tabs.phone.compactLabel,
         description: tabs.phone.description,
+        icon: 'phone',
         tone: 'phone',
       });
     }
@@ -110,6 +122,11 @@ export class InviteDialog {
 
   protected emitNotice(text: string): void {
     this.data.onNotice?.(text);
+  }
+
+  protected personCopied(text: string): void {
+    this.emitNotice(text);
+    if (text === this.text().person.copiedStatus) this.sends.update(n => n + 1);
   }
 
   protected openLocalAgents(): void {

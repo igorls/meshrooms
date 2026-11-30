@@ -248,11 +248,11 @@ test('R2-B6: when vfsEnabled is false, agy hook denies all vfs-* commands and wr
     async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-list --room ${ROOM}` } } }),
   )).toMatchObject({ decision: 'deny' });
 
-  // Default (neither --vfs nor --no-vfs) stays opt-in off.
+  // Default (neither --vfs nor --no-vfs) follows DEFAULT_VFS_ENABLED (true).
   expect(await runAgyHookCli(
     { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake },
     async () => JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: `bun "${LAUNCHER}" vfs-list --room ${ROOM}` } } }),
-  )).toMatchObject({ decision: 'deny' });
+  )).toEqual({ decision: 'auto_approve' });
 
   expect(await runAgyHookCli(
     { '--room': ROOM, '--launcher': LAUNCHER, '--wake-dir': wake, '--vfs': 'true' },

@@ -4,6 +4,17 @@ import type { ActivityRecord } from '@domain/browser/activity';
 import type { AgentAppListing } from '@domain/browser/agent-app-listing';
 import type { RecentRoom } from '@domain/browser/background';
 import type { TaskBody, TaskChange } from '@domain/browser/board';
+import type { VfsErrorCode } from '@domain/browser/vfs/constants';
+import type {
+  VfsChangeEvent,
+  VfsDeleteResult,
+  VfsDiffResult,
+  VfsDocSummary,
+  VfsHistoryEntry,
+  VfsReadDocResult,
+  VfsRevertResult,
+  VfsWriteResult,
+} from '@domain/browser/vfs/engine';
 import type {
   ControlKeys,
   ControlPeer,
@@ -747,4 +758,59 @@ export interface RoomNotificationsApi {
 /** Reserved M10 Canvas API shape. */
 export interface CanvasApi {
   list(roomId: string): Promise<readonly { readonly id: string; readonly title: string }[]>;
+}
+
+/**
+ * The room's shared documents (Room VFS, src/browser/vfs/engine.ts), as the page uses them. The data plane runs one
+ * engine per room, sends the packets each change makes to the room's peers, and hands back the engine's results without
+ * them. Everything names a document by node id or path (`nodeIdOrPath`); a node id stays right across renames, path
+ * conflicts and deletion. A call that fails rejects with an error whose `code` is a `VfsErrorCode` (`VFS_CONFLICT` when
+ * `baseRev` moved on, `VFS_NOT_FOUND`, `VFS_EPOCH_UNINITIALIZED` before the room's documents are set up, …).
+ */
+export type VfsSaved = Omit<VfsWriteResult, 'outbound'>;
+export type VfsReverted = Omit<VfsRevertResult, 'outbound'>;
+export type VfsRemoved = Omit<VfsDeleteResult, 'outbound'>;
+export type { VfsChangeEvent, VfsDiffResult, VfsDocSummary, VfsErrorCode, VfsHistoryEntry, VfsReadDocResult };
+
+/**
+ * Where a room's documents stand: `loading` while the engine opens its store, `waiting-epoch` until the room's first key
+ * epoch exists (the host sets it up; nothing can be written before), `ready`, or `unavailable` (no engine for this room,
+ * or it failed to open: `error` says why).
+ */
+export type VfsRoomState = {
+  readonly status: 'loading' | 'waiting-epoch' | 'ready' | 'unavailable';
+  readonly epoch: number;
+  readonly error?: string;
+};
+
+export interface RoomVfsApi {
+  /** Now, and again after every change event (`epoch-updated` included). */
+  state(roomId: string): VfsRoomState;
+  list(roomId: string, opts?: { readonly includeDeleted?: boolean }): Promise<readonly VfsDocSummary[]>;
+  /** The document, or with `rev` an earlier revision of it (from `history`). */
+  read(roomId: string, nodeIdOrPath: string, opts?: { readonly rev?: string }): Promise<VfsReadDocResult>;
+  /**
+   * Writes the whole text. Only live documents count: a path with none (never used, or its document deleted) creates a
+   * new document, and a deleted document named by node id is `VFS_NOT_FOUND` (restore it first). With `baseRev` (the
+   * revision the person edited) a document that moved on since is refused with `VFS_CONFLICT`, so nothing is
+   * overwritten unseen; with no live document there, it is `VFS_NOT_FOUND`, so a document someone deleted is never
+   * silently made again. With `createOnly` the write only creates: a live document already at that path (as the engine
+   * resolves paths, case-folded and normalized) is refused with `VFS_ALREADY_EXISTS`.
+   */
+  write(
+    roomId: string,
+    nodeIdOrPath: string,
+    text: string,
+    opts?: { readonly baseRev?: string; readonly message?: string; readonly createOnly?: boolean }
+  ): Promise<VfsSaved>;
+  history(roomId: string, nodeIdOrPath: string, opts?: { readonly limit?: number }): Promise<readonly VfsHistoryEntry[]>;
+  /** From `fromRev` to `toRev` (default: the head). */
+  diff(roomId: string, nodeIdOrPath: string, fromRev: string, toRev?: string): Promise<VfsDiffResult>;
+  /** Back to the text after `targetCommitId`, as a new commit (history keeps everything). */
+  revert(roomId: string, nodeIdOrPath: string, targetCommitId: string, opts?: { readonly baseRev?: string; readonly message?: string }): Promise<VfsReverted>;
+  remove(roomId: string, nodeIdOrPath: string, opts?: { readonly message?: string }): Promise<VfsRemoved>;
+  /** A deleted document back, under its path (`deleted: false` in the result). */
+  restore(roomId: string, nodeIdOrPath: string, opts?: { readonly message?: string }): Promise<VfsRemoved>;
+  /** Every change to the room's documents, this device's (`source: 'self'`) and its peers'. Returns the unsubscribe. */
+  changes(roomId: string, listener: (event: VfsChangeEvent) => void): () => void;
 }

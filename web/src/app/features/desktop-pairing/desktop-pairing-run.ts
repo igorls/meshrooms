@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
-import { DOWNLOAD_URL, PAIRED_FLAG } from '@domain/browser/desktop-join';
+import { DOWNLOAD_URL, PAIRED_FLAG, saveDesktopSync } from '@domain/browser/desktop-join';
 import {
   PAIRING_MAX_ROOMS,
   PAIRING_TTL_MS,
@@ -26,7 +26,11 @@ const BETWEEN_MS = 3_000;
 
 interface ActiveSecret {
   readonly secret: Uint8Array;
+  /** The sync key the pairing link hands the app (pairing.ts addLink): this browser keeps it once a room linked. */
+  readonly sync: Uint8Array;
   readonly until: number;
+  /** This browser's device id, as the pairing link named it: the sync key is kept for it. */
+  readonly device: string;
   stopped: boolean;
 }
 
@@ -93,6 +97,7 @@ export class DesktopPairingRun {
     if (list.length === 0) return;
 
     const secret = newSecret();
+    const sync = newSecret();
     const origin = this.doc.location.origin;
     const href = pairLink({
       origin,
@@ -100,9 +105,10 @@ export class DesktopPairingRun {
       device: input.device ?? '',
       rooms: list.map(r => r.id),
       secret,
+      sync,
     });
     const until = Date.now() + PAIRING_TTL_MS;
-    const active: ActiveSecret = { secret, until, stopped: false };
+    const active: ActiveSecret = { secret, sync, until, device: input.device ?? '', stopped: false };
     this.pairing = active;
     const phrase = await pairingPhrase(secret);
     if (active.stopped || this.pairing !== active) return;
@@ -186,8 +192,14 @@ export class DesktopPairingRun {
 
     if (this.currentPairing() !== held) return;
 
-    const done = rows.every(r => r.state === 'joined' || r.state === 'host');
     const linked = rows.some(r => r.state === 'joined' || r.state === 'host');
+    // Pairing again from a paired browser lists rooms the app is in already: nothing asks there, so they stay missing.
+    // Once a room linked, the app holds this pairing; the rows say which rooms it did not ask in.
+    const done = rows.every(r => r.state === 'joined' || r.state === 'host' || r.state === 'missing');
+    // A room linked, so the app ran this pairing and holds its sync key: this browser keeps it too, for Add to Meshrooms.
+    if (linked && outcome !== 'expired') {
+      this.keepSyncKey(held);
+    }
     if (outcome === 'expired' || (done && linked)) {
       this.forget();
     }
@@ -218,6 +230,7 @@ export class DesktopPairingRun {
     if (this.pairing) {
       this.pairing.stopped = true;
       this.pairing.secret.fill(0);
+      this.pairing.sync.fill(0);
     }
     this.pairing = undefined;
     this.finishSleep();
@@ -239,6 +252,13 @@ export class DesktopPairingRun {
     this.sleepRelease = undefined;
     release?.();
     resolve?.();
+  }
+
+  private keepSyncKey(held: ActiveSecret): void {
+    if (!held.device) return;
+    if (saveDesktopSync({ device: held.device, key: encodeSecret(held.sync) }, this.doc.defaultView?.localStorage)) {
+      this.prefs.refreshPaired();
+    }
   }
 
   private recordPaired(): void {

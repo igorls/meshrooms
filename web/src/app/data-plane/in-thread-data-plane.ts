@@ -35,6 +35,8 @@ import {
   type UnreadCount,
 } from '@domain/browser/unread';
 import { isHiddenInCollapsedStack } from '@domain/browser/work-stream';
+import { VfsError } from '@domain/browser/vfs/constants';
+import type { RoomSessionVfs } from '@domain/browser/vfs-browser';
 import type { EntryContext } from '../boot/entry-context';
 import type { Avatars, DataPlane } from './data-plane';
 import {
@@ -65,6 +67,7 @@ import {
   type RoomAction,
   type RoomInfo,
   type RoomNotificationsApi,
+  type RoomVfsApi,
   type SessionCall,
   type SharedFileEntryView,
   type StartResult,
@@ -74,6 +77,8 @@ import {
   type TimelineRowView,
   type TimelineView,
   type TimelineWindow,
+  type VfsChangeEvent,
+  type VfsRoomState,
 } from './protocol.model';
 
 /** True when `next` holds the very same message records (and receipt arrays) as the last projected list. */
@@ -95,6 +100,7 @@ interface OpenRoomState {
   view: TimelineView;
   handle: { done: Promise<void>; dispose(): void };
   session: RoomSession | undefined;
+  vfsUnsub: (() => void) | undefined;
   status: StatusParts | undefined;
   messages: SavedMessage[];
   /** Each message's `receipts` array as last projected; a lite engine replaces it on the same message object. */
@@ -155,6 +161,7 @@ export class InThreadDataPlane implements DataPlane {
   readonly agentApps?: AgentAppsApi;
   readonly roomNotifications?: RoomNotificationsApi;
   readonly control?: ControlPlaneApi;
+  readonly vfs: RoomVfsApi;
 
   private readonly windowSize: number;
   private readonly pageSize: number;
@@ -163,6 +170,7 @@ export class InThreadDataPlane implements DataPlane {
   private readonly roomRevSeeds = new Map<string, OpenRoomState['revs']>();
   private readonly avatarEntries = new Map<string, AvatarCacheEntry>();
   private readonly liveChannels = new Map<string, MessagePort>();
+  private readonly vfsListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
 
   private deviceId = '';
   private origin = '';
@@ -180,6 +188,7 @@ export class InThreadDataPlane implements DataPlane {
     this.label = source.label;
     this.windowSize = options.windowSize ?? WINDOW_CAP;
     this.pageSize = options.pageSize ?? PAGE_SIZE;
+    this.vfs = this.buildVfsApi();
 
     if (source.agents) {
       const agents = source.agents;
@@ -341,6 +350,7 @@ export class InThreadDataPlane implements DataPlane {
       view,
       handle: { done: Promise.resolve(), dispose: () => undefined },
       session: undefined,
+      vfsUnsub: undefined,
       status: undefined,
       messages: [],
       messageReceipts: undefined,
@@ -387,6 +397,7 @@ export class InThreadDataPlane implements DataPlane {
       ready: session => {
         if (this.rooms.get(roomId) !== state) return;
         state.session = session;
+        this.attachRoomVfsListeners(roomId, state);
         this.publishRoomCountIfChanged(state);
         if (!readySettled) {
           readySettled = true;
@@ -556,6 +567,8 @@ export class InThreadDataPlane implements DataPlane {
   async close(roomId: string): Promise<void> {
     const state = this.rooms.get(roomId);
     if (!state) return;
+    state.vfsUnsub?.();
+    state.vfsUnsub = undefined;
     this.rooms.delete(roomId);
     this.closeLivePortsForRoom(roomId);
     state.handle.dispose();
@@ -1171,6 +1184,72 @@ export class InThreadDataPlane implements DataPlane {
       text: body.text,
       attachmentNames: (body.attachments ?? []).map(a => a.name),
     });
+  }
+
+  private requireRoomVfs(roomId: string): RoomSessionVfs {
+    const vfs = this.rooms.get(roomId)?.session?.vfs;
+    if (!vfs) {
+      throw new VfsError('VFS_STORAGE_CLOSED', 'Room VFS is not available for this room.');
+    }
+    return vfs;
+  }
+
+  private attachRoomVfsListeners(roomId: string, state: OpenRoomState): void {
+    state.vfsUnsub?.();
+    state.vfsUnsub = undefined;
+    const vfs = state.session?.vfs;
+    const pending = this.vfsListeners.get(roomId);
+    if (!vfs || !pending || pending.size === 0) return;
+    state.vfsUnsub = vfs.changes(event => {
+      const listeners = this.vfsListeners.get(roomId);
+      if (!listeners || listeners.size === 0) return;
+      for (const listener of [...listeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Listener errors must never disrupt room VFS dispatch.
+        }
+      }
+    });
+  }
+
+  private buildVfsApi(): RoomVfsApi {
+    return {
+      state: (roomId: string): VfsRoomState =>
+        this.rooms.get(roomId)?.session?.vfs?.state() ?? { status: 'unavailable', epoch: 0 },
+      list: async (roomId, opts) => this.requireRoomVfs(roomId).list(opts),
+      read: async (roomId, nodeIdOrPath, opts) => this.requireRoomVfs(roomId).read(nodeIdOrPath, opts),
+      write: async (roomId, nodeIdOrPath, text, opts) =>
+        this.requireRoomVfs(roomId).write(nodeIdOrPath, text, opts),
+      history: async (roomId, nodeIdOrPath, opts) =>
+        this.requireRoomVfs(roomId).history(nodeIdOrPath, opts),
+      diff: async (roomId, nodeIdOrPath, fromRev, toRev) =>
+        this.requireRoomVfs(roomId).diff(nodeIdOrPath, fromRev, toRev),
+      revert: async (roomId, nodeIdOrPath, targetCommitId, opts) =>
+        this.requireRoomVfs(roomId).revert(nodeIdOrPath, targetCommitId, opts),
+      remove: async (roomId, nodeIdOrPath, opts) => this.requireRoomVfs(roomId).remove(nodeIdOrPath, opts),
+      restore: async (roomId, nodeIdOrPath, opts) => this.requireRoomVfs(roomId).restore(nodeIdOrPath, opts),
+      changes: (roomId, listener) => {
+        let set = this.vfsListeners.get(roomId);
+        if (!set) {
+          set = new Set();
+          this.vfsListeners.set(roomId, set);
+        }
+        set.add(listener);
+        const state = this.rooms.get(roomId);
+        if (state && !state.vfsUnsub && state.session?.vfs) {
+          this.attachRoomVfsListeners(roomId, state);
+        }
+        return () => {
+          const current = this.vfsListeners.get(roomId);
+          if (!current) return;
+          current.delete(listener);
+          if (current.size === 0) {
+            this.vfsListeners.delete(roomId);
+          }
+        };
+      },
+    };
   }
 
   private buildControlApi(): ControlPlaneApi {

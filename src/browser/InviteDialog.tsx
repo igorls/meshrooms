@@ -41,6 +41,33 @@ function Steps({ state, copied, name, host, linkOnly, harnessLabel }: { state: A
     <li key={index} className={`invite-step is-${status}`}><span className="invite-dot" aria-hidden="true">{status === 'done' ? <Icon kind="check" /> : status === 'bad' ? '!' : index + 1}</span><span>{label}</span><span className="invite-step-note">{note}</span></li>)}</ol>;
 }
 
+const initial = (name: string) => (Array.from(name.trim())[0] ?? '?').toUpperCase();
+
+/**
+ * The room as the rail draws it, with a seat for whoever is being invited, in the shape and link they will have: a person
+ * comes in through the host's approval, an agent is tethered to you as its operator, and your phone docks onto you (it is
+ * you, not a new member). Decorative: every fact it shows is also said in words.
+ */
+function Mesh({ tab, members, selfId, host, agent, sent }: { tab: InviteTab; members: { id: string; name: string; role?: 'human' | 'agent' }[]; selfId?: string; host: boolean; agent?: { name: string; joined: boolean }; sent: boolean }) {
+  const self = members.find(m => m.id === selfId), others = members.filter(m => m.id !== selfId);
+  const shown = others.slice(0, others.length > 3 ? 2 : 3), more = others.length - shown.length;
+  const seats: { key: string; text: string; kind: string }[] = [...shown.map(m => ({ key: m.id, text: initial(m.name), kind: m.role === 'agent' ? 'is-agent' : '' })), ...(more ? [{ key: '+', text: `+${more}`, kind: 'is-more' }] : [])];
+  const caption = tab === 'person' ? (host ? 'Waits for your approval' : 'Waits for the host’s approval') : tab === 'agent' ? (agent?.joined ? `${agent.name} is in the room` : 'Operated by you') : 'Same you, all rooms';
+  return <div className="invite-mesh" data-tab={tab} data-filled={tab === 'agent' && agent?.joined ? '' : undefined} data-sent={sent && tab === 'person' ? '' : undefined} aria-hidden="true">
+    <div className="invite-mesh-map">
+      {seats.map((seat, index) => <span key={seat.key} className={`invite-seat ${seat.kind}`} style={{ '--k': seats.length - index } as CSSProperties}>{seat.text}</span>)}
+      <span className="invite-seat is-you">{initial(self?.name ?? 'You')}</span>
+      <span className="invite-tether"><i className="invite-signal" /><i className="invite-gate"><Icon kind="shield" /></i></span>
+      <span className="invite-ghost">
+        <span className="invite-ghost-face is-person"><Icon kind="person" /></span>
+        <span className="invite-ghost-face is-agent">{agent ? initial(agent.name) : <Icon kind="agent" />}</span>
+        <span className="invite-ghost-face is-phone"><Icon kind="phone" /></span>
+      </span>
+    </div>
+    <span className="invite-mesh-caption" key={caption}>{caption}</span>
+  </div>;
+}
+
 /**
  * One place to bring someone into the room: a person (the room link, which the host approves) or an agent (a one-time
  * prompt). A dialog on desktop and a bottom sheet on phones. It stays mounted while the room is open, so a link that was
@@ -177,7 +204,7 @@ export function InviteDialog({ open, tab, onTab, onClose, roomId, roomTitle, roo
       <div className="invite-body">
         <p className="invite-lead">Share this link with a <b>person</b>. They open it in a browser, pick a name, and <b>you approve</b> them before they see anything.</p>
         <div><span className="invite-label" id="invite-person-label">Room link · for people</span>
-          <div className="invite-field"><input ref={personInput} readOnly aria-labelledby="invite-person-label" value={personLink} onFocus={event => event.target.select()} />
+          <div className={`invite-field${personCopied ? ' is-done' : ''}`}><input ref={personInput} readOnly aria-labelledby="invite-person-label" value={personLink} onFocus={event => event.target.select()} />
             <button type="button" className={`primary invite-copy-inline${personCopied ? ' is-done' : ''}`} onClick={() => void copyPerson()}>{personCopied ? <><Icon kind="check" />Copied</> : <><Icon kind="link" />Copy link</>}</button></div></div>
         <ul className="invite-facts">
           <li><Icon kind="shield" /><span>New people wait for the host’s approval. Nobody joins by link alone.</span></li>
@@ -274,9 +301,12 @@ export function InviteDialog({ open, tab, onTab, onClose, roomId, roomTitle, roo
   }
 
   return <dialog ref={dialog} className="invite-dialog" aria-labelledby="invite-title" onClose={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="invite-mast" data-tab={tab}>
     <div className="invite-sheet-grab" aria-hidden="true" />
-    <header className="invite-head"><div><h2 id="invite-title">{heading}</h2><p>{phone ? 'Pick who you’re inviting, or connect your own phone. Each uses a different link.' : 'Pick who you’re inviting. A person and an agent use different links.'}</p></div>
-      <button type="button" className="invite-x" aria-label="Close" onClick={onClose}><Icon kind="close" /></button></header>
+    <header className="invite-head"><h2 id="invite-title">{heading}</h2>
+      <button type="button" className="invite-x" aria-label="Close" onClick={onClose}><Icon kind="close" /></button>
+      <p>{phone ? 'Pick who you’re inviting, or connect your own phone. Each uses a different link.' : 'Pick who you’re inviting. A person and an agent use different links.'}</p>
+      <Mesh tab={tab} members={members} selfId={status.memberId} host={host} agent={link && !localAgents ? { name: link.name, joined: state === 'joined' } : undefined} sent={personCopied} /></header>
     <div className={`invite-tabs${phone ? ' has-phone' : ''}`} data-tab={tab} role="tablist" aria-label="Who to invite" onKeyDown={moveTab}>
       <span className="invite-glider" aria-hidden="true" style={{ '--at': at, '--count': order.length } as CSSProperties} />
       <button type="button" role="tab" id="invite-tab-person" ref={element => { tabs.current.person = element; }} aria-selected={tab === 'person'} aria-controls="invite-panel-person" tabIndex={tab === 'person' ? 0 : -1} className={`invite-tab is-person${tab === 'person' ? ' is-on' : ''}`} onClick={() => onTab('person')}>
@@ -285,6 +315,7 @@ export function InviteDialog({ open, tab, onTab, onClose, roomId, roomTitle, roo
         <span className="invite-badge is-agent" aria-hidden="true"><Icon kind="agent" /></span><span className="invite-tab-text"><b><span className="invite-long">An AI </span>agent</b><small>Claude, Codex, Grok Bot…</small></span></button>
       {phone && <button type="button" role="tab" id="invite-tab-phone" ref={element => { tabs.current.phone = element; }} aria-selected={tab === 'phone'} aria-controls="invite-panel-phone" tabIndex={tab === 'phone' ? 0 : -1} className={`invite-tab is-phone${tab === 'phone' ? ' is-on' : ''}`} onClick={() => onTab('phone')}>
         <span className="invite-badge is-phone" aria-hidden="true"><Icon kind="phone" /></span><span className="invite-tab-text"><b>My phone</b><small>Same you, all rooms</small></span></button>}
+    </div>
     </div>
     {/* All panels stay mounted in one cell: the tallest sets the height, and a code waiting for the phone survives a look at the
         other tabs. The phone panel makes no code until it is shown (`active`). */}

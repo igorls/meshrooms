@@ -1,0 +1,127 @@
+:host {
+  display: block;
+}
+
+.mr-document-editor {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-document-editor__top {
+  display: flex;
+  margin-inline-start: calc(var(--space-3) * -1);
+}
+
+.mr-document-editor__path {
+  font-size: var(--text-label);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.mr-document-editor__hint {
+  font-size: var(--text-meta);
+}
+
+.mr-document-editor__text {
+  inline-size: 100%;
+  min-block-size: 18rem;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: 1.55;
+  tab-size: 2;
+}
+
+.mr-document-editor__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.mr-document-editor__state {
+  font-size: var(--text-meta);
+  min-block-size: 1lh;
+}
+
+.mr-document-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mr-document-editor__conflict p {
+  margin-block-end: var(--space-3);
+}
+
+.mr-document-editor__history {
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: var(--space-4);
+}
+
+.mr-document-editor__entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mr-document-editor__entry {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+}
+
+.mr-document-editor__entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mr-document-editor__entry-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.mr-document-editor__current {
+  color: var(--color-text-muted);
+}
+
+.mr-document-editor__diff {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-document-editor__hunk {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.mr-document-editor__hunk .is-add {
+  display: block;
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.mr-document-editor__hunk .is-del {
+  display: block;
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+.mr-document-editor__hunk .is-context {
+  display: block;
+  color: var(--color-text-muted);
+}

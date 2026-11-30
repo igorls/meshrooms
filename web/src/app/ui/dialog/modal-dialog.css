@@ -22,6 +22,33 @@
   inline-size: var(--dialog-invite);
 }
 
+/* The invite dialog rises into place over a softly blurred room. */
+:host(.mr-dialog--invite[open]) .mr-dialog__panel {
+  box-shadow: var(--shadow-invite-dialog);
+  transition:
+    opacity var(--dur-overlay) var(--ease-out),
+    transform var(--dur-arrival) var(--ease-arrive);
+}
+
+:host(.mr-dialog--invite[open])::backdrop {
+  backdrop-filter: blur(3px);
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    backdrop-filter var(--dur-overlay) var(--ease-out);
+}
+
+@starting-style {
+  :host(.mr-dialog--invite[open]) .mr-dialog__panel {
+    opacity: 0;
+    transform: translateY(var(--space-6)) scale(0.97);
+  }
+
+  :host(.mr-dialog--invite[open])::backdrop {
+    background-color: transparent;
+    backdrop-filter: blur(0);
+  }
+}
+
 :host(.mr-dialog--mesh) {
   inline-size: var(--dialog-mesh);
 }
@@ -58,5 +85,12 @@
     border-end-end-radius: 0;
     box-shadow: var(--shadow-sheet);
     padding-block-end: env(safe-area-inset-bottom, 0px);
+  }
+
+  @starting-style {
+    :host(.mr-dialog--invite.mr-dialog--sheet-compact[open]) .mr-dialog__panel {
+      opacity: 1;
+      transform: translateY(100%);
+    }
   }
 }

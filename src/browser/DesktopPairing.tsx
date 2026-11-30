@@ -11,7 +11,7 @@ import type { ApiError } from './client';
 import type { RecentRoom } from './background';
 import { PAIRING_NOT_FOUND } from './protocol';
 import { PAIRING_TTL_MS, encodeSecret, newSecret, pairLink, pairingPhrase } from './pairing';
-import { DOWNLOAD_URL, PAIRED_FLAG } from './desktop-join';
+import { DOWNLOAD_URL, PAIRED_FLAG, saveDesktopSync } from './desktop-join';
 
 export { DOWNLOAD_URL, PAIRED_FLAG };
 /** Links per room for one confirmation, a few seconds apart (the app may still be asking in later rooms). */
@@ -24,8 +24,8 @@ const stateText: Record<RoomState, string> = { waiting: 'Waiting for the app', j
 export function DesktopPairing({ rooms, name, device, link, onActiveChange }: { rooms: RecentRoom[]; name: string; device?: string; link(roomId: string, secret: string): Promise<Record<string, unknown>>; onActiveChange?(active: boolean): void }) {
   const [run, setRun] = useState<Run>();
   /** The secret of the pairing shown, while it lasts. */
-  const pairing = useRef<{ secret: Uint8Array; until: number; stopped: boolean } | undefined>(undefined);
-  const forget = () => { if (pairing.current) { pairing.current.stopped = true; pairing.current.secret.fill(0); } pairing.current = undefined; };
+  const pairing = useRef<{ secret: Uint8Array; sync: Uint8Array; until: number; stopped: boolean } | undefined>(undefined);
+  const forget = () => { if (pairing.current) { pairing.current.stopped = true; pairing.current.secret.fill(0); pairing.current.sync.fill(0); } pairing.current = undefined; };
   useEffect(() => forget, []);
   const active = !!run && !run.outcome;
   useEffect(() => {
@@ -35,10 +35,11 @@ export function DesktopPairing({ rooms, name, device, link, onActiveChange }: { 
 
   async function start() {
     forget();
-    const secret = newSecret(), list = rooms.slice(0, 64);
+    const secret = newSecret(), sync = newSecret(), list = rooms.slice(0, 64);
     if (!device) return;
-    const href = pairLink({ origin: location.origin, name, device, rooms: list.map(r => r.id), secret });
-    pairing.current = { secret, until: Date.now() + PAIRING_TTL_MS, stopped: false };
+    // The sync key (pairing.ts addLink) is kept once a room linked, for the Angular app's Add to Meshrooms.
+    const href = pairLink({ origin: location.origin, name, device, rooms: list.map(r => r.id), secret, sync });
+    pairing.current = { secret, sync, until: Date.now() + PAIRING_TTL_MS, stopped: false };
     setRun({ phrase: await pairingPhrase(secret), href, rooms: list.map(r => ({ ...r, state: 'waiting' })) });
     // Opening the app is the browser's to allow: some ask first, and the link shown opens it again.
     try { location.assign(href); } catch { /* The link shown does the same. */ }
@@ -74,6 +75,7 @@ export function DesktopPairing({ rooms, name, device, link, onActiveChange }: { 
     const rest = current.rooms.map(r => r.state === 'waiting' ? { ...r, state: 'missing' as const } : r);
     const linked = rest.some(r => r.state === 'joined' || r.state === 'host');
     if (linked) try { localStorage.setItem(PAIRED_FLAG, '1'); } catch { /* A convenience for later visits only. */ }
+    if (linked && device) saveDesktopSync({ device, key: encodeSecret(held.sync) });
     // Done when no room is left to link; otherwise the person may confirm again once the app has asked there.
     const done = !rest.some(r => r.state === 'missing');
     show({ rooms: rest, linking: false, ...(done && linked ? { outcome: 'paired' as const } : {}) });

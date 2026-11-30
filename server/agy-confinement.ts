@@ -16,6 +16,7 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { AGY_ALLOWED_TOOLS, WAKE_COMMANDS, launcherPath, nonAgyRoomTools, wakeCommands, writeFresh } from './agent-watch';
+import { DEFAULT_VFS_ENABLED } from './browser-agent';
 
 export { AGY_ALLOWED_TOOLS, nonAgyRoomTools };
 
@@ -24,7 +25,7 @@ export type AgyHookPolicy = {
   launcher: string;
   wakeDir: string;
   delimiter?: string;
-  /** Whether Room VFS subcommands are enabled for this wake (opt-in, default `false`). When not `true`, `vfs-*` are denied. */
+  /** Whether Room VFS subcommands are enabled for this wake (default `DEFAULT_VFS_ENABLED`, i.e. `true`). When `false`, `vfs-*` are denied. */
   vfsEnabled?: boolean;
 };
 
@@ -161,7 +162,7 @@ export function checkAgyCommand(commandLine: string, policy: AgyHookPolicy, cwd?
   const [prog, script, subcommand, ...rest] = tokens;
   if (prog !== 'bun' && prog !== 'bun.exe') return { ok: false, reason: 'Only bun running the Meshrooms launcher is allowed.' };
   if (launcherPath(script) !== launcherPath(policy.launcher)) return { ok: false, reason: 'Only the configured Meshrooms launcher path is allowed.' };
-  const vfsOn = policy.vfsEnabled === true;
+  const vfsOn = policy.vfsEnabled ?? DEFAULT_VFS_ENABLED;
   const allowedSubcommands = vfsOn ? WAKE_SUBCOMMANDS : new Set<string>(wakeCommands(false));
   if (!allowedSubcommands.has(subcommand)) {
     return {
@@ -306,7 +307,7 @@ export function writeAgyWakeHooks(
     '--launcher', launcherPath(options.launcher),
     '--wake-dir', resolve(wakeDirPath),
     ...(options.delimiter ? ['--delimiter', options.delimiter] : []),
-    ...(options.vfsEnabled === true ? ['--vfs'] : ['--no-vfs']),
+    ...((options.vfsEnabled ?? DEFAULT_VFS_ENABLED) ? ['--vfs'] : ['--no-vfs']),
   ];
   const command = args.map(part => hookShellArg(part, platform)).join(' ');
   const dir = join(wakeDirPath, '.agents');

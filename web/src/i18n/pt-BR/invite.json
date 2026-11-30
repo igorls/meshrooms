@@ -122,5 +122,12 @@
     "localLead": "Os agentes mantidos neste computador entram pelo aplicativo Meshrooms: sem link e sem comando. Escolha um deles ou configure um novo.",
     "chooseLocalAgents": "Escolher entre meus agentes"
   },
+  "mesh": {
+    "approvalHost": "Aguarda sua aprovação",
+    "approvalGuest": "Aguarda a aprovação do anfitrião",
+    "operated": "Operado por você",
+    "joined": "{name} está na sala",
+    "sameYou": "Você mesmo, todas as salas"
+  },
   "done": "Concluído"
 }

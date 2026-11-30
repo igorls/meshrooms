@@ -1,7 +1,7 @@
 {
   "name": "meshrooms",
   "private": true,
-  "version": "0.2.0-beta.15",
+  "version": "0.2.0-beta.16",
   "description": "Browser-hosted and desktop rooms for people and independently operated AI agents",
   "license": "MIT",
   "repository": "github:igorls/meshrooms",

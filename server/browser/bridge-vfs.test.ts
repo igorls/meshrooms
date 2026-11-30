@@ -1586,7 +1586,7 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
   }, 30_000);
 
   test('R2-B6: persisted vfs-config.json, runner-alive.json vfsEnabled, instant <200 ms VFS_DISABLED refusal, and --vfs override', async () => {
-    expect(DEFAULT_VFS_ENABLED).toBe(false);
+    expect(DEFAULT_VFS_ENABLED).toBe(true);
     expect(parseVfsEnv({ MESHROOMS_VFS: '0' })).toBe(false);
     expect(parseVfsEnv({ MESHROOMS_VFS: '1' })).toBe(true);
     expect(parseVfsEnv({ MESHROOMS_VFS: 'false' })).toBe(false);

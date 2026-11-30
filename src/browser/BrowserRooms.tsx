@@ -281,7 +281,11 @@ const PANE_BESIDE = '(min-width: 1151px)';
  * panels closed. Only on screens wide enough to keep the conversation beside the panel: below that the panel replaces it.
  */
 function savedSidePanel(): { panel?: 'details' | 'work' | 'tasks' | 'decisions'; tab?: DetailsTab } {
-  try { return readSidePanel(matchMedia(PANE_BESIDE).matches); }
+  try {
+    const saved = readSidePanel(matchMedia(PANE_BESIDE).matches);
+    // The Angular app's Documents panel has no counterpart here.
+    return saved.panel === 'documents' ? {} : { ...(saved.panel ? { panel: saved.panel } : {}), ...(saved.tab ? { tab: saved.tab } : {}) };
+  }
   catch { return {}; }
 }
 /** Faces the agent strip's stack shows before "+N". */

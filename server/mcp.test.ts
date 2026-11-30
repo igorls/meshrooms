@@ -19,14 +19,14 @@ const recorder = () => { const calls: string[][] = []; return { calls, call: asy
 
 describe('MCP server — the tool list', () => {
   test('exposes exactly the wake subcommands, and nothing else', async () => {
-    // Default opt-in off: exposes the 13 base room wake tools (VFS omitted until opted in).
-    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    // When VFS is explicitly disabled: exposes the 13 base room wake tools (VFS omitted).
+    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: false, call: recorder().call });
     expect(baseOut.result.tools.map((t: { name: string }) => t.name)).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
     ]);
 
-    // When VFS is opted in, exposes all 21 room wake subcommands (base + 8 VFS tools).
-    const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: true, call: recorder().call });
+    // Default (VFS enabled by default): exposes all 21 room wake subcommands (base + 8 VFS tools).
+    const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
     const names = out.result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
@@ -372,8 +372,8 @@ describe('MCP server — Room VFS tools (pinning, inline payloads, validation, c
     expect(nonRoomTools(qualified, roomServer, true)).toEqual([]);
     expect(nonRoomTools(['mcp__meshrooms_deadbeef__vfs_read'], roomServer, true)).toEqual(['mcp__meshrooms_deadbeef__vfs_read']);
     expect(nonRoomTools(['vfs-read'], roomServer, true)).toEqual(['vfs-read']);
-    // R2-B6 + opt-in: When VFS is disabled (or default off), VFS MCP tools are flagged as disallowed non-room tools.
-    expect(nonRoomTools(qualified, roomServer)).toEqual(qualified);
+    // Default (VFS enabled by default) allows room-bound VFS tools; when disabled, VFS MCP tools are flagged as disallowed non-room tools.
+    expect(nonRoomTools(qualified, roomServer)).toEqual([]);
     expect(nonRoomTools(qualified, roomServer, false)).toEqual(qualified);
   });
 
@@ -673,11 +673,11 @@ describe('Hermes confinement — a wake may only call the room\'s own tools', ()
   test('the tool list here cannot drift from the server\'s real list', async () => {
     // The list is duplicated because importing it would cycle (mcp -> agent-cli -> agent-watch).
     // The duplication is safe only if it is ASSERTED: this is the assertion (both VFS off and VFS on).
-    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
+    const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: false, call: recorder().call });
     const baseServerTools = baseOut.result.tools.map((t: { name: string }) => t.name).sort();
     expect([...hermesRoomTools(false)].sort()).toEqual(baseServerTools);
 
-    const out: any = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { room: ROOM, vfsEnabled: true, call: recorder().call });
+    const out: any = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { room: ROOM, call: recorder().call });
     const serverTools = out.result.tools.map((t: { name: string }) => t.name).sort();
     expect([...HERMES_ROOM_TOOLS].sort()).toEqual(serverTools);
   });

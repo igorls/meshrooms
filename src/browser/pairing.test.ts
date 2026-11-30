@@ -41,10 +41,12 @@ describe('pairing convention', () => {
   });
   test('the link carries the agreed fields only', () => {
     const rooms = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
-    const link = new URL(pairLink({ origin: 'https://rooms.example', name: 'Robin Lee', device: BROWSER, rooms: [...rooms, rooms[0]], secret: ZERO }));
+    const sync = new Uint8Array(32).fill(9);
+    const link = new URL(pairLink({ origin: 'https://rooms.example', name: 'Robin Lee', device: BROWSER, rooms: [...rooms, rooms[0]], secret: ZERO, sync }));
     expect(link.protocol).toBe('meshrooms:');
-    expect([...link.searchParams.keys()]).toEqual(['v', 'origin', 'name', 'device', 'rooms', 'secret']);
-    expect(link.searchParams.get('v')).toBe('2');
+    expect([...link.searchParams.keys()]).toEqual(['v', 'origin', 'name', 'device', 'rooms', 'secret', 'sync']);
+    expect(link.searchParams.get('v')).toBe('3');
+    expect(link.searchParams.get('sync')).toBe(encodeSecret(sync));
     expect(link.searchParams.get('device')).toBe(BROWSER);
     expect(link.searchParams.get('origin')).toBe('https://rooms.example');
     expect(link.searchParams.get('name')).toBe('Robin Lee');

@@ -96,9 +96,13 @@
       [openTasks]="boardStore.openCount()"
       [isLocal]="isLocal"
       [appPaired]="prefs.paired()"
-      [desktopPairingActive]="desktopPairingActive()"
+      [documentsAvailable]="documentsAvailable"
+      [appInRoom]="appInRoom()"
+      [addingToApp]="desktopAdd.adding() === id()"
       (inviteRequested)="openInvite($event)"
       (meshRequested)="openMesh()"
+      (addToApp)="addToApp()"
+      (desktopApp)="openDesktopApp()"
     />
 
     <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
@@ -122,7 +126,7 @@
     <div
       #workspaceEl
       class="mr-room-workspace"
-      [class.is-panel-covering]="!layout.paneBeside() && (sidePanel.kind() === 'decisions' || sidePanel.kind() === 'tasks')"
+      [class.is-panel-covering]="!layout.paneBeside() && (sidePanel.kind() === 'decisions' || sidePanel.kind() === 'tasks' || sidePanel.kind() === 'documents')"
     >
       <section
         class="mr-room-workspace__conversation"
@@ -202,7 +206,6 @@
             (inviteRequested)="openInvite('person')"
             (connectAgent)="openInvite('agent')"
             (connectPhone)="openInvite('phone')"
-            (desktopPairingActiveChange)="desktopPairingActive.set($event)"
             (openBoard)="openTaskBoardFromWork()"
             (openTask)="openTask($event)"
             (showMessage)="onOpenMessage($event)"
@@ -220,15 +223,31 @@
                 (notice)="onChildNotice($event)"
               />
             } @else {
-              <mr-desktop-pairing
+              <button
                 desktopPairing
-                [rooms]="rooms.recent()"
-                [name]="selfMember()?.name || rooms.name() || ''"
-                [device]="roomStore.deviceId()"
-                (activeChange)="desktopPairingActive.set($event)"
-              />
+                mrButton
+                variant="secondary"
+                size="compact"
+                type="button"
+                aria-haspopup="dialog"
+                (click)="openDesktopApp()"
+              >
+                {{ text().header.desktopApp }}
+              </button>
             }
           </mr-side-pane>
+        }
+      } @error {
+        <mr-defer-error />
+      }
+
+      @defer (when sidePanel.kind() === 'documents' && paneI18nReady()) {
+        @if (paneI18nReady()) {
+          <mr-documents-panel
+            [roomId]="id()"
+            [open]="sidePanel.kind() === 'documents'"
+            (closed)="sidePanel.close()"
+          />
         }
       } @error {
         <mr-defer-error />

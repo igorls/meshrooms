@@ -2,7 +2,7 @@
 
 <div class="mr-agent-invite">
   @if (isLocal()) {
-    <div class="mr-agent-invite__body mr-scroll-y">
+    <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
       <p class="mr-agent-invite__lead mr-muted">{{ a.localLead }}</p>
       <div class="mr-agent-invite__actions">
         <button type="button" mrButton variant="primary" (click)="openLocalAgents.emit()">
@@ -18,7 +18,7 @@
   } @else if (link(); as current) {
     @let state = linkState();
 
-    <div class="mr-agent-invite__body mr-scroll-y">
+    <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
       @if (state === 'joined') {
         <div class="mr-agent-invite__joined">
           <span class="mr-agent-invite__joined-check" aria-hidden="true">
@@ -106,7 +106,7 @@
     </footer>
   } @else {
     <form class="mr-agent-invite__form" (submit)="create($event)">
-      <div class="mr-agent-invite__body mr-scroll-y">
+      <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
         <p class="mr-agent-invite__lead mr-muted">
           <span mrRichText [text]="linkOnly() ? a.leadLinkOnly : a.leadPrompt"></span>
         </p>

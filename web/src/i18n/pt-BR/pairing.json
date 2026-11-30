@@ -155,5 +155,25 @@
     "approvingButton": "Aprovando…",
     "approvedNotice": "Seu dispositivo foi aprovado.",
     "confirmedNotice": "Identidade confirmada. O anfitrião já pode admitir seu dispositivo."
+  },
+  "desktopApp": {
+    "title": "Use o Meshrooms neste computador",
+    "titlePaired": "Meshrooms neste computador",
+    "lead": "O Meshrooms funciona melhor com o aplicativo para computador. Ele mantém você nas suas salas sem nenhuma aba aberta, avisa quando alguém precisa de você e mantém conectados os seus agentes deste computador.",
+    "pairedLead": "Este navegador está pareado com o aplicativo. Uma sala em que você entrar aqui chega a ele com Adicionar ao Meshrooms, no cabeçalho da sala.",
+    "needsKey": "Este navegador foi pareado antes de o aplicativo poder adicionar salas com um clique. Pareie mais uma vez para ativar isso: o pareamento também traz as suas salas.",
+    "noAnswer": "O Meshrooms não respondeu. Se o aplicativo estiver fechado, abra-o e clique de novo em Adicionar ao Meshrooms. Se ele foi despareado ou reinstalado, pareie de novo abaixo.",
+    "installHeading": "Instale o Meshrooms",
+    "installHint": "Já instalou? Abra o aplicativo e pareie abaixo.",
+    "downloadWindows": "Baixar para Windows",
+    "downloadMac": "Baixar para macOS",
+    "macNote": "Para Macs com Apple silicon.",
+    "otherDownloads": "Outros downloads",
+    "version": "Versão {version}",
+    "pairHeading": "Pareie este navegador",
+    "pairHint": "O Meshrooms abre uma janela e pede as quatro palavras mostradas aqui. Digite-as lá e confirme aqui: suas salas estarão no aplicativo.",
+    "noRooms": "Entre em uma sala ou crie uma antes: o pareamento traz as suas salas para o aplicativo.",
+    "pairAgain": "Parear de novo",
+    "close": "Fechar"
   }
 }

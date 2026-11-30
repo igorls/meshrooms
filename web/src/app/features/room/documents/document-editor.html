@@ -1,0 +1,182 @@
+@let d = t().documents;
+@let doc = loaded();
+
+<div class="mr-document-editor">
+  <div class="mr-document-editor__top">
+    <button mrButton variant="text" size="compact" type="button" data-documents-back (click)="leave()">
+      <svg mrIcon name="chevron-left" [size]="16"></svg>
+      <span>{{ d.back }}</span>
+    </button>
+  </div>
+
+  @if (confirmLeave()) {
+    <div mrNotice tone="warn" live="alert" data-documents-leave>
+      <p>{{ d.discardPrompt }}</p>
+      <div class="mr-document-editor__actions">
+        <button mrButton variant="secondary" size="compact" type="button" (click)="confirmLeave.set(false)">
+          {{ d.keepEditing }}
+        </button>
+        <button mrButton variant="text" size="compact" type="button" data-documents-discard (click)="leave(true)">
+          {{ d.discard }}
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (problem(); as message) {
+    <p mrNotice tone="error" live="alert">{{ message }}</p>
+  }
+
+  @if (doc) {
+    <h3 class="mr-document-editor__path" dir="auto">{{ doc.path }}</h3>
+
+    @if (doc.deleted) {
+      <p mrNotice tone="warn">{{ d.deletedNotice }}</p>
+      <div class="mr-document-editor__actions">
+        <button mrButton variant="secondary" size="compact" type="button" (click)="restoreDoc()">{{ d.restore }}</button>
+      </div>
+    } @else {
+      @if (conflictBy(); as who) {
+        <div mrNotice tone="warn" live="alert" class="mr-document-editor__conflict">
+          <p>{{ format(d.conflict, { name: who }) }}</p>
+          <div class="mr-document-editor__actions">
+            <button mrButton variant="secondary" size="compact" type="button" data-documents-theirs (click)="reload()">
+              {{ d.loadTheirs }}
+            </button>
+            <button mrButton variant="text" size="compact" type="button" data-documents-mine (click)="save(true)">
+              {{ d.keepMine }}
+            </button>
+          </div>
+        </div>
+      }
+      @if (doc.large) {
+        <p class="mr-document-editor__hint mr-muted">{{ d.largeNotice }}</p>
+      }
+
+      <textarea
+        class="mr-document-editor__text mr-field-control"
+        dir="auto"
+        spellcheck="false"
+        data-documents-text
+        [attr.aria-label]="format(d.editorLabel, { path: doc.path })"
+        [value]="draft()"
+        (input)="onInput($event)"
+      ></textarea>
+
+      <div class="mr-document-editor__bar">
+        <span class="mr-document-editor__state mr-muted" role="status">
+          {{ isNew() ? d.newUnsaved : dirty() ? d.unsaved : savedOnce() ? d.saved : '' }}
+        </span>
+        <div class="mr-document-editor__actions">
+          <button
+            mrButton
+            variant="primary"
+            size="compact"
+            type="button"
+            data-documents-save
+            [busy]="saving()"
+            [disabled]="saving() || (!dirty() && !isNew())"
+            (click)="save()"
+          >
+            {{ saving() ? d.saving : d.save }}
+          </button>
+          @if (!isNew()) {
+            <button
+              mrButton
+              variant="secondary"
+              size="compact"
+              type="button"
+              data-documents-history
+              [class.is-active]="historyOpen()"
+              [attr.aria-expanded]="historyOpen()"
+              (click)="toggleHistory()"
+            >
+              <svg mrIcon name="clock" [size]="16"></svg>
+              <span>{{ historyOpen() ? d.hideHistory : d.history }}</span>
+            </button>
+            <button
+              mrButton
+              variant="text"
+              size="compact"
+              type="button"
+              data-documents-delete
+              [disabled]="dirty()"
+              (click)="remove()"
+            >
+              <svg mrIcon name="trash" [size]="16"></svg>
+              <span>{{ d.delete }}</span>
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    @if (historyOpen()) {
+      <section class="mr-document-editor__history" role="region" [attr.aria-label]="d.history">
+        @if (edits().length === 0) {
+          <p class="mr-muted">{{ d.historyEmpty }}</p>
+        } @else {
+          <ol class="mr-document-editor__entries">
+            @for (entry of edits(); track entry.commitId; let first = $first) {
+              <li class="mr-document-editor__entry" data-documents-entry>
+                <div class="mr-document-editor__entry-head">
+                  <span>
+                    <strong>{{ nameOf()(entry.authorMemberId) }}</strong> ·
+                    <time mrTimeAgo [at]="entry.at"></time>
+                    @if (entryNote(entry); as note) {
+                      <span class="mr-muted"> · {{ note }}</span>
+                    }
+                  </span>
+                  @if (first) {
+                    <span class="mr-document-editor__current">{{ d.current }}</span>
+                  } @else {
+                    <span class="mr-document-editor__entry-actions">
+                      <button
+                        mrButton
+                        variant="text"
+                        size="compact"
+                        type="button"
+                        data-documents-compare
+                        [attr.aria-expanded]="comparing()?.entry?.commitId === entry.commitId"
+                        (click)="compare(entry)"
+                      >
+                        {{ d.view }}
+                      </button>
+                      @if (!doc.deleted) {
+                        <button
+                          mrButton
+                          variant="text"
+                          size="compact"
+                          type="button"
+                          data-documents-restore-version
+                          [disabled]="dirty()"
+                          (click)="restoreVersion(entry)"
+                        >
+                          {{ d.restoreVersion }}
+                        </button>
+                      }
+                    </span>
+                  }
+                </div>
+                @if (comparing(); as shown) {
+                  @if (shown.entry.commitId === entry.commitId) {
+                    <div class="mr-document-editor__diff" data-documents-diff>
+                      <p class="mr-muted">
+                        {{ d.diffHeading }}:
+                        {{ shown.diff.identical ? d.identical : format(d.diffCounts, { added: shown.diff.addedLines, removed: shown.diff.removedLines }) }}
+                      </p>
+                      @for (hunk of shown.diff.hunks; track $index) {
+                        <pre class="mr-document-editor__hunk" dir="ltr">@for (line of hunk.lines; track $index) {<span [class]="'is-' + line.type">{{ line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ' }} {{ line.text }}
+</span>}</pre>
+                      }
+                    </div>
+                  }
+                }
+              </li>
+            }
+          </ol>
+        }
+      </section>
+    }
+  }
+</div>

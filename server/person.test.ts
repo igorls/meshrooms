@@ -11,9 +11,10 @@ import { client } from './browser/test-client';
 import { rawPeer } from './browser/raw-peer';
 import { processRuns } from './browser/fake-runner';
 import { localControlToken, readLocalApi, requestBrowserLink } from './local-api';
-import { cancelPairing, createRoom, defaultRoomService, initPerson, joinRoom, pairRooms, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, queueRetract, recordPersonRoom, roomState, roomTitles, unpairCheck, unpairPerson } from './person';
+import { addRoom, cancelPairing, createRoom, defaultRoomService, initPerson, joinRoom, pairRooms, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, queueRetract, recordPersonRoom, roomState, roomTitles, unpairCheck, unpairPerson } from './person';
 import { PUBLIC_ROOM_SERVICES, deviceId } from '../src/browser/protocol';
 import { attachmentRef, type AttachmentRef } from '../src/browser/files';
+import { addMac, encodeSecret, roomSecret } from '../src/browser/pairing';
 const deviceIdOf = async (device: { signed: (a: 'status', r: string) => Promise<{ publicKey: string }> }) => deviceId((await device.signed('status', crypto.randomUUID())).publicKey);
 import { mintInvite } from './browser/invites';
 import { testDirectory } from './test-directory';
@@ -504,6 +505,91 @@ test('pair asks in every room with a proof of the browser\'s secret, and that se
   expect((await alex.status(hosted)).devices!.length).toBe(2);
   const again = await pair({ device: alexId, name: 'Alex', rooms: hosted });
   expect(again.rooms[0]).toMatchObject({ roomId: hosted, state: 'waiting' });
+});
+
+test('a pairing leaves a sync key: the paired browser then adds a room with one link, and nothing else does', async () => {
+  const { home } = folders(), service = coordinator(), robin = await client(service.lobby, Date.now, service.origin);
+  const [first, later, other, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  await robin.send('create', first, { title: 'First', name: 'Robin', label: 'Browser' });
+  const device = (await robin.status(first)).deviceId, n = encodeSecret(crypto.getRandomValues(new Uint8Array(32)));
+  const key = crypto.getRandomValues(new Uint8Array(32)), syncKey = encodeSecret(key);
+  const keys = () => JSON.parse(readFileSync(join(home, 'pairing.json'), 'utf8')).sync;
+  // A v=2 pairing link carries no sync key: adding needs a pairing again.
+  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n }, noRunner, home);
+  expect(keys()).toBeUndefined();
+  const fields = async (room: string, at = String(Date.now()), k = key, origin = service.origin) =>
+    ({ origin, room, device, at, mac: await addMac(k, origin, room, device, at) });
+  await expect(addRoom(await fields(later), noRunner, home)).rejects.toThrow('Pair this computer with your browser again');
+  await expect(pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey: syncKey.slice(1) }, noRunner, home)).rejects.toThrow('Give the sync key');
+  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey }, noRunner, home);
+  expect(keys()).toEqual([syncKey]);
+  expect(await robin.send('link', first, { pairing: n })).toEqual({ roomId: first, admitted: true });
+  // What the room's runner writes once it hears it was admitted (no runner runs in this test): the claim holds.
+  const admitted = await personAgent(first, home).command('status', { session: crypto.randomUUID() });
+  writeFileSync(join(personAgent(first, home).dir, 'members.json'), JSON.stringify({ memberId: admitted.memberId, ownerId: admitted.ownerId, title: admitted.title, members: [], devices: [] }));
+
+  // Robin makes a room later: one link from Robin's browser adds it, and Robin's browser links it with the room secret.
+  await robin.send('create', later, { title: 'Later', name: 'Robin', label: 'Browser' });
+  const link = await fields(later);
+  // Refused before anything is asked: another key, an edited room, another device, another service, an old or future time.
+  const stranger = crypto.getRandomValues(new Uint8Array(32));
+  await expect(addRoom(await fields(later, link.at, stranger), noRunner, home)).rejects.toThrow('not made by the browser this app is paired with');
+  await expect(addRoom({ ...link, room: other }, noRunner, home)).rejects.toThrow('not made by the browser this app is paired with');
+  await expect(addRoom({ ...link, device: 'c'.repeat(64) }, noRunner, home)).rejects.toThrow('only that browser adds rooms');
+  await expect(addRoom({ ...link, origin: 'https://rooms.example' }, noRunner, home)).rejects.toThrow('only that browser adds rooms');
+  await expect(addRoom(await fields(later, String(Date.now() - 11 * 60_000)), noRunner, home)).rejects.toThrow('expired');
+  await expect(addRoom(await fields(later, String(Date.now() + 5 * 60_000)), noRunner, home)).rejects.toThrow('expired');
+  await expect(addRoom({ ...link, at: '0' + link.at }, noRunner, home)).rejects.toThrow('Give the time');
+  await expect(addRoom({ ...link, mac: link.mac.toUpperCase() }, noRunner, home)).rejects.toThrow('no valid proof');
+  expect(personRooms(home).map(r => r.roomId)).toEqual([first]);
+
+  expect(await addRoom(link, noRunner, home)).toEqual({ roomId: later, state: 'waiting', title: 'Later' });
+  expect(personRooms(home).map(r => r.roomId)).toEqual([first, later]);
+  expect(keys()).toEqual([syncKey]);
+  // The pairing's own secret links nothing here: only the secret of this add does.
+  await expect(robin.send('link', later, { pairing: n })).rejects.toThrow('has not asked');
+  const secret = encodeSecret(await roomSecret(key, later, link.at));
+  expect(await robin.send('link', later, { pairing: secret })).toEqual({ roomId: later, admitted: true });
+  const status = await personAgent(later, home).command('status', { session: crypto.randomUUID() });
+  expect(status.memberId).toBe((await robin.status(later)).memberId);
+  expect((await robin.status(later)).devices!.find(d => d.id === status.deviceId)?.label).toBe('Meshrooms app');
+
+  // Pairing again where the app is in every room already asks nothing, so it keeps no key (the browser keeps none
+  // either): five such pairings leave the browser's key in place.
+  for (let i = 0; i < 5; i++)
+    await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey: encodeSecret(crypto.getRandomValues(new Uint8Array(32))) }, noRunner, home);
+  expect(keys()).toEqual([syncKey]);
+  // A pairing that asks somewhere puts its key in front; the older one still adds rooms.
+  await robin.send('create', other, { title: 'Other', name: 'Robin', label: 'Browser' });
+  const key2 = encodeSecret(crypto.getRandomValues(new Uint8Array(32)));
+  await pairRooms({ origin: service.origin, rooms: `${first},${other}`, name: 'Robin', device, secret: n, syncKey: key2 }, noRunner, home);
+  expect(keys()).toEqual([key2, syncKey]);
+  await robin.send('create', third, { title: 'Third', name: 'Robin', label: 'Browser' });
+  expect(await addRoom(await fields(third), noRunner, home)).toMatchObject({ roomId: third, state: 'waiting' });
+});
+
+test('an add while the claim has lapsed keeps that browser\'s sync keys, and another browser gets none of them', async () => {
+  const { home } = folders(), service = coordinator(), robin = await client(service.lobby, Date.now, service.origin);
+  const [first, later] = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const room of [first, later]) await robin.send('create', room, { title: room, name: 'Robin', label: 'Browser' });
+  const device = (await robin.status(first)).deviceId, key = crypto.getRandomValues(new Uint8Array(32)), syncKey = encodeSecret(key);
+  const keys = () => JSON.parse(readFileSync(join(home, 'pairing.json'), 'utf8')).sync;
+  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: encodeSecret(crypto.getRandomValues(new Uint8Array(32))), syncKey }, noRunner, home);
+  // No room ever confirmed this app (no runner here records a request or an admission), so the claim lapses on the
+  // next pairing or add; the same browser's keys survive it.
+  const at = String(Date.now());
+  // An add that fails (a room that doesn't exist) leaves the record and its keys as they were.
+  const gone = crypto.randomUUID();
+  expect(await addRoom({ origin: service.origin, room: gone, device, at, mac: await addMac(key, service.origin, gone, device, at) }, noRunner, home))
+    .toMatchObject({ roomId: gone, state: 'failed' });
+  expect(keys()).toEqual([syncKey]);
+  expect(await addRoom({ origin: service.origin, room: later, device, at, mac: await addMac(key, service.origin, later, device, at) }, noRunner, home))
+    .toMatchObject({ roomId: later, state: 'waiting' });
+  expect(keys()).toEqual([syncKey]);
+  const alex = await client(service.lobby, Date.now, service.origin), own = crypto.randomUUID();
+  await alex.send('create', own, { title: 'Alex own', name: 'Alex', label: 'Browser' });
+  await pairRooms({ origin: service.origin, rooms: own, name: 'Alex', device: (await alex.status(own)).deviceId, secret: encodeSecret(crypto.getRandomValues(new Uint8Array(32))) }, noRunner, home);
+  expect(keys()).toBeUndefined();
 });
 
 test('cancelling pairing withdraws pending requests, keeps admitted rooms and the key, and can be retried', async () => {

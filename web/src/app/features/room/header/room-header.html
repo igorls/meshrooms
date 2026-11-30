@@ -54,6 +54,23 @@
         }
       </button>
 
+      @if (documentsAvailable()) {
+        <button
+          #documentsBtn
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          [class.is-active]="documentsOpen()"
+          [attr.aria-expanded]="documentsOpen()"
+          aria-controls="browser-documents"
+          (click)="toggleDocuments()"
+        >
+          <svg mrIcon name="file" [size]="16"></svg>
+          <span>{{ text().header.documents }}</span>
+        </button>
+      }
+
       <button
         #detailsBtn
         mrButton
@@ -70,7 +87,7 @@
       </button>
 
       @if (!isLocal()) {
-        @if (appPaired() && !desktopPairingActive()) {
+        @if (appPaired() && appInRoom()) {
           <a
             mrButton
             variant="secondary"
@@ -80,16 +97,31 @@
           >
             {{ text().header.openInApp }}
           </a>
-        } @else {
+        } @else if (appPaired()) {
           <button
             mrButton
-            [variant]="desktopPairingActive() ? 'primary' : 'quiet'"
+            variant="secondary"
             size="compact"
             type="button"
             class="mr-room-header__desktop"
-            (click)="openDesktopPairing()"
+            [busy]="addingToApp()"
+            [disabled]="addingToApp()"
+            (click)="addToApp.emit()"
           >
-            {{ desktopPairingActive() ? text().header.finishDesktopPairing : text().header.haveDesktopApp }}
+            {{ addingToApp() ? text().header.addingToApp : text().header.addToApp }}
+          </button>
+        } @else {
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            class="mr-room-header__desktop"
+            data-desktop-app
+            (click)="desktopApp.emit()"
+          >
+            <svg mrIcon name="devices" [size]="16"></svg>
+            <span>{{ text().header.desktopApp }}</span>
           </button>
         }
       }
@@ -116,13 +148,16 @@
         [roomId]="roomId()"
         [isLocal]="isLocal()"
         [appPaired]="appPaired()"
-        [desktopPairingActive]="desktopPairingActive()"
+        [appInRoom]="appInRoom()"
+        [addingToApp]="addingToApp()"
         [agentsCount]="agentsCount()"
         [openDecisions]="openDecisions()"
         [openTasks]="openTasks()"
         [workOpen]="workOpen()"
         [decisionsOpen]="decisionsOpen()"
         [tasksOpen]="tasksOpen()"
+        [documentsAvailable]="documentsAvailable()"
+        [documentsOpen]="documentsOpen()"
         [detailsOpen]="detailsOpen()"
         (actionPicked)="onMenuAction($event)"
       />

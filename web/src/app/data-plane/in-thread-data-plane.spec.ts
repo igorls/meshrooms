@@ -1024,3 +1024,59 @@ describe('Work Threads projection, visibility, summaries, and threads.snapshot',
     await drv.plane.close('room-1');
   });
 });
+
+describe('InThreadDataPlane.vfs adapter', () => {
+  it('reports unavailable without a session VFS handle and delegates cleanly when session.vfs is present', async () => {
+    const fake = makeFakeRoomSource({ isLocal: false });
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start(ENTRY_FIXTURE);
+
+    // Room not open yet -> unavailable, mutations reject with VFS_STORAGE_CLOSED
+    expect(plane.vfs.state('room-1')).toEqual({ status: 'unavailable', epoch: 0 });
+    await expect(plane.vfs.list('room-1')).rejects.toMatchObject({ code: 'VFS_STORAGE_CLOSED' });
+
+    // Early subscription before open() attaches once session.vfs is ready
+    const received: string[] = [];
+    let emitSessionChange: ((e: { cursor: number; kind: 'epoch-updated'; roomId: string; epoch: number; at: number; source: 'remote' }) => void) | undefined;
+    const origOpen = fake.source.open.bind(fake.source);
+    fake.source.open = (roomId, deviceId, events) =>
+      origOpen(roomId, deviceId, {
+        ...events,
+        ready: session => {
+          events.ready({
+            ...session,
+            vfs: {
+              state: () => ({ status: 'ready', epoch: 1 }),
+              list: () => Promise.resolve([]),
+              read: () => Promise.reject(new Error('not found')),
+              write: () => Promise.reject(new Error('unused')),
+              history: () => Promise.resolve([]),
+              diff: () => Promise.reject(new Error('unused')),
+              revert: () => Promise.reject(new Error('unused')),
+              remove: () => Promise.reject(new Error('unused')),
+              restore: () => Promise.reject(new Error('unused')),
+              changes: listener => {
+                emitSessionChange = listener;
+                return () => {
+                  emitSessionChange = undefined;
+                };
+              },
+            },
+          });
+        },
+      });
+
+    const stop = plane.vfs.changes('room-1', e => received.push(`${e.kind}:${String(e.epoch ?? 0)}`));
+    await plane.open('room-1', DEFAULT_TIMELINE_VIEW);
+    expect(plane.vfs.state('room-1')).toEqual({ status: 'ready', epoch: 1 });
+    expect(await plane.vfs.list('room-1')).toEqual([]);
+
+    emitSessionChange?.({ cursor: 1, kind: 'epoch-updated', roomId: 'room-1', epoch: 1, at: 1000, source: 'remote' });
+    expect(received).toEqual(['epoch-updated:1']);
+
+    stop();
+    await plane.close('room-1');
+    expect(emitSessionChange).toBeUndefined();
+    expect(plane.vfs.state('room-1')).toEqual({ status: 'unavailable', epoch: 0 });
+  });
+});

@@ -1,4 +1,4 @@
-import { PAIRED_FLAG } from '@domain/browser/desktop-join';
+import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from '@domain/browser/desktop-join';
 import {
   ANNOUNCED_KEY,
   BOARD_DONE_KEY,
@@ -22,6 +22,8 @@ export const STORAGE_KEYS = {
   boardDone: BOARD_DONE_KEY,
   inviteHarness: INVITE_HARNESS_KEY,
   paired: PAIRED_FLAG,
+  desktopSync: SYNC_KEY,
+  desktopAddTries: ADD_TRIES_KEY,
   sidePanel: SIDE_PANEL_KEY,
   timelineZoom: TIMELINE_ZOOM_KEY,
   announced: ANNOUNCED_KEY,

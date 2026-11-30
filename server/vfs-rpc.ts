@@ -310,7 +310,7 @@ export type VfsRpcErrorCode =
   | 'VFS_INTERNAL_ERROR';
 
 export const VFS_DISABLED_MESSAGE =
-  'The Room VFS is off for this agent: it is opt-in for now (MESHROOMS_VFS=1 where its bridge runs). Do not retry; tell the person if they need it.';
+  'The Room VFS is disabled for this agent (MESHROOMS_VFS=0 or --no-vfs where its bridge runs). Do not retry; tell the person if they need it.';
 
 export function vfsDisabledReply(id: string, op?: VfsRpcOp | string): VfsRpcErrorReply {
   return {

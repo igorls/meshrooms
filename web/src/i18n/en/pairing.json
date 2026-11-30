@@ -154,5 +154,25 @@
     "approvingButton": "Approving…",
     "approvedNotice": "Your device is approved.",
     "confirmedNotice": "Identity confirmed. The host can now admit your device."
+  },
+  "desktopApp": {
+    "title": "Use Meshrooms on this computer",
+    "titlePaired": "Meshrooms on this computer",
+    "lead": "Meshrooms works best with the desktop app. It keeps you in your rooms with no tab open, tells you when someone needs you, and keeps your agents on this computer connected.",
+    "pairedLead": "This browser is paired with the app. A room you join here reaches it with Add to Meshrooms, in the room’s header.",
+    "needsKey": "This browser was paired before the app could add rooms with one press. Pair it once more to turn that on: pairing also brings in your rooms.",
+    "noAnswer": "Meshrooms didn’t answer. If the app is closed, open it and press Add to Meshrooms again. If it was unpaired or reinstalled, pair it again below.",
+    "installHeading": "Install Meshrooms",
+    "installHint": "Already installed? Open it, then pair below.",
+    "downloadWindows": "Download for Windows",
+    "downloadMac": "Download for macOS",
+    "macNote": "For Macs with Apple silicon.",
+    "otherDownloads": "Other downloads",
+    "version": "Version {version}",
+    "pairHeading": "Pair this browser",
+    "pairHint": "Meshrooms opens a window and asks for the four words shown here. Type them there, then confirm here: your rooms are in the app.",
+    "noRooms": "Join or create a room first: pairing brings your rooms into the app.",
+    "pairAgain": "Pair again",
+    "close": "Close"
   }
 }

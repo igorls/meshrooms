@@ -86,6 +86,22 @@
         />
       }
 
+      @if (!isLocal) {
+        <section #desktopSection id="desktop-app" class="mr-home-entry__section mr-home-entry__desktop">
+          <h2 class="mr-home-entry__section-heading">{{ text().desktopAppHeading }}</h2>
+          @if (prefs.paired()) {
+            <p class="mr-muted">{{ text().desktopAppPaired }}</p>
+          } @else {
+            <p class="mr-muted">{{ text().desktopAppHint }}</p>
+            <div class="mr-home-entry__actions">
+              <button mrButton variant="primary" type="button" aria-haspopup="dialog" data-desktop-app (click)="openDesktopApp()">
+                {{ text().desktopAppButton }}
+              </button>
+            </div>
+          }
+        </section>
+      }
+
       @if (!isLocal && rooms.recent().length > 0) {
         <section class="mr-home-entry__section">
           <mr-recent-rooms
@@ -95,10 +111,6 @@
           />
         </section>
 
-        <section #desktopSection id="desktop-app" class="mr-home-entry__section mr-home-entry__desktop">
-          <h2 class="mr-home-entry__section-heading">{{ text().desktopAppHeading }}</h2>
-          <p class="mr-muted">{{ text().desktopAppHint }}</p>
-        </section>
       }
 
       <footer class="mr-home-entry__prefs">

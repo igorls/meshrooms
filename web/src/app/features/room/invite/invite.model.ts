@@ -5,6 +5,12 @@ import type { PhoneAsking, RecentRoom } from '../../phone/phone';
 
 export type InviteTab = 'person' | 'agent' | 'phone';
 
+/** The agent being invited, as the masthead's room map draws its seat. */
+export interface InviteAgentSeat {
+  readonly name: string;
+  readonly joined: boolean;
+}
+
 export interface AgentInviteLink {
   readonly name: string;
   readonly harness: PromptHarness;

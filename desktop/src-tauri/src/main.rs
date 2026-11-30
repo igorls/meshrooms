@@ -5,6 +5,7 @@
 //! owner. The app's login item starts the app; the app starts the daemon whenever it isn't running, unless the person
 //! stopped it from the tray. Quitting the app leaves the daemon running.
 
+mod add;
 mod approvals;
 mod bridge;
 mod control;

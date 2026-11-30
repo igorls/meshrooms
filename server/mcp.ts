@@ -29,7 +29,7 @@ import { join, resolve } from 'node:path';
 import { validateVfsPath } from '../src/browser/vfs/path';
 import { agentCli, TEXT_OPTIONS } from './agent-cli';
 import { VFS_WAKE_COMMANDS } from './agent-watch';
-import { readRunnerVfsEnabled, resolveVfsEnabled } from './browser-agent';
+import { DEFAULT_VFS_ENABLED, readRunnerVfsEnabled, resolveVfsEnabled } from './browser-agent';
 import { VFS_DISABLED_MESSAGE } from './vfs-rpc';
 
 /** Non-VFS wake subcommands always exposed by this MCP server. */
@@ -46,7 +46,7 @@ export type McpTool = (typeof MCP_TOOLS)[number];
 
 const VFS_MCP_TOOL_SET = new Set<string>(VFS_WAKE_COMMANDS);
 
-export const mcpTools = (vfsEnabled = false): readonly McpTool[] =>
+export const mcpTools = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly McpTool[] =>
   (vfsEnabled ? MCP_TOOLS : BASE_MCP_TOOLS);
 
 export const SERVER_NAME = 'meshrooms';

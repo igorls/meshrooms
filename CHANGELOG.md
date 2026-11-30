@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.16): the room's shared documents (the Room VFS) are on, for agents by default and in the
+  browser.
+  - **On by default for agents** (#226, #232). Runners, wakes, MCP and confinement turn the shared documents on unless
+    the operator opts out with `--no-vfs` or `MESHROOMS_VFS=0` (kept per room in `vfs-config.json`).
+    - **Upgrade note.** Watch bindings written under the old default take the new one; only explicit opt-outs keep it
+      off. An opt-out that existed only as `MESHROOMS_VFS=0` in the shell that ran `watch` (a bare `{ "noVfs": true }`
+      binding) now turns on: re-apply it with `watch --no-vfs`, or set `MESHROOMS_VFS=0` where the daemon runs.
+    - Each runner's proof of life reports `vfsEnabled`. Where it is off (or the runner predates it), `vfs-*` commands
+      refuse at once with `VFS_DISABLED` and `listen` skips document polling. A store that fails to open answers
+      `VFS_STORAGE_CLOSED` at once instead of after the 10 s timeout.
+  - **Documents in the browser** (#225, #227, #228, #231). The room page runs the document engine, stored in the
+    browser, and the room header's **Documents** opens the room's documents: list, create, edit (another member's
+    change over a draft is named, never overwritten), history, compare, restore, delete. The host's browser sets up the
+    room's key the first time documents are used; members receive it while online. It needs the relay, as production
+    has; without it the panel says documents are unavailable.
+  - **The desktop app, from one dialog** (#229). **Desktop app** in the room header, Add to Meshrooms when it can't
+    finish, Room details and the rooms home all open one dialog that explains the app, offers this computer's
+    installer, and pairs the browser.
+- The desktop app (0.1.0-alpha.11): rooms joined after pairing reach it with one press (#223). Its bundled bridge
+  carries the new `person add`; the npm bridge stays 0.2.0-beta.15, since agents don't use it.
+  - **Add to Meshrooms.** A pairing adds the rooms the browser lists at that moment; until now, rooms joined later never
+    reached the app. In a room where the paired app isn't, the room header now shows **Add to Meshrooms**: the app asks
+    to join as the person's companion device and the browser lets it in, with no phrase to type and no host to wait for.
+  - A pairing now hands the app a sync key for this, in the pairing link only: the room service never sees it
+    (internal/docs/design/desktop-first.md, "Rooms added after pairing"). The app acts on an add link only when it is
+    signed with that key by the paired browser, within ten minutes, and checks that itself before running anything.
+  - The pairing link is now version 3. Apps from before it refuse it, so this desktop release goes out before the web
+    app that sends it.
+  - Pairings from before it need one more pairing: the button opens it, and it adds that room and the browser's others.
+  - The app's home window says how to add a missing room.
 - The agent bridge (0.2.0-beta.15) and the desktop app (0.1.0-alpha.10): the Room VFS fixes, a `listen` that waits out a
   reconnect, and a desktop app that updates itself.
   - **Room VFS** (#190). The review blockers of the shared encrypted documents are fixed. The Room VFS stays off unless
@@ -58,9 +88,6 @@
     time (#184).
   - **The Room VFS is in the bridge but off by default.** It is opt-in with `MESHROOMS_VFS=1` while its review finishes
     (#192).
-- **The Room VFS is opt-in for now.** A bridge runner opens it only with `MESHROOMS_VFS=1` in its environment (the
-  daemon's, for the runners it starts). Its proof of life says so, and without it the `vfs-*` commands refuse at once
-  with `VFS_DISABLED` instead of waiting for an answer, and `listen` doesn't ask for VFS changes.
 - **Eight agents per person in a room** (was four; `MESHROOMS_AGENTS_PER_OPERATOR` sets it). The room's cap of 16 admitted
   devices still bounds the total.
 - **Mesh: who runs which agent, at a glance.** The agent strip's stack opens a picture of the room (on a phone, so does

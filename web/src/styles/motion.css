@@ -22,6 +22,45 @@
   --slide: 28px;
 }
 
+/* Content arriving in the invite dialog's active panel settles in order; it is fully visible without the animation. */
+.mr-invite-stage__panel.is-active .mr-stagger > * {
+  animation: mr-stagger-rise var(--dur-arrival) var(--ease-arrive) both;
+  animation-delay: var(--mr-stagger-delay, 0ms);
+}
+
+.mr-invite-stage__panel.is-active .mr-stagger > :nth-child(2) {
+  --mr-stagger-delay: calc(var(--stagger) * 1.1);
+}
+
+.mr-invite-stage__panel.is-active .mr-stagger > :nth-child(3) {
+  --mr-stagger-delay: calc(var(--stagger) * 2.2);
+}
+
+.mr-invite-stage__panel.is-active .mr-stagger > :nth-child(4) {
+  --mr-stagger-delay: calc(var(--stagger) * 3.3);
+}
+
+.mr-invite-stage__panel.is-active .mr-stagger > :nth-child(n + 5) {
+  --mr-stagger-delay: calc(var(--stagger) * 4.4);
+}
+
+.is-reduced-motion .mr-stagger > * {
+  animation: none;
+}
+
+@keyframes mr-stagger-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-2));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-stagger > * {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-feedback: 120ms;

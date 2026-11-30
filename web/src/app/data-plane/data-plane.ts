@@ -18,6 +18,7 @@ import type {
   PayloadOf,
   ResultOf,
   RoomAction,
+  RoomVfsApi,
   RoomInfo,
   RoomNotificationsApi,
   SessionCall,
@@ -56,6 +57,8 @@ export interface DataPlane {
   readonly roomNotifications?: RoomNotificationsApi;
   readonly control?: ControlPlaneApi;
   readonly canvas?: CanvasApi;
+  /** The room's shared documents (Room VFS); absent where this data plane runs no engine. */
+  readonly vfs?: RoomVfsApi;
   livePort(roomId: string, canvasId: string): Promise<MessagePort>;
   setVisibility(state: 'visible' | 'hidden'): void;
   readonly events: (listener: (batch: readonly DataEvent[]) => void) => () => void;

@@ -159,7 +159,7 @@ fn limit(args: &[&str]) -> Duration {
 
 /// `MESHROOMS_*` variables are never passed on, like the bridge's own `bridgeEnv`: an inherited MESHROOMS_DAEMON_DIR or
 /// MESHROOMS_AGENT_REGISTRY would make `status` and `stop` look at another daemon than the one `start` manages.
-fn bridge_variable(key: &str) -> bool {
+pub(crate) fn bridge_variable(key: &str) -> bool {
     key.to_ascii_uppercase().starts_with("MESHROOMS_")
 }
 

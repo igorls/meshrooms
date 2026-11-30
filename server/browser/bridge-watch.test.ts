@@ -1630,8 +1630,9 @@ test('Room VFS confinement: wakeReadDenies denies <roomDir>/vfs across Claude & 
   for (const sub of ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete']) {
     expect(rules).toContain(`Bash(bun "/bin/meshrooms.js" ${sub} *)`);
   }
-  // By default (opt-in off), launcherRules omits vfs-* rules.
-  expect(launcherRules('/bin/meshrooms.js').some(r => r.includes('vfs-'))).toBe(false);
+  // By default (VFS enabled by default), launcherRules includes vfs-* rules; explicit false omits them.
+  expect(launcherRules('/bin/meshrooms.js').some(r => r.includes('vfs-'))).toBe(true);
+  expect(launcherRules('/bin/meshrooms.js', false).some(r => r.includes('vfs-'))).toBe(false);
 
   // Codex profile denies <roomDir>/vfs, keeps network disabled, and allows outbox + live (never vfs) as writable.
   const codexRun = harnessInvocation(watchConfig({ harness: 'codex', roomDir, agentHome, binDir: binDirPath }), 'p', '/tmp/p', found, { denyRead: denies });
@@ -1694,13 +1695,19 @@ test('R2-B6: when VFS is disabled (noVfs/vfsEnabled: false), watchPrompt, launch
     expect(offRules).not.toContain(`Bash(bun "/bin/meshrooms.js" ${sub} *)`);
   }
 
-  // Claude harnessInvocation honors `config.noVfs: true`.
-  const claudeOff = harnessInvocation(watchConfig({ harness: 'claude', noVfs: true }), 'p', '/tmp/p', found);
+  // Claude harnessInvocation honors explicit `{ noVfs: true, noVfsExplicit: true }` opt-out,
+  // while bare legacy `{ noVfs: true }` inherits the new default-on VFS behavior.
+  const claudeOff = harnessInvocation(watchConfig({ harness: 'claude', noVfs: true, noVfsExplicit: true }), 'p', '/tmp/p', found);
   const allowedIdx = claudeOff.args.indexOf('--allowedTools');
   expect(allowedIdx).toBeGreaterThan(-1);
   const allowedTools = claudeOff.args.slice(allowedIdx + 1);
   expect(allowedTools.some(a => a.includes('vfs-'))).toBe(false);
   expect(allowedTools.some(a => a.includes('listen'))).toBe(true);
+
+  const claudeLegacy = harnessInvocation(watchConfig({ harness: 'claude', noVfs: true }), 'p', '/tmp/p', found);
+  const legacyAllowedIdx = claudeLegacy.args.indexOf('--allowedTools');
+  const legacyAllowed = claudeLegacy.args.slice(legacyAllowedIdx + 1);
+  expect(legacyAllowed.some(a => a.includes('vfs-read'))).toBe(true);
 
   // Hermes confinement rejects VFS tool calls when `vfsEnabled` is false.
   expect(nonRoomTools(['mcp__meshrooms_0a1b2c3d__vfs_read'], 'meshrooms-0a1b2c3d', false))

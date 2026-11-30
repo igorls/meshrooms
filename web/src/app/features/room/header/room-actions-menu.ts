@@ -15,9 +15,11 @@ export type RoomMenuAction =
   | 'work'
   | 'decisions'
   | 'tasks'
+  | 'documents'
   | 'details'
   | 'mesh'
-  | 'desktop';
+  | 'desktop'
+  | 'add-to-app';
 
 @Component({
   selector: 'mr-room-actions-menu',
@@ -36,13 +38,18 @@ export class RoomActionsMenu {
   readonly roomId = input.required<string>();
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);
-  readonly desktopPairingActive = input<boolean>(false);
+  /** Whether the paired app is in this room: Open in Meshrooms if so, else Add to Meshrooms. */
+  readonly appInRoom = input<boolean>(true);
+  readonly addingToApp = input<boolean>(false);
   readonly agentsCount = input<number>(0);
   readonly openDecisions = input<number>(0);
   readonly openTasks = input<number>(0);
   readonly workOpen = input<boolean>(false);
   readonly decisionsOpen = input<boolean>(false);
   readonly tasksOpen = input<boolean>(false);
+  /** Whether the room's shared documents are offered here (the data plane runs them). */
+  readonly documentsAvailable = input<boolean>(false);
+  readonly documentsOpen = input<boolean>(false);
   readonly detailsOpen = input<boolean>(false);
 
   readonly actionPicked = output<RoomMenuAction>();
@@ -69,9 +76,11 @@ export class RoomActionsMenu {
       action === 'work' ||
       action === 'decisions' ||
       action === 'tasks' ||
+      action === 'documents' ||
       action === 'details' ||
       action === 'mesh' ||
-      action === 'desktop'
+      action === 'desktop' ||
+      action === 'add-to-app'
     ) {
       this.actionPicked.emit(action);
     }

@@ -1,6 +1,7 @@
 import { Tab, TabContent, TabList, TabPanel, Tabs } from '@angular/aria/tabs';
 import { Component, computed, input, model } from '@angular/core';
 import { Glider } from '../glider/glider';
+import { Icon } from '../icon/icon';
 import type { TabSwitchOption, TabSwitchTone } from './tab-switch.model';
 
 export type { TabSwitchOption, TabSwitchTone } from './tab-switch.model';
@@ -13,7 +14,7 @@ interface TabSwitchItem<T> {
 
 @Component({
   selector: 'mr-tab-switch',
-  imports: [Tabs, TabList, Tab, TabPanel, TabContent, Glider],
+  imports: [Tabs, TabList, Tab, TabPanel, TabContent, Glider, Icon],
   templateUrl: './tab-switch.html',
   styleUrl: './tab-switch.css',
 })
@@ -22,6 +23,8 @@ export class TabSwitch<T = string> {
   readonly value = model.required<T>();
   readonly ariaLabel = input.required<string>();
   readonly variant = input<'pill' | 'cards'>('pill');
+  /** `dark` sits on the rail's navy (the invite masthead). */
+  readonly surface = input<'light' | 'dark'>('light');
 
   protected readonly items = computed<readonly TabSwitchItem<T>[]>(() => {
     const current = this.value();

@@ -2,7 +2,7 @@ import { Service, computed, signal } from '@angular/core';
 import { readSidePanel, saveSidePanel } from '@domain/browser/prefs';
 import type { DetailsTab } from '@domain/browser/work-stream';
 
-export type SidePanelKind = 'none' | 'details' | 'work' | 'tasks' | 'decisions';
+export type SidePanelKind = 'none' | 'details' | 'work' | 'tasks' | 'decisions' | 'documents';
 
 export interface SelectedWorkRef {
   readonly kind: 'task' | 'decision' | 'message';
@@ -94,6 +94,12 @@ export class SidePanelStore {
   openDecisions(opener?: string): void {
     this._panel.set({ kind: 'decisions', ...(opener ? { opener } : {}) });
     saveSidePanel('decisions');
+  }
+
+  /** The room's shared documents (Room VFS). */
+  openDocuments(opener?: string): void {
+    this._panel.set({ kind: 'documents', ...(opener ? { opener } : {}) });
+    saveSidePanel('documents');
   }
 
   close(): void {

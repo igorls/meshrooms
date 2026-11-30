@@ -62,7 +62,7 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 }
 
 /// HMAC-SHA256 (RFC 2104).
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         block[..32].copy_from_slice(&Sha256::digest(key));
@@ -121,6 +121,8 @@ pub struct Pending {
     pub device: String,
     pub rooms: Vec<String>,
     secret: [u8; 32],
+    /// The sync key of a v=3 link (src/browser/pairing.ts): handed over with the secret, and wiped the same way.
+    sync: Option<[u8; 32]>,
     phrase: String,
     opened: Instant,
     wrong: u32,
@@ -134,6 +136,9 @@ pub struct Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         wipe(&mut self.secret);
+        if let Some(sync) = &mut self.sync {
+            wipe(sync);
+        }
     }
 }
 
@@ -227,17 +232,23 @@ impl Pairing {
     }
 
     /// A pairing link arrived. Refused while another one waits or runs; one that ended (or expired) is replaced.
-    pub fn offer(&mut self, origin: String, name: String, device: String, rooms: Vec<String>, mut secret: [u8; 32], now: Instant) -> Result<u64, Refused> {
+    pub fn offer(&mut self, origin: String, name: String, device: String, rooms: Vec<String>, mut secret: [u8; 32], mut sync: Option<[u8; 32]>, now: Instant) -> Result<u64, Refused> {
         if self.live(now) {
             wipe(&mut secret);
+            if let Some(sync) = &mut sync {
+                wipe(sync);
+            }
             return Err(Refused::Busy);
         }
         self.unpair = None;
         self.next += 1;
         let phrase = phrase(&secret);
         let progress = rooms.iter().map(|room| (room.clone(), None, "waiting".to_string())).collect();
-        self.pending = Some(Pending { id: self.next, origin, name, device, rooms, secret, phrase, opened: now, wrong: 0, stage: Stage::Asking, progress, titled: false });
+        self.pending = Some(Pending { id: self.next, origin, name, device, rooms, secret, sync, phrase, opened: now, wrong: 0, stage: Stage::Asking, progress, titled: false });
         wipe(&mut secret);
+        if let Some(sync) = &mut sync {
+            wipe(sync);
+        }
         Ok(self.next)
     }
 
@@ -291,9 +302,20 @@ impl Pairing {
         if !pending.titled {
             return Err(Refused::Nothing);
         }
-        let mut input = encode(&pending.secret).into_bytes();
-        input.push(b'\n');
-        wipe(&mut pending.secret);
+        // Sized once, so no copy of either key is left behind in a buffer that grew.
+        let mut input = Vec::with_capacity(2 * 44);
+        let mut line = |key: &mut [u8; 32]| {
+            let mut text = encode(key).into_bytes();
+            input.extend_from_slice(&text);
+            input.push(b'\n');
+            wipe(&mut text);
+            wipe(key);
+        };
+        line(&mut pending.secret);
+        // Then the sync key on its own line (`person pair` reads it after the secret), from a v=3 link only.
+        if let Some(sync) = &mut pending.sync {
+            line(sync);
+        }
         pending.stage = Stage::Sending;
         let args = vec![
             "person".into(), "pair".into(),
@@ -504,8 +526,8 @@ fn trace(what: &str) {
 fn trace(_: &str) {}
 
 /// A pairing link arrived (links.rs): its window opens, or, while another pairing waits, a notice says so.
-pub fn open(app: &AppHandle, origin: String, name: String, device: String, rooms: Vec<String>, secret: [u8; 32]) {
-    let offered = state(app).offer(origin, name, device, rooms, secret, Instant::now());
+pub fn open(app: &AppHandle, origin: String, name: String, device: String, rooms: Vec<String>, secret: [u8; 32], sync: Option<[u8; 32]>) {
+    let offered = state(app).offer(origin, name, device, rooms, secret, sync, Instant::now());
     match offered {
         Ok(_) => {
             trace("asking");
@@ -590,7 +612,9 @@ pub fn confirm(app: &AppHandle) -> Result<(), String> {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         // stdin: the app's proof, then the browser's secret.
         let result = app_proof().and_then(|proof| {
-            let mut stdin = format!("{proof}\n").into_bytes();
+            let mut stdin = Vec::with_capacity(proof.len() + 1 + input.len());
+            stdin.extend_from_slice(proof.as_bytes());
+            stdin.push(b'\n');
             stdin.extend_from_slice(&input);
             let result = crate::bridge(&app).and_then(|bridge| crate::bridge::cli_with_input(&bridge, &refs, Some(&stdin)));
             wipe(&mut stdin);
@@ -748,7 +772,24 @@ mod tests {
         std::array::from_fn(|i| i as u8)
     }
     fn offer(pairing: &mut Pairing, secret: [u8; 32], now: Instant) -> Result<u64, Refused> {
-        pairing.offer("https://rooms.example".into(), "Robin".into(), "b".repeat(64), vec![ROOM.into(), ROOM2.into()], secret, now)
+        pairing.offer("https://rooms.example".into(), "Robin".into(), "b".repeat(64), vec![ROOM.into(), ROOM2.into()], secret, None, now)
+    }
+
+    #[test]
+    fn a_v3_pairing_hands_its_sync_key_to_stdin_after_the_secret_and_keeps_neither() {
+        let (mut pairing, now) = (Pairing::default(), Instant::now());
+        let sync: [u8; 32] = [7; 32];
+        let id = pairing.offer("https://rooms.example".into(), "Robin".into(), "b".repeat(64), vec![ROOM.into()], count(), Some(sync), now).unwrap();
+        assert!(!pairing.view(now).to_string().contains(&encode(&sync)), "the window never sees the sync key");
+        pairing.verify("smoke raven whale hotel", now).unwrap();
+        pairing.titles(id, &json!({ "rooms": [{ "roomId": ROOM, "title": "Launch" }] }));
+        let handover = pairing.confirm(now).unwrap();
+        assert_eq!(handover.input, format!("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\n{}\n", encode(&sync)).into_bytes());
+        assert!(!handover.args.join(" ").contains(&encode(&sync)), "the sync key is never on the command line");
+        let pending = pairing.pending.as_ref().unwrap();
+        assert_eq!((pending.secret, pending.sync), ([0; 32], Some([0; 32])));
+        // Refused while another pairing waits: the sync key goes with the secret.
+        assert_eq!(pairing.offer("https://rooms.example".into(), "Robin".into(), "b".repeat(64), vec![ROOM.into()], count(), Some(sync), now).err(), Some(Refused::Busy));
     }
 
     #[test]

@@ -2,29 +2,40 @@
 @let subtitle = dialogSubtitle();
 
 <section [class]="dialogClasses()">
-  <header class="mr-dialog-header">
-    <div class="mr-invite-dialog__titles">
-      <h2 id="mr-invite-dialog-title" class="mr-dialog-title">{{ title }}</h2>
-      <p class="mr-invite-dialog__sub mr-muted">{{ subtitle }}</p>
-    </div>
-    <button
-      type="button"
-      mrButton
-      variant="close"
-      [attr.aria-label]="common().actions.close"
-      (click)="close('closed')"
-    >
-      <svg mrIcon name="close" [size]="18" />
-    </button>
-  </header>
+  <div class="mr-invite-dialog__mast">
+    <header class="mr-dialog-header mr-invite-dialog__head">
+      <h2 id="mr-invite-dialog-title" class="mr-dialog-title mr-invite-dialog__title">{{ title }}</h2>
+      <button
+        type="button"
+        mrButton
+        variant="close"
+        class="mr-invite-dialog__close"
+        [attr.aria-label]="common().actions.close"
+        (click)="close('closed')"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+      <p class="mr-invite-dialog__sub">{{ subtitle }}</p>
+      <mr-invite-mesh
+        class="mr-invite-dialog__mesh"
+        [tab]="tab()"
+        [members]="members()"
+        [selfId]="data.viewerMemberId"
+        [host]="data.host"
+        [agent]="agentSeat()"
+        [sends]="sends()"
+      />
+    </header>
 
-  <div class="mr-invite-dialog__tabs">
-    <mr-tab-switch
-      variant="cards"
-      [options]="tabOptions()"
-      [(value)]="tab"
-      [ariaLabel]="text().tabsLabel"
-    />
+    <div class="mr-invite-dialog__tabs">
+      <mr-tab-switch
+        variant="cards"
+        surface="dark"
+        [options]="tabOptions()"
+        [(value)]="tab"
+        [ariaLabel]="text().tabsLabel"
+      />
+    </div>
   </div>
 
   <mr-invite-stage [activeTab]="tab()">
@@ -37,7 +48,7 @@
       <mr-person-invite
         [shareUrl]="data.shareUrl"
         [historyForNewcomers]="data.historyForNewcomers"
-        (copied)="emitNotice($event)"
+        (copied)="personCopied($event)"
         (switchToAgent)="tab.set('agent')"
         (done)="close('closed')"
       />
@@ -62,6 +73,7 @@
         (openLocalAgents)="openLocalAgents()"
         (done)="close('closed')"
         (notice)="emitNotice($event)"
+        (seat)="agentSeat.set($event)"
       />
     </div>
 

@@ -2,7 +2,7 @@
 @let current = run();
 
 <div class="mr-phone-pairing">
-  <div class="mr-phone-pairing__body mr-scroll-y" #bodyEl>
+  <div class="mr-phone-pairing__body mr-scroll-y mr-stagger" #bodyEl>
     @if (!device() && !current) {
       <p class="mr-phone-pairing__lead mr-muted" role="status">{{ p.notReady }}</p>
     } @else if (!current) {

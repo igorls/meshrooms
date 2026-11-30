@@ -8,7 +8,7 @@
  * This file holds the person's files and what the commands and the local API read and write; agent-cli.ts wires the
  * runners and the daemon in.
  */
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -22,7 +22,7 @@ import { castVote, openDecision, reviseDecision, type DecisionMode } from '../sr
 import { isReactionEmoji } from '../src/browser/reactions';
 import { isRetracted } from '../src/browser/retractions';
 import { countUnread } from '../src/browser/unread';
-import { DEVICE_ID, PAIRING_MAX_ROOMS, decodeSecret, pairingMessage, pairingName } from '../src/browser/pairing';
+import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
 import { PUBLIC_ROOM_SERVICE, sameRoomService } from '../src/browser/protocol';
 
 /** Files in the person's folder. */
@@ -196,13 +196,23 @@ export function claimHolds(home = personHome(), now = Date.now()) {
     return request?.state === 'pending' && typeof request.expiresAt === 'number' && request.expiresAt > now;
   });
 }
-/** The one person this app is paired with (pairing.json): the browser device that paired it, at its room service. */
-export type PairedWith = { origin: string; device: string; name: string; at: number };
+/**
+ * The one person this app is paired with (pairing.json): the browser device that paired it, at its room service.
+ * `sync`: the sync keys of its pairings, newest first (src/browser/pairing.ts, "Adding a room later"), with which that
+ * browser adds rooms later (`person add`). A pairing from before them has none: pairing again adds one.
+ */
+export type PairedWith = { origin: string; device: string; name: string; at: number; sync?: string[] };
 export const PAIRED_FILE = 'pairing.json';
+/**
+ * Sync keys kept: a pairing the person left before confirming in the browser leaves the app a key the browser never
+ * kept, so several are tried before the one the browser holds would go.
+ */
+export const SYNC_KEYS = 8;
 export function pairedWith(home = personHome()): PairedWith | undefined {
   const value = readJson<Partial<PairedWith>>(join(home, PAIRED_FILE));
-  return value && typeof value.origin === 'string' && typeof value.device === 'string' && DEVICE_ID.test(value.device) && typeof value.name === 'string' && typeof value.at === 'number'
-    ? value as PairedWith : undefined;
+  if (!(value && typeof value.origin === 'string' && typeof value.device === 'string' && DEVICE_ID.test(value.device) && typeof value.name === 'string' && typeof value.at === 'number')) return undefined;
+  const sync = Array.isArray(value.sync) ? value.sync.filter(key => decodeSecret(key)).slice(0, SYNC_KEYS) : [];
+  return { origin: value.origin, device: value.device, name: value.name, at: value.at, ...(sync.length ? { sync } : {}) };
 }
 type Ensure = (agent: BrowserAgent) => Promise<{ pid?: number; outcome: string }>;
 /** One room of a pairing, as `person pair` reports it. `failed` rooms say why, and stay off the person's list. */
@@ -218,14 +228,22 @@ export type PairedRoom = { roomId: string; state: 'joined' | 'waiting' | 'failed
  * One person per app: the first pairing records who paired it (pairing.json). Later pairings from the same browser
  * device at the same room service add rooms; any other is refused until the app is unpaired (`person unpair`).
  */
-export async function pairRooms(input: { origin: unknown; rooms: unknown; name: unknown; device: unknown; secret: unknown }, ensureRunner: Ensure, home = personHome()) {
+export async function pairRooms(input: { origin: unknown; rooms: unknown; name: unknown; device: unknown; secret: unknown; syncKey?: unknown }, ensureRunner: Ensure,
+  home = personHome()) {
   const origin = roomService(input.origin);
   if (typeof input.device !== 'string' || !DEVICE_ID.test(input.device)) throw new Error('Give the browser\'s device id as 64 lowercase hex characters.');
   const device = input.device;
+  // `syncKey`: the sync key a v=3 pairing link carried (`person pair`, after the secret on stdin); none from an add.
+  const given = input.syncKey === undefined || input.syncKey === '' ? undefined : decodeSecret(input.syncKey);
+  if (!given && input.syncKey !== undefined && input.syncKey !== '') throw new Error('Give the sync key from the browser (32 bytes, base64url).');
+  given?.fill(0);
+  const sync = given ? input.syncKey as string : undefined;
   let paired = pairedWith(home);
   // A claim no room ever confirmed (the browser never linked, and every request expired or was declined) has lapsed:
-  // it holds the app for nobody.
-  if (paired && !claimHolds(home)) { rmSync(join(home, PAIRED_FILE), { force: true }); paired = undefined; }
+  // it holds the app for nobody. The same browser coming back keeps the keys it adds rooms with.
+  const lapsed = paired && !claimHolds(home) ? paired : undefined;
+  if (lapsed) { rmSync(join(home, PAIRED_FILE), { force: true }); paired = undefined; }
+  const kept = lapsed && lapsed.device === device && sameRoomService(lapsed.origin, origin) ? lapsed.sync ?? [] : [];
   if (paired && (!sameRoomService(paired.origin, origin) || paired.device !== device))
     throw new Error(`This app is paired with ${paired.name} at ${paired.origin}. Unpair it first in the app.`);
   const rooms = typeof input.rooms === 'string' ? [...new Set(input.rooms.split(','))] : [];
@@ -253,7 +271,7 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
         // by the room service, and one under another proof (an earlier pairing) is replaced.
         if (!status.memberId && !(status.request?.state === 'pending' && status.request.linkedMemberId)) {
           const pairing = createHmac('sha256', secret).update(pairingMessage(roomId, identity.publicKey, device)).digest('hex');
-          await agent.command('request', { kind: 'companion', name: 'Companion device', label: 'Meshrooms app', pairing });
+          await agent.command('request', { kind: 'companion', name: 'Companion device', label: APP_DEVICE_LABEL, pairing });
         }
       }
       recordPersonRoom({ roomId, origin: at, kind: known?.kind ?? 'companion', name: known?.name ?? name, joinedAt: Date.now() }, home);
@@ -266,11 +284,53 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
   }
   secret.fill(0);
   // The app is claimed by this browser only once a room took its request (or already had this device): a pairing whose
-  // every room failed claims nothing.
-  if (!paired && results.some(r => r.state !== 'failed')) replaceFile(join(home, PAIRED_FILE), JSON.stringify({ origin, device, name, at: Date.now() } satisfies PairedWith));
+  // every room failed claims nothing. Its sync key is kept only if it asked somewhere: the browser keeps the key only once
+  // it linked a room, and a key it never kept would push out one it holds.
+  const asked = !!sync && results.some(r => r.state === 'waiting');
+  const keys = (known: string[]) => {
+    const all = asked ? [sync!, ...known.filter(key => key !== sync)] : known;
+    return all.length ? { sync: all.slice(0, SYNC_KEYS) } : {};
+  };
+  if (results.some(r => r.state !== 'failed')) {
+    if (!paired) replaceFile(join(home, PAIRED_FILE), JSON.stringify({ origin, device, name, at: Date.now(), ...keys(kept) } satisfies PairedWith));
+    else if (asked) replaceFile(join(home, PAIRED_FILE), JSON.stringify({ ...paired, ...keys(paired.sync ?? []) } satisfies PairedWith));
+  } else if (lapsed) {
+    // Nothing took: the lapsed record goes back as it was, keys and all, rather than leave the app with none.
+    replaceFile(join(home, PAIRED_FILE), JSON.stringify(lapsed satisfies PairedWith));
+  }
   // The runners once every request is in, together: the browser links the rooms as soon as the app has asked in them.
   await Promise.all(results.filter(r => r.state !== 'failed').map(r => ensureRunner(personAgent(r.roomId, home, through.get(r.roomId)!)).catch(() => undefined)));
   return { deviceId: identity.id, created: made.created, origin, rooms: results };
+}
+
+/**
+ * `person add`: a meshrooms://add link from the paired browser's *Add to Meshrooms* (src/browser/pairing.ts addLink). Only
+ * the paired browser device at the paired room service, with a MAC under one of this app's sync keys, from the last
+ * ADD_TTL_MS, adds a room; then this device asks there as a companion with the room secret the browser links with, as
+ * a pairing does. Nothing is asked otherwise.
+ */
+export async function addRoom(input: { origin: unknown; room: unknown; device: unknown; at: unknown; mac: unknown }, ensureRunner: Ensure, home = personHome(), now = Date.now()) {
+  const origin = roomService(input.origin), paired = pairedWith(home);
+  if (!paired?.sync) throw new Error('Pair this computer with your browser again (Room details, then Use the desktop app): then it adds rooms with one press.');
+  if (input.device !== paired.device || !sameRoomService(paired.origin, origin)) throw new Error(`This app is paired with ${paired.name} at ${paired.origin}: only that browser adds rooms to it.`);
+  const room = input.room, at = input.at;
+  if (typeof room !== 'string' || !UUID.test(room)) throw new Error('Give the room as its id.');
+  if (typeof at !== 'string' || !ADD_AT.test(at)) throw new Error('Give the time the browser made the link at, in milliseconds.');
+  if (!(Number(at) > now - ADD_TTL_MS && Number(at) < now + ADD_SKEW_MS)) throw new Error('This link has expired. Press Add to Meshrooms again in your browser.');
+  if (typeof input.mac !== 'string' || !/^[a-f0-9]{64}$/.test(input.mac)) throw new Error('This link carries no valid proof, so nothing was asked.');
+  const claimed = Buffer.from(input.mac);
+  let key: Uint8Array | undefined;
+  for (const text of paired.sync) {
+    const candidate = decodeSecret(text)!, made = Buffer.from(await addMac(candidate, origin, room, paired.device, at));
+    if (made.length === claimed.length && timingSafeEqual(made, claimed)) { key = candidate; break; }
+    candidate.fill(0);
+  }
+  if (!key) throw new Error('This link was not made by the browser this app is paired with, so nothing was asked. Pair again from that browser.');
+  const secret = await roomSecret(key, room, at);
+  key.fill(0);
+  const result = await pairRooms({ origin, rooms: room, name: paired.name, device: paired.device, secret: encodeSecret(secret) }, ensureRunner, home);
+  secret.fill(0);
+  return result.rooms[0]!;
 }
 
 /** Cancel only the pending companion requests of this pairing. Admitted rooms and the person's key stay intact. */

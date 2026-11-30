@@ -49,6 +49,39 @@
   font-size: var(--text-meta);
 }
 
+.mr-person-invite__url.is-done {
+  border-color: var(--color-invite-copied-line);
+  background:
+    linear-gradient(100deg, transparent 40%, var(--color-invite-copied-sweep) 50%, transparent 60%) 100% 0 / 300% 100% no-repeat,
+    var(--color-surface);
+  box-shadow: 0 0 0 3px var(--color-success-bg);
+  animation: mr-person-invite-sweep var(--dur-highlight) var(--ease-arrive) forwards;
+}
+
+.mr-person-invite__pop {
+  animation: mr-person-invite-pop var(--dur-bump) var(--ease-arrive);
+}
+
+@keyframes mr-person-invite-sweep {
+  to {
+    background-position: 0 0, 0 0;
+  }
+}
+
+@keyframes mr-person-invite-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3) rotate(-25deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-person-invite__url.is-done,
+  .mr-person-invite__pop {
+    animation: none;
+  }
+}
+
 .mr-person-invite__facts {
   margin-block: 0;
   padding-inline-start: 0;

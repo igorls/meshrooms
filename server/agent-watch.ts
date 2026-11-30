@@ -19,7 +19,7 @@ import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdir
 import { homedir } from 'node:os';
 import { delimiter, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { LISTEN_HEARTBEAT_MS, validNote } from '../src/browser/activity';
-import { replaceFile, type PeekResult } from './browser-agent';
+import { DEFAULT_VFS_ENABLED, replaceFile, type PeekResult } from './browser-agent';
 import { tryLock } from './locks';
 import type { LiveGate, LiveHold, RecentRun } from './agent-live';
 import { terminalSafe } from './terminal-text';
@@ -98,7 +98,7 @@ export const HERMES_EXPECTED_TOOLS = ['listen', 'send', 'tasks'] as const;
 export const VFS_WAKE_COMMANDS = ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete'] as const;
 export const BASE_HERMES_ROOM_TOOLS = ['listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status'] as const;
 export const HERMES_ROOM_TOOLS = [...BASE_HERMES_ROOM_TOOLS, ...VFS_WAKE_COMMANDS] as const;
-export const hermesRoomTools = (vfsEnabled = false): readonly string[] => (vfsEnabled ? HERMES_ROOM_TOOLS : BASE_HERMES_ROOM_TOOLS);
+export const hermesRoomTools = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? HERMES_ROOM_TOOLS : BASE_HERMES_ROOM_TOOLS);
 /**
  * Hermes' own name sanitization, mirrored exactly.
  *
@@ -141,7 +141,7 @@ export const HERMES_HARNESS_TOOLS = ['tool_search', 'tool_describe', 'tool_call'
  * comparison are sanitized the same way Hermes sanitizes them, so a name cannot pass by differing
  * only in characters Hermes rewrites.
  */
-export function nonRoomTools(tools: readonly string[], serverName: string = HERMES_TOOLSET, vfsEnabled = false): string[] {
+export function nonRoomTools(tools: readonly string[], serverName: string = HERMES_TOOLSET, vfsEnabled = DEFAULT_VFS_ENABLED): string[] {
   const wantServer = sanitizeHermesName(serverName);
   const roomTools = hermesRoomTools(vfsEnabled).map(sanitizeHermesName);
   return tools.filter(name => {
@@ -264,10 +264,12 @@ export type WatchConfig = {
   runTimeoutMinutes: number;
   /** `claude` only: tool rules added to the default, which allows the bridge's launcher alone. */
   allowTools: string[];
-  /** Operator opt-in: enable Room VFS in the room's bridge runner and wakes (`--vfs` / `MESHROOMS_VFS=1`). */
+  /** Explicit Room VFS override in the room's bridge runner and wakes (`--vfs` / `MESHROOMS_VFS=1`). */
   vfsEnabled?: boolean;
-  /** Operator opt-out: explicitly disable Room VFS in the room's bridge runner (`--no-vfs` / `MESHROOMS_VFS=0`). */
+  /** Legacy or explicit Room VFS disable marker; only honored as an opt-out when `noVfsExplicit === true`. */
   noVfs?: boolean;
+  /** True only when the operator explicitly opted out of Room VFS (`--no-vfs` / `MESHROOMS_VFS=0`). */
+  noVfsExplicit?: boolean;
   /**
    * `claude` only: which of the operator's Claude Code settings files a wake loads (`user`, `project`, `local`). None
    * unless the operator names them: an allow rule written for their own interactive work (`Bash(gh:*)`, say) would
@@ -357,26 +359,26 @@ export const emptyState = (): WatchState => ({ wakes: [], noProgress: 0 });
 export const BASE_WAKE_COMMANDS = ['help', 'version', 'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'task-remove', 'decisions', 'decision-wait',
   'vote', 'ask', 'decision-option', 'decision-close', 'attachment', 'status'] as const;
 export const WAKE_COMMANDS = [...BASE_WAKE_COMMANDS, ...VFS_WAKE_COMMANDS] as const;
-export const wakeCommands = (vfsEnabled = false): readonly string[] => (vfsEnabled ? WAKE_COMMANDS : BASE_WAKE_COMMANDS);
+export const wakeCommands = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? WAKE_COMMANDS : BASE_WAKE_COMMANDS);
 /**
  * Bash-tool rules that let Claude Code run those bridge subcommands and nothing else: not the bridge's other
  * commands (watch, connect, profile...), and no pipes, redirects, chains or substitutions.
  */
-export const launcherRules = (launcher: string, vfsEnabled = false) => wakeCommands(vfsEnabled).flatMap(sub => sub === 'help' || sub === 'version'
+export const launcherRules = (launcher: string, vfsEnabled = DEFAULT_VFS_ENABLED) => wakeCommands(vfsEnabled).flatMap(sub => sub === 'help' || sub === 'version'
   ? [`Bash(bun "${launcher}" ${sub})`] : [`Bash(bun "${launcher}" ${sub} *)`]);
 /** Forward slashes on Windows too: Bun accepts them, and the prompt and the permission rule must spell the path identically. */
 export const launcherPath = (path: string) => path.replace(/\\/g, '/');
 
 /** The fixed prompt a wake sends. It names the room and the commands; room text reaches the harness only through `listen`. */
 export function watchPrompt(o: { roomId: string; launcher: string; harness: Harness; requestIds: string[]; wakeDir: string; delimiter: string;
-  /** Whether Room VFS tools are enabled for this room/wake (opt-in, defaults to false). When false, VFS hints and tools are omitted. */
+  /** Whether Room VFS tools are enabled for this room/wake (defaults to DEFAULT_VFS_ENABLED, i.e. true). When false, VFS hints and tools are omitted. */
   vfsEnabled?: boolean;
   /** The request id for the reply to each message this wake is offered (replyRequestId): ids only, never room text. */
   replies?: { message: string; requestId: string }[];
   /** Offered items already answered (a wake offered the same work again): to skip unless asked again. */
   answered?: string[] }) {
   const cli = `bun "${o.launcher}"`;
-  const vfsEnabled = o.vfsEnabled === true;
+  const vfsEnabled = o.vfsEnabled ?? DEFAULT_VFS_ENABLED;
   // Three different wake environments, so the prompt names three different ways to act.
   //
   // A HERMES wake is confined to its room's MCP tools (`--toolsets meshrooms-<room8>`): no shell, no file tools, no code
@@ -611,6 +613,13 @@ export function claudeRulePath(path: string, platform = process.platform) {
 export const claudeReadRules = (denies: ReadDeny[], platform = process.platform) =>
   [...denies.map(d => `Read(${claudeRulePath(d.path, platform)}${d.dir ? '/**' : ''})`), 'Read(**/.env*)'];
 
+/** True iff a watch binding explicitly opted out of Room VFS (ignoring bare legacy `{ noVfs: true }` bindings). */
+export function bindingExplicitlyDisablesVfs(
+  config: Pick<WatchConfig, 'noVfs' | 'noVfsExplicit'> | undefined,
+): boolean {
+  return config?.noVfs === true && config?.noVfsExplicit === true;
+}
+
 /** A TOML inline table of path = access. JSON's string escapes are TOML's too. */
 const tomlPaths = (entries: [string, string][]) => `{ ${entries.map(([path, access]) => `${JSON.stringify(path)} = "${access}"`).join(', ')} }`;
 /**
@@ -634,7 +643,7 @@ export function harnessInvocation(config: WatchConfig, prompt: string, promptFil
       // The wake folder holds attachments it downloads; it may read them there (writing stays denied).
       '--add-dir', wakeDir(config),
       '--disallowedTools', ...CLAUDE_DENIED.filter(tool => !granted(tool)), ...claudeReadRules(context.denyRead),
-      '--allowedTools', ...launcherRules(config.launcher, config.noVfs === true ? false : config.vfsEnabled === true), ...config.allowTools] };
+      '--allowedTools', ...launcherRules(config.launcher, config.vfsEnabled !== undefined ? config.vfsEnabled : (bindingExplicitlyDisablesVfs(config) ? false : DEFAULT_VFS_ENABLED)), ...config.allowTools] };
   }
   if (config.harness === 'codex') {
     const { file, prefix } = find(config.program ?? 'codex');
@@ -742,7 +751,7 @@ export function hermesToolsProblem(listing: string, expected: readonly string[] 
 }
 
 /** What a finished run printed that the watcher records: the session it ran in, and tool calls the harness refused. */
-export function readHarnessOutput(harness: Harness, stdout: string, stderr: string, exitCode: number | null = 0, serverName: string = HERMES_TOOLSET, toolsSeen: string[] = [], vfsEnabled = false): { sessionId?: string; denied?: string[]; error?: string; summary?: string; busy?: boolean; tools?: string[]; confinementBroken?: boolean; approvalWall?: boolean; coordination?: string } {
+export function readHarnessOutput(harness: Harness, stdout: string, stderr: string, exitCode: number | null = 0, serverName: string = HERMES_TOOLSET, toolsSeen: string[] = [], vfsEnabled = DEFAULT_VFS_ENABLED): { sessionId?: string; denied?: string[]; error?: string; summary?: string; busy?: boolean; tools?: string[]; confinementBroken?: boolean; approvalWall?: boolean; coordination?: string } {
   const summary = (text: string) => text.trim() ? { summary: text.trim().replace(/\s+/g, ' ').slice(-500) } : {};
   // The harness's session-ownership records are broken (Hermes raises ActiveSessionRegistryError): a coordination
   // failure, which fails closed (watchLoop halts) rather than being retried as a busy session. Only its own error line on

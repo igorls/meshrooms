@@ -11,6 +11,7 @@ import type { DesktopLinker, RecentRoom } from './desktop-pairing.model';
 
 export { DesktopPairingCopy } from './desktop-pairing-copy';
 export { DesktopPairingRun } from './desktop-pairing-run';
+export { DesktopRoomAdd } from './desktop-room-add';
 export type {
   DesktopLinker,
   DesktopPairingRunState,

@@ -47,7 +47,9 @@ import {
   type VfsHavePacket, type VfsOpsPacket, type VfsPacket,
 } from './vfs/wire';
 import { paddedRelayWireBytes, VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from './vfs/pacing';
-import { VfsUnauthorizedError, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from './vfs/engine';
+import type { VfsRoomEngine, VfsSignerInfo, VfsSignerLookup } from './vfs/engine';
+const isVfsRejection = (err: unknown): boolean =>
+  err instanceof VfsError || (err instanceof Error && (err as { code?: unknown }).code === 'VFS_UNAUTHORIZED');
 import { loadReadPosition, mentionable, mentionsMember } from './unread';
 import { validateThreadFields, type SendThreadOptions } from './work-threads';
 
@@ -133,6 +135,10 @@ const VFS_PAUSED_RETRY_BASE_MS = 30_000;
 const VFS_PAUSED_RETRY_MAX_MS = 120_000;
 /** TTL for matching inbound `vfs-ops` pages against outbound `vfs-have` probes (R2-B1). */
 const VFS_PENDING_HAVE_TTL_MS = 60_000;
+/** Hard caps for pre-attach lazy VFS frame buffers (never unbounded under flood). */
+const VFS_BUFFERED_KEY_MAX_FRAMES = 64;
+const VFS_BUFFERED_KEY_MAX_BYTES = 262_144;
+const VFS_BUFFERED_DATA_MAX_FRAMES = 64;
 
 /**
  * Estimates post-padding sealed `RelayEnvelope` wire bytes for `VfsRelayBudget` accounting (M4),
@@ -339,6 +345,24 @@ export class BrowserPeers {
   private retractionsChanged: (ops: RetractBody[]) => void = () => {};
   /** Optional Room VFS engine; when unset, inbound `vfs-*` frames are silently ignored for legacy compatibility. */
   private vfsEngine?: VfsRoomEngine;
+  /** True when `BrowserPeers` manages host Epoch-1 bootstrap, revocation rotation, and human key grants automatically. */
+  private vfsManageEpochs = false;
+  /** False when host opened VFS purely for a revocation check (must not mint Epoch 1 in a chat-only room). */
+  private vfsAllowBootstrapEpoch1 = true;
+  /** Independent serialized queue for VFS epoch bootstrap/rotation/grants so ECDH & IDB never stall chat `transaction()`. */
+  private vfsEpochQueue: Promise<void> = Promise.resolve();
+  /** Tracks revoked device IDs observed since the initial roster so historical revocations never wake chat-only rooms. */
+  private vfsInitialRosterObserved = false;
+  private vfsKnownRevokedIds = new Set<string>();
+  /** Optional lazy-activation hint invoked when an inbound `vfs-*` frame arrives before `vfsEngine` is attached. */
+  private onVfsFrameHint?: (packet: VfsPacket, fromDeviceId: string, via: 'webrtc' | 'relay') => void;
+  /** Optional lazy-activation hint invoked when a host verifies a roster containing a NEWLY revoked device. */
+  private onVfsRosterHint?: (roster: SignedRoster) => void;
+  /** Pre-attach lazy VFS frame buffers split by priority so validated key frames are deduplicated, bounded, and never evicted by data/have floods. */
+  private vfsBufferedKeyFrames = new Map<string, { id: string; memberId: string; packet: VfsPacket; fromRelay: boolean; peer?: Peer; bytes: number; waiters: Array<(ok: boolean) => void> }>();
+  private vfsBufferedKeyBytes = 0;
+  private vfsBufferedDataFrames: Array<{ id: string; memberId: string; packet: VfsPacket; fromRelay: boolean; peer?: Peer; resolve?: (ok: boolean) => void }> = [];
+  private vfsBufferedHaveByPeer = new Map<string, { id: string; memberId: string; packet: VfsHavePacket; fromRelay: boolean; peer?: Peer; resolve?: (ok: boolean) => void }>();
   /** Sliding-window relay frame/byte pacer that yields immediately whenever chat frames are pending. */
   private vfsRelayBudget: VfsRelayBudget;
   /** Per-peer VFS anti-entropy state machine (frontier matching, pagination cursors, round timeouts). */
@@ -501,6 +525,134 @@ export class BrowserPeers {
   }
   /** Attached Room VFS engine, if configured. */
   vfs(): VfsRoomEngine | undefined { return this.vfsEngine; }
+  private clearBufferedVfsFrames(result: boolean): void {
+    const keyItems = [...this.vfsBufferedKeyFrames.values()];
+    this.vfsBufferedKeyFrames.clear();
+    this.vfsBufferedKeyBytes = 0;
+    const dataItems = this.vfsBufferedDataFrames.splice(0, this.vfsBufferedDataFrames.length);
+    const haveItems = [...this.vfsBufferedHaveByPeer.values()];
+    this.vfsBufferedHaveByPeer.clear();
+    for (const item of keyItems) {
+      for (const resolve of item.waiters) resolve(result);
+    }
+    for (const item of dataItems) item.resolve?.(result);
+    for (const item of haveItems) item.resolve?.(result);
+  }
+  /** Registers a lazy-activation hint fired when an inbound `vfs-*` frame arrives before `vfsEngine` is attached. */
+  setVfsFrameHint(handler: ((packet: VfsPacket, fromDeviceId: string, via: 'webrtc' | 'relay') => void) | undefined): void {
+    this.onVfsFrameHint = handler;
+    if (!handler) this.clearBufferedVfsFrames(false);
+  }
+  /** Registers a lazy-activation hint fired when this host verifies a roster containing a newly revoked device. */
+  setVfsRosterHint(handler: ((roster: SignedRoster) => void) | undefined): void {
+    this.onVfsRosterHint = handler;
+  }
+  /** Attaches or detaches the Room VFS engine dynamically (e.g. after async browser IDB open). */
+  setVfsEngine(engine: VfsRoomEngine | undefined, opts?: { manageEpochs?: boolean; allowBootstrapEpoch1?: boolean }): void {
+    if (engine && engine === this.vfsEngine && !this.stopped) {
+      if (opts?.allowBootstrapEpoch1 && !this.vfsAllowBootstrapEpoch1) {
+        this.vfsAllowBootstrapEpoch1 = true;
+        if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
+      }
+      return;
+    }
+    if (!engine || this.stopped) {
+      this.vfsEngine = engine;
+      this.vfsManageEpochs = false;
+      this.vfsAllowBootstrapEpoch1 = true;
+      this.clearBufferedVfsFrames(false);
+      return;
+    }
+    // Drain pre-attach buffers in strict priority order:
+    // 1. Key frames + data frames replay inside `this.transaction(...)` BEFORE any subsequent live frames.
+    // 2. Coalesced `vfs-have` probes replay AFTER that transaction, OUTSIDE `this.transaction(...)`, so scans never block chat.
+    const keyBuffered = [...this.vfsBufferedKeyFrames.values()];
+    this.vfsBufferedKeyFrames.clear();
+    this.vfsBufferedKeyBytes = 0;
+    const dataBuffered = this.vfsBufferedDataFrames.splice(0, this.vfsBufferedDataFrames.length);
+    const haveBuffered = [...this.vfsBufferedHaveByPeer.values()];
+    this.vfsBufferedHaveByPeer.clear();
+
+    this.vfsEngine = engine;
+    this.vfsManageEpochs = opts?.manageEpochs ?? true;
+    this.vfsAllowBootstrapEpoch1 =
+      (opts?.allowBootstrapEpoch1 ?? true)
+      || keyBuffered.length > 0
+      || dataBuffered.length > 0
+      || haveBuffered.length > 0;
+
+    const serveBufferedHaves = async () => {
+      for (let i = 0; i < haveBuffered.length; i++) {
+        const item = haveBuffered[i]!;
+        if (this.stopped || this.vfsEngine !== engine) {
+          for (let j = i; j < haveBuffered.length; j++) haveBuffered[j]!.resolve?.(false);
+          return;
+        }
+        try {
+          const served = await this.serveVfsHave(item.id, item.packet, item.peer, item.fromRelay);
+          item.resolve?.(served);
+        } catch (err) {
+          item.resolve?.(false);
+          this.fail(err as Error);
+        }
+      }
+    };
+
+    if (keyBuffered.length > 0 || dataBuffered.length > 0) {
+      void this.transaction(async () => {
+        for (let i = 0; i < keyBuffered.length; i++) {
+          const item = keyBuffered[i]!;
+          if (this.stopped || this.vfsEngine !== engine) {
+            for (let j = i; j < keyBuffered.length; j++) {
+              for (const resolve of keyBuffered[j]!.waiters) resolve(false);
+            }
+            for (const d of dataBuffered) d.resolve?.(false);
+            for (const h of haveBuffered) h.resolve?.(false);
+            haveBuffered.length = 0;
+            return;
+          }
+          try {
+            const ok = await this.acceptVfsPacket(item.id, item.memberId, item.packet, item.fromRelay, item.peer, true);
+            for (const resolve of item.waiters) resolve(ok);
+          } catch (err) {
+            for (const resolve of item.waiters) resolve(false);
+            this.fail(err as Error);
+          }
+        }
+        for (let i = 0; i < dataBuffered.length; i++) {
+          const item = dataBuffered[i]!;
+          if (this.stopped || this.vfsEngine !== engine) {
+            for (let j = i; j < dataBuffered.length; j++) dataBuffered[j]!.resolve?.(false);
+            for (const h of haveBuffered) h.resolve?.(false);
+            haveBuffered.length = 0;
+            return;
+          }
+          try {
+            const ok = await this.acceptVfsPacket(item.id, item.memberId, item.packet, item.fromRelay, item.peer, true);
+            item.resolve?.(ok);
+          } catch (err) {
+            item.resolve?.(false);
+            this.fail(err as Error);
+          }
+        }
+      }).then(() => {
+        if (haveBuffered.length > 0) void serveBufferedHaves();
+      }).catch(err => {
+        for (const h of haveBuffered) h.resolve?.(false);
+        this.fail(err as Error);
+      });
+    } else if (haveBuffered.length > 0) {
+      void serveBufferedHaves();
+    }
+
+    if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
+    this.syncVfsViaRelay();
+    for (const [id, peer] of this.peers) {
+      if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
+        void this.sendVfsHave(id, peer, undefined, true).catch(() => {});
+      }
+    }
+  }
   /** Active Room VFS relay pacer budget. */
   vfsBudget(): VfsRelayBudget { return this.vfsRelayBudget; }
   /** Active Room VFS anti-entropy peer sync tracker. */
@@ -716,6 +868,16 @@ export class BrowserPeers {
       }
     }
   }
+  /** True iff `peerId` is reachable right now via open WebRTC data channel OR connected relay with an active session. */
+  private canDeliverVfsToPeer(peerId: string): boolean {
+    const active = this.peers.get(peerId);
+    if (active && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') return true;
+    return !!(
+      this.relayClient?.isConnected()
+      && this.verifiedRoster?.body.devices.some(d => d.id === peerId)
+      && this.status?.devices?.some(d => d.id === peerId && Boolean(d.session))
+    );
+  }
   /**
    * Sends a single VFS packet over the E2E relay with strict pacing (`VfsRelayBudget`) and hard
    * Decision 1 + loop-safety guards: NEVER sets `hold: true` and NEVER sets `wake`.
@@ -777,27 +939,142 @@ export class BrowserPeers {
     return false;
   }
   /** Broadcasts outbound VFS packets (e.g. from `VfsRoomEngine` writes/key broadcasts) WebRTC-first + paced relay. */
-  sendVfsPackets(packets: readonly VfsPacket[], targetIds?: readonly string[]): void {
-    if (this.stopped || !packets.length) return;
+  sendVfsPackets(packets: readonly VfsPacket[], targetIds?: readonly string[]): boolean {
+    if (this.stopped || !packets.length) return false;
     const filter = targetIds ? new Set(targetIds) : undefined;
     const encoded = packets.map(p => JSON.stringify(p));
+    let delivered = false;
     for (const [id, peer] of this.peers) {
       if (filter && !filter.has(id)) continue;
       if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
         if (peer.queue) {
           peer.queue.push(encoded);
+          delivered = true;
         } else {
           for (const frame of encoded) {
-            try { peer.channel.send(frame); } catch { break; }
+            try { peer.channel.send(frame); delivered = true; } catch { break; }
           }
         }
       }
     }
-    for (const packet of packets) this.sendVfsViaRelay(packet, targetIds);
-    if (this.vfsEngine && packets.some(p => p.kind === 'vfs-record')) {
-      void this.vfsEngine.getFrontierHash().then(h => {
-        if (!this.stopped) this.vfsSyncTracker.notifyFrontierChanged(h);
+    for (const packet of packets) {
+      if (this.sendVfsViaRelay(packet, targetIds)) delivered = true;
+    }
+    const engine = this.vfsEngine;
+    if (engine && packets.some(p => p.kind === 'vfs-record')) {
+      void engine.getFrontierHash().then(h => {
+        if (!this.stopped && this.vfsEngine === engine) this.vfsSyncTracker.notifyFrontierChanged(h);
       }).catch(() => {});
+    }
+    return delivered;
+  }
+  /** Fire-and-forget wrapper around `ensureVfsEpochAndGrants()` so callers never leave unhandled rejections. */
+  private scheduleVfsEpochAndGrants(): void {
+    void this.ensureVfsEpochAndGrants().catch(() => {});
+  }
+  /**
+   * Host-side automatic Epoch 1 bootstrap, revocation rotation, and admitted-human key grants
+   * (mirroring `server/browser-agent.ts` so browser <-> agent bridge VFS sync is 100% wire-compatible).
+   * Runs on its own serialized promise chain (`vfsEpochQueue`) so ECDH/IDB never block chat `transaction()`.
+   */
+  ensureVfsEpochAndGrants(): Promise<void> {
+    const run = this.vfsEpochQueue.then(
+      () => this.ensureVfsEpochAndGrantsUnlocked(),
+      () => this.ensureVfsEpochAndGrantsUnlocked(),
+    );
+    this.vfsEpochQueue = run.then(() => {}, () => {});
+    return run;
+  }
+  private async ensureVfsEpochAndGrantsUnlocked(): Promise<void> {
+    if (this.stopped || !this.vfsEngine || !this.verifiedRoster || !this.status?.memberId) return;
+    const engine = this.vfsEngine;
+    const roster = this.verifiedRoster;
+    const checkFresh = (): 'ok' | 'stopped' | 'roster-changed' => {
+      if (this.stopped || this.vfsEngine !== engine) return 'stopped';
+      if (this.verifiedRoster !== roster) return 'roster-changed';
+      return 'ok';
+    };
+    const safeIntersectionTargets = (): string[] => {
+      const fresh = this.verifiedRoster;
+      if (!fresh) return [];
+      const freshRevoked = new Set(fresh.body.removed.filter(r => r.revoked).map(r => r.id));
+      const freshActive = new Set(fresh.body.devices.map(d => d.id));
+      return roster.body.devices
+        .map(d => d.id)
+        .filter(id => id !== this.deviceId && freshActive.has(id) && !freshRevoked.has(id));
+    };
+    const isRosterHost = engine.isHost && roster.body.host === this.deviceId;
+    // 1. Bootstrap Epoch 1 automatically on host startup once the host-signed roster is ready (when allowed).
+    if (engine.keyring.activeEpoch === 0 && isRosterHost && this.vfsAllowBootstrapEpoch1) {
+      try {
+        const boot = await engine.bootstrapEpoch1(roster);
+        const freshness = checkFresh();
+        if (freshness === 'stopped') return;
+        if (freshness === 'roster-changed') {
+          const safeTargets = safeIntersectionTargets();
+          if (safeTargets.length > 0) this.sendVfsPackets(boot.packets, safeTargets);
+          this.scheduleVfsEpochAndGrants();
+          return;
+        }
+        this.sendVfsPackets(boot.packets);
+      } catch {
+        // Retried on next roster/status update.
+      }
+      return;
+    }
+    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster.
+    if (engine.keyring.activeEpoch >= 1 && isRosterHost) {
+      const newlyRevoked = roster.body.removed.filter(
+        r => r.revoked && !engine.keyring.hasRotatedRevoked(r.id),
+      );
+      if (newlyRevoked.length > 0) {
+        try {
+          const rot = await engine.rotateEpoch(roster);
+          const freshness = checkFresh();
+          if (freshness === 'stopped') return;
+          if (freshness === 'roster-changed') {
+            const safeTargets = safeIntersectionTargets();
+            if (safeTargets.length > 0) this.sendVfsPackets(rot.packets, safeTargets);
+            this.scheduleVfsEpochAndGrants();
+            return;
+          }
+          this.sendVfsPackets(rot.packets);
+          return;
+        } catch {
+          // Retried on next roster/status update.
+        }
+      }
+    }
+    // 3. Admitted humans grant keys ONLY to currently deliverable devices (open DC or relay + active session).
+    if (engine.keyring.activeEpoch >= 1 && engine.selfRole === 'human') {
+      const activeEpoch = engine.keyring.activeEpoch;
+      for (const entry of roster.body.devices) {
+        const preFresh = checkFresh();
+        if (preFresh === 'roster-changed') {
+          this.scheduleVfsEpochAndGrants();
+          return;
+        }
+        if (preFresh === 'stopped') return;
+        if (entry.id === this.deviceId) continue;
+        if (!engine.keyring.needsKeyGrant(entry.id, entry.encVersion ?? 1, activeEpoch)) continue;
+        if (!this.canDeliverVfsToPeer(entry.id)) continue;
+        try {
+          const { buildKeyGrantPackets } = await import('./vfs/wire');
+          const grants = await buildKeyGrantPackets(engine.keyring, { recipient: entry, roster });
+          const postFresh = checkFresh();
+          if (postFresh === 'roster-changed') {
+            this.scheduleVfsEpochAndGrants();
+            return;
+          }
+          if (postFresh === 'stopped') return;
+          if (grants.length === 0) continue;
+          if (this.sendVfsPackets(grants, [entry.id])) {
+            await engine.confirmKeyGrantSent(entry.id, entry.encVersion ?? 1, activeEpoch);
+          }
+        } catch {
+          // Retried on next roster/status update.
+        }
+      }
     }
   }
   /** Encrypts and queues `packet` onto the relay for non-WebRTC verified-roster peers. */
@@ -1635,14 +1912,15 @@ export class BrowserPeers {
   }
   /** Sends a `vfs-have` anti-entropy probe to `peerId` when allowed by `VfsSyncTracker` (or forced). */
   private async sendVfsHave(peerId: string, peer?: Peer, cursor?: string, force = false): Promise<boolean> {
-    if (this.stopped || !this.vfsEngine) return false;
-    const frontierHash = await this.vfsEngine.getFrontierHash();
-    if (this.stopped) return false;
+    const engine = this.vfsEngine;
+    if (this.stopped || !engine) return false;
+    const frontierHash = await engine.getFrontierHash();
+    if (this.stopped || this.vfsEngine !== engine) return false;
     if (!force && cursor === undefined && !this.vfsSyncTracker.shouldSendHave(peerId, frontierHash, this.now())) {
       return false;
     }
-    const have = await this.vfsEngine.buildHave(cursor !== undefined ? { cursor } : undefined);
-    if (this.stopped) return false;
+    const have = await engine.buildHave(cursor !== undefined ? { cursor } : undefined);
+    if (this.stopped || this.vfsEngine !== engine) return false;
     const active = peer ?? this.peers.get(peerId);
     const isWebRtc = !!(active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
     const sent = this.sendVfsPacketsToPeer(peerId, [have], active);
@@ -1748,9 +2026,32 @@ export class BrowserPeers {
       }
     }
   }
+  /** Promotes a revocation-check-opened host engine to allow Epoch-1 bootstrap once an authorized peer sends any `vfs-*` frame. */
+  private promoteVfsBootstrapOnInboundFrame(packet: VfsPacket, fromDeviceId: string, fromRelay: boolean): void {
+    if (!this.vfsEngine || this.vfsAllowBootstrapEpoch1 || this.stopped) return;
+    this.vfsAllowBootstrapEpoch1 = true;
+    try {
+      this.onVfsFrameHint?.(packet, fromDeviceId, fromRelay ? 'relay' : 'webrtc');
+    } catch {
+      // Hint listener must never break receive path.
+    }
+    if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
+  }
+  /** Checks whether `peerId` is still an active, non-revoked room device right now. */
+  private isVfsPeerAuthorized(peerId: string, fromRelay = false): boolean {
+    if (this.verifiedRoster) {
+      if (this.verifiedRoster.body.removed.some(r => r.id === peerId && r.revoked)) return false;
+      return this.verifiedRoster.body.devices.some(d => d.id === peerId);
+    }
+    if (fromRelay) return false;
+    return !!this.status?.devices?.some(d => d.id === peerId);
+  }
   /** Answers an inbound `vfs-have` probe outside `this.transaction` with cost-based rate limiting (B1). */
-  private async serveVfsHave(peerId: string, have: VfsHavePacket, peer?: Peer) {
-    if (!this.vfsEngine || this.stopped) return;
+  private async serveVfsHave(peerId: string, have: VfsHavePacket, peer?: Peer, fromRelay = false): Promise<boolean> {
+    const engine = this.vfsEngine;
+    if (!engine || this.stopped) return false;
+    // Unauthorized/revoked peer: discard without serving packets, and return `true` for relay so the cursor is acked instead of stalling.
+    if (!this.isVfsPeerAuthorized(peerId, fromRelay)) return fromRelay;
     if (!this.vfsServeLimiter.admit(peerId, 1)) {
       if (this.vfsServeLimiter.report(peerId)) console.debug(`Meshrooms: rate-limited vfs-have requests from ${peerId.slice(0, 8)}`);
       if (this.vfsServeLimiter.maySendRetryHint(peerId)) {
@@ -1765,19 +2066,20 @@ export class BrowserPeers {
         };
         this.sendVfsPacketsToPeer(peerId, [retryOps], peer);
       }
-      return;
+      return true;
     }
-    const selfFrontier = await this.vfsEngine.getFrontierHash();
-    if (this.stopped) return;
+    const selfFrontier = await engine.getFrontierHash();
+    if (this.stopped || this.vfsEngine !== engine) return false;
     const { matched } = this.vfsSyncTracker.recordRemoteHave(peerId, have.frontierHash, selfFrontier);
     if (matched) {
       this.relayVfsPausedRetryAt.delete(peerId);
       this.relayVfsPauseCount.delete(peerId);
     }
-    const haveResult = await this.vfsEngine.handleHave(have);
+    const haveResult = await engine.handleHave(have);
     const { keyPackets, opsPages } = haveResult;
     const scannedRecords = haveResult.scannedRecords ?? 0;
-    if (this.stopped) return;
+    if (this.stopped || this.vfsEngine !== engine) return false;
+    if (!this.isVfsPeerAuthorized(peerId, fromRelay)) return fromRelay;
     const outbound: VfsPacket[] = [...keyPackets];
     let servedRecords = 0;
     if (opsPages.length > 0) {
@@ -1805,6 +2107,105 @@ export class BrowserPeers {
     if (!matched && opsPages.length === 0 && this.vfsSyncTracker.shouldSendHave(peerId, selfFrontier, this.now())) {
       await this.sendVfsHave(peerId, peer);
     }
+    return true;
+  }
+  private canonicalBufferedKeyId(packet: VfsPacket): string | undefined {
+    if (
+      isVfsKeyEpochPacket(packet, this.roomId)
+      || isVfsKeyWrapPacket(packet, this.roomId)
+      || isVfsKeyGrantPacket(packet, this.roomId)
+    ) {
+      // Content-bound canonical key (signature included) so a shape-valid forgery can never collide with a valid packet.
+      return `${packet.kind}:${canonicalJson(packet)}`;
+    }
+    return undefined;
+  }
+  private bufferLazyVfsFrame(
+    id: string,
+    memberId: string,
+    packet: unknown,
+    fromRelay: boolean,
+    peer?: Peer,
+  ): Promise<boolean> {
+    if (!isPlainObject(packet) || !isVfsPacketKind(packet.kind)) {
+      return Promise.resolve(false);
+    }
+    const kind = packet.kind;
+    const keyId = this.canonicalBufferedKeyId(packet as VfsPacket);
+    const isValidKey = keyId !== undefined;
+    const isValidHave = kind === 'vfs-have' && isVfsHavePacket(packet, this.roomId) && packet.deviceId === id;
+    const isValidRecord = kind === 'vfs-record' && isVfsRecordPacket(packet, this.roomId);
+    const isValidOps = kind === 'vfs-ops' && isVfsOpsPacket(packet, this.roomId) && packet.deviceId === id;
+    if (!isValidKey && !isValidHave && !isValidRecord && !isValidOps) {
+      return Promise.resolve(false);
+    }
+
+    // Enforce receive quota before buffering so a single sender cannot flood a dormant peer.
+    if (isValidOps) {
+      const cost = Math.max(1, (packet as VfsOpsPacket).records.length);
+      if (!this.allowed(memberId, 'vfs-sync', id, cost)) return Promise.resolve(false);
+    } else if (isValidHave) {
+      if (!this.allowed(memberId, 'vfs-sync', id, 1)) return Promise.resolve(false);
+    } else {
+      if (!this.allowed(memberId, 'vfs', id)) return Promise.resolve(false);
+    }
+
+    return new Promise<boolean>(resolve => {
+      if (isValidKey && keyId) {
+        const existing = this.vfsBufferedKeyFrames.get(keyId);
+        if (existing) {
+          existing.waiters.push(resolve);
+          return;
+        }
+        const bytes = utf8Bytes(JSON.stringify(packet)).byteLength;
+        if (
+          this.vfsBufferedKeyFrames.size >= VFS_BUFFERED_KEY_MAX_FRAMES
+          || this.vfsBufferedKeyBytes + bytes > VFS_BUFFERED_KEY_MAX_BYTES
+        ) {
+          resolve(false);
+          return;
+        }
+        this.vfsBufferedKeyBytes += bytes;
+        this.vfsBufferedKeyFrames.set(keyId, {
+          id,
+          memberId,
+          packet: packet as VfsPacket,
+          fromRelay,
+          peer,
+          bytes,
+          waiters: [resolve],
+        });
+      } else if (isValidHave) {
+        const prev = this.vfsBufferedHaveByPeer.get(id);
+        if (prev) prev.resolve?.(false);
+        this.vfsBufferedHaveByPeer.set(id, {
+          id,
+          memberId,
+          packet: packet as VfsHavePacket,
+          fromRelay,
+          peer,
+          resolve,
+        });
+      } else {
+        if (this.vfsBufferedDataFrames.length >= VFS_BUFFERED_DATA_MAX_FRAMES) {
+          const evicted = this.vfsBufferedDataFrames.shift();
+          evicted?.resolve?.(false);
+        }
+        this.vfsBufferedDataFrames.push({
+          id,
+          memberId,
+          packet: packet as VfsPacket,
+          fromRelay,
+          peer,
+          resolve,
+        });
+      }
+      try {
+        this.onVfsFrameHint?.(packet as VfsPacket, id, fromRelay ? 'relay' : 'webrtc');
+      } catch {
+        // Hint listener must never break receive path.
+      }
+    });
   }
   /** Dispatches an authenticated inbound `vfs-*` packet into `VfsRoomEngine`, quotas, and sync state. */
   private async acceptVfsPacket(
@@ -1813,21 +2214,25 @@ export class BrowserPeers {
     packet: unknown,
     fromRelay: boolean,
     peer?: Peer,
+    prepaidQuota = false,
   ): Promise<boolean> {
-    if (!this.vfsEngine) return true;
+    const engine = this.vfsEngine;
+    if (!engine || this.stopped) return false;
     if (isVfsHavePacket(packet, this.roomId)) {
       if (packet.deviceId !== id) return false;
-      await this.serveVfsHave(id, packet, peer);
-      return true;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
+      return this.serveVfsHave(id, packet, peer, fromRelay);
     }
     if (isVfsOpsPacket(packet, this.roomId)) {
       if (packet.deviceId !== id) return false;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
       const at = this.now();
       const solicited = this.isSolicitedVfsOps(id, at);
       if (packet.retryAfterMs !== undefined && packet.records.length === 0) {
         const st = this.vfsSyncTracker.getPeerState(id);
         if (!st?.inFlight || !solicited) return true;
-        const frontierHash = await this.vfsEngine.getFrontierHash();
+        const frontierHash = await engine.getFrontierHash();
+        if (this.stopped || this.vfsEngine !== engine) return false;
         this.vfsSyncTracker.recordOpsReceived(id, {
           more: packet.more,
           nextCursor: packet.nextCursor,
@@ -1837,10 +2242,12 @@ export class BrowserPeers {
         return true;
       }
       const cost = Math.max(1, packet.records.length);
-      if (!this.allowed(memberId, 'vfs-sync', id, cost)) return true;
+      if (!prepaidQuota && !this.allowed(memberId, 'vfs-sync', id, cost)) return true;
       // R2-B1: Only solicited `vfs-ops` answering an outbound `vfs-have` enter catch-up mode.
-      const res = await this.vfsEngine.acceptOps(packet, this.vfsSignerLookup(fromRelay), { catchUpMode: solicited });
-      const frontierHash = await this.vfsEngine.getFrontierHash();
+      const res = await engine.acceptOps(packet, this.vfsSignerLookup(fromRelay), { catchUpMode: solicited });
+      if (this.stopped || this.vfsEngine !== engine) return false;
+      const frontierHash = await engine.getFrontierHash();
+      if (this.stopped || this.vfsEngine !== engine) return false;
       const deferredCount = res.deferred ?? 0;
       if (res.applied > 0 || res.buffered > 0) {
         this.vfsSyncTracker.notifyFrontierChanged(frontierHash);
@@ -1883,67 +2290,81 @@ export class BrowserPeers {
       return true;
     }
     if (isVfsRecordPacket(packet, this.roomId)) {
-      if (!this.allowed(memberId, 'vfs', id)) return true;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
+      if (!prepaidQuota && !this.allowed(memberId, 'vfs', id)) return true;
       try {
-        const res = await this.vfsEngine.acceptRecord(packet, this.vfsSignerLookup(fromRelay));
+        const res = await engine.acceptRecord(packet, this.vfsSignerLookup(fromRelay));
+        if (this.stopped || this.vfsEngine !== engine) return false;
         if (res.accepted) {
-          const frontierHash = await this.vfsEngine.getFrontierHash();
+          const frontierHash = await engine.getFrontierHash();
+          if (this.stopped || this.vfsEngine !== engine) return false;
           this.vfsSyncTracker.notifyFrontierChanged(frontierHash);
         }
       } catch (err) {
+        if (this.stopped || this.vfsEngine !== engine) return false;
         if (err instanceof VfsError && err.code === 'VFS_EPOCH_UNKNOWN') {
-          const frontierHash = await this.vfsEngine.getFrontierHash();
+          const frontierHash = await engine.getFrontierHash();
+          if (this.stopped || this.vfsEngine !== engine) return false;
           if (this.vfsSyncTracker.shouldSendHave(id, frontierHash, this.now())) {
             await this.sendVfsHave(id, peer);
           }
           return true;
         }
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (isVfsRejection(err)) return true;
         throw err;
       }
       return true;
     }
     if (isVfsKeyEpochPacket(packet, this.roomId)) {
-      if (!this.allowed(memberId, 'vfs', id)) return true;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
+      if (!prepaidQuota && !this.allowed(memberId, 'vfs', id)) return true;
       if (!this.verifiedRoster) return true;
       try {
-        const res = await this.vfsEngine.acceptKeyEpoch(packet, { roster: this.verifiedRoster });
+        const res = await engine.acceptKeyEpoch(packet, { roster: this.verifiedRoster });
+        if (this.stopped || this.vfsEngine !== engine) return false;
         if (res.installed) {
           this.vfsSyncTracker.resetPeer(id);
           await this.sendVfsHave(id, peer);
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (this.stopped || this.vfsEngine !== engine) return false;
+        if (isVfsRejection(err)) return true;
         throw err;
       }
       return true;
     }
     if (isVfsKeyWrapPacket(packet, this.roomId)) {
-      if (!this.allowed(memberId, 'vfs', id)) return true;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
+      if (!prepaidQuota && !this.allowed(memberId, 'vfs', id)) return true;
       if (!this.verifiedRoster) return true;
       try {
-        const res = await this.vfsEngine.acceptKeyWrap(packet, { roster: this.verifiedRoster });
+        const res = await engine.acceptKeyWrap(packet, { roster: this.verifiedRoster });
+        if (this.stopped || this.vfsEngine !== engine) return false;
         if (res.installed) {
           this.vfsSyncTracker.resetPeer(id);
           await this.sendVfsHave(id, peer);
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (this.stopped || this.vfsEngine !== engine) return false;
+        if (isVfsRejection(err)) return true;
         throw err;
       }
       return true;
     }
     if (isVfsKeyGrantPacket(packet, this.roomId)) {
-      if (!this.allowed(memberId, 'vfs', id)) return true;
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
+      if (!prepaidQuota && !this.allowed(memberId, 'vfs', id)) return true;
       if (!this.verifiedRoster) return true;
       try {
-        const installed = await this.vfsEngine.acceptKeyGrant(packet, { roster: this.verifiedRoster });
+        const installed = await engine.acceptKeyGrant(packet, { roster: this.verifiedRoster });
+        if (this.stopped || this.vfsEngine !== engine) return false;
         if (installed.length > 0) {
           this.vfsSyncTracker.resetPeer(id);
           await this.sendVfsHave(id, peer);
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (this.stopped || this.vfsEngine !== engine) return false;
+        if (isVfsRejection(err)) return true;
         throw err;
       }
       return true;
@@ -2307,7 +2728,7 @@ export class BrowserPeers {
     fromRelay: boolean,
     peer?: Peer,
     channel?: RTCDataChannel,
-    relayMeta?: { cursor?: number; replay?: { from: string; id: string } },
+    relayMeta?: { cursor?: number; replay?: { from: string; id: string }; volatile?: boolean },
   ): Promise<void> | undefined {
     // File transfers bypass the message queue: chunks arrive by the hundred and are cheap to check.
     if (isFilePacket(packet)) {
@@ -2357,26 +2778,57 @@ export class BrowserPeers {
     }
     // Drop any unhandled outer packet `kind` (e.g. disabled VFS or future feature frames) before the 64-slot gate.
     const packetKind = isPlainObject(packet) ? (packet as Record<string, unknown>).kind : undefined;
-    if (isUnknownOuterPacketKind(packetKind, !!this.vfsEngine, isVfsPacketKind)) {
+    if (isUnknownOuterPacketKind(packetKind, !!(this.vfsEngine || this.onVfsFrameHint), isVfsPacketKind)) {
       if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       return;
+    }
+    // Lazy VFS pre-attach buffering: buffer outside `this.transaction(...)` and hold relay ack/replay guard
+    // until `setVfsEngine(engine)` replays the frame in priority order (keys -> data -> coalesced vfs-have).
+    if (isVfsPacketKind(packetKind) && !this.vfsEngine) {
+      if (!this.onVfsFrameHint || this.stopped || !this.status?.memberId) return;
+      if (packetKind === 'vfs-have' && (!isVfsHavePacket(packet, this.roomId) || packet.deviceId !== id)) return;
+      const devEntry = fromRelay
+        ? this.verifiedRoster?.body.devices.find(d => d.id === id)
+        : (peer && this.peers.get(id) === peer ? this.status.devices?.find(d => d.id === id) : undefined);
+      if (!devEntry) {
+        if (fromRelay && packetKind === 'vfs-have' && relayMeta?.cursor !== undefined) {
+          this.relayClient?.ackCursor(relayMeta.cursor);
+        }
+        return;
+      }
+      const replayed = this.bufferLazyVfsFrame(id, devEntry.memberId, packet as unknown as VfsPacket, fromRelay, peer);
+      return replayed.then(async ok => {
+        if (!ok) return;
+        if (relayMeta?.replay) {
+          if (relayMeta.volatile) {
+            this.relaySeenVolatile.add(relayMeta.replay.from, relayMeta.replay.id);
+          } else {
+            await this.rememberRelayEnvelope(relayMeta.replay.from, relayMeta.replay.id);
+          }
+        }
+        if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+      }).catch(e => this.fail(e));
     }
     // B1: Serve read-only `vfs-have` probes OUTSIDE `this.incoming` (64-slot gate) and `this.transaction`
     // so anti-entropy scanning NEVER stalls chat, receipts, tasks, decisions, or history replication.
     if (isVfsHavePacket(packet, this.roomId)) {
       if (this.stopped || !this.status?.memberId || packet.deviceId !== id) return;
-      const authorized = fromRelay
-        ? !!this.verifiedRoster?.body.devices.some(d => d.id === id)
-        : !!(peer && this.peers.get(id) === peer && this.status.devices?.some(d => d.id === id));
-      if (!authorized) return;
+      const devEntry = fromRelay
+        ? this.verifiedRoster?.body.devices.find(d => d.id === id)
+        : (peer && this.peers.get(id) === peer ? this.status.devices?.find(d => d.id === id) : undefined);
+      if (!devEntry) {
+        if (fromRelay && relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      this.promoteVfsBootstrapOnInboundFrame(packet, id, fromRelay);
       if (this.vfsServeInFlight.has(id) || this.vfsServeInFlight.size >= VFS_SERVE_MAX_CONCURRENT) {
         if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
         return;
       }
       this.vfsServeInFlight.add(id);
-      return this.serveVfsHave(id, packet, peer)
-        .then(() => {
-          if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+      return this.serveVfsHave(id, packet, peer, fromRelay)
+        .then(served => {
+          if (served && relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
         })
         .catch(e => this.fail(e))
         .finally(() => {
@@ -2563,14 +3015,25 @@ export class BrowserPeers {
     if (!decrypted.packet || typeof decrypted.packet !== 'object') return;
     const packet = decrypted.packet as Packet;
     const packetKind = isPlainObject(packet) ? (packet as Record<string, unknown>).kind : undefined;
-    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!this.vfsEngine, isVfsPacketKind);
+    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!(this.vfsEngine || this.onVfsFrameHint), isVfsPacketKind);
     const volatileVfs = isVfsPacketKind(packetKind) && (
-      !this.vfsEngine
+      !(this.vfsEngine || this.onVfsFrameHint)
       || packetKind === 'vfs-have'
       || packetKind === 'vfs-block-want'
       || packetKind === 'vfs-block-chunk'
       || packetKind === 'vfs-block-have'
     );
+    const lazyBufferedVfs = isVfsPacketKind(packetKind) && !this.vfsEngine && !!this.onVfsFrameHint;
+    if (lazyBufferedVfs) {
+      this.relayInflight.add(key);
+      const done = this.handleIncomingPacket(envelope.from, packet, true, undefined, undefined, {
+        cursor,
+        replay: { from: envelope.from, id: envelope.id },
+        volatile: volatileVfs,
+      });
+      void Promise.resolve(done).finally(() => this.relayInflight.delete(key));
+      return;
+    }
     if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs || unknownOuterKind) {
       if (!this.relaySeenVolatile.add(envelope.from, envelope.id)) return;
       this.handleIncomingPacket(envelope.from, packet, true, undefined, undefined, { cursor });
@@ -2898,6 +3361,7 @@ export class BrowserPeers {
     this.tick();
     this.syncHistoryViaRelay();
     this.syncVfsViaRelay();
+    if (this.vfsEngine && this.vfsManageEpochs && this.verifiedRoster) this.scheduleVfsEpochAndGrants();
     this.flush(); this.notify();
   }
   /** Verifies `status.roster` against the pinned host key (or TOFU at first sight) and rejects rollbacks/tampering. */
@@ -2924,6 +3388,24 @@ export class BrowserPeers {
     this.pinnedHost = result.hostDeviceId;
     this.syncHistoryViaRelay();
     this.syncVfsViaRelay();
+    const currentRevoked = incoming.body.removed.filter(r => r.revoked).map(r => r.id);
+    let hasNewRevocation = false;
+    if (!this.vfsInitialRosterObserved) {
+      this.vfsInitialRosterObserved = true;
+      for (const revokedId of currentRevoked) this.vfsKnownRevokedIds.add(revokedId);
+    } else {
+      for (const revokedId of currentRevoked) {
+        if (!this.vfsKnownRevokedIds.has(revokedId)) {
+          this.vfsKnownRevokedIds.add(revokedId);
+          hasNewRevocation = true;
+        }
+      }
+    }
+    if (this.vfsEngine && this.vfsManageEpochs) {
+      this.scheduleVfsEpochAndGrants();
+    } else if (hasNewRevocation && !this.vfsEngine && this.onVfsRosterHint && incoming.body.host === this.deviceId) {
+      try { this.onVfsRosterHint(incoming); } catch { /* Hint listener must never break roster verification. */ }
+    }
   }
   /** Publishes this browser device's ECDH public key (`enc`, `encVersion`, `encSig`) to a relay-capable lobby when missing or rotated. */
   private async maybePublishEncKey(status: RoomStatus) {
@@ -3193,6 +3675,7 @@ export class BrowserPeers {
     if (this.receiptTimer) { clearTimeout(this.receiptTimer); this.receiptTimer = undefined; void this.transaction(() => this.writeReceipts()).catch(() => {}); }
     if (this.vfsRelayTimer) { clearTimeout(this.vfsRelayTimer); this.vfsRelayTimer = undefined; }
     this.vfsRelayQueue.length = 0;
+    this.clearBufferedVfsFrames(false);
     for (const timer of this.historyRetryTimers.values()) clearTimeout(timer);
     this.historyRetryTimers.clear();
     this.historyRetryAt.clear();

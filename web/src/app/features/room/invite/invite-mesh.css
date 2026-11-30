@@ -1,0 +1,330 @@
+/* The room map in the invite masthead. Geometry is fixed and drawn left to right in every language. */
+:host {
+  --tone-hi: var(--color-invite-tone-person);
+  display: grid;
+  justify-items: end;
+  gap: var(--space-1);
+  direction: ltr;
+}
+
+:host([data-tab='agent']) {
+  --tone-hi: var(--color-invite-tone-agent);
+}
+
+:host([data-tab='phone']) {
+  --tone-hi: var(--color-invite-tone-phone);
+}
+
+.mr-invite-mesh__map {
+  position: relative;
+  inline-size: 196px;
+  block-size: 52px;
+}
+
+.mr-invite-mesh__seat {
+  position: absolute;
+  inset-block-start: 9px;
+  inset-inline-start: calc(66px - var(--k, 0) * 22px);
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-seat-bg);
+  color: var(--color-invite-seat-fg);
+  font-size: var(--text-label);
+  font-weight: 750;
+  box-shadow: 0 0 0 2px var(--color-rail);
+}
+
+.mr-invite-mesh__seat.is-agent {
+  border-radius: var(--radius-avatar-md);
+  background: var(--color-invite-seat-agent-bg);
+  color: var(--color-invite-seat-agent-fg);
+}
+
+.mr-invite-mesh__seat.is-more {
+  background: var(--color-invite-seat-more-bg);
+  color: var(--color-invite-seat-more-fg);
+  font-size: var(--text-micro);
+}
+
+.mr-invite-mesh__seat.is-you {
+  z-index: 2;
+  background: var(--color-invite-you-bg);
+  color: var(--color-rail);
+  box-shadow:
+    0 0 0 2px var(--color-rail),
+    0 0 0 3.5px color-mix(in srgb, var(--color-rail-text) 25%, transparent);
+}
+
+/* The link: dashed through an approval gate for a person, solid from you for an agent, gone for your phone. */
+.mr-invite-mesh__tether {
+  position: absolute;
+  inset-block-start: 25px;
+  inset-inline-start: 106px;
+  inline-size: 40px;
+  block-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--tone-hi);
+  transform-origin: left center;
+  transition:
+    transform var(--dur-arrival) var(--ease-arrive),
+    opacity var(--dur-overlay) var(--ease-out);
+}
+
+:host([data-tab='person']) .mr-invite-mesh__tether {
+  background: repeating-linear-gradient(90deg, var(--tone-hi) 0 5px, transparent 5px 9px);
+}
+
+:host([data-tab='phone']) .mr-invite-mesh__tether {
+  opacity: 0;
+  transform: scaleX(0);
+}
+
+.mr-invite-mesh__signal {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-start: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-hi) 35%, transparent);
+  animation: mr-invite-signal var(--dur-highlight) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+
+/* A person asks to join (toward the room); you send an agent its prompt (toward the seat). */
+:host([data-tab='person']) .mr-invite-mesh__signal {
+  animation-direction: reverse;
+}
+
+.mr-invite-mesh__seat.is-at-1 {
+  --k: 1;
+}
+
+.mr-invite-mesh__seat.is-at-2 {
+  --k: 2;
+}
+
+.mr-invite-mesh__seat.is-at-3 {
+  --k: 3;
+}
+
+/* The room link was copied: one quick burst runs out to the invitee. */
+.mr-invite-mesh__burst {
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-start: 0;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--radius-round);
+  background: var(--tone-hi);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--tone-hi) 30%, transparent);
+  opacity: 0;
+  animation: mr-invite-signal var(--dur-draw) var(--ease-arrive);
+}
+
+:host([data-filled]) .mr-invite-mesh__signal {
+  display: none;
+}
+
+.mr-invite-mesh__gate {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  margin-block-start: -9px;
+  margin-inline-start: -9px;
+  border: 1.5px solid var(--tone-hi);
+  border-radius: var(--radius-round);
+  background: var(--color-rail);
+  color: var(--tone-hi);
+  transform: scale(0);
+  transition: transform var(--dur-bump) var(--ease-arrive);
+}
+
+:host([data-tab='person']) .mr-invite-mesh__gate {
+  transform: scale(1);
+}
+
+/* The invitee's seat: its shape follows who they are. */
+.mr-invite-mesh__ghost {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-start: 152px;
+  inline-size: 40px;
+  block-size: 40px;
+  border: 1.5px dashed var(--tone-hi);
+  border-radius: var(--radius-round);
+  background-color: color-mix(in srgb, var(--tone-hi) 12%, transparent);
+  color: var(--tone-hi);
+  transition:
+    transform var(--dur-arrival) var(--ease-arrive),
+    border-radius var(--dur-bump) var(--ease-arrive),
+    border-color var(--dur-overlay) var(--ease-out),
+    background-color var(--dur-overlay) var(--ease-out),
+    color var(--dur-overlay) var(--ease-out),
+    box-shadow var(--dur-overlay) var(--ease-out);
+}
+
+/* A seat waiting to be taken pings softly. */
+.mr-invite-mesh__ghost::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 1.5px solid var(--tone-hi);
+  border-radius: var(--radius-round);
+  opacity: 0;
+  pointer-events: none;
+  animation: mr-invite-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+:host([data-tab='agent']) .mr-invite-mesh__ghost {
+  border-radius: var(--radius-avatar-lg);
+}
+
+:host([data-tab='agent']) .mr-invite-mesh__ghost::after {
+  border-radius: var(--radius-avatar-lg);
+}
+
+/* Your phone is you: the seat docks onto your own avatar as a device badge. */
+:host([data-tab='phone']) .mr-invite-mesh__ghost {
+  border-style: solid;
+  border-radius: var(--radius-control);
+  background-color: var(--tone-hi);
+  color: var(--color-rail);
+  box-shadow: 0 0 0 4px var(--color-rail);
+  transform: translate(-68px, 14px) scale(0.55);
+}
+
+:host([data-tab='phone']) .mr-invite-mesh__ghost::after {
+  animation: none;
+}
+
+/* The agent joined: the seat fills in, once. */
+:host([data-filled]) .mr-invite-mesh__ghost {
+  border-style: solid;
+  background-color: var(--tone-hi);
+  color: var(--color-rail);
+  animation: mr-invite-land var(--dur-draw) var(--ease-arrive);
+}
+
+:host([data-filled]) .mr-invite-mesh__ghost::after {
+  animation: mr-invite-ping var(--dur-draw) var(--ease-arrive) 2;
+}
+
+.mr-invite-mesh__face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: var(--text-ui);
+  font-weight: 800;
+  opacity: 0;
+  transform: scale(0.5) rotate(-12deg);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-arrival) var(--ease-arrive);
+}
+
+:host([data-tab='person']) .mr-invite-mesh__face.is-person,
+:host([data-tab='agent']) .mr-invite-mesh__face.is-agent,
+:host([data-tab='phone']) .mr-invite-mesh__face.is-phone {
+  opacity: 1;
+  transform: none;
+}
+
+.mr-invite-mesh__caption {
+  color: var(--tone-hi);
+  font-size: var(--text-meta);
+  font-weight: 650;
+  white-space: nowrap;
+  animation: mr-invite-caption var(--dur-arrival) var(--ease-arrive) both;
+}
+
+@keyframes mr-invite-signal {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+
+  18%,
+  82% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(34px);
+  }
+}
+
+@keyframes mr-invite-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+@keyframes mr-invite-land {
+  0% {
+    transform: scale(0.7);
+  }
+
+  55% {
+    transform: scale(1.1);
+  }
+
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes mr-invite-caption {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-invite-mesh__burst,
+  .mr-invite-mesh__signal {
+    display: none;
+  }
+
+  .mr-invite-mesh__ghost,
+  .mr-invite-mesh__ghost::after,
+  .mr-invite-mesh__caption {
+    animation: none;
+  }
+
+  .mr-invite-mesh__tether,
+  .mr-invite-mesh__gate,
+  .mr-invite-mesh__ghost,
+  .mr-invite-mesh__face {
+    transition-duration: 0s;
+  }
+}
+
+:host-context(.is-reduced-motion) .mr-invite-mesh__burst,
+:host-context(.is-reduced-motion) .mr-invite-mesh__signal {
+  display: none;
+}
+
+:host-context(.is-reduced-motion) .mr-invite-mesh__ghost,
+:host-context(.is-reduced-motion) .mr-invite-mesh__ghost::after,
+:host-context(.is-reduced-motion) .mr-invite-mesh__caption {
+  animation: none;
+}

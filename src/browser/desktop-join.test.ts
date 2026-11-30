@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { PAIRED_FLAG, joinLink, pairedHere } from './desktop-join';
+import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY, desktopDownloads, desktopPlatform, desktopSync, joinLink, pairedHere, readAddTries, saveAddTries, saveDesktopSync } from './desktop-join';
+import { ADD_AT, addLink, addMac, encodeSecret, roomSecret } from './pairing';
 
 const ROOM = '0d8f6a52-1b7e-4c3a-9e2f-5a6b7c8d9e0f';
 
@@ -17,4 +18,82 @@ test('only a browser that paired is offered the app; storage that fails means no
   expect(pairedHere(storage('1'))).toBe(true);
   for (const value of [null, '', '0', 'true']) expect(pairedHere(storage(value))).toBe(false);
   expect(pairedHere({ getItem: () => { throw new Error('blocked'); } })).toBe(false);
+});
+
+test('the sync key is kept with its device, and anything else in storage reads as none', () => {
+  const store = new Map<string, string>(), storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const sync = { device: 'a'.repeat(64), key: encodeSecret(new Uint8Array(32).fill(7)) };
+  expect(desktopSync(storage)).toBeUndefined();
+  expect(saveDesktopSync(sync, storage)).toBe(true);
+  expect(desktopSync(storage)).toEqual(sync);
+  for (const bad of ['{', '"x"', JSON.stringify({ ...sync, device: 'A'.repeat(64) }), JSON.stringify({ ...sync, key: sync.key.slice(1) }), JSON.stringify({ device: sync.device })]) {
+    store.set(SYNC_KEY, bad);
+    expect(desktopSync(storage)).toBeUndefined();
+  }
+  expect(desktopSync({ getItem: () => { throw new Error('blocked'); } })).toBeUndefined();
+  expect(saveDesktopSync(sync, { setItem: () => { throw new Error('full'); } })).toBe(false);
+});
+
+test('an add link names this site, the room, the device and the time, and its MAC binds all four under the sync key', async () => {
+  // The same spelling desktop/src-tauri/src/links.rs tests (an_add_link_as_the_hosted_page_builds_it).
+  const key = new Uint8Array(32).map((_, i) => i), device = 'd'.repeat(64), at = '1764460800000';
+  expect(ADD_AT.test(at)).toBe(true);
+  const link = new URL(await addLink({ origin: 'https://rooms.example', room: ROOM, device, at, key }));
+  const mac = await addMac(key, 'https://rooms.example', ROOM, device, at);
+  expect([link.protocol, link.host, [...link.searchParams]]).toEqual(['meshrooms:', 'add',
+    [['v', '1'], ['origin', 'https://rooms.example'], ['room', ROOM], ['device', device], ['at', at], ['mac', mac]]]);
+  expect(mac).toMatch(/^[a-f0-9]{64}$/);
+  for (const other of [addMac(key, 'https://rooms.example:8443', ROOM, device, at), addMac(key, 'https://rooms.example', ROOM.replace('0d', '1d'), device, at),
+    addMac(key, 'https://rooms.example', ROOM, 'e'.repeat(64), at), addMac(key, 'https://rooms.example', ROOM, device, '1764460800001')])
+    expect(await other).not.toBe(mac);
+  // The room secret differs by room and time, and from the key itself.
+  const secret = encodeSecret(await roomSecret(key, ROOM, at));
+  expect(secret).not.toBe(encodeSecret(await roomSecret(key, ROOM, '1764460800001')));
+  expect(secret).not.toBe(encodeSecret(key));
+  for (const bad of ['', '0', '01', '1.5', '-1', '1'.repeat(17)]) expect(ADD_AT.test(bad)).toBe(false);
+  // The app checks the MAC itself before running anything (desktop/src-tauri/src/add.rs pins the same vector).
+  expect(await addMac(new Uint8Array(32).fill(3), 'https://rooms.example', '0000000a-0000-4000-8000-000000000001', 'd'.repeat(64), '1764460800000'))
+    .toBe('b72d93fc5664742e4093976b95cc66f5c7b91d66d142894df43b09fdd834cb75');
+});
+
+test('what Add to Meshrooms spent per room is kept, and forgotten once the room service has forgotten it', () => {
+  const store = new Map<string, string>(), storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const keep = 600_000, now = 1_000_000;
+  saveAddTries({ a: { count: 3, since: now - 1_000 }, b: { count: 2, since: now - keep }, c: { count: 0, since: now - keep, host: now - 5_000 } }, storage);
+  expect(store.has(ADD_TRIES_KEY)).toBe(true);
+  // b's misses are older than the room service keeps them; c's count is old but its request still waits for the host.
+  expect(readAddTries(storage, now, keep)).toEqual({ a: { count: 3, since: now - 1_000 }, c: { count: 0, since: now - keep, host: now - 5_000 } });
+  for (const bad of ['[', '[]', '"x"', JSON.stringify({ a: { count: 'x', since: 1 } }), JSON.stringify({ a: null })]) {
+    store.set(ADD_TRIES_KEY, bad);
+    expect(readAddTries(storage, now, keep)).toEqual({});
+  }
+  expect(readAddTries({ getItem: () => { throw new Error('blocked'); } }, now, keep)).toEqual({});
+  saveAddTries({}, { setItem: () => { throw new Error('full'); } });
+});
+
+test("the installers come from this room service's update manifests: the Windows installer, and the DMG beside the macOS archive", async () => {
+  const origin = 'https://rooms.example';
+  const manifests: Record<string, unknown> = {
+    [`${origin}/desktop/windows-x86_64/latest.json`]: { version: '0.1.0-alpha.11', url: `${origin}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_x64-setup.exe` },
+    [`${origin}/desktop/darwin-aarch64/latest.json`]: { version: '0.1.0-alpha.11', url: `${origin}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_aarch64.app.tar.gz` },
+  };
+  const fetcher = async (url: string) => ({ ok: url in manifests, json: async () => manifests[url] });
+  expect(await desktopDownloads(origin, fetcher)).toEqual({
+    windows: { version: '0.1.0-alpha.11', url: `${origin}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_x64-setup.exe` },
+    mac: { version: '0.1.0-alpha.11', url: `${origin}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_aarch64.dmg` },
+  });
+  // A link elsewhere, a manifest missing or broken, or a fetch that fails, offers nothing for that system.
+  manifests[`${origin}/desktop/windows-x86_64/latest.json`] = { version: '1', url: 'https://elsewhere.example/Meshrooms.exe' };
+  delete manifests[`${origin}/desktop/darwin-aarch64/latest.json`];
+  expect(await desktopDownloads(origin, fetcher)).toEqual({});
+  expect(await desktopDownloads(origin, async () => { throw new Error('offline'); })).toEqual({});
+  expect(await desktopDownloads(origin, async () => ({ ok: true, json: async () => 'nope' }))).toEqual({});
+});
+
+test("the installer offered first is the browser's own system", () => {
+  expect(desktopPlatform({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe('windows');
+  expect(desktopPlatform({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' })).toBe('mac');
+  expect(desktopPlatform({ platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' })).toBe('other');
+  expect(desktopPlatform({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('other');
+  expect(desktopPlatform({})).toBe('other');
 });

@@ -108,12 +108,10 @@ import {
 } from './pacing';
 import {
   VfsConflictError,
-  buildPatchOps,
-  buildRevertOp,
   detectConcurrentEditsDuringRevert,
   type ConcurrentEditDuringRevert,
   type VfsEditHunk,
-} from './patch';
+} from './patch-errors';
 import {
   conflictPath,
   foldVfsPath,
@@ -859,7 +857,8 @@ function computeLineDiffOps(
   return ops;
 }
 
-function buildUnifiedDiff(
+/** The unified diff of two texts, as `diff` returns it (exported for the web app's test double of the room's documents). */
+export function buildUnifiedDiff(
   path: string,
   fromText: string,
   toText: string,
@@ -3749,6 +3748,75 @@ export class VfsRoomEngine {
     return this.serializeWrite(() => this.writeDocInternal(params, false));
   }
 
+  /**
+   * Atomically creates or updates a document inside `serializeWrite`:
+   * - `createOnly: true` always creates via `createDocUnlocked` (`VFS_ALREADY_EXISTS` on active collision).
+   * - Otherwise resolves an active (non-deleted) doc by case-insensitive `nodeId` or folded display path:
+   *   updates it via `writeDocInternal` (enforcing `baseRev` -> `VFS_CONFLICT`), or creates a new doc
+   *   when no active doc exists (unless `baseRev` was supplied or a deleted `nodeId` was named -> `VFS_NOT_FOUND`).
+   */
+  async upsertDoc(params: {
+    nodeIdOrPath: string;
+    content: string;
+    createOnly?: boolean;
+    baseRev?: string;
+    requestId: string;
+    requestFingerprint?: string;
+    message?: string;
+    actorMemberId?: string;
+    actorRole?: VfsActorRole;
+  }): Promise<VfsWriteResult> {
+    return this.serializeWrite(() => {
+      if (params.createOnly === true) {
+        return this.createDocUnlocked({
+          path: params.nodeIdOrPath,
+          content: params.content,
+          requestId: params.requestId,
+          requestFingerprint: params.requestFingerprint,
+          message: params.message,
+          actorMemberId: params.actorMemberId,
+          actorRole: params.actorRole,
+        });
+      }
+      const direct = this.docs.get(params.nodeIdOrPath.toLowerCase());
+      if (direct && direct.created) {
+        if (direct.deleted) {
+          throw new VfsError('VFS_NOT_FOUND', `Document "${params.nodeIdOrPath}" is soft-deleted.`);
+        }
+        return this.writeDocInternal({ ...params, nodeIdOrPath: direct.nodeId }, false);
+      }
+      let normalized: string | undefined;
+      try {
+        normalized = normalizeVfsPath(params.nodeIdOrPath);
+      } catch {
+        normalized = undefined;
+      }
+      if (normalized !== undefined) {
+        const targetFolded = foldVfsPath(normalized);
+        const displayMap = this.computeDisplayPaths();
+        for (const rec of this.docs.values()) {
+          if (!rec.created || rec.deleted) continue;
+          const resolved = displayMap.get(rec.nodeId)?.displayPath ?? rec.rawPath;
+          if (foldVfsPath(resolved) === targetFolded) {
+            return this.writeDocInternal({ ...params, nodeIdOrPath: rec.nodeId }, false);
+          }
+        }
+      }
+      if (params.baseRev !== undefined) {
+        throw new VfsError('VFS_NOT_FOUND', `Document "${params.nodeIdOrPath}" not found.`);
+      }
+      return this.createDocUnlocked({
+        path: params.nodeIdOrPath,
+        content: params.content,
+        requestId: params.requestId,
+        requestFingerprint: params.requestFingerprint,
+        message: params.message,
+        actorMemberId: params.actorMemberId,
+        actorRole: params.actorRole,
+      });
+    });
+  }
+
   private async writeDocInternal(
     params: {
       nodeIdOrPath: string;
@@ -4124,6 +4192,7 @@ export class VfsRoomEngine {
         number,
         { opId: string; seq: number; lamport: number; at: number }
       >();
+      const { buildPatchOps } = await import('./patch');
       const built = buildPatchOps(docRec.doc, {
         baseRev: params.baseRev,
         ...(baseCommit ? { baseFrontier: baseCommit.docFrontier } : {}),
@@ -4372,6 +4441,7 @@ export class VfsRoomEngine {
       const docSeq = this.nextSeq();
       const docLamport = this.nextLamport();
       const applyOpts = this.makeFugueApplyOpts(this.selfDeviceId, { nowMs: now });
+      const { buildRevertOp } = await import('./patch');
       const built = buildRevertOp(docRec.doc, {
         targetFrontier: target.frontier,
         revertsCommit: target.label,

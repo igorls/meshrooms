@@ -104,17 +104,10 @@ import {
 } from './vfs-rpc';
 import { openBridgeVfsRuntime, type BridgeVfsRuntime, type OpenBridgeVfsRuntimeOptions } from './vfs-runtime';
 
-/** Single default toggle for Room VFS across CLI, runners, MCP, prompts, and confinement (opt-in for now via MESHROOMS_VFS=1 or --vfs). */
-export const DEFAULT_VFS_ENABLED = false;
+/** Single default toggle for Room VFS across CLI, runners, MCP, prompts, and confinement (enabled by default; disable via MESHROOMS_VFS=0 or --no-vfs). */
+export const DEFAULT_VFS_ENABLED = true;
 /** Durable per-room / per-agent-home VFS enable/disable config file (`{ "vfsEnabled": boolean }`). */
 export const VFS_CONFIG_FILE = 'vfs-config.json';
-
-/**
- * The Room VFS is opt-in for now: a runner opens it only with `MESHROOMS_VFS=1` in its environment
- * (or explicit `--vfs` / persisted `vfs-config.json`). Preserves `9e48945` strict `'1'` check.
- */
-export const vfsOptedIn = (env: Record<string, string | undefined> = process.env): boolean =>
-  env.MESHROOMS_VFS === '1';
 
 /** Parses explicit `MESHROOMS_VFS` env values (`1` -> true, `0/false/off/no` -> false, else undefined). */
 export function parseVfsEnv(env: Record<string, string | undefined> = process.env): boolean | undefined {
@@ -147,7 +140,7 @@ export function writeVfsConfig(dir: string, vfsEnabled: boolean): void {
  * Reads Room VFS status from a fresh `runner-alive.json` proof if a live runner published it.
  * Returns `undefined` when no fresh live runner proof exists. When a fresh live proof exists:
  * - `{ vfs: true }` or `{ vfsEnabled: true }` -> `true`
- * - `{ vfs: false }`, `{ vfsEnabled: false }`, or `{}` (live opt-in runner without VFS) -> `false`
+ * - `{ vfs: false }`, `{ vfsEnabled: false }`, or `{}` (legacy runner without VFS) -> `false`
  */
 export function readRunnerVfsEnabled(roomDir: string | undefined, now = Date.now()): boolean | undefined {
   if (!roomDir) return undefined;
@@ -163,14 +156,31 @@ export function readRunnerVfsEnabled(roomDir: string | undefined, now = Date.now
   return false;
 }
 
+/** Watch binding file name (kept local here to avoid a circular import with `agent-watch.ts`). */
+const WATCH_CONFIG_FILE = 'watch.json';
+
+/** Fixed sanitized RPC error when the runner cannot open local VFS storage (never leaks host paths). */
+export const VFS_STORAGE_UNAVAILABLE_MESSAGE =
+  'Room VFS storage is unavailable on this runner. Do not retry.';
+
+function readBindingExplicitVfsOptOut(roomDir: string | undefined): boolean {
+  if (!roomDir) return false;
+  const raw = readJson<{ noVfs?: unknown; noVfsExplicit?: unknown } | undefined>(
+    join(roomDir, WATCH_CONFIG_FILE),
+    undefined,
+  );
+  return raw?.noVfs === true && raw?.noVfsExplicit === true;
+}
+
 /**
  * Resolves effective Room VFS enablement with strict precedence:
  * 1. Explicit CLI flag (`--no-vfs` -> false, `--vfs` -> true)
  * 2. Explicit env (`MESHROOMS_VFS=0|1`)
  * 3. Live runner proof (`runner-alive.json` `vfsEnabled`, when `checkRunnerProof` is true)
  * 4. Persisted room folder config (`<roomDir>/vfs-config.json`)
- * 5. Persisted agent/person home config (`<agentHome>/vfs-config.json`)
- * 6. `DEFAULT_VFS_ENABLED`
+ * 5. Explicit watch binding opt-out (`<roomDir>/watch.json` `noVfs: true` + `noVfsExplicit: true`; ignores bare legacy `{ noVfs: true }`)
+ * 6. Persisted agent/person home config (`<agentHome>/vfs-config.json`)
+ * 7. `DEFAULT_VFS_ENABLED`
  */
 export function resolveVfsEnabled(options: {
   explicit?: boolean;
@@ -189,6 +199,7 @@ export function resolveVfsEnabled(options: {
   }
   const roomCfg = readVfsConfig(options.roomDir);
   if (roomCfg !== undefined) return roomCfg.vfsEnabled;
+  if (readBindingExplicitVfsOptOut(options.roomDir)) return false;
   const homeDir = options.agentHome ?? (options.roomDir ? dirname(dirname(options.roomDir)) : undefined);
   const homeCfg = readVfsConfig(homeDir);
   if (homeCfg !== undefined) return homeCfg.vfsEnabled;
@@ -1248,7 +1259,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     hostPin?: string;
     /** Optional Room VFS engine; when omitted and VFS is on (`vfsEnabled`), `runBridge` opens `BridgeVfsRuntime` automatically. */
     vfs?: VfsRoomEngine;
-    /** Whether this runner opens the Room VFS. Default: opted in with MESHROOMS_VFS=1 (see vfsOptedIn); off otherwise. */
+    /** Whether this runner opens the Room VFS. Default: resolved via `resolveVfsEnabled` (`DEFAULT_VFS_ENABLED = true`; opt out with `MESHROOMS_VFS=0` or `--no-vfs`). */
     vfsEnabled?: boolean;
     /** Extra options forwarded to `openBridgeVfsRuntime` when `runBridge` owns the VFS runtime. */
     vfsOptions?: Partial<OpenBridgeVfsRuntimeOptions>;
@@ -1370,6 +1381,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let openingVfsRuntime: Promise<void> | undefined;
   let vfsOpenFailures = 0;
   let vfsNextOpenAttemptAt = 0;
+  let vfsOpenError: string | undefined;
   const vfsRelayBudget = options.vfsRelayBudget ?? new VfsRelayBudget({ now });
   const vfsSyncTracker = options.vfsSyncTracker ?? new VfsSyncTracker({ now });
   // B1: Cost-weighted `vfs-have` serve rate limiter + bounded concurrency (mirrors `src/browser/peers.ts`).
@@ -3116,6 +3128,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         vfsEngine = rt.engine;
         vfsOpenFailures = 0;
         vfsNextOpenAttemptAt = 0;
+        vfsOpenError = undefined;
         // Initiate VFS anti-entropy immediately on any already-open channels and connected relay.
         for (const [id, peer] of peers) {
           if (hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
@@ -3126,10 +3139,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         syncVfsViaRelay();
         scheduleVfsOutboxDrain();
       } catch (error) {
+        const errMessage = error instanceof Error ? error.message : String(error);
         const delay = Math.min(VFS_OPEN_BACKOFF_MAX_MS, vfsOpenBackoffBaseMs * (2 ** vfsOpenFailures));
         vfsOpenFailures++;
         vfsNextOpenAttemptAt = now() + delay;
-        log(`vfs open (retry in ${Math.round(delay / 1000)} s): ${error instanceof Error ? error.message : String(error)}`);
+        vfsOpenError = errMessage;
+        log(`vfs open (retry in ${Math.round(delay / 1000)} s): ${errMessage}`);
+        // Fail fast any pending VFS outbox RPCs instead of letting callers wait 10 s for a timeout.
+        scheduleVfsOutboxDrain();
       } finally {
         openingVfsRuntime = undefined;
       }
@@ -3208,7 +3225,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    */
   const deliverVfsOutbox = () => transaction(async () => {
     if (agent.stateless || !agent.dir || !status?.memberId) return;
-    if (!ownedVfsRuntime && vfsEnabled) return;
+    // During a healthy initial boot (`openingVfsRuntime` active with zero prior open failures),
+    // wait for open to finish (its completion or error triggers `scheduleVfsOutboxDrain`).
+    // Once an open attempt has failed (`vfsOpenError !== undefined`), answer RPCs immediately with
+    // `VFS_STORAGE_CLOSED` instead of letting callers hang for 10 s!
+    if (vfsEnabled && !ownedVfsRuntime && vfsOpenError === undefined) return;
     const outbox = join(agent.dir, 'outbox');
     let outboxStat;
     try { outboxStat = lstatSync(outbox); } catch { return; }
@@ -3244,7 +3265,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
 
         if (!vfsEnabled || !ownedVfsRuntime) {
           if (isValidVfsRpcId(reqId)) {
-            try { writeVfsRpcReply(agent.dir, reqId, vfsDisabledReply(reqId, reqOp)); } catch { /* Best effort. */ }
+            const failReply: VfsRpcReply = !vfsEnabled
+              ? vfsDisabledReply(reqId, reqOp)
+              : {
+                  ok: false,
+                  id: reqId,
+                  ...(reqOp ? { op: reqOp } : {}),
+                  status: 503,
+                  code: 'VFS_STORAGE_CLOSED',
+                  error: VFS_STORAGE_UNAVAILABLE_MESSAGE,
+                };
+            try { writeVfsRpcReply(agent.dir, reqId, failReply); } catch { /* Best effort. */ }
           }
           try { unlinkSync(filePath); } catch { /* Already removed. */ }
           continue;
@@ -3340,7 +3371,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
     } catch { /* Fallback interval handles sandboxed platforms without fs.watch. */ }
     vfsOutboxPollTimer = setInterval(() => {
-      if (ownedVfsRuntime && status?.memberId) {
+      if ((ownedVfsRuntime || vfsOpenError !== undefined) && status?.memberId) {
         void deliverVfsOutbox().catch(() => {});
       }
     }, 250);
@@ -3848,7 +3879,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       });
       await step('claims', settleOutboxClaims, left(deadlines.claims));
       await step('outbox', deliverOutbox, left(deadlines.outbox));
-      if ((ownedVfsRuntime || (!vfsEnabled && !agent.stateless)) && !inFlight.has('outbox')) await step('vfs-rpc', deliverVfsOutbox, left(deadlines.outbox));
+      if ((ownedVfsRuntime || vfsOpenError !== undefined || (!vfsEnabled && !agent.stateless)) && !inFlight.has('outbox')) await step('vfs-rpc', deliverVfsOutbox, left(deadlines.outbox));
       markAnswered();
       await step('decisions', closeDueDecisions, left(deadlines.decisions));
       for (const peer of peers.values()) { peer.queue?.pump(); resyncDue(peer); }
@@ -4120,7 +4151,7 @@ export async function vfsRpcCall<T = unknown>(
       { code: 'VFS_UNSUPPORTED_STATELESS', status: 400 },
     );
   }
-  // R2-B6 + opt-in: Immediately refuse with VFS_DISABLED (<5 ms, zero outbox writes) when VFS is disabled!
+  // R2-B6: Immediately refuse with VFS_DISABLED (<5 ms, zero outbox writes) when VFS is disabled!
   if (!isVfsEnabledForAgent(agent)) {
     throw vfsDisabledError();
   }

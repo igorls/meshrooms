@@ -2,7 +2,8 @@
 //! `join` goes to join.rs: a room this computer is already in opens, and anything else waits for the person in the join
 //! window. `pair` opens the pairing window (pair.rs), where the person types the phrase their browser shows before
 //! anything happens. `control` opens the enrolment window (control.rs), where the person types the words their browser
-//! shows before that browser may control this computer's agents.
+//! shows before that browser may control this computer's agents. `add` goes to add.rs: the bridge adds the room only when
+//! the link's MAC checks out under the sync key of this app's pairing, so a link from anywhere else gets nothing done.
 //! Do not derive Debug/Serialize for requests or retain/log raw links: a pair link carries the browser's secret.
 
 use sha2::Digest;
@@ -13,6 +14,8 @@ const MAX_LINK: usize = 8192;
 const MAX_PAIR_LINK: usize = 4096;
 /// An enrolment link: three keys, a secret, an origin and a name, well within 4 KB.
 const MAX_CONTROL_LINK: usize = 4096;
+/// An add link: an origin, a room, a device id, a time and a MAC.
+const MAX_ADD_LINK: usize = 1024;
 /// An enrolment link's name as it comes, before cleaning: the words bind it exactly, so it is bounded, not cut.
 const MAX_RAW_NAME: usize = 256;
 const MAX_ORIGIN: usize = 512;
@@ -22,12 +25,15 @@ pub const MAX_NAME: usize = 64;
 
 pub enum Request {
     Join { origin: String, room: String },
-    /// From the person's browser (src/browser/pairing.ts). The secret goes straight into the pending pairing, which
-    /// wipes it when it ends; it is never logged, shown, or put on a command line.
-    Pair { origin: String, name: String, device: String, rooms: Vec<String>, secret: [u8; 32] },
+    /// From the person's browser (src/browser/pairing.ts). The secret and the sync key (v=3 links; none in v=2) go
+    /// straight into the pending pairing, which wipes them when it ends; they are never logged, shown, or put on a command
+    /// line.
+    Pair { origin: String, name: String, device: String, rooms: Vec<String>, secret: [u8; 32], sync: Option<[u8; 32]> },
     /// From the person's browser (src/browser/control-client.ts controlLink): it asks to control this computer's agents.
     /// The link wipes its secret when it is dropped.
     Control(crate::control::Link),
+    /// From the paired browser's Add to Meshrooms (src/browser/pairing.ts addLink): add one room, no window.
+    Add(crate::add::Link),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +67,7 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
     // The Windows shell hands a registered scheme's link to its handler with a slash after the host: a browser's
     // `meshrooms://pair?…` arrives as `meshrooms://pair/?…`. That one slash, and nothing else, is the same link.
     let action = action.strip_suffix('/').unwrap_or(action);
-    if !matches!(action, "join" | "pair" | "control") || query.is_empty() || query.contains('#') {
+    if !matches!(action, "join" | "pair" | "control" | "add") || query.is_empty() || query.contains('#') {
         return Err(Invalid::Shape);
     }
     // Reject malformed escapes before the URL library's forgiving form decoder.
@@ -84,12 +90,19 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         if raw.len() > MAX_PAIR_LINK {
             return Err(Invalid::Length);
         }
-        // Another version is refused as such, whatever fields it has (v=1 had no device and is no longer taken).
-        if query.split('&').any(|item| item.starts_with("v=") && item != "v=2") {
+        // Another version is refused as such, whatever fields it has (v=1 had no device and is no longer taken). v=3 adds
+        // the sync key the browser adds rooms with later (add.rs); v=2 is the same link without it.
+        if query.split('&').any(|item| item.starts_with("v=") && item != "v=2" && item != "v=3") {
             return Err(Invalid::Version);
         }
-        let [version, origin, name, device, rooms, secret] = fields(query, ["v", "origin", "name", "device", "rooms", "secret"])?;
-        if version != "2" {
+        let (version, origin, name, device, rooms, secret, sync) = if query.split('&').any(|item| item == "v=3") {
+            let [version, origin, name, device, rooms, secret, sync] = fields(query, ["v", "origin", "name", "device", "rooms", "secret", "sync"])?;
+            (version, origin, name, device, rooms, secret, Some(sync))
+        } else {
+            let [version, origin, name, device, rooms, secret] = fields(query, ["v", "origin", "name", "device", "rooms", "secret"])?;
+            (version, origin, name, device, rooms, secret, None)
+        };
+        if version != "2" && version != "3" {
             return Err(Invalid::Version);
         }
         validate_origin(&origin)?;
@@ -114,8 +127,18 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         if list.len() > MAX_PAIR_ROOMS {
             return Err(Invalid::Room);
         }
-        let secret = decode_secret(&secret).ok_or(Invalid::Secret)?;
-        return Ok(Request::Pair { origin, name, device, rooms: list, secret });
+        let mut secret = decode_secret(&secret).ok_or(Invalid::Secret)?;
+        let sync = match sync {
+            Some(text) => match decode_secret(&text) {
+                Some(key) => Some(key),
+                None => {
+                    crate::pair::wipe(&mut secret);
+                    return Err(Invalid::Secret);
+                }
+            },
+            None => None,
+        };
+        return Ok(Request::Pair { origin, name, device, rooms: list, secret, sync });
     }
     if action == "control" {
         if raw.len() > MAX_CONTROL_LINK {
@@ -148,6 +171,33 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         let enc_version = enc_version.parse::<u32>().ok().filter(|v| *v >= 1 && v.to_string() == enc_version).ok_or(Invalid::Key)?;
         let secret = decode_secret(&secret).ok_or(Invalid::Secret)?;
         return Ok(Request::Control(crate::control::Link { origin, name, device, sign, enc, enc_version, enc_sig, secret }));
+    }
+    if action == "add" {
+        if raw.len() > MAX_ADD_LINK {
+            return Err(Invalid::Length);
+        }
+        if query.split('&').any(|item| item.starts_with("v=") && item != "v=1") {
+            return Err(Invalid::Version);
+        }
+        let [version, origin, room, device, at, mac] = fields(query, ["v", "origin", "room", "device", "at", "mac"])?;
+        if version != "1" {
+            return Err(Invalid::Version);
+        }
+        validate_origin(&origin)?;
+        if !room_id(&room) {
+            return Err(Invalid::Room);
+        }
+        if !lower_hex(&device, 64) {
+            return Err(Invalid::Device);
+        }
+        // Milliseconds since the epoch, one spelling only (pairing.ts ADD_AT): the MAC covers the text as it is.
+        if at.is_empty() || at.len() > 16 || at.starts_with('0') || !at.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Invalid::Query);
+        }
+        if !lower_hex(&mac, 64) {
+            return Err(Invalid::Secret);
+        }
+        return Ok(Request::Add(crate::add::Link { origin, room, device, at, mac }));
     }
     let [origin, room] = fields(query, ["origin", "room"])?;
     validate_origin(&origin)?;
@@ -185,6 +235,11 @@ fn fields<const N: usize>(query: &str, keys: [&str; N]) -> Result<[String; N], I
     Ok(out)
 }
 
+/// `len` characters of lowercase hex: a device id, a MAC.
+fn lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A room id as the room service makes them: a lowercase UUID.
 pub(crate) fn room_id(room: &str) -> bool {
     room.len() == 36
@@ -198,7 +253,7 @@ pub(crate) fn room_id(room: &str) -> bool {
 }
 
 /// 32 bytes as base64url without padding: exactly 43 characters, the last one's unused bits zero (one spelling only).
-fn decode_secret(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_secret(text: &str) -> Option<[u8; 32]> {
     if text.len() != 43 {
         return None;
     }
@@ -258,9 +313,10 @@ enum Incoming {
 impl Incoming {
     /// A full queue must not retain a pairing secret. Raw links never enter the queue.
     fn discard(mut self) {
-        if let Self::Valid(Request::Pair { secret, .. }) = &mut self {
-            for byte in secret {
-                unsafe { std::ptr::write_volatile(byte, 0) };
+        if let Self::Valid(Request::Pair { secret, sync, .. }) = &mut self {
+            crate::pair::wipe(secret);
+            if let Some(sync) = sync {
+                crate::pair::wipe(sync);
             }
         }
     }
@@ -277,9 +333,10 @@ pub struct Dispatcher {
 impl Dispatcher {
     pub fn new(app: tauri::AppHandle) -> Self {
         Self::worker(move |incoming| match incoming {
-            Incoming::Valid(Request::Pair { origin, name, device, rooms, secret }) => crate::pair::open(&app, origin, name, device, rooms, secret),
+            Incoming::Valid(Request::Pair { origin, name, device, rooms, secret, sync }) => crate::pair::open(&app, origin, name, device, rooms, secret, sync),
             Incoming::Valid(Request::Join { origin, room }) => crate::join::open(&app, origin, room),
             Incoming::Valid(Request::Control(link)) => crate::control::open(&app, link),
+            Incoming::Valid(Request::Add(link)) => crate::add::run(&app, link),
             Incoming::Invalid => {
                 notice_limited(&app, "Unsupported or invalid Meshrooms link. No action was taken.");
             }
@@ -531,6 +588,35 @@ mod tests {
         assert_eq!(parse(&format!("meshrooms://join?origin=https%3A%2F%2Frooms.example%2F&room={ROOM}")).err(), Some(Invalid::Origin));
     }
     #[test]
+    fn an_add_link_as_the_hosted_page_builds_it() {
+        // src/browser/pairing.ts addLink: URLSearchParams of v, origin, room, device, at and mac.
+        let device = "d".repeat(64);
+        let mac = "0123456789abcdef".repeat(4);
+        let link = |at: &str, mac: &str, device: &str| format!("meshrooms://add?v=1&origin=https%3A%2F%2Frooms.example&room={ROOM}&device={device}&at={at}&mac={mac}");
+        match parse(&link("1764460800000", &mac, &device)) {
+            Ok(Request::Add(parsed)) => assert_eq!(parsed, crate::add::Link {
+                origin: "https://rooms.example".into(), room: ROOM.into(), device: device.clone(), at: "1764460800000".into(), mac: mac.clone(),
+            }),
+            _ => panic!("an add link is an add"),
+        }
+        // The Windows shell's slash after the host is the same link.
+        assert!(matches!(parse(&link("1764460800000", &mac, &device).replacen("add?", "add/?", 1)), Ok(Request::Add(_))));
+        for at in ["", "0", "01764460800000", "17644608000000000", "1764460800000.5", "-1", "1e12"] {
+            assert!(parse(&link(at, &mac, &device)).is_err(), "{at}");
+        }
+        for bad in [mac.to_uppercase(), mac[..63].to_string(), format!("{mac}0"), "g".repeat(64)] {
+            assert_eq!(parse(&link("1764460800000", &bad, &device)).err(), Some(Invalid::Secret), "{bad}");
+        }
+        assert_eq!(parse(&link("1764460800000", &mac, &device.to_uppercase())).err(), Some(Invalid::Device));
+        assert_eq!(parse(&link("1764460800000", &mac, &device[1..])).err(), Some(Invalid::Device));
+        // Another version, a missing or extra field, or a room in another shape is refused.
+        assert_eq!(parse(&link("1764460800000", &mac, &device).replace("v=1", "v=2")).err(), Some(Invalid::Version));
+        assert_eq!(parse(&link("1764460800000", &mac, &device).replace("v=1&", "")).err(), Some(Invalid::Query));
+        assert_eq!(parse(&format!("{}&name=x", link("1764460800000", &mac, &device))).err(), Some(Invalid::Query));
+        assert_eq!(parse(&link("1764460800000", &mac, &device).replace(ROOM, "0000000A-0000-4000-8000-000000000001")).err(), Some(Invalid::Room));
+        assert_eq!(parse(&format!("{}&pad={}", link("1764460800000", &mac, &device), "x".repeat(1024))).err(), Some(Invalid::Length));
+    }
+    #[test]
     fn canonical_origins_and_loopback_only_plain_http() {
         for good in [
             "https://rooms.example",
@@ -598,7 +684,7 @@ mod tests {
         assert!(matches!((parse(&joined), parse(&slashed)), (Ok(Request::Join { origin: a, .. }), Ok(Request::Join { origin: b, .. })) if a == b));
         let paired = with(&[]).replace("://pair?", "://pair/?");
         match parse(&paired) {
-            Ok(Request::Pair { origin, name, device, rooms, secret }) => {
+            Ok(Request::Pair { origin, name, device, rooms, secret, .. }) => {
                 assert_eq!((origin.as_str(), name.as_str(), device.as_str()), ("https://rooms.example", "Robin Lee", DEVICE));
                 assert_eq!(rooms, vec![ROOM.to_string(), ROOM2.to_string()]);
                 assert_eq!(secret, [0u8; 32]);
@@ -655,7 +741,8 @@ mod tests {
     fn a_pair_link_is_typed_with_its_rooms_deduplicated_and_its_secret_decoded() {
         let link = with(&[("rooms", Some(format!("{ROOM},{ROOM2},{ROOM}")))]);
         match parse(&link).expect("valid pair") {
-            Request::Pair { origin, name, device, rooms, secret } => {
+            Request::Pair { origin, name, device, rooms, secret, sync } => {
+                assert_eq!(sync, None, "a v=2 link has no sync key");
                 assert_eq!(device, DEVICE);
                 assert_eq!(origin, "https://rooms.example");
                 assert_eq!(name, "Robin Lee");
@@ -674,7 +761,21 @@ mod tests {
     fn a_pair_link_refuses_other_versions_secrets_and_room_lists() {
         let refused = |changes: &[(&'static str, Option<String>)]| parse(&with(changes)).err();
         assert_eq!(refused(&[("v", Some("1".into()))]), Some(Invalid::Version));
-        assert_eq!(refused(&[("v", Some("3".into()))]), Some(Invalid::Version));
+        assert_eq!(refused(&[("v", Some("4".into()))]), Some(Invalid::Version));
+        // v=3 is v=2 with the sync key, and only with it; v=2 takes no sync key.
+        assert_eq!(refused(&[("v", Some("3".into()))]), Some(Invalid::Query));
+        assert_eq!(refused(&[("sync", Some(ZERO.into()))]), Some(Invalid::Query));
+        for sync in [&ZERO[1..], "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"] {
+            assert_eq!(refused(&[("v", Some("3".into())), ("sync", Some(sync.into()))]), Some(Invalid::Secret), "{sync}");
+        }
+        let sync = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        match parse(&with(&[("v", Some("3".into())), ("sync", Some(sync.into()))])) {
+            Ok(Request::Pair { secret, sync: Some(key), .. }) => {
+                assert_eq!(secret, [0u8; 32]);
+                assert_eq!(key.to_vec(), (0u8..32).collect::<Vec<_>>());
+            }
+            _ => panic!("a v=3 pair link carries its sync key"),
+        }
         assert_eq!(parse(&pair(&[("v", "1"), ("origin", "https://rooms.example"), ("name", "Robin"), ("rooms", ROOM), ("secret", ZERO)])).err(), Some(Invalid::Version), "a v=1 link is refused");
         for device in ["", "b", &"B".repeat(64), &"b".repeat(63), &"g".repeat(64)] {
             assert!(refused(&[("device", Some(device.to_string()))]).is_some(), "{device}");

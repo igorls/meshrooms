@@ -7,6 +7,7 @@
     [attr.aria-label]="ariaLabel()"
     [attr.data-tone]="activeTone()"
     [class.mr-tab-switch__list--cards]="variant() === 'cards'"
+    [class.mr-tab-switch__list--on-dark]="surface() === 'dark'"
     [selectedTab]="selectedKey()"
     (selectedTabChange)="onTabChange($event)"
   >
@@ -21,11 +22,16 @@
         [value]="item.key"
         [disabled]="!!item.option.disabled"
       >
-        @if (item.option.badge) {
+        @if (item.option.icon; as icon) {
+          <span class="mr-tab-switch__badge" aria-hidden="true"><svg mrIcon [name]="icon" [size]="16" [stroke]="2" /></span>
+        } @else if (item.option.badge) {
           <span class="mr-tab-switch__badge" aria-hidden="true">{{ item.option.badge }}</span>
         }
         <span class="mr-tab-switch__text">
-          <span class="mr-tab-switch__label">{{ item.option.label }}</span>
+          <span class="mr-tab-switch__label" [class.has-compact]="!!item.option.compactLabel">{{ item.option.label }}</span>
+          @if (item.option.compactLabel) {
+            <span class="mr-tab-switch__compact" aria-hidden="true">{{ item.option.compactLabel }}</span>
+          }
           @if (item.option.description) {
             <small class="mr-tab-switch__desc">{{ item.option.description }}</small>
           }

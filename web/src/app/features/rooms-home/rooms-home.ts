@@ -8,10 +8,13 @@ import { TabTitle } from '../../boot/tab-title';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
+import { DialogService } from '../../ui/dialog/dialog';
 import { Disclosure } from '../../ui/disclosure/disclosure';
 import { RichText } from '../../ui/rich-text/rich-text';
+import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
 import { PhoneCodeEntry, PhoneLanding } from '../phone/phone';
 import { LocalePicker, RoomsShell, ThemePicker } from '../shell/shell';
 import { CreateRoom } from './create-room';
@@ -52,6 +55,8 @@ export class RoomsHome {
   private readonly copy = inject(Copy);
   private readonly errorCopy = inject(ErrorCopy);
   protected readonly rooms = inject(RoomsStore);
+  protected readonly prefs = inject(PrefsStore);
+  private readonly dialogs = inject(DialogService);
 
   protected readonly text = this.copy.select('home');
   protected readonly common = this.copy.select('common');
@@ -166,5 +171,12 @@ export class RoomsHome {
 
   protected markInviteNeeded(): void {
     this.inviteRequired.set(true);
+  }
+
+  /** The desktop app's dialog: why to use it, its installer, and pairing this browser with it. */
+  protected openDesktopApp(): void {
+    void this.i18n.ensureNamespaces(['pairing']).then(() => {
+      openDesktopPairingDialog(this.dialogs);
+    });
   }
 }

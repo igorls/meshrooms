@@ -26,6 +26,8 @@ function renderRooms(busy, running) {
   $('your-rooms').hidden = !Array.isArray(view?.rooms) && !view?.roomsProblem;
   const note = view?.roomsProblem || (Array.isArray(view?.rooms) && !rooms.length ? 'No rooms paired yet. Open your rooms to get started.' : '');
   text('rooms-problem', note); $('rooms-problem').hidden = !note;
+  // Rooms the browser joined after pairing reach the app from that browser's Add to Meshrooms (src/browser/pairing.ts).
+  $('rooms-hint').hidden = !rooms.length;
   const kept = new Set();
   for (const [index, room] of rooms.entries()) {
     kept.add(room.id);
