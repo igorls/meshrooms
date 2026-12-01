@@ -5,7 +5,8 @@ import type { TimelineZoom } from '@domain/browser/work-stream';
 import type { Task } from '@domain/collab';
 import { Clock } from '../../../platform/clock';
 import { LayoutState } from '../../../platform/layout-state';
-import { AvatarStack } from '../../../ui/avatar-stack/avatar-stack';
+import { Avatar } from '../../../ui/avatar/avatar';
+import { StatusDot } from '../../../ui/status-dot/status-dot';
 import type { MemberView } from '../../../ui/avatar/avatar';
 import { AgentCard } from './agent-card';
 import { AgentStripCopy } from './agent-strip-copy';
@@ -24,6 +25,20 @@ const STRIP_ORDER: Record<AgentActivity['state'], number> = {
 };
 
 const MAX_STACK_FACES = 5;
+/** Person clusters shown before "+N". A phone draws each person as their avatar and a count, so three fit. */
+const MAX_CLUSTERS = { wide: 4, compact: 3 } as const;
+/** Agents shown beside their person before the rest fold into the cluster's own count. */
+const MAX_CLUSTER_AGENTS = 3;
+
+/** One person and their agents in the strip, as the Mesh draws them. */
+export interface AgentCluster {
+  readonly id: string;
+  readonly operator: MemberView;
+  /** Up to MAX_CLUSTER_AGENTS agents, each with its hover text (name, state, runtime, operator). */
+  readonly agents: readonly (MemberView & { readonly title: string })[];
+  /** This person's agents past those. */
+  readonly more: number;
+}
 
 function runtimeOf(member: BrowserMember): string | undefined {
   if (member.role !== 'agent') return undefined;
@@ -41,7 +56,7 @@ function runtimeOf(member: BrowserMember): string | undefined {
 
 @Component({
   selector: 'mr-agent-strip',
-  imports: [AvatarStack, AgentCard, ZoomSwitch],
+  imports: [Avatar, AgentCard, StatusDot, ZoomSwitch],
   providers: [AgentStripCopy],
   templateUrl: './agent-strip.html',
   styleUrl: './agent-strip.css',
@@ -68,6 +83,8 @@ export class AgentStrip {
   readonly viewerId = input<string | undefined>(undefined);
   readonly hasAgentMessages = input<boolean>(false);
   readonly wakeLabels = input<Readonly<Record<string, string>>>({});
+  /** Member photos by member id (room-page avatarUrls), so a person looks the same here as in the transcript. */
+  readonly avatarUrls = input<Readonly<Record<string, string>>>({});
   readonly compact = input<boolean | undefined>(undefined);
   readonly timelineZoom = model<TimelineZoom>('focused');
 
@@ -205,6 +222,50 @@ export class AgentStrip {
     });
   });
 
+  /**
+   * The agents grouped by the person who runs them (the Mesh's model in one row): each person's avatar with their agents
+   * beside it, people with a working agent first. An agent whose operator left the room groups under a former member.
+   */
+  private readonly allClusters = computed<readonly AgentCluster[]>(() => {
+    const t = this.t().activity;
+    const urls = this.avatarUrls();
+    const people = new Map(this.members().map(m => [m.id, m]));
+    const acts = this.activitiesByAgent();
+    const now = this.clock.minute();
+    const byOperator = new Map<string, (MemberView & { readonly title: string })[]>();
+    const faces = new Map(this.stackMembers().map(m => [m.id, m]));
+    for (const agent of this.stackAgents()) {
+      const key = agent.operatorId && people.has(agent.operatorId) ? agent.operatorId : '';
+      const face = faces.get(agent.id);
+      if (!face) continue;
+      const a = acts.get(agent.id) ?? { state: 'offline' as const };
+      const list = byOperator.get(key) ?? [];
+      list.push({ ...face, avatarUrl: urls[agent.id] ?? null, title: this.formatTooltip(agent, this.formatStateText(a, now, agent)) });
+      byOperator.set(key, list);
+    }
+    return [...byOperator].map(([id, agents]) => {
+      const person = people.get(id);
+      const name = person?.name ?? t.formerMember;
+      return {
+        id: id || 'former',
+        operator: { id: id || 'former', name, role: 'human' as const, avatarHash: person?.avatar ?? null, avatarUrl: urls[id] ?? null },
+        agents: agents.slice(0, MAX_CLUSTER_AGENTS),
+        more: Math.max(0, agents.length - MAX_CLUSTER_AGENTS),
+      };
+    });
+  });
+
+  protected readonly clusters = computed(() =>
+    this.allClusters().slice(0, this.isCompact() ? MAX_CLUSTERS.compact : MAX_CLUSTERS.wide)
+  );
+
+  /** Agents of the people past the shown clusters, as one "+N". */
+  protected readonly moreAgents = computed(() =>
+    this.allClusters()
+      .slice(this.clusters().length)
+      .reduce((n, c) => n + c.agents.length + c.more, 0)
+  );
+
   protected readonly stackFaceTitles = computed(() => {
     const acts = this.activitiesByAgent();
     const now = this.clock.minute();
@@ -212,7 +273,7 @@ export class AgentStrip {
       .slice(0, MAX_STACK_FACES)
       .map(agent => {
         const a = acts.get(agent.id) ?? { state: 'offline' as const };
-        return this.formatTooltip(agent, this.formatStateText(a, now));
+        return this.formatTooltip(agent, this.formatStateText(a, now, agent));
       });
   });
 
@@ -279,13 +340,39 @@ export class AgentStrip {
     this.stripCopy.format(this.t().showMeshSuffix, { summary: this.summary().label })
   );
 
-  private formatStateText(a: AgentActivity, now: number): string {
+  /** Each agent's latest message in the loaded timeline: what it last left the room with. */
+  private readonly lastMessageByAgent = computed(() => {
+    const out = new Map<string, AgentMessageSummary>();
+    for (const m of this.messages()) {
+      const prev = out.get(m.memberId);
+      if (!prev || (m.at ?? 0) >= (prev.at ?? 0)) out.set(m.memberId, m);
+    }
+    return out;
+  });
+
+  /**
+   * What an idle agent is doing, from its last message: a needs-human question waits on whoever it answered (its
+   * operator when it answered no one), an outcome means it finished. Anything else is plain idle.
+   */
+  private idleLabel(agent: BrowserMember): string {
+    const t = this.t().activity;
+    const last = this.lastMessageByAgent().get(agent.id);
+    if (last?.surface === 'outcome') return t.done;
+    if (last?.surface === 'needs-human') {
+      const who = last.replyToMemberId && last.replyToMemberId !== agent.id ? last.replyToMemberId : agent.operatorId;
+      const person = !who ? t.formerMember : who === this.viewerId() ? t.you : (this.memberNames().get(who) ?? t.formerMember);
+      return this.stripCopy.format(t.waitingOn, { person });
+    }
+    return t.idle;
+  }
+
+  private formatStateText(a: AgentActivity, now: number, agent?: BrowserMember): string {
     const t = this.t().activity;
     if (a.state === 'offline') return t.offline;
     if (a.state === 'online') return t.online;
     if (a.quiet !== undefined) return a.state === 'idle' ? t.notListening : t.busyNoCheckIn;
     return this.stripCopy.format(t.stateWithAge, {
-      label: a.state === 'idle' ? t.idle : t.working,
+      label: a.state === 'idle' ? (agent ? this.idleLabel(agent) : t.idle) : t.working,
       age: duration(now - a.since),
     });
   }

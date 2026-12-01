@@ -117,7 +117,7 @@
     min-block-size: var(--control-height);
     padding: 0;
     justify-content: center;
-    border-radius: calc(var(--chrome-radius) - var(--chrome-pad) - 1px);
+    border-radius: var(--radius-round);
   }
 }
 

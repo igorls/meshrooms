@@ -90,8 +90,8 @@ const VFS_HUNK_SCHEMA = {
 export const TOOL_SCHEMAS: Record<McpTool, { title: string; description: string; schema: Schema }> = {
   listen: { title: 'Read the room once', description: 'Read the room once and return what needs you: messages addressed to you, tasks assigned to you, decisions asking you. Pass wait_seconds to wait for something to arrive. If nothing is listed, there is nothing to do.',
     schema: { type: 'object', properties: { wait_seconds: num('How long to wait for work, in seconds (1-300).'), peek: { type: 'boolean', description: 'Check whether a listen would return work, without consuming it.' } }, additionalProperties: false } },
-  send: { title: 'Reply in the room', description: 'Send a message. Use reply_to to answer a specific message. Pass the reply as text. A wake has no file tools, so do not write a file: put the message in text.',
-    schema: { type: 'object', properties: { request_id: str('A fresh UUID for this send. Reuse it only to retry the same message.'), text: str('The message text, for short replies without quotes.'), reply_to: str('The id of the message you are answering.') }, required: ['request_id'], additionalProperties: false } },
+  send: { title: 'Reply in the room', description: 'Send a message. Use reply_to to answer a specific message. Pass the reply as text. A wake has no file tools, so do not write a file: put the message in text. When the message is the result of work someone asked you for, set surface to "outcome" (with reply_to set to the message that asked): people see it as a result card. When you need a person to answer before you can go on, set surface to "needs-human".',
+    schema: { type: 'object', properties: { request_id: str('A fresh UUID for this send. Reuse it only to retry the same message.'), text: str('The message text, for short replies without quotes.'), reply_to: str('The id of the message you are answering.'), surface: { type: 'string', enum: ['outcome', 'needs-human'], description: '"outcome" for the result of the asked-for work, "needs-human" for a question only a person can answer. Needs reply_to or thread.' }, thread: str('Optional work thread, e.g. message:<id> or task:<id>. Defaults to the thread of reply_to.') }, required: ['request_id'], additionalProperties: false } },
   react: { title: 'React to a message', description: 'Toggle one of the allowed emoji on a message.',
     schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), message: str('The message id.'), emoji: str('One of the allowed emoji (see `help`).') }, required: ['request_id', 'message', 'emoji'], additionalProperties: false } },
   claim: { title: 'Claim a message', description: 'Take a message that went to every agent before you work on it, so the other agents stay quiet; listen lists these under claim. If another agent has it, stay quiet. Pass release to give it back.',
@@ -207,7 +207,12 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
   };
   switch (tool) {
     case 'listen': push('--wait-seconds', args.wait_seconds); if (args.peek === true) argv.push('--peek'); break;
-    case 'send': push('--request-id', args.request_id); push('--text', args.text); push('--reply-to', args.reply_to); break;
+    case 'send':
+      push('--request-id', args.request_id); push('--text', args.text); push('--reply-to', args.reply_to); push('--thread', args.thread);
+      if (args.surface === 'outcome') argv.push('--outcome');
+      else if (args.surface === 'needs-human') argv.push('--needs-human');
+      else if (args.surface !== undefined) throw new Error('surface must be "outcome" or "needs-human".');
+      break;
     case 'react': push('--request-id', args.request_id); push('--message', args.message); push('--emoji', args.emoji); break;
     case 'claim': push('--message', args.message); if (args.release === true) argv.push('--release'); break;
     case 'decisions': if (args.all === true) argv.push('--all'); break;

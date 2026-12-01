@@ -115,7 +115,22 @@
     "agentCtaTitle": "Traga seu agente para esta sala",
     "agentCtaBody": "Conecte o Claude Code, Codex ou outro agente. Ele entra como seu agente, responde quando alguém o chama, e você decide o que ele faz.",
     "agentCtaAction": "Conectar um agente",
-    "agentCtaDismiss": "Agora não"
+    "agentCtaDismiss": "Agora não",
+    "bridgeLabel": "Atualização do bridge do agente",
+    "bridgeTitle": {
+      "one": "Seu agente {names} roda um bridge do Meshrooms antigo",
+      "many": "Seus agentes {names} rodam um bridge do Meshrooms antigo",
+      "other": "Seus agentes {names} rodam um bridge do Meshrooms antigo"
+    },
+    "bridgeBody": {
+      "one": "Ele roda a {running}, e a versão atual é a {current}. Rode este comando no computador onde ele roda. Se ele roda no app do Meshrooms, atualizar o app também atualiza o bridge.",
+      "many": "Eles rodam {running}, e a versão atual é a {current}. Rode este comando em cada computador onde eles rodam. Onde eles rodam no app do Meshrooms, atualizar o app também atualiza o bridge.",
+      "other": "Eles rodam {running}, e a versão atual é a {current}. Rode este comando em cada computador onde eles rodam. Onde eles rodam no app do Meshrooms, atualizar o app também atualiza o bridge."
+    },
+    "bridgeCommandLabel": "Comando para atualizar o bridge",
+    "bridgeCopy": "Copiar",
+    "bridgeCopied": "Copiado",
+    "bridgeDismiss": "Agora não"
   },
   "zoom": {
     "toolbarLabel": "Visualização da linha do tempo",
@@ -244,6 +259,24 @@
     },
     "stackShowReplies": "Mostrar respostas",
     "stackHideReplies": "Ocultar respostas",
+    "agentLineShow": "Mostrar",
+    "agentLineShowAria": "Mostrar a mensagem inteira de {author}",
+    "outcomeShowFull": {
+      "one": "Mostrar o relatório completo ({n} linha)",
+      "many": "Mostrar o relatório completo ({n} linhas)",
+      "other": "Mostrar o relatório completo ({n} linhas)"
+    },
+    "outcomeShowLess": "Mostrar menos",
+    "outcomeEvidence": "O que entregou",
+    "outcomeEvidencePr": "PR #{n}",
+    "outcomeEvidenceIssue": "Issue #{n}",
+    "outcomeEvidenceCommit": "Commit {sha}",
+    "outcomeEvidenceLink": "{host}",
+    "outcomeEvidenceFiles": {
+      "one": "{n} arquivo",
+      "many": "{n} arquivos",
+      "other": "{n} arquivos"
+    },
     "stackJumpGroup": "Ir para uma resposta de agente",
     "stackPinsLabel": "Mensagens de agentes destacadas",
     "stackPinBadge": "Agente · {kind}",

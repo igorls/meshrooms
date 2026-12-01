@@ -189,7 +189,8 @@ test('listen and status follow the floor the host sets while the runner is up, e
   let floor: 'humans-first' | 'open' = 'humans-first', closed = false, omit = false;
   const profiles: unknown[] = [];
   (r.agent as unknown as { command: (action: string, payload: unknown) => Promise<unknown> }).command = async (action, payload) => {
-    if (action === 'profile') profiles.push(payload);
+    // The runner's own bridge report (bridgeToReport) is not what this test is about.
+    if (action === 'profile' && !(payload && typeof payload === 'object' && 'bridge' in payload)) profiles.push(payload);
     if (action !== 'status') return {};
     if (closed) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
     return { roomId, memberId: wren, ownerId: alex, epoch: 'one', members: members.members, devices: [], ...(omit ? {} : { settings: { floor, agentAssignmentsWake: false, guestAgentApproval: true } }) };

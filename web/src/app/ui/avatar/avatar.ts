@@ -4,6 +4,20 @@ import type { AvatarSize, MemberView } from './avatar.model';
 
 export type { AvatarSize, MemberPresenceState, MemberRole, MemberView } from './avatar.model';
 
+/**
+ * An agent's monogram: the initials of its first two words ("Build Helper" → "BH"), or the first two letters of a
+ * one-word name ("Nova" → "No"). Rooms often hold several agents named after the same model, and one letter could not
+ * tell them apart.
+ */
+export function avatarMonogram(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = words.at(0) ?? '';
+  const second = words.at(1) ?? '';
+  if (!first) return '?';
+  if (second) return `${first.charAt(0)}${second.charAt(0)}`.toUpperCase();
+  return `${first.charAt(0).toUpperCase()}${first.charAt(1).toLowerCase()}`;
+}
+
 @Component({
   selector: 'mr-avatar',
   templateUrl: './avatar.html',
@@ -29,9 +43,10 @@ export class Avatar {
 
   protected readonly imageSrc = computed(() => (this.loadFailed() ? null : this.rawUrl()));
 
+  /** One letter for a person; a two-letter monogram for an agent (avatarMonogram), so agents that share an initial differ. */
   protected readonly initial = computed(() => {
-    const trimmed = this.member().name.trim();
-    return trimmed ? trimmed.slice(0, 1).toUpperCase() : '?';
+    const m = this.member();
+    return m.role === 'agent' ? avatarMonogram(m.name) : m.name.trim().slice(0, 1).toUpperCase() || '?';
   });
 
   protected readonly hostClass = computed(() => {

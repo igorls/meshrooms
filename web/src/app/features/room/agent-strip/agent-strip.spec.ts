@@ -150,23 +150,56 @@ describe('mr-agent-strip', () => {
     expect(host.meshClicks).toBe(1);
   });
 
-  it('caps avatar stack at 5 visible faces plus overflow summary and toggles zoom switch', async () => {
+  it('groups agents beside the person who runs them, shows three per person plus a count, and toggles zoom switch', async () => {
     const fixture = await setup();
     const host = fixture.componentInstance;
-    const seven = Array.from({ length: 7 }, (_, i) => makeAgent(`a-${String(i + 1)}`, `Bot ${String(i + 1)}`));
-    host.agents.set(seven);
-    host.members.set(seven);
+    const mine = Array.from({ length: 5 }, (_, i) => makeAgent(`a-${String(i + 1)}`, `Bot ${String(i + 1)}`));
+    const theirs = makeAgent('a-9', 'Nova', 'm-igor');
+    host.agents.set([...mine, theirs]);
+    host.members.set([{ id: 'm-you', name: 'Alice', role: 'human' }, { id: 'm-igor', name: 'Igor', role: 'human' }, ...mine, theirs]);
     await fixture.whenStable();
 
-    const faces = fixture.nativeElement.querySelectorAll('mr-avatar-stack mr-avatar');
-    expect(faces.length).toBe(5);
-    expect(fixture.nativeElement.querySelector('mr-avatar-stack')?.textContent).toContain('+2');
+    const clusters = [...fixture.nativeElement.querySelectorAll('.mr-agent-strip__cluster')] as HTMLElement[];
+    expect(clusters.map(c => c.getAttribute('title'))).toEqual(['Alice', 'Igor']);
+    // Three of Alice's five agents, then "+2"; Nova alone beside Igor.
+    expect(clusters[0]!.querySelectorAll('.mr-agent-strip__face').length).toBe(3);
+    expect(clusters[0]!.querySelector('.mr-agent-strip__more')?.textContent).toContain('+2');
+    expect(clusters[1]!.querySelectorAll('.mr-agent-strip__face').length).toBe(1);
+    // Agents carry two-letter monograms: Bot 1 and Bot 2 no longer both read "B".
+    const initials = [...clusters[0]!.querySelectorAll('.mr-agent-strip__face .mr-avatar__initial')].map(e => e.getAttribute('data-initial'));
+    expect(initials).toEqual(['B1', 'B2', 'B3']);
+    expect(clusters[1]!.querySelector('.mr-avatar__initial[data-initial]:not(.mr-agent-strip__operator *)')).toBeTruthy();
 
     const zoomButtons = fixture.nativeElement.querySelectorAll('mr-zoom-switch button');
     expect(zoomButtons.length).toBe(2);
     (zoomButtons[1] as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(host.zoom()).toBe('full');
+  });
+
+  it('says an idle agent waits on the person it asked, or is done, from its last message', async () => {
+    const fixture = await setup();
+    const host = fixture.componentInstance;
+    const now = Date.now();
+    const asker = makeAgent('a-1', 'Ada');
+    const finisher = makeAgent('a-2', 'Robin');
+    host.agents.set([asker, finisher]);
+    host.members.set([{ id: 'm-you', name: 'Alice', role: 'human' }, { id: 'm-igor', name: 'Igor', role: 'human' }, asker, finisher]);
+    host.devices.set([makeDevice('d-1', 'a-1', 'agent-1'), makeDevice('d-2', 'a-2', 'agent-2')]);
+    host.connected.set(['d-1', 'd-2']);
+    host.activity.set({
+      'd-1': { state: 'idle', since: now - 120_000, heartbeat: now, receivedAt: now },
+      'd-2': { state: 'idle', since: now - 120_000, heartbeat: now, receivedAt: now },
+    });
+    host.messages.set([
+      { id: 'q', memberId: 'a-1', at: now - 10_000, surface: 'needs-human', replyToMemberId: 'm-igor' },
+      { id: 'r', memberId: 'a-2', at: now - 5_000, surface: 'outcome', replyToMemberId: 'm-you' },
+    ]);
+    await fixture.whenStable();
+
+    const titles = [...fixture.nativeElement.querySelectorAll('.mr-agent-strip__face')].map(e => (e as HTMLElement).title);
+    expect(titles.find(t => t.startsWith('Ada'))).toContain('Waiting on Igor');
+    expect(titles.find(t => t.startsWith('Robin'))).toContain('Done');
   });
 
   it('stays rendered as compact single-row bar when compact is enabled', async () => {

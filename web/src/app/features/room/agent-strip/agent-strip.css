@@ -61,6 +61,81 @@
   color: var(--color-text);
 }
 
+/* Each person with their agents, as the Mesh draws them: the person, a short line, then the agents they run. */
+.mr-agent-strip__clusters {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.mr-agent-strip__cluster {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.mr-agent-strip__agents {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mr-agent-strip__face {
+  position: relative;
+  display: inline-flex;
+}
+
+.mr-agent-strip__face.is-offline mr-avatar {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+.mr-agent-strip__dot {
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  border: 2px solid var(--color-surface);
+}
+
+/* Phone: a person and how many agents they run, as a small badge on the avatar's edge. */
+.mr-agent-strip__count {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 16px;
+  block-size: 16px;
+  margin-inline-start: -6px;
+  padding-inline: 3px;
+  border: 2px solid var(--color-surface);
+  border-radius: var(--radius-pill);
+  background: var(--color-agent-soft);
+  color: var(--color-agent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mr-agent-strip__link {
+  inline-size: var(--space-2);
+  block-size: 1px;
+  background: var(--color-border-control);
+}
+
+.mr-agent-strip__more {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 26px;
+  block-size: 22px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-soft);
+  color: var(--color-text-subtle);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
 .mr-agent-strip__summary {
   min-inline-size: 0;
   overflow: hidden;

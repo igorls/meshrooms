@@ -62,6 +62,7 @@ import { LocalAgents, type LocalAgentFocusRequest } from './local-agents/local-a
 import { NeedsYou } from './needs-you/needs-you';
 import {
   AgentCta,
+  BridgeNotice,
   ExpiryNotice,
   JoinRequests,
   PauseBanner,
@@ -84,6 +85,7 @@ import { RecentRooms } from '../rooms-home/rooms-home';
     ExpiryNotice,
     PauseBanner,
     AgentCta,
+    BridgeNotice,
     JoinRequests,
     AgentStrip,
     NeedsYou,
@@ -348,14 +350,18 @@ export class RoomPage implements LeaveRoomCheck {
     })
   );
 
-  protected readonly messageSummaries = computed<
-    readonly { readonly id: string; readonly memberId: string; readonly at: number }[]
-  >(() => {
-    const out: { readonly id: string; readonly memberId: string; readonly at: number }[] = [];
+  protected readonly messageSummaries = computed<readonly (AgentMessageSummary & { readonly at: number })[]>(() => {
+    const out: (AgentMessageSummary & { readonly at: number })[] = [];
     for (const k of this.timelineStore.keys()) {
       const row = this.timelineStore.maybeRow(k)?.();
       if (row?.kind === 'message') {
-        out.push({ id: row.id, memberId: row.memberId, at: row.at });
+        out.push({
+          id: row.id,
+          memberId: row.memberId,
+          at: row.at,
+          ...(row.surface ? { surface: row.surface } : {}),
+          replyToMemberId: row.replyTo?.authorMemberId ?? null,
+        });
       }
     }
     return out;
@@ -802,6 +808,9 @@ export class RoomPage implements LeaveRoomCheck {
     try {
       await this.rooms.ensureStarted();
       if (this.activeBootToken !== bootToken) return;
+      // The service's current agent bridge (the outdated-bridge notice, the agent invite): asked here too, since a room
+      // is often opened without the rooms home; never in the room's way.
+      if (!this.rooms.health()) void this.rooms.refreshHealth().catch(() => undefined);
 
       const info = await this.plane.roomInfo(roomId);
       if (this.activeBootToken !== bootToken) return;

@@ -12,7 +12,8 @@ import { FilesStore } from '../../../state/room/files-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
-import { Conversation, MessageRow, OutcomeCard, ResponseStackRow, ThreadPill } from './conversation';
+import { Conversation, MessageRow, ResponseStackRow, ThreadPill } from './conversation';
+import { OutcomeCard } from './outcome-card';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
 

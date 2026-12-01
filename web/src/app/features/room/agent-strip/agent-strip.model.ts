@@ -18,4 +18,8 @@ export interface AgentMessageSummary {
   readonly id: string;
   readonly memberId: string;
   readonly at?: number;
+  /** Its work-thread surface: 'outcome' (a result) or 'needs-human' (a question for a person), if marked. */
+  readonly surface?: string;
+  /** The author of the message it replies to: whom a needs-human question waits on. */
+  readonly replyToMemberId?: string | null;
 }

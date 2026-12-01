@@ -28,7 +28,8 @@
  *   GET    /api/local/health
  *   GET    /api/local/rooms                               rooms with title, state, members and presence, unread counts
  *   POST   /api/local/rooms {title, name, invite?, roomId?}  a new room on the default room service, hosted by the person device
- *   GET    /api/local/service                             where a new room is made, and whether it needs an invite code
+ *   GET    /api/local/service                             where a new room is made, whether it needs an invite code,
+ *                                                         and the agent bridge that service names as current
  *   GET    /api/local/rooms/:id/messages?after=&limit=    oldest first; reading moves the room's read cursor
  *   GET    /api/local/rooms/:id/view?before=&limit=       the room as the page shows it (person.ts roomView)
  *   POST   /api/local/rooms/:id/send {text, replyTo?, requestId?, attachments?: [{sha256, name}]}
@@ -65,6 +66,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, replaceFile } from './browser-agent';
+import { isVersion } from '../src/browser/versions';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
 import { sniff } from '../src/attachments';
@@ -558,9 +560,11 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     try {
       const response = await fetch(`${origin}/api/lobby/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
       const bytes = await capped(response.headers.get('content-length'), response.body, 4_096);
-      const health = bytes ? JSON.parse(Buffer.from(bytes).toString('utf8')) as { inviteRequired?: unknown } : undefined;
+      const health = bytes ? JSON.parse(Buffer.from(bytes).toString('utf8')) as { inviteRequired?: unknown; currentAgentVersion?: unknown } : undefined;
       const admission = health?.inviteRequired === true && personIdentity(home) ? await personAgent(crypto.randomUUID(), home, origin, { mkdir: false }).command('creation-status') : undefined;
-      return { origin, ...(health?.inviteRequired === true && !admission?.admitted ? { inviteRequired: true } : {}) };
+      // The bridge it tells agents to run: the page's outdated-bridge notice for the person's own agents.
+      return { origin, ...(health?.inviteRequired === true && !admission?.admitted ? { inviteRequired: true } : {}),
+        ...(isVersion(health?.currentAgentVersion) ? { currentAgentVersion: health.currentAgentVersion } : {}) };
     } catch { return { origin }; }
   }
   /**

@@ -1,0 +1,86 @@
+:host {
+  display: block;
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  padding-inline: var(--space-3);
+}
+
+/* One quiet line: the avatar sits in the message rows' avatar column, so folded and whole messages share a left edge. */
+.mr-agent-line {
+  display: grid;
+  grid-template-columns: var(--space-8) minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+}
+
+.mr-agent-line__avatar {
+  justify-self: center;
+}
+
+.mr-agent-line__text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.mr-agent-line__author {
+  flex-shrink: 0;
+  color: var(--color-text-subtle);
+  font-weight: 600;
+}
+
+.mr-agent-line__for {
+  flex-shrink: 0;
+}
+
+.mr-agent-line__snippet {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-muted);
+}
+
+.mr-agent-line__time {
+  font-size: var(--text-meta);
+}
+
+.mr-agent-line__show {
+  position: relative;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--color-accent-ink);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-agent-line__show:hover {
+  background: var(--color-accent-tint);
+}
+
+@media (pointer: coarse) {
+  .mr-agent-line__show::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((var(--target-min) - 100%) / -2));
+  }
+}
+
+/* Phone: the operator and the time give way to the sentence. */
+@container room-pane (max-width: 600px) {
+  .mr-agent-line__for,
+  .mr-agent-line__time {
+    display: none;
+  }
+
+  .mr-agent-line {
+    grid-template-columns: var(--space-8) minmax(0, 1fr) auto;
+  }
+}

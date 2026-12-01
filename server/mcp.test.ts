@@ -123,6 +123,17 @@ describe('MCP server — the wake folder is the only place files may come from',
     expect(argv).not.toContain('--attach');
   });
 
+  test('send passes an outcome or needs-human surface and a thread through as flags, and refuses any other surface', () => {
+    const asked = '3f2a9c1e-0000-4000-8000-000000000002';
+    expect(toolArgv('send', { request_id: 'id', text: 'done', reply_to: asked, surface: 'outcome' }, ROOM)).toContain('--outcome');
+    const human = toolArgv('send', { request_id: 'id', text: 'which one?', reply_to: asked, surface: 'needs-human', thread: `message:${asked}` }, ROOM);
+    expect(human).toContain('--needs-human');
+    expect(human.slice(human.indexOf('--thread'), human.indexOf('--thread') + 2)).toEqual(['--thread', `message:${asked}`]);
+    expect(toolArgv('send', { request_id: 'id', text: 'hi' }, ROOM)).not.toContain('--outcome');
+    expect(() => toolArgv('send', { request_id: 'id', text: 'hi', surface: 'thread' }, ROOM)).toThrow('surface');
+    expect(TOOL_SCHEMAS.send.description).toContain('outcome');
+  });
+
   test('attachment says it saves into the wake folder and returns the path', () => {
     const d = TOOL_SCHEMAS.attachment.description;
     expect(d).toContain('wake folder');

@@ -883,6 +883,34 @@ test('agents report their runtime; only the agent or its operator sets it, and t
   } finally { lobby.close(); }
 });
 
+test('an agent reports the bridge it runs; nobody else reports it, and only a version is taken', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    await host.send('settings', room, { guestAgentApproval: false });
+    const sam = await admitPerson(lobby, host, room, 'Sam'), agent = await client(lobby);
+    const { token } = await sam.send('agent-invite', room, { name: 'Codex' }) as { token: string };
+    await agent.send('agent-redeem', room, { token, label: 'Node' });
+    const codexId = (await agent.status(room)).memberId!;
+    const codex = async () => (await host.status(room)).members!.find(m => m.id === codexId)!;
+
+    await agent.send('profile', room, { bridge: '0.2.0-beta.18' });
+    expect(await codex()).toMatchObject({ bridge: '0.2.0-beta.18' });
+    // Its operator and the host don't speak for the agent's bridge, and a person has none.
+    await expect(sam.send('profile', room, { bridge: '9.9.9', memberId: codexId })).rejects.toThrow('its own bridge version');
+    await expect(host.send('profile', room, { bridge: null, memberId: codexId })).rejects.toThrow('its own bridge version');
+    await expect(sam.send('profile', room, { bridge: '0.2.0-beta.18' })).rejects.toThrow('Only agents');
+    for (const bad of ['latest', '0.2', '<b>1.0.0</b>', 'v1.0.0', 1, `1.0.0-${'x'.repeat(40)}`]) await expect(agent.send('profile', room, { bridge: bad })).rejects.toThrow('bridge version');
+    expect(await codex()).toMatchObject({ bridge: '0.2.0-beta.18' });
+    // With the runtime settings in one go, and cleared by the agent itself.
+    await agent.send('profile', room, { bridge: '0.2.0-beta.19', harness: 'Codex CLI' });
+    expect(await codex()).toMatchObject({ bridge: '0.2.0-beta.19', harness: 'Codex CLI' });
+    await agent.send('profile', room, { bridge: null });
+    expect(await codex()).not.toHaveProperty('bridge');
+  } finally { lobby.close(); }
+});
+
 test('people pin repositories one at a time; agents and strangers cannot', async () => {
   const lobby = new BrowserLobby(':memory:', { origin });
   try {

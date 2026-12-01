@@ -202,6 +202,12 @@ export const DAEMON_TIMING = {
   restartBaseMs: 2_000, restartMaxMs: 5 * 60_000,
   /** The room service must say this long that the agent is no longer in the room before the daemon lets the room go. */
   removedGraceMs: 60_000,
+  /**
+   * A room missing this long from what the daemon reads (its folder deleted, its agent folder out of the registry) is let
+   * go and its processes stopped. A read that fails for a moment (a file locked by a scan, a drive waking up) makes every
+   * room look missing at once: they are only left unsupervised until they show again, never stopped for it.
+   */
+  missingGraceMs: 60_000,
 };
 export type DaemonTiming = typeof DAEMON_TIMING;
 /** How long to wait before starting a process again after `failures` failures in a row. */
@@ -228,6 +234,8 @@ export type RoomLook = {
   binding?: Omit<Binding, 'config'>;
 };
 export type RepairOutcome = { outcome: string; pid?: number };
+/** What became of a process of a room the daemon let go: stopped, none was running, or one it couldn't prove was the room's. */
+export type Released = 'stopped' | 'none' | 'unconfirmed';
 /** Thrown by a start that found, under its lock, that the room no longer wants the process (stopped or closed meanwhile). */
 export class StartSkipped extends Error {}
 /** What the supervisor needs from the world; agent-cli.ts wires the real files and processes, tests wire fakes. */
@@ -240,6 +248,12 @@ export type SupervisorDeps = {
   repairRunner(room: RoomRef, broken: boolean, onStart: (handle: Handle) => void): Promise<RepairOutcome>;
   /** Stops the room's runner (only one its command line proves), under the runner lock. */
   stopRunner(room: RoomRef): Promise<boolean>;
+  /**
+   * Stops what the daemon ran for a room it no longer supervises (its folder is gone, or its agent folder left the
+   * registry): the runner and the watcher it knew, each only once proved to be that room's. Left alone, they ran on
+   * with nothing looking after them, for good: a runner polling a room service no agent folder names any more.
+   */
+  release(room: RoomRef, known: { runnerPid?: number; watcher?: { pid: number; handle?: Handle } }): Promise<{ runner: Released; watcher: Released }>;
   /** Records that the room was let go (retired.json), tied to the room.json it was let go with. */
   retire(room: RoomRef, record: { state: 'closed' | 'removed'; reason: string; stamp: string }): void;
   /** Migrates a watch.json from before `enabled` once (migrateLegacyBinding, under the watch lock). */
@@ -275,7 +289,9 @@ type Proc = {
   restartDue?: boolean;
 };
 type Supervised = { ref: RoomRef; state: RoomState; reason?: string; dropStamp?: string; since: number; lastFull: number; runner: Proc; watcher: Proc;
-  wakes: DaemonRoom['watcher']['wakes'] };
+  wakes: DaemonRoom['watcher']['wakes'];
+  /** Since when it has been missing from what the daemon reads (see missingGraceMs); not supervised meanwhile. */
+  missingSince?: number };
 export type ProcStatus = { pid: number | null; restarts: number; lastRestartAt: string | null; lastExit: { at: string; code: number | null; signal?: string | null; ranSeconds?: number } | null;
   nextStartAt: string | null; log: string };
 /** One room as `daemon status` reports it. */
@@ -329,6 +345,27 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     // A closed room's runner has stopped by itself; a removed agent's runner would poll a room that won't have it forever.
     if (state === 'removed' && !await deps.stopRunner(room.ref)) say(room, "the runner couldn't be confirmed and stopped; it is left as it is");
     forget(room.runner);
+  }
+
+  /**
+   * A room it no longer supervises: the runner and watcher it knew there are stopped (deps.release proves each is the
+   * room's). One it let go already (closed, removed) or that `stop` stopped has nothing of the daemon's left running.
+   */
+  async function release(room: Supervised) {
+    if (room.state === 'closed' || room.state === 'removed' || room.state === 'stopped') return;
+    // A process it held that has exited is nobody's to stop: its pid may be another program's by now.
+    const live = (p: Proc) => p.handle ? (p.handle.exit ? undefined : p.handle.pid) : p.pid;
+    const runnerPid = live(room.runner), watcherPid = live(room.watcher);
+    const watcherHandle = room.watcher.handle && !room.watcher.handle.exit ? room.watcher.handle : undefined;
+    try {
+      const done = await deps.release(room.ref, { ...(runnerPid !== undefined ? { runnerPid } : {}),
+        ...(watcherPid !== undefined ? { watcher: { pid: watcherPid, ...(watcherHandle ? { handle: watcherHandle } : {}) } } : {}) });
+      if (done.runner === 'stopped') say(room, 'stopped its runner');
+      if (done.watcher === 'stopped') say(room, 'stopped its watcher');
+      for (const what of ['runner', 'watcher'] as const) {
+        if (done[what] === 'unconfirmed') say(room, `its ${what} couldn't be confirmed as the room's and stopped; it is left as it is`);
+      }
+    } catch (error) { say(room, `couldn't stop what ran for it: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
   async function runner(room: Supervised, look: RoomLook, now: number, lookup: () => boolean) {
@@ -455,9 +492,20 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
         const key = foldKey(ref.dir);
         if (seen.has(key)) continue;
         seen.add(key);
-        if (!rooms.has(key)) { rooms.set(key, { ref, state: 'starting', since: deps.now(), lastFull: 0, runner: proc(), watcher: proc(), wakes: 'unbound' }); log(`room ${ref.roomId}: supervising it (agent folder ${ref.home})`); }
+        const known = rooms.get(key);
+        if (!known) { rooms.set(key, { ref, state: 'starting', since: deps.now(), lastFull: 0, runner: proc(), watcher: proc(), wakes: 'unbound' }); log(`room ${ref.roomId}: supervising it (agent folder ${ref.home})`); }
+        else if (known.missingSince !== undefined) { known.missingSince = undefined; say(known, 'its folder is back: supervising it again'); }
       }
-      for (const [key, room] of rooms) if (!seen.has(key)) { rooms.delete(key); say(room, 'its folder or agent folder is gone: no longer supervised'); }
+      for (const [key, room] of [...rooms]) {
+        if (seen.has(key)) continue;
+        const now = deps.now();
+        if (room.missingSince === undefined) { room.missingSince = now; say(room, 'its folder or agent folder is missing: not supervised while it is'); }
+        if (now - room.missingSince < timing.missingGraceMs) continue;
+        rooms.delete(key);
+        say(room, 'its folder or agent folder is gone: no longer supervised');
+        await release(room);
+        deps.heartbeat(status());
+      }
       // What it looks after is known now: say so before the first room's checks, which can take seconds (starting a
       // runner, looking up processes on Windows). Until then the record named no folders, so a command run meanwhile
       // didn't defer to this daemon for a room it was about to look after.
@@ -465,7 +513,7 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
       let lookups = timing.lookupsPerTick;
       const lookup = () => lookups-- > 0;
       // The room checked longest ago goes first, so a slow tick still comes round to every room.
-      for (const room of [...rooms.values()].sort((a, b) => a.lastFull - b.lastFull)) {
+      for (const room of [...rooms.values()].filter(r => r.missingSince === undefined).sort((a, b) => a.lastFull - b.lastFull)) {
         try { await supervise(room, lookup); } catch (error) { say(room, error instanceof Error ? error.message : String(error)); }
         try { deps.rotateLogs(room.ref); } catch { /* Logs never stop supervision. */ }
         deps.heartbeat(status());

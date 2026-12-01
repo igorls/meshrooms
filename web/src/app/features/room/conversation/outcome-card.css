@@ -132,3 +132,75 @@
     transition: none;
   }
 }
+
+/* What the outcome produced: its PRs, issues and commits first, as chips a reader scans before the report. */
+.mr-outcome-card__evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mr-outcome-card__chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: 26px;
+  padding-inline: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-outcome-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-outcome-ink);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    border-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-outcome-card__chip.is-link {
+  color: var(--color-text-subtle);
+  font-weight: 500;
+}
+
+.mr-outcome-card__chip:hover {
+  background: var(--color-outcome-bg);
+}
+
+.mr-outcome-card__more {
+  position: relative;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-block: var(--space-1);
+  padding-inline: 0;
+  color: var(--color-accent-ink);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-outcome-card__more:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .mr-outcome-card__chip::after,
+  .mr-outcome-card__more::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-outcome-card__chip {
+    transition: none;
+  }
+}

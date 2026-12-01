@@ -1,0 +1,20 @@
+@if (shown()) {
+  <section class="mr-bridge-notice mr-card" [attr.aria-label]="text().notices.bridgeLabel" data-bridge-notice>
+    <div class="mr-bridge-notice__copy">
+      <strong class="mr-bridge-notice__title">{{ title() }}</strong>
+      <p class="mr-bridge-notice__body mr-muted">{{ body() }}</p>
+      <mr-copy-field
+        class="mr-bridge-notice__command"
+        [value]="command()"
+        [label]="text().notices.bridgeCommandLabel"
+        [copyLabel]="text().notices.bridgeCopy"
+        [copiedLabel]="text().notices.bridgeCopied"
+      />
+    </div>
+    <div class="mr-bridge-notice__actions">
+      <button mrButton variant="text" size="compact" type="button" (click)="dismiss()">
+        {{ text().notices.bridgeDismiss }}
+      </button>
+    </div>
+  </section>
+}

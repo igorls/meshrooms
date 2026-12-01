@@ -409,6 +409,10 @@ export function watchPrompt(o: { roomId: string; launcher: string; harness: Harn
       : []),
     '3. Reply to each addressed message you answer:',
     ...reply,
+    // Results read as cards and open questions land in the person's Needs you (docs/flows/work-threads.md).
+    hermes
+      ? '   When the reply is the result of work you were asked for, also pass "surface": "outcome"; when you need a person to answer before you can go on, pass "surface": "needs-human". Otherwise leave surface out.'
+      : '   When the reply is the result of work you were asked for, add --outcome; when you need a person to answer before you can go on, add --needs-human. Otherwise add neither.',
     ...(o.replies?.length ? [`   For the reply to one of these messages, use its own request id, so a reply sent before is never sent twice: ${o.replies.map(r => `${r.message} -> ${r.requestId}`).join(', ')}.`,
       `   For anything else, a new request id from this list: ${o.requestIds.join(', ')}.`]
       : [`   Use a new request id from this list for each message: ${o.requestIds.join(', ')}.`]),

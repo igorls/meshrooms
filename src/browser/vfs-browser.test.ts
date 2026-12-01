@@ -97,6 +97,16 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4_000): Promise<voi
   }
 }
 
+/**
+ * A remote write lands as separate records: the create TreeOp, then its DocOps, then the Commit. A
+ * remote `doc-created` event and `listDocs()` already show the doc after the first one, while its text
+ * is still empty. This turns true once `engine` holds `nodeId` at the writer's `rev`, so every DocOp
+ * of that write has been applied.
+ */
+function docAtRev(engine: VfsRoomEngine | undefined, nodeId: string, rev: string): boolean {
+  return engine?.listDocs().some(d => d.nodeId === nodeId && d.rev === rev) ?? false;
+}
+
 const cleanups: Array<() => Promise<void> | void> = [];
 beforeEach(() => {
   fakeStorage.records.clear();
@@ -433,14 +443,18 @@ describe('2-peer BrowserPeers <-> BrowserVfsSession live sync', () => {
 
     // Host writes a document -> Peer receives remote doc-created and reads identical text.
     const created = await hostVfs.write('notes/spec.md', 'hello from host\n');
-    await waitFor(() => peerEvents.some(e => e.kind === 'doc-created' && e.source === 'remote'));
+    await waitFor(() =>
+      peerEvents.some(e => e.kind === 'doc-created' && e.source === 'remote')
+      && docAtRev(peerPeers.vfs(), created.nodeId, created.rev));
     const peerRead = await peerVfs.read('notes/spec.md');
     expect(peerRead.text).toBe('hello from host\n');
     expect(peerRead.nodeId).toBe(created.nodeId);
 
     // Peer edits the document -> Host receives remote doc-updated and converges.
-    await peerVfs.write('notes/spec.md', 'hello from host\nedited by peer\n', { baseRev: peerRead.rev });
-    await waitFor(() => hostEvents.some(e => e.kind === 'doc-updated' && e.source === 'remote'));
+    const edited = await peerVfs.write('notes/spec.md', 'hello from host\nedited by peer\n', { baseRev: peerRead.rev });
+    await waitFor(() =>
+      hostEvents.some(e => e.kind === 'doc-updated' && e.source === 'remote')
+      && docAtRev(hostPeers.vfs(), created.nodeId, edited.rev));
     expect((await hostVfs.read('notes/spec.md')).text).toBe('hello from host\nedited by peer\n');
 
     // Clean close detaches engines and marks sessions unavailable.
@@ -843,11 +857,12 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       store: new MemoryVfsStore(),
     });
     await waitFor(() => hostVfs.state().status === 'ready');
-    await hostVfs.write('lazy/doc.md', 'arrived lazily');
+    const lazyDoc = await hostVfs.write('lazy/doc.md', 'arrived lazily');
 
     await waitFor(() => peerVfs.state().status === 'ready');
     expect(peerStoreOpens).toBe(1);
-    await waitFor(() => (peerPeers.vfs()?.listDocs().length ?? 0) === 1);
+    await waitFor(() => docAtRev(peerPeers.vfs(), lazyDoc.nodeId, lazyDoc.rev));
+    expect(peerPeers.vfs().listDocs()).toHaveLength(1);
     expect((await peerVfs.read('lazy/doc.md')).text).toBe('arrived lazily');
   });
 
@@ -971,7 +986,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     });
 
     peerPeers.setVfsEngine(peerEngine, { manageEpochs: false });
-    await waitFor(() => peerEngine.keyring.activeEpoch === 1 && peerEngine.listDocs().length === 1);
+    await waitFor(() => peerEngine.keyring.activeEpoch === 1 && docAtRev(peerEngine, created.nodeId, created.rev));
+    expect(peerEngine.listDocs()).toHaveLength(1);
     expect((await peerEngine.readDoc('notes/keyed.md')).text).toBe('ordered after key');
     await waitFor(() => ackedCursors.includes(1) && peerPeers.relaySeen.seen(hostDev.id, 'env-1'));
 
@@ -1115,8 +1131,11 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
 
     // Roster2 arrives with peerDev revoked -> host activates eagerly and rotates Epoch 1 -> Epoch 2!
     await hostPeers.update(baseStatus(roster2));
-    await waitFor(() => hostPeers.vfs()?.keyring.activeEpoch === 2);
+    // The keyring moves to Epoch 2 before rotateEpoch persists it and emits `epoch-updated`, and only that
+    // event moves the session's state, so wait on the session rather than on the keyring.
+    await waitFor(() => vfsB.state().epoch === 2);
     expect(vfsB.state()).toEqual({ status: 'ready', epoch: 2 });
+    expect(hostPeers.vfs()?.keyring.activeEpoch).toBe(2);
   });
 
   test('R2-Finding 3: roster changing mid-ensureVfsEpochAndGrants aborts stale broadcast and re-runs against fresh roster', async () => {
@@ -1691,8 +1710,11 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
 
     // 3. Clicking Documents later (user activate) mints Epoch 1 cleanly!
     await vfs.activate({ reason: 'user' });
-    await waitFor(() => hostPeers.vfs().keyring.activeEpoch === 1);
+    // As with rotation, the keyring holds Epoch 1 before bootstrapEpoch1 persists it and emits
+    // `epoch-updated`, so wait on the session's state.
+    await waitFor(() => vfs.state().epoch === 1);
     expect(vfs.state()).toEqual({ status: 'ready', epoch: 1 });
+    expect(hostPeers.vfs().keyring.activeEpoch).toBe(1);
   });
 
   test('R4-1: revocation-woken host promotes allowBootstrapEpoch1 when authorized guest sends vfs-have and delivers grants', async () => {

@@ -86,26 +86,32 @@
           <mr-history-anchor [row]="r" (loadOlder)="onLoadOlder()" />
         }
         @case ('message') {
-          @if (r.surface === 'outcome' && !r.retracted) {
-            <mr-outcome-card
-              [row]="r"
-              [roomId]="roomId()"
-              [posInSet]="entry.posInSet"
-              [setSize]="messageSetSize()"
-              [members]="members()"
-              [participants]="participants()"
-              [viewerId]="viewerId()"
-              [admitted]="admitted()"
-              [busy]="busy()"
-              [highlighted]="highlightKey() === r.key"
-              [highlightQuery]="findQuery()"
-              [connectedCount]="connectedCount()"
-              [files]="files()"
-              [evicted]="evictedShas()"
-              (openThread)="openThreadRequested.emit($event)"
-              (react)="onReact($event)"
-              (fetchFile)="onFetchFile($event)"
-            />
+          @if (folded(r)) {
+            @defer (on immediate) {
+              <mr-agent-line [row]="r" [viewerId]="viewerId()" (expand)="unfold($event)" />
+            }
+          } @else if (r.surface === 'outcome' && !r.retracted) {
+            @defer (on immediate) {
+              <mr-outcome-card
+                [row]="r"
+                [roomId]="roomId()"
+                [posInSet]="entry.posInSet"
+                [setSize]="messageSetSize()"
+                [members]="members()"
+                [participants]="participants()"
+                [viewerId]="viewerId()"
+                [admitted]="admitted()"
+                [busy]="busy()"
+                [highlighted]="highlightKey() === r.key"
+                [highlightQuery]="findQuery()"
+                [connectedCount]="connectedCount()"
+                [files]="files()"
+                [evicted]="evictedShas()"
+                (openThread)="openThreadRequested.emit($event)"
+                (react)="onReact($event)"
+                (fetchFile)="onFetchFile($event)"
+              />
+            }
           } @else {
             <article
               mrMessageRow

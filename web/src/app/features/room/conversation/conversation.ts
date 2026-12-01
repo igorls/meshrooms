@@ -28,7 +28,6 @@ import { FindBar } from './find-bar';
 import { HistoryAnchor } from './history-anchor';
 import { HistoryNoteRow } from './history-note';
 import { MessageRow } from './message-row';
-import { OutcomeCard } from './outcome-card';
 import { RenameLineRow } from './rename-line';
 import { ResponseStackRow } from './response-stack';
 import { RoomAvatarUrls } from './room-avatar-urls';
@@ -47,7 +46,6 @@ export {
   HistoryAnchor,
   HistoryNoteRow,
   MessageRow,
-  OutcomeCard,
   RenameLineRow,
   ResponseStackRow,
   RoomAvatarUrls,

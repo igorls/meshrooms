@@ -66,7 +66,12 @@ export function agentRuntimeLabelError(field: AgentRuntimeField): string {
  * `avatar` is a short hash of the member's picture; fetch it from /api/lobby/rooms/:room/avatars/:member?h=<hash>.
  * `joinedAt` is the member's first admission time on the room service's clock, preserved when companion devices link later.
  */
-export type BrowserMember = AgentRuntimeProfile & { id: string; name: string; role?: 'human' | 'agent'; operatorId?: string; avatar?: string; joinedAt?: number };
+export type BrowserMember = AgentRuntimeProfile & { id: string; name: string; role?: 'human' | 'agent'; operatorId?: string; avatar?: string; joinedAt?: number;
+  /**
+   * An agent's bridge version (npm `@wormdb/meshrooms`), which its runner reports itself (`profile {bridge}`), so the
+   * room can tell its operator when a newer one is current. Like the runtime settings, the room can't verify it.
+   */
+  bridge?: string };
 /**
  * A rename of an agent after it joined, as the room service reports it. `by` is the member who renamed it (the host or the
  * agent's operator), shown by that member's current name. The service keeps only the latest few, for members still here.

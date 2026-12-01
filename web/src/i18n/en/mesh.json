@@ -80,14 +80,16 @@
       "agentTitleFull": "{name} · {state} · {runtime} · operated by {operator} · {wake}",
       "agentFallback": "agent",
       "formerMember": "a former member",
-      "stateWithAge": "{label} · {age}"
+      "stateWithAge": "{label} · {age}",
+      "waitingOn": "Waiting on {person}",
+      "done": "Done"
     },
     "zoom": {
       "toolbarLabel": "Conversation view",
       "groupLabel": "Conversation view",
       "focusedFull": "Humans & Outcomes",
       "focusedCompact": "Outcomes",
-      "focusedTitle": "Collapse multi-agent bursts into Response Stacks while keeping human messages, decisions, and action items visible",
+      "focusedTitle": "People, results and what needs you in full; other agent messages fold to one line",
       "fullFull": "Full stream",
       "fullCompact": "All",
       "fullTitle": "Show every agent reply and task update inline"

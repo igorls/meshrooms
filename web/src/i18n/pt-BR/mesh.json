@@ -93,14 +93,16 @@
       "agentTitleFull": "{name} · {state} · {runtime} · operado por {operator} · {wake}",
       "agentFallback": "agente",
       "formerMember": "um ex-membro",
-      "stateWithAge": "{label} · {age}"
+      "stateWithAge": "{label} · {age}",
+      "waitingOn": "Esperando {person}",
+      "done": "Concluído"
     },
     "zoom": {
       "toolbarLabel": "Visualização da conversa",
       "groupLabel": "Visualização da conversa",
       "focusedFull": "Pessoas e resultados",
       "focusedCompact": "Resultados",
-      "focusedTitle": "Recolher sequências de agentes em pilhas de resposta mantendo visíveis mensagens humanas, decisões e tarefas",
+      "focusedTitle": "Pessoas, resultados e o que precisa de você por inteiro; outras mensagens de agentes viram uma linha",
       "fullFull": "Fluxo completo",
       "fullCompact": "Tudo",
       "fullTitle": "Mostrar cada resposta de agente e atualização de tarefa na conversa"

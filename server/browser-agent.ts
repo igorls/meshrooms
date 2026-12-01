@@ -37,8 +37,9 @@ import { addRetractions, applyRetractions, isRetracted, mayRetract, opKey, retra
 import { assignmentWakes, authorWakes, claimHolder, claimRefusal, evaluateWake, heldByAnother, takenBy, mayAgentSpeak, mentionedIds, needsClaim, resolveMessageById, speakRefusal, wakes, type Claim, type Floor, type Task } from '../src/collab';
 import type { Message, Participant } from '../src/room';
 import { releaseIssueTask } from './github-issues';
-import { whileBusy } from './agent-install';
+import { BRIDGE_VERSION, checkBridgeVersion, whileBusy, type BridgeVersions } from './agent-install';
 import { awaitingDelivery, MAX_STORED_MESSAGES, windowHistory } from '../src/browser/history';
+import { validateThreadFields } from '../src/browser/work-threads';
 import {
   buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
@@ -247,6 +248,8 @@ type Identity = AgentIdentity;
 type MessageBody = {
   kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number;
   replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number;
+  /** A work thread and its surface (docs/flows/work-threads.md), checked by validateThreadFields where they are signed. */
+  threadId?: string; surface?: string;
 };
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
 type Packet = { body: MessageBody | ReceiptBody | ReactionBody | RetractBody; signature: string };
@@ -977,6 +980,8 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
     return speaks(parsed.request.replyTo) ? undefined : 'nothing in this room addressed the agent';
   }
   if (it.type !== undefined) return 'it is not a known kind';
+  if ((it.threadId !== undefined || it.surface !== undefined) && !validateThreadFields({ id: it.id, threadId: it.threadId, surface: it.surface }))
+    return 'its work thread or surface is not valid';
   if (typeof it.text !== 'string' || it.text.length > 4000 || (!it.text.trim() && !(Array.isArray(it.attachments) && it.attachments.length)))
     return 'its text is empty or longer than 4,000 characters';
   return speaks(it.replyTo, it.text) ? undefined : 'nothing in this room addressed the agent';
@@ -1075,6 +1080,23 @@ export async function applyPendingProfile(agent: BrowserAgent, log: (line: strin
     log(`could not report runtime settings (run profile again): ${message}`);
   }
   try { unlinkSync(path); } catch { /* Already gone. */ }
+}
+
+/**
+ * In an agent's room folder, under live/ (which a wake can write): the bridge version the room service names as current,
+ * which the runner asks for every BRIDGE_CHECK_MS (`{ current, at }`), and the version `listen` last told the agent of
+ * (`{ version, at }`), so a newer bridge is told once (bridgeNotice in agent-cli.ts).
+ */
+export const BRIDGE_CURRENT_FILE = 'bridge-current.json', BRIDGE_TOLD_FILE = 'bridge-told.json';
+export const BRIDGE_CHECK_MS = 6 * 3_600_000, BRIDGE_RECHECK_MS = 30 * 60_000;
+
+/**
+ * Whether an agent's runner should tell the room which bridge it runs (the member's `bridge`, see BrowserMember), so the
+ * room can show its operator when a newer one is current: when the roster doesn't say this version yet.
+ */
+export function bridgeToReport(status: Pick<RoomStatus, 'memberId' | 'members'>, version = BRIDGE_VERSION): boolean {
+  const me = status.memberId ? status.members?.find(m => m.id === status.memberId) : undefined;
+  return me?.role === 'agent' && me.bridge !== version;
 }
 
 type OutboxPeer = { channel?: { readonly readyState: string; readonly bufferedAmount: number; send(data: string): void }; sent: Map<string, number> };
@@ -1257,6 +1279,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     pause?: (ms: number) => Promise<unknown>;
     /** Without pushed status, an idle runner polls one pass in this many (default IDLE_POLL_EVERY). */
     idlePollEvery?: number;
+    /** How an agent's runner asks the room service which bridge is current (checkBridgeVersion); tests pass their own. */
+    bridgeVersions?: (origin: string) => Promise<BridgeVersions | undefined>;
     now?: () => number;
     gatherMs?: number;
     gatherDeadlineMs?: number;
@@ -1389,6 +1413,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const vfsCloseDeadlineMs = Math.max(20, options.vfsCloseDeadlineMs ?? 5_000);
   let vfsEngine: VfsRoomEngine | undefined = options.vfs;
   let ownedVfsRuntime: BridgeVfsRuntime | undefined;
+  /** The bridge version report (bridgeToReport): refused by the room service, or when to ask again after no answer. */
+  let bridgeRefused = false, bridgeRetryAt = 0, bridgeReported: string | undefined;
+  /** When the runner next asks the room service which bridge is current (BRIDGE_CURRENT_FILE). */
+  let bridgeCheckAt = 0;
   let openingVfsRuntime: Promise<void> | undefined;
   /** Stops a person device's VFS_CHANGED_FILE marks (set while its runtime is open). */
   let unwatchVfsChanges: (() => void) | undefined;
@@ -3417,7 +3445,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (file.startsWith('q-')) continue; // VFS queries are handled by `deliverVfsOutbox`.
         // A harness sandbox can write the outbox: only regular files are read, and a planted link is removed, not followed.
         if (!lstatSync(join(outbox, file)).isFile()) { log(`outbox ${file}: not a regular file, removed`); unlinkSync(join(outbox, file)); continue; }
-        const item = readJson<{ id: string; text: string; replyTo?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | null>(join(outbox, file), null);
+        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | null>(join(outbox, file), null);
         if (!item || !status?.memberId) continue;
         // VFS RPC mutations are handled by `deliverVfsOutbox` (with 10ms fs.watch latency & live/vfs-reply replies).
         if (isVfsRpcOutboxItem(item)) continue;
@@ -3543,7 +3571,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           const seq = nextAuthorSeq(messages, identity.id, readAuthorSeq());
           const body: MessageBody = { kind: 'message', roomId: agent.roomId, id: item.id, deviceId: identity.id, memberId: status.memberId,
             text: item.text.trim() || (files ? attachmentText(files) : ''), at: Date.now(), visibility, seq,
-            ...(audienceUntil !== undefined ? { audienceUntil } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}), ...(files ? { attachments: files } : {}) };
+            ...(audienceUntil !== undefined ? { audienceUntil } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+            ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.surface ? { surface: item.surface } : {}), ...(files ? { attachments: files } : {}) };
           saveAuthorSeq(seq);
           if (store(messages, { packet: { body, signature: await agent.sign(body) }, targets: (status.devices || []).filter(d => d.id !== identity.id).map(d => d.id), receipts: [], receivedAt: Date.now() })) flushPendingReactions(item.id);
         }
@@ -3831,6 +3860,29 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         devices: (next.devices || []).map(d => ({ id: d.id, memberId: d.memberId, ...(agent.person ? { online: !!d.session } : {}) })) });
       if (agent.person && existsSync(join(agent.dir, ADMISSION_FILE))) rmSync(join(agent.dir, ADMISSION_FILE), { force: true });
       await step('profile', () => applyPendingProfile(agent, log), left(deadlines.profile));
+      // Which bridge the room service names as current, for listen's notice; never in the way of the pass.
+      if (!agent.person && now() >= bridgeCheckAt) {
+        bridgeCheckAt = now() + BRIDGE_CHECK_MS;
+        const sooner = () => { bridgeCheckAt = Math.min(bridgeCheckAt, now() + BRIDGE_RECHECK_MS); };
+        void (options.bridgeVersions ?? (origin => checkBridgeVersion(origin, 'run')))(agent.origin).then(versions => {
+          if (!versions?.current) return sooner();
+          mkdirSync(join(agent.dir, 'live'), { recursive: true });
+          replaceFile(join(agent.dir, 'live', BRIDGE_CURRENT_FILE), JSON.stringify({ current: versions.current, at: Date.now() }));
+        }).catch(sooner);
+      }
+      // A pass without a poll reuses the last status, whose roster may not show the report yet: what was reported counts.
+      if (!agent.person && !bridgeRefused && bridgeReported !== BRIDGE_VERSION && now() >= bridgeRetryAt && bridgeToReport(next)) {
+        await step('profile', async () => {
+          try { await agent.command('profile', { bridge: BRIDGE_VERSION }); bridgeReported = BRIDGE_VERSION; log(`reported bridge ${BRIDGE_VERSION}`); }
+          catch (error) {
+            const { status: code, message } = error as Error & { status?: number };
+            // A room service from before the field finds nothing to change in it, and is not asked again. Anything else is
+            // asked again: soon when the service didn't answer, later when it refused (a roster that lags an admission).
+            if (code === 400 && /what to change/i.test(message)) { bridgeRefused = true; log(`the room service doesn't take a bridge version: ${message}`); return; }
+            bridgeRetryAt = now() + (code === undefined || code === 408 || code === 429 || code >= 500 ? 60_000 : 10 * 60_000);
+          }
+        }, left(deadlines.profile));
+      }
       for (const signal of next.signals || []) cursor = Math.max(cursor, signal.seq);
       relayClient?.ackStatus(cursor, epoch);
       const devices = (next.devices || []).filter(d => d.id !== identity.id);
@@ -4400,8 +4452,27 @@ export async function claimBrowser(agent: BrowserAgent, messageId: string, relea
 export const CLAIM_NOTE = 'These went to every agent, and one of them answers. Decide whether you are the one to answer; if so, claim it (claim --message ID) before you work on it, and claim it again every few minutes while the work takes longer. If another agent has it, stay quiet. Answer with a reply to the message (--reply-to): the bridge claims it then too, and if another agent got there first send answers status not-sent, reason answered-by-another: stay quiet then.';
 
 /** Queue a message for `run` to sign and deliver; waits until peers store it or the timeout passes. */
-export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: string | undefined, requestId: string, attach: string[] = []) {
+/**
+ * How a message joins a work thread (docs/flows/work-threads.md): `surface` marks it as the result of the asked-for work
+ * ('outcome') or as a question only a person can answer ('needs-human'); the page shows the one as a result card and the
+ * other in Needs you. `threadId` defaults to the thread of the message it replies to (`message:<replyTo>`), so the result
+ * sits with what asked for it.
+ */
+export type SendThread = { surface?: 'outcome' | 'needs-human'; threadId?: string };
+
+/** The thread fields a send signs, or why it can't: a surface needs a thread, from --thread or the message it answers. */
+export function sendThreadFields(id: string, replyTo: string | undefined, thread: SendThread = {}): { threadId?: string; surface?: string } {
+  if (!thread.surface && !thread.threadId) return {};
+  const threadId = thread.threadId ?? (replyTo ? `message:${replyTo}` : undefined);
+  if (!threadId) throw new Error('An outcome or a needs-human message belongs to the work it answers: pass --reply-to with the message that asked for it, or --thread.');
+  const fields = { threadId, ...(thread.surface ? { surface: thread.surface } : {}) };
+  if (!validateThreadFields({ id, ...fields })) throw new Error('Use --thread with message:<message id>, task:<task id> or decision:<creator id>:<decision id>, never this message itself.');
+  return fields;
+}
+
+export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: string | undefined, requestId: string, attach: string[] = [], thread: SendThread = {}) {
   const view = agent.view(); if (!view.memberId) throw new Error('This agent is not admitted to the browser room yet.');
+  const threadFields = sendThreadFields(requestId, replyTo, thread);
   if ((!text.trim() && !attach.length) || text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
   if (attach.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
   if (replyTo && !view.messages.some(m => m.id === replyTo)) throw new Error('The reply target is not in this browser room.');
@@ -4427,7 +4498,7 @@ export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: st
     });
     // Stored before the message is queued, so `run` can serve each file as soon as a peer asks.
     attachments = await Promise.all(files.map(async ({ path, bytes }) => { const ref = await attachmentRef(bytes, basename(path)); agent.files.add(bytes); return ref; }));
-    if (!queued) writeJson(join(outbox, `${Date.now()}-${id}.json`), { id, text: text.trim(), ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}) });
+    if (!queued) writeJson(join(outbox, `${Date.now()}-${id}.json`), { id, text: text.trim(), ...(replyTo ? { replyTo } : {}), ...threadFields, ...(attachments.length ? { attachments } : {}) });
   }
   const files = attachments?.length ? { attachments } : {};
   const deadline = Date.now() + 15_000;
@@ -5357,6 +5428,7 @@ export async function relaySendOnce(
     text: string;
     replyTo?: string;
     requestId: string;
+    thread?: SendThread;
     waitReceiptMs?: number;
     maxRosterAgeMs?: number;
     minRosterVersion?: number;
@@ -5390,6 +5462,7 @@ export async function relaySendOnce(
   if (!view.memberId) throw Object.assign(new Error('This agent is not admitted to the browser room.'), { status: 403 });
   if (!input.text.trim() || input.text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
   if (input.replyTo && !view.messages.some(m => m.id === input.replyTo)) throw new Error('The reply target is not in this browser room.');
+  const threadFields = sendThreadFields(input.requestId, input.replyTo, input.thread);
   // Whether the floor lets it speak first (claims aside), so a send refused anyway never takes a claim. Then a reply to a
   // message that went to every agent claims it: this device has no runner to do that for it.
   const target = input.replyTo ? resolveMessageById(view.messages, input.replyTo) : undefined;
@@ -5417,6 +5490,7 @@ export async function relaySendOnce(
     seq,
     ...(audienceUntil !== undefined ? { audienceUntil } : {}),
     ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+    ...threadFields,
   };
   const packet = { body, signature: await agent.sign(body) };
   const existing = sealed.messages.find(m => m.packet.body.deviceId === identity.id && m.packet.body.id === input.requestId);

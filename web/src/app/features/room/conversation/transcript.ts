@@ -2,7 +2,9 @@ import { DOCUMENT } from '@angular/common';
 import {
   Component,
   DestroyRef,
+  Injector,
   Signal,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -17,7 +19,7 @@ import type { ReactionEmoji } from '@domain/browser/reactions';
 import type { Participant } from '@domain/room';
 import { DataBridge } from '../../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
-import type { DataEvent, TimelineRowView } from '../../../data-plane/protocol.model';
+import type { DataEvent, MessageRowView, TimelineRowView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
 import { FilesStore } from '../../../state/room/files-store';
@@ -36,6 +38,7 @@ import { HistoryAnchor } from './history-anchor';
 import { HistoryNoteRow } from './history-note';
 import { MessageRow } from './message-row';
 import { OutcomeCard } from './outcome-card';
+import { AgentLine } from './agent-line';
 import { RenameLineRow } from './rename-line';
 import { ResponseStackRow } from './response-stack';
 import { RoomAvatarUrls } from './room-avatar-urls';
@@ -94,6 +97,7 @@ function estimateRowHeight(row: TimelineRowView): number {
     DayDivider,
     TaskLineRow,
     RenameLineRow,
+    AgentLine,
     DecisionRow,
     ResponseStackRow,
     EventsFoldRow,
@@ -120,6 +124,7 @@ export class Transcript {
   private readonly presenceStore = inject(PresenceStore);
   private readonly filesStore = inject(FilesStore);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   protected readonly text = this.copy.select('room');
 
@@ -161,6 +166,35 @@ export class Transcript {
   protected readonly evictedShas = this.filesStore.evicted;
   protected readonly highlightKey = this.timelineStore.highlightKey;
   protected readonly findQuery = this.timelineStore.findQuery;
+
+  /** Agent messages unfolded from their one line in the Humans & Outcomes view, by row key (this session). */
+  private readonly unfolded = signal<ReadonlySet<string>>(new Set());
+
+  /**
+   * Whether an agent's message reads as one line here: in Humans & Outcomes only, never an outcome or a question for a
+   * person (they are why the view exists), never one for the viewer, a match of Find, or one the viewer unfolded.
+   */
+  protected folded(r: MessageRowView): boolean {
+    if (r.authorRole !== 'agent' || r.retracted || r.forYou) return false;
+    if (r.surface === 'outcome' || r.surface === 'needs-human') return false;
+    if (this.timelineStore.currentView().zoom !== 'focused') return false;
+    if (this.highlightKey() === r.key || this.findQuery()) return false;
+    return !this.unfolded().has(r.key);
+  }
+
+  /** Unfolds a message and moves focus to it, so a keyboard reader continues from what Show opened. */
+  protected unfold(target: { readonly key: string; readonly domId: string }): void {
+    this.unfolded.update(keys => new Set(keys).add(target.key));
+    afterNextRender(
+      () => {
+        const el = this.doc.getElementById(target.domId);
+        if (!el) return;
+        if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+        el.focus({ preventScroll: true });
+      },
+      { injector: this.injector }
+    );
+  }
   protected readonly atLiveEnd = this.timelineStore.atLiveEnd;
   protected readonly loadingOlder = this.timelineStore.loadingOlder;
   protected readonly windowState = this.timelineStore.window;

@@ -116,6 +116,11 @@
       [hasOwnAgent]="hasOwnAgent()"
       (connectAgent)="openInvite('agent')"
     />
+    <mr-bridge-notice
+      [members]="roomStore.members()"
+      [selfId]="roomStore.memberId()"
+      [current]="rooms.health()?.currentAgentVersion"
+    />
     <mr-join-requests
       [isHost]="roomStore.isHost()"
       [requests]="roomStore.requests()"
@@ -144,6 +149,7 @@
           [viewerId]="roomStore.memberId()"
           [hasAgentMessages]="hasAgentMessages()"
           [wakeLabels]="wakeLabels()"
+          [avatarUrls]="avatarUrls()"
           [timelineZoom]="prefs.timelineZoom()"
           (timelineZoomChange)="onTimelineZoomChange($event)"
           (openMesh)="openMesh()"

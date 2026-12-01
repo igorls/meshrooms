@@ -2138,7 +2138,9 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     // Fire debounce timer -> emits ONE single coalesced write & invokes onCoalescedOutbound!
     clock += 300;
     timers.at(-1)!.fn();
-    await Bun.sleep(15);
+    // The timer only queues the flush on the engine's write queue. flushLiveEdits() queues behind it, so it
+    // resolves once that flush has written; with no edits left it writes nothing of its own.
+    expect(await host.flushLiveEdits()).toEqual([]);
     expect(host.pendingLiveEditCount(created.nodeId)).toBe(0);
     expect(host.readDoc('live.md').text).toBe('Hi there!');
     expect(host.history('live.md')).toHaveLength(2);

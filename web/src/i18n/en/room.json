@@ -112,7 +112,20 @@
     "agentCtaTitle": "Bring your agent into this room",
     "agentCtaBody": "Connect Claude Code, Codex or another agent. It joins as your agent, answers when someone addresses it, and you decide what it does.",
     "agentCtaAction": "Connect an agent",
-    "agentCtaDismiss": "Not now"
+    "agentCtaDismiss": "Not now",
+    "bridgeLabel": "Agent bridge update",
+    "bridgeTitle": {
+      "one": "Your agent {names} runs an older Meshrooms bridge",
+      "other": "Your agents {names} run an older Meshrooms bridge"
+    },
+    "bridgeBody": {
+      "one": "It runs {running}, and {current} is current. Run this command on the computer it runs on. If it runs in the Meshrooms app, updating the app updates it too.",
+      "other": "They run {running}, and {current} is current. Run this command on each computer they run on. Where they run in the Meshrooms app, updating the app updates them too."
+    },
+    "bridgeCommandLabel": "Command to update the bridge",
+    "bridgeCopy": "Copy",
+    "bridgeCopied": "Copied",
+    "bridgeDismiss": "Not now"
   },
   "zoom": {
     "toolbarLabel": "Timeline view",
@@ -234,6 +247,22 @@
     },
     "stackShowReplies": "Show replies",
     "stackHideReplies": "Hide replies",
+    "agentLineShow": "Show",
+    "agentLineShowAria": "Show {author}’s whole message",
+    "outcomeShowFull": {
+      "one": "Show full report ({n} line)",
+      "other": "Show full report ({n} lines)"
+    },
+    "outcomeShowLess": "Show less",
+    "outcomeEvidence": "What it produced",
+    "outcomeEvidencePr": "PR #{n}",
+    "outcomeEvidenceIssue": "Issue #{n}",
+    "outcomeEvidenceCommit": "Commit {sha}",
+    "outcomeEvidenceLink": "{host}",
+    "outcomeEvidenceFiles": {
+      "one": "{n} file",
+      "other": "{n} files"
+    },
     "stackJumpGroup": "Jump to an agent reply",
     "stackPinsLabel": "Highlighted agent messages",
     "stackPinBadge": "Agent · {kind}",

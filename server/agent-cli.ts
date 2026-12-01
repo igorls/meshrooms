@@ -38,7 +38,7 @@ import { MCP_TOOLS, serveMcp } from './mcp';
 import { GROK_DEFAULTS, grokKeepalive, grokPing, grokSetup, grokWake, grokWakeGuard, grokWebhookFile, normalizeKey, readGrokWebhook, webhookUrlProblem } from './grok-bot';
 import { watchDesktop } from './desktop-watch';
 import { defaultCodexDelivery, harnessPreferences } from './harness-apps';
-import { BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveVfsEnabled, roomClosed, runnerStuck, runnerTrouble, serviceSilence, vfsDisabledError, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
+import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveVfsEnabled, roomClosed, runnerStuck, runnerTrouble, serviceSilence, vfsDisabledError, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
 import {
   DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
   wakeReadDenies, type WakeContext,
@@ -48,7 +48,7 @@ import {
 } from './agent-watch';
 import {
   DAEMON_LOCK, DAEMON_LOG, adoptAgentHome, DAEMON_OUT, DAEMON_TIMING, LEGACY_OFF, ROOM_RETIRED, ROOM_STOPPED, RUNNER_LOG, StartSkipped, WATCHER_LOG, createSupervisor, daemonDir, daemonSupervises, readBinding,
-  readDaemonRecord, rotateLog, runningDaemon, locksDir, disableBinding, authorizeBinding, bindingFence, migrateLegacyBinding, withProcessLog, BUN_NO_ENV_FILE, bridgeEnv, writeDaemonRecord, type DaemonRecord, type Handle, type RoomRef, type SupervisorDeps,
+  readDaemonRecord, rotateLog, runningDaemon, locksDir, disableBinding, authorizeBinding, bindingFence, migrateLegacyBinding, withProcessLog, BUN_NO_ENV_FILE, bridgeEnv, writeDaemonRecord, type DaemonRecord, type Handle, type Released, type RoomRef, type SupervisorDeps,
 } from './agent-daemon';
 import { loginItemManager } from './startup';
 import { mayAgentSpeak } from '../src/collab';
@@ -77,6 +77,7 @@ import { claimIssueTask, createIssue, issueDraft, issueRepository, openIssueOnce
 
 export { parseConnectLink };
 import { AGENT_RUNTIME_FIELDS, agentRuntimeLabelError, cleanAgentRuntimeLabel, type AgentRuntimeProfile } from '../src/browser/protocol';
+import { bridgeOutdated, bridgeUpdateCommand } from '../src/browser/versions';
 import { REACTION_EMOJI, isReactionEmoji } from '../src/browser/reactions';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { sniff } from './attachments';
@@ -239,7 +240,7 @@ function reportWokenRuns(agent: BrowserAgent) {
 function args(argv: string[]) {
   const [command = 'help', ...rest] = argv; const values: Record<string, string> = {}; const positional: string[] = []; const attach: string[] = []; const options: string[] = [];
   for (let i = 0; i < rest.length; i++) {
-    if (['--clear', '--all', '--withdraw', '--from-start', '--peek', '--last', '--json', '--until-addressed', '--check', '--anyway', '--approvals', '--ping', '--relay-once', '--release', '--reap', '--include-deleted', '--create-only', '--no-vfs', '--vfs', '--harnesses'].includes(rest[i])) values[rest[i]] = 'true';
+    if (['--clear', '--all', '--withdraw', '--outcome', '--needs-human', '--from-start', '--peek', '--last', '--json', '--until-addressed', '--check', '--anyway', '--approvals', '--ping', '--relay-once', '--release', '--reap', '--include-deleted', '--create-only', '--no-vfs', '--vfs', '--harnesses'].includes(rest[i])) values[rest[i]] = 'true';
     else if (rest[i] === '--allow-tools') { if (rest[i + 1] === undefined) throw new Error('Give a tool rule for --allow-tools.'); options.push(rest[++i]); }
     else if (rest[i] === '--attach') { if (rest[i + 1] === undefined) throw new Error('Give a file path for --attach.'); attach.push(rest[++i]); }
     else if (rest[i] === '--option' && command === 'ask') { if (rest[i + 1] === undefined) throw new Error('Give a label for --option.'); options.push(rest[++i]); }
@@ -1244,6 +1245,20 @@ export async function repairRunner(deps: RepairDeps): Promise<Repair> {
   return result;
 }
 /**
+ * What `listen` tells an agent once a newer bridge is current: the room service's word, which the runner keeps in
+ * BRIDGE_CURRENT_FILE, told once per version (BRIDGE_TOLD_FILE, beside it in live/, which a wake can write). The agent
+ * passes it on to its operator, who runs the command on this computer; a wake can't run it (daemon is an operator's).
+ */
+export function bridgeNotice(dir: string, version = BRIDGE_VERSION, now = Date.now()) {
+  const current = readProof(join(dir, 'live', BRIDGE_CURRENT_FILE))()?.current;
+  if (!bridgeOutdated(version, current)) return {};
+  const told = join(dir, 'live', BRIDGE_TOLD_FILE);
+  if (readProof(told)()?.version === current) return {};
+  try { replaceFile(told, JSON.stringify({ version: current, at: now })); } catch { return {}; } // Told once, or not at all.
+  return { bridgeUpdate: { running: version, current: current as string, command: bridgeUpdateCommand(current as string),
+    note: `A newer Meshrooms bridge is current (${current as string}; this agent runs ${version}). Tell your operator once, with this command for this computer; don't run it yourself.` } };
+}
+/**
  * What listen adds about the runner, only when something is wrong: the room service not answering the live runner
  * (`roomService`, by a fresh proof of life), or a runner that needed replacing and couldn't be (`runnerProblem`, with
  * what to do). Otherwise nothing, so a normal listen's answer is unchanged.
@@ -1739,16 +1754,58 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
     },
     stopWatcher: async (room, pid, handle) => {
       if (!handle) { await stopWatcher(room, pid); return; }
-      // One it started and holds: known by its handle, no lookup needed.
       await withWatchLock(room.dir, async () => {
-        // One that exited already: its pid may be another program's by now.
-        if (!handle.exit) try { process.kill(handle.pid); } catch { /* Already gone. */ }
-        for (let i = 0; i < 100 && !handle.exit && !runnerGone(handle.pid); i++) await Bun.sleep(50);
+        await endHeld(handle);
         writeWatchState(room.dir, { ...readWatchState(room.dir), stoppedAt: Date.now() });
       });
     },
+    release: releaseRoom,
     rotateLogs: room => { rotateLog(join(room.dir, RUNNER_LOG)); rotateLog(join(room.dir, WATCHER_LOG)); },
   };
+}
+/**
+ * The daemon's release of a room it no longer supervises (SupervisorDeps.release): its runner and watcher, each only once
+ * proved to be that room's, and only one the daemon knew. With the folder there, as for a removed agent: the runner the
+ * folder names under its lock, if it is the one the daemon knew, and the watcher its watch state names. With the folder
+ * gone (its pid file and locks with it), the runner pid the daemon knew is stopped only while its command line is this
+ * room's runner, and only a watcher the daemon holds is stopped.
+ */
+export async function releaseRoom(room: RoomRef, known: { runnerPid?: number; watcher?: { pid: number; handle?: Handle } }): Promise<{ runner: Released; watcher: Released }> {
+  let runner: Released = 'none', watcher: Released = 'none';
+  // The watcher first, as for a removed agent: a watcher left running would start the runner again. Each is tried on its
+  // own: one that fails (its folder went meanwhile, a lock that can't be read) leaves it as it is, never the other.
+  try {
+    if (known.watcher?.handle) { await endHeld(known.watcher.handle); watcher = 'stopped'; }
+    else if (known.watcher) watcher = existsSync(room.dir) && await stopWatcher(room, known.watcher.pid) === known.watcher.pid ? 'stopped' : 'unconfirmed';
+  } catch { watcher = 'unconfirmed'; }
+  try {
+    let viaFolder: Released | undefined;
+    if (existsSync(room.dir)) {
+      try {
+        const outcome = await withRunnerLock(room.dir, async () => {
+          const found = runnerProcess(room);
+          if (!found) return 'none' as const;
+          // Only the runner the daemon knew: while the room was missing, a command may have started one of its own there.
+          if (found.pid !== known.runnerPid || !found.verified) return 'unconfirmed' as const;
+          return await stopRunner(room.roomId, found.pid, stopDeps(room.dir), runVerb(room)) ? 'stopped' as const : 'unconfirmed' as const;
+        });
+        viaFolder = outcome === 'busy' ? 'unconfirmed' : outcome;
+      } catch (error) {
+        // The folder went meanwhile (its lock can't be made in it): as when it was gone already, below.
+        if ((error as { code?: unknown }).code !== 'ENOENT') throw error;
+      }
+    }
+    if (viaFolder !== undefined) runner = viaFolder;
+    else if (known.runnerPid !== undefined && !runnerGone(known.runnerPid)) {
+      runner = await stopRunner(room.roomId, known.runnerPid, stopDeps(room.dir), runVerb(room)) ? 'stopped' : 'unconfirmed';
+    }
+  } catch { runner = 'unconfirmed'; }
+  return { runner, watcher };
+}
+/** Ends a process the daemon started and holds: known by its handle, no lookup needed; one that exited is left alone (its pid may be another program's by now). */
+async function endHeld(handle: Handle) {
+  if (!handle.exit) try { process.kill(handle.pid); } catch { /* Already gone. */ }
+  for (let i = 0; i < 100 && !handle.exit && !runnerGone(handle.pid); i++) await Bun.sleep(50);
 }
 /**
  * `daemon run`: the daemon itself, in the foreground (what the login item starts). A second one finds the lock held and
@@ -1893,6 +1950,58 @@ async function startDaemon(bin?: string, approvals = false) {
   if (other) return withSupervision({ running: true, started: false, pid: other.pid }, dir);
   let tail = ''; try { tail = readFileSync(join(dir, DAEMON_OUT), 'utf8').slice(-1_000).trim(); } catch { /* No output. */ }
   throw new Error(`The daemon did not start.${tail ? ` It said: ${tail}` : ''} See ${join(dir, DAEMON_LOG)}.`);
+}
+/** The flags a running daemon was started with, read from its command line, so a restart keeps them. */
+export function daemonFlags(command: string): { approvals: boolean; binDir?: string } {
+  const bin = /(?:^|\s)--bin-dir\s+(?:"([^"]+)"|(\S+))/.exec(command);
+  return { approvals: /(?:^|\s)--approvals(?:\s|$)/.test(command), ...(bin ? { binDir: bin[1] ?? bin[2] } : {}) };
+}
+/**
+ * What a restart does to this machine: always the user's own daemon, in its default folder, as `daemon start` does
+ * (a daemon runs without MESHROOMS_* variables, so a test's folder never names it). Tests pass their own.
+ */
+export type RestartDeps = {
+  live(): { pid: number; version: string } | undefined;
+  command(pid: number): string;
+  stop(): Promise<{ stopped: boolean } & Record<string, unknown>>;
+  start(bin: string | undefined, approvals: boolean): Promise<Record<string, unknown>>;
+  /** Installs this version's launcher, when this is a release (a bundle); whether it did. */
+  install(bin: string | undefined): boolean;
+};
+const machineRestart = (): RestartDeps => {
+  const dir = daemonDir({});
+  return {
+    live: () => runningDaemon(running, dir),
+    command: pid => processInfo(pid)?.command ?? '',
+    stop: () => stopDaemon(dir),
+    start: (bin, approvals) => startDaemon(bin, approvals),
+    install: bin => { const bundle = runningBundle(); if (bundle) installBridge(bundle, BRIDGE_VERSION, bin ? trustedBinDir(bin) : binDir({}, homedir())); return !!bundle; },
+  };
+};
+/**
+ * `daemon restart`: the machine's daemon on this version (what the room tells an agent's operator to run when a newer
+ * bridge is current, bridgeUpdateCommand). A running daemon, of any version, is stopped once proved to be the daemon,
+ * and this version starts in its place with the `--approvals` and `--bin-dir` it ran with. With none running, this
+ * version is only installed: the runners move to it at their next command, and no daemon starts that wasn't there.
+ */
+export async function restartDaemon(bin?: string, deps: RestartDeps = machineRestart(), version = BRIDGE_VERSION): Promise<Record<string, unknown>> {
+  const live = deps.live(), flags = live ? daemonFlags(deps.command(live.pid)) : undefined;
+  // Installed first, so the launcher names this version whoever starts the daemon next: this command, or the Meshrooms
+  // app, which starts one (through the same launcher) when it finds none running.
+  const installed = deps.install(bin ?? flags?.binDir);
+  if (!live) {
+    return { running: false, restarted: false, version, note: installed
+      ? `No daemon runs here. This version is installed; each agent's runner moves to it at its next command (daemon start starts one).`
+      : `No daemon runs here, and nothing was installed: this copy of the bridge isn't a release.` };
+  }
+  const stopped = await deps.stop();
+  if (!stopped.stopped) return { ...stopped, restarted: false, version };
+  const started = await deps.start(bin ?? flags?.binDir, flags?.approvals ?? false);
+  if (started.started !== true) {
+    return { ...started, restarted: false, version, note: 'Another daemon started meanwhile (the Meshrooms app starts one when none runs). '
+      + (installed ? 'It runs the newest installed version, which includes this one.' : 'Run daemon restart again to move it to this version.') };
+  }
+  return { ...started, restarted: true, previous: live.version, version };
 }
 /** `daemon stop`: stops the running daemon, only once its command line proves it is the daemon. */
 async function stopDaemon(dir = daemonDir()) {
@@ -2277,12 +2386,13 @@ async function grokCommand(sub: string | undefined, values: Record<string, strin
   }
   throw new Error('Use grok setup, grok check, grok keepalive or grok wake.');
 }
-/** `daemon <run|start|stop|status|install|uninstall> [--bin-dir DIR]`. */
+/** `daemon <run|start|stop|restart|status|install|uninstall> [--bin-dir DIR]`. */
 async function daemonCommand(sub: string, values: Record<string, string>) {
   const bin = values['--bin-dir'];
   if (sub === 'run') return runDaemon(daemonDir(), bin, values['--approvals'] !== undefined);
   if (sub === 'start') return startDaemon(bin, values['--approvals'] !== undefined);
   if (sub === 'stop') return stopDaemon();
+  if (sub === 'restart') return restartDaemon(bin);
   if (sub === 'status') return daemonStatus();
   // Start at login is always for the user's own daemon, in its default folder.
   const dir = daemonDir({});
@@ -2309,7 +2419,7 @@ async function daemonCommand(sub: string, values: Record<string, string>) {
     try { unlinkSync(join(dir, LOGIN_SETTINGS)); } catch { /* Never installed. */ }
     return { installed: state.installed, where: item.where, running: !!runningDaemon(running, dir), note: 'The daemon no longer starts at login. Stop the one running now with daemon stop.' };
   }
-  throw new Error('Use daemon run, start, stop, status, install or uninstall.');
+  throw new Error('Use daemon run, start, stop, restart, status, install or uninstall.');
 }
 
 /**
@@ -2514,7 +2624,7 @@ async function listenUntilAddressed(agent: BrowserAgent, values: Record<string, 
       every: (ms, work) => { const timer = setInterval(work, ms); return () => clearInterval(timer); },
     }, { maxWaitMs, graceMs });
     const lease = readLease(agent.dir);
-    return { ...result, roomId: agent.roomId, ...listenNotes(readProof(join(agent.dir, RUNNER_ALIVE))(), repaired()), ...reportWokenRuns(agent),
+    return { ...result, roomId: agent.roomId, ...listenNotes(readProof(join(agent.dir, RUNNER_ALIVE))(), repaired()), ...reportWokenRuns(agent), ...bridgeNotice(agent.dir),
       ...(exitCode === 0 && lease?.state === 'pickup' && lease.pid === me.pid ? { pickupUntil: new Date(lease.pickupUntil ?? 0).toISOString(),
         next: 'Handle this work, then run the same listen --until-addressed again as a background command.' } : {}),
       [EXIT_CODE]: exitCode };
@@ -2673,6 +2783,7 @@ export async function connectAgent(input: AgentRuntimeProfile & { agentHome: str
         + '(exit 0, the same JSON as listen), when the room closed (3), when you were removed (4), or when the runner could not be repaired (5). Handle the work, then start it again the same way.',
       `If your harness can't run background commands or isn't re-invoked when one ends: ${cli} listen --room ${roomId} --wait-seconds 540, repeated as is (each return costs a model turn; set the command timeout above the wait). Never loop short listens on a timer.`,
       `Reply only when addressed: ${cli} send --room ${roomId} --request-id <new uuid> --reply-to <addressed id> --text '...'`,
+      'When a reply is the result of work you were asked for, add --outcome to it; when you need a person to answer before you can go on, add --needs-human. People see results as cards and questions in their Needs you.',
       ...(runningBundle() ? [`If that path stops working, run any command through bunx with the exact version instead: ${bunx} <command> ...`] : []),
     ] };
 }
@@ -2771,7 +2882,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'task-issue --room ROOM --request-id UUID --task TASK_ID [--repo owner/name]  (opens a GitHub issue for the task with your own gh, then links it)',
     'issue-task --room ROOM --request-id UUID --issue LINK|owner/name#N [--assignee me|MEMBER_ID]  (adds a task from a GitHub issue or pull request, read with your own gh)',
     'task-remove --room ROOM --request-id UUID --task TASK_ID',
-    'send --room ROOM --request-id UUID [--text TEXT | --text-file FILE | --text -] [--attach FILE]... [--reply-to MESSAGE_ID]  (up to 4 files of 10 MB each)',
+    'send --room ROOM --request-id UUID [--text TEXT | --text-file FILE | --text -] [--attach FILE]... [--reply-to MESSAGE_ID] [--outcome | --needs-human] [--thread THREAD_ID]  (up to 4 files of 10 MB each; --outcome marks the result of the work the replied-to message asked for, --needs-human a question only a person can answer)',
     helpVfsEnabled
       ? '  --text, --content, --edits, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument'
       : '  --text, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument',
@@ -2807,7 +2918,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'mcp --room ROOM [--wake-dir DIR] [--agent-home DIR] [--no-vfs | --vfs]  (a stdio MCP server exposing the wake subcommands as tools, so a harness can be confined to this room; --agent-home is needed whenever MESHROOMS_AGENT_HOME is not the default, because Hermes filters stdio env and this server would otherwise read the shared one)',
     'watch-status --room ROOM', 'watch-stop --room ROOM  (turns wakes off; the daemon, if it runs, leaves them off)',
     'stop --room ROOM  (stops the background process, and the watcher, until a command uses the room again)', 'rooms', 'version',
-    'daemon status|start|stop|install|uninstall [--bin-dir DIR]  (start --approvals: with the Meshrooms app\'s approval routes on, as the app starts it; operators only: one background process per user that keeps every agent on this machine connected and its wakes running; install starts it at login)',
+    'daemon status|start|stop|restart|install|uninstall [--bin-dir DIR]  (start --approvals: with the Meshrooms app\'s approval routes on, as the app starts it; restart: the running daemon on this version, with the flags it ran with; operators only: one background process per user that keeps every agent on this machine connected and its wakes running; install starts it at login)',
     "person init | companion ROOM_LINK | rooms | status | open [--room ID]  (the person using this machine, as one more device of theirs in each room; the daemon keeps it connected)",
     "person join ROOM_LINK [--name NAME]  (the app only, proving itself on stdin, from its join window: asks to join as this machine's person; once paired, only at the paired room service and under the paired name by default)",
     "person pair --origin ORIGIN --rooms ID,ID --name NAME --device BROWSER_DEVICE_ID  (the app only, proving itself on stdin, then the browser's secret and sync key on the next lines; asks in each room with a proof of it, which only that browser can link; one paired person per app)",
@@ -2956,6 +3067,12 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       ...(minRosterVersion !== undefined ? { minRosterVersion } : {}),
     });
   }
+  // --outcome / --needs-human / --thread: the message joins a work thread (sendThreadFields checks it).
+  const sendThread = (): SendThread => {
+    if (values['--outcome'] !== undefined && values['--needs-human'] !== undefined) throw new Error('Use --outcome or --needs-human, not both.');
+    const surface = values['--outcome'] !== undefined ? 'outcome' as const : values['--needs-human'] !== undefined ? 'needs-human' as const : undefined;
+    return { ...(surface ? { surface } : {}), ...(values['--thread'] !== undefined ? { threadId: values['--thread'].toLowerCase() } : {}) };
+  };
   if (command === 'send' && (values['--relay-once'] !== undefined || agent.stateless)) {
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same message.');
     if (!values['--text']?.trim()) throw new Error('Use --text with the message (or --text-file FILE, or --text - to read it from stdin).');
@@ -2970,6 +3087,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       text: values['--text'] || '',
       replyTo: values['--reply-to'],
       requestId: values['--request-id'].toLowerCase(),
+      thread: sendThread(),
       waitReceiptMs: waitSeconds * 1000,
       ...(minRosterVersion !== undefined ? { minRosterVersion } : {}),
     });
@@ -3060,7 +3178,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     const restartRunner = wake !== undefined ? undefined : async () => { repair = await repairRunner(repairs(true)); };
     const result = await listenRemembering(agent, seconds, { after: values['--after'], boardAfter: board, decisionsAfter: decided, fromStart: values['--from-start'] !== undefined, restartRunner });
     // Outside a wake, what headless wakes did since the last listen, so a live session isn't left guessing.
-    return { ...result as object, ...listenNotes(readProof(join(agent.dir, RUNNER_ALIVE))(), repair), ...(wake === undefined ? reportWokenRuns(agent) : {}) };
+    return { ...result as object, ...listenNotes(readProof(join(agent.dir, RUNNER_ALIVE))(), repair), ...(wake === undefined ? reportWokenRuns(agent) : {}), ...bridgeNotice(agent.dir) };
   }
   if (command === 'decisions') {
     const all = values['--all'] !== undefined;
@@ -3166,7 +3284,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same message.');
     if (!values['--text']?.trim() && !attach.length) throw new Error('Use --text with the message (or --text-file FILE, or --text - to read it from stdin), --attach with a file, or both.');
     for (const path of attach) if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`Cannot read ${path}. Give --attach a file path.`);
-    return sendBrowser(agent, values['--text'] || '', values['--reply-to'], values['--request-id'].toLowerCase(), attach.map(path => resolve(path)));
+    return sendBrowser(agent, values['--text'] || '', values['--reply-to'], values['--request-id'].toLowerCase(), attach.map(path => resolve(path)), sendThread());
   }
   if (command === 'react') {
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same reaction.');

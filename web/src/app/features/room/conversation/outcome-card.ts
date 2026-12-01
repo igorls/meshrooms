@@ -21,6 +21,43 @@ import { Markdown } from '../../../ui/markdown/markdown';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { RoomAvatarUrls } from './room-avatar-urls';
 
+/** Something an outcome produced, linked from its text: a pull request, an issue, a commit, or another page. */
+export interface OutcomeEvidence {
+  readonly href: string;
+  readonly kind: 'pr' | 'issue' | 'commit' | 'link';
+  readonly label: string;
+}
+
+const LINK_RE = /https?:\/\/[^\s<>()"'`]+/g;
+const MAX_EVIDENCE = 5;
+
+/** The links an outcome's text carries, as evidence chips: forge pull requests, issues and commits named as such. */
+export type FoundEvidence = Omit<OutcomeEvidence, 'label'> & { readonly ref: string };
+
+export function outcomeEvidence(text: string): readonly FoundEvidence[] {
+  const seen = new Set<string>();
+  const out: FoundEvidence[] = [];
+  for (const raw of text.match(LINK_RE) ?? []) {
+    const href = raw.replace(/[.,;:!?]+$/, '');
+    if (seen.has(href)) continue;
+    seen.add(href);
+    let url: URL;
+    try { url = new URL(href); } catch { continue; }
+    const pr = /\/(?:pull|merge_requests)\/(\d+)/.exec(url.pathname);
+    const issue = /\/issues\/(\d+)/.exec(url.pathname);
+    const commit = /\/commits?\/([0-9a-f]{7,40})/i.exec(url.pathname);
+    if (pr) out.push({ href, kind: 'pr', ref: pr[1] });
+    else if (issue) out.push({ href, kind: 'issue', ref: issue[1] });
+    else if (commit) out.push({ href, kind: 'commit', ref: commit[1].slice(0, 7) });
+    else out.push({ href, kind: 'link', ref: url.host });
+    if (out.length === MAX_EVIDENCE) break;
+  }
+  return out;
+}
+
+/** Over this many non-blank lines, the card shows its first paragraph and the report opens on request. */
+const SHORT_REPORT_LINES = 4;
+
 interface OutcomeReactionView {
   readonly chip: ReactionChipView;
   readonly count: number;
@@ -90,6 +127,40 @@ export class OutcomeCard {
       work: this.workLabel(),
       author: this.authorLabel(),
     })
+  );
+
+  /** Whether the whole report shows, after Show full report. */
+  protected readonly expanded = signal(false);
+
+  protected readonly reportLines = computed(
+    () => this.row().text.split('\n').filter(line => line.trim()).length
+  );
+
+  /** Long reports lead with their first paragraph (the headline); the rest opens in place. */
+  protected readonly long = computed(
+    () => this.row().blocks.length > 1 && this.reportLines() > SHORT_REPORT_LINES
+  );
+
+  protected readonly shownBlocks = computed(() => {
+    const blocks = this.row().blocks;
+    return this.long() && !this.expanded() && !this.highlightQuery() ? blocks.slice(0, 1) : blocks;
+  });
+
+  protected readonly evidence = computed<readonly OutcomeEvidence[]>(() => {
+    const rows = this.text().rows;
+    return outcomeEvidence(this.row().text).map(e => ({
+      href: e.href,
+      kind: e.kind,
+      label:
+        e.kind === 'pr' ? this.copy.format(rows.outcomeEvidencePr, { n: e.ref })
+        : e.kind === 'issue' ? this.copy.format(rows.outcomeEvidenceIssue, { n: e.ref })
+        : e.kind === 'commit' ? this.copy.format(rows.outcomeEvidenceCommit, { sha: e.ref })
+        : this.copy.format(rows.outcomeEvidenceLink, { host: e.ref }),
+    }));
+  });
+
+  protected readonly showFullLabel = computed(() =>
+    this.copy.plural(this.text().rows.outcomeShowFull, this.reportLines())
   );
 
   protected readonly avatarMember = computed<MemberView>(() => {

@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { version as packageVersion } from '../packages/meshrooms/package.json';
 import { bundledUiManifest, uiFolders, verifiedUi, type UiManifest } from './local-ui';
+import { compareVersions, isVersion } from '../src/browser/versions';
 
 /** The version of this bridge: the npm package's version, inlined when the bundle is built. */
 export const BRIDGE_VERSION: string = packageVersion;
@@ -24,25 +25,7 @@ export function binDir(env: Record<string, string | undefined> = process.env, ho
   return resolve(env.MESHROOMS_BIN_DIR || join(home, '.meshrooms', 'bin'));
 }
 
-const SEMVER = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-export const isVersion = (value: unknown): value is string => typeof value === 'string' && SEMVER.test(value);
-/** Semantic version order, prereleases included: 0.2.0-beta.1 < 0.2.0-beta.2 < 0.2.0-rc.1 < 0.2.0 < 0.10.0. */
-export function compareVersions(a: string, b: string): number {
-  const left = SEMVER.exec(a), right = SEMVER.exec(b);
-  if (!left || !right) throw new Error(`Not a version: ${left ? b : a}`);
-  for (let i = 1; i <= 3; i++) if (Number(left[i]) !== Number(right[i])) return Math.sign(Number(left[i]) - Number(right[i]));
-  if (!left[4] || !right[4]) return left[4] ? -1 : right[4] ? 1 : 0;
-  const x = left[4].split('.'), y = right[4].split('.');
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    if (x[i] === undefined || y[i] === undefined) return x[i] === undefined ? -1 : 1;
-    const xn = /^\d+$/.test(x[i]), yn = /^\d+$/.test(y[i]);
-    if (xn && yn && Number(x[i]) !== Number(y[i])) return Math.sign(Number(x[i]) - Number(y[i]));
-    if (xn !== yn) return xn ? -1 : 1;
-    if (!xn && x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-  }
-  return 0;
-}
-
+export { compareVersions, isVersion } from '../src/browser/versions';
 /** Bun reports versions like 1.4.5 or 1.4.5-canary.1+abc; only the release part is compared. */
 export function bunTooOld(version: string, minimum = MIN_BUN_VERSION) {
   const release = /^(\d+\.\d+\.\d+)/.exec(version)?.[1];

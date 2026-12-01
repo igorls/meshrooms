@@ -15,6 +15,7 @@ import { retractedStub } from '../src/browser/retractions';
 import { BrowserLobby } from './browser/lobby';
 import { browserHandler } from './browser/http';
 import { mintInvite } from './browser/invites';
+import { CURRENT_AGENT_VERSION } from './browser/agent-version';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -811,7 +812,8 @@ test('the page creates a room on the person\'s room service, which says whether 
   // The person's room is on this service: new rooms go there too.
   recordPersonRoom({ roomId, origin: service, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
   const { call, as, signIn, origin } = await served(room), token = await signIn();
-  expect(await (await call('/api/local/service', { headers: as(token) })).json()).toEqual({ origin: service, inviteRequired: true });
+  // It also names the bridge the service wants agents on: the page's outdated-bridge notice for the person's own agents.
+  expect(await (await call('/api/local/service', { headers: as(token) })).json()).toEqual({ origin: service, inviteRequired: true, currentAgentVersion: CURRENT_AGENT_VERSION });
   const create = (body: Record<string, unknown>) => call('/api/local/rooms', { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
   // Without a code, the service's reason passes on, so the page asks for one.
   const refused = await create({ title: 'Launch', name: 'Robin' });

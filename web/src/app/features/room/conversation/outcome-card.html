@@ -39,11 +39,45 @@
     <div
       mrMarkdown
       class="mr-outcome-card__body"
-      [blocks]="r.blocks"
+      [id]="domId() + '-report'"
+      [blocks]="shownBlocks()"
       [participants]="participants()"
       [viewerId]="viewerId()"
       [highlightQuery]="highlightQuery()"
     ></div>
+  }
+
+  @if (evidence().length > 0) {
+    <ul class="mr-outcome-card__evidence" [attr.aria-label]="text().rows.outcomeEvidence">
+      @for (e of evidence(); track e.href) {
+        <li>
+          <a
+            class="mr-outcome-card__chip mr-focus-ring"
+            [class.is-link]="e.kind === 'link'"
+            [href]="e.href"
+            target="_blank"
+            rel="noopener noreferrer"
+            [attr.title]="e.href"
+          >
+            <svg mrIcon name="link" [size]="13" aria-hidden="true" />
+            <span class="mr-tabular">{{ e.label }}</span>
+          </a>
+        </li>
+      }
+    </ul>
+  }
+
+  @if (long() && !highlightQuery()) {
+    <button
+      type="button"
+      class="mr-outcome-card__more mr-focus-ring"
+      [attr.aria-expanded]="expanded()"
+      [attr.aria-controls]="domId() + '-report'"
+      (click)="expanded.set(!expanded())"
+    >
+      <span class="mr-tabular">{{ expanded() ? text().rows.outcomeShowLess : showFullLabel() }}</span>
+      <svg mrIcon [name]="expanded() ? 'chevron-up' : 'chevron-down'" [size]="14" aria-hidden="true" />
+    </button>
   }
 
   @if (attachmentItems().length > 0) {

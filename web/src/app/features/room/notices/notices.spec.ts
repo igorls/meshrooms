@@ -10,7 +10,7 @@ import { Copy } from '../../../platform/i18n/copy';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
-import { AgentCta, ExpiryNotice, JoinRequests, PauseBanner } from './notices';
+import { AgentCta, BridgeNotice, ExpiryNotice, JoinRequests, PauseBanner } from './notices';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
 
@@ -186,6 +186,50 @@ describe('Room notices', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent?.trim()).toBe('');
     expect(prefs.readLocalPref('agent-cta-dismissed:room-cta')).toBe(true);
+  });
+
+  it('tells an operator which of their agents run an older bridge, with the command, until they dismiss this version', async () => {
+    const prefs = TestBed.inject(PrefsStore);
+    for (const version of ['0.2.0-beta.18', '0.2.0-beta.19']) prefs.writeLocalPref(`bridge-notice-dismissed:${version}`, false);
+    const members = [
+      { id: 'm-1', name: 'Ada', role: 'human' as const },
+      { id: 'a-1', name: 'Wren', role: 'agent' as const, operatorId: 'm-1', bridge: '0.2.0-beta.16' },
+      { id: 'a-2', name: 'Codex', role: 'agent' as const, operatorId: 'm-1', bridge: '0.2.0-beta.17' },
+      { id: 'a-3', name: 'Current', role: 'agent' as const, operatorId: 'm-1', bridge: '0.2.0-beta.18' },
+      { id: 'a-4', name: 'Unknown', role: 'agent' as const, operatorId: 'm-1' },
+      { id: 'a-5', name: 'Theirs', role: 'agent' as const, operatorId: 'm-2', bridge: '0.2.0-beta.1' },
+    ];
+    const fixture = TestBed.createComponent(BridgeNotice);
+    fixture.componentRef.setInput('members', members);
+    fixture.componentRef.setInput('selfId', 'm-1');
+    fixture.componentRef.setInput('current', '0.2.0-beta.18');
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    // Only this person's agents on an older bridge; one that never reported isn't guessed at.
+    expect(root.querySelector('.mr-bridge-notice__title')?.textContent?.trim()).toBe('Your agents Wren and Codex run an older Meshrooms bridge');
+    expect(root.querySelector('.mr-bridge-notice__body')?.textContent).toContain('0.2.0-beta.16 and 0.2.0-beta.17');
+    expect((root.querySelector('input') as HTMLInputElement).value).toBe('bunx @wormdb/meshrooms@0.2.0-beta.18 daemon restart');
+
+    // Someone else in the room sees nothing of it.
+    fixture.componentRef.setInput('selfId', 'm-3');
+    await fixture.whenStable();
+    expect(root.textContent?.trim()).toBe('');
+    fixture.componentRef.setInput('selfId', 'm-1');
+    await fixture.whenStable();
+
+    // Not now: gone for this version, back for the next one.
+    (Array.from(root.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Not now') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(root.textContent?.trim()).toBe('');
+    expect(prefs.readLocalPref('bridge-notice-dismissed:0.2.0-beta.18')).toBe(true);
+    fixture.componentRef.setInput('current', '0.2.0-beta.19');
+    await fixture.whenStable();
+    expect(root.querySelector('.mr-bridge-notice__title')?.textContent?.trim()).toBe('Your agents Wren, Codex, and Current run an older Meshrooms bridge');
+
+    // One agent: the singular.
+    fixture.componentRef.setInput('members', members.slice(0, 2));
+    await fixture.whenStable();
+    expect(root.querySelector('.mr-bridge-notice__title')?.textContent?.trim()).toBe('Your agent Wren runs an older Meshrooms bridge');
   });
 
   it('renders JoinRequests with fingerprint and emits admit/decline decisions', async () => {

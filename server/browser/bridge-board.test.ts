@@ -3,7 +3,8 @@ import { taskBody, type TaskPacket } from '../../src/browser/board';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BrowserAgent, PENDING_PROFILE, applyPendingProfile, boardTasks, readJson, readJsonStrict, runBridge, taskBrowser } from '../browser-agent';
+import { BRIDGE_VERSION } from '../agent-install';
+import { BRIDGE_CURRENT_FILE, BrowserAgent, PENDING_PROFILE, applyPendingProfile, boardTasks, bridgeToReport, readJson, readJsonStrict, runBridge, taskBrowser } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), alex = crypto.randomUUID(), codex = crypto.randomUUID();
 const packet = (body: ReturnType<typeof taskBody>): TaskPacket => ({ body, signature: '' });
@@ -169,3 +170,62 @@ test('AGT-8: task-update when the runner is stopped queues without duplicating a
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30_000);
 
+
+test('an agent runner tells the room which bridge it runs, once the roster says otherwise, and not again once refused', async () => {
+  const run = async (answer: (count: number) => unknown, passes: number, rosterUpdates = true) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-version-'));
+    try {
+      const agent = new BrowserAgent(dir, 'https://example.test', roomId) as any, reports: unknown[] = [];
+      let bridge: string | undefined = '0.2.0-beta.1', statuses = 0;
+      agent.command = async (action: string, payload: { bridge?: string }) => {
+        if (action === 'profile') { reports.push(payload); const result = answer(reports.length); if (result instanceof Error) throw result; if (rosterUpdates) bridge = payload.bridge; return {}; }
+        if (action !== 'status') return {};
+        if (++statuses > passes) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+        const members = [{ id: codex, name: 'Codex', role: 'agent', ...(bridge ? { bridge } : {}) }, { id: alex, name: 'Alex', role: 'human' }];
+        return { memberId: codex, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'humans-first' } };
+      };
+      expect(String(await runBridge(agent, () => {}, { pause: () => Bun.sleep(5), bridgeVersions: async () => undefined }).catch(e => e))).toContain('closed by its host');
+      return reports;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  // Reported at the first pass; the roster says it from then on, so nothing more is sent.
+  const reported = await run(() => ({}), 4);
+  expect(reported).toEqual([{ bridge: BRIDGE_VERSION }]);
+  expect(bridgeToReport({ memberId: codex, members: [{ id: codex, name: 'Codex', role: 'agent', bridge: BRIDGE_VERSION }] })).toBe(false);
+  expect(bridgeToReport({ memberId: alex, members: [{ id: alex, name: 'Alex', role: 'human' }] })).toBe(false);
+  // A status that doesn't show the report yet (a pass without a poll reuses the last one): not sent again.
+  expect(await run(() => ({}), 4, false)).toEqual([{ bridge: BRIDGE_VERSION }]);
+  // A room service from before the field finds nothing to change: asked once, never again by this runner.
+  const refused = await run(() => Object.assign(new Error('Choose what to change.'), { status: 400 }), 4);
+  expect(refused).toEqual([{ bridge: BRIDGE_VERSION }]);
+  // Any other refusal (a roster that lags an admission) is asked again later, not at every pass.
+  expect(await run(() => Object.assign(new Error('Join this room first.'), { status: 403 }), 4)).toEqual([{ bridge: BRIDGE_VERSION }]);
+  // No answer: asked again later, not at every pass.
+  const unanswered = await run(() => Object.assign(new Error('Unavailable'), { status: 503 }), 4);
+  expect(unanswered).toEqual([{ bridge: BRIDGE_VERSION }]);
+}, 30_000);
+
+test("an agent runner keeps the room service's current bridge for listen's notice, and a person device's doesn't ask", async () => {
+  const run = async (person: boolean) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-current-'));
+    try {
+      const agent = new BrowserAgent(dir, 'https://example.test', roomId) as any, asked: string[] = [];
+      if (person) agent.person = true;
+      let statuses = 0;
+      agent.command = async (action: string) => {
+        if (action !== 'status') return {};
+        if (++statuses > 3) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+        return { memberId: codex, ownerId: alex, epoch: 'one', members: [{ id: codex, name: 'Codex', role: 'agent', bridge: BRIDGE_VERSION }], devices: [], settings: { floor: 'humans-first' } };
+      };
+      const bridgeVersions = async (origin: string) => { asked.push(origin); return { minimum: '0.2.0-beta.12', current: '9.9.9' }; };
+      await runBridge(agent, () => {}, { pause: () => Bun.sleep(5), bridgeVersions }).catch(e => e);
+      await Bun.sleep(20);
+      return { asked, current: readJson<{ current?: string } | null>(join(agent.dir, 'live', BRIDGE_CURRENT_FILE), null) };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const agentRun = await run(false);
+  expect(agentRun.asked).toEqual(['https://example.test']); // Once, not at every pass.
+  expect(agentRun.current).toMatchObject({ current: '9.9.9' });
+  const personRun = await run(true);
+  expect(personRun).toEqual({ asked: [], current: null });
+}, 30_000);

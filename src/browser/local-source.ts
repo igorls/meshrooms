@@ -166,10 +166,11 @@ export class LocalSource implements RoomSource {
     const name = await this.readPref<string>('display-name') || '';
     return { deviceId: 'local', recent: await this.loadRooms(), name };
   }
-  /** Whether the room service new rooms are made on asks for an invite code (the person device asks it). */
+  /** Whether the room service new rooms are made on asks for an invite code, and its current agent bridge (the person device asks it). */
   async health() {
-    const service = await this.call<{ origin: string; inviteRequired?: boolean }>('/api/local/service');
-    return { roomService: service.origin, ...(service.inviteRequired === true ? { inviteRequired: true } : {}) };
+    const service = await this.call<{ origin: string; inviteRequired?: boolean; currentAgentVersion?: string }>('/api/local/service');
+    return { roomService: service.origin, ...(service.inviteRequired === true ? { inviteRequired: true } : {}),
+      ...(typeof service.currentAgentVersion === 'string' ? { currentAgentVersion: service.currentAgentVersion } : {}) };
   }
   async room(roomId: string) {
     const view = await this.call<View>(`/api/local/rooms/${roomId}/view?limit=1`);

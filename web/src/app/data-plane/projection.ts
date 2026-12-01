@@ -699,6 +699,11 @@ function pushStackEntryFast(
   });
 }
 
+/** Agent messages the focused view never folds into a stack: an outcome reads as its own result card. */
+function standsAlone(surface: string | undefined): boolean {
+  return effectiveSurface(surface) === 'outcome';
+}
+
 function buildStreamEntriesMessagesOnly(
   messages: readonly SavedMessage[],
   ctx: MentionContext,
@@ -737,7 +742,8 @@ function buildStreamEntriesMessagesOnly(
     const body = msg.packet.body;
     if (agentIds.has(body.memberId)) {
       const anchor = body.replyTo ?? lastHumanMessageId;
-      if (!anchor) {
+      // An outcome is a result card of its own, never one reply folded into a stack.
+      if (!anchor || standsAlone(body.surface)) {
         flushAgents();
         result.push({ kind: 'item', item: { message: msg }, at: body.at });
         continue;
@@ -816,7 +822,8 @@ function buildStreamEntriesFast(
       const msg = item.message;
       if (isAgentMember(msg.packet.body.memberId)) {
         const anchor = msg.packet.body.replyTo ?? lastHumanMessageId;
-        if (!anchor) {
+        // An outcome is a result card of its own, never one reply folded into a stack.
+        if (!anchor || standsAlone(msg.packet.body.surface)) {
           flushAgents();
           result.push({ kind: 'item', item, at: msg.packet.body.at });
           continue;

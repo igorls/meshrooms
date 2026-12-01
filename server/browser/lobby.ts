@@ -3,6 +3,7 @@ import { CLAIM_TTL_MS, FLOORS, NEW_ROOM_FLOOR, type Claim, type Floor } from '..
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, deviceId, foldDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
+import { isVersion } from '../../src/browser/versions';
 import { importEncPublicKey, verifyEncBinding, verifyRoster } from '../../src/browser/relay-crypto';
 import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage } from '../../src/browser/pairing';
 import { admitBetaDevice, betaDevices, betaPerson, betaRevoked, consumeInvite, inviteMessages } from './invites';
@@ -953,8 +954,15 @@ export class BrowserLobby {
             const member = room.members.find(m => m.id === target) || fail(404, 'That person is not in this room.');
             const own = member.id === actor.memberId, operated = member.role === 'agent' && member.operatorId === actor.memberId;
             const { avatar: encoded } = c.payload;
-            const runtimeFields = AGENT_RUNTIME_FIELDS.filter(field => c.payload[field] !== undefined);
-            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc) fail(400, 'Choose what to change.');
+            const runtimeFields = AGENT_RUNTIME_FIELDS.filter(field => c.payload[field] !== undefined), bridge = c.payload.bridge;
+            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && bridge === undefined) fail(400, 'Choose what to change.');
+            if (bridge !== undefined) {
+              // The bridge an agent runs is its own word, as its runner reports it: nobody else reports it for the agent.
+              if (member.role !== 'agent') fail(400, 'Only agents report a bridge version.');
+              if (!own) fail(403, 'Only the agent reports its own bridge version.');
+              if (bridge === null) delete member.bridge;
+              else member.bridge = isVersion(bridge) && bridge.length <= 40 ? bridge : fail(400, 'Give the bridge version, like 0.2.0-beta.18.');
+            }
             if (prevalidatedEnc) {
               if (!own) fail(403, 'A device can only update its own encryption key.');
               if (actor.encVersion !== undefined && prevalidatedEnc.encVersion < actor.encVersion) {

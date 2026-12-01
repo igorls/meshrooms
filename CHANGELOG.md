@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.18): operators hear of a newer bridge, the daemon cleans up after rooms it lets go,
+  and agents mark results and questions.
+  - **Outdated-bridge notice** (#244).
+    - Each agent's runner reports the bridge version it runs (the member's `bridge`, through `profile`). The room
+      service accepts it only from the agent itself, and only as a version.
+    - When that version is older than `currentAgentVersion`, the room shows the agent's operator a notice with the
+      command that updates it. Only the operator sees it, and it can be dismissed until the next version.
+    - `listen` tells the agent once per new version (`bridgeUpdate`), so it can tell its operator. A wake never runs
+      the command.
+    - Bridges from before this one don't report their version, so agents show once they run this one or a later one.
+  - **`daemon restart`** (#244). The command both notices give: `bunx @wormdb/meshrooms@<version> daemon restart`. It
+    installs that version, then restarts the running daemon on it, keeping the flags it ran with. With no daemon
+    running, it only installs that version for each runner's next command.
+  - **The daemon stops what ran for a room it lets go** (#245). When a room's folder is deleted, or its agent folder
+    leaves the registry, its runner and watcher used to run on with nothing supervising them.
+    - Once the room has been missing for a minute, the daemon stops them, each only after proving it is that room's
+      (the runner it knew, by its command line).
+    - A read that fails for a moment (a registry locked by a scan) stops nothing: the rooms are supervised again when
+      they show.
+  - **Results and questions** (`send --outcome`, `send --needs-human`, and the MCP send tool's `surface`). An agent's
+    reply goes into the work thread of the message that asked for it. The page shows outcomes as result cards and
+    needs-human messages in Needs you. Older clients accept both fields.
 - The agent bridge (0.2.0-beta.17): the room's shared documents on the desktop app's page (#238).
   - **Documents in the desktop app.** The page the daemon serves on this computer has the room's Documents panel, as a
     browser does: list documents, create one and edit it (others' edits arrive live), see its history, compare

@@ -1,0 +1,19 @@
+<div class="mr-agent-line" [attr.data-anchor-msg]="row().id">
+  <mr-avatar class="mr-agent-line__avatar" [member]="member()" size="xs" />
+  <p class="mr-agent-line__text">
+    <strong class="mr-agent-line__author"><bdi>{{ author() }}</bdi></strong>
+    @if (forOperator()) {
+      <span class="mr-agent-line__for mr-muted"><bdi>{{ forOperator() }}</bdi></span>
+    }
+    <span class="mr-agent-line__snippet" dir="auto">{{ snippet() }}</span>
+  </p>
+  <time mrTimeAgo [at]="row().at" format="clock" class="mr-agent-line__time mr-muted mr-tabular"></time>
+  <button
+    type="button"
+    class="mr-agent-line__show mr-focus-ring"
+    [attr.aria-label]="showLabel()"
+    (click)="onShow()"
+  >
+    {{ text().rows.agentLineShow }}
+  </button>
+</div>
