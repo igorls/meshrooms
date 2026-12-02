@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { inspectProcess, linuxStart, parseProcStart, runIdentity, sameRun, sameStart } from './agent-watch';
-import { sameRunner } from './agent-cli';
+import { inspectProcess, linuxStart, parseProcStart, processInfo, retryTimedOut, runIdentity, sameRun, sameStart, type RunSync } from './agent-watch';
+import { commandLine, runnerStarted, sameRunner } from './agent-cli';
 
 const room = '00000000-0000-4000-8000-000000000001';
 const command = `/usr/bin/bun --no-env-file /home/someone/.meshrooms/bin/meshrooms.js run --room ${room}`;
@@ -49,4 +49,61 @@ test.skipIf(process.platform !== 'linux')('on Linux a live process reports a sta
     expect(first?.startedWall).toBeTruthy();
     expect(first?.startedWall).not.toBe(first?.started);
   } finally { child.kill(); }
+});
+
+/** What execFileSync throws when a lookup ran out of time and was killed. */
+const timedOut = () => Object.assign(new Error('spawnSync powershell ETIMEDOUT'), { code: 'ETIMEDOUT' });
+
+test('a process lookup that timed out is made once more; an answer, any other failure, or a second timeout is final', () => {
+  let looks = 0;
+  expect(retryTimedOut(() => { looks++; return 'answer'; })).toBe('answer');
+  expect(looks).toBe(1);
+  looks = 0;
+  expect(retryTimedOut(() => { if (++looks === 1) throw timedOut(); return 'second'; })).toBe('second');
+  expect(looks).toBe(2);
+  // A lookup that hangs every time gives up after the second timeout, so it holds the caller for two timeouts at most.
+  looks = 0;
+  expect(() => retryTimedOut(() => { looks++; throw timedOut(); })).toThrow('ETIMEDOUT');
+  expect(looks).toBe(2);
+  // Anything else says something about the machine (no such program, access denied, an error exit): never asked again.
+  for (const error of [Object.assign(new Error('spawnSync ps ENOENT'), { code: 'ENOENT' }), Object.assign(new Error('Command failed'), { status: 1 }), 'thrown text']) {
+    looks = 0;
+    expect(() => retryTimedOut(() => { looks++; throw error; })).toThrow();
+    expect(looks).toBe(1);
+  }
+});
+
+test('a look that timed out is made once more before anything is decided on it: processInfo, the command line lookup, a runner start', () => {
+  const runner = `/usr/bin/bun /home/someone/.meshrooms/bin/meshrooms.js run --room ${room}`;
+  // What a lookup prints, from PowerShell on Windows and from ps elsewhere. Its first call times out.
+  const slowOnce = (answers: Record<string, string>) => {
+    const calls: string[] = [];
+    const run: RunSync = file => { calls.push(file); if (calls.length === 1) throw timedOut(); return answers[file] ?? ''; };
+    return { run, calls };
+  };
+  // The start time, then the command line (`ps -o lstart= -o command=`).
+  const identity = { powershell: `2026-01-01T00:00:00.0000000Z\r\n${runner}\r\n`, ps: `Thu Jan  1 00:00:00 2026 ${runner}\n` };
+  // inspectProcess is one look, and says when it ran out of time instead of calling the process gone.
+  const one = slowOnce(identity);
+  expect(inspectProcess(2_147_483_000, one.run)).toEqual({ timedOut: true });
+  expect(one.calls).toHaveLength(1);
+  // processInfo, which callers decide on, looks once more.
+  const inspect = slowOnce(identity);
+  expect(processInfo(2_147_483_000, pid => inspectProcess(pid, inspect.run))).toMatchObject({ command: runner });
+  expect(inspect.calls).toHaveLength(2);
+  // A second timeout is final ("can't tell", as before), and a tool that isn't available is never asked again.
+  let looks = 0;
+  expect(processInfo(70, () => { looks++; return { timedOut: true }; })).toBeUndefined();
+  expect(looks).toBe(2);
+  looks = 0;
+  expect(processInfo(70, () => { looks++; return { unavailable: true }; })).toBeUndefined();
+  expect(looks).toBe(1);
+  // The command line lookup prints the command line alone.
+  const look = slowOnce({ powershell: `${runner}\r\n`, ps: `${runner}\n` });
+  expect(commandLine(2_147_483_000, look.run).trim()).toBe(runner);
+  expect(look.calls).toHaveLength(2);
+  // Recording a runner's start already keeps asking within its own budget, a look that timed out included.
+  const start = slowOnce(identity);
+  expect(runnerStarted(2_147_483_000, pid => inspectProcess(pid, start.run), () => {}, 1_000)).toBeTruthy();
+  expect(start.calls).toHaveLength(2);
 });

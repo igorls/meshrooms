@@ -175,7 +175,8 @@ describe('RoomDetails (browser mode)', () => {
 
     // Dark mode axe on You tab
     document.documentElement.setAttribute('data-theme', 'dark');
-    await Promise.all(document.getAnimations().map(a => a.finished));
+    // Settled, not all: a dropdown still closing is taken off the page, which cancels what was running on it.
+    await Promise.allSettled(document.getAnimations().map(a => a.finished));
     fixture.detectChanges();
     await fixture.whenStable();
     const darkAxe = await axe.run(hostEl);

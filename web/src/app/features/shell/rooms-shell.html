@@ -29,12 +29,13 @@
       [deviceId]="rooms.deviceId()"
       [counts]="rooms.counts()"
       [collapsed]="railCollapsed()"
-      [isLocal]="isLocal"
       [shortcutLabel]="shortcutLabel()"
       [shortcutKeys]="shortcutKeys"
+      [roomRail]="roomRail()"
       (jumpRequested)="openJump()"
+      (createRequested)="openCreate()"
     />
-    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" />
+    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" (createRequested)="openCreate()" />
   } @else {
     <p class="mr-shell__intro">{{ text().shell.intro }}</p>
   }

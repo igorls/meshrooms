@@ -1,16 +1,21 @@
 /**
- * Back up the browser coordinator's admission SQLite while it runs.
+ * Back up the browser coordinator's admission SQLite, and the relay's relay.sqlite beside it, while they run.
  *
- *   bun backup-admission.ts backup [--db <file>] [--out <dir>] [--keep-days 14] [--keep-min 3]
+ *   bun backup-admission.ts backup [--db <file>] [--relay-db <file>] [--out <dir>] [--keep-days 14] [--keep-min 3]
  *   bun backup-admission.ts verify <backup.sqlite>
+ *
+ * The relay database (undelivered envelopes for up to 72 hours, devices' sealed state, agents' wake registrations) is
+ * found next to the admission database unless --relay-db names it. When it isn't there (the relay is off), only the
+ * admission database is copied. Each gets its own verified copy and its own rotation (admission-*, relay-*).
  *
  * `VACUUM INTO` copies one consistent read snapshot (including committed pages still in the WAL)
  * into a new standalone database, without blocking the coordinator's writers in WAL mode. It uses
  * the same SQLite library as the coordinator (bun:sqlite), so the host needs no sqlite3 package.
  * The copy is written under a temporary name, checked with `PRAGMA integrity_check`, flushed and
  * only then renamed into place, so a listed backup is always a complete, verified file. The time of
- * the last verified backup goes to last-backup.json next to the database, where the coordinator's
- * health endpoint reads it (MESHROOMS_BACKUP_MAX_AGE_HOURS).
+ * the last run where every copy verified goes to last-backup.json next to the database, where the
+ * coordinator's health endpoint reads it (MESHROOMS_BACKUP_MAX_AGE_HOURS). A relay copy that fails
+ * leaves that record stale, so the health check and the off-site probe notice it.
  */
 import { Database } from 'bun:sqlite';
 import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -18,6 +23,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 
 const PREFIX = 'admission-';
 const NAME = /^admission-(\d{8}T\d{6}Z)\.sqlite$/;
+const RELAY_PREFIX = 'relay-';
+const RELAY_NAME = /^relay-(\d{8}T\d{6}Z)\.sqlite$/;
+/** The relay's own tables (server/browser/relay.ts). wake_registrations (wake-connector.ts) is there once wakes are on. */
+export const RELAY_TABLES = ['relay_inbox', 'relay_sealed_state'] as const;
+const RELAY_OPTIONAL_TABLES = ['wake_registrations'] as const;
 export const TABLES = ['rooms', 'receipts', 'avatars', 'room_activity', 'closed_rooms', 'service_state', 'creation_invites', 'beta_admissions'] as const;
 /** Tables introduced by ordered `PRAGMA user_version` schema migrations (server/browser/store.ts). */
 export const VERSIONED_TABLES = [
@@ -30,7 +40,7 @@ const DAY = 86_400_000;
 /** Must match BACKUP_STATUS_FILE in server/browser/backup-status.ts (a test checks both sides). */
 export const STATUS_FILE = 'last-backup.json';
 
-type Options = { db: string; out: string; keepDays: number; keepMin: number; now: Date };
+type Options = { db: string; relayDb?: string; out: string; keepDays: number; keepMin: number; now: Date };
 
 const log = (message: string, fields: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), message, ...fields }));
 const stamp = (date: Date) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -66,6 +76,28 @@ export function verify(file: string) {
   } finally { db.close(); }
 }
 
+/** Integrity-check a relay database file and count its rows. Throws if it is not a healthy relay copy. */
+export function verifyRelay(file: string) {
+  const db = new Database(file, { readonly: true });
+  try {
+    const integrity = db.query('PRAGMA integrity_check').all().map(row => Object.values(row as object)[0]);
+    if (integrity.length !== 1 || integrity[0] !== 'ok') throw new Error(`integrity_check failed for ${file}: ${integrity.slice(0, 5).join('; ')}`);
+    const present = new Set(db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => (row as { name: string }).name));
+    const counts: Record<string, number> = {};
+    for (const table of [...RELAY_TABLES, ...RELAY_OPTIONAL_TABLES]) {
+      if (!present.has(table)) {
+        if ((RELAY_TABLES as readonly string[]).includes(table)) throw new Error(`${file} has no ${table} table; it is not a relay database`);
+        continue;
+      }
+      counts[table] = (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    }
+    return { integrity: 'ok', counts, bytes: statSync(file).size };
+  } finally { db.close(); }
+}
+
+/** Which check a backup file needs, by its name: relay copies are relay-*.sqlite (or the live relay.sqlite). */
+export const verifyAny = (file: string) => (/^relay[-.]/.test(basename(file)) ? verifyRelay(file) : verify(file));
+
 /**
  * A root process opening a WAL database can create its -wal/-shm files. SQLite gives such files the
  * database owner when it runs as root, but the service must never find root-owned sidecars, so check
@@ -88,7 +120,7 @@ function repairSidecarOwnership(db: string) {
  * Record the last verified backup where the coordinator can read it (see server/browser/backup-status.ts): a small
  * JSON file in the admission data directory, owned like the database, mode 0600, replaced atomically.
  */
-export function writeStatus(db: string, status: { at: number; file: string; bytes: number }) {
+export function writeStatus(db: string, status: { at: number; file: string; bytes: number; relayFile?: string; relayBytes?: number }) {
   const dir = dirname(db);
   const file = join(dir, STATUS_FILE);
   const temporary = join(dir, `.${STATUS_FILE}.tmp`);
@@ -105,21 +137,16 @@ export function writeStatus(db: string, status: { at: number; file: string; byte
 export function sweepPartials(out: string, now: Date, olderThanMs = 3_600_000) {
   const removed: string[] = [];
   for (const name of readdirSync(out)) {
-    if (!name.startsWith(PREFIX) || !name.endsWith('.sqlite.partial')) continue;
+    if (!(name.startsWith(PREFIX) || name.startsWith(RELAY_PREFIX)) || !name.endsWith('.sqlite.partial')) continue;
     if (now.getTime() - statSync(join(out, name)).mtimeMs >= olderThanMs) { rmSync(join(out, name), { force: true }); removed.push(name); }
   }
   if (removed.length) log('removed stale partial copies', { removed });
   return removed;
 }
 
-export function backup(options: Options) {
-  const db = resolve(options.db);
-  const out = resolve(options.out);
-  if (!existsSync(db)) throw new Error(`No admission database at ${db}`);
-  mkdirSync(out, { recursive: true, mode: 0o700 });
-  chmodSync(out, 0o700);
-  sweepPartials(out, options.now);
-  const final = join(out, `${PREFIX}${stamp(options.now)}.sqlite`);
+/** Copy one live WAL database to `<out>/<prefix><stamp>.sqlite`, checked before it is renamed into place. */
+function copyVerified(db: string, out: string, prefix: string, now: Date, check: (file: string) => { bytes: number }) {
+  const final = join(out, `${prefix}${stamp(now)}.sqlite`);
   const partial = `${final}.partial`;
   if (existsSync(final)) throw new Error(`${final} already exists`);
   rmSync(partial, { force: true });
@@ -134,23 +161,69 @@ export function backup(options: Options) {
       repairSidecarOwnership(db);
     }
     chmodSync(partial, 0o600);
-    const checked = verify(partial);
+    const checked = check(partial);
     fsyncPath(partial);
     renameSync(partial, final);
     fsyncPath(out, true);
     log('backup complete', { file: final, ms: Date.now() - started, ...checked });
-    writeStatus(db, { at: options.now.getTime(), file: basename(final), bytes: checked.bytes });
+    return { final, bytes: checked.bytes };
   } catch (error) {
     // Includes a failed VACUUM INTO (for example ENOSPC): never leave the partial copy to fill the disk further.
     rmSync(partial, { force: true });
     throw error;
   }
-  rotate(out, options);
-  return final;
 }
 
-/** Delete verified backups older than keepDays, always keeping the newest keepMin. */
-export function rotate(out: string, { keepDays, keepMin, now }: Pick<Options, 'keepDays' | 'keepMin' | 'now'>) {
+export function backup(options: Options) {
+  const db = resolve(options.db);
+  const out = resolve(options.out);
+  if (!existsSync(db)) throw new Error(`No admission database at ${db}`);
+  // A relay database named on the command line must be there; the default one is only there when the relay is on.
+  const relayDb = resolve(options.relayDb ?? join(dirname(db), 'relay.sqlite'));
+  if (options.relayDb && !existsSync(relayDb)) throw new Error(`No relay database at ${relayDb}`);
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  chmodSync(out, 0o700);
+  sweepPartials(out, options.now);
+  const admission = copyVerified(db, out, PREFIX, options.now, verify);
+  const relay = existsSync(relayDb) ? copyVerified(relayDb, out, RELAY_PREFIX, options.now, verifyRelay) : undefined;
+  if (!relay) log('no relay database; only the admission database was copied', { relayDb });
+  // Written only once every copy verified, so a failing relay copy leaves the health check's record stale.
+  writeStatus(db, {
+    at: options.now.getTime(), file: basename(admission.final), bytes: admission.bytes,
+    ...(relay && { relayFile: basename(relay.final), relayBytes: relay.bytes }),
+  });
+  rotate(out, options);
+  expirePreMigrationCopies(db, options);
+  return admission.final;
+}
+
+/**
+ * The room service keeps a full copy of the admission database before each schema migration, next to it
+ * (`<db>.pre-v<N>-from-v<M>.bak`, server/browser/store.ts), and never touches it again. Once a run has verified a
+ * backup, those copies are deleted when they are older than keepDays, like the daily ones: a migration can still be
+ * rolled back for that long, and data deleted from rooms leaves every copy within the same time.
+ */
+export function expirePreMigrationCopies(db: string, { keepDays, now }: Pick<Options, 'keepDays' | 'now'>) {
+  const dir = dirname(resolve(db));
+  const name = new RegExp(`^${basename(db).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.pre-v\\d+-from-v\\d+\\.bak$`);
+  const removed: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (!name.test(entry)) continue;
+    const path = join(dir, entry);
+    if (now.getTime() - statSync(path).mtimeMs <= keepDays * DAY) continue;
+    rmSync(path, { force: true });
+    removed.push(entry);
+  }
+  if (removed.length) log('removed pre-migration copies past the retention', { removed, keepDays });
+  return removed;
+}
+
+/** Delete verified backups older than keepDays, always keeping the newest keepMin of each kind. */
+export function rotate(out: string, options: Pick<Options, 'keepDays' | 'keepMin' | 'now'>) {
+  return [...rotateKind(out, NAME, options), ...rotateKind(out, RELAY_NAME, options)];
+}
+
+function rotateKind(out: string, NAME: RegExp, { keepDays, keepMin, now }: Pick<Options, 'keepDays' | 'keepMin' | 'now'>) {
   const backups = readdirSync(out).map(name => ({ name, match: NAME.exec(name) })).filter(entry => entry.match)
     .map(entry => ({ name: entry.name, at: parseStamp(entry.match![1]).getTime() })).sort((a, b) => b.at - a.at);
   const removed: string[] = [];
@@ -170,6 +243,7 @@ function parse(argv: string[]) {
     const flag = rest[i];
     const value = () => { const next = rest[++i]; if (next === undefined) throw new Error(`${flag} needs a value`); return next; };
     if (flag === '--db') options.db = value();
+    else if (flag === '--relay-db') options.relayDb = value();
     else if (flag === '--out') options.out = value();
     else if (flag === '--keep-days') options.keepDays = Number(value());
     else if (flag === '--keep-min') options.keepMin = Number(value());
@@ -185,8 +259,8 @@ if (import.meta.main) {
   try {
     const { command, options, positional } = parse(process.argv.slice(2));
     if (command === 'backup') backup(options);
-    else if (command === 'verify' && positional.length === 1) log('verified', { file: resolve(positional[0]), ...verify(positional[0]) });
-    else throw new Error('Usage: backup-admission.ts backup [--db file] [--out dir] [--keep-days 14] [--keep-min 3] | verify <file>');
+    else if (command === 'verify' && positional.length === 1) log('verified', { file: resolve(positional[0]), ...verifyAny(positional[0]) });
+    else throw new Error('Usage: backup-admission.ts backup [--db file] [--relay-db file] [--out dir] [--keep-days 14] [--keep-min 3] | verify <file>');
   } catch (error) {
     console.error(JSON.stringify({ at: new Date().toISOString(), message: 'backup failed', error: (error as Error).message }));
     process.exit(1);

@@ -1,0 +1,28 @@
+:host {
+  display: block;
+}
+
+.mr-create-room__actions {
+  display: flex;
+  justify-content: flex-start;
+  padding-block-start: var(--space-2);
+}
+
+.mr-create-room__note {
+  margin-block-start: var(--space-4);
+  font-size: var(--text-meta);
+  line-height: 1.6;
+}
+
+/* In a dialog the actions close it: they sit at its end, and share the width of a phone's sheet. */
+:host(.is-dialog) .mr-create-room__actions {
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding-block-start: var(--space-4);
+}
+
+@media (max-width: 760px) {
+  :host(.is-dialog) .mr-create-room__actions > * {
+    flex: 1 1 0;
+  }
+}

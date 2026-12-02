@@ -1,0 +1,26 @@
+@if (pressable()) {
+  <button
+    type="button"
+    class="mr-topic-badge is-interactive mr-focus-ring"
+    [class.is-active]="active()"
+    [attr.aria-pressed]="active()"
+    [attr.title]="title()"
+    (click)="onClick($event)"
+  >
+    <ng-container [ngTemplateOutlet]="body" />
+  </button>
+} @else {
+  <span class="mr-topic-badge" [attr.title]="label()">
+    <ng-container [ngTemplateOutlet]="body" />
+  </span>
+}
+
+<ng-template #body>
+  <span class="mr-topic-badge__hash" aria-hidden="true">#</span>
+  @for (segment of segments(); track $index; let last = $last) {
+    <span class="mr-topic-badge__segment" [class.is-leaf]="last" dir="auto">{{ segment }}</span>
+    @if (!last) {
+      <span class="mr-topic-badge__sep" aria-hidden="true">›</span>
+    }
+  }
+</ng-template>

@@ -47,11 +47,9 @@ export class PendingFiles {
     return this.files().map(item => ({
       item,
       statusText:
-        item.status === 'uploading'
-          ? uploading
-          : item.status === 'failed'
-            ? item.error || failed
-            : formatBytes(item.size),
+        item.status === 'failed'
+          ? item.error || failed
+          : item.note || (item.status === 'uploading' ? uploading : formatBytes(item.size)),
       removeAriaLabel: `${removeWord} ${item.name}`,
     }));
   });

@@ -122,11 +122,52 @@ describe('DialogService & dialog[mrDialog]', () => {
     const backdropPending = fixture.componentInstance.ask();
     await fixture.whenStable();
     const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    expect(dialog.getAttribute('role')).toBe('alertdialog');
+    // A press that began inside the panel and ended on the backdrop (a dragged text selection) closes nothing.
+    dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await fixture.whenStable();
+    expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute('data-state')).toBe(false);
+
+    dialog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await fixture.whenStable();
     await backdropPending;
     expect(fixture.componentInstance.lastResult).toBe(false);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('plays its exit before it leaves: still on the page and closing, then gone with the result', async () => {
+    const { fixture, rootLoader } = await setup();
+    const trigger = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    trigger.focus();
+
+    const pending = fixture.componentInstance.openCustom('dialog');
+    await fixture.whenStable();
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    // The exit's motion tokens, which the app's global styles carry.
+    const root = document.documentElement.style;
+    root.setProperty('--dur-dialog-out', '160ms');
+    root.setProperty('--ease-exit', 'ease-in');
+    root.setProperty('--dialog-scale-out', '0.98');
+    // Let the entrance finish, so the exit is the only thing moving.
+    await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+
+    const harness = await rootLoader.getHarness(DialogHarness);
+    await harness.confirm();
+
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.getAttribute('data-state')).toBe('closing');
+    expect(dialog.matches(':modal')).toBe(true);
+    expect(getComputedStyle(dialog).pointerEvents).toBe('none');
+    expect(dialog.getAnimations().length).toBeGreaterThan(0);
+
+    await pending;
+    expect(fixture.componentInstance.customResult).toBe('saved');
+    expect(dialog.isConnected).toBe(false);
+    expect(document.querySelector('dialog[mrDialog]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    for (const name of ['--dur-dialog-out', '--ease-exit', '--dialog-scale-out']) root.removeProperty(name);
   });
 
   it('opens custom components with desktop modal & compact sheet classes in light and dark themes', async () => {

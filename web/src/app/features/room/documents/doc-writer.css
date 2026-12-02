@@ -1,0 +1,280 @@
+:host {
+  display: flex;
+  flex: 1 0 20rem;
+  min-inline-size: 0;
+}
+
+/* One sheet: its tools across the top, the text (and its preview) in the middle, what it adds up to along the foot. */
+.mr-doc-writer {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  border: 1px solid var(--color-border-field);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-tab);
+  overflow: hidden;
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    box-shadow var(--dur-quick) var(--ease-out);
+}
+
+/* A draft not saved yet marks the sheet's edge. */
+.mr-doc-writer::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: var(--color-working);
+  transform: scaleY(0);
+  transition: transform var(--dur-base) var(--ease-out);
+  pointer-events: none;
+}
+
+.mr-doc-writer.is-dirty::before {
+  transform: none;
+}
+
+.mr-doc-writer:focus-within {
+  border-color: var(--color-accent-pressed-line);
+  box-shadow: var(--shadow-tab), var(--field-halo);
+}
+
+/* The tools take the sheet's width and never set it: a row of touch-size buttons scrolls rather than widen the panel. */
+.mr-doc-writer__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-inline-size: 0;
+  contain: inline-size;
+  gap: var(--space-2) var(--space-3);
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3) var(--space-2);
+  border-block-end: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+  flex: none;
+}
+
+.mr-doc-writer__modes {
+  flex: none;
+}
+
+.mr-doc-writer__format {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  order: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  animation: mr-doc-writer-in var(--dur-quick) var(--ease-out) both;
+}
+
+.mr-doc-writer__group {
+  display: inline-flex;
+  flex: none;
+  gap: 1px;
+}
+
+.mr-doc-writer__group + .mr-doc-writer__group {
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.mr-doc-writer__tool {
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out),
+    transform var(--dur-feedback) var(--ease-out);
+}
+
+.mr-doc-writer__tool:hover {
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.mr-doc-writer__tool:active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  transform: scale(0.92);
+}
+
+.mr-doc-writer__widen {
+  flex: none;
+  order: 2;
+  margin-inline-start: auto;
+}
+
+.mr-doc-writer:not(.is-wide) .mr-doc-writer__widen {
+  order: 0;
+}
+
+.mr-doc-writer:not(.is-wide) .mr-doc-writer__format {
+  flex-basis: 100%;
+  order: 3;
+}
+
+/* Write, preview, or both side by side with a seam between. */
+/* It grows with the room it's given, and never shrinks under the text's own height onto the status line. */
+.mr-doc-writer__sheet {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-view='split'] .mr-doc-writer__sheet {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.mr-doc-writer__text,
+.mr-doc-writer__preview {
+  min-block-size: 18rem;
+  overflow-y: auto;
+  padding-block: var(--space-6);
+  padding-inline: var(--space-7);
+}
+
+.mr-doc-writer__text {
+  inline-size: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  resize: none;
+  font-family: var(--font-mono-code);
+  font-size: var(--text-label);
+  line-height: 1.75;
+  tab-size: 2;
+  caret-color: var(--color-accent);
+}
+
+.mr-doc-writer__text:focus {
+  outline: none;
+}
+
+.mr-doc-writer__text::selection {
+  background: var(--color-accent-soft);
+}
+
+.mr-doc-writer__preview {
+  background: var(--color-surface);
+  animation: mr-doc-writer-in var(--dur-base) var(--ease-out) both;
+}
+
+[data-view='split'] .mr-doc-writer__preview {
+  border-inline-start: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+}
+
+.mr-doc-writer__preview:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+/* Wide and preview only: the page keeps a reading measure in the middle of the sheet. */
+.is-wide[data-view='preview'] .mr-doc-writer__page,
+.is-wide[data-view='write'] .mr-doc-writer__text {
+  padding-inline: max(var(--space-7), calc((100% - var(--measure-message)) / 2));
+}
+
+.is-wide[data-view='preview'] .mr-doc-writer__preview {
+  padding-inline: 0;
+}
+
+/* A document's page: headings by level, and room to read (the renderer reads these). */
+.mr-doc-writer__page {
+  --md-h1: var(--text-display);
+  --md-h1-pad: 0.35em;
+  --md-h1-rule: 1px solid var(--color-border);
+  --md-h2: var(--text-heading);
+  --md-h3: var(--text-title);
+  --md-gap: 0.9em;
+
+  font-size: var(--text-body);
+  line-height: 1.7;
+}
+
+.mr-doc-writer__glyph.is-mirrored:dir(rtl) {
+  transform: scaleX(-1);
+}
+
+.mr-doc-writer__empty {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+.mr-doc-writer__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
+  margin: 0;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-5);
+  border-block-start: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--text-micro);
+  flex: none;
+}
+
+.mr-doc-writer__lang {
+  margin-inline-start: auto;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Touch: full-size targets in one row that scrolls sideways, so the text keeps the screen. */
+@media (pointer: coarse) {
+  .mr-doc-writer__tool {
+    inline-size: var(--target-min);
+    block-size: var(--target-min);
+  }
+
+  .mr-doc-writer__format {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-doc-writer__text,
+  .mr-doc-writer__preview {
+    padding-inline: var(--space-5);
+  }
+}
+
+@keyframes mr-doc-writer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-doc-writer,
+  .mr-doc-writer::before,
+  .mr-doc-writer__tool {
+    transition: none;
+  }
+
+  .mr-doc-writer__format,
+  .mr-doc-writer__preview {
+    animation: none;
+  }
+}

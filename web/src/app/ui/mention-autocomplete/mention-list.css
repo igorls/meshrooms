@@ -8,8 +8,8 @@
   padding: var(--space-2);
   min-inline-size: 240px;
   max-inline-size: calc(100% - var(--space-8));
-  max-block-size: 240px;
-  overflow: auto;
+  --popover-max-block: 240px;
+  transform-origin: 0 100%;
 }
 
 .mr-mention-list__avatar {

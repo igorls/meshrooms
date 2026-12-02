@@ -32,7 +32,11 @@ import type {
   Vote,
 } from '@domain/browser/decisions';
 import type { AttachmentRef } from '@domain/browser/files';
-import type { FileView, PeerPath } from '@domain/browser/peers';
+import type { DirectOffer, DirectSink } from '@domain/browser/direct';
+import type { SinkPlace } from '@domain/browser/direct-sinks';
+import type { DirectView, FileView, PeerPath } from '@domain/browser/peers';
+
+export type { DirectOffer, DirectSink, DirectView, SinkPlace };
 import type {
   AgentInvite,
   BrowserDevice,
@@ -69,6 +73,7 @@ export interface SendInput {
   readonly files?: readonly { readonly ref: AttachmentRef; readonly bytes: Uint8Array }[];
   readonly threadId?: string;
   readonly surface?: string;
+  readonly topicTag?: string;
 }
 
 export interface ThreadSummaryView {
@@ -79,6 +84,60 @@ export interface ThreadSummaryView {
   readonly needsHumanCount: number;
   readonly hasOutcome: boolean;
   readonly lastOutcomeId?: string;
+  readonly topicTag?: string;
+}
+
+export interface TopicTreeNodeView {
+  readonly path: string;
+  readonly slug: string;
+  readonly parentPath: string | null;
+  readonly depth: number;
+  readonly directCount: number;
+  readonly totalCount: number;
+  readonly unreadCount: number;
+  readonly openWorkCount: number;
+  readonly lastActivityAt: number;
+  readonly children: readonly TopicTreeNodeView[];
+}
+
+export interface TopicCountsView {
+  readonly totalTopics: number;
+  readonly taggedItems: number;
+  readonly untaggedItems: number;
+  readonly activeFilter: string | null;
+  readonly activeMatchCount: number;
+}
+
+export interface TopicsSnapshot {
+  readonly roots: readonly TopicTreeNodeView[];
+  readonly flat: readonly TopicTreeNodeView[];
+  readonly counts: TopicCountsView;
+}
+
+export type AwayHighlightKind = 'decision' | 'outcome' | 'task' | 'mention' | 'thread';
+
+export interface AwayHighlightView {
+  readonly kind: AwayHighlightKind;
+  readonly id: string;
+  readonly label: string;
+  readonly authorName: string | null;
+  readonly at: number;
+  readonly topicTag?: string;
+  readonly threadId?: string;
+  readonly messageId?: string;
+}
+
+export interface SinceYouWereAwaySummary {
+  readonly visible: boolean;
+  readonly sinceAt: number;
+  readonly awayDurationMs: number;
+  readonly unreadMessages: number;
+  readonly directMentions: number;
+  readonly newOutcomes: number;
+  readonly pendingDecisions: number;
+  readonly taskUpdates: number;
+  readonly activeTopics: readonly string[];
+  readonly highlights: readonly AwayHighlightView[];
 }
 
 export interface ThreadContextView {
@@ -119,6 +178,8 @@ export interface TimelineView {
   readonly expandedFolds: readonly string[];
   readonly viewerId?: string;
   readonly interactingKeys?: readonly string[];
+  /** Only this topic and the topics inside it; absent or null shows the whole room. */
+  readonly topic?: string | null;
 }
 
 export type PageRequest =
@@ -272,6 +333,8 @@ export type TimelineRowView =
       readonly blocks: readonly Block[];
       readonly segments: readonly MentionSegment[];
       readonly attachments: readonly AttachmentRef[];
+      /** Direct files offered in the message (docs/flows/direct-files.md): fetched only by whoever downloads them. */
+      readonly offers?: readonly DirectOffer[];
       readonly replyTo: ReplyPreviewView | null;
       readonly reactions: readonly ReactionChipView[];
       readonly receipts: ReceiptView;
@@ -286,6 +349,7 @@ export type TimelineRowView =
       readonly inStackId: string | null;
       readonly threadId?: string;
       readonly surface?: string;
+      readonly topicTag?: string;
       readonly threadContext?: ThreadContextView;
       readonly threadSummary?: ThreadSummaryView;
       readonly estimate: number;
@@ -313,6 +377,7 @@ export type TimelineRowView =
       readonly assigneeKnown: boolean;
       readonly issueChanged: boolean;
       readonly issue: string | null;
+      readonly topicTag?: string;
       readonly taskExists: boolean;
       readonly threadSummary?: ThreadSummaryView;
       readonly at: number;
@@ -361,6 +426,7 @@ export type TimelineRowView =
       readonly canVote: boolean;
       readonly canManage: boolean;
       readonly turnedIntoTaskId: string | null;
+      readonly topicTag?: string;
       readonly threadSummary?: ThreadSummaryView;
       readonly estimate: number;
     }
@@ -599,6 +665,8 @@ export type DataEvent =
     }
   | { readonly t: 'attention.candidates'; readonly roomId: string; readonly rev: number; readonly items: readonly AttentionCandidate[] }
   | { readonly t: 'threads.snapshot'; readonly roomId: string; readonly rev: number; readonly value: ThreadsSnapshot }
+  | { readonly t: 'topics.snapshot'; readonly roomId: string; readonly rev: number; readonly value: TopicsSnapshot }
+  | { readonly t: 'away.snapshot'; readonly roomId: string; readonly rev: number; readonly value: SinceYouWereAwaySummary }
   | {
       readonly t: 'announce';
       readonly roomId: string;
@@ -634,8 +702,11 @@ export type SessionCall =
       readonly text: string;
       readonly replyTo?: string;
       readonly files?: readonly { readonly ref: AttachmentRef; readonly bytes: Uint8Array }[];
+      /** Files offered directly: each hashed into its manifest on this device, the source kept to serve it. */
+      readonly direct?: readonly DirectSend[];
       readonly threadId?: string;
       readonly surface?: string;
+      readonly topicTag?: string;
     }
   | { readonly kind: 'react'; readonly messageId: string; readonly emoji: ReactionEmoji }
   | { readonly kind: 'retract'; readonly messageId: string }
@@ -782,6 +853,32 @@ export type VfsRoomState = {
   readonly epoch: number;
   readonly error?: string;
 };
+
+/** A file to offer directly in a message: its offer, the manifest it was hashed into, and the file itself. */
+export interface DirectSend {
+  readonly offer: DirectOffer;
+  readonly manifest: Uint8Array;
+  readonly source: Blob;
+}
+
+/**
+ * Direct files (docs/flows/direct-files.md) in the rooms open here: each offer's download or sharing, by manifest.
+ * Absent where the data plane doesn't connect to peers itself (the local page).
+ */
+export interface DirectFilesApi {
+  /** Something about a room's direct files changed; read `state` again. */
+  on(roomId: string, listener: () => void): () => void;
+  state(roomId: string, manifest: string): DirectView;
+  download(roomId: string, offer: DirectOffer, sink: DirectSink, place: SinkPlace): void;
+  pause(roomId: string, manifest: string, paused: boolean): void;
+  /** Stops a download and forgets it; where it was written, once that file is let go of, so a private file can be dropped. */
+  cancel(roomId: string, manifest: string): Promise<SinkPlace | undefined>;
+  share(roomId: string, offer: DirectOffer, manifest: Uint8Array, source: Blob): Promise<void>;
+  stop(roomId: string, manifest: string): void;
+  file(roomId: string, manifest: string): Promise<Blob> | undefined;
+  /** Sharing or downloading in any room: closing the page would stop it. */
+  busy(): boolean;
+}
 
 export interface RoomVfsApi {
   /** Now, and again after every change event (`epoch-updated` included). */

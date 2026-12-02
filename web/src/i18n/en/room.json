@@ -49,7 +49,7 @@
     "browserDeviceNote": "No installation or agent needed. This browser remembers your identity.",
     "historyOnNote": "History for newcomers is on: new members receive earlier messages shared with the room.",
     "historyOffNote": "Messages deliver directly between online devices; newcomers don’t receive earlier chat history (your own linked devices still receive your earlier messages).",
-    "openInApp": "Open in Meshrooms",
+    "openInApp": "Open in the desktop app",
     "openInAppNote": "Join from the desktop app on this computer instead. It asks before it joins.",
     "haveDesktopAppPair": "Have the desktop app? <slot name=\"link\" /> to pair it with this browser first.",
     "useDesktopAppLink": "Use the desktop app",
@@ -74,12 +74,12 @@
     "documents": "Documents",
     "thisWork": "This work",
     "roomDetails": "Room details",
-    "openInApp": "Open in Meshrooms",
+    "openInApp": "Open in desktop app",
     "desktopApp": "Desktop app",
-    "addToApp": "Add to Meshrooms",
-    "addingToApp": "Adding to Meshrooms…",
-    "addedToApp": "Added to Meshrooms: this room is in the app on this computer now.",
-    "addedToAppHostApproves": "Meshrooms asked to join. This room’s host approves new devices, so the app waits for them.",
+    "addToApp": "Add to desktop app",
+    "addingToApp": "Adding to desktop app…",
+    "addedToApp": "Added: this room is in the desktop app on this computer now.",
+    "addedToAppHostApproves": "The desktop app asked to join. This room’s host approves new devices, so the app waits for them.",
     "addToAppRateLimited": "Too many tries in this room. Wait a few minutes, then try again.",
     "invite": "Invite",
     "inviteTitle": "Invite a person or an agent",
@@ -301,6 +301,7 @@
     "taskStatusLabels": {
       "todo": "To do",
       "doing": "In progress",
+      "review": "In review",
       "done": "Done"
     },
     "renameBySelf": "You renamed {from} to {to}",
@@ -396,7 +397,6 @@
     "send": "Send",
     "sending": "Sending…",
     "visibilityNote": "New members will see this",
-    "draftSaved": "Draft saved in this tab.",
     "draftFilesNote": "Unsent files stay here while this page is open.",
     "draftSaveFailed": "Draft changes could not be saved in this tab. Keep this page open or copy your text before leaving.",
     "connectionUpgrade": "Reload the page to update",
@@ -446,5 +446,133 @@
     "inviteDialogTitle": "Invite to {title}",
     "invitePersonLinkLabel": "Share this room link",
     "inviteCopyAction": "Copy link"
+  },
+  "direct": {
+    "sendDirectly": "Send directly",
+    "sendDirectlyTitle": "Offer a file of any size. It goes device to device, never through a server, and only to whoever downloads it.",
+    "preparing": "Preparing · {percent}%",
+    "ready": "{size} · sent directly",
+    "limit": "Offer up to {max} files per message.",
+    "readFailed": "This file couldn’t be read.",
+    "cardLabel": "{name}, {size}, offered directly",
+    "badge": "Direct",
+    "fromAuthor": "From {name} · device to device, never through a server",
+    "download": "Download",
+    "downloadAs": "Download…",
+    "pause": "Pause",
+    "resume": "Resume",
+    "cancel": "Cancel",
+    "remove": "Remove",
+    "save": "Save",
+    "stopSharing": "Stop sharing",
+    "shareAgain": "Share again",
+    "progress": "{received} of {size}",
+    "speed": "{speed}/s",
+    "etaSeconds": "about {n} s left",
+    "etaMinutes": "about {n} min left",
+    "etaHours": "about {n} h left",
+    "fromDevices": "from {n} devices",
+    "directPath": "direct",
+    "paused": "Paused · {progress}",
+    "waiting": "Waiting for {name}’s device, or another that has it",
+    "noDirect": "No direct path to {name}’s device right now. Direct files never go through a relay; this retries on its own.",
+    "failed": "The download stopped.",
+    "savedAs": "Saved as {name}",
+    "downloaded": "Downloaded",
+    "sharingWith": "sharing with {n} now",
+    "sharingOpen": "sharing while this page is open",
+    "ownSharingNow": "Shared from this device · {n} downloading now",
+    "ownSharing": "Shared from this device while this page is open",
+    "ownNotSharing": "Not shared right now. Pick the same file to share it again.",
+    "checking": "Checking the file · {percent}%",
+    "notThisFile": "That isn’t the file you offered: its size is different.",
+    "unavailable": "Open this room in a browser to download it directly.",
+    "progressLabel": "{name} downloaded",
+    "actionFailed": "That didn’t work. Try again."
+  },
+  "topics": {
+    "railHeading": "Topics",
+    "railLabel": "Topics in {room}",
+    "add": "Add a topic",
+    "addInputLabel": "New topic",
+    "addPlaceholder": "design/onboarding",
+    "addPreview": "Becomes {topic}",
+    "addInvalid": "Letters, numbers and dashes; up to three levels, like a/b/c",
+    "addSubmit": "Add",
+    "cancel": "Cancel",
+    "expand": "Show the topics inside {topic}",
+    "collapse": "Hide the topics inside {topic}",
+    "unread": {
+      "one": "{n} unread",
+      "other": "{n} unread"
+    },
+    "openWork": {
+      "one": "{n} open item",
+      "other": "{n} open items"
+    },
+    "empty": "Tag work with a topic to follow one strand of the room at a time.",
+    "barLabel": "Topic",
+    "showing": "Showing",
+    "items": {
+      "one": "{n} item",
+      "other": "{n} items"
+    },
+    "barNote": "New messages are tagged here",
+    "showAll": "Show all",
+    "all": "All",
+    "chipsLabel": "Filter by topic",
+    "badgeTitle": "Show only {topic}",
+    "picker": "Topic",
+    "pickerTitle": "Tag what you send with a topic",
+    "pickerAria": "Topic: {topic}",
+    "pickerSearch": "Find or create a topic",
+    "pickerNone": "No topic",
+    "pickerCreate": "Create {topic}",
+    "pickerEmpty": "No topics yet. Type one to create it.",
+    "pickerInvalid": "Letters, numbers and dashes; up to three levels",
+    "inspector": "Topic",
+    "inspectorNone": "No topic",
+    "inspectorChange": "Change the topic"
+  },
+  "away": {
+    "heading": "Since you were away",
+    "label": "What happened since you were away",
+    "messages": {
+      "one": "{n} new message",
+      "other": "{n} new messages"
+    },
+    "mentions": {
+      "one": "{n} mention of you",
+      "other": "{n} mentions of you"
+    },
+    "outcomes": {
+      "one": "{n} outcome",
+      "other": "{n} outcomes"
+    },
+    "decisions": {
+      "one": "{n} decision waiting",
+      "other": "{n} decisions waiting"
+    },
+    "tasks": {
+      "one": "{n} task update",
+      "other": "{n} task updates"
+    },
+    "topics": "Active in {topics}",
+    "expand": "Show what happened",
+    "collapse": "Hide what happened",
+    "dismiss": "Dismiss",
+    "kinds": {
+      "decision": "Decision",
+      "outcome": "Outcome",
+      "task": "Task",
+      "mention": "Mention",
+      "thread": "Needs you"
+    },
+    "minutes": "{n} min",
+    "hours": "{n} h",
+    "days": {
+      "one": "{n} day",
+      "other": "{n} days"
+    }
   }
 }

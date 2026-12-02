@@ -50,6 +50,8 @@ printf '%s\n' "==> Bridge runtime from ${commit:0:12}"
 (
   cd "$source_dir"
   bun install --frozen-lockfile
+  # The bridge carries the Angular UI it builds from web/ (scripts/build-ui.ts), as publish-bridge.yml does.
+  bun run web:install
   bun run build:bridge
   bun run scripts/package-runtime.ts --bridge --out .local/packages/desktop-bridge
 )

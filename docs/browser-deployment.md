@@ -1,6 +1,6 @@
 # Hosted browser preview
 
-The static site and browser runtime share meshrooms.wormdb.dev. The browser
+The static site and browser runtime share meshrooms.ai (and meshrooms.wormdb.dev, see A second address). The browser
 coordinator listens only on 127.0.0.1:4320. Nginx proxies /rooms, /r/, /api/lobby,
 and missing static assets to it. The runtime supplies its own content policy;
 the static site's connect-src 'none' must not be inherited by these routes.
@@ -246,8 +246,10 @@ to v3 (new `room_rosters` table and device encryption/wake columns), **whether o
 additive but the migration is one-way, and a server that only knows v2 refuses a v3 database. Before migrating a
 database that already holds rooms, the coordinator writes a consistent owner-only copy (`VACUUM INTO`, so it includes the
 WAL) next to it as `admission.sqlite.pre-v3-from-v2.bak` and refuses to migrate if that copy cannot be written. An
-existing copy is never overwritten. `deploy-browser.sh` also takes its own verified backup before the swap; keep that one
-too. Rolling back to a pre-relay build means stopping the service, restoring a backup over `admission.sqlite` (and
+existing copy is never overwritten. The nightly backup job deletes such copies once they are older than its retention
+(14 days) and it has verified a newer backup, so a migration can be rolled back for two weeks and data deleted from rooms
+leaves every copy within the same time. `deploy-browser.sh` also takes its own verified backup before the swap; keep that
+one too. Rolling back to a pre-relay build means stopping the service, restoring a backup over `admission.sqlite` (and
 removing its `-wal`/`-shm`), and starting the old release; anything created after the migration is lost.
 
 **Protocol notes.** Every relay envelope carries the sender's ECDSA signature over all other fields; receivers verify it
@@ -276,7 +278,14 @@ into place. Rotation keeps 14 days and never fewer than the newest three. The un
 if opening the database creates -wal/-shm files, they get the database owner (SQLite does this for
 root, and the script checks). Backups stay on this host for the beta.
 
-Each verified backup also records its time in /var/lib/meshrooms-browser/last-backup.json: a small
+When the relay is on, the same run copies /var/lib/meshrooms-browser/relay.sqlite the same way, as
+`relay-<UTC time>.sqlite`: undelivered envelopes (kept up to 72 hours), devices' sealed state and agents'
+wake registrations. Its copy must contain the relay tables, rotates on its own (14 days, at least three),
+and gets the same sidecar ownership check. The script finds it next to the admission database, so the
+unit needs no change; `--relay-db` names another file. Restoring it is the same as for admission: stop
+the service, copy the backup over relay.sqlite as the meshrooms user, start the service.
+
+Each run where every copy verified records its time in /var/lib/meshrooms-browser/last-backup.json: a small
 file next to the database, owned by meshrooms with mode 0600 and replaced atomically. That folder is
 the one place both the root backup job and the sandboxed coordinator can reach; the backups
 themselves stay root-only, and the job never writes into the database. With
@@ -299,7 +308,7 @@ ls -l /var/backups/meshrooms-browser
 # Then report freshness on health (restart picks up the env file):
 grep -q '^MESHROOMS_BACKUP_MAX_AGE_HOURS=' /etc/meshrooms/browser.env || echo 'MESHROOMS_BACKUP_MAX_AGE_HOURS=26' >> /etc/meshrooms/browser.env
 systemctl restart meshrooms-browser
-curl -s -H 'Host: meshrooms.wormdb.dev' http://127.0.0.1:4320/api/lobby/health   # ..."backupFresh":true
+curl -s -H 'Host: meshrooms.ai' http://127.0.0.1:4320/api/lobby/health   # ..."backupFresh":true
 ```
 
 Every deploy also takes a verified backup before it swaps releases.
@@ -319,11 +328,11 @@ systemd-run --unit=meshrooms-restore-drill --collect -p User=meshrooms -p Group=
   -p WorkingDirectory=/opt/meshrooms/current -p EnvironmentFile=/etc/meshrooms/browser.env \
   -p EnvironmentFile=/opt/meshrooms/current/release.env \
   /usr/bin/env MESHROOMS_BROWSER_PORT=4328 MESHROOMS_BROWSER_DATA="$drill" \
-  MESHROOMS_BROWSER_ORIGIN=https://meshrooms.wormdb.dev /opt/meshrooms/bin/bun run server/browser/main.ts
+  MESHROOMS_BROWSER_ORIGIN=https://meshrooms.ai /opt/meshrooms/bin/bun run server/browser/main.ts
 sleep 2
-curl -s -H 'Host: meshrooms.wormdb.dev' http://127.0.0.1:4328/api/lobby/health     # {"ok":true,...}
+curl -s -H 'Host: meshrooms.ai' http://127.0.0.1:4328/api/lobby/health     # {"ok":true,...}
 # Pick a room id you know exists and confirm the restored copy has it:
-curl -s -H 'Host: meshrooms.wormdb.dev' http://127.0.0.1:4328/api/lobby/rooms/<room-id>
+curl -s -H 'Host: meshrooms.ai' http://127.0.0.1:4328/api/lobby/rooms/<room-id>
 systemctl stop meshrooms-restore-drill
 rm -rf "$drill"
 ```

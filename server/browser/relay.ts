@@ -29,8 +29,8 @@ const STATUS_CLIENT_QUIET_MS = 60_000;
 const STATUS_PUSH_DEBOUNCE_MS = 50;
 /** Frame id deduplication window (10 minutes). */
 export const RELAY_DEDUP_WINDOW_MS = 10 * 60_000;
-/** Per-device outer rate limits (120 frames/min and 2 MB/min). */
-export const RELAY_RATE_FRAMES_PER_MIN = 120;
+/** Per-device outer rate limits (240 frames/min and 2 MB/min, sized for ~25-member room connect bursts). */
+export const RELAY_RATE_FRAMES_PER_MIN = 240;
 export const RELAY_RATE_BYTES_PER_MIN = 2 * 1024 * 1024;
 /** Per-device in-flight cap for the `file` lane (1 MB). */
 export const RELAY_FILE_LANE_INFLIGHT_BYTES = 1024 * 1024;
@@ -45,8 +45,8 @@ export const INBOX_MAX_FRAMES_PER_DEVICE = 500;
 export const INBOX_MAX_BYTES_PER_DEVICE = 8 * 1024 * 1024;
 export const INBOX_MAX_BYTES_PER_ROOM = 32 * 1024 * 1024;
 export const INBOX_TTL_MS = 72 * 3_600_000;
-/** Maximum envelopes accepted in a single HTTPS `/send` batch. */
-export const RELAY_MAX_SEND_BATCH = 16;
+/** Maximum envelopes accepted in a single HTTPS `/send` batch (sized for ~25-member room fanout). */
+export const RELAY_MAX_SEND_BATCH = 32;
 /** Ephemeral in-memory live HTTPS session TTL between consecutive polls (35s). */
 const DEFAULT_HTTPS_SESSION_TTL_MS = 35_000;
 /** Backpressure threshold above which `file` lane pauses so `primary` frames jump ahead. */

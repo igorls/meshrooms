@@ -6,7 +6,7 @@
 
 :host > * + *,
 blockquote > * + * {
-  margin-block-start: 0.55em;
+  margin-block-start: var(--md-gap, 0.55em);
 }
 
 p {
@@ -95,6 +95,33 @@ code {
 
 .md-heading {
   font-size: var(--text-body);
+}
+
+.md-task {
+  list-style: none;
+}
+
+/* A checklist item: its box sits in the bullet's place, so the list keeps its indent. */
+.md-check {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.05em;
+  block-size: 1.05em;
+  margin-inline: -1.45em 0.4em;
+  vertical-align: -0.15em;
+  border: 1.5px solid var(--color-border-control);
+  border-radius: var(--radius-label);
+  background: var(--color-surface);
+}
+
+.md-task.is-done > .md-check {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.md-task.is-done {
+  color: var(--color-text-secondary);
 }
 
 .md-table {
@@ -187,4 +214,19 @@ a.md-ref:hover {
   border-radius: var(--radius-label);
   padding-block: 0;
   padding-inline: 2px;
+}
+
+/* A heading's size by level, when the page around it sets one (a document does; a message keeps its headings plain). */
+.md-heading[data-level='1'] {
+  padding-block-end: var(--md-h1-pad, 0);
+  border-block-end: var(--md-h1-rule, 0);
+  font-size: var(--md-h1, inherit);
+}
+
+.md-heading[data-level='2'] {
+  font-size: var(--md-h2, inherit);
+}
+
+.md-heading[data-level='3'] {
+  font-size: var(--md-h3, inherit);
 }

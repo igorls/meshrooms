@@ -371,12 +371,15 @@ export class Transcript {
   }
 
   async jumpToLatest(): Promise<void> {
+    // The newest page lands as rows appended at the end; follow them at once, not with a smooth scroll that crawls
+    // across a long gap.
+    this.timeline().beginJumpToEnd();
     if (!this.atLiveEnd()) {
       await this.timelineStore.jumpToLatest();
     }
     this.detachedNewCount.set(0);
     this.following.set(true);
-    this.timeline().scrollToEnd('auto');
+    this.timeline().jumpToEnd();
   }
 
   protected onNearTop(): void {

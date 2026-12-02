@@ -4,7 +4,8 @@ import {
   MESSAGE_WINDOW_MS,
   TASK_WINDOW_MS,
   decisionMark,
-  finishOf,
+  handedIn,
+  handedInOf,
   messageMark,
   taskMark,
 } from '@domain/browser/attention';
@@ -87,13 +88,13 @@ export class AttentionStore {
         const t = item.task;
         if (
           memberId &&
-          t.status === 'done' &&
+          handedIn(t) &&
           (t.createdBy === memberId || t.assignedBy === memberId)
         ) {
-          const finish = finishOf(t);
+          const back = handedInOf(t);
           if (
-            finish.by !== memberId &&
-            now - Date.parse(finish.at) <= TASK_WINDOW_MS &&
+            back.by !== memberId &&
+            now - Date.parse(back.at) <= TASK_WINDOW_MS &&
             !seen.has(taskMark(t))
           ) {
             tasks.push(t);
@@ -103,7 +104,7 @@ export class AttentionStore {
     }
 
     decisions.sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || a.createdAt - b.createdAt);
-    tasks.sort((a, b) => Date.parse(finishOf(a).at) - Date.parse(finishOf(b).at));
+    tasks.sort((a, b) => Date.parse(handedInOf(a).at) - Date.parse(handedInOf(b).at));
 
     return { messages, decisions, tasks };
   });

@@ -1,11 +1,10 @@
 import { Listbox, Option } from '@angular/aria/listbox';
-import { CdkConnectedOverlay, CdkOverlayOrigin, type ConnectedPosition } from '@angular/cdk/overlay';
+import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import {
   Component,
   ElementRef,
   Injector,
   afterNextRender,
-  computed,
   effect,
   inject,
   input,
@@ -16,20 +15,11 @@ import {
 import { REACTION_EMOJI, type ReactionEmoji } from '@domain/browser/reactions';
 import { Button } from '../button/button';
 import { Icon } from '../icon/icon';
-
-const ROW_POSITIONS: ConnectedPosition[] = [
-  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -6 },
-  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 6 },
-];
-
-const HEADER_POSITIONS: ConnectedPosition[] = [
-  { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
-  { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
-];
+import { Popover } from '../popover/popover';
 
 @Component({
   selector: 'mr-reaction-picker',
-  imports: [CdkOverlayOrigin, CdkConnectedOverlay, Listbox, Option, Button, Icon],
+  imports: [CdkOverlayOrigin, Popover, Listbox, Option, Button, Icon],
   templateUrl: './reaction-picker.html',
   styleUrl: './reaction-picker.css',
   host: {
@@ -51,10 +41,6 @@ export class ReactionPicker {
 
   private readonly triggerBtn = viewChild.required<ElementRef<HTMLButtonElement>>('triggerBtn');
   private readonly listboxRef = viewChild<Listbox<ReactionEmoji>>(Listbox);
-
-  protected readonly positions = computed(() =>
-    this.placement() === 'header' ? HEADER_POSITIONS : ROW_POSITIONS
-  );
 
   constructor() {
     effect(() => {
@@ -111,11 +97,4 @@ export class ReactionPicker {
     }
   }
 
-  protected onOutsideClick(event: MouseEvent): void {
-    const trigger = this.triggerBtn().nativeElement;
-    if (event.target instanceof Node && trigger.contains(event.target)) {
-      return;
-    }
-    this.close(false);
-  }
 }

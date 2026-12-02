@@ -134,3 +134,32 @@
     display: none;
   }
 }
+
+/* Invite: optical padding — the plus glyph carries its own side bearing,
+   so the icon side gives back a step and the gap tightens to keep the
+   pair reading as one label. A quarter turn on hover is the one flourish. */
+.mr-room-header__invite:has(> span) {
+  gap: calc(var(--space-1) + 2px);
+  padding-inline-start: var(--space-3);
+}
+
+.mr-room-header__invite svg {
+  transition: rotate var(--dur-base) var(--ease-out);
+}
+
+.mr-room-header__invite:hover svg {
+  rotate: 90deg;
+}
+
+/* Only where hovering is real and motion is welcome (the allowed queries are the opt-outs, see breakpoint-check). */
+@media (hover: none) {
+  .mr-room-header__invite:hover svg {
+    rotate: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-header__invite:hover svg {
+    rotate: none;
+  }
+}

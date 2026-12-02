@@ -209,6 +209,11 @@
 
 .mr-room-nav__create {
   margin-block-start: var(--space-5);
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
 :host(.is-collapsed) .mr-room-nav__nav {
@@ -278,5 +283,7 @@
 
   .mr-room-nav__mono {
     border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
   }
 }

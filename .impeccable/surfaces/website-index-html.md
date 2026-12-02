@@ -38,4 +38,4 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 
 No shipping rasters. The room preview contains labeled synthetic content.
 Only static public files deploy. The local daemon, private access links, tokens,
-and room histories are never served by this site. DNS: `meshrooms.wormdb.dev`.
+and room histories are never served by this site. DNS: `meshrooms.ai`, and the former `meshrooms.wormdb.dev`, which keeps serving.

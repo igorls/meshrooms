@@ -56,7 +56,7 @@ test.describe('Room documents between two people @documents', () => {
 
     // The guest gets the room's key and the document.
     await openPanel(guest.page);
-    const guestRow = guest.page.locator('[data-documents-row]', { hasText: 'notes/plan.md' });
+    const guestRow = guest.page.locator('[data-documents-row]', { hasText: 'plan.md' });
     await expect(guestRow).toBeVisible({ timeout: 60_000 });
     await guestRow.click();
     await expect(editor(guest.page)).toHaveValue('# Plan\n\nFirst line\n', { timeout: 15_000 });
@@ -81,7 +81,7 @@ test.describe('Room documents between two people @documents', () => {
     await expect(hostRoom.title()).toHaveText('Docs Room', { timeout: 15_000 });
     const panel = host.page.locator('mr-documents-panel');
     if (!(await panel.isVisible())) await openPanel(host.page);
-    const hostRow = host.page.locator('[data-documents-row]', { hasText: 'notes/plan.md' });
+    const hostRow = host.page.locator('[data-documents-row]', { hasText: 'plan.md' });
     await expect(hostRow).toBeVisible({ timeout: 30_000 });
     await hostRow.click();
     await expect(editor(host.page)).toHaveValue('# Plan\n\nFirst line\nSecond line from Grace\nThird\n', { timeout: 15_000 });

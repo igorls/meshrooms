@@ -35,6 +35,8 @@ export type Message = {
   threadId?: string;
   /** Optional visibility surface within a work thread (`'thread'`, `'needs-human'`, `'outcome'`, ...). */
   surface?: string;
+  /** Optional nested topic tag (`a/b/c`, up to 3 levels deep). */
+  topicTag?: string;
   share?: Share;
   attachments?: Attachment[];
   /** Participant IDs addressed with @Name, derived from the text by the node. */
@@ -50,7 +52,7 @@ export type RoomSnapshot = RoomInfo & {
   /** Absent on backends without agent floor control or a task board (the demo node). */
   floor?: Floor; tasks?: Task[]; boardRevision?: number;
 };
-export type TaskDraft = { title?: string; notes?: string; status?: Task['status']; assigneeId?: string | null; issue?: string | null };
+export type TaskDraft = { title?: string; notes?: string; status?: Task['status']; assigneeId?: string | null; issue?: string | null; topicTag?: string | null };
 export type NodeSnapshot = {
   backend: 'demo' | 'local';
   storage: 'memory' | 'wormdb';
@@ -59,7 +61,7 @@ export type NodeSnapshot = {
   rooms: RoomSnapshot[];
   availableRooms: RoomInfo[];
 };
-export type Draft = { text: string; replyTo?: string; threadId?: string; surface?: string; share?: Share; attachments?: string[] };
+export type Draft = { text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; share?: Share; attachments?: string[] };
 export type Connection = 'connecting' | 'local' | 'disconnected';
 
 /** One browser view subscribes to the node; selecting a room changes no membership. */

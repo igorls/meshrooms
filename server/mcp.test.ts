@@ -196,6 +196,54 @@ describe('MCP server — vote and task-update parameters, and unsafe/extra input
     ]);
   });
 
+  test('send, task-add, task-update, and ask advertise optional topic and wire --topic through toolArgv and tools/call', async () => {
+    for (const tool of ['send', 'task-add', 'task-update', 'ask'] as const) {
+      const schema = TOOL_SCHEMAS[tool].schema;
+      expect(schema.properties).toHaveProperty('topic');
+      expect(schema.required).not.toContain('topic');
+      expect(schema.additionalProperties).toBe(false);
+    }
+
+    expect(toolArgv('send', { request_id: REQ, text: 'hello', topic: 'beta/launch' }, ROOM))
+      .toEqual(['send', '--room', ROOM, '--request-id', REQ, '--text', 'hello', '--topic', 'beta/launch']);
+    expect(toolArgv('send', { request_id: REQ, text: 'hello' }, ROOM)).not.toContain('--topic');
+
+    expect(toolArgv('task-add', { request_id: REQ, title: 'Ship', topic: 'beta/launch' }, ROOM))
+      .toEqual(['task-add', '--room', ROOM, '--request-id', REQ, '--title', 'Ship', '--topic', 'beta/launch']);
+    expect(toolArgv('task-add', { request_id: REQ, title: 'Ship' }, ROOM)).not.toContain('--topic');
+
+    expect(toolArgv('task-update', { request_id: REQ, task: TASK, status: 'doing', topic: 'beta/launch' }, ROOM))
+      .toEqual(['task-update', '--room', ROOM, '--request-id', REQ, '--task', TASK, '--status', 'doing', '--topic', 'beta/launch']);
+    expect(toolArgv('task-update', { request_id: REQ, task: TASK, topic: 'none' }, ROOM))
+      .toEqual(['task-update', '--room', ROOM, '--request-id', REQ, '--task', TASK, '--topic', 'none']);
+    expect(toolArgv('task-update', { request_id: REQ, task: TASK, status: 'done' }, ROOM)).not.toContain('--topic');
+
+    expect(toolArgv('ask', { request_id: REQ, question: 'Ship?', options: ['Yes', 'No'], topic: 'beta/launch' }, ROOM))
+      .toEqual(['ask', '--room', ROOM, '--request-id', REQ, '--question', 'Ship?', '--option', 'Yes', '--option', 'No', '--topic', 'beta/launch']);
+    expect(toolArgv('ask', { request_id: REQ, question: 'Ship?', options: ['Yes', 'No'] }, ROOM)).not.toContain('--topic');
+
+    const rec = recorder();
+    for (const [name, arguments_] of [
+      ['send', { request_id: REQ, text: 'hi', topic: 'beta/launch' }],
+      ['task-add', { request_id: REQ, title: 'Cut beta', topic: 'beta/launch' }],
+      ['task-update', { request_id: REQ, task: TASK, topic: 'none' }],
+      ['ask', { request_id: REQ, question: 'Ship?', options: ['Yes', 'No'], topic: 'beta/launch' }],
+    ] as const) {
+      const out: any = await handleMessage({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name, arguments: arguments_ },
+      }, { room: ROOM, call: rec.call });
+      expect(out.error).toBeUndefined();
+      expect(out.result.isError).toBeUndefined();
+    }
+    expect(rec.calls).toEqual([
+      ['send', '--room', ROOM, '--request-id', REQ, '--text', 'hi', '--topic', 'beta/launch'],
+      ['task-add', '--room', ROOM, '--request-id', REQ, '--title', 'Cut beta', '--topic', 'beta/launch'],
+      ['task-update', '--room', ROOM, '--request-id', REQ, '--task', TASK, '--topic', 'none'],
+      ['ask', '--room', ROOM, '--request-id', REQ, '--question', 'Ship?', '--option', 'Yes', '--option', 'No', '--topic', 'beta/launch'],
+    ]);
+  });
+
   test('additional/unknown properties are never forwarded to argv', () => {
     expect(toolArgv('vote', { request_id: REQ, decision: DEC, option: 'opt-1', room: 'other', comment_file: '/etc/passwd', extra: 'x' }, ROOM))
       .toEqual(['vote', '--room', ROOM, '--request-id', REQ, '--decision', DEC, '--option', 'opt-1']);

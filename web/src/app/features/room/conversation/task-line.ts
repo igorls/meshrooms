@@ -3,18 +3,27 @@ import { MAX_TIME, issueLabel } from '@domain/browser/board';
 import type { TaskEventSummary, ThreadSummaryView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { TopicStore } from '../../../state/room/topic-store';
+import { TopicBadge } from '../topics/topics';
 import { ThreadPill } from './thread-pill';
 
-type TaskLineInput = TaskEventSummary & { readonly threadSummary?: ThreadSummaryView };
+type TaskLineInput = TaskEventSummary & { readonly threadSummary?: ThreadSummaryView; readonly topicTag?: string };
 
 @Component({
   selector: 'mr-task-line',
-  imports: [ThreadPill, TimeAgo],
+  imports: [ThreadPill, TimeAgo, TopicBadge],
   templateUrl: './task-line.html',
   styleUrl: './task-line.css',
 })
 export class TaskLineRow {
   private readonly copy = inject(Copy);
+  /** Absent outside a room page, as in tests. */
+  protected readonly topics = inject(TopicStore, { optional: true });
+  /** The row's topic, unless the conversation already shows only that topic. */
+  protected readonly shownTopic = computed(() => {
+    const tag = this.row().topicTag;
+    return tag && tag !== this.topics?.activeTopic() ? tag : null;
+  });
   protected readonly text = this.copy.select('room');
 
   readonly row = input.required<TaskLineInput>();

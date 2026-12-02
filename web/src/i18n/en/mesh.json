@@ -120,6 +120,8 @@
     "taskSinglePrefix": "Review",
     "taskSingleDoneBy": "done by {name}",
     "taskSingleTitle": "Review “{title}” · done by {name}: open it in This work",
+    "taskSingleReviewBy": "handed in by {name}",
+    "taskSingleReviewTitle": "Review “{title}” · handed in by {name}: open it in This work",
     "formerMember": "Former member"
   },
   "mesh": {

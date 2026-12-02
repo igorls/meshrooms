@@ -56,9 +56,12 @@
   }
 }
 
+/* Docked beside the room: in the page's flow, yet still the box its own positioned children (the visually hidden
+   labels) are placed and clipped in, so none of them can stretch the page past the viewport. */
 @media (min-width: 1151px) {
   :host {
-    position: static;
+    position: relative;
+    z-index: auto;
     inline-size: var(--details-width, 344px);
     flex-shrink: 0;
     box-shadow: none;

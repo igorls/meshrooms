@@ -92,6 +92,8 @@ export class TimelineStore {
     this.roomId = roomId;
   }
 
+  private topic: string | null = null;
+
   setViewerId(viewerId: string | undefined): void {
     this.viewerId = viewerId;
   }
@@ -110,7 +112,17 @@ export class TimelineStore {
       expandedFolds: this._expandedFolds(),
       ...(this.viewerId ? { viewerId: this.viewerId } : {}),
       ...(interacting.size > 0 ? { interactingKeys: [...interacting] } : {}),
+      ...(this.topic ? { topic: this.topic } : {}),
     };
+  }
+
+  /** Shows one topic, and the topics inside it, or the whole room again with null. */
+  setTopic(topic: string | null): void {
+    if (this.topic === topic) return;
+    this.topic = topic;
+    if (this.roomId) {
+      this.plane.setView(this.roomId, this.currentView());
+    }
   }
 
   setZoom(zoom: TimelineZoom): void {

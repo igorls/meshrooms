@@ -154,4 +154,42 @@ describe('forgotten reaction removals', () => {
     // Between compactions the log grows to the compaction point; compacted, it is the 200 removals Bob keeps.
     expect(compactReactions(log)).toHaveLength(200);
   });
+
+  test('PB-09: 25 members at full live + removed + pending reaction caps fit within room limits', async () => {
+    const {
+      COMPACT_REACTIONS_AT,
+      MAX_REACTION_KEYS_PER_MEMBER,
+      MAX_REACTION_OPS,
+      MAX_REMOVED_REACTIONS_PER_MEMBER,
+      capReactions,
+    } = await import('./reactions');
+    const members = Array.from({ length: 25 }, () => crypto.randomUUID());
+    const all: ReactionPacket[] = [];
+    let t = 1000;
+    for (const memberId of members) {
+      for (let i = 0; i < MAX_REACTION_KEYS_PER_MEMBER; i++) {
+        all.push(packet({ memberId, messageId: msg(i), emoji: '👍', revision: 1, at: t++ }));
+      }
+      for (let i = 0; i < MAX_REMOVED_REACTIONS_PER_MEMBER; i++) {
+        all.push(packet({ memberId, messageId: msg(1000 + i), emoji: '👀', revision: 2, removed: true, at: t++ }));
+      }
+    }
+    const compacted = compactReactions(capReactions(all));
+    expect(compacted).toHaveLength(25 * (MAX_REACTION_KEYS_PER_MEMBER + MAX_REMOVED_REACTIONS_PER_MEMBER));
+    expect(compacted.length).toBeLessThanOrEqual(MAX_REACTION_OPS);
+    expect(COMPACT_REACTIONS_AT).toBeLessThan(4000); // stays strictly below 0.2.0-beta.18's 4000-op cap
+    expect(COMPACT_REACTIONS_AT).toBeLessThan(MAX_REACTION_OPS);
+
+    // 25 members each parking MAX_PENDING_PER_MEMBER reactions all fit in MAX_PENDING_REACTIONS.
+    const pending: ReactionPacket[] = [];
+    for (const memberId of members) {
+      for (let i = 0; i < MAX_PENDING_PER_MEMBER; i++) {
+        const p = packet({ memberId, messageId: msg(5000 + i), emoji: '❤️', revision: 1, at: t++ });
+        expect(mayHoldPending(pending, p)).toBe(true);
+        pending.push(p);
+      }
+    }
+    expect(pending).toHaveLength(25 * MAX_PENDING_PER_MEMBER);
+    expect(pending.length).toBeLessThanOrEqual(MAX_PENDING_REACTIONS);
+  });
 });

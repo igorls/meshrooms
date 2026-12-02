@@ -16,13 +16,11 @@
 </button>
 
 <ng-template
-  cdkConnectedOverlay
-  [cdkConnectedOverlayOrigin]="trigger.origin"
-  [cdkConnectedOverlayOpen]="trigger.expanded()"
-  [cdkConnectedOverlayUsePopover]="'inline'"
-  [cdkConnectedOverlayHasBackdrop]="false"
-  (overlayOutsideClick)="trigger.close()"
-  (detach)="trigger.close()"
+  mrPopover
+  placement="below-end"
+  [origin]="trigger.origin"
+  [open]="trigger.expanded()"
+  (dismissed)="trigger.close()"
 >
   <div mrMenu (picked)="onPicked($event)" class="mr-room-actions-menu__panel">
     <button mrMenuItem value="find" type="button" [attr.title]="text().find.openTitle">

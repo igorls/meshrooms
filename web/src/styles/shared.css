@@ -110,12 +110,78 @@
   }
 }
 
+/* Every dropdown panel: a menu, a select's list, a picker. The mrPopover directive places it and sets the corner it
+   hangs from as its transform origin, so it opens out of its trigger and closes back into it. */
 .mr-popover-surface {
   background: var(--color-surface);
   border: 1px solid var(--color-border-popover);
   border-radius: var(--radius-surface);
   box-shadow: var(--shadow-pop);
   padding: var(--space-1);
+  /* Never taller than the window less its margins, so a long panel is moved fully on screen and scrolls inside. */
+  max-block-size: min(var(--popover-max-block, 100dvh), 100dvh - var(--space-6));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar-thumb) transparent;
+  animation: mr-popover-in var(--dur-quick) var(--ease-arrive) both;
+}
+
+.mr-popover-pane--closing .mr-popover-surface,
+.mr-popover-surface.is-leaving {
+  animation: mr-popover-out var(--dur-feedback) var(--ease-exit) both;
+}
+
+@keyframes mr-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--pop-scale));
+  }
+}
+
+@keyframes mr-popover-out {
+  to {
+    opacity: 0;
+    transform: scale(var(--pop-scale-out));
+  }
+}
+
+/* With reduced motion a panel only fades: its keyframes carry no transform at all. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes mr-popover-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes mr-popover-out {
+    to {
+      opacity: 0;
+    }
+  }
+}
+
+/* A menu row's icon sits back until the row is the one under the pointer or the keyboard. */
+.mr-menu-entry > svg {
+  flex: none;
+  color: var(--color-text-muted);
+  transition: color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-menu-entry:hover:not([aria-disabled='true']) > svg,
+.mr-menu-entry--active:not([aria-disabled='true']) > svg {
+  color: currentcolor;
+}
+
+/* A chevron that turns over while what it opens is open. */
+.mr-chevron {
+  flex: none;
+  transition: rotate var(--dur-base) var(--ease-out);
+}
+
+[aria-expanded='true'] > .mr-chevron,
+.mr-chevron.is-open {
+  rotate: 180deg;
 }
 
 .mr-dialog-header {
@@ -368,6 +434,37 @@
 .mr-status-dot--idle.mr-status-dot--quiet {
   background: var(--color-offline);
   opacity: 1;
+}
+
+/* A room's tone: the monogram colours the rail gives it, for anything else drawn for that room ([data-tone] 0 to 5). */
+.mr-room-tone[data-tone='0'] {
+  --mono-bg: var(--color-rail-mono-0-bg);
+  --mono-fg: var(--color-rail-mono-0-fg);
+}
+
+.mr-room-tone[data-tone='1'] {
+  --mono-bg: var(--color-rail-mono-1-bg);
+  --mono-fg: var(--color-rail-mono-1-fg);
+}
+
+.mr-room-tone[data-tone='2'] {
+  --mono-bg: var(--color-rail-mono-2-bg);
+  --mono-fg: var(--color-rail-mono-2-fg);
+}
+
+.mr-room-tone[data-tone='3'] {
+  --mono-bg: var(--color-rail-mono-3-bg);
+  --mono-fg: var(--color-rail-mono-3-fg);
+}
+
+.mr-room-tone[data-tone='4'] {
+  --mono-bg: var(--color-rail-mono-4-bg);
+  --mono-fg: var(--color-rail-mono-4-fg);
+}
+
+.mr-room-tone[data-tone='5'] {
+  --mono-bg: var(--color-rail-mono-5-bg);
+  --mono-fg: var(--color-rail-mono-5-fg);
 }
 
 /* Spinner directive (span[mrSpinner]) — in-button busy states only */

@@ -76,7 +76,7 @@
       (click)="expanded.set(!expanded())"
     >
       <span class="mr-tabular">{{ expanded() ? text().rows.outcomeShowLess : showFullLabel() }}</span>
-      <svg mrIcon [name]="expanded() ? 'chevron-up' : 'chevron-down'" [size]="14" aria-hidden="true" />
+      <svg mrIcon name="chevron-down" class="mr-chevron" [size]="14" aria-hidden="true" />
     </button>
   }
 
@@ -100,17 +100,19 @@
         <div class="mr-outcome-card__reactions">
           @for (rb of reactionButtons(); track rb.chip.emoji) {
             <button
+              mrReactionChip
               type="button"
               class="mr-outcome-card__reaction mr-focus-ring"
+              [emoji]="rb.chip.emoji"
+              [count]="rb.count"
+              [owed]="rb.owed"
+              (landed)="onReactionsLanded(rb.chip.emoji, $event)"
               [class.is-mine]="rb.mine"
               [disabled]="busy() || !admitted()"
               [attr.title]="rb.tooltip"
               [attr.aria-label]="rb.ariaLabel"
               (click)="onToggleReaction(rb.chip.emoji)"
-            >
-              <span aria-hidden="true">{{ rb.chip.emoji }}</span>
-              <span class="mr-tabular">{{ rb.count }}</span>
-            </button>
+            ></button>
           }
         </div>
       }

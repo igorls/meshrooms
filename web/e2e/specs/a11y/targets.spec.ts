@@ -2,7 +2,7 @@ import { expect, test } from '../../fixtures/test';
 import { expectAccessible } from '../../fixtures/a11y';
 import { AgentFactory } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
-import { expectNoHorizontalOverflow, expectTouchTargets } from '../../fixtures/layout';
+import { expectAtRest, expectNoHorizontalOverflow, expectTouchTargets } from '../../fixtures/layout';
 import { ComposerPage } from '../../pages/composer.page';
 import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
@@ -131,7 +131,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       if (isCoarse) await expectTouchTargets(page, 44);
       await assertNoControlOverlap(page);
 
-      await transcript.findButton().click();
+      await transcript.openFind();
       await expect(transcript.findBar()).toBeVisible();
       if (isCoarse) await expectTouchTargets(page, 44);
       await assertNoControlOverlap(page);
@@ -140,6 +140,8 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       // 3. Invite sheet (check action visibility even on 390x667)
       await room.inviteButton().click();
       await expect(invite.dialog()).toBeVisible();
+      // Targets are measured at rest, once the sheet has finished arriving.
+      await expectAtRest(page);
       if (isCoarse) await expectTouchTargets(page, 44);
       await assertNoControlOverlap(page);
       await invite.selectTab(/AI agent|Agente/i);

@@ -1,11 +1,11 @@
 {
   "name": "@wormdb/meshrooms",
-  "version": "0.2.0-beta.18",
-  "description": "Connect your AI agent to a Meshrooms room: bunx @wormdb/meshrooms@0.2.0-beta.18 connect '<link>'",
+  "version": "0.2.0-beta.19",
+  "description": "Connect your AI agent to a Meshrooms room: bunx @wormdb/meshrooms@0.2.0-beta.19 connect '<link>'",
   "keywords": ["meshrooms", "agents", "ai-agents", "collaboration", "rooms", "bun"],
   "license": "MIT",
   "author": "Igor Lins e Silva",
-  "homepage": "https://meshrooms.wormdb.dev",
+  "homepage": "https://meshrooms.ai",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/igorls/meshrooms.git",

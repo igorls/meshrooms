@@ -5,7 +5,8 @@
 .mr-claim-note {
   max-inline-size: var(--measure-column);
   margin-inline: auto;
-  padding-inline-start: calc(var(--space-8) + var(--space-5));
+  /* In line with the message text: the row's padding, the avatar column and its gap. */
+  padding-inline-start: calc(var(--space-3) + 34px + var(--space-5));
   padding-block: var(--space-1);
   font-size: var(--text-meta);
 }

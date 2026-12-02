@@ -22,6 +22,9 @@
     </h2>
     @for (room of attentionRooms(); track room.id) {
       <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+      @if (room.isOpen && roomRail() && !collapsed()) {
+        <ng-container [ngTemplateOutlet]="roomRail()" />
+      }
     }
     @if (otherRooms().length > 0) {
       <span class="mr-room-nav__divider" aria-hidden="true"></span>
@@ -35,17 +38,23 @@
   }
   @for (room of otherRooms(); track room.id) {
     <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+    @if (room.isOpen && roomRail() && !collapsed()) {
+      <ng-container [ngTemplateOutlet]="roomRail()" />
+    }
   }
 
-  <a
+  <button
+    type="button"
     class="mr-room-nav__item mr-room-nav__create mr-focus-ring"
-    [routerLink]="createLink()"
-    [fragment]="createFragment()"
+    aria-haspopup="dialog"
+    data-create-room
+    [attr.aria-label]="collapsed() ? text().shell.createRoom : null"
     [attr.title]="collapsed() ? text().shell.createRoom : null"
+    (click)="requestCreate()"
   >
     <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="plus" [size]="16"></svg></span>
     <span class="mr-room-nav__label">{{ text().shell.createRoom }}</span>
-  </a>
+  </button>
   <a
     class="mr-room-nav__item mr-room-nav__devices mr-focus-ring"
     routerLink="/devices"

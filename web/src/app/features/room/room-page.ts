@@ -31,7 +31,7 @@ import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { LayoutState } from '../../platform/layout-state';
 import { LocalAgentsStore } from '../../state/local/local-agents-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
-import { SidePanelStore } from '../../state/prefs/side-panel-store';
+import { SidePanelStore, type SidePanelKind } from '../../state/prefs/side-panel-store';
 import { AttentionStore } from '../../state/room/attention-store';
 import { BoardStore } from '../../state/room/board-store';
 import { DecisionsStore } from '../../state/room/decisions-store';
@@ -40,6 +40,7 @@ import { PresenceStore } from '../../state/room/presence-store';
 import { RoomStore } from '../../state/room/room-store';
 import { ThreadStore } from '../../state/room/thread-store';
 import { TimelineStore } from '../../state/room/timeline-store';
+import { TopicStore } from '../../state/room/topic-store';
 import { RoomCommands } from '../../state/rooms/room-commands';
 import { RoomSessions } from '../../state/rooms/room-sessions';
 import { RoomsStore } from '../../state/rooms/rooms-store';
@@ -51,7 +52,8 @@ import { openDesktopPairingDialog, type DesktopPairingDialogData } from '../desk
 import { Lobby } from '../lobby/lobby';
 import { RoomsShell, type RailAgent } from '../shell/shell';
 import { AgentStrip, type AgentMessageSummary } from './agent-strip/agent-strip';
-import { ResizeHandle, TaskBoard } from './board/board';
+import { ResizeHandle } from '../../ui/resize-handle/resize-handle';
+import { TaskBoard } from './board/board';
 import { Composer } from './composer/composer';
 import { Conversation } from './conversation/conversation';
 import { RoomAvatarUrls } from './conversation/room-avatar-urls';
@@ -70,7 +72,18 @@ import {
 } from './notices/notices';
 import type { ReplyAuthorLink } from './room-details/room-details';
 import { SidePane } from './side-pane/side-pane';
+import { AwayStrip, TopicBar, TopicTree } from './topics/topics';
 import { RecentRooms } from '../rooms-home/rooms-home';
+
+/** Each side panel's element id, for the one resize handle they share. */
+const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
+  none: '',
+  tasks: 'task-board',
+  decisions: 'browser-decisions',
+  documents: 'browser-documents',
+  details: 'browser-room-details',
+  work: 'browser-room-details',
+};
 
 @Component({
   selector: 'mr-room-page',
@@ -89,6 +102,9 @@ import { RecentRooms } from '../rooms-home/rooms-home';
     JoinRequests,
     AgentStrip,
     NeedsYou,
+    AwayStrip,
+    TopicBar,
+    TopicTree,
     SidePane,
     DecisionsPanel,
     DocumentsPanel,
@@ -107,6 +123,7 @@ import { RecentRooms } from '../rooms-home/rooms-home';
     DecisionsStore,
     FilesStore,
     AttentionStore,
+    TopicStore,
     RoomAvatarUrls,
     DesktopRoomAdd,
   ],
@@ -165,6 +182,7 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly decisionsStore = inject(DecisionsStore);
   protected readonly filesStore = inject(FilesStore);
   protected readonly attentionStore = inject(AttentionStore);
+  protected readonly topicStore = inject(TopicStore);
   protected readonly desktopAdd = inject(DesktopRoomAdd);
 
   protected readonly text = this.copy.select('room');
@@ -422,12 +440,30 @@ export class RoomPage implements LeaveRoomCheck {
     return w?.kind === 'task' ? w.key : undefined;
   });
 
+  /** The workspace's width (conversation and side panel), kept current as the window and the rooms rail change it. */
+  private readonly workspaceWidth = signal(0);
+
+  /** The widest the side panel may be: the same bound the CSS draws it with, so the handle reports what is shown. */
   protected readonly boardMax = computed(() => {
     this.layout.paneBeside();
+    const measured = this.workspaceWidth();
     const viewport = this.doc.defaultView?.innerWidth ?? 1280;
-    const avail = this.workspaceEl()?.nativeElement.clientWidth || viewport;
+    const avail = measured || this.workspaceEl()?.nativeElement.clientWidth || viewport;
     return boardLimits(avail, viewport).max;
   });
+
+  /**
+   * Below the side-by-side width, an open panel takes the conversation's place. On a phone, room details stays the
+   * full-screen sheet it is, over the room's banners too.
+   */
+  protected readonly panelCovering = computed(() => {
+    const kind = this.sidePanel.kind();
+    if (this.layout.paneBeside() || kind === 'none') return false;
+    return !(this.layout.viewportCompact() && (kind === 'work' || kind === 'details'));
+  });
+
+  /** The id of the panel beside the conversation, which the resize handle controls; empty when none is open. */
+  protected readonly sidebarId = computed(() => SIDEBAR_IDS[this.sidePanel.kind()]);
 
   protected readonly boardResizeLabel = computed(() =>
     this.paneI18nReady() ? this.paneText().board.resizeHandle : ''
@@ -452,6 +488,10 @@ export class RoomPage implements LeaveRoomCheck {
     });
 
     effect(() => {
+      this.timelineStore.setTopic(this.topicStore.activeTopic());
+    });
+
+    effect(() => {
       if (this.roomStore.admitted()) {
         this.everJoined.set(true);
       }
@@ -473,6 +513,14 @@ export class RoomPage implements LeaveRoomCheck {
     effect(() => {
       const title = this.displayTitle();
       this.tabTitle.setBaseTitle(title || null);
+    });
+
+    effect(onCleanup => {
+      const el = this.workspaceEl()?.nativeElement;
+      if (!el) return;
+      onCleanup(this.layout.observeWidth(el, width => {
+        this.workspaceWidth.set(width);
+      }));
     });
 
     afterNextRender(() => {
@@ -783,6 +831,7 @@ export class RoomPage implements LeaveRoomCheck {
     this.decisionsStore.setRoomId(roomId);
     this.filesStore.setRoomId(roomId);
     this.attentionStore.setRoomId(roomId);
+    this.topicStore.setRoomId(roomId);
   }
 
   private async bootRoom(roomId: string): Promise<void> {
@@ -828,10 +877,13 @@ export class RoomPage implements LeaveRoomCheck {
       }
       this.initialHistoryForNewcomers.set(Boolean(info.historyForNewcomers));
 
+      // A retry reopens the same room with its topic still shown, so the conversation opens on that topic too.
+      const topic = this.topicStore.activeTopic();
       await this.sessions.open(roomId, {
         zoom: this.prefs.timelineZoom(),
         expandedStacks: [],
         expandedFolds: [],
+        ...(topic ? { topic } : {}),
       });
     } catch (err) {
       if (this.activeBootToken === bootToken) {

@@ -1,15 +1,16 @@
-import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
+import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { Copy } from '../../platform/i18n/copy';
 import { Avatar, type MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
 import { Icon } from '../../ui/icon/icon';
+import { Popover } from '../../ui/popover/popover';
 import { LocalePicker } from './locale-picker';
 import { ThemePicker } from './theme-picker';
 
 @Component({
   selector: 'mr-self-card',
-  imports: [CdkConnectedOverlay, CdkOverlayOrigin, Avatar, Button, Icon, LocalePicker, ThemePicker],
+  imports: [CdkOverlayOrigin, Popover, Avatar, Button, Icon, LocalePicker, ThemePicker],
   templateUrl: './self-card.html',
   styleUrl: './self-card.css',
   host: {

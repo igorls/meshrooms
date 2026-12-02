@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, inject, input, output, type TemplateRef } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../platform/i18n/copy';
@@ -58,15 +58,15 @@ export class RoomNav {
   readonly deviceId = input<string>('');
   readonly counts = input<Readonly<Record<string, UnreadCount>>>({});
   readonly collapsed = input<boolean>(false);
-  readonly isLocal = input<boolean>(false);
   /** The quick switcher's shortcut as shown (⌘K or Ctrl+K), and as `aria-keyshortcuts` names it. */
   readonly shortcutLabel = input<string>('');
   readonly shortcutKeys = input<string>('');
+  /** Drawn under the open room's row while the rail is wide: that room's own part of the rail. */
+  readonly roomRail = input<TemplateRef<unknown> | null>(null);
 
   readonly jumpRequested = output();
-
-  protected readonly createLink = computed(() => (this.isLocal() ? '/rooms' : '/rooms'));
-  protected readonly createFragment = computed(() => (this.isLocal() ? 'create-room' : undefined));
+  /** Create a room was pressed: the shell opens its dialog. */
+  readonly createRequested = output();
 
   protected readonly entries = computed<readonly NavRoomEntry[]>(() => {
     const openId = this.openRoomId();
@@ -106,6 +106,10 @@ export class RoomNav {
 
   protected requestJump(): void {
     this.jumpRequested.emit();
+  }
+
+  protected requestCreate(): void {
+    this.createRequested.emit();
   }
 
   private collapsedHint(title: string, count: UnreadCount | undefined): string {

@@ -28,6 +28,9 @@
     hidden
     (change)="onFileInputChange($event)"
   />
+  @if (canDirect) {
+    <input #directInput type="file" multiple hidden data-composer-direct-input (change)="onDirectInputChange($event)" />
+  }
 
   <mr-composer-core
     [text]="draftText()"
@@ -66,9 +69,14 @@
           <mr-compose-menu
             [deciding]="deciding()"
             [disabled]="signInRequired()"
+            [canDirect]="canDirect"
             (attach)="openFilePicker()"
+            (sendDirect)="openDirectPicker()"
             (toggleDecide)="toggleDecide()"
           />
+        }
+        @if (topics) {
+          <mr-topic-picker [(value)]="topic" [disabled]="signInRequired()" />
         }
       } @else {
         <button
@@ -85,6 +93,23 @@
           <span>{{ text().composer.attach }}</span>
         </button>
 
+        @if (canDirect) {
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            class="mr-composer__tool-btn"
+            data-composer-direct
+            [title]="text().direct.sendDirectlyTitle"
+            [disabled]="signInRequired()"
+            (click)="openDirectPicker()"
+          >
+            <svg mrIcon name="share" [size]="16" />
+            <span>{{ text().direct.sendDirectly }}</span>
+          </button>
+        }
+
         <button
           mrButton
           variant="secondary"
@@ -99,33 +124,43 @@
           <svg mrIcon name="vote" [size]="16" />
           <span>{{ text().composer.decide }}</span>
         </button>
+
+        @if (topics) {
+          <mr-topic-picker [(value)]="topic" [disabled]="signInRequired()" />
+        }
       }
 
       @if (!layout.compact()) {
-        <span class="mr-composer__key-hint mr-muted">
-          {{ layout.coarse() ? text().composer.keyHintTouch : text().composer.keyHintKeyboard }}
+        <!-- The hint shows whole or not at all: when it doesn't fit beside the tools it drops to a second line, which
+             this one-line slot clips. -->
+        <span class="mr-composer__hint-slot">
+          <span class="mr-composer__key-hint mr-muted">
+            {{ layout.coarse() ? text().composer.keyHintTouch : text().composer.keyHintKeyboard }}
+          </span>
         </span>
       }
     </ng-container>
   </mr-composer-core>
 
-  <mr-visibility-note [visible]="historyForNewcomers()" />
+  <!-- One line under the box: the one note that matters now, and the connection. Files that a reload would lose come
+       before who will see the message: that note is for now, the other holds for the whole room. -->
+  <div class="mr-composer__footer">
+    @if (draftSaveFailed()) {
+      <p class="mr-composer__draft-problem" role="status">
+        {{ text().composer.draftSaveFailed }}
+      </p>
+    } @else if (filesNote()) {
+      <p class="mr-composer__draft-files mr-muted">{{ text().composer.draftFilesNote }}</p>
+    } @else if (historyForNewcomers()) {
+      <mr-visibility-note [visible]="true" />
+    }
 
-  @if (draftSaveFailed()) {
-    <p class="mr-composer__draft-problem" role="status">
-      {{ text().composer.draftSaveFailed }}
-    </p>
-  } @else if (draftNotice(); as savedText) {
-    <p class="mr-composer__draft-saved mr-muted">
-      {{ savedText }}
-    </p>
-  }
-
-  <mr-connection-line
-    [connectedCount]="connectedCount()"
-    [deviceCount]="devices().length"
-    [connectionProblem]="connectionProblem()"
-    [signInRequired]="signInRequired()"
-    [upgradeRequired]="upgradeRequired()"
-  />
+    <mr-connection-line
+      [connectedCount]="connectedCount()"
+      [deviceCount]="devices().length"
+      [connectionProblem]="connectionProblem()"
+      [signInRequired]="signInRequired()"
+      [upgradeRequired]="upgradeRequired()"
+    />
+  </div>
 </div>

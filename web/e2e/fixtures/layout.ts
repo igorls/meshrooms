@@ -1,5 +1,21 @@
 import { expect, type Page } from '@playwright/test';
 
+/**
+ * Waits for what is moving to come to rest (an arriving dialog or sheet, a closing panel), for checks that measure
+ * where things are. Endless animations (spinners, signals) are not waited for.
+ */
+export async function expectAtRest(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const pending = document
+      .getAnimations()
+      .filter(anim => anim.effect?.getComputedTiming().iterations !== Infinity)
+      .map(anim => anim.finished.catch(() => undefined));
+    if (pending.length > 0) {
+      await Promise.race([Promise.all(pending), new Promise<void>(resolve => setTimeout(resolve, 1000))]);
+    }
+  });
+}
+
 export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   const { scrollWidth, clientWidth } = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,

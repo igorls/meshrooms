@@ -13,6 +13,7 @@ import { Component, inject } from '@angular/core';
   ],
   host: {
     type: 'button',
+    class: 'mr-menu-entry',
     '[class.mr-menu-entry--active]': 'item.active()',
   },
 })

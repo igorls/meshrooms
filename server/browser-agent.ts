@@ -40,6 +40,7 @@ import { releaseIssueTask } from './github-issues';
 import { BRIDGE_VERSION, checkBridgeVersion, whileBusy, type BridgeVersions } from './agent-install';
 import { awaitingDelivery, MAX_STORED_MESSAGES, windowHistory } from '../src/browser/history';
 import { validateThreadFields } from '../src/browser/work-threads';
+import { isValidTopicTag } from '../src/browser/work-topics';
 import {
   buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
@@ -249,8 +250,14 @@ type MessageBody = {
   kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number;
   replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number;
   /** A work thread and its surface (docs/flows/work-threads.md), checked by validateThreadFields where they are signed. */
-  threadId?: string; surface?: string;
+  threadId?: string; surface?: string; topicTag?: string;
 };
+/**
+ * Whether a received message's work thread, surface and topic are well formed, as a browser checks them (peers.ts).
+ * They are signed with the message, so a member could otherwise have this device keep and show a value no browser accepts.
+ */
+export const validMessageWork = (b: { id: string; threadId?: unknown; surface?: unknown; topicTag?: unknown }) =>
+  validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface }) && (b.topicTag === undefined || isValidTopicTag(b.topicTag));
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
 type Packet = { body: MessageBody | ReceiptBody | ReactionBody | RetractBody; signature: string };
 export type Stored = { packet: { body: MessageBody; signature: string }; targets: string[]; receipts: string[]; retracted?: true; receivedAt?: number; replicated?: true };
@@ -266,7 +273,7 @@ type RetractIntent = { type: 'retract'; id: string; messageId: string };
 type ClaimIntent = { type: 'claim'; id: string; messageId: string; release?: true };
 /** A queued decision change; like tasks, `run` builds it against the decision as it stands when signing. */
 type DecisionIntent = { type: 'decision'; id: string; decisionId: string } & (
-  | { action: 'open'; question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean | string[]; closesAt: number | null; replyTo?: string }
+  | { action: 'open'; question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean | string[]; closesAt: number | null; replyTo?: string; topicTag?: string }
   | { action: 'vote'; optionId: string | null; comment: string; replyTo?: string }
   | { action: 'option'; label: string } | { action: 'close' } | { action: 'withdraw' });
 type StoredDecisionOp = DecisionPacket & { seq: number };
@@ -875,7 +882,7 @@ export class BrowserAgent {
       const attachments = body.attachments?.map(ref => ({ ...ref, kind: IMAGE_TYPES.includes(ref.type) ? 'image' as const : 'file' as const }));
       const collidingCopy = canonicalKeys.get(body.id) !== messageKey(body.deviceId, body.id);
       return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', text,
-        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}) };
+        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}) };
     });
     const ops = this.taskOps();
     const settings = this.settings();
@@ -942,7 +949,10 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
   const speaks = (replyTo: unknown, text?: string) => agent.person || mayAgentSpeak(view, memberId, replyTo as string | undefined, text, true);
   if (it.type === 'decision') {
     if (!id(it.decisionId)) return 'its decision id is not a UUID';
-    if (it.action === 'open') return speaks(it.replyTo) ? undefined : 'nothing in this room addressed the agent';
+    if (it.action === 'open') {
+      if (it.topicTag !== undefined && !isValidTopicTag(it.topicTag)) return 'its topic is not valid';
+      return speaks(it.replyTo) ? undefined : 'nothing in this room addressed the agent';
+    }
     const current = pickDecision(agent.decisions(), it.decisionId, memberId);
     if (!current) return undefined; // Nothing to change: the runner makes no change for it.
     if (it.action === 'vote') {
@@ -958,7 +968,12 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
       : typeof it.label !== 'string' || !it.label.trim() ? 'give the new option a label' : undefined;
     return 'it is not a known decision change';
   }
-  if (it.type === 'task') return id(it.taskId) ? undefined : 'its task id is not a UUID';
+  if (it.type === 'task') {
+    if (!id(it.taskId)) return 'its task id is not a UUID';
+    const topic = it.change?.topicTag;
+    if (topic !== undefined && topic !== null && !isValidTopicTag(topic)) return 'its topic is not valid';
+    return undefined;
+  }
   if (it.type === 'reaction') return id(it.messageId) ? undefined : 'its message id is not a UUID';
   if (it.type === 'retract') {
     if (!id(it.messageId)) return 'its message id is not a UUID';
@@ -982,6 +997,7 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
   if (it.type !== undefined) return 'it is not a known kind';
   if ((it.threadId !== undefined || it.surface !== undefined) && !validateThreadFields({ id: it.id, threadId: it.threadId, surface: it.surface }))
     return 'its work thread or surface is not valid';
+  if (it.topicTag !== undefined && !isValidTopicTag(it.topicTag)) return 'its topic is not valid';
   if (typeof it.text !== 'string' || it.text.length > 4000 || (!it.text.trim() && !(Array.isArray(it.attachments) && it.attachments.length)))
     return 'its text is empty or longer than 4,000 characters';
   return speaks(it.replyTo, it.text) ? undefined : 'nothing in this room addressed the agent';
@@ -1273,6 +1289,12 @@ export const IDLE_POLL_EVERY = 10;
 export const IDLE_POLL_MS = 8_000;
 /** A new peer connection gets each pass's poll for this long, for the answer and candidates it waits on. */
 export const CONNECTING_POLL_MS = 10_000;
+/**
+ * A werift connection with the room's ICE servers and no others. From 0.29, werift adds Google's public STUN server when
+ * a configuration has no STUN server. A browser never does that, and it would tell a third party where this agent runs.
+ */
+export const newPeerConnection = (config: { iceServers: { urls: string; username?: string; credential?: string }[]; iceTransportPolicy?: 'all' | 'relay' }) =>
+  new RTCPeerConnection({ ...config, iceUseDefaultStunServer: false });
 export async function runBridge(agent: BrowserAgent, log: (line: string) => void = console.error,
   options: {
     deadlines?: Partial<PassDeadlines>;
@@ -1320,7 +1342,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const deadlines: PassDeadlines = { ...PASS_DEADLINES, ...options.deadlines }, pause = options.pause ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? (() => Date.now()), gatherMs = options.gatherMs ?? 1500;
   const gatherDeadlineMs = options.gatherDeadlineMs ?? GATHER_DEADLINE_MS;
-  const makePc = options.createPeerConnection ?? (config => new RTCPeerConnection(config));
+  const makePc = options.createPeerConnection ?? newPeerConnection;
   // Where interfaces can't be listed (a sandbox denying getifaddrs), connect through the room's relay only instead of
   // crashing in werift or multicast-dns (see ./interfaces).
   guardNetworkInterfaces(log, options.interfaces);
@@ -2103,6 +2125,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (b.replyTo !== undefined && (typeof b.replyTo !== 'string' || !UUID.test(b.replyTo))) continue;
       if (b.attachments !== undefined && !validAttachments(b.attachments)) continue;
       if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) continue;
+      if (!validMessageWork(b)) continue;
       const maxHeld = baseMaxSeq.get(b.deviceId) ?? batchAnchor.get(b.deviceId) ?? 0;
       if (!withinSeqJump(b.seq, maxHeld)) continue;
       const author = signerFor(b.deviceId, b.at, fromRelay, b.memberId);
@@ -2809,6 +2832,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (b.replyTo !== undefined && (typeof b.replyTo !== 'string' || !UUID.test(b.replyTo))) return false;
         if (b.attachments !== undefined && !validAttachments(b.attachments)) return false;
         if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
+        if (!validMessageWork(b)) return false;
         const messages = readMessages(); const existing = messages.find(m => m.packet.body.deviceId === b.deviceId && m.packet.body.id === b.id);
         // A stub no longer matches the original its sender may still be retrying, and it only needs confirming.
         if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(b)) return false;
@@ -3445,7 +3469,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (file.startsWith('q-')) continue; // VFS queries are handled by `deliverVfsOutbox`.
         // A harness sandbox can write the outbox: only regular files are read, and a planted link is removed, not followed.
         if (!lstatSync(join(outbox, file)).isFile()) { log(`outbox ${file}: not a regular file, removed`); unlinkSync(join(outbox, file)); continue; }
-        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | null>(join(outbox, file), null);
+        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | null>(join(outbox, file), null);
         if (!item || !status?.memberId) continue;
         // VFS RPC mutations are handled by `deliverVfsOutbox` (with 10ms fs.watch latency & live/vfs-reply replies).
         if (isVfsRpcOutboxItem(item)) continue;
@@ -3454,9 +3478,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const problem = outboxProblem(agent, status.memberId, item);
         if (problem) {
           log(`dropped ${file}: ${problem}`);
-          // Told to the command waiting on it: a decision change, a claim, or a message.
+          // Told to the command waiting on it: a task change, a decision change, a claim, or a message.
           const kind = (item as { type?: string }).type;
-          if ((kind === 'decision' || kind === 'claim' || 'text' in item) && UUID.test(String(item.id))) noteDropped(outbox, item.id, `This was not done: ${problem}.`);
+          if ((kind === 'task' || kind === 'decision' || kind === 'claim' || 'text' in item) && UUID.test(String(item.id))) noteDropped(outbox, item.id, `This was not done: ${problem}.`);
           unlinkSync(join(outbox, file)); continue;
         }
         if ('type' in item && item.type === 'decision') {
@@ -3465,7 +3489,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           try {
             if (!agent.madeDecisionOp(item.id, ops)) {
               const body = item.action === 'open' ? (current ? undefined : openDecision({ ...author, decisionId: item.decisionId, question: item.question, context: item.context,
-                  mode: item.mode, options: item.options, askAgents: item.askAgents, closesAt: item.closesAt }))
+                  mode: item.mode, options: item.options, askAgents: item.askAgents, closesAt: item.closesAt, ...(item.topicTag ? { topicTag: item.topicTag } : {}) }))
                 : !current ? undefined
                 : item.action === 'vote' ? castVote(author, current, item.optionId, item.comment, nextVoteRevision(ops.map(p => p.body), current, status.memberId))
                 : reviseDecision(author, current, item.action === 'option' ? { addOption: item.label } : item.action === 'close' ? { close: true } : { withdraw: true });
@@ -3487,9 +3511,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             const creating = !ops.some(p => p.body.taskId === item.taskId);
             if (creating || current) { // A task someone removed meanwhile is not recreated by an update.
               const body = { ...taskBody({ roomId: agent.roomId, deviceId: identity.id, memberId: status.memberId, current, taskId: item.taskId, change: item.change, removed: item.removed, repositories: agent.settings().repositories }), id: item.id };
-              if (!validTaskBody(body, agent.roomId)) { log(`dropped ${file}: the task change is not within the room's limits`); unlinkSync(join(outbox, file)); continue; }
+              if (!validTaskBody(body, agent.roomId)) { log(`dropped ${file}: the task change is not within the room's limits`); noteDropped(outbox, item.id, 'The task change is not within the room\'s limits.'); unlinkSync(join(outbox, file)); continue; }
               if (!current && !item.removed && !mayAddTask(ops.map(p => p.body), body)) {
-                log(`dropped ${file}: this member reached its live task limit`); unlinkSync(join(outbox, file)); continue;
+                log(`dropped ${file}: this member reached its live task limit`); noteDropped(outbox, item.id, 'This member reached its live task limit.'); unlinkSync(join(outbox, file)); continue;
               }
               const packet = { body, signature: await agent.sign(body) };
               storeOps(ops, [packet]);
@@ -3572,7 +3596,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           const body: MessageBody = { kind: 'message', roomId: agent.roomId, id: item.id, deviceId: identity.id, memberId: status.memberId,
             text: item.text.trim() || (files ? attachmentText(files) : ''), at: Date.now(), visibility, seq,
             ...(audienceUntil !== undefined ? { audienceUntil } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}),
-            ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.surface ? { surface: item.surface } : {}), ...(files ? { attachments: files } : {}) };
+            ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.surface ? { surface: item.surface } : {}),
+            ...(item.topicTag ? { topicTag: item.topicTag } : {}), ...(files ? { attachments: files } : {}) };
           saveAuthorSeq(seq);
           if (store(messages, { packet: { body, signature: await agent.sign(body) }, targets: (status.devices || []).filter(d => d.id !== identity.id).map(d => d.id), receipts: [], receivedAt: Date.now() })) flushPendingReactions(item.id);
         }
@@ -4458,16 +4483,20 @@ export const CLAIM_NOTE = 'These went to every agent, and one of them answers. D
  * other in Needs you. `threadId` defaults to the thread of the message it replies to (`message:<replyTo>`), so the result
  * sits with what asked for it.
  */
-export type SendThread = { surface?: 'outcome' | 'needs-human'; threadId?: string };
+export type SendThread = { surface?: 'outcome' | 'needs-human'; threadId?: string; topicTag?: string };
 
-/** The thread fields a send signs, or why it can't: a surface needs a thread, from --thread or the message it answers. */
-export function sendThreadFields(id: string, replyTo: string | undefined, thread: SendThread = {}): { threadId?: string; surface?: string } {
-  if (!thread.surface && !thread.threadId) return {};
+/** The thread and topic fields a send signs, or why it can't: a surface needs a thread, from --thread or the message it answers. */
+export function sendThreadFields(id: string, replyTo: string | undefined, thread: SendThread = {}): { threadId?: string; surface?: string; topicTag?: string } {
+  const topicTag = thread.topicTag;
+  if (topicTag !== undefined && !isValidTopicTag(topicTag)) {
+    throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
+  }
+  if (!thread.surface && !thread.threadId) return topicTag !== undefined ? { topicTag } : {};
   const threadId = thread.threadId ?? (replyTo ? `message:${replyTo}` : undefined);
   if (!threadId) throw new Error('An outcome or a needs-human message belongs to the work it answers: pass --reply-to with the message that asked for it, or --thread.');
   const fields = { threadId, ...(thread.surface ? { surface: thread.surface } : {}) };
   if (!validateThreadFields({ id, ...fields })) throw new Error('Use --thread with message:<message id>, task:<task id> or decision:<creator id>:<decision id>, never this message itself.');
-  return fields;
+  return { ...fields, ...(topicTag !== undefined ? { topicTag } : {}) };
 }
 
 export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: string | undefined, requestId: string, attach: string[] = [], thread: SendThread = {}) {
@@ -4571,6 +4600,7 @@ export async function taskBrowser(agent: BrowserAgent, input: { requestId: strin
   if (change.notes !== undefined && change.notes.trim().length > 2000) throw new Error('Keep task notes to 2,000 characters.');
   if (change.assigneeId && !view.participants.some(p => p.id === change.assigneeId)) throw new Error('The assignee is not a member of this room.');
   if (change.issue != null && !validIssueLink(change.issue)) throw new Error('Link a GitHub issue or pull request, like https://github.com/owner/name/issues/42.');
+  if (change.topicTag != null && !isValidTopicTag(change.topicTag)) throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
   const done = agent.taskOps().find(p => p.body.id === input.requestId);
   // A new task takes the request id as its task id, so retrying the same request never creates a second task.
   const taskId = input.taskId ?? input.requestId;
@@ -4591,7 +4621,7 @@ export async function taskBrowser(agent: BrowserAgent, input: { requestId: strin
     if (ops.some(p => p.body.id === input.requestId)) {
       return { taskId, status: 'shared', removed: !!input.removed, task: boardTasks(ops).find(t => t.id === taskId) ?? null, boardCursor: agent.boardCursor(ops) };
     }
-    if (!pending) return { taskId, status: 'dropped', reason: 'Someone removed the task before this change was signed.' };
+    if (!pending) return { taskId, status: 'dropped', reason: takeDropped(join(agent.dir, 'outbox'), input.requestId) ?? 'Someone removed the task before this change was signed.' };
     await Bun.sleep(300);
   }
   return { taskId, status: 'queued-for-bridge' };
@@ -4629,6 +4659,7 @@ export function describeDecision(agent: BrowserAgent, d: Decision) {
   const { members } = agent.members(), name = (id: string) => members.find(m => m.id === id)?.name ?? 'Former member';
   const label = (id: string | null) => id === null ? null : d.options.find(o => o.id === id)?.label ?? id;
   return { id: d.id, question: d.question, ...(d.context ? { context: d.context } : {}), mode: d.mode, state: d.state, createdBy: name(d.createdBy),
+    ...(d.topicTag ? { topicTag: d.topicTag } : {}),
     options: d.options.map(o => ({ id: o.id, label: o.label, people: d.tally.tally[o.id] ?? 0 })),
     ...(d.closesAt ? { closesAt: safeIso(d.closesAt) } : {}),
     // An outcome is final only once every vote it counted has arrived here (verified); uncounted votes came after it closed.
@@ -4661,6 +4692,9 @@ export async function decisionBrowser(agent: BrowserAgent, intent: DistributiveO
   const done = agent.madeDecisionOp(intent.id);
   // A retry of a change compaction has since dropped: it was made, and a later change of this agent replaced it.
   if (done && !agent.decisionOps().some(p => p.body.id === intent.id)) return superseded(agent, intent.decisionId, view.memberId);
+  if (!done && intent.action === 'open' && intent.topicTag !== undefined && !isValidTopicTag(intent.topicTag)) {
+    throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
+  }
   if (!done && intent.action !== 'open') {
     if (!current) throw new Error('That decision is not in this room. Run decisions for current ids.');
     if (current.state !== 'open') throw new Error(`This decision is already ${current.state}.`);
@@ -4838,7 +4872,7 @@ export function computeRelayWakeMeta(
       id: String(body.taskId ?? body.id ?? ''),
       title: String(body.title ?? ''),
       notes: String(body.notes ?? ''),
-      status: body.status === 'doing' || body.status === 'done' ? body.status : 'todo',
+      status: body.status === 'done' ? 'done' : body.status === 'doing' ? (body.review === true ? 'review' : 'doing') : 'todo',
       assigneeId: body.assigneeId,
       assignedBy: body.memberId,
       createdBy: body.memberId,
@@ -5235,6 +5269,7 @@ export async function relayListenOnce(
           if (eb.replyTo !== undefined && (typeof eb.replyTo !== 'string' || !UUID.test(eb.replyTo))) continue;
           if (eb.attachments !== undefined && !validAttachments(eb.attachments)) continue;
           if (!validMessageVisibility(eb.visibility) || !validMessageSeq(eb.seq) || !validAudienceUntil(eb.audienceUntil)) continue;
+          if (!validMessageWork(eb)) continue;
           const maxHeld = baseMaxSeq.get(eb.deviceId) ?? batchAnchor.get(eb.deviceId) ?? 0;
           if (!withinSeqJump(eb.seq, maxHeld)) continue;
           const activeAuthor = findRosterDevice(eb.deviceId);
@@ -5281,6 +5316,7 @@ export async function relayListenOnce(
         if (msg.replyTo !== undefined && (typeof msg.replyTo !== 'string' || !UUID.test(msg.replyTo))) continue;
         if (msg.attachments !== undefined && !validAttachments(msg.attachments)) continue;
         if (!validMessageVisibility(msg.visibility) || !validMessageSeq(msg.seq) || !validAudienceUntil(msg.audienceUntil)) continue;
+        if (!validMessageWork(msg)) continue;
         const existing = sealed.messages.find(m => m.packet.body.deviceId === msg.deviceId && m.packet.body.id === msg.id);
         if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(msg)) continue;
         if (!existing && !withinSeqJump(msg.seq, maxSeqForDevice(sealed.messages, msg.deviceId))) continue;

@@ -10,6 +10,9 @@
     <span class="mr-decision-card__by mr-muted">
       {{ askedByPrefix() }}<bdi>{{ creatorName() }}</bdi>{{ askedBySuffix() }}
     </span>
+    @if (shownTopic(); as tag) {
+      <mr-topic-badge class="mr-decision-card__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
+    }
     <span class="mr-decision-card__state" [class.is-final]="!isOpen()">
       {{ stateLabel() }}
     </span>

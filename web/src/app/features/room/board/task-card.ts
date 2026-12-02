@@ -92,7 +92,8 @@ export class TaskCard {
   protected readonly nextStatus = computed<TaskStatus | null>(() => {
     const s = this.task().status;
     if (s === 'todo') return 'doing';
-    if (s === 'doing') return 'done';
+    // Review is a stop on the way, not a required one: the quick action finishes work, and accepts reviewed work.
+    if (s === 'doing' || s === 'review') return 'done';
     return null;
   });
 
@@ -100,7 +101,7 @@ export class TaskCard {
     const b = this.t().board;
     const next = this.nextStatus();
     if (next === 'doing') return b.startAction;
-    if (next === 'done') return b.doneAction;
+    if (next === 'done') return this.task().status === 'review' ? b.acceptAction : b.doneAction;
     return b.reopenAction;
   });
 

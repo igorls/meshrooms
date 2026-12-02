@@ -1,24 +1,36 @@
-import { TASK_STATUSES, type Task, type TaskStatus } from '../collab';
+import { type Task, type TaskStatus } from '../collab';
 import { issueNumberAt } from '../markdown';
 import { validRepository } from './protocol';
 import { domainError } from './errors';
 import { newestPerMember } from './markers';
+import { isValidTopicTag } from './work-topics';
 
 /**
  * Browser-room task board. The room service never sees tasks: each change is a signed operation carrying the task's
  * whole state at one revision, sent between devices like a message. Every device folds the same operations the same
  * way, so boards converge; peers exchange their operations when they connect so later arrivals see current tasks.
  */
+/** The statuses a task operation carries. Review travels as `doing` plus `review: true` (see `stageOf`). */
+export type TaskWireStatus = 'todo' | 'doing' | 'done';
+const WIRE_STATUSES: readonly TaskWireStatus[] = ['todo', 'doing', 'done'];
 export type TaskBody = {
   kind: 'task'; roomId: string; id: string; deviceId: string; memberId: string; at: number;
-  taskId: string; revision: number; title: string; notes: string; status: TaskStatus; assigneeId: string | null; removed?: true;
+  taskId: string; revision: number; title: string; notes: string; status: TaskWireStatus; assigneeId: string | null; removed?: true;
+  /**
+   * Finished and waiting on a reviewer; only on a `doing` operation. Devices that predate the Review stage don't know
+   * the field: they verify it (it is signed with the rest), keep it, and show the task as in progress. An edit from
+   * such a device builds a new operation without it, which moves the task back to Doing.
+   */
+  review?: true;
   /** A linked GitHub issue or pull request; absent when none. */
   issue?: string;
+  /** Optional nested topic tag (`a/b/c`); absent when untagged. */
+  topicTag?: string;
 };
 export type TaskPacket = { body: TaskBody; signature: string };
 /** Unsigned envelope for exchanging a board; every operation inside is verified against its own author's device. */
 export type BoardSync = { kind: 'board'; roomId: string; ops: TaskPacket[] };
-export type TaskChange = { title?: string; notes?: string; status?: TaskStatus; assigneeId?: string | null; issue?: string | null };
+export type TaskChange = { title?: string; notes?: string; status?: TaskStatus; assigneeId?: string | null; issue?: string | null; topicTag?: string | null };
 
 /** A GitHub issue or pull request link, the only kind of link a task carries. */
 export const validIssueLink = (v: unknown): v is string => {
@@ -95,8 +107,11 @@ export function newIssueUrl(repository: string, title: string, body: string) {
  * operation, once stored, would stop the room from loading on every device.
  */
 export const MAX_TIME = 8_640_000_000_000_000;
-export const MAX_TASK_OPS = 2000;
-/** Devices compact their board past this many operations, keeping it well under MAX_TASK_OPS. */
+export const MAX_TASK_OPS = 5000;
+/**
+ * Devices compact their board past this many operations, keeping it well under MAX_TASK_OPS and
+ * below 0.2.0-beta.18's 2000-op cap until the minimum bridge version advances.
+ */
 export const COMPACT_AT = 1000;
 /** Data channel messages over 20,000 characters are dropped, so exchanged boards are split well below that. */
 export const SYNC_CHUNK_CHARS = 15_000;
@@ -107,8 +122,10 @@ export function validTaskBody(b: any, roomId: string): b is TaskBody {
     && typeof b.deviceId === 'string' && /^[a-f0-9]{64}$/.test(b.deviceId)
     && Number.isSafeInteger(b.at) && b.at > 0 && b.at <= MAX_TIME && Number.isSafeInteger(b.revision) && b.revision >= 1 && b.revision <= 1_000_000
     && typeof b.title === 'string' && !!b.title.trim() && b.title.length <= 120 && typeof b.notes === 'string' && b.notes.length <= 2000
-    && TASK_STATUSES.includes(b.status) && (b.assigneeId === null || id(b.assigneeId)) && (b.removed === undefined || b.removed === true)
-    && (b.issue === undefined || validIssueLink(b.issue));
+    && WIRE_STATUSES.includes(b.status)
+    && (b.assigneeId === null || id(b.assigneeId)) && (b.removed === undefined || b.removed === true)
+    && (b.issue === undefined || validIssueLink(b.issue))
+    && (b.topicTag === undefined || isValidTopicTag(b.topicTag));
 }
 
 /**
@@ -132,10 +149,23 @@ function assignmentIndex(steps: TaskBody[]) {
   while (index > 0 && steps[index - 1].assigneeId === final) index--;
   return index;
 }
+/**
+ * The board stage an operation puts its task in: `doing` with the review mark is Review. Any other mark is ignored, not
+ * refused, so a device accepts exactly the operations an older one does and every board folds the same.
+ */
+export const stageOf = (op: Pick<TaskBody, 'status' | 'review'>): TaskStatus => (op.status === 'doing' && op.review === true ? 'review' : op.status);
+/** How a stage travels: Review as `doing` plus the mark, which devices that predate it ignore. */
+const wireOf = (stage: TaskStatus): Pick<TaskBody, 'status' | 'review'> => (stage === 'review' ? { status: 'doing', review: true } : { status: stage });
 /** Where a done task became done: the first of the operations at its end that all say done. */
 function finishIndex(steps: TaskBody[]) {
   let index = steps.length - 1;
   while (index > 0 && steps[index - 1].status === 'done') index--;
+  return index;
+}
+/** Where a task in review was handed in: the first of the operations at its end that are all in review. */
+function submitIndex(steps: TaskBody[]) {
+  let index = steps.length - 1;
+  while (index > 0 && stageOf(steps[index - 1]) === 'review') index--;
   return index;
 }
 function group(ops: TaskBody[]) {
@@ -154,9 +184,13 @@ export function foldBoard(ops: TaskBody[]): Task[] {
     if (list.some(op => op.removed)) continue;
     const steps = chain(list), last = steps.at(-1)!, assigned = steps[assignmentIndex(steps)];
     const finished = last.status === 'done' ? steps[finishIndex(steps)] : undefined;
-    tasks.push({ id: taskId, title: last.title, notes: last.notes, status: last.status, ...(last.issue ? { issue: last.issue } : {}),
+    const submitted = stageOf(last) === 'review' ? steps[submitIndex(steps)] : undefined;
+    const record = (op: TaskBody) => ({ by: op.memberId, at: new Date(Math.min(op.at, MAX_TIME)).toISOString(), revision: op.revision });
+    tasks.push({ id: taskId, title: last.title, notes: last.notes, status: stageOf(last), ...(last.issue ? { issue: last.issue } : {}),
+      ...(last.topicTag ? { topicTag: last.topicTag } : {}),
       ...(last.assigneeId ? { assigneeId: last.assigneeId, assignedBy: assigned.memberId, assignedRevision: assigned.revision } : {}),
-      ...(finished ? { finished: { by: finished.memberId, at: new Date(Math.min(finished.at, MAX_TIME)).toISOString(), revision: finished.revision } } : {}),
+      ...(finished ? { finished: record(finished) } : {}),
+      ...(submitted ? { submitted: record(submitted) } : {}),
       createdBy: steps[0].memberId, updatedBy: last.memberId, updatedAt: new Date(Math.min(last.at, MAX_TIME)).toISOString(), revision: last.revision, createdAt: steps[0].at });
   }
   return tasks.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)).map(({ createdAt: _, ...task }) => task);
@@ -195,12 +229,12 @@ export function taskTimeline(ops: TaskBody[]): TaskEvent[] {
       if (next && next.memberId === last.memberId && next.revision === last.revision + 1 && next.at - last.at <= TASK_EVENT_WINDOW) return;
       const first = steps[start], before = steps[start - 1]; start = i + 1;
       const line: TaskEvent = { id: last.id, taskId: last.taskId, memberId: last.memberId, at: last.at, title: last.title };
-      if (!before) Object.assign(line, first.revision === 1 ? { created: true } : { updated: true }, first.revision === 1 && last.status !== 'todo' ? { status: last.status } : {}, first.revision === 1 && last.assigneeId ? { assigneeId: last.assigneeId } : {},
+      if (!before) Object.assign(line, first.revision === 1 ? { created: true } : { updated: true }, first.revision === 1 && last.status !== 'todo' ? { status: stageOf(last) } : {}, first.revision === 1 && last.assigneeId ? { assigneeId: last.assigneeId } : {},
         first.revision === 1 && last.issue ? { issue: last.issue } : {});
       else if (before.revision + 1 !== first.revision) line.updated = true;
       else {
         if (before.title !== last.title) line.renamedFrom = before.title;
-        if (before.status !== last.status) line.status = last.status;
+        if (stageOf(before) !== stageOf(last)) line.status = stageOf(last);
         if (before.assigneeId !== last.assigneeId) line.assigneeId = last.assigneeId;
         if (before.notes !== last.notes) line.notes = true;
         if ((before.issue ?? null) !== (last.issue ?? null)) line.issue = last.issue ?? null;
@@ -220,7 +254,7 @@ export function taskTimeline(ops: TaskBody[]): TaskEvent[] {
 
 /**
  * Removal markers each member keeps on a board after compaction (see markers.ts). A board holds at most MAX_TASK_OPS
- * operations, so this is small enough that sixteen members at their share leave room for the live tasks.
+ * operations, so this is small enough that twenty-five members at their share leave room for the live tasks.
  */
 export const MAX_REMOVALS_PER_MEMBER = 100;
 
@@ -324,10 +358,12 @@ export function taskBody(input: { roomId: string; deviceId: string; memberId: st
     if (found && (!current || found !== issueFromTitle(current.title, input.repositories))) issue = found;
   }
   if (issue !== null && !validIssueLink(issue)) throw domainError('task-issue-invalid', 'Link a GitHub issue or pull request, like https://github.com/owner/name/issues/42.');
+  const topicTag = change.topicTag !== undefined ? change.topicTag : current?.topicTag ?? null;
+  if (topicTag !== null && !isValidTopicTag(topicTag)) throw new Error('Invalid topic tag.');
   return { kind: 'task', roomId: input.roomId, id: crypto.randomUUID(), deviceId: input.deviceId, memberId: input.memberId, at: Date.now(),
     taskId: current?.id ?? input.taskId ?? crypto.randomUUID(), revision: (current?.revision ?? 0) + 1, title, notes,
-    status: change.status ?? current?.status ?? 'todo', assigneeId: change.assigneeId !== undefined ? change.assigneeId : current?.assigneeId ?? null,
-    ...(issue ? { issue } : {}), ...(input.removed ? { removed: true as const } : {}) };
+    ...wireOf(change.status ?? current?.status ?? 'todo'), assigneeId: change.assigneeId !== undefined ? change.assigneeId : current?.assigneeId ?? null,
+    ...(issue ? { issue } : {}), ...(topicTag ? { topicTag } : {}), ...(input.removed ? { removed: true as const } : {}) };
 }
 
 /** Split a board into sync envelopes that stay under the data channel limit. */

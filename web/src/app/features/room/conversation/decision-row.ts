@@ -25,6 +25,8 @@ import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
 import { Markdown, splitHighlightSpans, type HighlightSpan } from '../../../ui/markdown/markdown';
+import { TopicStore } from '../../../state/room/topic-store';
+import { TopicBadge } from '../topics/topics';
 import { ThreadPill } from './thread-pill';
 
 export type DecisionRowData = Extract<TimelineRowView, { readonly kind: 'decision' }>;
@@ -83,7 +85,7 @@ export class DecisionShareBar {
 
 @Component({
   selector: 'mr-decision-row',
-  imports: [Avatar, Button, DecisionShareBar, Markdown, ThreadPill],
+  imports: [Avatar, Button, DecisionShareBar, Markdown, ThreadPill, TopicBadge],
   templateUrl: './decision-row.html',
   styleUrl: './decision-row.css',
 })
@@ -93,6 +95,13 @@ export class DecisionRow {
   private readonly errorCopy = inject(ErrorCopy);
   private readonly decisionsStore = inject(DecisionsStore);
   private readonly boardStore = inject(BoardStore);
+  /** Absent outside a room page, as in tests. */
+  protected readonly topics = inject(TopicStore, { optional: true });
+  /** The row's topic, unless the conversation already shows only that topic. */
+  protected readonly shownTopic = computed(() => {
+    const tag = this.row().topicTag;
+    return tag && tag !== this.topics?.activeTopic() ? tag : null;
+  });
 
   protected readonly text = this.copy.select('room');
 

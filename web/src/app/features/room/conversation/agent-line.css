@@ -8,9 +8,9 @@
 /* One quiet line: the avatar sits in the message rows' avatar column, so folded and whole messages share a left edge. */
 .mr-agent-line {
   display: grid;
-  grid-template-columns: var(--space-8) minmax(0, 1fr) auto auto;
+  grid-template-columns: 34px minmax(0, 1fr) auto auto;
   align-items: center;
-  column-gap: var(--space-4);
+  column-gap: var(--space-5);
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-1);
   color: var(--color-text-muted);
@@ -81,6 +81,6 @@
   }
 
   .mr-agent-line {
-    grid-template-columns: var(--space-8) minmax(0, 1fr) auto;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
   }
 }

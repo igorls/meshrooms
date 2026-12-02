@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -19,14 +20,22 @@ import type { FilesDelta, ReactionChipView, TimelineRowView } from '../../../dat
 import { Copy } from '../../../platform/i18n/copy';
 import { Formatters } from '../../../platform/i18n/formatters';
 import { Attachments } from '../../../ui/attachments/attachments';
+import { DirectOffers } from '../direct/direct';
+import { DeferError } from '../../../boot/defer-error';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { Markdown } from '../../../ui/markdown/markdown';
+import { ReactionSeen } from '../../../state/prefs/reaction-seen';
+import { ReactionChip, type ReactionOwed } from '../../../ui/reaction-chip/reaction-chip';
+import { reactionLandings } from '../../../ui/reaction-chip/reaction-landings';
 import { ReactionPicker } from '../../../ui/reaction-picker/reaction-picker';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { TopicStore } from '../../../state/room/topic-store';
+import { TopicBadge } from '../topics/topics';
+import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
 import { ThreadPill } from './thread-pill';
 
@@ -36,13 +45,14 @@ interface ReactionButtonView {
   readonly chip: ReactionChipView;
   readonly count: number;
   readonly mine: boolean;
+  readonly owed: readonly ReactionOwed[];
   readonly tooltip: string;
   readonly ariaLabel: string;
 }
 
 @Component({
   selector: 'article[mrMessageRow]',
-  imports: [Avatar, Button, InlineConfirm, Markdown, Attachments, ReactionPicker, ThreadPill, TimeAgo],
+  imports: [Avatar, Button, DeferError, InlineConfirm, Markdown, Attachments, DirectOffers, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge],
   templateUrl: './message-row.html',
   styleUrl: './message-row.css',
   host: {
@@ -64,6 +74,13 @@ export class MessageRow {
   private readonly copy = inject(Copy);
   private readonly formatters = inject(Formatters);
   private readonly avatarUrls = inject(RoomAvatarUrls, { optional: true });
+  /** Absent outside a room page, as in tests. */
+  protected readonly topics = inject(TopicStore, { optional: true });
+  /** The row's topic, unless the conversation already shows only that topic. */
+  protected readonly shownTopic = computed(() => {
+    const tag = this.row().topicTag;
+    return tag && tag !== this.topics?.activeTopic() ? tag : null;
+  });
 
   protected readonly text = this.copy.select('room');
 
@@ -275,12 +292,18 @@ export class MessageRow {
     });
   });
 
+  private readonly reactionSeen = inject(ReactionSeen);
+  private readonly landings = linkedSignal({ source: this.row, computation: reactionLandings });
+
   protected readonly reactionButtons = computed<readonly ReactionButtonView[]>(() => {
     const r = this.row();
     if (r.reactions.length === 0) return [];
     const vId = this.viewerId();
     const rows = this.text().rows;
-    const memberMap = new Map(this.members().map(m => [m.id, m.name]));
+    const members = this.members();
+    const memberMap = new Map(members.map(m => [m.id, m.name]));
+    const landings = this.landings();
+    const roomId = this.roomId();
 
     return r.reactions.map(chip => {
       const names = chip.memberIds
@@ -291,6 +314,15 @@ export class MessageRow {
         chip,
         count,
         mine: chip.reacted,
+        owed: reactionsOwed({
+          roomId,
+          message: r,
+          chip,
+          landing: landings.get(chip.emoji),
+          members,
+          viewerId: vId,
+          seen: this.reactionSeen,
+        }),
         tooltip: names,
         ariaLabel: this.copy.format(
           chip.reacted ? rows.reactChipAriaRemove : rows.reactChipAriaAdd,
@@ -373,6 +405,13 @@ export class MessageRow {
 
   protected onToggleReactionChip(emoji: ReactionEmoji): void {
     this.react.emit({ messageId: this.row().id, emoji });
+  }
+
+  /** The reader has now seen these land; this device will not play them again. */
+  protected onReactionsLanded(emoji: ReactionEmoji, landed: readonly ReactionOwed[]): void {
+    const row = this.row();
+    const others = landed.filter(o => !o.self).map(o => o.memberId);
+    this.reactionSeen.mark(this.roomId(), row.id, row.at, emoji, others);
   }
 
   protected toggleDeleteConfirm(): void {

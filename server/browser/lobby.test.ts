@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { base64, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type RoomStatus } from '../../src/browser/protocol';
-import { BrowserLobby, CLAIM_KEEP_MS, DECLINE_COOLDOWN_MS, MAX_CLAIMS, MAX_LIVE_CLAIMS, DEVICES_PER_MEMBER, LINK_FAILURES, LINK_FAILURE_WINDOW, MAX_BLOCKED_DEVICES, MAX_SIGNALS_PER_DEVICE, MAX_SIGNALS_PER_SENDER, PRESENCE_MS, SIGNAL_TTL_MS } from './lobby';
+import { BrowserLobby, CLAIM_KEEP_MS, DECLINE_COOLDOWN_MS, MAX_CLAIMS, MAX_LIVE_CLAIMS, MAX_ROOM_DEVICES, DEVICES_PER_MEMBER, LINK_FAILURES, LINK_FAILURE_WINDOW, MAX_BLOCKED_DEVICES, MAX_SIGNALS_PER_DEVICE, MAX_SIGNALS_PER_SENDER, PRESENCE_MS, SIGNAL_TTL_MS, WAITING_PER_ADDRESS, WAITING_PER_KIND } from './lobby';
 import { browserHandler } from './http';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
 import { testDirectory } from '../test-directory';
@@ -263,9 +263,9 @@ test('self-link keeps the host in control: per-person and room device caps, remo
     expect((await watch.device.status(room)).memberId).toBe(samId);
     await host.send('settings', room, { hostApprovesDevices: false });
 
-    // The room's 16 still holds for self-links: the link fails and admits nothing.
+    // The room's MAX_ROOM_DEVICES still holds for self-links: the link fails and admits nothing.
     const people = [sam];
-    while ((await host.status(room)).devices!.length < 16) people.push(await admitPerson(lobby, host, room, `Person ${people.length}`));
+    while ((await host.status(room)).devices!.length < MAX_ROOM_DEVICES) people.push(await admitPerson(lobby, host, room, `Person ${people.length}`));
     const late = await companion('Late');
     await expect(people.at(-1)!.send('link', room, { code: late.code })).rejects.toThrow('device limit');
     expect((await late.device.status(room)).memberId).toBeUndefined();
@@ -1387,4 +1387,59 @@ test('a service with a second address: commands naming either are accepted, each
       expect((await host.status(room)).relayUrl).toBe(seen);
     } finally { configured.close(); }
   }
+});
+
+test('PB-09: 25-member room supports waiting-room bursts, 25+ admitted members/devices, and concurrent signaling', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const room = crypto.randomUUID(), host = await client(lobby);
+    await host.send('create', room, { title: 'Team 25', name: 'Host', label: 'Desktop' });
+
+    // Waiting-room burst: 16 people behind one NAT IP + 9 from another = 25 waiting at once (under WAITING_PER_KIND = 32).
+    type LobbyClient = Awaited<ReturnType<typeof client>>;
+    const reqFrom = async (ip: string, dev: LobbyClient, name: string) =>
+      lobby.execute(await dev.signed('request', room, { name, label: 'Browser', kind: 'person' }), ip);
+    const joiners: LobbyClient[] = [];
+    for (let i = 0; i < WAITING_PER_ADDRESS; i++) {
+      const c = await client(lobby);
+      await reqFrom('198.51.100.10', c, `NatUser ${i + 1}`);
+      joiners.push(c);
+    }
+    // 17th from the same IP is still bounded by WAITING_PER_ADDRESS.
+    await expect(reqFrom('198.51.100.10', await client(lobby), 'NatOverflow')).rejects.toThrow('Too many requests from your network');
+    for (let i = 0; i < 25 - WAITING_PER_ADDRESS; i++) {
+      const c = await client(lobby);
+      await reqFrom('198.51.100.11', c, `RemoteUser ${i + 1}`);
+      joiners.push(c);
+    }
+    const pending = (await host.status(room)).requests!.filter(r => r.state === 'pending');
+    expect(pending).toHaveLength(25);
+    expect(WAITING_PER_KIND).toBeGreaterThanOrEqual(25);
+
+    // Admit all 24 newcomers (25 total members including host), then verify all 24 can signal the host concurrently.
+    for (const r of pending.slice(0, 24)) await host.send('decide', room, { requestId: r.id, admit: true });
+    // Decline the 25th waiting request so the room has 25 members total, then check concurrent signaling from all 24 peers.
+    await host.send('decide', room, { requestId: pending[24].id, admit: false });
+    const hostStatus = await host.status(room);
+    expect(hostStatus.members).toHaveLength(25);
+    expect(hostStatus.devices).toHaveLength(25);
+
+    for (const peer of joiners.slice(0, 24)) {
+      await peer.status(room);
+      await peer.send('signal', room, { to: hostStatus.deviceId, session: peer.session, targetSession: host.session, description: { type: 'offer', sdp: 'v=0' } });
+    }
+    const delivered = (await host.status(room)).signals!;
+    expect(delivered).toHaveLength(24);
+    expect(MAX_SIGNALS_PER_DEVICE).toBeGreaterThanOrEqual(MAX_ROOM_DEVICES);
+
+    // Room still has headroom for companions/agents up to MAX_ROOM_DEVICES, and rejects once full.
+    let count = 25;
+    while (count < MAX_ROOM_DEVICES) {
+      await admitPerson(lobby, host, room, `Extra ${++count}`);
+    }
+    const overflow = await client(lobby);
+    await overflow.send('request', room, { name: 'Overflow', label: 'Browser', kind: 'person' });
+    const overflowReq = (await host.status(room)).requests!.find(r => r.name === 'Overflow')!;
+    await expect(host.send('decide', room, { requestId: overflowReq.id, admit: true })).rejects.toThrow('device limit');
+  } finally { lobby.close(); }
 });

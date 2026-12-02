@@ -2,7 +2,7 @@
 
 This separate runtime implements reusable browser room links, live host admission,
 and multiple devices for one human. The hosted entry is
-<https://meshrooms.wormdb.dev/rooms>. It is separate from the frozen local node
+<https://meshrooms.ai/rooms>. It is separate from the frozen local node
 (the native MeshGuard / WormDB node) and its rooms.
 
 ## Run locally

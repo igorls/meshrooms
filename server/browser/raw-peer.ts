@@ -6,7 +6,8 @@ import type { BrowserAgent } from '../browser-agent';
  * which packets arrive and when. It signals the way a runner does: the lower device id offers, nothing is trickled.
  */
 export async function rawPeer(agent: BrowserAgent, target: string) {
-  const { id } = await agent.ensureIdentity(), session = crypto.randomUUID(), pc = new RTCPeerConnection({ iceServers: [] });
+  // No STUN server at all: werift would otherwise ask Google's for one (see newPeerConnection).
+  const { id } = await agent.ensureIdentity(), session = crypto.randomUUID(), pc = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false });
   const heard: any[] = [];
   let channel: RTCDataChannel | undefined, memberId: string | undefined, epoch = '', cursor = 0, started = false, stopped = false;
   const attach = (opened: RTCDataChannel) => { channel = opened; opened.onMessage.subscribe(raw => heard.push(JSON.parse(raw.toString()))); };

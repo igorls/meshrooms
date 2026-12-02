@@ -129,6 +129,7 @@
 
   /* Overlays & selection */
   --color-backdrop: #182634a8;
+  --color-sheet-grab: #8793a399;
   --color-selection-bg: #e9f3ee;
   --color-scrollbar-thumb: #c4cedb;
 
@@ -170,6 +171,7 @@
   --pane-content-max: 560px;
   --main-max: 1200px;
   --dialog-confirm: min(420px, calc(100vw - 32px));
+  --dialog-form: min(480px, calc(100vw - 32px));
   --dialog-invite: min(624px, calc(100vw - 32px));
   --dialog-mesh: min(780px, calc(100vw - 32px));
   --dialog-viewer: min(960px, calc(100vw - 32px));
@@ -196,7 +198,7 @@
   --chrome-radius: 27px;
 
   /* Shadows */
-  --shadow-pop: 0 8px 28px #1826341a;
+  --shadow-pop: 0 1px 2px #1826340f, 0 6px 14px -4px #18263414, 0 18px 40px -10px #1826342e;
   --shadow-float: 0 4px 16px #1826341a;
   --shadow-dialog: 0 24px 64px #18263459;
   --shadow-sheet: 0 -12px 40px #18263440;
@@ -328,10 +330,12 @@
     --color-secret-soft: #292214;
 
     --color-backdrop: #070c12bf;
+
+    --color-sheet-grab: #8f9db099;
     --color-selection-bg: #1c3a2f;
     --color-scrollbar-thumb: #3b4c63;
 
-    --shadow-pop: 0 10px 30px #04080d80;
+    --shadow-pop: 0 1px 2px #04080d59, 0 8px 18px -4px #04080d66, 0 20px 44px -10px #04080d99;
     --shadow-float: 0 6px 20px #04080d73;
     --shadow-dialog: 0 24px 64px #03070cb3;
     --shadow-sheet: 0 -12px 40px #03070ca6;
@@ -433,10 +437,12 @@
   --color-secret-soft: #292214;
 
   --color-backdrop: #070c12bf;
+
+  --color-sheet-grab: #8f9db099;
   --color-selection-bg: #1c3a2f;
   --color-scrollbar-thumb: #3b4c63;
 
-  --shadow-pop: 0 10px 30px #04080d80;
+  --shadow-pop: 0 1px 2px #04080d59, 0 8px 18px -4px #04080d66, 0 20px 44px -10px #04080d99;
   --shadow-float: 0 6px 20px #04080d73;
   --shadow-dialog: 0 24px 64px #03070cb3;
   --shadow-sheet: 0 -12px 40px #03070ca6;

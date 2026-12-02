@@ -17,14 +17,11 @@
 </button>
 
 <ng-template
-  cdkConnectedOverlay
-  [cdkConnectedOverlayOrigin]="origin"
-  [cdkConnectedOverlayOpen]="open()"
-  [cdkConnectedOverlayPositions]="positions()"
-  [cdkConnectedOverlayUsePopover]="'inline'"
-  [cdkConnectedOverlayHasBackdrop]="false"
-  (overlayOutsideClick)="onOutsideClick($event)"
-  (detach)="close()"
+  mrPopover
+  [placement]="placement() === 'header' ? 'below-end' : 'above-start'"
+  [origin]="origin"
+  [open]="open()"
+  (dismissed)="close()"
 >
   <div
     ngListbox

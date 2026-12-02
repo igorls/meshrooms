@@ -288,7 +288,8 @@ describe('DevicesPage (browser mode)', () => {
     document.documentElement.setAttribute('data-theme', 'dark');
     // The dark page colour, --color-page in src/styles/tokens.css (#111926 since the room redesign).
     expect(getComputedStyle(document.body).backgroundColor).toBe('rgb(17, 25, 38)');
-    await Promise.all(document.getAnimations().map(a => a.finished));
+    // Settled, not all: a dropdown still closing is taken off the page, which cancels what was running on it.
+    await Promise.allSettled(document.getAnimations().map(a => a.finished));
     await fixture.whenStable();
     const darkAxe = await axe.run(hostEl);
     const darkSerious = darkAxe.violations.filter(
@@ -365,8 +366,8 @@ describe('DevicesPage (browser mode)', () => {
     expect(signals.machines().some(m => m.device === 'dev-alpha')).toBe(false);
 
     await dialogHarness.confirm();
-    await fixture.whenStable();
-    expect(document.querySelector('dialog[mrDialog]')).toBeNull();
+    // The dialog leaves once its exit has played.
+    await expect.poll(() => document.querySelector('dialog[mrDialog]')).toBeNull();
   });
 
   it('displays error notice when enrolment fails inside EnrolDialog', async () => {

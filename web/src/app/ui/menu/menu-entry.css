@@ -2,6 +2,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  flex-shrink: 0;
   inline-size: 100%;
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-2);
@@ -10,7 +11,10 @@
   font-size: var(--text-ui);
   text-align: start;
   color: var(--color-text);
-  transition: background-color var(--dur-feedback) var(--ease-out);
+  outline-offset: -2px;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
 }
 
 :host(:hover:not([aria-disabled='true'])),

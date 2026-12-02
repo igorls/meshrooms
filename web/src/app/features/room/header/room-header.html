@@ -133,9 +133,10 @@
       aria-haspopup="dialog"
       [attr.title]="text().header.inviteTitle"
       [attr.aria-label]="compact() ? text().header.invite : null"
+      class="mr-room-header__invite"
       (click)="inviteRequested.emit('person')"
     >
-      <svg mrIcon name="plus" [size]="16"></svg>
+      <svg mrIcon name="plus" [size]="14" [stroke]="2.4"></svg>
       @if (!compact()) {
         <span>{{ text().header.invite }}</span>
       }

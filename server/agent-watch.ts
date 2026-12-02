@@ -23,7 +23,7 @@ import { DEFAULT_VFS_ENABLED, replaceFile, type PeekResult } from './browser-age
 import { tryLock } from './locks';
 import type { LiveGate, LiveHold, RecentRun } from './agent-live';
 import { terminalSafe } from './terminal-text';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 
 export type Harness = 'claude' | 'codex' | 'hermes' | 'agy' | 'dsh' | 'exec';
 export const HARNESSES: Harness[] = ['claude', 'codex', 'hermes', 'agy', 'dsh', 'exec'];
@@ -933,12 +933,29 @@ export const killDeps: KillDeps = {
   platform: process.platform,
   signal: (target, signal) => { process.kill(target, signal); },
   // Runs start detached, so each leads its own process group.
-  leader: pid => { try { return execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS }).trim() === String(pid); } catch { return false; } },
+  leader: pid => { try { return retryTimedOut(() => execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS })).trim() === String(pid); } catch { return false; } },
   later: (work, ms) => { setTimeout(work, ms).unref(); },
   taskkill: pid => { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); },
 };
-/** How long any look at another process may take: a hung query must not stall the watcher. */
+/**
+ * How long one look at another process may take: a hung query must not stall the watcher. A look that timed out is made
+ * once more before anything is decided on it (retryTimedOut, processInfo), so a hung lookup holds its caller for twice
+ * this at most.
+ */
 export const INSPECT_TIMEOUT_MS = 5_000;
+/**
+ * Makes a look at another process (a PowerShell CIM query on Windows, `ps` elsewhere) once more when it timed out. On a
+ * loaded machine, starting PowerShell alone can take all of INSPECT_TIMEOUT_MS, and the next start usually answers. Left
+ * as it was, the timeout reads as "can't tell": stop leaves the runner running, a listener's takeover is refused, and the
+ * watcher can't replace a stuck runner. Only a timeout is retried. An answer, and any other failure (the program missing
+ * or denied, an error exit), is final as before, and so is a second timeout.
+ */
+export function retryTimedOut<T>(look: () => T): T {
+  try { return look(); } catch (error) { if ((error as { code?: unknown } | null)?.code !== 'ETIMEDOUT') throw error; }
+  return look();
+}
+/** Runs a program and returns what it printed, as execFileSync does with an encoding; tests pass fakes. */
+export type RunSync = (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string;
 /**
  * Takes down a run a previous watcher started, and everything it started: taskkill /T /F on Windows; elsewhere SIGTERM
  * to its process group. Only a process that leads its own group is signalled, never a bare pid: one that doesn't (or
@@ -1026,42 +1043,47 @@ export function parsePsOutput(out: string): { command: string; started?: string 
   return trimmed.trim() ? { started: trimmed.slice(0, 24).trim(), command: trimmed.slice(24).trim() } : undefined;
 }
 /**
- * A process's command line and start time, distinguishing "PID not visible yet" (`undefined`) from "the inspection tool
- * itself is missing or denied in this sandbox" (`{ unavailable: true }`), so callers like `runnerStarted` can bail
- * immediately instead of spinning synchronously.
+ * One look at a process's command line and start time, distinguishing "PID not visible yet" (`undefined`) from "the
+ * inspection tool itself is missing or denied in this sandbox" (`{ unavailable: true }`), so callers like `runnerStarted`
+ * can bail immediately instead of spinning synchronously, and from "the look ran out of time" (`{ timedOut: true }`),
+ * which says nothing about the process: processInfo looks once more, and runnerStarted keeps asking.
  */
-export function inspectProcess(pid: number): { command?: string; started?: string; startedWall?: string; unavailable?: boolean } | undefined {
+export function inspectProcess(pid: number, run: RunSync = execFileSync): { command?: string; started?: string; startedWall?: string; unavailable?: boolean; timedOut?: boolean } | undefined {
   try {
     if (process.platform === 'win32') {
-      const out = execFileSync('powershell', ['-NoProfile', '-Command',
+      const out = run('powershell', ['-NoProfile', '-Command',
         `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o'); $p.CommandLine }`],
         { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
       const [started, ...command] = out.split(/\r?\n/);
       return command.join('\n').trim() ? { started: started.trim(), command: command.join('\n').trim() } : undefined;
     }
     // -ww: macOS cuts command lines to the terminal's width otherwise. LC_ALL=C keeps lstart fixed at 24 ASCII characters.
-    const out = execFileSync('ps', ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
+    const out = run('ps', ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
     const parsed = parsePsOutput(out);
     // Linux: the kernel's start tick, which a step of the wall clock cannot move (ps's lstart is boot time plus that tick, so it does move).
     const identity = parsed ? linuxStart(pid) : undefined;
     return parsed && identity ? { command: parsed.command, started: identity, ...(parsed.started ? { startedWall: parsed.started } : {}) } : parsed;
   } catch (error) {
     const e = error as { code?: string; status?: number | null };
+    if (e.code === 'ETIMEDOUT') return { timedOut: true };
     if (e.code === 'ENOENT' || e.code === 'EACCES' || e.code === 'EPERM') return { unavailable: true };
     if (process.platform === 'win32' && typeof e.status === 'number' && e.status !== 0) return { unavailable: true };
     if (process.platform !== 'win32') {
       if (pid === process.pid) return { unavailable: true };
       try {
-        const self = execFileSync('ps', ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
+        const self = run('ps', ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
         if (!parsePsOutput(self)) return { unavailable: true };
       } catch { return { unavailable: true }; }
     }
     return undefined;
   }
 }
-/** A process's command line and start time; undefined when it is gone or can't be seen. */
-export function processInfo(pid: number): { command: string; started?: string; startedWall?: string } | undefined {
-  const info = inspectProcess(pid);
+/**
+ * A process's command line and start time; undefined when it is gone or can't be seen. A look that timed out is made once
+ * more, as retryTimedOut does for the other lookups, and a second timeout is final.
+ */
+export function processInfo(pid: number, inspect: typeof inspectProcess = inspectProcess): { command: string; started?: string; startedWall?: string } | undefined {
+  const first = inspect(pid), info = first?.timedOut ? inspect(pid) : first;
   return info && !info.unavailable && info.command !== undefined ? { command: info.command, ...(info.started !== undefined ? { started: info.started } : {}), ...(info.startedWall !== undefined ? { startedWall: info.startedWall } : {}) } : undefined;
 }
 

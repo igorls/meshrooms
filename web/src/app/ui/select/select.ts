@@ -1,17 +1,18 @@
 import { DOCUMENT } from '@angular/common';
-import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
+import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { Combobox, ComboboxPopup, ComboboxWidget } from '@angular/aria/combobox';
 import { Listbox, Option } from '@angular/aria/listbox';
 import { Component, ElementRef, computed, effect, inject, input, model, signal, viewChild } from '@angular/core';
 import { Copy } from '../../platform/i18n/copy';
 import { Icon } from '../icon/icon';
+import { Popover, type PopoverDismissal } from '../popover/popover';
 import type { SelectOption } from './select.model';
 
 @Component({
   selector: 'mr-select',
   imports: [
     CdkOverlayOrigin,
-    CdkConnectedOverlay,
+    Popover,
     Combobox,
     ComboboxPopup,
     ComboboxWidget,
@@ -36,6 +37,7 @@ export class Select<T = string> {
 
   private readonly triggerEl = viewChild<ElementRef<HTMLElement>>('triggerEl');
   private closedByOutsideClick = false;
+  private wasExpanded = false;
 
   protected readonly expanded = signal(false);
   protected readonly popupMinWidth = signal<number>(0);
@@ -43,9 +45,17 @@ export class Select<T = string> {
   constructor() {
     effect(() => {
       if (this.expanded()) {
+        this.wasExpanded = true;
         this.closedByOutsideClick = false;
         const width = this.triggerEl()?.nativeElement.getBoundingClientRect().width ?? 0;
         this.popupMinWidth.set(Math.ceil(width));
+      } else if (this.wasExpanded) {
+        // However the list closed, the keyboard stays on the select unless the person clicked somewhere else.
+        this.wasExpanded = false;
+        if (!this.closedByOutsideClick) {
+          this.restoreFocusIfDropped();
+        }
+        this.closedByOutsideClick = false;
       }
     });
   }
@@ -70,20 +80,10 @@ export class Select<T = string> {
     }
   }
 
-  protected onOutsideClick(event: MouseEvent, triggerEl: HTMLElement): void {
-    if (event.target instanceof Node && triggerEl.contains(event.target)) {
-      return;
-    }
-    this.closedByOutsideClick = true;
+  protected onDismissed(reason: PopoverDismissal): void {
+    if (!this.expanded()) return;
+    this.closedByOutsideClick = reason === 'outside';
     this.expanded.set(false);
-  }
-
-  protected close(): void {
-    this.expanded.set(false);
-    if (!this.closedByOutsideClick) {
-      this.restoreFocusIfDropped();
-    }
-    this.closedByOutsideClick = false;
   }
 
   private restoreFocusIfDropped(): void {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test as bunTest } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,7 +68,33 @@ function makeTempDir(prefix = 'mr-bridge-vfs-'): string {
   return dir;
 }
 
+/**
+ * The tests here drive real runners, so a test's body must be over before teardown stops them. Past its timeout bun
+ * reports the test and runs afterEach, but the body runs on: the runners were stopped under it, and its next VFS request
+ * failed with runner-stopped after the test, as an unhandled error between tests (its runWakeCli could also set this
+ * process's wake env under the next test, or under its own retry). So afterEach first ends the body (waitFor and
+ * runWakeCli stop once `ending` is set) and waits for it, and a failure that lands after bun gave up on the test is never
+ * handed back to bun, whose timeout reports that test.
+ */
+let ending = false;
+let running: Promise<unknown> | undefined;
+const test = (name: string, fn: () => Promise<void>, timeoutMs?: number) => bunTest(name, async () => {
+  const started = performance.now();
+  const run = fn().then(() => undefined, (error: unknown) => ({ error }));
+  running = run;
+  const failed = await run;
+  if (!failed || ending) return;
+  // Within its time a failure is the test's own. In its last second bun may be giving up on it at the same moment, so it
+  // waits for bun's timeout instead: settling now would pass a failed test, and rejecting could land after bun gave up.
+  if (timeoutMs === undefined || performance.now() - started < timeoutMs - 1_000) throw failed.error;
+  await new Promise(() => {});
+}, timeoutMs);
+
 afterEach(async () => {
+  ending = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await Promise.race([running, new Promise(resolve => { timer = setTimeout(resolve, 15_000); })]); }
+  finally { clearTimeout(timer); ending = false; running = undefined; }
   for (const fn of cleanups.splice(0).reverse()) {
     try { await fn(); } catch { /* Best effort cleanup. */ }
   }
@@ -80,6 +106,7 @@ afterEach(async () => {
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 12_000, stepMs = 30, debug?: () => string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (ending) throw new Error('The test ended while this wait was pending.');
     if (await predicate()) return;
     await Bun.sleep(stepMs);
   }
@@ -120,6 +147,30 @@ function makeRelayOnlyStubPc(): RTCPeerConnection {
     setConfiguration: () => {},
     close: async () => {},
   } as unknown as RTCPeerConnection;
+}
+
+/**
+ * A host agent and a peer's signing key whose device id sorts after the host's. A runner offers a peer connection only
+ * to a device whose id sorts after its own and waits for the others to offer, so a test whose host must open the channel
+ * to a mock peer needs such a peer. An id is the hash of a random key, so the host takes the lower of two fresh
+ * identities and the peer the higher, whatever ids they get. (Drawing peer keys until one sorted above a random host
+ * gave up after 64 tries when the host's id was near the top, about 1 run in 65, and the host then never offered.)
+ */
+async function hostBelowPeer(home: string, origin: string, roomId: string) {
+  const fresh = async (file: string) => {
+    const agent = new BrowserAgent(home, origin, roomId, { person: { identityFile: join(home, file) } });
+    return { agent, identity: await agent.ensureIdentity() };
+  };
+  const one = await fresh('identity-1.json'), other = await fresh('identity-2.json');
+  const [host, peer] = one.identity.id < other.identity.id ? [one, other] : [other, one];
+  if (!(host.identity.id < peer.identity.id)) throw new Error('Two fresh identities got the same device id.');
+  return {
+    hostAgent: host.agent,
+    hostId: host.identity,
+    peerId: peer.identity.id,
+    peerSignPub: peer.identity.publicKey,
+    peerSignKey: await crypto.subtle.importKey('jwk', peer.identity.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']),
+  };
 }
 
 function startLoopbackStack() {
@@ -191,6 +242,7 @@ async function runWakeCli<T = unknown>(
   argv: string[],
   env: { agentHome: string; roomId: string; wakeDir: string },
 ): Promise<T> {
+  if (ending) throw new Error('The test ended before this command ran.');
   const prevHome = process.env.MESHROOMS_AGENT_HOME;
   const prevRoom = process.env.MESHROOMS_WAKE_ROOM;
   const prevDir = process.env.MESHROOMS_WAKE_DIR;
@@ -628,7 +680,8 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     expect(relayRaw).not.toContain('Section A: host updated');
     expect(relayRaw).not.toContain('temporary scratch notes');
     expect(relayRaw).not.toContain('design.md');
-  }, 20_000);
+    // Dozens of requests in turn through two real runners and the relay: about 5 s alone, past 20 s on a loaded machine.
+  }, 60_000);
 
   test('inside a confined wake with a stopped runner, vfs-* CLI commands fail closed with runner-stopped and never touch <roomDir>/vfs', async () => {
     const roomId = crypto.randomUUID();
@@ -1078,29 +1131,16 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     const hostMemberId = crypto.randomUUID();
     const peerMemberId = crypto.randomUUID();
     const home = makeTempDir('mr-b1-bridge-');
-    const hostAgent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId, {
-      person: { identityFile: join(home, 'host-id.json') },
-    });
-    const hostId = await hostAgent.ensureIdentity();
+    // The peer's deviceId sorts after the host's, so the host initiates the mock WebRTC PC.
+    const { hostAgent, hostId, peerId, peerSignPub, peerSignKey } = await hostBelowPeer(home, 'http://127.0.0.1:1', roomId);
     const hostEnc = await hostAgent.encBinding();
 
-    // Generate a peer keypair whose deviceId sorts after hostId.id so host initiates the mock WebRTC PC.
-    let peerSignPair!: CryptoKeyPair;
-    let peerSignPub = '';
-    let peerId = '';
-    for (let tries = 0; tries < 64; tries++) {
-      peerSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
-      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', peerSignPair.publicKey));
-      peerSignPub = Buffer.from(raw).toString('base64');
-      peerId = createHash('sha256').update(raw).digest('hex');
-      if (peerId > hostId.id) break;
-    }
     const peerEncPair = await generateEncKeyPair(true);
     const peerEncPub = await exportRawPublicKey(peerEncPair.publicKey);
     const signAsPeer = async (val: unknown) => {
       const sig = await crypto.subtle.sign(
         { name: 'ECDSA', hash: 'SHA-256' },
-        peerSignPair.privateKey,
+        peerSignKey,
         utf8Bytes(JSON.stringify(val)),
       );
       return Buffer.from(sig).toString('base64');
@@ -1404,26 +1444,14 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     const hMember = crypto.randomUUID();
     const nMember = crypto.randomUUID();
     const hHome25 = makeTempDir('mr-h4-25-');
-    const hAgent25 = new BrowserAgent(hHome25, 'http://127.0.0.1:1', roomId25, {
-      person: { identityFile: join(hHome25, 'host-id.json') },
-    });
-    const hId25 = await hAgent25.ensureIdentity();
+    // The newcomer's deviceId sorts after the host's, so the host initiates the mock WebRTC PC.
+    const { hostAgent: hAgent25, hostId: hId25, peerId: nId, peerSignPub: nSignPub, peerSignKey: nSignKey } = await hostBelowPeer(hHome25, 'http://127.0.0.1:1', roomId25);
     const hEnc25 = await hAgent25.encBinding();
 
-    let nSignPair!: CryptoKeyPair;
-    let nSignPub = '';
-    let nId = '';
-    for (let tries = 0; tries < 64; tries++) {
-      nSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
-      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', nSignPair.publicKey));
-      nSignPub = Buffer.from(raw).toString('base64');
-      nId = createHash('sha256').update(raw).digest('hex');
-      if (nId > hId25.id) break;
-    }
     const nEncPair = await generateEncKeyPair(true);
     const nEncPub = await exportRawPublicKey(nEncPair.publicKey);
     const nEncSig = await signEncBinding(async v => {
-      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, nSignPair.privateKey, utf8Bytes(JSON.stringify(v)));
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, nSignKey, utf8Bytes(JSON.stringify(v)));
       return Buffer.from(sig).toString('base64');
     }, { room: roomId25, deviceId: nId, enc: nEncPub, encVersion: 1 });
 
@@ -1696,27 +1724,14 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
     const hostMemberId = crypto.randomUUID();
     const peerMemberId = crypto.randomUUID();
     const hostHome = makeTempDir('mr-r2-bridge-sec-');
-    const hostAgent = new BrowserAgent(hostHome, 'http://127.0.0.1:1', roomId, {
-      person: { identityFile: join(hostHome, 'host-id.json') },
-    });
-    const hostId = await hostAgent.ensureIdentity();
+    // The peer's deviceId sorts after the host's, so the host initiates the WebRTC offer.
+    const { hostAgent, hostId, peerId, peerSignPub, peerSignKey } = await hostBelowPeer(hostHome, 'http://127.0.0.1:1', roomId);
     const hostEnc = await hostAgent.encBinding();
 
-    // Create peer with deviceId > hostId.id so host initiates WebRTC offer.
-    let peerSignPair!: CryptoKeyPair;
-    let peerSignPub = '';
-    let peerId = '';
-    for (let i = 0; i < 64; i++) {
-      peerSignPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
-      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', peerSignPair.publicKey));
-      peerSignPub = Buffer.from(raw).toString('base64');
-      peerId = createHash('sha256').update(raw).digest('hex');
-      if (peerId > hostId.id) break;
-    }
     const peerEncPair = await generateEncKeyPair(true);
     const peerEncPub = await exportRawPublicKey(peerEncPair.publicKey);
     const peerEncSig = await signEncBinding(async v => {
-      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, peerSignPair.privateKey, utf8Bytes(JSON.stringify(v)));
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, peerSignKey, utf8Bytes(JSON.stringify(v)));
       return Buffer.from(sig).toString('base64');
     }, { room: roomId, deviceId: peerId, enc: peerEncPub, encVersion: 1 });
 

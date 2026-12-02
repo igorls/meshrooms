@@ -1,0 +1,136 @@
+:host {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-9) var(--space-6);
+  padding-inline: var(--space-5);
+  text-align: center;
+}
+
+.mr-documents-empty__art {
+  position: relative;
+  inline-size: 88px;
+  block-size: 84px;
+  margin-block-end: var(--space-5);
+}
+
+.mr-documents-empty__sheet {
+  position: absolute;
+  inline-size: 56px;
+  block-size: 70px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-avatar-sm);
+  background: var(--color-surface);
+}
+
+.mr-documents-empty__sheet--back {
+  inset-block-start: 4px;
+  inset-inline-start: 8px;
+  background: var(--color-surface-soft);
+  transform: rotate(-9deg);
+}
+
+.mr-documents-empty__sheet--front {
+  inset-block-start: 10px;
+  inset-inline-start: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding-block: 14px;
+  padding-inline: 10px;
+  box-shadow: var(--shadow-float);
+  transform: rotate(4deg);
+  animation: mr-documents-settle var(--dur-arrival) var(--ease-arrive) both;
+}
+
+.mr-documents-empty__line {
+  display: block;
+  inline-size: 100%;
+  block-size: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-control);
+  animation: mr-documents-write var(--dur-glide) var(--ease-out) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+.mr-documents-empty__line:first-child {
+  inline-size: 70%;
+  background: var(--color-accent-line);
+  --delay: calc(var(--stagger) * 4);
+}
+
+.mr-documents-empty__line:nth-child(2) {
+  --delay: calc(var(--stagger) * 9);
+}
+
+.mr-documents-empty__line:nth-child(3) {
+  --delay: calc(var(--stagger) * 14);
+}
+
+.mr-documents-empty__line--short {
+  inline-size: 46%;
+  --delay: calc(var(--stagger) * 19);
+}
+
+/* The caret at the end of the last line, still writing. */
+.mr-documents-empty__nib {
+  position: absolute;
+  inset-block-start: 66px;
+  inset-inline-start: 58px;
+  inline-size: 2px;
+  block-size: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  transform: rotate(4deg);
+  --delay: calc(var(--stagger) * 24);
+  --blink: calc(var(--dur-draw) * 1.6);
+  animation:
+    mr-documents-fade var(--dur-quick) var(--ease-out) both,
+    mr-documents-caret var(--blink) steps(1) infinite;
+  animation-delay: var(--delay);
+}
+
+.mr-documents-empty__title {
+  font-size: var(--text-title);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.mr-documents-empty__body {
+  max-inline-size: 30ch;
+  font-size: var(--text-label);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+@keyframes mr-documents-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-documents-settle {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-2)) rotate(10deg);
+  }
+}
+
+@keyframes mr-documents-write {
+  from {
+    inline-size: 0;
+  }
+}
+
+@keyframes mr-documents-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-documents-empty__nib {
+    animation: none;
+  }
+}

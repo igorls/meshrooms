@@ -1,12 +1,17 @@
+import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Service, computed, effect, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import type { RecentRoom } from '@domain/browser/background';
-import type { UnreadCount } from '@domain/browser/unread';
+import { hostJoinNotifications, type UnreadCount, type Waiting } from '@domain/browser/unread';
+import { read as readIdbPref } from '@domain/browser/storage';
 import { ENTRY_CONTEXT } from '../../boot/entry-context';
 import { TabTitle } from '../../boot/tab-title';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import type { DataEvent, Health } from '../../data-plane/protocol.model';
+import { Copy } from '../../platform/i18n/copy';
 import { Visibility } from '../../platform/visibility';
+import { PrefsStore } from '../prefs/prefs-store';
 
 function sameCounts(
   a: Readonly<Record<string, UnreadCount>>,
@@ -45,8 +50,14 @@ export class RoomsStore {
   private readonly bridge = inject(DataBridge);
   private readonly visibility = inject(Visibility);
   private readonly tabTitle = inject(TabTitle);
+  private readonly copy = inject(Copy);
+  private readonly commonText = this.copy.select('common');
+  private readonly prefs = inject(PrefsStore);
+  private readonly doc = inject(DOCUMENT);
+  private readonly router = inject(Router, { optional: true });
   private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
+  private readonly notifiedRequests = new Set<string>();
 
   private readonly _deviceId = signal('');
   private readonly _name = signal('');
@@ -123,6 +134,83 @@ export class RoomsStore {
       const waiting = this.totalWaiting();
       this.tabTitle.setCounts(unread, waiting);
     });
+
+    // Opt-in browser notifications for incoming join requests in hosted rooms (PB-04).
+    effect(() => {
+      if (this.plane.isLocal) return;
+      const counts = this._counts();
+      const recent = this._recent();
+      const openId = this._openRoomId();
+      const closed = this._openRoomClosed();
+      const visible = this.visibility.visible();
+      const enabled = this.prefs.hostJoinNotifications();
+
+      const titles = new Map<string, string>();
+      for (const r of recent) titles.set(r.id, r.title);
+
+      const rooms: { roomId: string; roomTitle: string; waiting: Waiting[] }[] = [];
+      for (const [roomId, count] of Object.entries(counts)) {
+        if (roomId === openId && closed) continue;
+        if (!count.waiting?.length) continue;
+        rooms.push({
+          roomId,
+          roomTitle: titles.get(roomId) ?? '',
+          waiting: count.waiting,
+        });
+      }
+      if (rooms.length === 0) return;
+
+      // Always record requests seen while visible so switching tabs later does not alert for them.
+      const fresh = hostJoinNotifications(rooms, this.notifiedRequests);
+      if (visible || !enabled || fresh.length === 0) return;
+
+      const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
+      const NotificationCtor = win?.Notification;
+      if (!NotificationCtor || NotificationCtor.permission !== 'granted') return;
+
+      for (const item of fresh) {
+        try {
+          const { title, body } = this.formatJoinNotification(item, titles.get(item.roomId) ?? '');
+          const note = new NotificationCtor(title, { body, tag: item.key });
+          note.onclick = () => {
+            win.focus();
+            if (item.roomId && item.roomId !== this._openRoomId()) {
+              if (this.router) {
+                void this.router.navigate(['/r', item.roomId]);
+              } else {
+                win.location.assign(`/r/${item.roomId}`);
+              }
+            }
+            note.close();
+          };
+        } catch {
+          // Browsers that disallow direct Notification construction skip quietly.
+        }
+      }
+    });
+  }
+
+  private formatJoinNotification(
+    item: ReturnType<typeof hostJoinNotifications>[number],
+    roomTitle: string
+  ): { title: string; body: string } {
+    const common = this.commonText();
+    const appName = common.appName || 'Meshrooms';
+    const title = roomTitle ? `${roomTitle} \u00b7 ${appName}` : appName;
+    const t = common.notices;
+    const room = roomTitle || appName;
+    const req = item.request;
+    // Never include requester-controlled `req.name` in OS lock-screen notifications (LIFE-6).
+    if (req.kind === 'agent' && t.joinAgent) {
+      return { title, body: this.copy.format(t.joinAgent, { name: t.anAgent, room }) };
+    }
+    if (req.kind === 'companion' && t.joinCompanionAnon) {
+      return { title, body: this.copy.format(t.joinCompanionAnon, { room }) };
+    }
+    if (t.joinPerson) {
+      return { title, body: this.copy.format(t.joinPerson, { name: t.someone, room }) };
+    }
+    return { title, body: item.body };
   }
 
   ensureStarted(): Promise<void> {
@@ -146,6 +234,16 @@ export class RoomsStore {
         this._recent.set(result.recent);
         this._started.set(true);
         this._startError.set(null);
+        // Migrate React-era IndexedDB 'host-join-notifications' preference if localStorage has no value yet.
+        if (!this.plane.isLocal && this.prefs.readLocalPref('host-join-notifications') === undefined) {
+          void readIdbPref<boolean>('host-join-notifications')
+            .then(saved => {
+              if (saved === true && this.prefs.readLocalPref('host-join-notifications') === undefined) {
+                this.prefs.setHostJoinNotifications(true);
+              }
+            })
+            .catch(() => undefined);
+        }
       })
       .catch((error: unknown) => {
         this._startError.set(error);

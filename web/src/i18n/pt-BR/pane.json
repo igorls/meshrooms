@@ -21,6 +21,7 @@
     "addTask": "Adicionar tarefa",
     "groups": {
       "doing": "Em andamento",
+      "review": "Aguardando revisão",
       "decisions": "Decisões abertas",
       "todo": "A fazer",
       "done": "Concluídas nos últimos 3 dias"
@@ -40,6 +41,7 @@
     "statuses": {
       "todo": "A fazer",
       "doing": "Em andamento",
+      "review": "Em revisão",
       "done": "Concluída"
     },
     "facts": {
@@ -48,7 +50,8 @@
       "assignedBy": "Atribuída por",
       "created": "Criada",
       "linked": "Vinculada",
-      "decidedIn": "Decidida em"
+      "decidedIn": "Decidida em",
+      "topic": "Tópico"
     },
     "notesHeading": "Notas",
     "historyHeading": "Histórico",
@@ -92,12 +95,14 @@
       "assigned": "atribuiu {target} a {assignee}",
       "movedTodo": "moveu {target} de volta para a fazer",
       "movedDoing": "moveu {target} para em andamento",
+      "movedReview": "moveu {target} para revisão",
       "movedDone": "moveu {target} para concluída",
       "editedNotes": "editou as notas de {target}",
       "unlinkedIssue": "desvinculou a issue de {target}",
       "linkedIssue": "vinculou {target} a {issue}",
       "summary": "{actor} {actions}"
-    }
+    },
+    "topicFailed": "Não foi possível mudar o tópico. Tente de novo."
   },
   "roomDetails": {
     "tabsLabel": "Seções dos detalhes da sala",
@@ -372,7 +377,7 @@
   "board": {
     "heading": "Tarefas",
     "closeBoard": "Fechar tarefas",
-    "resizeHandle": "Redimensionar painel de tarefas",
+    "resizeHandle": "Redimensionar o painel lateral",
     "subtitlePublic": {
       "one": "{n} aberta · Todos nesta sala podem criar, atribuir e mover tarefas.",
       "many": "{n} abertas · Todos nesta sala podem criar, atribuir e mover tarefas.",
@@ -401,12 +406,14 @@
     "openCountSr": "{n} abertas",
     "emptyTodo": "Nada aguardando.",
     "emptyDoing": "Ninguém está trabalhando em uma tarefa.",
+    "emptyReview": "Nada aguardando revisão.",
     "emptyDone": "Nenhuma tarefa concluída ainda.",
     "emptyFiltered": "Nenhuma tarefa corresponde a este filtro.",
     "showRecentOnly": "Mostrar apenas recentes",
     "showAllDone": "Mostrar todas ({n})",
     "startAction": "Iniciar",
     "doneAction": "Concluir",
+    "acceptAction": "Aceitar",
     "reopenAction": "Reabrir",
     "agentSuffix": "agente",
     "workingList": "{names} trabalhando",
@@ -442,9 +449,11 @@
     "newDocument": "Novo documento",
     "nameLabel": "Nome",
     "namePlaceholder": "notas/plano.md",
+    "nameHint": "Use / para pastas, como notas/plano.md.",
     "create": "Criar",
     "cancel": "Cancelar",
-    "empty": "Nenhum documento ainda. Crie um, ou peça a um agente da sala que escreva um.",
+    "emptyTitle": "Nenhum documento ainda",
+    "emptyBody": "Escreva um aqui, ou peça a um agente da sala que escreva. Todos na sala trabalham no mesmo texto.",
     "showDeleted": "Mostrar apagados",
     "deletedBadge": "Apagado",
     "restore": "Restaurar",
@@ -484,6 +493,46 @@
       "VFS_LIMIT_EXCEEDED": "Este documento é grande demais para salvar.",
       "VFS_EPOCH_UNINITIALIZED": "O anfitrião da sala ainda não preparou os documentos compartilhados.",
       "unknown": "Algo deu errado: {error}"
+    },
+    "writer": {
+      "view": "Como o documento aparece",
+      "write": "Escrever",
+      "split": "Lado a lado",
+      "preview": "Visualizar",
+      "formatting": "Formatação",
+      "heading": "Título",
+      "bold": "Negrito",
+      "italic": "Itálico",
+      "code": "Código",
+      "link": "Link",
+      "bullet": "Lista com marcadores",
+      "number": "Lista numerada",
+      "task": "Lista de tarefas",
+      "quote": "Citação",
+      "codeBlock": "Bloco de código",
+      "table": "Tabela",
+      "rule": "Divisória",
+      "column": "Coluna",
+      "shortcut": "{label} ({keys})",
+      "expand": "Abrir em tela ampla",
+      "collapse": "Voltar ao painel",
+      "previewLabel": "Visualização de {path}",
+      "previewEmpty": "Nada para visualizar ainda. Escreva à esquerda, ou volte para Escrever.",
+      "words": {
+        "one": "{n} palavra",
+        "many": "{n} de palavras",
+        "other": "{n} palavras"
+      },
+      "minutes": {
+        "one": "{n} min de leitura",
+        "many": "{n} min de leitura",
+        "other": "{n} min de leitura"
+      },
+      "position": "Linha {line}, coluna {column}",
+      "markdown": "Markdown",
+      "plain": "Texto simples",
+      "taskDone": "Feito",
+      "taskOpen": "A fazer"
     }
   }
 }

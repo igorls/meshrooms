@@ -1376,3 +1376,45 @@ test('WakeConnector P2: Claude Code routine wake adapter and Retry-After header 
     lobby.close();
   }
 });
+
+test('PB-09: HTTPS relay /send accepts 25-envelope batches under RELAY_MAX_SEND_BATCH and rejects above cap', async () => {
+  const { RELAY_MAX_SEND_BATCH } = await import('./relay');
+  const { HTTPS_SEND_BATCH_MAX_COUNT } = await import('../../src/browser/relay-client');
+  expect(RELAY_MAX_SEND_BATCH).toBeGreaterThanOrEqual(25);
+  expect(HTTPS_SEND_BATCH_MAX_COUNT).toBe(RELAY_MAX_SEND_BATCH);
+
+  const origin = 'https://room.example';
+  const lobby = new BrowserLobby(':memory:', { origin, relayUrl: 'wss://room.example/api/relay/v1', relayEnabled: true });
+  const relay = new RelayService({ lobby });
+  const handler = browserHandler(lobby, origin, '.', { relay });
+  const post = (path: string, body: unknown) => handler(new Request(`${origin}${path}`, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  }));
+
+  try {
+    const { room, host, guest, guestEntry } = await setupRoom(lobby, origin);
+    const hostOpen = await (await post('/api/relay/v1/open', await host.signed('relay-open', room, { session: host.session }))).json() as { session: string };
+    await post('/api/relay/v1/open', await guest.signed('relay-open', room, { session: guest.session }));
+
+    // 25 envelopes in one HTTPS batch succeed (previously rejected at 16).
+    const batch25 = await Promise.all(Array.from({ length: 25 }, (_, i) => encryptRelayEnvelope({ n: i + 1 }, {
+      room, from: host.id, id: crypto.randomUUID(), seq: i + 1, rosterVersion: 1, lane: 'primary', recipients: [guestEntry],
+      sign: host.sign,
+    })));
+    const okRes = await post('/api/relay/v1/send', await host.signed('relay-send', room, { session: hostOpen.session, envelopes: batch25 }));
+    expect(okRes.status).toBe(200);
+    const okJson = await okRes.json() as { accepted: string[]; rejected: unknown[] };
+    expect(okJson.accepted).toHaveLength(25);
+    expect(okJson.rejected).toHaveLength(0);
+
+    // Above RELAY_MAX_SEND_BATCH is rejected cleanly with 400 (using minimal placeholders to stay under 64 KB body cap).
+    const overBatch = Array.from({ length: RELAY_MAX_SEND_BATCH + 1 }, () => ({}));
+    const badRes = await post('/api/relay/v1/send', await host.signed('relay-send', room, { session: hostOpen.session, envelopes: overBatch }));
+    expect(badRes.status).toBe(400);
+  } finally {
+    relay.close();
+    lobby.close();
+  }
+});

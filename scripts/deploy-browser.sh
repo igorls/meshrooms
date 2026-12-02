@@ -11,7 +11,7 @@
 #
 # Environment:
 #   MESHROOMS_DEPLOY_HOST        SSH target, e.g. root@<deploy-host> (required to deploy; kept out of the repo)
-#   MESHROOMS_PUBLIC_ORIGIN      public origin (default https://meshrooms.wormdb.dev)
+#   MESHROOMS_PUBLIC_ORIGIN      public origin (default https://meshrooms.ai)
 #   MESHROOMS_CANDIDATE_PORT     loopback port for the candidate coordinator (default 4329)
 #   MESHROOMS_DEPLOY_REMOTE      git remote holding main (default origin)
 #   MESHROOMS_ALLOW_NO_ROLLBACK  set to 1 only for a first deploy with no previous release
@@ -29,7 +29,7 @@
 set -Eeuo pipefail
 
 HOST=${MESHROOMS_DEPLOY_HOST:-}
-ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.wormdb.dev}
+ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.ai}
 CANDIDATE_PORT=${MESHROOMS_CANDIDATE_PORT:-4329}
 REMOTE=${MESHROOMS_DEPLOY_REMOTE:-origin}
 # The UI is the Angular app in web/.
@@ -121,12 +121,14 @@ Steps:
    3. host: verify the tarball sha256 and every file in SHA256SUMS, check bun == $pin
    4. host: unpack to /opt/meshrooms/releases/$full, copy website/ to the site release
    5. host: start a candidate on 127.0.0.1:$CANDIDATE_PORT with a throwaway data dir and $ORIGIN;
-            require health ok + revision, /rooms, /r/<id>, an asset, the agent bundle and its hash,
-            and a 403 for a foreign Host; stop it
+            require health ok + revision, /rooms serving this release's app (<mr-root>, its main script,
+            byte for byte), /r/<id>, an asset, the agent bundle and its hash, and a 403 for a foreign Host; stop it
       (prepare also takes the host's deploy lease for $full and requires nginx -t to pass)
    6. host, detached: verified admission backup, record rollback targets, warn on nginx/systemd
             drift, swap both symlinks atomically, restart meshrooms-browser (and meshrooms-admin if active), require local health
-   7. here: require $ORIGIN/api/lobby/health revision == $full, /rooms, / and the agent hash
+            and /rooms serving this release's app
+   7. here: require $ORIGIN/api/lobby/health revision == $full, /rooms, / and the agent hash, and that $ORIGIN/rooms is
+            this build's app (<mr-root>, loading its main script, whose bytes match the build)
    8. any failure after the swap restores the previous symlinks, restarts and exits non-zero
    9. host: keep the newest ${MESHROOMS_KEEP_RELEASES:-10} releases (never the live or rollback target), release the lease
 PLAN
@@ -172,6 +174,10 @@ printf 'MESHROOMS_REVISION=%s\n' "$full" > "$stage/release.env"
 (cd "$stage" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(hash_file "$f")" "$f"; done) > "$tmp/SHA256SUMS"
 mv "$tmp/SHA256SUMS" "$stage/SHA256SUMS"
 agent_hash=$(hash_file "$stage/dist/agent/meshrooms-agent.js")
+# The app's main script, as index.html names it: the deploy checks the live /rooms loads exactly this file.
+ui_main=$(grep -oE 'src="/assets/main-[A-Za-z0-9_-]+\.js"' "$stage/dist/index.html" | head -n 1 | cut -d'"' -f2 || true)
+[[ -n $ui_main && -f $stage/dist$ui_main ]] || die "dist/index.html names no main script under dist/assets"
+ui_hash=$(hash_file "$stage/dist$ui_main")
 
 out=${out:-$repo/.release/browser}
 mkdir -p "$out"
@@ -238,6 +244,13 @@ public_ok() {
   done
   [[ $(curl -sS -m 10 "$ORIGIN/agent/meshrooms-agent.js.sha256" 2>/dev/null) == "$agent_hash"* ]] || { log "public agent bundle hash differs from the build"; return 1; }
   log "public agent bundle hash matches"
+  # Through nginx too: the page people get is this build's app, and its main script is the built file.
+  local page
+  page=$(curl -sS -m 10 "$ORIGIN/rooms" 2>/dev/null || true)
+  [[ $page == *'<mr-root'* && $page == *"src=\"$ui_main\""* ]] || { log "public /rooms is not this build's app (expected <mr-root> loading $ui_main)"; return 1; }
+  curl -sS -m 10 -o "$tmp/public-main.js" "$ORIGIN$ui_main" 2>/dev/null || true
+  [[ -f $tmp/public-main.js && $(hash_file "$tmp/public-main.js") == "$ui_hash" ]] || { log "public $ui_main differs from the build"; return 1; }
+  log "public /rooms is this build's app ($ui_main)"
 }
 
 if ! public_ok; then

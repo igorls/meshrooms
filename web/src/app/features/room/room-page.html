@@ -14,6 +14,7 @@
   [upgradeRequired]="upgradeRequired()"
   [signInRequired]="signInRequired()"
   [activeAgents]="railAgents()"
+  [roomRail]="roomStore.admitted() ? roomRail : null"
   (dismissError)="clearError()"
   (dismissNotice)="clearNotice()"
   (retryConnection)="retryOpen()"
@@ -132,7 +133,7 @@
     <div
       #workspaceEl
       class="mr-room-workspace"
-      [class.is-panel-covering]="!layout.paneBeside() && (sidePanel.kind() === 'decisions' || sidePanel.kind() === 'tasks' || sidePanel.kind() === 'documents')"
+      [class.is-panel-covering]="panelCovering()"
     >
       <section
         class="mr-room-workspace__conversation"
@@ -162,6 +163,17 @@
           (openDecision)="openDecisionWork($event.key)"
           (openTask)="openTask($event.id)"
         />
+        @defer (on immediate) {
+          <mr-away-strip
+            (openMessage)="onOpenMessage($event)"
+            (openThread)="openThread($event)"
+            (openDecision)="openDecisionWork($event)"
+            (openTask)="openTask($event)"
+          />
+          <mr-topic-bar />
+        } @error {
+          <mr-defer-error />
+        }
         @defer (on immediate) {
           <mr-conversation
             [roomId]="id()"
@@ -196,14 +208,25 @@
         }
       </section>
 
-      @if (!layout.paneBeside() && (sidePanel.kind() === 'work' || sidePanel.kind() === 'details')) {
+      <!-- One width for whichever panel is beside the conversation, set with this one handle and kept across them. -->
+      @if (layout.paneBeside() && sidebarId() && paneI18nReady()) {
         <div
-          class="mr-side-pane-backdrop"
-          aria-hidden="true"
-          (click)="sidePanel.close()"
+          mrResizeHandle
+          [value]="prefs.boardWidth()"
+          [min]="boardMin"
+          [max]="boardMax()"
+          [step]="boardStep"
+          [defaultValue]="boardDefault"
+          [controls]="sidebarId()"
+          cssVar="--board-width"
+          [ariaLabel]="boardResizeLabel()"
+          [target]="workspaceEl"
+          (committed)="prefs.setBoardWidth($event)"
         ></div>
       }
 
+      <!-- While a panel's code loads the first time, an empty slot holds its place at its width, so the conversation
+           moves once, to where it ends up. -->
       @defer (when (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') && paneI18nReady()) {
         @if (paneI18nReady()) {
           <mr-side-pane
@@ -245,6 +268,10 @@
             }
           </mr-side-pane>
         }
+      } @placeholder {
+        @if (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
       } @error {
         <mr-defer-error />
       }
@@ -253,9 +280,14 @@
         @if (paneI18nReady()) {
           <mr-documents-panel
             [roomId]="id()"
+            [avatarUrls]="avatarUrls()"
             [open]="sidePanel.kind() === 'documents'"
             (closed)="sidePanel.close()"
           />
+        }
+      } @placeholder {
+        @if (sidePanel.kind() === 'documents') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
       } @error {
         <mr-defer-error />
@@ -269,27 +301,16 @@
             (closed)="sidePanel.close()"
           />
         }
+      } @placeholder {
+        @if (sidePanel.kind() === 'decisions') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
       } @error {
         <mr-defer-error />
       }
 
       @defer (when sidePanel.kind() === 'tasks' && paneI18nReady()) {
         @if (paneI18nReady()) {
-          @if (sidePanel.kind() === 'tasks') {
-            <div
-              mrResizeHandle
-              [value]="prefs.boardWidth()"
-              [min]="boardMin"
-              [max]="boardMax()"
-              [step]="boardStep"
-              [defaultValue]="boardDefault"
-              controls="task-board"
-              cssVar="--board-width"
-              [ariaLabel]="boardResizeLabel()"
-              [target]="workspaceEl"
-              (committed)="prefs.setBoardWidth($event)"
-            ></div>
-          }
           <mr-task-board
             [open]="sidePanel.kind() === 'tasks'"
             [paired]="prefs.paired()"
@@ -298,9 +319,22 @@
             (closed)="sidePanel.close()"
           />
         }
+      } @placeholder {
+        @if (sidePanel.kind() === 'tasks') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
       } @error {
         <mr-defer-error />
       }
     </div>
   }
 </mr-rooms-shell>
+
+<!-- The open room's own part of the rail: its topics, under its row. -->
+<ng-template #roomRail>
+  @defer (on immediate) {
+    <mr-topic-tree [roomTitle]="displayTitle()" />
+  } @error {
+    <mr-defer-error />
+  }
+</ng-template>

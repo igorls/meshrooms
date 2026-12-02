@@ -36,8 +36,17 @@ async function assertReducedMotionAnimations(page: import('@playwright/test').Pa
           hits.push(`DesignPRSurface:${transitionProp}`);
         }
       } else {
+        // A keyframe animation may fade or recolour, like a transition; anything it moves or resizes is a hit.
         const animName = (anim as CSSAnimation).animationName || 'Element.animate';
-        hits.push(`Animation:${animName}`);
+        const meta = new Set(['offset', 'computedOffset', 'easing', 'composite']);
+        const animated = new Set<string>();
+        for (const frame of (anim.effect as KeyframeEffect | null)?.getKeyframes() ?? []) {
+          for (const key of Object.keys(frame)) {
+            if (!meta.has(key)) animated.add(key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`));
+          }
+        }
+        const moved = [...animated].filter(prop => !allowedProps.has(prop));
+        if (animated.size === 0 || moved.length > 0) hits.push(`Animation:${animName}${moved.length ? `(${moved.join(',')})` : ''}`);
       }
     }
     return hits;

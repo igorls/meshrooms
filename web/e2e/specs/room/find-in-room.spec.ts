@@ -115,7 +115,7 @@ test.describe('M2 lightweight in-app Find in room (Decision D4) @F9 @F10 @F15 @m
 
     await page.keyboard.press('Escape');
     await expect(transcript.findBar()).toBeHidden();
-    await transcript.findButton().click();
+    await transcript.openFind();
     await expect(transcript.findBar()).toBeVisible();
 
     await guards.assertClean();

@@ -370,7 +370,8 @@ describe('RoomPage & RoomHeader', () => {
     button(el)!.click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
-      expect(el.querySelector('mr-documents-panel')?.textContent).toContain('notes/plan.md');
+      // The row shows the name and its folder apart; the whole path is its title.
+      expect(el.querySelector('mr-documents-panel [title="notes/plan.md"]')?.textContent).toContain('plan.md');
     });
     expect(TestBed.inject(SidePanelStore).kind()).toBe('documents');
     expect(button(el)?.getAttribute('aria-expanded')).toBe('true');
@@ -441,7 +442,7 @@ describe('RoomPage & RoomHeader', () => {
     }
     const device = (id: string, label: string, memberId = 'm-1') => ({ id, memberId, label, publicKey: 'k', admittedAt: 1 }) as BrowserDevice;
 
-    it('offers Add to Meshrooms where the app is not, adds the room with one press, then offers to open it', async () => {
+    it('offers Add to desktop app where the app is not, adds the room with one press, then offers to open it', async () => {
       storage().setItem(PAIRED_FLAG, '1');
       storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY) }));
       const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: true } : {}));
@@ -449,20 +450,20 @@ describe('RoomPage & RoomHeader', () => {
       // Another person's app in the room is not this person's.
       await status(1, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2')]);
       expect(desktopButton()?.tagName).toBe('BUTTON');
-      expect(desktopButton()?.textContent?.trim()).toBe('Add to Meshrooms');
+      expect(desktopButton()?.textContent?.trim()).toBe('Add to desktop app');
 
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_764_460_800_000);
       desktopButton()!.click();
       // The link goes out once the add's keys are made (WebCrypto, outside the fake clock); the first try 4 s later.
       await vi.waitFor(() => expect(opened.length).toBe(1));
-      expect(desktopButton()?.textContent?.trim()).toBe('Adding to Meshrooms…');
+      expect(desktopButton()?.textContent?.trim()).toBe('Adding to desktop app…');
       await vi.advanceTimersByTimeAsync(4_500);
       await fixture.whenStable();
       const at = '1764460800000';
       expect(opened).toEqual([await addLink({ origin: location.origin, room: ROOM_ID, device: SELF, at, key: KEY })]);
       expect(command).toHaveBeenCalledWith(ROOM_ID, 'link', { pairing: encodeSecret(await roomSecret(KEY, ROOM_ID, at)) });
-      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Added to Meshrooms');
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Added: this room is in the desktop app');
 
       // The app's device arrives in the room as this person's: the header opens the room there instead.
       await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')]);

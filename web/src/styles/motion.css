@@ -14,12 +14,27 @@
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --stagger: 40ms;
 
   --shift-1: 6px;
   --shift-view: 8px;
   --shift-2: 10px;
   --slide: 28px;
+
+  /* A dropdown panel grows out of the corner it hangs from, and shrinks a little less on the way back. */
+  --pop-scale: 0.96;
+  --pop-scale-out: 0.98;
+
+  /* A dialog rises a little as it fades in and leaves faster than it came; a sheet travels its whole height. */
+  --dur-dialog-in: 260ms;
+  --dur-dialog-out: 160ms;
+  --dur-sheet-in: 420ms;
+  --dur-sheet-out: 240ms;
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --dialog-rise: 12px;
+  --dialog-scale: 0.96;
+  --dialog-scale-out: 0.98;
 }
 
 /* Content arriving in the invite dialog's active panel settles in order; it is fully visible without the animation. */
@@ -80,6 +95,18 @@
     --shift-view: 0px;
     --shift-2: 0px;
     --slide: 0px;
+
+    --pop-scale: 1;
+    --pop-scale-out: 1;
+
+    /* Dialogs and sheets keep a short fade (the movement is dropped in ui/dialog/modal-dialog.css). */
+    --dur-dialog-in: 120ms;
+    --dur-dialog-out: 120ms;
+    --dur-sheet-in: 120ms;
+    --dur-sheet-out: 120ms;
+    --dialog-rise: 0px;
+    --dialog-scale: 1;
+    --dialog-scale-out: 1;
   }
 
   /* Design-PR surfaces stay fully off under reduced motion (03 §7.4 / P-33). */

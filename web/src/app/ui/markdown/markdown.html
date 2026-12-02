@@ -25,7 +25,7 @@
         <p>@if (block.children.length === 1 && block.children[0].type === 'text') {{{ block.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" />}</p>
       }
       @case ('heading') {
-        <p class="md-heading"><strong>@if (block.children.length === 1 && block.children[0].type === 'text') {{{ block.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" />}</strong></p>
+        <p class="md-heading" [attr.data-level]="block.level"><strong>@if (block.children.length === 1 && block.children[0].type === 'text') {{{ block.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: block.children }" />}</strong></p>
       }
       @case ('code') {
         <figure class="md-code">
@@ -39,7 +39,8 @@
         @if (block.ordered) {
           <ol [attr.start]="block.start === 1 ? null : block.start">
             @for (item of block.items; track $index) {
-              <li>
+              <li [class.md-task]="item.task" [class.is-done]="item.task === 'done'">
+                @if (item.task) {<span class="md-check" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open">@if (item.task === 'done') {<svg mrIcon name="check" [size]="12" [stroke]="3" />}</span>}
                 @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
                 @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
               </li>
@@ -48,7 +49,8 @@
         } @else {
           <ul>
             @for (item of block.items; track $index) {
-              <li>
+              <li [class.md-task]="item.task" [class.is-done]="item.task === 'done'">
+                @if (item.task) {<span class="md-check" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open">@if (item.task === 'done') {<svg mrIcon name="check" [size]="12" [stroke]="3" />}</span>}
                 @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
                 @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
               </li>

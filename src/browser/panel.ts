@@ -1,4 +1,4 @@
-/** Task board widths beside the conversation. browser.css repeats these bounds so the first paint is already clamped. */
+/** Task board widths beside the conversation. */
 export const BOARD_MIN = 300, BOARD_DEFAULT = 380, BOARD_STEP = 24, CONVERSATION_MIN = 360;
 const BOARD_KEY = 'meshrooms:board-width';
 

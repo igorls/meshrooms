@@ -17,7 +17,13 @@ import {
 } from '@domain/browser/decisions';
 import type { ForYou } from '@domain/browser/attention';
 import type { AttachmentRef } from '@domain/browser/files';
-import { shownText } from '@domain/browser/files';
+import { shownText as attachmentShownText, type AttachmentRef as ShownAttachment } from '@domain/browser/files';
+import { offerText, type DirectOffer } from '@domain/browser/direct';
+
+/** The text a row shows: not the stand-in older devices see for attachments or direct offers alone. */
+const shownText = (body: { text: string; attachments?: ShownAttachment[]; offers?: DirectOffer[] }): string =>
+  body.offers?.length && body.text === offerText(body.offers) ? '' : attachmentShownText(body);
+const EMPTY_OFFERS: readonly DirectOffer[] = [];
 import {
   analyzeHistory,
   MAX_SPARSE_RANGES_PER_DEVICE,
@@ -46,6 +52,12 @@ import {
   shortThreadLabel,
 } from '@domain/browser/work-threads';
 import {
+  normalizeTopicTag,
+  parseTopicTag,
+  topicAncestors,
+  topicMatchesFilter,
+} from '@domain/browser/work-topics';
+import {
   MAX_STACK_PINS,
   STACK_WINDOW_MS,
   transcriptItemAt,
@@ -56,6 +68,7 @@ import {
   type TranscriptItem,
 } from '@domain/browser/work-stream';
 import type {
+  AwayHighlightView,
   FindMatch,
   MentionSegment,
   MessageRowView,
@@ -63,6 +76,7 @@ import type {
   ReactionChipView,
   ReplyPreviewView,
   SharedFileEntryView,
+  SinceYouWereAwaySummary,
   StackJumpChipView,
   StackPreviewView,
   StatusParts,
@@ -73,9 +87,37 @@ import type {
   TimelineOp,
   TimelineRowView,
   TimelineView,
+  TopicCountsView,
+  TopicsSnapshot,
+  TopicTreeNodeView,
 } from './protocol.model';
 
+export { topicMatchesFilter } from '@domain/browser/work-topics';
+
 const EMPTY_THREADS_SNAPSHOT: ThreadsSnapshot = { threads: {}, summaries: {} };
+const EMPTY_TOPICS_SNAPSHOT: TopicsSnapshot = {
+  roots: [],
+  flat: [],
+  counts: {
+    totalTopics: 0,
+    taggedItems: 0,
+    untaggedItems: 0,
+    activeFilter: null,
+    activeMatchCount: 0,
+  },
+};
+const EMPTY_AWAY_SUMMARY: SinceYouWereAwaySummary = {
+  visible: false,
+  sinceAt: 0,
+  awayDurationMs: 0,
+  unreadMessages: 0,
+  directMentions: 0,
+  newOutcomes: 0,
+  pendingDecisions: 0,
+  taskUpdates: 0,
+  activeTopics: [],
+  highlights: [],
+};
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_SUMMARY_MAP: ReadonlyMap<string, ThreadSummaryView> = new Map();
 const EMPTY_CONTEXT_MAP: ReadonlyMap<string, ThreadContextView> = new Map();
@@ -211,7 +253,8 @@ function isGrouped(prev: SavedMessage | undefined, curr: SavedMessage, clock: Lo
     !p.replyTo &&
     !c.replyTo &&
     !p.threadId &&
-    !c.threadId
+    !c.threadId &&
+    p.topicTag === c.topicTag
   );
 }
 
@@ -362,7 +405,7 @@ function fastMentionedIds(
   includeBroadcast: boolean
 ): readonly string[] {
   if (!text.includes('@') || ctx.participants.length === 0) return [];
-  const scan = text.includes('`') || text.includes('~~~') ? proseText(text) : text;
+  const scan = proseText(text);
   if (!scan.includes('@')) return [];
   const lower = scan.toLowerCase();
   const found = new Set<string>();
@@ -851,6 +894,8 @@ function buildStreamEntriesFast(
       const keepVisible =
         !isAgentMember(item.event.memberId) ||
         item.event.status === 'done' ||
+        // Handing work in for review asks someone to look, so it stays in the conversation like finishing does.
+        item.event.status === 'review' ||
         item.event.removed === true ||
         (!!viewerId && item.event.assigneeId === viewerId);
       if (keepVisible) {
@@ -1067,6 +1112,8 @@ export interface ProjectionInput {
   readonly loadingOlder: boolean;
   readonly isLocal: boolean;
   readonly now?: number;
+  /** Frozen timestamp captured when the room opened, used as the reference clock for "Since you were away". */
+  readonly awayReferenceNow?: number;
   readonly windowRange?: { readonly start: number; readonly end: number };
 }
 
@@ -1166,6 +1213,8 @@ export interface TimelineProjectionSnapshot {
   readonly decisions: readonly Decision[];
   readonly streamEntries: readonly StreamEntry[];
   readonly threads: ThreadsSnapshot;
+  readonly topics: TopicsSnapshot;
+  readonly away: SinceYouWereAwaySummary;
   search(query: string): readonly FindMatch[];
   materialize(start: number, end: number): readonly TimelineRowView[];
   countUnreadAfterSlot(slotIndex: number, viewerId: string | undefined): number;
@@ -2133,11 +2182,13 @@ export class TimelineProjector {
 
     if (hasThreadMessages) {
       const taskRootTitleById = new Map<string, string>();
+      const taskTopicById = new Map<string, string>();
       for (const ev of taskEvents) {
         taskRootTitleById.set(ev.taskId, ev.title);
       }
       for (const t of tasksList) {
         taskRootTitleById.set(t.id, t.title);
+        if (t.topicTag) taskTopicById.set(t.id, t.topicTag);
       }
       const decisionByKey = new Map<string, Decision>();
       for (const d of decisions) {
@@ -2242,6 +2293,7 @@ export class TimelineProjector {
         let needsHumanCount = 0;
         let hasOutcome = false;
         let lastOutcomeId: string | undefined;
+        let lastMsgTopicTag: string | undefined;
         const participants: string[] = [];
         const seenParticipants = new Set<string>();
         for (let j = 0; j < group.length; j++) {
@@ -2250,6 +2302,7 @@ export class TimelineProjector {
           if (gb.at > lastAt) lastAt = gb.at;
           if (isRetracted(gm)) continue;
           count++;
+          if (gb.topicTag) lastMsgTopicTag = gb.topicTag;
           if (!seenParticipants.has(gb.memberId)) {
             seenParticipants.add(gb.memberId);
             participants.push(gb.memberId);
@@ -2262,6 +2315,16 @@ export class TimelineProjector {
             lastOutcomeId = gb.id;
           }
         }
+        const parsedTid = parseThreadId(threadId);
+        const rootTopicTag =
+          parsedTid?.kind === 'task'
+            ? taskTopicById.get(parsedTid.taskId)
+            : parsedTid?.kind === 'decision'
+              ? decisionByKey.get(parsedTid.decisionKey)?.topicTag
+              : parsedTid?.kind === 'message'
+                ? this.canonicalById.get(parsedTid.messageId)?.packet.body.topicTag
+                : undefined;
+        const threadTopicTag = rootTopicTag ?? lastMsgTopicTag;
         summariesMap.set(threadId, {
           threadId,
           count,
@@ -2270,6 +2333,7 @@ export class TimelineProjector {
           needsHumanCount,
           hasOutcome,
           ...(lastOutcomeId ? { lastOutcomeId } : {}),
+          ...(threadTopicTag ? { topicTag: threadTopicTag } : {}),
         });
       }
 
@@ -2335,6 +2399,8 @@ export class TimelineProjector {
       deepEqual(input.view.expandedFolds, this.prevViewForSlots.expandedFolds) &&
       deepEqual(input.view.interactingKeys, this.prevViewForSlots.interactingKeys) &&
       input.view.viewerId === this.prevViewForSlots.viewerId &&
+      !input.view.topic &&
+      !this.prevViewForSlots.topic &&
       streamEntries[streamEntries.length - 1].kind === 'item';
 
     let slots: TimelineSlot[];
@@ -2741,6 +2807,11 @@ export class TimelineProjector {
         });
       }
 
+      if (input.view.topic != null && input.view.topic !== '') {
+        slots = filterSlotsByTopic(slots, input.view.topic, tasksList);
+        indexByKey = undefined;
+      }
+
       this.prevStreamForSlots = streamEntries;
       this.prevViewForSlots = input.view;
       this.prevReadPosForSlots = input.readPosition;
@@ -2920,6 +2991,7 @@ export class TimelineProjector {
         blocks,
         segments,
         attachments: gone || !body.attachments?.length ? EMPTY_ATTACHMENTS : [...body.attachments],
+        offers: gone || !body.offers?.length ? EMPTY_OFFERS : [...body.offers],
         replyTo,
         reactions: chips,
         receipts: {
@@ -2939,11 +3011,12 @@ export class TimelineProjector {
         inStackId,
         ...(body.threadId ? { threadId: body.threadId } : {}),
         ...(body.surface ? { surface: body.surface } : {}),
+        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
         ...(msgThreadContext ? { threadContext: msgThreadContext } : {}),
         ...(msgThreadSummary ? { threadSummary: msgThreadSummary } : {}),
         estimate: estimateMessageHeight(
           shown,
-          body.attachments?.length ?? 0,
+          (body.attachments?.length ?? 0) + (body.offers?.length ?? 0),
           continuation,
           !!replyTo
         ),
@@ -3200,6 +3273,7 @@ export class TimelineProjector {
         case 'task-line': {
           const s = slot.summary;
           const taskThreadSummary = threadSummaries.get(formatTaskThreadId(s.taskId));
+          const taskTopicTag = tasksList.find(t => t.id === s.taskId)?.topicTag;
           return {
             kind: 'task-line',
             key: slot.key,
@@ -3223,6 +3297,7 @@ export class TimelineProjector {
             assigneeKnown: s.assigneeKnown,
             issueChanged: s.issueChanged,
             issue: s.issue,
+            ...(taskTopicTag ? { topicTag: taskTopicTag } : {}),
             taskExists: s.taskExists,
             ...(taskThreadSummary ? { threadSummary: taskThreadSummary } : {}),
             at: s.at,
@@ -3301,6 +3376,7 @@ export class TimelineProjector {
             canVote: d.state === 'open' && viewerRole === 'human',
             canManage: isSteward(d, viewerId, ownerId, [...members]),
             turnedIntoTaskId,
+            ...(d.topicTag ? { topicTag: d.topicTag } : {}),
             ...(decThreadSummary ? { threadSummary: decThreadSummary } : {}),
             estimate: 140 + d.options.length * 36,
           };
@@ -3352,6 +3428,35 @@ export class TimelineProjector {
       return lazyThreadsSnapshot;
     };
 
+    let lazyTopicsSnapshot: TopicsSnapshot | undefined;
+    const ensureTopicsSnapshot = (): TopicsSnapshot => {
+      if (lazyTopicsSnapshot) return lazyTopicsSnapshot;
+      lazyTopicsSnapshot = projectTopicsSnapshot({
+        messages,
+        tasks: tasksList,
+        decisions,
+        activeFilter: input.view.topic ?? null,
+        readPosition: input.readPosition,
+        viewerId,
+      });
+      return lazyTopicsSnapshot;
+    };
+
+    let lazyAwaySummary: SinceYouWereAwaySummary | undefined;
+    const ensureAwaySummary = (): SinceYouWereAwaySummary => {
+      if (lazyAwaySummary) return lazyAwaySummary;
+      lazyAwaySummary = projectSinceYouWereAway({
+        messages,
+        tasks: tasksList,
+        decisions,
+        members,
+        selfMemberId: viewerId,
+        readPosition: input.readPosition,
+        now: input.awayReferenceNow ?? now,
+      });
+      return lazyAwaySummary;
+    };
+
     return {
       slots,
       totalRows: slots.length,
@@ -3374,6 +3479,12 @@ export class TimelineProjector {
       streamEntries,
       get threads() {
         return ensureThreadsSnapshot();
+      },
+      get topics() {
+        return ensureTopicsSnapshot();
+      },
+      get away() {
+        return ensureAwaySummary();
       },
       search: (query: string): readonly FindMatch[] =>
         this.runSearch(query, streamEntries, members, ctx.memberMap),
@@ -3523,4 +3634,642 @@ export function diffTimelineRows(
   }
 
   return [{ op: 'reset', rows: nextRows }];
+}
+
+export interface ProjectTopicsInput {
+  readonly messages: readonly SavedMessage[];
+  readonly tasks: readonly Task[];
+  readonly decisions: readonly Decision[];
+  readonly activeFilter?: string | null;
+  readonly readPosition?: ReadPosition;
+  readonly viewerId?: string;
+}
+
+interface MutableTopicNode {
+  readonly path: string;
+  readonly slug: string;
+  readonly parentPath: string | null;
+  readonly depth: number;
+  directCount: number;
+  totalCount: number;
+  unreadCount: number;
+  openWorkCount: number;
+  lastActivityAt: number;
+  children: MutableTopicNode[];
+}
+
+function taskUpdatedMs(task: Task): number {
+  const ms = Date.parse(task.updatedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function compareTopicNodes(a: TopicTreeNodeView, b: TopicTreeNodeView): number {
+  const aOpen = a.openWorkCount > 0 ? 0 : 1;
+  const bOpen = b.openWorkCount > 0 ? 0 : 1;
+  if (aOpen !== bOpen) return aOpen - bOpen;
+  if (a.lastActivityAt !== b.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+  return a.slug.localeCompare(b.slug);
+}
+
+/**
+ * Pure projection of the room's nested topic tree from messages, tasks, and decisions.
+ * Materializes implicit parent nodes, rolls up descendant counts/unread/openWork/lastActivityAt,
+ * and sorts siblings deterministically (open work first, then recency, then slug).
+ */
+export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot {
+  const activeFilter = input.activeFilter ? (normalizeTopicTag(input.activeFilter) ?? null) : null;
+  const { messages, tasks, decisions, readPosition, viewerId } = input;
+
+  // Fast path when no item carries a topicTag (preserves 5k-message benchmark speed).
+  let anyTag = false;
+  let liveMessages = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (isRetracted(m)) continue;
+    liveMessages++;
+    if (m.packet.body.topicTag) anyTag = true;
+  }
+  if (!anyTag) {
+    for (let i = 0; i < tasks.length; i++) {
+      if (tasks[i].topicTag) {
+        anyTag = true;
+        break;
+      }
+    }
+  }
+  if (!anyTag) {
+    for (let i = 0; i < decisions.length; i++) {
+      if (decisions[i].topicTag) {
+        anyTag = true;
+        break;
+      }
+    }
+  }
+  if (!anyTag) {
+    const untaggedItems = liveMessages + tasks.length + decisions.length;
+    if (untaggedItems === 0 && activeFilter === null) return EMPTY_TOPICS_SNAPSHOT;
+    return {
+      roots: [],
+      flat: [],
+      counts: {
+        totalTopics: 0,
+        taggedItems: 0,
+        untaggedItems,
+        activeFilter,
+        activeMatchCount: activeFilter === null ? untaggedItems : 0,
+      },
+    };
+  }
+
+  // Compute unread cutoff index if readPosition is provided.
+  let unreadStartIdx = messages.length;
+  if (readPosition !== undefined) {
+    unreadStartIdx = 0;
+    if (readPosition.id) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].packet.body.id === readPosition.id) {
+          unreadStartIdx = i + 1;
+          break;
+        }
+      }
+    } else if (readPosition.at > 0) {
+      while (unreadStartIdx < messages.length && messages[unreadStartIdx].packet.body.at <= readPosition.at) {
+        unreadStartIdx++;
+      }
+    }
+  }
+
+  const nodes = new Map<string, MutableTopicNode>();
+  const ensureNode = (path: string): MutableTopicNode => {
+    const existing = nodes.get(path);
+    if (existing) return existing;
+    const parsed = parseTopicTag(path);
+    if (!parsed) {
+      throw new Error(`Invalid topic path: ${path}`);
+    }
+    const created: MutableTopicNode = {
+      path: parsed.path,
+      slug: parsed.slug,
+      parentPath: parsed.parentPath,
+      depth: parsed.depth,
+      directCount: 0,
+      totalCount: 0,
+      unreadCount: 0,
+      openWorkCount: 0,
+      lastActivityAt: 0,
+      children: [],
+    };
+    nodes.set(parsed.path, created);
+    if (parsed.parentPath) {
+      const parent = ensureNode(parsed.parentPath);
+      parent.children.push(created);
+    }
+    return created;
+  };
+
+  let taggedItems = 0;
+  let untaggedItems = 0;
+
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (isRetracted(m)) continue;
+    const body = m.packet.body;
+    const parsed = body.topicTag ? parseTopicTag(body.topicTag) : null;
+    if (!parsed) {
+      untaggedItems++;
+      continue;
+    }
+    taggedItems++;
+    const isUnread = i >= unreadStartIdx && body.memberId !== viewerId;
+    const leaf = ensureNode(parsed.path);
+    leaf.directCount++;
+    for (const anc of topicAncestors(parsed.path)) {
+      const ancNode = ensureNode(anc);
+      ancNode.totalCount++;
+      if (isUnread) ancNode.unreadCount++;
+      if (body.at > ancNode.lastActivityAt) ancNode.lastActivityAt = body.at;
+    }
+  }
+
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    const parsed = t.topicTag ? parseTopicTag(t.topicTag) : null;
+    if (!parsed) {
+      untaggedItems++;
+      continue;
+    }
+    taggedItems++;
+    const isOpen = t.status !== 'done';
+    const updatedMs = taskUpdatedMs(t);
+    const leaf = ensureNode(parsed.path);
+    leaf.directCount++;
+    for (const anc of topicAncestors(parsed.path)) {
+      const ancNode = ensureNode(anc);
+      ancNode.totalCount++;
+      if (isOpen) ancNode.openWorkCount++;
+      if (updatedMs > ancNode.lastActivityAt) ancNode.lastActivityAt = updatedMs;
+    }
+  }
+
+  for (let i = 0; i < decisions.length; i++) {
+    const d = decisions[i];
+    const parsed = d.topicTag ? parseTopicTag(d.topicTag) : null;
+    if (!parsed) {
+      untaggedItems++;
+      continue;
+    }
+    taggedItems++;
+    const isOpen = d.state === 'open';
+    const at = Math.max(d.createdAt, d.updatedAt);
+    const leaf = ensureNode(parsed.path);
+    leaf.directCount++;
+    for (const anc of topicAncestors(parsed.path)) {
+      const ancNode = ensureNode(anc);
+      ancNode.totalCount++;
+      if (isOpen) ancNode.openWorkCount++;
+      if (at > ancNode.lastActivityAt) ancNode.lastActivityAt = at;
+    }
+  }
+
+  const freezeNode = (node: MutableTopicNode): TopicTreeNodeView => {
+    const children = node.children.map(freezeNode).sort(compareTopicNodes);
+    return {
+      path: node.path,
+      slug: node.slug,
+      parentPath: node.parentPath,
+      depth: node.depth,
+      directCount: node.directCount,
+      totalCount: node.totalCount,
+      unreadCount: node.unreadCount,
+      openWorkCount: node.openWorkCount,
+      lastActivityAt: node.lastActivityAt,
+      children,
+    };
+  };
+
+  const roots: TopicTreeNodeView[] = [];
+  for (const node of nodes.values()) {
+    if (node.parentPath === null) {
+      roots.push(freezeNode(node));
+    }
+  }
+  roots.sort(compareTopicNodes);
+
+  const flat: TopicTreeNodeView[] = [];
+  const walk = (list: readonly TopicTreeNodeView[]) => {
+    for (const n of list) {
+      flat.push(n);
+      if (n.children.length > 0) walk(n.children);
+    }
+  };
+  walk(roots);
+
+  const activeMatchCount =
+    activeFilter === null
+      ? taggedItems + untaggedItems
+      : (nodes.get(activeFilter)?.totalCount ?? 0);
+
+  const counts: TopicCountsView = {
+    totalTopics: flat.length,
+    taggedItems,
+    untaggedItems,
+    activeFilter,
+    activeMatchCount,
+  };
+
+  return { roots, flat, counts };
+}
+
+export interface ProjectAwayInput {
+  readonly messages: readonly SavedMessage[];
+  readonly tasks: readonly Task[];
+  readonly decisions: readonly Decision[];
+  readonly members: readonly BrowserMember[];
+  readonly selfMemberId: string | undefined;
+  readonly readPosition: ReadPosition | undefined;
+  readonly now?: number;
+  /** Minimum elapsed gap (`now - readPosition.at`) before showing "Since you were away". Defaults to `AWAY_MIN_GAP_MS` (10 min). */
+  readonly minGapMs?: number;
+}
+
+/** Minimum absence duration (10 minutes) before the "Since you were away" catch-up strip appears. */
+export const AWAY_MIN_GAP_MS = 10 * 60_000;
+
+const AWAY_HIGHLIGHT_PRIORITY: Readonly<Record<AwayHighlightView['kind'], number>> = {
+  decision: 0,
+  mention: 1,
+  outcome: 2,
+  task: 3,
+  thread: 4,
+};
+
+const MAX_AWAY_HIGHLIGHTS = 5;
+const MAX_AWAY_TOPICS = 5;
+
+/**
+ * Pure projection of the "Since you were away" catch-up summary.
+ * Excludes self-authored messages, returns `visible: false` when caught up, `readPosition.at <= 0`,
+ * or elapsed gap is shorter than `minGapMs` (`AWAY_MIN_GAP_MS` = 10 min),
+ * and prioritizes up to 5 highlights (decision -> mention -> outcome -> task -> thread).
+ */
+export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAwaySummary {
+  const { messages, tasks, decisions, members, selfMemberId, readPosition } = input;
+  if (!readPosition || readPosition.at <= 0) return EMPTY_AWAY_SUMMARY;
+
+  const sinceAt = readPosition.at;
+  const now = input.now ?? Date.now();
+  const awayDurationMs = Math.max(0, now - sinceAt);
+  const minGapMs = input.minGapMs ?? AWAY_MIN_GAP_MS;
+  if (awayDurationMs < minGapMs) {
+    return {
+      ...EMPTY_AWAY_SUMMARY,
+      sinceAt,
+      awayDurationMs,
+    };
+  }
+
+  let startIdx = messages.length;
+  if (readPosition.id) {
+    let found = false;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].packet.body.id === readPosition.id) {
+        startIdx = i + 1;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      startIdx = 0;
+      while (startIdx < messages.length && messages[startIdx].packet.body.at <= sinceAt) {
+        startIdx++;
+      }
+    }
+  } else {
+    startIdx = 0;
+    while (startIdx < messages.length && messages[startIdx].packet.body.at <= sinceAt) {
+      startIdx++;
+    }
+  }
+
+  let mentionCtx: MentionContext | undefined;
+  let memberMap: Map<string, BrowserMember> | undefined;
+  const getMemberName = (memberId: string | undefined): string | null => {
+    if (!memberId) return null;
+    if (!memberMap) memberMap = new Map(members.map(m => [m.id, m]));
+    return memberMap.get(memberId)?.name ?? null;
+  };
+
+  let authorByMsgId: Map<string, string> | undefined;
+  const getReplyAuthor = (replyTo: string): string | undefined => {
+    if (!authorByMsgId) {
+      authorByMsgId = new Map();
+      for (let i = 0; i < messages.length; i++) {
+        const b = messages[i].packet.body;
+        authorByMsgId.set(b.id, b.memberId);
+      }
+    }
+    return authorByMsgId.get(replyTo);
+  };
+
+  const topicCounts = new Map<string, number>();
+  const bumpTopic = (tag: string | undefined) => {
+    if (!tag) return;
+    topicCounts.set(tag, (topicCounts.get(tag) ?? 0) + 1);
+  };
+
+  const highlights: AwayHighlightView[] = [];
+  let unreadMessages = 0;
+  let directMentions = 0;
+  let newOutcomes = 0;
+
+  for (let i = startIdx; i < messages.length; i++) {
+    const m = messages[i];
+    if (isRetracted(m)) continue;
+    const body = m.packet.body;
+    if (selfMemberId && body.memberId === selfMemberId) continue;
+
+    unreadMessages++;
+    bumpTopic(body.topicTag);
+
+    const eff = effectiveSurface(body.surface);
+    const snippet = cleanSnippetText(shownText(body), 120);
+    const authorName = getMemberName(body.memberId);
+
+    let isMention = false;
+    if (selfMemberId) {
+      if (body.text.includes('@')) {
+        mentionCtx ??= createMentionContext(members, selfMemberId);
+        if (fastMentionedIds(body.text, mentionCtx, true).includes(selfMemberId)) {
+          isMention = true;
+        }
+      }
+      if (!isMention && body.replyTo && getReplyAuthor(body.replyTo) === selfMemberId) {
+        isMention = true;
+      }
+    }
+
+    if (isMention) {
+      directMentions++;
+      highlights.push({
+        kind: 'mention',
+        id: body.id,
+        label: snippet,
+        authorName,
+        at: body.at,
+        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(body.threadId ? { threadId: body.threadId } : {}),
+        messageId: body.id,
+      });
+    }
+
+    if (eff === 'outcome') {
+      newOutcomes++;
+      highlights.push({
+        kind: 'outcome',
+        id: body.id,
+        label: snippet,
+        authorName,
+        at: body.at,
+        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(body.threadId ? { threadId: body.threadId } : {}),
+        messageId: body.id,
+      });
+    } else if (eff === 'needs-human' && body.threadId) {
+      highlights.push({
+        kind: 'thread',
+        id: body.id,
+        label: snippet,
+        authorName,
+        at: body.at,
+        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        threadId: body.threadId,
+        messageId: body.id,
+      });
+    }
+  }
+
+  let pendingDecisions = 0;
+  for (let i = 0; i < decisions.length; i++) {
+    const d = decisions[i];
+    if (d.state !== 'open') continue;
+    const at = Math.max(d.createdAt, d.updatedAt);
+    if (at <= sinceAt) continue;
+    if (selfMemberId && d.votes.some(v => v.memberId === selfMemberId)) continue;
+    pendingDecisions++;
+    bumpTopic(d.topicTag);
+    highlights.push({
+      kind: 'decision',
+      id: d.key,
+      label: cleanSnippetText(d.question, 120),
+      authorName: getMemberName(d.createdBy),
+      at,
+      ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+      threadId: formatDecisionKeyThreadId(d.key),
+    });
+  }
+
+  let taskUpdates = 0;
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    const updatedMs = taskUpdatedMs(t);
+    if (updatedMs <= sinceAt) continue;
+    taskUpdates++;
+    bumpTopic(t.topicTag);
+    highlights.push({
+      kind: 'task',
+      id: t.id,
+      label: cleanSnippetText(t.title, 120),
+      authorName: getMemberName(t.assigneeId),
+      at: updatedMs,
+      ...(t.topicTag ? { topicTag: t.topicTag } : {}),
+      threadId: formatTaskThreadId(t.id),
+    });
+  }
+
+  const visible =
+    unreadMessages > 0 || pendingDecisions > 0 || newOutcomes > 0 || taskUpdates > 0;
+  if (!visible) {
+    return {
+      ...EMPTY_AWAY_SUMMARY,
+      sinceAt,
+      awayDurationMs,
+    };
+  }
+
+  highlights.sort((a, b) => {
+    const pDiff = AWAY_HIGHLIGHT_PRIORITY[a.kind] - AWAY_HIGHLIGHT_PRIORITY[b.kind];
+    if (pDiff !== 0) return pDiff;
+    if (a.at !== b.at) return b.at - a.at;
+    return a.id.localeCompare(b.id);
+  });
+
+  const deduped: AwayHighlightView[] = [];
+  const seen = new Set<string>();
+  for (const h of highlights) {
+    const key = `${h.kind}:${h.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(h);
+    if (deduped.length >= MAX_AWAY_HIGHLIGHTS) break;
+  }
+
+  const activeTopics = [...topicCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, MAX_AWAY_TOPICS)
+    .map(([path]) => path);
+
+  return {
+    visible: true,
+    sinceAt,
+    awayDurationMs,
+    unreadMessages,
+    directMentions,
+    newOutcomes,
+    pendingDecisions,
+    taskUpdates,
+    activeTopics,
+    highlights: deduped,
+  };
+}
+
+/**
+ * Filters pre-windowed `TimelineSlot[]` by `activeFilter` before windowing/pagination so
+ * `page({ older })`, `page({ around })`, `hasOlder`, row estimates, and message continuations
+ * all operate on the filtered list.
+ */
+function filterSlotsByTopic(
+  slots: readonly TimelineSlot[],
+  activeFilter: string,
+  tasks: readonly Task[]
+): TimelineSlot[] {
+  const normalized = normalizeTopicTag(activeFilter);
+  if (!normalized) {
+    return slots.filter(s => s.kind === 'history-anchor');
+  }
+  const taskTopicById = new Map<string, string>();
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    if (t.topicTag) taskTopicById.set(t.id, t.topicTag);
+  }
+
+  const out: TimelineSlot[] = [];
+  let pendingDay: TimelineSlot | null = null;
+  let pendingUnread: TimelineSlot | null = null;
+  let lastMatchedMsg: SavedMessage | undefined;
+  const matchedMsgIds = new Set<string>();
+
+  const flushDividers = () => {
+    if (pendingDay) {
+      out.push(pendingDay);
+      pendingDay = null;
+    }
+    if (pendingUnread) {
+      out.push(pendingUnread);
+      pendingUnread = null;
+    }
+  };
+
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    switch (slot.kind) {
+      case 'history-anchor':
+      case 'history-note':
+        out.push(slot);
+        break;
+      case 'day':
+        pendingDay = slot;
+        lastMatchedMsg = undefined;
+        break;
+      case 'unread-divider':
+        pendingUnread = slot;
+        break;
+      case 'message': {
+        if (!topicMatchesFilter(slot.msg.packet.body.topicTag, normalized)) break;
+        flushDividers();
+        const adjusted: TimelineSlot =
+          slot.prevMsg === lastMatchedMsg ? slot : { ...slot, prevMsg: lastMatchedMsg };
+        out.push(adjusted);
+        lastMatchedMsg = slot.msg;
+        matchedMsgIds.add(slot.msg.packet.body.id);
+        break;
+      }
+      case 'msg-history-note':
+      case 'claim-note':
+      case 'thread-pause-note':
+        if (matchedMsgIds.has(slot.messageId)) {
+          out.push(slot);
+        }
+        break;
+      case 'task-line': {
+        if (!topicMatchesFilter(taskTopicById.get(slot.summary.taskId), normalized)) break;
+        flushDividers();
+        out.push(slot);
+        lastMatchedMsg = undefined;
+        break;
+      }
+      case 'decision': {
+        if (!topicMatchesFilter(slot.decision.topicTag, normalized)) break;
+        flushDividers();
+        out.push(slot);
+        lastMatchedMsg = undefined;
+        break;
+      }
+      case 'stack': {
+        if (!slot.entry.messages.some(m => topicMatchesFilter(m.packet.body.topicTag, normalized))) {
+          break;
+        }
+        flushDividers();
+        out.push(slot);
+        lastMatchedMsg = undefined;
+        break;
+      }
+      case 'fold': {
+        if (!slot.events.some(e => topicMatchesFilter(taskTopicById.get(e.taskId), normalized))) {
+          break;
+        }
+        flushDividers();
+        out.push(slot);
+        lastMatchedMsg = undefined;
+        break;
+      }
+      case 'rename-line':
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure prefix-safe topic filter for projected timeline rows.
+ * Zero-overhead fast path when `activeFilter` is null.
+ */
+export function filterRowsByTopic(
+  rows: readonly TimelineRowView[],
+  activeFilter: string | null
+): readonly TimelineRowView[] {
+  if (activeFilter === null) return rows;
+  const normalized = normalizeTopicTag(activeFilter);
+  if (!normalized) return [];
+
+  const filtered: TimelineRowView[] = [];
+  let pendingDay: TimelineRowView | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.kind === 'day') {
+      pendingDay = row;
+      continue;
+    }
+    let matches = false;
+    if (row.kind === 'message' || row.kind === 'task-line' || row.kind === 'decision') {
+      matches = topicMatchesFilter(row.topicTag, normalized);
+    }
+    if (matches) {
+      if (pendingDay) {
+        filtered.push(pendingDay);
+        pendingDay = null;
+      }
+      filtered.push(row);
+    }
+  }
+  return filtered;
 }

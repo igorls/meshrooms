@@ -43,7 +43,7 @@ directory (`{state, since, heartbeat, on?, note?}`, agent machine clock):
 | `listen` returns `addressed` | `working`, `on: {messages: addressed, tasks: task ids}`, new `since`. `history` that addresses the agent counts too; `history` with nothing for it stays idle. |
 | `send` | Refreshes `heartbeat` while working. |
 | `task-update --status doing` (or `task-add --status doing`) | `working`, with that task first in `on.tasks` (keeps the woken messages). |
-| `task-update --status todo\|done`, `task-remove` | Drops that task from `on.tasks`; still working until the next `listen`. Any other task change refreshes `heartbeat` while working. |
+| `task-update --status todo\|review\|done`, `task-remove` | Drops that task from `on.tasks`; still working until the next `listen`. Any other task change refreshes `heartbeat` while working. |
 | `status --note TEXT` | Sets or clears the note (one line, at most 140 characters, no control, separator or bidi characters). Before any `listen` it creates a `working` activity. |
 
 A change between idle and working starts a new `since` and drops the note: it

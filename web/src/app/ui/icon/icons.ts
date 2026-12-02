@@ -20,6 +20,7 @@ export const ICONS = {
   moon: { paths: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'] },
   globe: { paths: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z'] },
   plus: { paths: ['M12 5v14', 'M5 12h14'] },
+  hash: { paths: ['M4 9h16', 'M4 15h16', 'M10 3 8 21', 'M16 3l-2 18'] },
   search: { paths: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'm21 21-4.35-4.35'] },
   trash: { paths: ['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'] },
   copy: { paths: ['M9 9h11v11H9z', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'] },
@@ -47,6 +48,10 @@ export const ICONS = {
   'ref-pull': { paths: ['M6 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M6 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M18 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M6 7v10', 'M18 17V9a3 3 0 0 0-3-3h-4', 'm13 3-3 3 3 3'] },
   'ref-issue': { paths: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 12h.01'] },
   'ref-commit': { paths: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3 12h6', 'M15 12h6'] },
+  pause: { paths: ['M9 6v12', 'M15 6v12'] },
+  play: { paths: ['m8 5 11 7-11 7z'], mirrored: true },
+  stop: { paths: ['M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7z'] },
+  share: { paths: ['M12 15V4', 'm7 9 5-5 5 5', 'M5 20h14'] },
 } as const satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

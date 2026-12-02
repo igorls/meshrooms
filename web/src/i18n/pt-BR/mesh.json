@@ -134,6 +134,8 @@
     "taskSinglePrefix": "Revisar",
     "taskSingleDoneBy": "concluída por {name}",
     "taskSingleTitle": "Revisar “{title}” · concluída por {name}: abrir em Este trabalho",
+    "taskSingleReviewBy": "entregue por {name}",
+    "taskSingleReviewTitle": "Revisar “{title}” · entregue por {name}: abrir em Este trabalho",
     "formerMember": "Ex-membro"
   },
   "mesh": {

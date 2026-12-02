@@ -68,7 +68,9 @@
   font-weight: 700;
 }
 
-.mr-segmented-toggle__btn[aria-pressed='true'][data-tone='doing'] {
+/* In review shares in progress's tone: the label tells them apart. */
+.mr-segmented-toggle__btn[aria-pressed='true'][data-tone='doing'],
+.mr-segmented-toggle__btn[aria-pressed='true'][data-tone='review'] {
   background: var(--color-accent-tint);
   color: var(--color-accent-ink);
 }

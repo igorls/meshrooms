@@ -3,9 +3,10 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backup, rotate, STATUS_FILE, verify } from '../deploy/backup/backup-admission';
+import { backup, rotate, STATUS_FILE, verify, verifyAny, verifyRelay } from '../deploy/backup/backup-admission';
 import { BACKUP_STATUS_FILE, backupFreshness } from '../server/browser/backup-status';
 import { BrowserLobby } from '../server/browser/lobby';
+import { RelayService } from '../server/browser/relay';
 import { CURRENT_SCHEMA_VERSION } from '../server/browser/store';
 
 test('backs up a live WAL admission database into a verified standalone copy', () => {
@@ -105,4 +106,121 @@ test('a failed backup leaves no partial copy and no success record, and stale pa
     expect(readdirSync(out)).toEqual([]);
     expect(existsSync(join(dir, STATUS_FILE))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const inbox = (db: Database, frame: string) => db.query(
+  'INSERT INTO relay_inbox (room_id, recipient_id, sender_id, frame_id, envelope_json, bytes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+).run('room-1', 'device-b', 'device-a', frame, '{"sealed":"..."}', 16, 1, 9_999_999_999_999);
+
+test('backs up a live relay database beside the admission one, and the copy restores into a working relay', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-backup-'));
+  const data = join(dir, 'data');
+  const out = join(dir, 'backups');
+  mkdirSync(data);
+  const lobby = new BrowserLobby(join(data, 'admission.sqlite'), { origin: 'http://127.0.0.1:4320' });
+  const relay = new RelayService({ lobby, dbPath: join(data, 'relay.sqlite') });
+  // Like the running coordinator: the relay's rows are still in its WAL when the copy is taken.
+  const writer = new Database(join(data, 'relay.sqlite'));
+  try {
+    writer.exec('PRAGMA wal_autocheckpoint = 0');
+    inbox(writer, 'frame-1');
+    backup({ db: join(data, 'admission.sqlite'), out, keepDays: 14, keepMin: 3, now: new Date('2026-12-01T03:15:00Z') });
+    expect(readdirSync(out).sort()).toEqual(['admission-20261201T031500Z.sqlite', 'relay-20261201T031500Z.sqlite']);
+    const copy = join(out, 'relay-20261201T031500Z.sqlite');
+    expect(verifyRelay(copy).counts).toMatchObject({ relay_inbox: 1, relay_sealed_state: 0 });
+    expect(existsSync(`${copy}-wal`)).toBe(false);
+    if (process.platform !== 'win32') expect(statSync(copy).mode & 0o777).toBe(0o600);
+    // The health check's record names both copies.
+    expect(JSON.parse(readFileSync(join(data, STATUS_FILE), 'utf8'))).toMatchObject({
+      at: Date.parse('2026-12-01T03:15:00Z'), file: 'admission-20261201T031500Z.sqlite', relayFile: 'relay-20261201T031500Z.sqlite',
+    });
+
+    // Restore drill: the copy, alone in a clean folder, opens as a relay and still holds the undelivered envelope.
+    const restored = join(dir, 'restored');
+    mkdirSync(restored);
+    writeFileSync(join(restored, 'relay.sqlite'), readFileSync(copy));
+    const lobby2 = new BrowserLobby(join(restored, 'admission.sqlite'), { origin: 'http://127.0.0.1:4320' });
+    const relay2 = new RelayService({ lobby: lobby2, dbPath: join(restored, 'relay.sqlite') });
+    relay2.close(); lobby2.close();
+    const check = new Database(join(restored, 'relay.sqlite'), { readonly: true });
+    try { expect(check.query('SELECT frame_id FROM relay_inbox').all()).toEqual([{ frame_id: 'frame-1' }]); } finally { check.close(); }
+  } finally { writer.close(); relay.close(); lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a relay copy that fails leaves the health record stale, and a named relay database must exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-backup-'));
+  const data = join(dir, 'data');
+  const out = join(dir, 'backups');
+  mkdirSync(data);
+  const lobby = new BrowserLobby(join(data, 'admission.sqlite'), { origin: 'http://127.0.0.1:4320' });
+  try {
+    writeFileSync(join(data, 'relay.sqlite'), 'SQLite format 3\0' + 'x'.repeat(200));
+    const now = new Date('2026-12-01T03:15:00Z');
+    expect(() => backup({ db: join(data, 'admission.sqlite'), out, keepDays: 14, keepMin: 3, now })).toThrow();
+    // The admission copy is kept (it verified), but no success is recorded and no relay partial is left.
+    expect(readdirSync(out)).toEqual(['admission-20261201T031500Z.sqlite']);
+    expect(existsSync(join(data, STATUS_FILE))).toBe(false);
+    expect(() => backup({ db: join(data, 'admission.sqlite'), relayDb: join(data, 'missing.sqlite'), out, keepDays: 14, keepMin: 3, now: new Date('2026-12-02T03:15:00Z') }))
+      .toThrow(/No relay database/);
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('admission and relay copies rotate apart, each keeping its own newest three', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-backup-'));
+  try {
+    const at = ['20260901T031500Z', '20260902T031500Z', '20260903T031500Z', '20260904T031500Z'];
+    for (const kind of ['admission', 'relay']) for (const stamp of at) writeFileSync(join(dir, `${kind}-${stamp}.sqlite`), '');
+    expect(rotate(dir, { keepDays: 14, keepMin: 3, now: new Date('2026-09-29T04:00:00Z') }).sort())
+      .toEqual(['admission-20260901T031500Z.sqlite', 'relay-20260901T031500Z.sqlite']);
+    expect(readdirSync(dir).filter(name => name.startsWith('relay-')).length).toBe(3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the relay check refuses other databases, and verify picks the check by file name', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-backup-'));
+  try {
+    const other = join(dir, 'relay-20261201T031500Z.sqlite');
+    const db = new Database(other); db.exec('CREATE TABLE relay_inbox (a)'); db.close();
+    expect(() => verifyRelay(other)).toThrow(/no relay_sealed_state table/);
+    expect(() => verifyAny(other)).toThrow(/no relay_sealed_state table/);
+    const admissionLike = join(dir, 'admission-20261201T031500Z.sqlite');
+    const a = new Database(admissionLike); a.exec('CREATE TABLE unrelated (a)'); a.close();
+    expect(() => verifyAny(admissionLike)).toThrow(/no rooms table/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a verified run deletes pre-migration copies past the retention, and a failed run deletes nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-backup-'));
+  const data = join(dir, 'data');
+  const out = join(dir, 'backups');
+  mkdirSync(data);
+  const db = join(data, 'admission.sqlite');
+  const lobby = new BrowserLobby(db, { origin: 'http://127.0.0.1:4320' });
+  const now = new Date('2026-12-01T03:15:00Z');
+  const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000);
+  const copy = (name: string, age: number) => {
+    const path = join(data, name);
+    writeFileSync(path, 'SQLite format 3\0' + 'x'.repeat(64));
+    utimesSync(path, daysAgo(age), daysAgo(age));
+    return path;
+  };
+  try {
+    const old = copy('admission.sqlite.pre-v3-from-v2.bak', 20);
+    const recent = copy('admission.sqlite.pre-v4-from-v3.bak', 2);
+    const unrelated = copy('notes.bak', 20);
+    const otherDb = copy('relay.sqlite.pre-v3-from-v2.bak', 20);
+
+    // A run that fails to verify a copy deletes nothing.
+    writeFileSync(join(data, 'relay.sqlite'), 'SQLite format 3\0' + 'x'.repeat(200));
+    expect(() => backup({ db, out, keepDays: 14, keepMin: 3, now })).toThrow();
+    expect(existsSync(old)).toBe(true);
+    rmSync(join(data, 'relay.sqlite'));
+
+    // A verified run deletes only this database's pre-migration copies older than keepDays.
+    backup({ db, out, keepDays: 14, keepMin: 3, now: new Date(now.getTime() + 60_000) });
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(recent)).toBe(true);
+    expect(existsSync(unrelated)).toBe(true);
+    expect(existsSync(otherDb)).toBe(true);
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
 });

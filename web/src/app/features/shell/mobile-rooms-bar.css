@@ -27,3 +27,24 @@
   font-weight: 600;
   text-decoration: none;
 }
+
+/* Create a room sits at the end of the bar, where the thumb is. */
+.mr-mobile-rooms-bar__create {
+  margin-inline-start: auto;
+  border: 1px solid var(--color-rail-active);
+  border-radius: var(--radius-control);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-mobile-rooms-bar__create:hover,
+.mr-mobile-rooms-bar__create:active {
+  background: var(--color-rail-active);
+}
+
+@media (forced-colors: active) {
+  .mr-mobile-rooms-bar__create {
+    border-color: CanvasText;
+  }
+}

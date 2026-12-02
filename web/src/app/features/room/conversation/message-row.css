@@ -1,7 +1,8 @@
 :host {
   display: grid;
-  grid-template-columns: var(--space-8) minmax(0, 1fr);
-  column-gap: var(--space-4);
+  /* The avatar's own column, as wide as the avatar (md, 34px), so it never runs into the name beside it. */
+  grid-template-columns: 34px minmax(0, 1fr);
+  column-gap: var(--space-5);
   align-items: start;
   max-inline-size: var(--measure-column);
   margin-inline: auto;

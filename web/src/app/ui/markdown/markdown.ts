@@ -48,10 +48,13 @@ export interface RenderTableCell {
 export interface RenderListItem {
   readonly leadInline: readonly RenderInline[] | null;
   readonly restBlocks: readonly RenderBlock[];
+  /** A checklist item (`- [ ]` or `- [x]`): whether it is done. */
+  readonly task?: 'open' | 'done';
 }
 
 export type RenderBlock =
-  | { readonly type: 'paragraph' | 'heading'; readonly children: readonly RenderInline[] }
+  | { readonly type: 'paragraph'; readonly children: readonly RenderInline[] }
+  | { readonly type: 'heading'; readonly level: number; readonly children: readonly RenderInline[] }
   | {
       readonly type: 'code';
       readonly lang?: string;
@@ -106,6 +109,16 @@ function splitWithPattern(text: string, pattern: RegExp | null): readonly Highli
 export function splitHighlightSpans(text: string, query: string): readonly HighlightSpan[] {
   const spans = splitWithPattern(text, buildHighlightPattern(query));
   return spans ?? [{ text, marked: false }];
+}
+
+/** A checklist item's box (`[ ] ` or `[x] ` before its text), and its text without it. */
+function taskOf(children: readonly Inline[]): { state: 'open' | 'done'; children: Inline[] } | undefined {
+  const first = children.at(0), rest = children.slice(1);
+  if (first?.type !== 'text') return undefined;
+  const box = /^\[([ xX])\][ \t]+/.exec(first.text);
+  if (!box) return undefined;
+  const text = first.text.slice(box[0].length);
+  return { state: box[1] === ' ' ? 'open' : 'done', children: text ? [{ type: 'text', text }, ...rest] : rest };
 }
 
 function alignClassOf(align: TableAlign): string {
@@ -259,9 +272,11 @@ function toRenderBlocks(
   return blocks.map((block): RenderBlock => {
     switch (block.type) {
       case 'paragraph':
+        return { type: 'paragraph', children: toRenderInline(block.children, participants, viewerLower, highlight) };
       case 'heading':
         return {
-          type: block.type,
+          type: 'heading',
+          level: block.level,
           children: toRenderInline(block.children, participants, viewerLower, highlight),
         };
       case 'code': {
@@ -288,9 +303,11 @@ function toRenderBlocks(
           items: block.items.map((item): RenderListItem => {
             const first = item.at(0);
             if (first?.type === 'paragraph') {
+              const task = taskOf(first.children);
               return {
-                leadInline: toRenderInline(first.children, participants, viewerLower, highlight),
+                leadInline: toRenderInline(task?.children ?? first.children, participants, viewerLower, highlight),
                 restBlocks: toRenderBlocks(item.slice(1), participants, viewerLower, highlight),
+                ...(task ? { task: task.state } : {}),
               };
             }
             return {
@@ -332,6 +349,8 @@ export class Markdown {
   readonly participants = input<readonly Pick<Participant, 'id' | 'name' | 'role'>[]>([]);
   readonly viewerId = input<string | undefined>(undefined);
   readonly tableLabel = input<string>('Table');
+  /** What a checklist item's box says to a screen reader. */
+  readonly taskLabels = input<{ readonly done: string; readonly open: string }>({ done: 'Done', open: 'To do' });
   readonly highlightQuery = input<string>('');
 
   protected readonly renderedBlocks = computed<readonly RenderBlock[]>(() => {

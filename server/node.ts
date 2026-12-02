@@ -319,7 +319,7 @@ export class LocalNode {
     if (input.title !== undefined) changes.title = text(input.title, 'a task title', 120);
     if (input.notes !== undefined) changes.notes = text(input.notes, 'task notes', 2000, false);
     if (input.status !== undefined) {
-      if (!TASK_STATUSES.includes(input.status as Task['status'])) throw new NodeError(400, 'Choose todo, doing, or done.');
+      if (!TASK_STATUSES.includes(input.status as Task['status'])) throw new NodeError(400, 'Choose todo, doing, review, or done.');
       changes.status = input.status as Task['status'];
     }
     if (input.assigneeId !== undefined) changes.assigneeId = this.assignee(room, input.assigneeId);

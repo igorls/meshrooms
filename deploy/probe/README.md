@@ -1,6 +1,6 @@
 # Meshrooms uptime probe
 
-An off-site probe for <https://meshrooms.wormdb.dev>. It runs every 2 minutes on
+An off-site probe for <https://meshrooms.ai>. It runs every 2 minutes on
 a separate off-site Linux host with systemd and Bun (`<probe-host>` below; reach it over your own SSH)
 and alerts through a Telegram bot.
 

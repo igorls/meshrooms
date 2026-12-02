@@ -1,0 +1,8 @@
+<p class="mr-document-diff__head">
+  <span>{{ heading() }}</span>
+  <span class="mr-document-diff__counts" [class.is-same]="diff().identical">{{ summary() }}</span>
+</p>
+@for (hunk of diff().hunks; track $index) {
+  <pre class="mr-document-diff__hunk" dir="ltr">@for (line of hunk.lines; track $index) {<span [class]="'is-' + line.type">{{ line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ' }} {{ line.text }}
+</span>}</pre>
+}

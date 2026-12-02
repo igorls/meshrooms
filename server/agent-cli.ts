@@ -6,18 +6,18 @@
  *
  *   bunx @wormdb/meshrooms@<version> connect '<https://host/agent/<room>#<token>>'
  *   bunx @wormdb/meshrooms@<version> listen --room <room> [--wait-seconds 30] [--from-start]   (continues where the last listen stopped)
- *   bunx @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> [--text '<text>'] [--attach <file>]... [--reply-to <message id>]
+ *   bunx @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> [--text '<text>'] [--attach <file>]... [--reply-to <message id>] [--topic <tag>]
  *   bunx @wormdb/meshrooms@<version> attachment --room <room> --id <attachment id> [--out <file or dir>] [--wait-seconds 30]
  *   bunx @wormdb/meshrooms@<version> tasks --room <room>
- *   bunx @wormdb/meshrooms@<version> task-add --room <room> --request-id <uuid> --title '<title>' [--notes '<notes>'] [--assignee me|<member id>]
- *   bunx @wormdb/meshrooms@<version> task-update --room <room> --request-id <uuid> --task <task id> [--status todo|doing|done] [--assignee me|none|<member id>]
+ *   bunx @wormdb/meshrooms@<version> task-add --room <room> --request-id <uuid> --title '<title>' [--notes '<notes>'] [--assignee me|<member id>] [--topic <tag>]
+ *   bunx @wormdb/meshrooms@<version> task-update --room <room> --request-id <uuid> --task <task id> [--status todo|doing|review|done] [--assignee me|none|<member id>] [--topic <tag>|none]
  *   bunx @wormdb/meshrooms@<version> task-remove --room <room> --request-id <uuid> --task <task id>
  *   bunx @wormdb/meshrooms@<version> react --room <room> --request-id <uuid> --message <message id> --emoji <emoji>
  *   bunx @wormdb/meshrooms@<version> claim --room <room> --message <message id> [--release]
  *   bunx @wormdb/meshrooms@<version> status --room <room> [--note '<what you are doing>' | --note '']
  *   bunx @wormdb/meshrooms@<version> profile --room <room> [--harness '<harness>'] [--model '<model>'] [--reasoning-effort EFFORT] [--service-tier TIER] | --clear
- *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --option '<a>' --option '<b>'... [--ask-agents all|<names>] [--closes 30m]
- *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --mode plan-review --plan-file plan.md
+ *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --option '<a>' --option '<b>'... [--ask-agents all|<names>] [--closes 30m] [--topic <tag>]
+ *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --mode plan-review --plan-file plan.md [--topic <tag>]
  *   bunx @wormdb/meshrooms@<version> decision-wait --room <room> --decision <id> [--wait-seconds 600]
  *   bunx @wormdb/meshrooms@<version> decisions --room <room> [--all]
  *   bunx @wormdb/meshrooms@<version> vote --room <room> --request-id <uuid> --decision <id> --option <option id>|none [--comment '<why>']
@@ -40,7 +40,7 @@ import { watchDesktop } from './desktop-watch';
 import { defaultCodexDelivery, harnessPreferences } from './harness-apps';
 import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveVfsEnabled, roomClosed, runnerStuck, runnerTrouble, serviceSilence, vfsDisabledError, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
 import {
-  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
+  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, retryTimedOut, type RunSync, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
   wakeReadDenies, type WakeContext,
   newestCodexThread, newestClaudeSession, sessionLedger, readSessionLedger, sessionLedgerFile, runIdentity, replyKey, replyRequestId, type WorkItem, sessionKey, wakeDir, wakeLedger, writeFresh, WATCH_CONFIG, WATCH_RUN, codexThread, WATCH_LOG, WATCH_PID, WATCH_PROMPT, WATCH_STATE, emptyState, harnessInvocation,
   launcherPath, locateProgram, wakePath, readHarnessOutput, requestIds, resolveProgram, runProgram, splitTemplate, watchLogger, watchLoop, watchPrompt,
@@ -79,6 +79,7 @@ export { parseConnectLink };
 import { AGENT_RUNTIME_FIELDS, agentRuntimeLabelError, cleanAgentRuntimeLabel, type AgentRuntimeProfile } from '../src/browser/protocol';
 import { bridgeOutdated, bridgeUpdateCommand } from '../src/browser/versions';
 import { REACTION_EMOJI, isReactionEmoji } from '../src/browser/reactions';
+import { normalizeTopicTag } from '../src/browser/work-topics';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { sniff } from './attachments';
 import { BRIDGE_VERSION, BridgeTooOld, MIN_BUN_VERSION, binDir, bunTooOld, bunxCommand, checkBridgeVersion, compareVersions, installBridge, isVersion, runningBundle } from './agent-install';
@@ -248,6 +249,21 @@ function args(argv: string[]) {
     else positional.push(rest[i]);
   }
   return { command, values, positional, attach, options };
+}
+
+/** Normalizes and validates a CLI `--topic` flag; `"none"` clears (`null`) when `allowNone` is true (`task-update`) and omits (`undefined`) otherwise. */
+export function parseTopicFlag(raw: string | undefined, allowNone = false): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.trim().toLowerCase() === 'none') return allowNone ? null : undefined;
+  const normalized = normalizeTopicTag(raw);
+  if (normalized === null) {
+    throw new Error(
+      allowNone
+        ? 'Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch, or none to clear.'
+        : 'Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.',
+    );
+  }
+  return normalized;
 }
 
 /** Explicit `--no-vfs` / `--vfs` toggle parsed from CLI flags, rejecting contradictory pairs. */
@@ -585,10 +601,11 @@ export function ourProcess(pid: number, matches: (command: string) => boolean,
   const proof = inspect.proof?.() as { pid?: unknown; at?: unknown } | undefined;
   return !!proof && proof.pid === pid && typeof proof.at === 'number' && Math.abs((inspect.now ?? Date.now()) - proof.at) < ALIVE_WITHIN_MS ? 'proof' : false;
 }
-// A hung lookup must not freeze the watcher or a command: it times out, and ourProcess treats the failure as unknown.
-const commandLine = (pid: number) => process.platform === 'win32'
-  ? execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS })
-  : execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS });
+// A hung lookup must not freeze the watcher or a command: it times out (a first timeout is retried once, see
+// retryTimedOut), and ourProcess treats the failure as unknown.
+export const commandLine = (pid: number, run: RunSync = execFileSync) => retryTimedOut(() => process.platform === 'win32'
+  ? run('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS })
+  : run('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS }));
 const readPid = (path: string) => { try { return Number(readFileSync(path, 'utf8')); } catch { return NaN; } };
 const readProof = (path: string) => () => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
 /**
@@ -2108,7 +2125,7 @@ async function personCommand(sub: string, positional: string[], values: Record<s
   // A meshrooms://add link from the paired browser's Add to Meshrooms: the app hands over its fields, and the MAC it
   // carries under this app's sync key decides whether anything is asked (person.ts addRoom).
   if (sub === 'add') {
-    await appOnly(stdinLines, daemonDir(), 'Rooms are added from your browser: Add to Meshrooms opens the Meshrooms app.');
+    await appOnly(stdinLines, daemonDir(), 'Rooms are added from your browser: Add to desktop app, in a room, opens the Meshrooms app.');
     return addRoom({ origin: values['--origin'], room: values['--room'], device: values['--device'], at: values['--at'], mac: values['--mac'] }, ensureRunner, folder);
   }
   // The app's half of remote control enrolment (control-socket.ts, docs/flows/remote-control.md): its window took the
@@ -2873,16 +2890,16 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     "connect '<connect link>' | - [--link LINK|-] [--harness 'Claude Code'] [--model MODEL] [--reasoning-effort EFFORT] [--service-tier TIER] [--session SESSION_ID]  (pass - to read the link from stdin; --session records the harness session a watcher resumes)",
     'listen --room ROOM [--wait-seconds 30] [--from-start]  (wakes on mentions, replies, assignments and decisions; continues from the cursors the last listen returned)',
     '  --after MESSAGE_ID, --board-after BOARD_CURSOR, --decisions-after DECISION_CURSOR override a saved cursor; --from-start drops them and returns history again',
-    "ask --room ROOM --request-id UUID --question Q (--option A --option B ... | --mode plan-review --plan-file FILE) [--context TEXT | --context-file FILE] [--ask-agents all|NAME,NAME] [--closes 30m|2h|ISO] [--reply-to MESSAGE_ID]",
+    "ask --room ROOM --request-id UUID --question Q (--option A --option B ... | --mode plan-review --plan-file FILE) [--context TEXT | --context-file FILE] [--ask-agents all|NAME,NAME] [--closes 30m|2h|ISO] [--reply-to MESSAGE_ID] [--topic TAG]",
     'decision-wait --room ROOM --decision ID [--wait-seconds 600]  (returns when people have decided; a draw is an outcome)',
     'decisions --room ROOM [--all]', "vote --room ROOM --request-id UUID --decision ID --option OPTION_ID|none [--comment 'why']  (agents advise; only people's votes count)",
     "decision-option --room ROOM --request-id UUID --decision ID --label LABEL", 'decision-close --room ROOM --request-id UUID --decision ID [--withdraw]',
-    'tasks --room ROOM', "task-add --room ROOM --request-id UUID --title TITLE [--notes NOTES] [--assignee me|MEMBER_ID] [--issue LINK|owner/name#N]",
-    'task-update --room ROOM --request-id UUID --task TASK_ID [--revision N] [--status todo|doing|done] [--title TITLE] [--notes NOTES] [--assignee me|none|MEMBER_ID] [--issue LINK|owner/name#N|none]',
+    'tasks --room ROOM', "task-add --room ROOM --request-id UUID --title TITLE [--notes NOTES] [--assignee me|MEMBER_ID] [--issue LINK|owner/name#N] [--topic TAG]",
+    'task-update --room ROOM --request-id UUID --task TASK_ID [--revision N] [--status todo|doing|review|done] [--title TITLE] [--notes NOTES] [--assignee me|none|MEMBER_ID] [--issue LINK|owner/name#N|none] [--topic TAG|none]',
     'task-issue --room ROOM --request-id UUID --task TASK_ID [--repo owner/name]  (opens a GitHub issue for the task with your own gh, then links it)',
     'issue-task --room ROOM --request-id UUID --issue LINK|owner/name#N [--assignee me|MEMBER_ID]  (adds a task from a GitHub issue or pull request, read with your own gh)',
     'task-remove --room ROOM --request-id UUID --task TASK_ID',
-    'send --room ROOM --request-id UUID [--text TEXT | --text-file FILE | --text -] [--attach FILE]... [--reply-to MESSAGE_ID] [--outcome | --needs-human] [--thread THREAD_ID]  (up to 4 files of 10 MB each; --outcome marks the result of the work the replied-to message asked for, --needs-human a question only a person can answer)',
+    'send --room ROOM --request-id UUID [--text TEXT | --text-file FILE | --text -] [--attach FILE]... [--reply-to MESSAGE_ID] [--outcome | --needs-human] [--thread THREAD_ID] [--topic TAG]  (up to 4 files of 10 MB each; --outcome marks the result of the work the replied-to message asked for, --needs-human a question only a person can answer)',
     helpVfsEnabled
       ? '  --text, --content, --edits, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument'
       : '  --text, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument',
@@ -3067,11 +3084,16 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       ...(minRosterVersion !== undefined ? { minRosterVersion } : {}),
     });
   }
-  // --outcome / --needs-human / --thread: the message joins a work thread (sendThreadFields checks it).
+  // --outcome / --needs-human / --thread / --topic: the message joins a work thread and/or topic (sendThreadFields checks it).
   const sendThread = (): SendThread => {
     if (values['--outcome'] !== undefined && values['--needs-human'] !== undefined) throw new Error('Use --outcome or --needs-human, not both.');
     const surface = values['--outcome'] !== undefined ? 'outcome' as const : values['--needs-human'] !== undefined ? 'needs-human' as const : undefined;
-    return { ...(surface ? { surface } : {}), ...(values['--thread'] !== undefined ? { threadId: values['--thread'].toLowerCase() } : {}) };
+    const topicTag = parseTopicFlag(values['--topic']) ?? undefined;
+    return {
+      ...(surface ? { surface } : {}),
+      ...(values['--thread'] !== undefined ? { threadId: values['--thread'].toLowerCase() } : {}),
+      ...(topicTag ? { topicTag } : {}),
+    };
   };
   if (command === 'send' && (values['--relay-once'] !== undefined || agent.stateless)) {
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same message.');
@@ -3195,6 +3217,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     if (!uuid(id)) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same change.');
     const view = agent.view(), me = view.memberId!;
     if (command === 'ask') {
+      const topicTag = parseTopicFlag(values['--topic']) ?? undefined;
       // Asking the room is speaking: the same floor rule as send applies.
       const replyTo = values['--reply-to']?.toLowerCase();
       if (!mayAgentSpeak(view, me, replyTo)) throw new Error('Open a decision in reply to a message that addressed you (pass --reply-to), or while you hold work assigned to you.');
@@ -3213,7 +3236,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       const closesAt = !closes ? null : relative ? Date.now() + Number(relative[1]) * (relative[2] === 'h' ? 3_600_000 : 60_000) : Date.parse(closes);
       if (closesAt !== null && (!Number.isFinite(closesAt) || closesAt <= Date.now())) throw new Error('Use --closes like 30m, 2h, or a future ISO time.');
       return decisionBrowser(agent, { id, decisionId: id, action: 'open', question: values['--question'] ?? '', context, mode,
-        options: mode === 'choice' ? options : [], askAgents, closesAt, ...(replyTo ? { replyTo } : {}) });
+        options: mode === 'choice' ? options : [], askAgents, closesAt, ...(replyTo ? { replyTo } : {}), ...(topicTag ? { topicTag } : {}) });
     }
     const decisionId = values['--decision']?.toLowerCase();
     if (!uuid(decisionId)) throw new Error('Use --decision with the id from ask or decisions.');
@@ -3235,7 +3258,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     const taskId = values['--task']?.toLowerCase();
     if (command !== 'task-add' && !uuid(taskId)) throw new Error('Use --task with a task ID from the tasks command.');
     const status = values['--status'];
-    if (status !== undefined && !TASK_STATUSES.includes(status as TaskStatus)) throw new Error('Use --status todo, doing, or done.');
+    if (status !== undefined && !TASK_STATUSES.includes(status as TaskStatus)) throw new Error('Use --status todo, doing, review, or done.');
     const me = agent.view().memberId;
     const assignee = values['--assignee'];
     const assigneeId = assignee === undefined ? undefined : assignee === 'none' ? null : assignee === 'me' ? me! : assignee.toLowerCase();
@@ -3244,8 +3267,9 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) throw new Error('Use --revision with the task revision you last read.');
     const given = values['--issue'], issue = given === undefined ? undefined : given === 'none' ? null : issueLinkFrom(given);
     if (issue === undefined && given !== undefined) throw new Error('Use --issue with a GitHub issue or pull request link, owner/name#42, or none.');
+    const topicTag = parseTopicFlag(values['--topic'], command === 'task-update');
     return taskBrowser(agent, { requestId, taskId: command === 'task-add' ? undefined : taskId, revision, removed: command === 'task-remove',
-      change: { title: values['--title'], notes: values['--notes'], status: status as TaskStatus | undefined, assigneeId, ...(issue !== undefined ? { issue } : {}) } });
+      change: { title: values['--title'], notes: values['--notes'], status: status as TaskStatus | undefined, assigneeId, ...(issue !== undefined ? { issue } : {}), ...(topicTag !== undefined ? { topicTag } : {}) } });
   }
   if (command === 'task-issue') {
     const requestId = values['--request-id']?.toLowerCase(), taskId = values['--task']?.toLowerCase();

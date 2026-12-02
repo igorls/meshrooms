@@ -8,7 +8,7 @@ export type PacedChannel = { readonly readyState: string; readonly bufferedAmoun
 export const PACE_HIGH_WATER = 64 * 1024;
 export const PACE_LOW_WATER = 16 * 1024;
 /** Upper bound on queued envelopes per channel; a full exchange of the largest board, decisions and reactions fits. */
-export const MAX_QUEUED_ENVELOPES = 1024;
+export const MAX_QUEUED_ENVELOPES = 2048;
 
 /**
  * Asks a peer to send its board, decisions and reactions again, after this device dropped packets under load. Peers from
@@ -75,7 +75,7 @@ export class Resync {
 }
 
 /** Packets waiting for the serialized handler, at most this many; past it they are dropped. */
-export const MAX_PENDING_INCOMING = 64;
+export const MAX_PENDING_INCOMING = 128;
 /**
  * Bounds the incoming packets waiting for the (serialized, signature-checking) handler, so a peer can't grow memory or
  * CPU without limit. Remembers which peers lost packets to it; once the backlog has drained, those peers are asked for

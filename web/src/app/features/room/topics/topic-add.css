@@ -1,0 +1,104 @@
+:host {
+  display: block;
+}
+
+.mr-topic-add {
+  display: grid;
+  gap: var(--space-1);
+  animation: mr-topic-add-in var(--dur-quick) var(--ease-out) both;
+}
+
+.mr-topic-add__field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--control-height-compact);
+  padding-inline: var(--space-2) var(--space-1);
+  border: 1px solid color-mix(in srgb, var(--color-rail-secondary) 45%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-rail) 60%, var(--color-rail-active));
+  transition: border-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-topic-add__field:focus-within {
+  border-color: var(--color-rail-text);
+}
+
+.mr-topic-add__field.is-invalid {
+  border-color: var(--color-working-3);
+}
+
+.mr-topic-add__hash {
+  color: var(--color-rail-secondary);
+  font-size: var(--text-meta);
+  font-weight: 800;
+}
+
+.mr-topic-add__input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-rail-text);
+  font: inherit;
+  font-size: var(--text-meta);
+}
+
+.mr-topic-add__input::placeholder {
+  color: color-mix(in srgb, var(--color-rail-secondary) 65%, transparent);
+}
+
+.mr-topic-add__submit {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: var(--space-8);
+  block-size: var(--space-8);
+  border: 0;
+  border-radius: var(--radius-label);
+  background: transparent;
+  color: var(--color-rail-secondary);
+  cursor: pointer;
+}
+
+.mr-topic-add__submit:not(:disabled):hover {
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
+}
+
+.mr-topic-add__submit:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mr-topic-add__hint {
+  min-block-size: 1.4em;
+  margin: 0;
+  padding-inline: var(--space-2);
+  color: var(--color-rail-secondary);
+  font-size: var(--text-micro);
+  line-height: 1.4;
+}
+
+.mr-topic-add__hint.is-invalid {
+  color: var(--color-working-3);
+}
+
+@keyframes mr-topic-add-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--shift-1)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-topic-add {
+    animation: none;
+  }
+
+  .mr-topic-add__field {
+    transition: none;
+  }
+}

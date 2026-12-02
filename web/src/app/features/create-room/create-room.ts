@@ -37,6 +37,9 @@ function isPendingCreate(value: unknown): value is PendingCreate {
   imports: [FormField, Button, Field, RichText, RichSlot],
   templateUrl: './create-room.html',
   styleUrl: './create-room.css',
+  host: {
+    '[class.is-dialog]': 'surface() === "dialog"',
+  },
 })
 export class CreateRoom {
   private readonly doc = inject(DOCUMENT);
@@ -48,7 +51,10 @@ export class CreateRoom {
   private readonly errorCopy = inject(ErrorCopy);
 
   protected readonly text = this.copy.select('home');
+  protected readonly common = this.copy.select('common');
 
+  /** Where the form stands: on the page, or in a dialog, where its actions close it and Cancel joins them. */
+  readonly surface = input<'page' | 'dialog'>('page');
   readonly initialName = input<string>('');
   readonly inviteRequired = input<boolean>(false);
   readonly isLocal = input<boolean>(false);
@@ -56,6 +62,9 @@ export class CreateRoom {
 
   readonly inviteNeeded = output();
   readonly created = output<string>();
+  readonly cancelled = output();
+  /** The room name as it is typed. */
+  readonly titleDraft = output<string>();
 
   protected readonly busy = signal(false);
   protected readonly submitError = signal<string | null>(null);
@@ -108,6 +117,10 @@ export class CreateRoom {
   private seededPending = false;
 
   constructor() {
+    effect(() => {
+      this.titleDraft.emit(this.model().title);
+    });
+
     const pending = this.prefs.readLocalPref('pending-create');
     if (isPendingCreate(pending)) {
       this.seededPending = true;
@@ -124,6 +137,11 @@ export class CreateRoom {
         this.model.update(current => ({ ...current, name: initial }));
       }
     });
+  }
+
+  /** Cancel is not leaving a field: pressing it must not turn an empty field into an error on the way out. */
+  protected keepFocus(event: Event): void {
+    event.preventDefault();
   }
 
   protected async onSubmit(event: Event): Promise<void> {

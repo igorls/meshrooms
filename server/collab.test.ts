@@ -184,7 +184,7 @@ test('task board commands are shared, idempotent, revision-checked, persisted, a
   const moved = node.updateTask(update, agent); expect(moved).toEqual({ taskId: created.taskId, revision: 2 });
   expect(node.updateTask(update, agent)).toEqual(moved);
   expect(() => node.updateTask({ ...update, requestId: randomUUID() }, agent)).toThrow('changed since');
-  expect(() => node.updateTask({ roomId, requestId: randomUUID(), taskId: created.taskId, revision: 2, status: 'blocked' })).toThrow('todo, doing, or done');
+  expect(() => node.updateTask({ roomId, requestId: randomUUID(), taskId: created.taskId, revision: 2, status: 'blocked' })).toThrow('todo, doing, review, or done');
   node.updateTask({ roomId, requestId: randomUUID(), taskId: created.taskId, revision: 2, status: 'done', notes: 'Merged in #12' }, agent);
   expect(() => node.send({ roomId, requestId: randomUUID(), text: 'Anything else?' }, agent)).toThrow('humans-first');
   const second = node.createTask({ roomId, requestId: randomUUID(), title: 'Temporary' }, agent);
@@ -383,10 +383,10 @@ test('board filters and groups keep open work in board order and finished work n
   expect(matchesTaskFilter(tasks[1], 'member:codex')).toBe(true);
   expect(matchesTaskFilter(tasks[1], 'member:grok')).toBe(false);
   const ids = (groups: Record<string, Task[]>) => Object.fromEntries(Object.entries(groups).map(([status, list]) => [status, list.map(t => t.id)]));
-  expect(ids(groupTasks(tasks))).toEqual({ todo: ['a', 'c'], doing: ['b'], done: ['e', 'f', 'd'] });
-  expect(ids(groupTasks(tasks, 'mine', 'igor'))).toEqual({ todo: ['a'], doing: [], done: ['f'] });
-  expect(ids(groupTasks(tasks, 'unassigned', 'igor'))).toEqual({ todo: ['c'], doing: [], done: ['e'] });
-  expect(ids(groupTasks(tasks, 'member:codex', 'igor'))).toEqual({ todo: [], doing: ['b'], done: ['d'] });
+  expect(ids(groupTasks(tasks))).toEqual({ todo: ['a', 'c'], doing: ['b'], review: [], done: ['e', 'f', 'd'] });
+  expect(ids(groupTasks(tasks, 'mine', 'igor'))).toEqual({ todo: ['a'], doing: [], review: [], done: ['f'] });
+  expect(ids(groupTasks(tasks, 'unassigned', 'igor'))).toEqual({ todo: ['c'], doing: [], review: [], done: ['e'] });
+  expect(ids(groupTasks(tasks, 'member:codex', 'igor'))).toEqual({ todo: [], doing: ['b'], review: [], done: ['d'] });
   expect(tasks.map(t => t.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
 });
 
@@ -431,6 +431,44 @@ test('code is masked the way the room renders it', () => {
   expect(mentionedIds('**done**@Grok `x`', people)).toEqual(['grok']);
   expect(mentionedIds('[docs](https://x.io)@Grok `x`', people)).toEqual(['grok']);
   expect(proseText('no code @Grok')).toBe('no code @Grok');
+});
+
+test('mentions inside blockquotes and @agents inside code or quotes are ignored while real mentions still wake', () => {
+  // Blockquotes (single-line, multi-line, nested, indented up to 3 spaces, or inside lists) never address anyone.
+  expect(mentionedIds('> @Codex please check', people)).toEqual([]);
+  expect(mentionedIds('> @agents status update', people)).toEqual([]);
+  expect(mentionedIds('>> @Grok said @Codex should run tests', people)).toEqual([]);
+  expect(mentionedIds('   > @Codex indented quote', people)).toEqual([]);
+  expect(mentionedIds('> line one @Grok\n> line two @agents', people)).toEqual([]);
+  expect(mentionedIds('- context\n  > @Grok quoted inside list\n- @Codex real item', people)).toEqual(['codex']);
+
+  // Mixed quoted + real mentions keep only the real mentions outside quotes/code.
+  expect(mentionedIds('> @Grok said earlier\n\n@Codex can you take a look?', people)).toEqual(['codex']);
+  expect(mentionedIds('> @Grok quoted\n@Codex direct reply', people)).toEqual(['codex']);
+  expect(mentionedIds('@Codex see this transcript:\n> @Grok failed\n> @agents retry', people)).toEqual(['codex']);
+  expect(mentionedIds('```txt\n@agents\n@Grok\n```\n> @Codex CLI\n\n@Codex please check', people)).toEqual(['codex']);
+
+  // `@agents` inside inline code or fenced blocks never broadcasts.
+  expect(mentionedIds('use `@agents` to ping everyone', people)).toEqual([]);
+  expect(mentionedIds('```\n@agents deploy\n```', people)).toEqual([]);
+  expect(mentionedIds('~~~\n@agents deploy\n~~~', people)).toEqual([]);
+  expect(mentionedIds('use `@agents` or ask @Grok directly', people)).toEqual(['grok']);
+
+  // A `>` that does not start a blockquote (e.g. comparison or arrow) does not hide real mentions.
+  expect(mentionedIds('latency > 200ms @Codex', people)).toEqual(['codex']);
+  expect(mentionedIds('step 1 -> @Grok', people)).toEqual(['grok']);
+  expect(mentionedIds('    > 4-space indented is not a quote @Codex', people)).toEqual(['codex']);
+
+  // End-to-end wake check: quoted/code mentions never wake agents; a real mention alongside them does.
+  const quotedOnly = message('q1', 'igor', '> @Codex @agents\n`@Grok`');
+  expect(quotedOnly.mentions).toEqual([]);
+  expect(wakes({ floor: 'humans-first', participants: people, messages: [quotedOnly] }, quotedOnly, 'codex')).toBe(false);
+  expect(wakes({ floor: 'humans-first', participants: people, messages: [quotedOnly] }, quotedOnly, 'grok')).toBe(false);
+
+  const mixed = message('q2', 'igor', '> @Grok said hi\n`run @agents`\n@Codex please review');
+  expect(mixed.mentions).toEqual(['codex']);
+  expect(wakes({ floor: 'humans-first', participants: people, messages: [mixed] }, mixed, 'codex')).toBe(true);
+  expect(wakes({ floor: 'humans-first', participants: people, messages: [mixed] }, mixed, 'grok')).toBe(false);
 });
 
 describe('people and agents', () => {

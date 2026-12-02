@@ -19,6 +19,7 @@
       [groupLabel]="tw.moveTaskGroup"
       [busy]="pendingStatus() !== null"
       [compact]="true"
+      [wrap]="true"
     />
     @if (statusError(); as error) {
       <p mrNotice tone="error" live="alert" class="mr-task-detail__error">{{ error }}</p>
@@ -66,6 +67,20 @@
       <div>
         <dt>{{ tw.facts.created }}</dt>
         <dd><time mrTimeAgo [at]="createdAt" cadence="halfMinute"></time></dd>
+      </div>
+    }
+
+    @if (topics) {
+      <div class="mr-task-detail__wide-fact">
+        <dt>{{ tw.facts.topic }}</dt>
+        <dd>
+          <mr-topic-picker
+            appearance="field"
+            [value]="item.topicTag ?? null"
+            [disabled]="disabled()"
+            (valueChange)="topicRequested.emit({ task: item, topicTag: $event })"
+          />
+        </dd>
       </div>
     }
 

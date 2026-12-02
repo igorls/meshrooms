@@ -1,5 +1,5 @@
 [Unit]
-Description=Meshrooms admission SQLite backup
+Description=Meshrooms admission and relay SQLite backup
 Documentation=file:///opt/meshrooms/current/docs/browser-deployment.md
 After=meshrooms-browser.service
 ConditionPathExists=/var/lib/meshrooms-browser/admission.sqlite

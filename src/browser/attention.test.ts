@@ -162,6 +162,20 @@ describe('tasks to review', () => {
     const old = { ...edited, updatedAt: new Date(NOW).toISOString(), finished: { ...finished, at: new Date(NOW - TASK_WINDOW_MS - 1).toISOString() } };
     expect(attentionOf(input({ tasks: [old] })).tasks).toEqual([]);
   });
+
+  test('handed in for review by someone else asks you too, and seeing it there does not hide its finish', () => {
+    const submitted = { by: 'bot', at: new Date(NOW - 120_000).toISOString(), revision: 3 };
+    const inReview = task({ status: 'review', submitted, revision: 4, updatedBy: 'sam' });
+    expect(attentionOf(input({ tasks: [inReview] })).tasks).toEqual([inReview]);
+    // Handed in by me: nothing to ask me. In progress: nothing to review yet.
+    expect(attentionOf(input({ tasks: [{ ...inReview, submitted: { ...submitted, by: 'me' } }] })).tasks).toEqual([]);
+    expect(attentionOf(input({ tasks: [{ ...inReview, status: 'doing', submitted: undefined }] })).tasks).toEqual([]);
+    // Seen in review; accepted into done later by someone else, it asks again.
+    const seen = new Set([taskMark(inReview)]);
+    expect(attentionOf(input({ tasks: [inReview], seen })).tasks).toEqual([]);
+    const done = { ...inReview, status: 'done' as const, submitted: undefined, revision: 6, finished: { by: 'sam', at: new Date(NOW - 60_000).toISOString(), revision: 6 } };
+    expect(attentionOf(input({ tasks: [done], seen })).tasks).toEqual([done]);
+  });
 });
 
 describe('the conversation is read without the clock', () => {

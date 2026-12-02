@@ -3,6 +3,7 @@
   @if (m.open()) {
     <ul
       mrMentionList
+      animate.leave="is-leaving"
       [options]="m.filteredOptions()"
       [activeIndex]="m.activeIndex()"
       [listId]="listId"

@@ -113,8 +113,11 @@
         </h3>
 
         @if (!col.folded) {
+          <!-- Only wide columns scroll on their own. A narrow board scrolls as a whole; a scroll box here would keep the
+               wheel and touch from reaching it. -->
           <div
-            class="mr-task-board__list mr-scroll-y"
+            class="mr-task-board__list"
+            [class.mr-scroll-y]="isWide()"
             [attr.id]="col.status === 'done' ? 'board-done-list' : null"
           >
             @if (col.items.length === 0) {

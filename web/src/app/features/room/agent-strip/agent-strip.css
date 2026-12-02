@@ -31,16 +31,31 @@
   display: none;
 }
 
-.mr-agent-strip__roster {
-  position: relative;
+/*
+ * The faces sit beside the button, not in it, so the button says only what it is called. Both share one grid: the
+ * button spans it and draws the pill, the faces lie over its first column.
+ */
+.mr-agent-strip__pill {
+  --roster-pad: var(--space-2);
   flex: 0 1 auto;
   min-inline-size: 0;
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-3);
   align-items: center;
-  gap: var(--space-3);
+}
+
+.mr-agent-strip__roster {
+  position: relative;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
   min-block-size: var(--control-height-compact);
   padding-block: 2px;
-  padding-inline: var(--space-2) var(--space-5);
+  padding-inline: 0 var(--space-5);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   background: var(--color-surface);
@@ -63,6 +78,13 @@
 
 /* Each person with their agents, as the Mesh draws them: the person, a short line, then the agents they run. */
 .mr-agent-strip__clusters {
+  position: relative;
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 1;
+  /* The pill's own inset and border, which the button no longer adds on this side. */
+  margin-inline-start: calc(var(--roster-pad) + 1px);
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -137,6 +159,7 @@
 }
 
 .mr-agent-strip__summary {
+  grid-column: 2;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -155,10 +178,14 @@
   block-size: 28px;
   min-block-size: 28px;
   padding-block: 2px;
-  padding-inline: 3px var(--space-4);
-  gap: var(--space-2);
+  padding-inline: 0 var(--space-4);
   border-radius: var(--radius-pill);
   font-size: var(--text-meta);
+}
+
+:host(.is-compact) .mr-agent-strip__pill {
+  --roster-pad: 3px;
+  column-gap: var(--space-2);
 }
 
 /* Short landscape (max-height: 600px and max-width: 760px): compact 1-row 44px strip, never hidden (P-2). */
@@ -180,9 +207,13 @@
     block-size: 28px;
     min-block-size: 28px;
     padding-block: 2px;
-    padding-inline: 3px var(--space-4);
-    gap: var(--space-2);
+    padding-inline: 0 var(--space-4);
     border-radius: var(--radius-pill);
+  }
+
+  .mr-agent-strip__pill {
+    --roster-pad: 3px;
+    column-gap: var(--space-2);
   }
 }
 

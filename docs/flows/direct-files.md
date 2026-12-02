@@ -1,7 +1,8 @@
 # Direct files: large transfers between participants
 
-Status: proposed. Nothing here is implemented yet. It extends
-[browser-attachments.md](browser-attachments.md) and leaves that flow as it is.
+Status: implemented browser to browser (`src/browser/direct.ts`, `direct-sinks.ts`, `DirectOffers.tsx`). Not yet:
+the room's TURN opt-in (direct files take only direct paths for now) and the agent bridge (`direct-get`,
+`direct-offer`). It extends [browser-attachments.md](browser-attachments.md) and leaves that flow as it is.
 
 ## Why
 
@@ -54,7 +55,8 @@ Each offer must have all of the following, or receivers ignore it:
 - an `id` that is a UUID;
 - a clean `name`, by the same rule as attachments;
 - a `type` given for display only (the file is always saved as a download, never rendered inline);
-- an integer `size` from 1 byte to 4 TiB (2^42 bytes), so the manifest stays under the attachment limit (see below);
+- an integer `size` from 1 byte to 4 TiB (2^42 bytes), so the manifest stays under the attachment limit (see below).
+  The sending device refuses a larger file before hashing it (`direct-file-too-large`);
 - a `pieceSize` of 4 MiB up to 64 GB, or 16 MiB above that (which keeps the manifest small);
 - `pieces` equal to `ceil(size / pieceSize)`;
 - a 64-hex `manifest`.
@@ -100,6 +102,10 @@ u32), then data, up to `min(65536, sctp.maxMessageSize) − 40` bytes. Browsers 
 - A bad piece is dropped. That holder isn't asked for this file again for ten minutes, and the piece is asked from
   another holder.
 - A holder that stalls for 15 s is skipped, as in attachments.
+- A piece that arrived in full is not asked for again while it is checked, written or committed. Pieces being checked
+  and written are still in memory, so they count toward the 64 MiB in flight. A bad piece, or a failed write or
+  commit, lets them go.
+- Frames for a finished download are ignored.
 
 **Senders** serve a piece only when all of these hold:
 - the requester is an admitted device on an open channel;
@@ -111,8 +117,17 @@ This check fails closed. When the selected pair or its candidate types can't be 
 WebRTC stack whose `getStats()` doesn't expose them, the answer is `not-direct`. The Mesh view may assume
 direct for display; serving never does.
 
-The sender checks the path again whenever ICE changes. A path that turns to TURN mid-transfer pauses it with
-`not-direct`. Two receivers at a time per sender; others get `busy` and retry.
+The sender reads the path again on every `direct-want`, before each piece, and every 2 s within a piece. A path that
+turns to TURN mid-transfer ends the upload with `not-direct`, and the receiver asks again later. Two receivers at a
+time per sender; others get `busy` and retry.
+
+**Deleting the message** that carries an offer ends it everywhere the deletion arrives: the device that offered it
+stops sharing, and a device downloading it (or sharing it on) cancels, forgets the download and drops its private file.
+A file already saved to a place the person picked stays there.
+
+**Closing the room** (or the page handing the room to another tab) stops uploads and requests, lets the pieces that
+already arrived be written, commits them and closes each file. They are saved as held, so the next visit resumes from
+them.
 
 ## Storage
 
@@ -133,6 +148,11 @@ The sender checks the path again whenever ICE changes. A path that turns to TURN
 - **Receiver (browser, elsewhere):** writes to OPFS, `direct/<room>/<manifest>.part`, from a worker with a sync access
   handle. When done, Save hands over the OPFS `File`, which the browser streams from disk. Before starting, it checks
   `navigator.storage.estimate()` and asks for `persist()`.
+
+  The finished file stays in OPFS: it is what Save hands over (after a reload too, read from OPFS again) and what this
+  device shares on. It goes when the person takes **Remove** on the finished card, which also ends sharing it on from
+  here, or when the message is deleted. **Cancel** closes the file being written before removing it, so no partial
+  file is left behind.
 - **Bridge and desktop app:** `<home>/browser-agents/<room>/direct/<manifest>.part`, renamed when complete.
 
 None of this counts toward the attachment limits (256 MB and 512 files per room), and none of it is fetched

@@ -2,9 +2,14 @@
  * Network interface enumeration that can't take the bridge down.
  *
  * Some sandboxes (cloud command environments among them) deny getifaddrs, so `os.networkInterfaces()` throws EPERM.
- * werift calls it, unguarded, every time it gathers ICE candidates (even with a relay-only policy), and multicast-dns
- * calls it from a socket callback when a remote `.local` candidate starts an mDNS lookup, where the throw escapes as an
- * uncaught exception. Either one ended the runner before it could try the room's relay.
+ * Up to werift 0.28 that ended the runner before it could try the room's relay: werift called it, unguarded, every time
+ * it gathered ICE candidates (even with a relay-only policy), and multicast-dns called it from a socket callback when a
+ * remote `.local` candidate started an mDNS lookup, where the throw escaped as an uncaught exception.
+ *
+ * From 0.29 werift catches the failure itself in both places, and its ES module build no longer goes through the
+ * wrapper below (it reads `node:os` through a namespace import, which doesn't see a replaced function). The wrapper
+ * stays for what the runner decides on it: `interfacesUnavailable` is how it knows to go relay-only and to drop `.local`
+ * candidates, and anything else in the process that lists interfaces through `os` is still kept from throwing.
  *
  * `guardNetworkInterfaces` wraps `os.networkInterfaces` once for the whole process: a failure returns no interfaces
  * instead of throwing and is logged once. The runner then gathers relay candidates only (TURN, over TLS on 443 where

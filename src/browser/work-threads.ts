@@ -17,6 +17,7 @@ export type ThreadSurface = (typeof THREAD_SURFACES)[number];
 export type SendThreadOptions = {
   threadId?: string;
   surface?: string;
+  topicTag?: string;
 };
 
 export type ParsedThreadId =

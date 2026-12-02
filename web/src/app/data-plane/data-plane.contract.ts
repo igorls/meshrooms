@@ -52,6 +52,7 @@ export function makeSavedMessage(overrides: {
   replyTo?: string;
   threadId?: string;
   surface?: string;
+  topicTag?: string;
   attachments?: AttachmentRef[];
   targets?: string[];
   receipts?: string[];
@@ -71,6 +72,7 @@ export function makeSavedMessage(overrides: {
         ...(overrides.replyTo ? { replyTo: overrides.replyTo } : {}),
         ...(overrides.threadId ? { threadId: overrides.threadId } : {}),
         ...(overrides.surface ? { surface: overrides.surface } : {}),
+        ...(overrides.topicTag ? { topicTag: overrides.topicTag } : {}),
         ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
       },
       signature: 'sig',

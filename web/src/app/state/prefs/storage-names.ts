@@ -35,4 +35,5 @@ export const STORAGE_PREFIXES = {
   unread: `${P}unread:`,
   attentionSeen: `${P}attention-seen:`,
   draft: `${P}draft:`,
+  reactionsSeen: `${P}reactions-seen:`,
 } as const;

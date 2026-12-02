@@ -45,7 +45,7 @@ LEASE=$STATE_DIR/lease
 LEASE_MAX_AGE=7200
 LOG_DIR=/var/log/meshrooms-deploy
 MARKER=.meshrooms-release
-ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.wormdb.dev}
+ORIGIN=${MESHROOMS_PUBLIC_ORIGIN:-https://meshrooms.ai}
 HOST_HEADER=${ORIGIN#https://}
 CANDIDATE_PORT=${MESHROOMS_CANDIDATE_PORT:-4329}
 KEEP_RELEASES=${MESHROOMS_KEEP_RELEASES:-10}
@@ -127,6 +127,22 @@ expect_status() {
   log "GET $path (Host: $host) on :$port -> $want"
 }
 
+# The page <port> serves for /rooms must be this release's app: the Angular root, loading the main script named in
+# <release>/dist/index.html, and that script must be the release's file byte for byte. A healthy coordinator can still
+# serve a stale or wrong page (on 2026-11-29 a deploy went live with the previous UI), and a 200 doesn't show it.
+expect_ui() {
+  local port=$1 release=$2 main page served want
+  main=$(grep -oE 'src="/assets/main-[A-Za-z0-9_-]+\.js"' "$release/dist/index.html" | head -n 1 | cut -d'"' -f2 || true)
+  [[ -n $main && -f $release/dist$main ]] || { log "$release/dist/index.html names no main script under dist/assets"; return 1; }
+  page=$(curl -sS -m 10 -H "Host: $HOST_HEADER" "http://127.0.0.1:$port/rooms" 2>/dev/null || true)
+  [[ $page == *'<mr-root'* ]] || { log "/rooms on :$port is not the Angular app (no <mr-root>)"; return 1; }
+  [[ $page == *"src=\"$main\""* ]] || { log "/rooms on :$port does not load this release's $main"; return 1; }
+  served=$({ curl -sS -m 10 -H "Host: $HOST_HEADER" "http://127.0.0.1:$port$main" 2>/dev/null || true; } | sha256sum | cut -d' ' -f1)
+  want=$(sha256sum "$release/dist$main" | cut -d' ' -f1)
+  [[ $served == "$want" ]] || { log "$main on :$port differs from the release's file"; return 1; }
+  log "/rooms on :$port is this release's app ($main)"
+}
+
 live_revision() { sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' <<<"$(local_get "$LIVE_PORT" /api/lobby/health)"; }
 
 unpack_release() {
@@ -196,6 +212,7 @@ run_candidate() {
   wait_health "$CANDIDATE_PORT" "$sha" || ok=0
   if ((ok)); then
     expect_status "$CANDIDATE_PORT" /rooms 200 || ok=0
+    expect_ui "$CANDIDATE_PORT" "$release" || ok=0
     expect_status "$CANDIDATE_PORT" /devices 200 || ok=0
     expect_status "$CANDIDATE_PORT" /r/00000000-0000-4000-8000-000000000000 200 || ok=0
     asset=$(find "$release/dist/assets" -maxdepth 1 -type f -name '*.js' -printf '%f\n' | head -n 1)
@@ -418,6 +435,7 @@ cmd_activate() {
   systemctl restart "$SERVICE"
   wait_health "$LIVE_PORT" "$sha"
   expect_status "$LIVE_PORT" /rooms 200
+  expect_ui "$LIVE_PORT" "$release"
   expect_status "$LIVE_PORT" /devices 200
   if systemctl is-active --quiet "$ADMIN_SERVICE"; then
     log "restarting $ADMIN_SERVICE"

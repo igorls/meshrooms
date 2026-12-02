@@ -19,7 +19,17 @@
   color: var(--color-text);
   font-size: var(--text-ui);
   cursor: pointer;
-  transition: border-color var(--dur-feedback) var(--ease-out);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-select__chevron {
+  color: var(--color-text-muted);
+}
+
+.mr-select__trigger[aria-expanded='true'] .mr-select__chevron {
+  color: var(--color-accent);
 }
 
 .mr-select__trigger--compact {
@@ -49,8 +59,7 @@
   gap: var(--space-1);
   min-width: max(100%, max-content);
   max-inline-size: calc(100vw - var(--space-8));
-  max-block-size: 280px;
-  overflow-y: auto;
+  --popover-max-block: 280px;
 }
 
 .mr-select__option {
@@ -58,6 +67,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  flex-shrink: 0;
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-2);
   padding-inline: var(--space-4);
@@ -65,6 +75,12 @@
   font-size: var(--text-ui);
   color: var(--color-text);
   cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-select__check {
+  flex: none;
+  color: var(--color-accent);
 }
 
 .mr-select__option-label {

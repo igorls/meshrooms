@@ -62,6 +62,12 @@ export class Timeline<Row = unknown> {
   private readonly widthBucket = signal<number>(TIMELINE_WIDTH_BUCKET_PX);
   private readonly focusedIndex = signal<number | null>(null);
   private readonly pinnedJumpIndex = signal<number | null>(null);
+  /**
+   * While a jump to the end is under way, rows appended at the end are followed instantly, not smoothly. A smooth
+   * follow restarts every time a newly measured row moves the end, so across a long gap it crawls for seconds.
+   */
+  private readonly instantFollow = signal(false);
+  private instantFollowFrame: number | null = null;
 
   private activeSnapshotKey: string | null = null;
   private hadRows = false;
@@ -80,7 +86,7 @@ export class Timeline<Row = unknown> {
     const roomKey = this.snapshotKey();
     const focused = this.focusedIndex();
     const jumpPinned = this.pinnedJumpIndex();
-    const follow = this.atLiveEnd() ? (this.layout.reducedMotion() ? 'auto' : 'smooth') : false;
+    const follow = this.atLiveEnd() ? (this.layout.reducedMotion() || this.instantFollow() ? 'auto' : 'smooth') : false;
     const saved = untracked(() => this.snapshots.get(roomKey));
 
     return {
@@ -295,6 +301,44 @@ export class Timeline<Row = unknown> {
   scrollToEnd(behavior: ScrollBehavior = 'auto'): void {
     this.pinnedJumpIndex.set(null);
     this.v.scrollToEnd({ behavior });
+  }
+
+  /**
+   * Start a jump to the end: from now on rows appended at the end are followed instantly. Call it before the newest
+   * rows are loaded, then `jumpToEnd()` once they are.
+   */
+  beginJumpToEnd(): void {
+    this.instantFollow.set(true);
+  }
+
+  /**
+   * Go straight to the end, and keep following instantly until the view has stayed at the end for a few frames (rows
+   * being measured can still move it), or for at most two seconds; after that, new rows are followed smoothly again.
+   */
+  jumpToEnd(): void {
+    this.instantFollow.set(true);
+    this.scrollToEnd('auto');
+    const win = this.scroller().nativeElement.ownerDocument.defaultView;
+    if (!win) return;
+    if (this.instantFollowFrame !== null) win.cancelAnimationFrame(this.instantFollowFrame);
+    const started = win.performance.now();
+    let settled = 0;
+    const check = () => {
+      if (this.destroyed) return;
+      if (!this.isAtEnd(4)) {
+        settled = 0;
+        this.v.scrollToEnd({ behavior: 'auto' });
+      } else {
+        settled++;
+      }
+      if (settled >= 3 || win.performance.now() - started > 2000) {
+        this.instantFollowFrame = null;
+        this.instantFollow.set(false);
+        return;
+      }
+      this.instantFollowFrame = win.requestAnimationFrame(check);
+    };
+    this.instantFollowFrame = win.requestAnimationFrame(check);
   }
 
   isAtEnd(threshold = SCROLL_END_THRESHOLD_PX): boolean {

@@ -14,6 +14,11 @@
   color: var(--color-working-ink);
 }
 
+/* In review: the working amber, three quarters full instead of half. */
+:host(.is-review) {
+  color: var(--color-working-ink);
+}
+
 :host(.is-done) {
   color: var(--color-live);
 }

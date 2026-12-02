@@ -363,10 +363,12 @@ export function buildStreamEntries(
     }
     if (item.event) {
       flushAgents();
-      // Keep people's task changes, assignments to the viewer, removals, and completions directly visible.
+      // Keep people's task changes, assignments to the viewer, removals, completions and work handed in for review
+      // directly visible (the same rule as the web projection).
       const keepVisible =
         !isAgentMember(item.event.memberId) ||
         item.event.status === 'done' ||
+        item.event.status === 'review' ||
         item.event.removed === true ||
         (!!options.viewerId && item.event.assigneeId === options.viewerId);
       if (keepVisible) {

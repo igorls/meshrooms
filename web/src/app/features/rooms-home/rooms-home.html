@@ -1,26 +1,36 @@
 <mr-rooms-shell>
   @if (!rooms.started() && !hasStartError()) {
-    <section class="mr-home-entry mr-stack" aria-busy="true">
-      <h1 class="mr-home-entry__title">{{ text().openingHeading }}</h1>
-      <p class="mr-muted">{{ isLocal ? text().openingLocal : text().openingHosted }}</p>
+    <section class="mr-home" aria-busy="true">
+      <ng-container
+        [ngTemplateOutlet]="mast"
+        [ngTemplateOutletContext]="{
+          title: text().openingHeading,
+          sub: isLocal ? text().openingLocal : text().openingHosted,
+          state: 'busy',
+        }"
+      />
     </section>
   } @else if (hasStartError()) {
-    <section class="mr-home-entry mr-stack" role="alert">
-      <h1 class="mr-home-entry__title">{{ recoveryHeading() }}</h1>
-      <p>{{ startErrorMessage() }}</p>
-      @if (!startUpgradeRequired() && isLocal && !startSignInRequired()) {
-        <p class="mr-muted">{{ text().localStorageHint }}</p>
-      }
-      <div class="mr-home-entry__actions">
-        @if (startUpgradeRequired()) {
-          <button mrButton variant="primary" type="button" (click)="reload()">
-            {{ common().actions.reloadPage }}
-          </button>
-        } @else if (!startSignInRequired()) {
-          <button mrButton variant="primary" type="button" (click)="boot()">
-            {{ common().actions.tryAgain }}
-          </button>
+    <section class="mr-home" role="alert">
+      <ng-container
+        [ngTemplateOutlet]="mast"
+        [ngTemplateOutletContext]="{ title: recoveryHeading(), sub: startErrorMessage(), state: 'lost' }"
+      />
+      <div class="mr-home__recovery">
+        @if (!startUpgradeRequired() && isLocal && !startSignInRequired()) {
+          <p class="mr-muted">{{ text().localStorageHint }}</p>
         }
+        <div class="mr-home__actions">
+          @if (startUpgradeRequired()) {
+            <button mrButton variant="primary" type="button" (click)="reload()">
+              {{ common().actions.reloadPage }}
+            </button>
+          } @else if (!startSignInRequired()) {
+            <button mrButton variant="primary" type="button" (click)="boot()">
+              {{ common().actions.tryAgain }}
+            </button>
+          }
+        </div>
       </div>
     </section>
   } @else if (activePhoneLink(); as phoneLink) {
@@ -36,16 +46,19 @@
       }
     }
   } @else {
-    <section class="mr-home-entry mr-stack">
-      <h1 class="mr-home-entry__title">
-        {{ isLocal && rooms.recent().length > 0 ? text().yourRoomsHeading : text().startRoomHeading }}
-      </h1>
-      <p class="mr-home-entry__subtitle mr-muted">
-        {{ isLocal && rooms.recent().length > 0 ? text().pairedSubtitle : text().startSubtitle }}
-      </p>
+    @let listed = isLocal && rooms.recent().length > 0;
+    <section class="mr-home">
+      <ng-container
+        [ngTemplateOutlet]="mast"
+        [ngTemplateOutletContext]="{
+          title: listed ? text().yourRoomsHeading : text().startRoomHeading,
+          sub: listed ? text().pairedSubtitle : text().startSubtitle,
+          state: 'idle',
+        }"
+      />
 
       @if (!isLocal && rooms.recent().length === 0) {
-        <p class="mr-home-entry__hint mr-muted">
+        <p class="mr-home__hint mr-muted">
           <span mrRichText [text]="text().phoneHint"></span>
         </p>
       }
@@ -58,42 +71,60 @@
         }
       }
 
-      @if (isLocal && rooms.recent().length > 0) {
+      @if (listed) {
         <mr-recent-rooms
           [rooms]="rooms.recent()"
           [counts]="rooms.counts()"
           [ariaLabel]="text().yourRoomsHeading"
+          [lit]="hotRoom()"
+          (hot)="hotRoom.set($event)"
         />
-        <details mrDisclosure revealOnHash="#create-room" class="mr-home-entry__create-disclosure" id="create-room">
-          <summary>{{ text().createSummary }}</summary>
-          <div class="mr-home-entry__create-body">
+        <details
+          #createDetails
+          mrDisclosure
+          revealOnHash="#create-room"
+          class="mr-home__create"
+          id="create-room"
+          [(open)]="createOpen"
+        >
+          <summary class="mr-home__create-summary">
+            <span class="mr-home__create-seat" aria-hidden="true">
+              <svg mrIcon name="plus" [size]="18" [stroke]="2"></svg>
+            </span>
+            <span class="mr-home__create-label">{{ text().createSummary }}</span>
+          </summary>
+          <div class="mr-home__create-body">
             <mr-create-room
               [initialName]="rooms.name()"
               [inviteRequired]="inviteRequired()"
               [isLocal]="isLocal"
               [roomService]="roomService()"
               (inviteNeeded)="markInviteNeeded()"
+              (titleDraft)="draftTitle.set($event)"
             />
           </div>
         </details>
       } @else {
-        <mr-create-room
-          [initialName]="rooms.name()"
-          [inviteRequired]="inviteRequired()"
-          [isLocal]="isLocal"
-          [roomService]="roomService()"
-          (inviteNeeded)="markInviteNeeded()"
-        />
+        <div class="mr-home__panel">
+          <mr-create-room
+            [initialName]="rooms.name()"
+            [inviteRequired]="inviteRequired()"
+            [isLocal]="isLocal"
+            [roomService]="roomService()"
+            (inviteNeeded)="markInviteNeeded()"
+            (titleDraft)="draftTitle.set($event)"
+          />
+        </div>
       }
 
       @if (!isLocal) {
-        <section #desktopSection id="desktop-app" class="mr-home-entry__section mr-home-entry__desktop">
-          <h2 class="mr-home-entry__section-heading">{{ text().desktopAppHeading }}</h2>
+        <section #desktopSection id="desktop-app" class="mr-home__section mr-home__desktop">
+          <h2 class="mr-home__section-heading">{{ text().desktopAppHeading }}</h2>
           @if (prefs.paired()) {
             <p class="mr-muted">{{ text().desktopAppPaired }}</p>
           } @else {
             <p class="mr-muted">{{ text().desktopAppHint }}</p>
-            <div class="mr-home-entry__actions">
+            <div class="mr-home__actions">
               <button mrButton variant="primary" type="button" aria-haspopup="dialog" data-desktop-app (click)="openDesktopApp()">
                 {{ text().desktopAppButton }}
               </button>
@@ -103,17 +134,18 @@
       }
 
       @if (!isLocal && rooms.recent().length > 0) {
-        <section class="mr-home-entry__section">
+        <section class="mr-home__section">
           <mr-recent-rooms
             [rooms]="rooms.recent()"
             [counts]="rooms.counts()"
             [heading]="text().yourRoomsHeading"
+            [lit]="hotRoom()"
+          (hot)="hotRoom.set($event)"
           />
         </section>
-
       }
 
-      <footer class="mr-home-entry__prefs">
+      <footer class="mr-home__prefs">
         @let c = common();
         <div class="mr-stack-tight">
           <span class="mr-eyebrow">{{ c.locale.label }}</span>
@@ -127,3 +159,23 @@
     </section>
   }
 </mr-rooms-shell>
+
+<!-- The navy masthead: what this page is, and the person's rooms drawn as a map beside it. -->
+<ng-template #mast let-title="title" let-sub="sub" let-state="state">
+  <header class="mr-home__mast mr-room-tone" [attr.data-tone]="hotTone()">
+    <div class="mr-home__intro">
+      <h1 class="mr-home__title">{{ title }}</h1>
+      <p class="mr-home__subtitle">{{ sub }}</p>
+    </div>
+    <mr-home-mesh
+      class="mr-home__mesh"
+      [rooms]="state === 'idle' ? rooms.recent() : []"
+      [counts]="rooms.counts()"
+      [you]="rooms.name()"
+      [(hot)]="hotRoom"
+      [seat]="state === 'idle' && seatShown()"
+      [seatTitle]="draftTitle()"
+      [state]="state"
+    />
+  </header>
+</ng-template>

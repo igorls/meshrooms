@@ -7,14 +7,8 @@ import {
   type RecentRoom,
 } from '@domain/browser/background';
 import type { TaskBody } from '@domain/browser/board';
-import {
-  ControlClient,
-  controlLink,
-  controlWords,
-  openEnrolled,
-  type ControlSelf,
-} from '@domain/browser/control-client';
-import { foldDecisions, type Decision, type DecisionBody, type VoteBody } from '@domain/browser/decisions';
+import type { ControlSelf } from '@domain/browser/control-client';
+import { due, foldDecisions, type Decision, type DecisionBody, type VoteBody } from '@domain/browser/decisions';
 import { messageKey } from '@domain/browser/history-sync';
 import {
   BrowserSource,
@@ -38,6 +32,7 @@ import { isHiddenInCollapsedStack } from '@domain/browser/work-stream';
 import { VfsError } from '@domain/browser/vfs/constants';
 import type { RoomSessionVfs } from '@domain/browser/vfs-browser';
 import type { EntryContext } from '../boot/entry-context';
+import { scheduleInterval } from '../platform/timers';
 import type { Avatars, DataPlane } from './data-plane';
 import {
   TimelineProjector,
@@ -57,6 +52,7 @@ import {
   type ControlConnectionCallbacks,
   type ControlPlaneApi,
   type DataEvent,
+  type DirectFilesApi,
   type FindMatch,
   type Health,
   type LocalAgentsApi,
@@ -70,6 +66,7 @@ import {
   type RoomVfsApi,
   type SessionCall,
   type SharedFileEntryView,
+  type SinceYouWereAwaySummary,
   type StartResult,
   type StatusParts,
   type ThreadsSnapshot,
@@ -77,6 +74,7 @@ import {
   type TimelineRowView,
   type TimelineView,
   type TimelineWindow,
+  type TopicsSnapshot,
   type VfsChangeEvent,
   type VfsRoomState,
 } from './protocol.model';
@@ -101,6 +99,7 @@ interface OpenRoomState {
   handle: { done: Promise<void>; dispose(): void };
   session: RoomSession | undefined;
   vfsUnsub: (() => void) | undefined;
+  directUnsub: (() => void) | undefined;
   status: StatusParts | undefined;
   messages: SavedMessage[];
   /** Each message's `receipts` array as last projected; a lite engine replaces it on the same message object. */
@@ -115,6 +114,7 @@ interface OpenRoomState {
   files: Record<string, FileView>;
   activity: Record<string, ActivityRecord>;
   openingReadPosition: ReadPosition | undefined;
+  awayOpenedAt: number;
   readPosition: ReadPosition | undefined;
   snapshot: TimelineProjectionSnapshot | undefined;
   windowRows: readonly TimelineRowView[];
@@ -134,14 +134,23 @@ interface OpenRoomState {
     files: number;
     attention: number;
     threads: number;
+    topics: number;
+    away: number;
   };
   lastPresence: { activity: Record<string, ActivityRecord>; connected: string[] } | undefined;
   lastFiles: { files: Record<string, FileView>; evicted: string[]; sharedFiles: readonly SharedFileEntryView[] } | undefined;
   lastBoard: { tasks: Task[]; ops: TaskBody[] } | undefined;
   lastAttention: readonly AttentionCandidate[] | undefined;
   lastThreads: ThreadsSnapshot;
+  lastTopics: TopicsSnapshot;
+  lastAway: SinceYouWereAwaySummary;
   lastNetwork: { problem: string; code?: string; signInRequired?: boolean; upgrade: boolean } | undefined;
   lastPublishedCount: UnreadCount | undefined;
+  closingDecisions: Set<string>;
+  decisionRetryCounts: Map<string, { attemptKey: string; count: number }>;
+  decisionTimer: (() => void) | undefined;
+  readyAt: number | undefined;
+  decisionUpdates: number;
 }
 
 interface AvatarCacheEntry {
@@ -152,6 +161,10 @@ interface AvatarCacheEntry {
 export interface InThreadDataPlaneOptions {
   readonly windowSize?: number;
   readonly pageSize?: number;
+  readonly now?: () => number;
+  readonly decisionCloseIntervalMs?: number;
+  /** Grace period after `ready` before deadline-only closes run, so peers can sync votes first. */
+  readonly decisionGraceMs?: number;
 }
 
 export class InThreadDataPlane implements DataPlane {
@@ -162,15 +175,20 @@ export class InThreadDataPlane implements DataPlane {
   readonly roomNotifications?: RoomNotificationsApi;
   readonly control?: ControlPlaneApi;
   readonly vfs: RoomVfsApi;
+  readonly direct?: DirectFilesApi;
 
   private readonly windowSize: number;
   private readonly pageSize: number;
+  private readonly now: () => number;
+  private readonly decisionCloseIntervalMs: number;
+  private readonly decisionGraceMs: number;
   private readonly listeners = new Set<(batch: readonly DataEvent[]) => void>();
   private readonly rooms = new Map<string, OpenRoomState>();
   private readonly roomRevSeeds = new Map<string, OpenRoomState['revs']>();
   private readonly avatarEntries = new Map<string, AvatarCacheEntry>();
   private readonly liveChannels = new Map<string, MessagePort>();
   private readonly vfsListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
+  private readonly directListeners = new Map<string, Set<() => void>>();
 
   private deviceId = '';
   private origin = '';
@@ -188,7 +206,11 @@ export class InThreadDataPlane implements DataPlane {
     this.label = source.label;
     this.windowSize = options.windowSize ?? WINDOW_CAP;
     this.pageSize = options.pageSize ?? PAGE_SIZE;
+    this.now = options.now ?? (() => Date.now());
+    this.decisionCloseIntervalMs = options.decisionCloseIntervalMs ?? 5_000;
+    this.decisionGraceMs = options.decisionGraceMs ?? 10_000;
     this.vfs = this.buildVfsApi();
+    if (!source.isLocal) this.direct = this.buildDirectApi();
 
     if (source.agents) {
       const agents = source.agents;
@@ -341,6 +363,8 @@ export class InThreadDataPlane implements DataPlane {
       files: 0,
       attention: 0,
       threads: 0,
+      topics: 0,
+      away: 0,
     };
     this.roomRevSeeds.set(roomId, revs);
 
@@ -351,6 +375,7 @@ export class InThreadDataPlane implements DataPlane {
       handle: { done: Promise.resolve(), dispose: () => undefined },
       session: undefined,
       vfsUnsub: undefined,
+      directUnsub: undefined,
       status: undefined,
       messages: [],
       messageReceipts: undefined,
@@ -364,6 +389,7 @@ export class InThreadDataPlane implements DataPlane {
       files: {},
       activity: {},
       openingReadPosition: undefined,
+      awayOpenedAt: Date.now(),
       readPosition: undefined,
       snapshot: undefined,
       windowRows: [],
@@ -380,8 +406,30 @@ export class InThreadDataPlane implements DataPlane {
       lastBoard: undefined,
       lastAttention: undefined,
       lastThreads: { threads: {}, summaries: {} },
+      lastTopics: {
+        roots: [],
+        flat: [],
+        counts: { totalTopics: 0, taggedItems: 0, untaggedItems: 0, activeFilter: null, activeMatchCount: 0 },
+      },
+      lastAway: {
+        visible: false,
+        sinceAt: 0,
+        awayDurationMs: 0,
+        unreadMessages: 0,
+        directMentions: 0,
+        newOutcomes: 0,
+        pendingDecisions: 0,
+        taskUpdates: 0,
+        activeTopics: [],
+        highlights: [],
+      },
       lastNetwork: undefined,
       lastPublishedCount: undefined,
+      closingDecisions: new Set(),
+      decisionRetryCounts: new Map(),
+      decisionTimer: undefined,
+      readyAt: undefined,
+      decisionUpdates: 0,
     };
     this.rooms.set(roomId, state);
 
@@ -397,8 +445,17 @@ export class InThreadDataPlane implements DataPlane {
       ready: session => {
         if (this.rooms.get(roomId) !== state) return;
         state.session = session;
+        state.readyAt = this.now();
+        if (!this.isLocal && !state.closed && state.decisionTimer === undefined) {
+          state.decisionTimer = scheduleInterval(() => {
+            if (this.rooms.get(roomId) !== state || state.closed) return;
+            this.closeDueDecisions(state);
+          }, this.decisionCloseIntervalMs);
+        }
         this.attachRoomVfsListeners(roomId, state);
+        this.attachRoomDirect(roomId, state);
         this.publishRoomCountIfChanged(state);
+        this.closeDueDecisions(state);
         if (!readySettled) {
           readySettled = true;
           resolveReady();
@@ -502,6 +559,7 @@ export class InThreadDataPlane implements DataPlane {
       decisions: ops => {
         if (this.rooms.get(roomId) !== state) return;
         state.decisionOps = ops;
+        state.decisionUpdates++;
         const events: DataEvent[] = [];
         this.recomputeDecisions(state, events);
         this.recomputeTimeline(state, events);
@@ -535,6 +593,7 @@ export class InThreadDataPlane implements DataPlane {
       closed: reason => {
         if (this.rooms.get(roomId) !== state) return;
         state.closed = true;
+        this.stopDecisionTimer(state);
         const events: DataEvent[] = [];
         this.clearNetworkIfSet(roomId, state, events);
         events.push({ t: 'room.closed', roomId, reason });
@@ -545,6 +604,8 @@ export class InThreadDataPlane implements DataPlane {
       },
       lost: () => {
         if (this.rooms.get(roomId) !== state) return;
+        state.closed = true;
+        this.stopDecisionTimer(state);
         const events: DataEvent[] = [];
         this.clearNetworkIfSet(roomId, state, events);
         events.push({ t: 'room.lost', roomId });
@@ -553,13 +614,17 @@ export class InThreadDataPlane implements DataPlane {
     });
 
     state.handle = handle;
-    void handle.done.catch((err: unknown) => {
-      if (!readySettled) {
-        readySettled = true;
-        this.rooms.delete(roomId);
-        rejectReady(err);
-      }
-    });
+    void handle.done
+      .catch((err: unknown) => {
+        if (!readySettled) {
+          readySettled = true;
+          this.rooms.delete(roomId);
+          rejectReady(err);
+        }
+      })
+      .finally(() => {
+        this.stopDecisionTimer(state);
+      });
 
     await readyPromise;
   }
@@ -567,8 +632,11 @@ export class InThreadDataPlane implements DataPlane {
   async close(roomId: string): Promise<void> {
     const state = this.rooms.get(roomId);
     if (!state) return;
+    this.stopDecisionTimer(state);
     state.vfsUnsub?.();
     state.vfsUnsub = undefined;
+    state.directUnsub?.();
+    state.directUnsub = undefined;
     this.rooms.delete(roomId);
     this.closeLivePortsForRoom(roomId);
     state.handle.dispose();
@@ -588,7 +656,11 @@ export class InThreadDataPlane implements DataPlane {
   setView(roomId: string, view: TimelineView): void {
     const state = this.rooms.get(roomId);
     if (!state || deepEqual(state.view, view)) return;
+    const topicChanged = (state.view.topic ?? null) !== (view.topic ?? null);
     state.view = view;
+    if (topicChanged) {
+      state.windowMode = 'live';
+    }
     const events: DataEvent[] = [];
     this.recomputeTimeline(state, events);
     if (events.length > 0) this.emit(events);
@@ -739,13 +811,20 @@ export class InThreadDataPlane implements DataPlane {
     switch (call.kind) {
       case 'send': {
         const thread =
-          call.threadId !== undefined || call.surface !== undefined
+          call.threadId !== undefined || call.surface !== undefined || call.topicTag !== undefined
             ? {
                 ...(call.threadId !== undefined ? { threadId: call.threadId } : {}),
                 ...(call.surface !== undefined ? { surface: call.surface } : {}),
+                ...(call.topicTag !== undefined ? { topicTag: call.topicTag } : {}),
               }
             : undefined;
-        await session.send(call.text, call.replyTo, call.files ? [...call.files] : undefined, thread);
+        await session.send(
+          call.text,
+          call.replyTo,
+          call.files ? [...call.files] : undefined,
+          thread,
+          call.direct ? [...call.direct] : undefined
+        );
         return undefined as ResultOf<C>;
       }
       case 'react':
@@ -886,18 +965,21 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   private publishRoomCountIfChanged(state: OpenRoomState): void {
-    if (state.closed || !state.session || !state.status?.memberId || !state.readPosition) return;
-    const unread = countUnread(
-      state.messages.map(m => m.packet.body),
-      state.readPosition,
-      state.status.memberId,
-      [...state.status.members]
-    );
+    if (state.closed || !state.session || !state.status?.memberId) return;
     const isHost = state.status.memberId === state.status.ownerId;
     const waiting =
       isHost && state.status.requests.length > 0
         ? waitingOf({ requests: [...state.status.requests], members: [...state.status.members] })
         : undefined;
+    if (!state.readPosition && !waiting?.length) return;
+    const unread = state.readPosition
+      ? countUnread(
+          state.messages.map(m => m.packet.body),
+          state.readPosition,
+          state.status.memberId,
+          [...state.status.members]
+        )
+      : { unread: 0, mentions: 0 };
     const next: UnreadCount = waiting?.length ? { ...unread, waiting } : unread;
     if (deepEqual(state.lastPublishedCount, next)) return;
     state.lastPublishedCount = next;
@@ -941,7 +1023,10 @@ export class InThreadDataPlane implements DataPlane {
       members: [...members],
       former: (state.status?.formerDevices ?? []).map(f => ({ id: f.memberId, role: f.role })),
     });
-    if (deepEqual(state.decisions, decisions)) return;
+    if (deepEqual(state.decisions, decisions)) {
+      this.closeDueDecisions(state);
+      return;
+    }
     state.decisions = decisions;
     state.revs.decisions++;
     events.push({
@@ -950,6 +1035,55 @@ export class InThreadDataPlane implements DataPlane {
       rev: state.revs.decisions,
       value: decisions,
     });
+    this.closeDueDecisions(state);
+  }
+
+  private stopDecisionTimer(state: OpenRoomState): void {
+    if (state.decisionTimer !== undefined) {
+      state.decisionTimer();
+      state.decisionTimer = undefined;
+    }
+  }
+
+  /**
+   * Closes this person's own open decisions once the result is mathematically settled, everyone voted,
+   * or the deadline passes (mirrors `BrowserRooms.tsx` and the agent bridge; local daemon closes its own).
+   * Deadline-only closes wait briefly after `ready` (or until a peer decision update arrives) so peers can
+   * deliver votes cast while the creator was away. Retries on rejection (e.g. a vote-race) on the next 5 s
+   * tick or decision update, capped at 5 attempts per revision.
+   */
+  private closeDueDecisions(state: OpenRoomState): void {
+    if (this.isLocal || state.closed || !state.session || !state.status?.memberId) return;
+    const selfId = state.status.memberId;
+    const session = state.session;
+    const at = this.now();
+    const deadlineReady =
+      state.decisionUpdates >= 2 ||
+      (state.readyAt !== undefined && at - state.readyAt >= this.decisionGraceMs);
+    for (const d of state.decisions) {
+      if (d.state !== 'open') {
+        state.decisionRetryCounts.delete(d.key);
+        continue;
+      }
+      if (d.createdBy !== selfId || !due(d, at)) continue;
+      if (!d.settled && !deadlineReady) continue;
+      const attemptKey = `${d.key}:${String(d.revision)}:${String(d.votes.length)}`;
+      if (state.closingDecisions.has(attemptKey)) continue;
+      const prev = state.decisionRetryCounts.get(d.key);
+      const retries = prev?.attemptKey === attemptKey ? prev.count : 0;
+      if (retries >= 5) continue;
+      state.closingDecisions.add(attemptKey);
+      void session
+        .reviseDecision(d, { close: true })
+        .then(() => {
+          state.closingDecisions.delete(attemptKey);
+          state.decisionRetryCounts.delete(d.key);
+        })
+        .catch(() => {
+          state.closingDecisions.delete(attemptKey);
+          state.decisionRetryCounts.set(d.key, { attemptKey, count: retries + 1 });
+        });
+    }
   }
 
   private recomputeAttention(state: OpenRoomState, events: DataEvent[]): void {
@@ -972,7 +1106,7 @@ export class InThreadDataPlane implements DataPlane {
         ...(f.threadId ? { threadId: f.threadId } : {}),
       })),
       ...state.decisions.filter(d => d.state === 'open').map(decision => ({ kind: 'decision' as const, decision })),
-      ...state.tasks.filter(t => t.status === 'done').map(task => ({ kind: 'task' as const, task })),
+      ...state.tasks.filter(t => t.status === 'done' || t.status === 'review').map(task => ({ kind: 'task' as const, task })),
     ];
     if (deepEqual(state.lastAttention, candidates)) return;
     state.lastAttention = candidates;
@@ -995,6 +1129,7 @@ export class InThreadDataPlane implements DataPlane {
       reactions: state.reactions,
       retractions: state.retractions,
       readPosition: state.openingReadPosition,
+      awayReferenceNow: state.awayOpenedAt,
       view: state.view,
       hasOlder: state.session?.hasOlder() ?? false,
       loadingOlder: state.loadingOlder,
@@ -1032,11 +1167,45 @@ export class InThreadDataPlane implements DataPlane {
     });
   }
 
+  private emitTopicsIfChanged(
+    state: OpenRoomState,
+    next: TopicsSnapshot,
+    events: DataEvent[]
+  ): void {
+    if (deepEqual(state.lastTopics, next)) return;
+    state.lastTopics = next;
+    state.revs.topics++;
+    events.push({
+      t: 'topics.snapshot',
+      roomId: state.roomId,
+      rev: state.revs.topics,
+      value: next,
+    });
+  }
+
+  private emitAwayIfChanged(
+    state: OpenRoomState,
+    next: SinceYouWereAwaySummary,
+    events: DataEvent[]
+  ): void {
+    if (deepEqual(state.lastAway, next)) return;
+    state.lastAway = next;
+    state.revs.away++;
+    events.push({
+      t: 'away.snapshot',
+      roomId: state.roomId,
+      rev: state.revs.away,
+      value: next,
+    });
+  }
+
   private recomputeTimeline(state: OpenRoomState, events: DataEvent[], added?: SavedMessage): void {
     const snap = this.buildSnapshot(state);
     state.snapshot = snap;
     state.decisions = snap.decisions;
     this.emitThreadsIfChanged(state, snap.threads, events);
+    this.emitTopicsIfChanged(state, snap.topics, events);
+    this.emitAwayIfChanged(state, snap.away, events);
 
     if (state.loadingOlder) {
       const start = 0;
@@ -1194,6 +1363,56 @@ export class InThreadDataPlane implements DataPlane {
     return vfs;
   }
 
+  /** Follows the room's direct files, so the page hears of every change; tells it once now the session is here. */
+  private attachRoomDirect(roomId: string, state: OpenRoomState): void {
+    state.directUnsub?.();
+    state.directUnsub = state.session?.direct?.on(() => { this.fireDirect(roomId); });
+    this.fireDirect(roomId);
+  }
+
+  private fireDirect(roomId: string): void {
+    const listeners = this.directListeners.get(roomId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's error must never stop the others hearing of the change.
+      }
+    }
+  }
+
+  private buildDirectApi(): DirectFilesApi {
+    const of = (roomId: string) => this.rooms.get(roomId)?.session?.direct;
+    const need = (roomId: string) => {
+      const direct = of(roomId);
+      if (!direct) throw new Error(`Direct files are not open for ${roomId}`);
+      return direct;
+    };
+    return {
+      on: (roomId, listener) => {
+        let set = this.directListeners.get(roomId);
+        if (!set) {
+          set = new Set();
+          this.directListeners.set(roomId, set);
+        }
+        set.add(listener);
+        return () => {
+          set.delete(listener);
+          if (set.size === 0) this.directListeners.delete(roomId);
+        };
+      },
+      state: (roomId, manifest) => of(roomId)?.state(manifest) ?? {},
+      download: (roomId, offer, sink, place) => { need(roomId).download(offer, sink, place); },
+      pause: (roomId, manifest, paused) => { of(roomId)?.pause(manifest, paused); },
+      cancel: async (roomId, manifest) => of(roomId)?.cancel(manifest),
+      share: (roomId, offer, manifest, source) => need(roomId).share(offer, manifest, source),
+      stop: (roomId, manifest) => { of(roomId)?.stop(manifest); },
+      file: (roomId, manifest) => of(roomId)?.file(manifest),
+      busy: () => [...this.rooms.values()].some(state => state.session?.direct?.busy() ?? false),
+    };
+  }
+
   private attachRoomVfsListeners(roomId: string, state: OpenRoomState): void {
     state.vfsUnsub?.();
     state.vfsUnsub = undefined;
@@ -1253,6 +1472,8 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   private buildControlApi(): ControlPlaneApi {
+    // Remote control's client loads when it's first used, so a page that never controls a machine doesn't download it.
+    const control = () => import('@domain/browser/control-client');
     const getSelf = async (): Promise<ControlSelf & { readonly encSig: string }> => {
       const id = await identity();
       return {
@@ -1281,6 +1502,7 @@ export class InThreadDataPlane implements DataPlane {
           encSig: self.encSig,
           secret,
         };
+        const { controlLink, controlWords } = await control();
         const url = controlLink(fields);
         const words = await controlWords(secret, {
           origin,
@@ -1296,11 +1518,11 @@ export class InThreadDataPlane implements DataPlane {
         };
       },
       openEnrolled: async (envelope, secret) => {
-        const self = await getSelf();
+        const [self, { openEnrolled }] = await Promise.all([getSelf(), control()]);
         return openEnrolled(envelope, self, secret);
       },
       connect: async (callbacks: ControlConnectionCallbacks): Promise<ControlConnection> => {
-        const self = await getSelf();
+        const [self, { ControlClient }] = await Promise.all([getSelf(), control()]);
         const client = new ControlClient({
           url: callbacks.url,
           origin: callbacks.origin,

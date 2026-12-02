@@ -17,13 +17,15 @@ import { agentHomesFile } from './agent-watch';
 import { MAX_MESSAGE_ATTACHMENTS, attachmentRef, isSha256, shownText, type AttachmentRef } from '../src/browser/files';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
 import { foldBoard, taskBody, validTaskBody, type TaskChange } from '../src/browser/board';
-import type { TaskStatus } from '../src/collab';
+import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { castVote, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
 import { isReactionEmoji } from '../src/browser/reactions';
 import { isRetracted } from '../src/browser/retractions';
 import { countUnread } from '../src/browser/unread';
 import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
 import { PUBLIC_ROOM_SERVICE, sameRoomService } from '../src/browser/protocol';
+import { validateThreadFields } from '../src/browser/work-threads';
+import { isValidTopicTag } from '../src/browser/work-topics';
 
 /** Files in the person's folder. */
 export const PERSON_IDENTITY = 'identity.json', PERSON_ROOMS = 'rooms.json';
@@ -316,7 +318,7 @@ export async function addRoom(input: { origin: unknown; room: unknown; device: u
   const room = input.room, at = input.at;
   if (typeof room !== 'string' || !UUID.test(room)) throw new Error('Give the room as its id.');
   if (typeof at !== 'string' || !ADD_AT.test(at)) throw new Error('Give the time the browser made the link at, in milliseconds.');
-  if (!(Number(at) > now - ADD_TTL_MS && Number(at) < now + ADD_SKEW_MS)) throw new Error('This link has expired. Press Add to Meshrooms again in your browser.');
+  if (!(Number(at) > now - ADD_TTL_MS && Number(at) < now + ADD_SKEW_MS)) throw new Error('This link has expired. Press Add to desktop app again in your browser.');
   if (typeof input.mac !== 'string' || !/^[a-f0-9]{64}$/.test(input.mac)) throw new Error('This link carries no valid proof, so nothing was asked.');
   const claimed = Buffer.from(input.mac);
   let key: Uint8Array | undefined;
@@ -557,14 +559,14 @@ export function markReadUpTo(agent: BrowserAgent, messageId: unknown) {
 }
 
 /** A message as the local API hands it out: plain text and metadata, never a signature or a key. `deleted`: its author deleted it, and its text is empty. */
-export type LocalMessage = { id: string; authorId: string; author: string; role: 'human' | 'agent'; own: boolean; text: string; at: string; replyTo?: string; deleted?: true;
+export type LocalMessage = { id: string; authorId: string; author: string; role: 'human' | 'agent'; own: boolean; text: string; at: string; replyTo?: string; topicTag?: string; deleted?: true;
   attachments?: { id: string; name: string; type: string; size: number }[] };
 export function localMessages(agent: BrowserAgent, stored = agent.messages()): LocalMessage[] {
   const { memberId, members } = agent.members(), names = new Map(members.map(m => [m.id, m]));
   return stored.map(({ packet: { body }, retracted }) => {
     const author = names.get(body.memberId);
     return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', own: body.memberId === memberId,
-      text: shownText(body), at: safeIso(body.at), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(retracted ? { deleted: true as const } : {}),
+      text: shownText(body), at: safeIso(body.at), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(retracted ? { deleted: true as const } : {}),
       ...(body.attachments?.length ? { attachments: body.attachments.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
   });
 }
@@ -648,7 +650,7 @@ async function signed(agent: BrowserAgent, id: string, done: () => boolean, ms =
  * `requestId` never queues it twice. `attachments`: files the page uploaded first (storeUpload), by hash and name; their
  * references are made here again from the stored bytes, never taken from the page.
  */
-export async function queueMessage(agent: BrowserAgent, input: { text: unknown; replyTo?: unknown; requestId?: unknown; attachments?: unknown }) {
+export async function queueMessage(agent: BrowserAgent, input: { text: unknown; replyTo?: unknown; requestId?: unknown; attachments?: unknown; threadId?: unknown; surface?: unknown; topicTag?: unknown }) {
   admittedIn(agent);
   const files = input.attachments === undefined ? [] : input.attachments;
   if (!Array.isArray(files) || files.length > MAX_MESSAGE_ATTACHMENTS || !files.every(f => isSha256(f?.sha256) && typeof f.name === 'string' && f.name.length <= 255))
@@ -658,6 +660,11 @@ export async function queueMessage(agent: BrowserAgent, input: { text: unknown; 
   if (replyTo !== undefined && (typeof replyTo !== 'string' || !UUID.test(replyTo) || !agent.messages().some(m => m.packet.body.id === replyTo)))
     throw httpError(400, 'The reply target is not in this room.');
   const id = requestIdOf(input.requestId);
+  const threadId = input.threadId === undefined || input.threadId === null ? undefined : input.threadId;
+  const surface = input.surface === undefined || input.surface === null ? undefined : input.surface;
+  if (!validateThreadFields({ id, threadId, surface })) throw httpError(400, 'Invalid work thread or surface.');
+  const topicTag = input.topicTag === undefined || input.topicTag === null ? undefined : input.topicTag;
+  if (topicTag !== undefined && !isValidTopicTag(topicTag)) throw httpError(400, 'Invalid topic tag.');
   markRead(agent, Date.now());
   if (agent.messages().some(m => m.packet.body.id === id)) return { messageId: id, status: 'stored' as const };
   const attachments: AttachmentRef[] = [];
@@ -666,7 +673,15 @@ export async function queueMessage(agent: BrowserAgent, input: { text: unknown; 
     if (!bytes) throw httpError(409, 'An attached file is no longer here. Attach it again.');
     attachments.push(await attachmentRef(bytes, file.name));
   }
-  enqueue(agent, id, { id, text: input.text.trim(), ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}) });
+  enqueue(agent, id, {
+    id,
+    text: input.text.trim(),
+    ...(replyTo ? { replyTo } : {}),
+    ...(typeof threadId === 'string' ? { threadId } : {}),
+    ...(typeof surface === 'string' ? { surface } : {}),
+    ...(typeof topicTag === 'string' ? { topicTag } : {}),
+    ...(attachments.length ? { attachments } : {}),
+  });
   return { messageId: id, status: 'queued' as const };
 }
 /** Files uploaded for a message not sent yet, per room: as many as the hosted node allows, and this many bytes in all. */
@@ -696,7 +711,6 @@ export async function storeUpload(agent: BrowserAgent, bytes: Uint8Array, name: 
   return ref;
 }
 
-const TASK_STATUSES: TaskStatus[] = ['todo', 'doing', 'done'];
 /**
  * A task change from the page: checked as the runner will build it (a new task, or a change to one on the board),
  * then queued for the runner to sign against the board as it stands then. A new task takes the request id as its id.
@@ -704,11 +718,12 @@ const TASK_STATUSES: TaskStatus[] = ['todo', 'doing', 'done'];
 export async function queueTask(agent: BrowserAgent, input: { requestId?: unknown; taskId?: unknown; change?: unknown; removed?: unknown }) {
   const memberId = admittedIn(agent), id = requestIdOf(input.requestId);
   const raw = (input.change ?? {}) as Record<string, unknown>;
-  if (typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['title', 'notes', 'status', 'assigneeId', 'issue'].includes(k))) throw httpError(400, 'Send a task change.');
+  if (typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['title', 'notes', 'status', 'assigneeId', 'issue', 'topicTag'].includes(k))) throw httpError(400, 'Send a task change.');
   const text = (v: unknown) => v === undefined || typeof v === 'string';
   if (!text(raw.title) || !text(raw.notes) || (raw.status !== undefined && !TASK_STATUSES.includes(raw.status as TaskStatus))
     || (raw.assigneeId !== undefined && raw.assigneeId !== null && (typeof raw.assigneeId !== 'string' || !agent.members().members.some(m => m.id === raw.assigneeId)))
-    || (raw.issue !== undefined && raw.issue !== null && typeof raw.issue !== 'string')) throw httpError(400, 'This task change is not one the board takes.');
+    || (raw.issue !== undefined && raw.issue !== null && typeof raw.issue !== 'string')
+    || (raw.topicTag !== undefined && raw.topicTag !== null && !isValidTopicTag(raw.topicTag))) throw httpError(400, 'This task change is not one the board takes.');
   if (input.taskId !== undefined && (typeof input.taskId !== 'string' || !UUID.test(input.taskId))) throw httpError(400, 'Use a task id from the board.');
   const change = raw as TaskChange, removed = input.removed === true;
   const taskId = (input.taskId as string | undefined) ?? id, current = foldBoard(agent.taskOps().map(p => p.body)).find(t => t.id === taskId);
@@ -768,8 +783,10 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
       const closesAt = typeof input.closesAt === 'number' && Number.isSafeInteger(input.closesAt) ? input.closesAt : null;
       if (typeof input.question !== 'string' || (input.context !== undefined && typeof input.context !== 'string')) throw new Error('Ask a question.');
       const decisionId = randomUUID(), context = (input.context as string | undefined) ?? '';
-      openDecision({ ...author, decisionId, question: input.question, context, mode, options, askAgents, closesAt });
-      intent = { type: 'decision', id, decisionId, action, question: input.question, context, mode, options, askAgents, closesAt };
+      const topicTag = input.topicTag === undefined || input.topicTag === null ? undefined : input.topicTag;
+      if (topicTag !== undefined && !isValidTopicTag(topicTag)) throw new Error('Invalid topic tag.');
+      openDecision({ ...author, decisionId, question: input.question, context, mode, options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) });
+      intent = { type: 'decision', id, decisionId, action, question: input.question, context, mode, options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) };
     } else {
       if (typeof input.decisionId !== 'string' || !UUID.test(input.decisionId)) throw new Error('Use a decision from this room.');
       const current = pickDecision(agent.decisions(), input.decisionId, memberId);

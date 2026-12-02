@@ -11,6 +11,7 @@ import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { Composer, DecisionForm, VisibilityNote } from './composer';
+import { TopicStore } from '../../../state/room/topic-store';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
 
@@ -84,6 +85,7 @@ describe('Room composer', () => {
         TimelineStore,
         PresenceStore,
         DecisionsStore,
+        TopicStore,
       ],
     });
     const i18n = TestBed.inject(TranslationService);
@@ -141,6 +143,40 @@ describe('Room composer', () => {
     expect(textarea.value).toBe('Draft message');
     expect(fixture.componentInstance.replyToId()).toBe('msg-prev');
     expect(sentCalls.length).toBe(0);
+  });
+
+  it('tags what it sends with the topic shown, or the one picked instead', async () => {
+    const roomStore = TestBed.inject(RoomStore);
+    roomStore.setRoomId('room-topic');
+    const topics = TestBed.inject(TopicStore);
+    topics.setActiveTopic('room-ui/spec');
+
+    const fixture = TestBed.createComponent(Composer);
+    fixture.componentRef.setInput('roomId', 'room-topic');
+    fixture.componentRef.setInput('title', 'Compose Room');
+    await fixture.whenStable();
+
+    const textarea = fixture.nativeElement.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea.placeholder).toContain('#room-ui › spec');
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-topic-picker]')?.textContent).toContain('room-ui › spec');
+
+    textarea.value = 'Tagged';
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    (fixture.nativeElement.querySelector('button[type="submit"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(sentCalls.at(-1)).toMatchObject({ kind: 'send', text: 'Tagged', topicTag: 'room-ui/spec' });
+
+    // Showing the whole room again sends untagged.
+    topics.setActiveTopic(null);
+    await fixture.whenStable();
+    textarea.value = 'Plain';
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    (fixture.nativeElement.querySelector('button[type="submit"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(sentCalls.at(-1)).toMatchObject({ kind: 'send', text: 'Plain' });
+    expect(sentCalls.at(-1)).not.toHaveProperty('topicTag');
   });
 
   it('renders VisibilityNote when historyForNewcomers is enabled (#151)', async () => {

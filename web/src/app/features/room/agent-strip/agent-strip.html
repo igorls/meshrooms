@@ -14,15 +14,8 @@
     }
 
     @if (stackMembers().length > 0) {
-      <button
-        type="button"
-        class="mr-agent-strip__roster mr-focus-ring"
-        aria-haspopup="dialog"
-        [attr.aria-label]="stackAccessibleLabel()"
-        [attr.title]="stackFaceTitles()[0] ?? summary().label"
-        (click)="openMesh.emit()"
-      >
-        <span class="mr-agent-strip__clusters" aria-hidden="true">
+      <span class="mr-agent-strip__pill">
+        <span class="mr-agent-strip__clusters" aria-hidden="true" (click)="openMesh.emit()">
           @for (c of clusters(); track c.id) {
             <span class="mr-agent-strip__cluster" [attr.title]="c.operator.name">
               <mr-avatar class="mr-agent-strip__operator" [member]="c.operator" size="xs" />
@@ -48,8 +41,17 @@
             <span class="mr-agent-strip__more mr-tabular">+{{ moreAgents() }}</span>
           }
         </span>
-        <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
-      </button>
+        <button
+          type="button"
+          class="mr-agent-strip__roster mr-focus-ring"
+          aria-haspopup="dialog"
+          [attr.aria-label]="stackAccessibleLabel()"
+          [attr.title]="stackFaceTitles()[0] ?? summary().label"
+          (click)="openMesh.emit()"
+        >
+          <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
+        </button>
+      </span>
     }
 
     @if (hasAgentMessages()) {

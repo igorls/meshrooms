@@ -1,0 +1,83 @@
+@let t = text().topics;
+@let list = rows();
+<section class="mr-topic-tree" [attr.aria-label]="label()">
+  <div class="mr-topic-tree__head">
+    <h3 class="mr-topic-tree__heading">{{ t.railHeading }}</h3>
+    @if (list.length > 0 && !adding()) {
+      <button
+        #addButton
+        type="button"
+        class="mr-topic-tree__add mr-focus-ring"
+        [attr.aria-label]="t.add"
+        [attr.title]="t.add"
+        (click)="adding.set(true)"
+      >
+        <svg mrIcon name="plus" [size]="14" />
+      </button>
+    }
+  </div>
+
+  @if (adding()) {
+    <mr-topic-add (added)="onAdded($event)" (closed)="closeAdd($event.refocus)" />
+  } @else if (list.length === 0) {
+    <button
+      #addButton
+      type="button"
+      class="mr-topic-tree__empty mr-focus-ring"
+      [attr.title]="t.empty"
+      (click)="adding.set(true)"
+    >
+      <svg mrIcon name="plus" [size]="14" />
+      <span>{{ t.add }}</span>
+    </button>
+  }
+
+  @if (list.length > 0) {
+    <ul class="mr-topic-tree__list">
+      @for (row of list; track row.path) {
+        <li
+          class="mr-topic-tree__row"
+          [class.is-nested]="row.depth > 1"
+          [class.is-depth-2]="row.depth === 2"
+          [class.is-depth-3]="row.depth === 3"
+          [class.is-active]="row.active"
+          [class.holds-active]="row.holdsActive"
+          [class.is-fresh]="row.fresh"
+          (animationend)="onRowAnimationEnd($event, row.path)"
+        >
+          @if (row.hasChildren) {
+            <button
+              type="button"
+              class="mr-topic-tree__fold mr-focus-ring"
+              [attr.aria-expanded]="row.expanded"
+              [attr.aria-label]="row.toggleLabel"
+              [attr.title]="row.toggleLabel"
+              (click)="toggleFold(row.path)"
+            >
+              <svg mrIcon [name]="row.expanded ? 'chevron-down' : 'chevron-right'" [size]="12" [stroke]="2.2" />
+            </button>
+          } @else {
+            <span class="mr-topic-tree__fold-gap" aria-hidden="true"></span>
+          }
+          <button
+            type="button"
+            class="mr-topic-tree__item mr-focus-ring"
+            [attr.aria-pressed]="row.active"
+            (click)="store.toggleTopic(row.path)"
+          >
+            <span class="mr-topic-tree__hash" aria-hidden="true">{{ row.depth === 1 ? '#' : '↳' }}</span>
+            <span class="mr-topic-tree__name" dir="auto">{{ row.slug }}</span>
+            @if (row.unread > 0) {
+              <span class="mr-topic-tree__count is-unread mr-tabular" aria-hidden="true">{{ row.unread }}</span>
+            } @else if (row.open > 0) {
+              <span class="mr-topic-tree__count mr-tabular" aria-hidden="true">{{ row.open }}</span>
+            }
+            @if (row.countNote) {
+              <span class="sr-only">, {{ row.countNote }}</span>
+            }
+          </button>
+        </li>
+      }
+    </ul>
+  }
+</section>

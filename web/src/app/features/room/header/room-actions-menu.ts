@@ -1,5 +1,4 @@
 import { DOCUMENT } from '@angular/common';
-import { CdkConnectedOverlay } from '@angular/cdk/overlay';
 import { Component, computed, inject, input, output, viewChild } from '@angular/core';
 import { joinLink } from '@domain/browser/desktop-join';
 import { Copy } from '../../../platform/i18n/copy';
@@ -8,6 +7,7 @@ import { Icon } from '../../../ui/icon/icon';
 import { MenuEntry } from '../../../ui/menu/menu-entry';
 import { MenuOpener } from '../../../ui/menu/menu-opener';
 import { MenuPanel } from '../../../ui/menu/menu-panel';
+import { Popover } from '../../../ui/popover/popover';
 
 export type RoomMenuAction =
   | 'find'
@@ -24,7 +24,7 @@ export type RoomMenuAction =
 
 @Component({
   selector: 'mr-room-actions-menu',
-  imports: [CdkConnectedOverlay, Button, Icon, MenuOpener, MenuPanel, MenuEntry],
+  imports: [Popover, Button, Icon, MenuOpener, MenuPanel, MenuEntry],
   templateUrl: './room-actions-menu.html',
   styleUrl: './room-actions-menu.css',
 })

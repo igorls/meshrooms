@@ -20,41 +20,8 @@ import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
-import { ClaimNoteRow } from './claim-note';
-import { DayDivider } from './day-divider';
-import { DecisionRow } from './decision-row';
-import { EventsFoldRow } from './events-fold';
 import { FindBar } from './find-bar';
-import { HistoryAnchor } from './history-anchor';
-import { HistoryNoteRow } from './history-note';
-import { MessageRow } from './message-row';
-import { RenameLineRow } from './rename-line';
-import { ResponseStackRow } from './response-stack';
-import { RoomAvatarUrls } from './room-avatar-urls';
-import { TaskLineRow } from './task-line';
-import { ThreadPauseNoteRow } from './thread-pause-note';
-import { ThreadPill } from './thread-pill';
 import { Transcript } from './transcript';
-import { UnreadDivider } from './unread-divider';
-
-export {
-  ClaimNoteRow,
-  DayDivider,
-  DecisionRow,
-  EventsFoldRow,
-  FindBar,
-  HistoryAnchor,
-  HistoryNoteRow,
-  MessageRow,
-  RenameLineRow,
-  ResponseStackRow,
-  RoomAvatarUrls,
-  TaskLineRow,
-  ThreadPauseNoteRow,
-  ThreadPill,
-  Transcript,
-  UnreadDivider,
-};
 
 @Component({
   selector: 'mr-conversation',

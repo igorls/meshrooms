@@ -112,6 +112,7 @@ const LOCAL_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Use a UUID for the room id\./, 'invalid-room-id'],
   [/^Give the invite code/, 'invalid-invite-format'],
   [/^Write a message (?:or attach a file|of up to )/, 'invalid-message'],
+  [/^Invalid topic tag\./, 'invalid-topic'],
   [/^Keep messages under /, 'message-too-large'],
   [/^(?:Use replyTo with |The reply target is not in this room\.)/, 'invalid-reply-target'],
   [/^Use (?:requestId as |a UUID for requestId\.)/, 'invalid-request-id'],
@@ -518,7 +519,15 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       }
       if (part === 'send' && !key && method === 'POST') {
         const input = await body(request);
-        return json(await queueMessage(at().agent, { text: input.text, replyTo: input.replyTo, requestId: input.requestId, attachments: input.attachments }), 202);
+        return json(await queueMessage(at().agent, {
+          text: input.text,
+          replyTo: input.replyTo,
+          requestId: input.requestId,
+          attachments: input.attachments,
+          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.surface !== undefined ? { surface: input.surface } : {}),
+          ...(input.topicTag !== undefined ? { topicTag: input.topicTag } : {}),
+        }), 202);
       }
       if (part === 'read' && !key && method === 'POST') return json(markReadUpTo(at().agent, (await body(request)).messageId));
       if (part === 'notify' && !key && method === 'GET') { at(); return json({ roomId, level: notifyLevel(home, roomId) }); }

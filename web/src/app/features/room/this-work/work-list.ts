@@ -28,7 +28,7 @@ import { WorkGlyph } from './work-glyph';
 import { WorkRow, type WorkRowItem } from './work-row';
 
 interface WorkGroupSection {
-  readonly id: 'doing' | 'decisions' | 'todo' | 'done';
+  readonly id: 'doing' | 'review' | 'decisions' | 'todo' | 'done';
   readonly label: string;
   readonly totalCount: number;
   readonly rows: readonly WorkRowItem[];
@@ -88,6 +88,13 @@ export class WorkList {
         label: g.doing,
         totalCount: l.doing.length,
         rows: l.doing.map(task => this.toTaskRow(task)),
+        hasMoreTodo: false,
+      },
+      {
+        id: 'review',
+        label: g.review,
+        totalCount: l.review.length,
+        rows: l.review.map(task => this.toTaskRow(task)),
         hasMoreTodo: false,
       },
       {

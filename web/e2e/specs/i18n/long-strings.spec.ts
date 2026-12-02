@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { expectAccessible } from '../../fixtures/a11y';
 import { AgentFactory } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
-import { expectNoHorizontalOverflow } from '../../fixtures/layout';
+import { expectAtRest, expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { test as mrTest } from '../../fixtures/test';
 import { BoardPage } from '../../pages/board.page';
 import { ComposerPage } from '../../pages/composer.page';
@@ -19,6 +19,7 @@ import { SidePanePage } from '../../pages/side-pane.page';
 import { ThisWorkPage } from '../../pages/this-work.page';
 
 async function assertControlsNotClipped(page: Page, scopeName: string): Promise<void> {
+  await expectAtRest(page);
   const clipped = await page.evaluate(() => {
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
@@ -148,9 +149,9 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         // Open decision form
         if (isMobile) {
           await composer.compactMenuTrigger().click();
-          await composer.compactMenu().getByRole('menuitem').nth(1).click();
+          await composer.compactMenu().locator('[value="decide"]').click();
         } else {
-          await composer.host().locator('.mr-composer__tool-btn').nth(1).click();
+          await composer.host().locator('.mr-composer__tool-btn[aria-expanded]').click();
         }
         await expect(composer.decisionForm()).toBeVisible();
         await expectNoHorizontalOverflow(page);

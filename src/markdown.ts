@@ -12,7 +12,9 @@ export type Inline =
   | { type: 'br' };
 
 export type Block =
-  | { type: 'paragraph' | 'heading'; children: Inline[] }
+  | { type: 'paragraph'; children: Inline[] }
+  /** `level`: 1 to 6, the number of `#`s. */
+  | { type: 'heading'; level: number; children: Inline[] }
   | { type: 'code'; lang?: string; text: string }
   | { type: 'list'; ordered: boolean; start: number; items: Block[][] }
   | { type: 'quote'; children: Block[] }
@@ -156,10 +158,11 @@ function parseBlocks(lines: string[], depth: number, issues?: string): Block[] {
       continue;
     }
     if (heading(line)) {
+      const level = /^#+/.exec(line.trim())![0].length;
       let content = line.trim().replace(/^#+/, '').trim();
       let end = content.length; while (end && content[end - 1] === '#') end--;
       if (!end || /[ \t]/.test(content[end - 1])) content = content.slice(0, end).trim();
-      blocks.push({ type: 'heading', children: parseInline(content) });
+      blocks.push({ type: 'heading', level, children: parseInline(content) });
       i++; continue;
     }
     if (depth < MAX_DEPTH && quoteLine(line)) {

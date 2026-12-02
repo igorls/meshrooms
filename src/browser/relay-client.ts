@@ -26,7 +26,7 @@ export type RelayReceivedMeta = {
 };
 
 export type RelayClientOptions = {
-  /** Base HTTP(S) origin of the Meshrooms room service, e.g. `https://meshrooms.wormdb.dev`. */
+  /** Base HTTP(S) origin of the Meshrooms room service, e.g. `https://meshrooms.ai`. */
   origin: string;
   /** Optional explicit WSS relay endpoint URL; defaults to `${origin.replace(/^http/, 'ws')}/api/relay/v1`. */
   relayUrl?: string;
@@ -129,6 +129,8 @@ export const DEFAULT_FILE_IN_FLIGHT_CAP_BYTES = 1024 * 1024;
 export const DEFAULT_PENDING_ACK_MAX_AGE_MS = 600_000;
 /** Target batch byte ceiling for `POST /api/relay/v1/send` so JSON + SignedCommand stays <= 64 KB. */
 const HTTPS_SEND_BATCH_MAX_BYTES = 56 * 1024;
+/** Maximum envelopes per `POST /api/relay/v1/send` batch (matches server `RELAY_MAX_SEND_BATCH`). */
+export const HTTPS_SEND_BATCH_MAX_COUNT = 32;
 const WSS_BUFFERED_HIGH_WATER = 256 * 1024;
 const textEncoder = new TextEncoder();
 
@@ -1087,7 +1089,7 @@ export class RelayClient {
         let batchBytes = 0;
 
         // Always fill from primary queue first.
-        while (this.primaryQueue.length > 0) {
+        while (this.primaryQueue.length > 0 && batchItems.length < HTTPS_SEND_BATCH_MAX_COUNT) {
           const item = this.primaryQueue[0];
           let resolved: { envelope: RelayEnvelope; wireBytes: number };
           try {
@@ -1104,7 +1106,7 @@ export class RelayClient {
         }
 
         // Only pull from file queue when primary queue is completely drained.
-        while (this.primaryQueue.length === 0 && this.fileQueue.length > 0 && this.fileInFlightBytes < this.fileInFlightCapBytes) {
+        while (this.primaryQueue.length === 0 && this.fileQueue.length > 0 && batchItems.length < HTTPS_SEND_BATCH_MAX_COUNT && this.fileInFlightBytes < this.fileInFlightCapBytes) {
           const item = this.fileQueue[0];
           let resolved: { envelope: RelayEnvelope; wireBytes: number };
           try {
@@ -1423,7 +1425,7 @@ export class RelayClient {
         rejected.push({ id: env.id, reason: 'oversized' });
         continue;
       }
-      if (batch.length > 0 && batchBytes + bytes > HTTPS_SEND_BATCH_MAX_BYTES) {
+      if (batch.length >= HTTPS_SEND_BATCH_MAX_COUNT || (batch.length > 0 && batchBytes + bytes > HTTPS_SEND_BATCH_MAX_BYTES)) {
         await flushBatch();
       }
       batch.push(env);

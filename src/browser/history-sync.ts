@@ -11,6 +11,7 @@
  *   preserved and surfaced as evidence rather than hidden; missing sequence numbers are exposed as O(N) ranges.
  */
 import type { AttachmentRef } from './files';
+import type { DirectOffer } from './direct';
 import { MAX_STORED_MESSAGES } from './history';
 import type { MessageVisibility, RoomStatus } from './protocol';
 import type { SignedRoster } from './relay-crypto';
@@ -84,12 +85,15 @@ export type HistoryMessageBody = {
   at: number;
   replyTo?: string;
   attachments?: AttachmentRef[];
+  /** Direct files offered (docs/flows/direct-files.md). */
+  offers?: DirectOffer[];
   visibility?: MessageVisibility;
   seq?: number;
   /** For `'members'` messages: newest `member.joinedAt` known to the author at send time (same clock as `member.joinedAt`). */
   audienceUntil?: number;
   threadId?: string;
   surface?: string;
+  topicTag?: string;
 };
 
 export type HistoryEntryPacket = {

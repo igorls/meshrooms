@@ -488,7 +488,7 @@ test('pair asks in every room with a proof of the browser\'s secret, and that se
   await expect(pair({ origin: 'https://rooms.example' })).rejects.toThrow('Unpair it first in the app.');
   expect(personStatus(home).pairedWith).toEqual({ name: 'Robin', origin: service.origin });
   // Paired rooms never choose where the person's next room is made.
-  expect(defaultRoomService(home, {})).toBe('https://meshrooms.wormdb.dev');
+  expect(defaultRoomService(home, {})).toBe('https://meshrooms.ai');
   // The rooms' public titles, for the app's window.
   expect(await roomTitles({ origin: service.origin, rooms: `${own},${elsewhere}` })).toEqual({ origin: service.origin, rooms: [{ roomId: own, title: 'Robin\'s room' }, { roomId: elsewhere, title: null }] });
 
@@ -729,7 +729,7 @@ test('create makes a room hosted by the person device, with the invite code the 
   // A retry of the same room (its answer lost) finds it made.
   expect(await create({ invite: code, roomId: made.roomId })).toMatchObject({ roomId: made.roomId, state: 'joined' });
   expect(defaultRoomService(home, {})).toBe(origin);
-  expect(defaultRoomService(join(home, 'nobody'), {})).toBe('https://meshrooms.wormdb.dev');
+  expect(defaultRoomService(join(home, 'nobody'), {})).toBe('https://meshrooms.ai');
   expect(defaultRoomService(home, { MESHROOMS_ROOM_SERVICE: 'https://rooms.example' })).toBe('https://rooms.example');
 });
 

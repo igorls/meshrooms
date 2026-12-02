@@ -39,6 +39,15 @@ export class ShellPage {
     return this.mobileRoomsBar().getByRole('link', { name: /^(Devices|Dispositivos)$/ });
   }
 
+  /** Create a room in the rail (wide) or at the end of the phone's rooms bar. */
+  createRoomButton(): Locator {
+    return this.page.locator('[data-create-room]:visible');
+  }
+
+  createRoomDialog(): Locator {
+    return this.page.locator('dialog[mrDialog]').filter({ has: this.page.locator('mr-create-room-dialog') });
+  }
+
   selfCard(): Locator {
     return this.page.locator('mr-self-card');
   }

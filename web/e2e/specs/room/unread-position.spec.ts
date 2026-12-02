@@ -179,4 +179,51 @@ test.describe('M2 detached new-messages pill & unread divider position @F10 @F11
 
     await guards.assertClean();
   });
+
+  // Coming back to a long room: the newest page overlaps what is loaded, so it lands as rows appended at the end. The
+  // pill must get there at once; a smooth follow across that gap restarted on every measured row and crawled for
+  // seconds without reaching the bottom.
+  test('the new-messages pill reaches the latest message at once across a long gap', async ({ page, coordinator }) => {
+    test.setTimeout(120_000);
+    const guards = await attachGuards(page, coordinator.origin);
+    const scripted = await createHostRoom(coordinator.origin, 'Long Room');
+    const lobby = new LobbyPage(page);
+    const room = new RoomPageObject(page);
+    const transcript = new TranscriptPage(page);
+
+    await page.goto(scripted.roomUrl);
+    await lobby.requestJoin('Ada');
+    await scripted.admitPending();
+    await expect(room.title()).toHaveText('Long Room', { timeout: 15_000 });
+    await seedRoomHistory(page, { roomId: scripted.roomId, roomTitle: 'Long Room', count: 1400, mixedHeights: true, markReadLast: false, memberId: 'other-member-id' });
+    await page.reload();
+    await expect(transcript.scroller()).toBeVisible({ timeout: 20_000 });
+
+    const pill = transcript.newMessagesPill();
+    const readBackUntilPill = async () => {
+      await expect
+        .poll(async () => {
+          await transcript.scroller().evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));
+          return pill.isVisible();
+        }, { timeout: 60_000, intervals: [250] })
+        .toBe(true);
+    };
+    const fromBottom = () => transcript.scroller().evaluate(el => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+
+    // Catch up once, then read back just far enough that the window drops its newest page.
+    await readBackUntilPill();
+    await pill.click();
+    await expect(pill).toBeHidden({ timeout: 10_000 });
+    await readBackUntilPill();
+    await transcript.scroller().evaluate(el => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }));
+    await expect(pill).toContainText(/new messages/);
+
+    await pill.click();
+    await expect.poll(fromBottom, { timeout: 1_000, intervals: [50] }).toBeLessThanOrEqual(4);
+    await page.waitForTimeout(500);
+    expect(await fromBottom()).toBeLessThanOrEqual(4);
+    await expect(pill).toBeHidden();
+
+    await guards.assertClean();
+  });
 });

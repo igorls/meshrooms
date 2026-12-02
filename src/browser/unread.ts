@@ -12,7 +12,8 @@ export type UnreadBody = { id: string; memberId: string; text: string; replyTo?:
 export type Waiting = { id: string; name: string; kind: 'person' | 'companion' | 'agent' };
 /** A room's badge: unread messages, how many are for this person and, in rooms they host, who is waiting to join. */
 export type UnreadCount = { unread: number; mentions: number; waiting?: Waiting[] };
-const MAX_WAITING = 16, MAX_NAME = 80, MAX_REQUEST_ID = 64;
+export const MAX_WAITING = 32;
+const MAX_NAME = 80, MAX_REQUEST_ID = 64;
 /** Room ids as room links carry them. */
 const ROOM_ID = /^[a-f0-9-]{36}$/;
 /**

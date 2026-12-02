@@ -1,0 +1,60 @@
+@let t = text().topics;
+@if (showChips()) {
+  <div class="mr-topic-bar__chips">
+    <mr-chip-strip [label]="t.chipsLabel">
+      <ul class="mr-topic-bar__chip-list">
+        <li>
+          <button
+            type="button"
+            class="mr-topic-bar__chip mr-focus-ring"
+            [class.is-active]="active() === null"
+            [attr.aria-pressed]="active() === null"
+            (click)="store.setActiveTopic(null)"
+          >
+            {{ t.all }}
+          </button>
+        </li>
+        @for (chip of chips(); track chip.path) {
+          <li>
+            <button
+              type="button"
+              class="mr-topic-bar__chip mr-focus-ring"
+              [class.is-active]="chip.active"
+              [attr.aria-pressed]="chip.active"
+              (click)="store.toggleTopic(chip.path)"
+            >
+              <span dir="auto">{{ chip.label }}</span>
+              @if (chip.unread > 0) {
+                <span class="mr-topic-bar__chip-dot" aria-hidden="true"></span>
+              }
+            </button>
+          </li>
+        }
+      </ul>
+    </mr-chip-strip>
+  </div>
+}
+
+@if (active(); as path) {
+  <section class="mr-topic-bar" [attr.aria-label]="t.barLabel">
+    <svg mrIcon name="hash" [size]="15" class="mr-topic-bar__glyph" />
+    <p class="mr-topic-bar__line">
+      <span class="mr-topic-bar__showing">{{ t.showing }}</span>
+      <mr-topic-badge [path]="path" [interactive]="false" />
+      <span class="mr-topic-bar__count mr-tabular">{{ items() }}</span>
+      <span class="mr-topic-bar__note">{{ t.barNote }}</span>
+    </p>
+    <button
+      mrButton
+      variant="text"
+      size="compact"
+      type="button"
+      class="mr-topic-bar__clear"
+      [attr.aria-label]="t.showAll"
+      (click)="store.setActiveTopic(null)"
+    >
+      <svg mrIcon name="close" [size]="14" />
+      <span>{{ t.showAll }}</span>
+    </button>
+  </section>
+}

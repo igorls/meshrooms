@@ -9,7 +9,7 @@ import { domainError } from './errors';
  */
 export type AttachmentRef = { id: string; name: string; type: string; size: number; sha256: string; width?: number; height?: number };
 export type FilePacket =
-  | { kind: 'files'; roomId: string; version: 1 }
+  | { kind: 'files'; roomId: string; version: 1; direct?: 1 }
   | { kind: 'file-want'; roomId: string; sha256: string; offset: number }
   | { kind: 'file-chunk'; roomId: string; sha256: string; offset: number; data: string }
   | { kind: 'file-done'; roomId: string; sha256: string; size: number }
@@ -162,6 +162,8 @@ type Options = {
   /** Connected, admitted devices. */
   peers: () => string[];
   changed?: () => void; now?: () => number;
+  /** Says in the hello that this device takes direct files (docs/flows/direct-files.md), and hears others say it. */
+  direct?: { hello: (peer: string, direct: boolean) => void };
   /** Global in-flight RAM cap across all partial and verifying downloads (defaults to MAX_INFLIGHT_BYTES). */
   maxInflightBytes?: number;
 };
@@ -212,7 +214,7 @@ export class FileTransfers {
     try { channel.send(JSON.stringify(packet)); return true; } catch { return false; }
   }
   /** Announce support on a new channel; only announced peers are asked for files. */
-  opened(peer: string) { if (this.send(peer, { kind: 'files', roomId: this.o.roomId, version: 1 })) this.announced.add(peer); }
+  opened(peer: string) { if (this.send(peer, { kind: 'files', roomId: this.o.roomId, version: 1, ...(this.o.direct ? { direct: 1 as const } : {}) })) this.announced.add(peer); }
   closed(peer: string) {
     this.capable.delete(peer); this.announced.delete(peer);
     for (const [key, upload] of this.uploads) if (key.startsWith(`${peer}:`)) { upload.cancelled = true; upload.wake?.(); }
@@ -256,6 +258,7 @@ export class FileTransfers {
     if (p.kind === 'files') {
       // Answer if this side never announced (its open event can precede the handler on a channel the peer created).
       this.capable.add(peer); if (!this.announced.has(peer)) this.opened(peer);
+      this.o.direct?.hello(peer, p.direct === 1);
       for (const item of this.incoming.values()) item.tried.delete(peer);
       this.pump(); return true;
     }

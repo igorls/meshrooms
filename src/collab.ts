@@ -29,14 +29,21 @@ export type Claim = { messageId: string; memberId: string; at: number; until: nu
 /** How long a claim holds before its agent answers or claims again: long enough for real work, short enough to recover. */
 export const CLAIM_TTL_MS = 10 * 60_000;
 
-export type TaskStatus = 'todo' | 'doing' | 'done';
-export const TASK_STATUSES: TaskStatus[] = ['todo', 'doing', 'done'];
+/**
+ * A task's stage on the board. `review` is finished work waiting on a reviewer: it goes back to `doing` when changes
+ * are asked for and on to `done` once accepted. Browser rooms carry it on the wire as `doing` plus a review mark
+ * (src/browser/board.ts), so devices that predate it still read such a task as in progress.
+ */
+export type TaskStatus = 'todo' | 'doing' | 'review' | 'done';
+export const TASK_STATUSES: TaskStatus[] = ['todo', 'doing', 'review', 'done'];
 export type Task = {
   id: string;
   title: string;
   notes: string;
   /** A linked GitHub issue or pull request (browser rooms). */
   issue?: string;
+  /** Optional nested topic tag (`a/b/c`, up to 3 levels deep). */
+  topicTag?: string;
   status: TaskStatus;
   assigneeId?: string;
   /** Who set the current assignee, and the board revision at which it happened. */
@@ -47,6 +54,8 @@ export type Task = {
    * notes or link leave this as it is, so they don't read as finishing it again.
    */
   finished?: { by: string; at: string; revision: number };
+  /** For a task in review: who handed it in, when, and the revision that did, read the same way as `finished`. */
+  submitted?: { by: string; at: string; revision: number };
   createdBy: string;
   updatedBy: string;
   updatedAt: string;
@@ -70,13 +79,14 @@ const PROSE_CACHE_LIMIT = 6000, PROSE_CACHE_CHARS = 4_000_000;
 let proseCacheChars = 0;
 
 /**
- * The text a reader sees outside code, from the room's own renderer (`parseMarkdown`), so a mention counts exactly when
- * it shows as text: an `@Name` in a pasted log, command or snippet is quoted, not addressed. Code becomes a space, so
- * the words around it stay apart, and so do emphasis and links, whose markers stood where a name could start. Text with
- * no backtick or tilde fence can hold no code and is returned as it is.
+ * The text a reader sees outside code and blockquotes, from the room's own renderer (`parseMarkdown`), so a mention
+ * counts only when written directly as prose: an `@Name` or `@agents` in a pasted log, command, snippet, or Markdown
+ * quote (`> ...`) is quoted, not addressed. Code becomes a space, so the words around it stay apart, and so do
+ * emphasis and links, whose markers stood where a name could start. Text with no backtick, tilde fence, or `>` can
+ * hold no code or blockquote and is returned as it is.
  */
 export function proseText(text: string): string {
-  if (!text.includes('`') && !text.includes('~~~')) return text;
+  if (!text.includes('`') && !text.includes('~~~') && !text.includes('>')) return text;
   const cached = proseCache.get(text);
   if (cached !== undefined) return cached;
   const out: string[] = [];
@@ -92,7 +102,7 @@ export function proseText(text: string): string {
     for (const block of list) {
       if (block.type === 'paragraph' || block.type === 'heading') inline(block.children);
       else if (block.type === 'list') block.items.forEach(item => { blocks(item); out.push('\n'); });
-      else if (block.type === 'quote') blocks(block.children);
+      else if (block.type === 'quote') continue;
       else if (block.type === 'table') [block.header, ...block.rows].forEach(row => row.forEach(cell => { inline(cell); out.push('\n'); }));
       out.push('\n');
     }
@@ -111,8 +121,8 @@ export function proseText(text: string): string {
 
 /**
  * Participants addressed by `@Name` in text, matched case-insensitively against the room roster. Longer names win, so
- * `@Codex CLI` does not also count as `@Codex` when both exist. Mentions inside code don't count. `broadcast: false`
- * leaves out the agents `@agents` names, keeping only those named one by one.
+ * `@Codex CLI` does not also count as `@Codex` when both exist. Mentions inside code or blockquotes don't count.
+ * `broadcast: false` leaves out the agents `@agents` names, keeping only those named one by one.
  */
 export function mentionedIds(text: string, participants: Pick<Participant, 'id' | 'name' | 'role'>[], options: { broadcast?: boolean } = {}): string[] {
   if (!text.includes('@')) return [];
@@ -471,7 +481,7 @@ export function matchesTaskFilter(task: Task, filter: TaskFilter, viewerId?: str
 }
 /** Tasks by status in board order, except finished work: newest first, since boards show only the latest of it. */
 export function groupTasks(tasks: Task[], filter: TaskFilter = 'all', viewerId?: string): Record<TaskStatus, Task[]> {
-  const groups: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] };
+  const groups: Record<TaskStatus, Task[]> = { todo: [], doing: [], review: [], done: [] };
   for (const task of tasks) if (matchesTaskFilter(task, filter, viewerId)) groups[task.status].push(task);
   groups.done.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return groups;

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -10,15 +11,23 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import type { RoomVfsApi, VfsDiffResult, VfsHistoryEntry } from '../../../data-plane/protocol.model';
+import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
+import { HistoryRail } from '../../../ui/history-rail/history-rail';
 import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
+import { LayoutState } from '../../../platform/layout-state';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { PaneCopy } from '../side-pane/shared/shared';
 import type { OpenDocument } from './documents-panel';
 import { vfsCode, vfsProblem } from './documents-errors';
+import { DocumentDiff } from './document-diff';
+import { docPathParts } from './documents-path';
+import { DocWriter, type Caret, type WriterMode } from './doc-writer';
+import { isMarkdownPath } from './markdown-commands';
 
 /** What is open: the head as last read (or nothing yet for a new document), and the person's draft of it. */
 type Loaded = {
@@ -40,7 +49,9 @@ type Loaded = {
  */
 @Component({
   selector: 'mr-document-editor',
-  imports: [Button, Icon, Notice, TimeAgo],
+  imports: [Avatar, Button, DocumentDiff, DocWriter, HistoryRail, Icon, NgTemplateOutlet, Notice, TimeAgo],
+  // Escape in the wide sheet brings it back to the panel: the panel around it must not hear it and close too.
+  host: { '(keydown.escape)': 'wide() && $event.stopPropagation()' },
   templateUrl: './document-editor.html',
   styleUrl: './document-editor.css',
 })
@@ -48,12 +59,14 @@ export class DocumentEditor {
   private readonly paneCopy = inject(PaneCopy);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly layout = inject(LayoutState);
   protected readonly t = this.paneCopy.text;
 
   readonly roomId = input.required<string>();
   readonly vfs = input.required<RoomVfsApi | null>();
   readonly doc = input.required<OpenDocument>();
   readonly nameOf = input.required<(memberId: string) => string>();
+  readonly memberOf = input.required<(memberId: string) => MemberView>();
 
   /** Leaving the document (the person confirmed losing a draft, if there was one); its node id, once it has one. */
   readonly back = output<string | null>();
@@ -71,12 +84,27 @@ export class DocumentEditor {
   protected readonly historyOpen = signal(false);
   protected readonly history = signal<readonly VfsHistoryEntry[]>([]);
   protected readonly comparing = signal<{ readonly entry: VfsHistoryEntry; readonly diff: VfsDiffResult } | null>(null);
+  /** Open over the room instead of in the panel; how the text shows (kept from one document to the next). */
+  protected readonly wide = signal(false);
+  protected readonly mode = signal<WriterMode>('write');
+  /** Where the caret was, so it stays put while the document moves between the panel and wide. */
+  protected caret: Caret | null = null;
+  protected readonly canWiden = computed(() => !this.layout.viewportCompact());
+  protected readonly markdown = computed(() => isMarkdownPath(this.loaded()?.path ?? ''));
+
+  private readonly writer = viewChild(DocWriter);
+  private readonly sheet = viewChild<ElementRef<HTMLDialogElement>>('sheet');
 
   protected readonly dirty = computed(() => {
     const loaded = this.loaded();
     return !!loaded && this.draft() !== loaded.text;
   });
   protected readonly isNew = computed(() => this.loaded()?.nodeId === null);
+  protected readonly parts = computed(() => docPathParts(this.loaded()?.path ?? ''));
+  /** Where the text stands, for the chip beside Save. */
+  protected readonly status = computed<'new' | 'dirty' | 'saved' | 'idle'>(() =>
+    this.isNew() ? 'new' : this.dirty() ? 'dirty' : this.savedOnce() ? 'saved' : 'idle'
+  );
   /** The document's edits: deletes and restores are tree commits, which keep the text and its revision. */
   protected readonly edits = computed(() => this.history().filter(entry => entry.scope === 'doc'));
 
@@ -86,6 +114,18 @@ export class DocumentEditor {
   private changedDuringSave: string | null = null;
 
   constructor() {
+    // Wide is a modal sheet over the room: the page shows in the top layer, and Escape brings it back to the panel.
+    effect(() => {
+      const sheet = this.sheet()?.nativeElement;
+      if (!sheet || sheet.open) return;
+      // `showModal` puts it in the top layer; where a DOM has no dialogs (tests), it still shows.
+      if (typeof sheet.showModal === 'function') sheet.showModal();
+      else sheet.setAttribute('open', '');
+    });
+    // A phone has no room for wide: it goes back to the panel, which is the screen there.
+    effect(() => {
+      if (!this.canWiden()) untracked(() => { this.wide.set(false); });
+    });
     effect(() => {
       const doc = this.doc();
       untracked(() => { void this.load(doc); });
@@ -113,6 +153,7 @@ export class DocumentEditor {
     this.confirmLeave.set(false);
     this.comparing.set(null);
     this.historyOpen.set(false);
+    this.caret = null;
     if ('newPath' in doc) {
       this.loaded.set({ nodeId: null, path: doc.newPath, rev: null, text: '', deleted: false, large: false });
       this.draft.set('');
@@ -162,10 +203,23 @@ export class DocumentEditor {
     await this.read(nodeId, 'replace');
   }
 
-  protected onInput(event: Event): void {
-    this.draft.set((event.target as HTMLTextAreaElement).value);
+  protected onEdited(text: string): void {
+    this.draft.set(text);
     this.savedOnce.set(false);
     this.confirmLeave.set(false);
+  }
+
+  /** Ctrl+S or ⌘S: saves when there's something to save. */
+  protected saveShortcut(): void {
+    if (this.loaded()?.deleted || this.saving() || (!this.dirty() && !this.isNew())) return;
+    void this.save();
+  }
+
+  /** Between the panel and wide: the page is drawn again in its new place, with the caret where it was. */
+  protected setWide(wide: boolean): void {
+    if (wide === this.wide()) return;
+    this.caret ??= { start: 0, end: 0 };
+    this.wide.set(wide);
   }
 
   /** Saves the draft over the revision it was edited from; `over` saves over whatever is there now. */
@@ -299,7 +353,7 @@ export class DocumentEditor {
   /** The text, once it shows: opening a document puts the person in it. */
   private focusText(): void {
     afterNextRender(() => {
-      this.host.nativeElement.querySelector<HTMLTextAreaElement>('[data-documents-text]')?.focus({ preventScroll: true });
+      this.writer()?.focus();
     }, { injector: this.injector });
   }
 }

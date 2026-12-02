@@ -22,6 +22,18 @@
     (toTask)="toTask.emit()"
   ></article>
 
+  @if (item.topicTag; as tag) {
+    <p class="mr-decision-detail__topic">
+      <span>{{ tw.facts.topic }}</span>
+      <mr-topic-badge
+        [path]="tag"
+        [active]="topics?.activeTopic() === tag"
+        [interactive]="!!topics"
+        (pick)="topics?.toggleTopic($event)"
+      />
+    </p>
+  }
+
   @if (madeTask(); as made) {
     <p class="mr-decision-detail__made">
       <span>{{ tw.becameTheTask }}</span>

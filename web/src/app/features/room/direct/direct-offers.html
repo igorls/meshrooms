@@ -1,0 +1,58 @@
+@let d = text().direct;
+<input #sharePicker type="file" hidden (change)="onSharePicked($event)" />
+@for (card of cards(); track card.offer.id) {
+  <article class="mr-direct-offer" [class]="'is-' + card.tone" [attr.aria-label]="card.label">
+    <span class="mr-direct-offer__tile" aria-hidden="true">
+      @if (card.tone === 'done') {
+        <svg class="mr-direct-offer__done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      } @else if (card.kind) {
+        <span class="mr-direct-offer__kind">{{ card.kind }}</span>
+      } @else {
+        <svg mrIcon name="file" [size]="18" />
+      }
+    </span>
+
+    <div class="mr-direct-offer__main">
+      <p class="mr-direct-offer__head">
+        <strong class="mr-direct-offer__name" dir="auto" [attr.title]="card.offer.name">{{ card.offer.name }}</strong>
+        <span class="mr-direct-offer__size mr-tabular">{{ card.size }}</span>
+        <span class="mr-direct-offer__badge">
+          <svg class="mr-direct-offer__link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="5" cy="12" r="2.5" />
+            <circle cx="19" cy="12" r="2.5" />
+            <path class="mr-direct-offer__flow" d="M8 12h8" />
+          </svg>
+          <span>{{ d.badge }}</span>
+        </span>
+      </p>
+      @if (card.progress !== null) {
+        <progress
+          class="mr-direct-offer__bar"
+          max="100"
+          [value]="card.progress"
+          [attr.aria-label]="copy.format(d.progressLabel, { name: card.offer.name })"
+        ></progress>
+      }
+      <p class="mr-direct-offer__status mr-tabular" role="status">{{ card.status }}</p>
+    </div>
+
+    @if (card.actions.length > 0) {
+      <div class="mr-direct-offer__actions">
+        @for (action of card.actions; track action.act) {
+          <button
+            mrButton
+            type="button"
+            size="compact"
+            [variant]="action.primary ? 'primary' : 'secondary'"
+            (click)="act(card, action.act)"
+          >
+            <svg mrIcon [name]="action.icon" [size]="16" />
+            <span>{{ action.label }}</span>
+          </button>
+        }
+      </div>
+    }
+  </article>
+}

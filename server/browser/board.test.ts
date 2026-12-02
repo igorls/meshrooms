@@ -301,3 +301,90 @@ test('a removal signed by someone else cannot make another member\'s removal for
   expect(compacted.some(b => b.id === byAlex.id)).toBe(true);
   expect(foldBoard([...compacted, created]).some(t => t.title === 'Removed by Alex')).toBe(false);
 });
+
+test('Review travels as doing plus a mark, folds as review, and any other mark is ignored, not refused', () => {
+  const create = op(alex, { title: 'Ship the editor', assigneeId: codex }, undefined, { at: 1000 });
+  const working = op(codex, { status: 'doing' }, foldBoard([create])[0], { at: 2000 });
+  const handedIn = op(codex, { status: 'review' }, foldBoard([create, working])[0], { at: 3000 });
+  // On the wire: a status every device knows, and the mark.
+  expect(handedIn).toMatchObject({ status: 'doing', review: true });
+  expect(validTaskBody(handedIn, roomId)).toBe(true);
+  expect(foldBoard([create, working, handedIn])[0]).toMatchObject({ status: 'review', revision: 3, submitted: { by: codex, revision: 3 } });
+  // A mark on another status, or one that isn't `true`, is accepted (as a device without Review accepts it) and means
+  // nothing, so every device keeps the same operations and folds the same board.
+  for (const odd of [{ status: 'done' }, { status: 'todo' }, { review: false }, { review: 'yes' }] as Partial<TaskBody>[]) {
+    expect(validTaskBody({ ...handedIn, ...odd }, roomId)).toBe(true);
+    expect(foldBoard([create, working, { ...handedIn, ...odd }])[0].status).toBe(odd.status ?? 'doing');
+  }
+  // A review status never travels as such.
+  expect(validTaskBody({ ...handedIn, status: 'review' as never, review: undefined }, roomId)).toBe(false);
+  // Edits while in review keep who handed it in; handing it in again later starts a new record.
+  const commented = op(alex, { notes: 'looking now' }, foldBoard([create, working, handedIn])[0], { at: 3500 });
+  expect(foldBoard([create, working, handedIn, commented])[0].submitted).toEqual({ by: codex, at: new Date(3000).toISOString(), revision: 3 });
+  expect(foldBoard([create, working])[0].submitted).toBeUndefined();
+  // Accepted, it is done (and finished from there); changes asked for, it goes back to doing without the mark.
+  const accepted = op(sam, { status: 'done' }, foldBoard([create, working, handedIn])[0], { at: 4000 });
+  expect(accepted.review).toBeUndefined();
+  expect(foldBoard([create, working, handedIn, accepted])[0]).toMatchObject({ status: 'done', finished: { by: sam, revision: 4 } });
+  const sentBack = op(sam, { status: 'doing' }, foldBoard([create, working, handedIn])[0], { at: 4000 });
+  expect(sentBack.review).toBeUndefined();
+  expect(foldBoard([create, working, handedIn, sentBack])[0].status).toBe('doing');
+  // Other edits keep a task in Review.
+  const noted = op(alex, { notes: 'PR #255' }, foldBoard([create, working, handedIn])[0], { at: 4000 });
+  expect(noted).toMatchObject({ status: 'doing', review: true });
+});
+
+test('a device that predates Review sees an in-progress task, and its edit brings the task back to Doing', () => {
+  const create = op(alex, { title: 'Ship the editor' }, undefined, { at: 1000 });
+  const handedIn = op(codex, { status: 'review' }, foldBoard([create])[0], { at: 2000 });
+  // What an old device folds: the same operations, with the mark it doesn't know left out of its view.
+  const { review: _, ...seenByOld } = handedIn;
+  expect(foldBoard([create, seenByOld as TaskBody])[0].status).toBe('doing');
+  // An old device's edit is built from its view of the task, so it carries no mark.
+  const oldEdit = { ...op(sam, { notes: 'looks good' }, { ...foldBoard([create, handedIn])[0], status: 'doing' }, { at: 3000 }) };
+  expect(oldEdit.review).toBeUndefined();
+  expect(foldBoard([create, handedIn, oldEdit])[0].status).toBe('doing');
+});
+
+test('the timeline reports moves into and out of Review', () => {
+  const create = op(alex, { title: 'Ship the editor' }, undefined, { at: 1000 });
+  const working = op(codex, { status: 'doing' }, foldBoard([create])[0], { at: 200_000 });
+  const handedIn = op(codex, { status: 'review' }, foldBoard([create, working])[0], { at: 400_000 });
+  const accepted = op(sam, { status: 'done' }, foldBoard([create, working, handedIn])[0], { at: 600_000 });
+  const statuses = taskTimeline([create, working, handedIn, accepted]).map(line => line.status ?? (line.created ? 'created' : undefined));
+  expect(statuses).toEqual(['created', 'doing', 'review', 'done']);
+});
+
+test('PB-09: 25-member room at full per-member removal share still leaves headroom for live tasks under MAX_TASK_OPS', async () => {
+  const { COMPACT_AT, MAX_REMOVALS_PER_MEMBER, MAX_TASK_OPS } = await import('../../src/browser/board');
+  const members = Array.from({ length: 25 }, () => crypto.randomUUID());
+  const packets: { body: TaskBody; signature: string }[] = [];
+  let t = 1000;
+  for (const member of members) {
+    for (let i = 0; i < MAX_REMOVALS_PER_MEMBER + 5; i++) {
+      const created = op(member, { title: `Removed ${i}` }, undefined, { at: t++ });
+      const removed = { ...taskBody({ roomId, deviceId: device, memberId: member, current: foldBoard([created])[0], change: {}, removed: true }), at: t++ };
+      packets.push({ body: created, signature: 's' }, { body: removed, signature: 's' });
+    }
+    for (let i = 0; i < 20; i++) {
+      packets.push({ body: op(member, { title: `Live ${i}` }, undefined, { at: t++ }), signature: 's' });
+    }
+  }
+  const compacted = compactBoard(packets);
+  // 25 * 100 removals + 25 * 20 live = 3000 ops, comfortably below MAX_TASK_OPS (5000).
+  expect(compacted).toHaveLength(25 * MAX_REMOVALS_PER_MEMBER + 25 * 20);
+  expect(compacted.length).toBeLessThan(MAX_TASK_OPS);
+  expect(COMPACT_AT).toBeLessThan(2000); // stays strictly below 0.2.0-beta.18's 2000-op cap
+  expect(COMPACT_AT).toBeLessThan(MAX_TASK_OPS);
+  expect(foldBoard(compacted.map(p => p.body))).toHaveLength(25 * 20);
+
+  // Building and compacting at COMPACT_AT stays strictly under 0.2.0-beta.18's 2000-op cap.
+  let rolling: { body: TaskBody; signature: string }[] = [];
+  for (let i = 0; i < 1500; i++) {
+    const created = op(alex, { title: `Churn ${i}` }, undefined, { at: t++ });
+    const removed = { ...taskBody({ roomId, deviceId: device, memberId: alex, current: foldBoard([created])[0], change: {}, removed: true }), at: t++ };
+    rolling.push({ body: created, signature: 's' }, { body: removed, signature: 's' });
+    if (rolling.length > COMPACT_AT) rolling = compactBoard(rolling);
+    expect(rolling.length).toBeLessThan(2000);
+  }
+});

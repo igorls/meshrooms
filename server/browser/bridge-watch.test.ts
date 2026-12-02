@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { taskBody } from '../../src/browser/board';
 import { openDecision } from '../../src/browser/decisions';
-import { BrowserAgent, CLAIM_NOTE, claimBrowser, listenRemembering, noteDropped, outboxProblem, peekWork, queuedMaySpeak, sendBrowser, takeDropped } from '../browser-agent';
+import { BrowserAgent, CLAIM_NOTE, claimBrowser, listenRemembering, noteDropped, outboxProblem, peekWork, queuedMaySpeak, sendBrowser, takeDropped, validMessageWork } from '../browser-agent';
 import { claimIssueTask, releaseIssueTask } from '../github-issues';
 import { agentCli, answeredItems, cwdExposes, envProject, insideDir, iso, newerThreadWarning, ourProcess, runnerOwner, startFromNow, wakeGuard, ALIVE_WITHIN_MS, START_SETTLE_MS } from '../agent-cli';
 import {
@@ -972,6 +972,16 @@ test('the runner checks a queued item again, whoever wrote the outbox: ids, the 
   expect(outboxProblem(r.agent, wren, good)).toBeUndefined();
   expect(outboxProblem(r.agent, wren, { ...good, id: '../../elsewhere/x' })).toContain('not a UUID');
   expect(outboxProblem(r.agent, wren, { ...good, replyTo: 'x/y' })).toContain('reply target');
+  // A topic is signed with the message, so one no browser would accept is never signed.
+  expect(outboxProblem(r.agent, wren, { ...good, topicTag: 'design/onboarding' })).toBeUndefined();
+  for (const topicTag of ['Design', 'a/b/c/d', '__proto__', '', 7]) expect(outboxProblem(r.agent, wren, { ...good, topicTag })).toContain('topic');
+  // What arrives is held to the same rule, with the work thread and surface beside it.
+  const id = crypto.randomUUID();
+  expect(validMessageWork({ id })).toBe(true);
+  expect(validMessageWork({ id, topicTag: 'design/onboarding', threadId: `message:${crypto.randomUUID()}` })).toBe(true);
+  for (const topicTag of ['Design', 'a/b/c/d', '__proto__', '', 7, null]) expect(validMessageWork({ id, topicTag })).toBe(false);
+  expect(validMessageWork({ id, threadId: `message:${id}` })).toBe(false);
+  expect(validMessageWork({ id, surface: 'review' })).toBe(false);
   expect(outboxProblem(r.agent, wren, { id: crypto.randomUUID(), text: 'Unprompted' })).toContain('addressed');
   expect(outboxProblem(r.agent, wren, { ...good, text: 'x'.repeat(4001) })).toContain('4,000');
   expect(outboxProblem(r.agent, wren, { ...good, text: '  ' })).toContain('empty');

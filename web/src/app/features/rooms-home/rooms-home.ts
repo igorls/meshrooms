@@ -1,4 +1,5 @@
-import { ElementRef, Component, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { ElementRef, Component, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { TranslationService } from '@angular-translation-service/core';
 import { parsePhoneFragment, type PhoneLink } from '@domain/browser/phone-pairing';
 import { DeferError } from '../../boot/defer-error';
@@ -6,6 +7,7 @@ import { ENTRY_CONTEXT } from '../../boot/entry-context';
 import { LoadFailure } from '../../boot/load-failure';
 import { TabTitle } from '../../boot/tab-title';
 import { DATA_PLANE } from '../../data-plane/data-plane';
+import { Frames } from '../../platform/frames';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { PrefsStore } from '../../state/prefs/prefs-store';
@@ -13,11 +15,13 @@ import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { DialogService } from '../../ui/dialog/dialog';
 import { Disclosure } from '../../ui/disclosure/disclosure';
+import { Icon } from '../../ui/icon/icon';
 import { RichText } from '../../ui/rich-text/rich-text';
+import { CreateRoom } from '../create-room/create-room';
 import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
 import { PhoneCodeEntry, PhoneLanding } from '../phone/phone';
-import { LocalePicker, RoomsShell, ThemePicker } from '../shell/shell';
-import { CreateRoom } from './create-room';
+import { LocalePicker, RoomsShell, ThemePicker, roomTone } from '../shell/shell';
+import { HomeMesh } from './home-mesh';
 import { RecentRooms } from './recent-rooms';
 
 export { RecentRooms } from './recent-rooms';
@@ -31,7 +35,10 @@ function parseIncomingPhone(raw: string | null | undefined): PhoneLink | 'invali
 @Component({
   selector: 'mr-rooms-home',
   imports: [
+    NgTemplateOutlet,
     Button,
+    Icon,
+    HomeMesh,
     DeferError,
     Disclosure,
     RichText,
@@ -57,6 +64,7 @@ export class RoomsHome {
   protected readonly rooms = inject(RoomsStore);
   protected readonly prefs = inject(PrefsStore);
   private readonly dialogs = inject(DialogService);
+  private readonly frames = inject(Frames);
 
   protected readonly text = this.copy.select('home');
   protected readonly common = this.copy.select('common');
@@ -64,6 +72,22 @@ export class RoomsHome {
   protected readonly pairingReady = signal(false);
 
   private readonly desktopSection = viewChild<ElementRef<HTMLElement>>('desktopSection');
+  private readonly createDetails = viewChild<ElementRef<HTMLDetailsElement>>('createDetails');
+
+  /** The room under the pointer or the keyboard focus in the list: the map lights it, and the masthead takes its tone. */
+  protected readonly hotRoom = signal<string | null>(null);
+  protected readonly hotTone = computed(() => {
+    const id = this.hotRoom();
+    return id === null ? null : roomTone(id);
+  });
+
+  protected readonly createOpen = signal(false);
+  /** The room name as it is typed, so the map can seat the room before it exists. */
+  protected readonly draftTitle = signal('');
+  /** The map draws a seat for the room being created whenever its form is on the page. */
+  protected readonly seatShown = computed(
+    () => this.createOpen() || !(this.isLocal && this.rooms.recent().length > 0)
+  );
 
   protected readonly inviteRequired = signal(false);
   protected readonly roomService = signal<string | undefined>(undefined);
@@ -127,6 +151,28 @@ export class RoomsHome {
     }
 
     void this.boot();
+
+    // Opening the form puts the caret in its first empty field.
+    let wasOpen = false;
+    effect(() => {
+      const open = this.createOpen();
+      const details = this.createDetails()?.nativeElement;
+      if (open && !wasOpen && details) {
+        untracked(() => {
+          // The form only takes focus once it has started to show, which is a frame or two after it opens.
+          let tries = 0;
+          const focusField = (): void => {
+            const fields = Array.from(details.querySelectorAll<HTMLInputElement>('input'));
+            const field = fields.find(candidate => !candidate.value) ?? fields.at(0);
+            if (!field || !details.open) return;
+            field.focus({ preventScroll: true });
+            if (details.ownerDocument.activeElement !== field && ++tries < 12) this.frames.next(focusField);
+          };
+          this.frames.next(focusField);
+        });
+      }
+      wasOpen = open;
+    });
 
     afterNextRender(() => {
       if (this.entry?.desktopAppHash) {

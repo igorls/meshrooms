@@ -1,0 +1,68 @@
+/* A comparison: what changed from that version to now, line by line. */
+:host {
+  display: grid;
+  gap: var(--space-3);
+  animation: mr-document-diff-in var(--dur-base) var(--ease-out) both;
+}
+
+.mr-document-diff__head {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+  font-size: var(--text-meta);
+  color: var(--color-text-secondary);
+}
+
+.mr-document-diff__counts {
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.mr-document-diff__counts.is-same {
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+.mr-document-diff__hunk {
+  margin: 0;
+  padding-block: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  overflow-x: auto;
+  font-family: var(--font-mono-code);
+  font-size: var(--text-meta);
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.mr-document-diff__hunk > span {
+  display: block;
+  inline-size: max-content;
+  min-inline-size: 100%;
+  padding-inline: var(--space-4);
+  border-inline-start: 3px solid transparent;
+}
+
+.mr-document-diff__hunk .is-add {
+  border-inline-start-color: var(--color-online);
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.mr-document-diff__hunk .is-del {
+  border-inline-start-color: var(--color-error-text);
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+.mr-document-diff__hunk .is-context {
+  color: var(--color-text-muted);
+}
+
+@keyframes mr-document-diff-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-1));
+  }
+}

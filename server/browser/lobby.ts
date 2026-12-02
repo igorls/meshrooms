@@ -27,7 +27,9 @@ export const CLAIM_KEEP_MS = 24 * 3_600_000;
 const INVITE_TTL = 900_000, INVITES_PER_PERSON = 4;
 /** Agents one person may operate in one room, by default (LobbyOptions.agentsPerOperator, MESHROOMS_AGENTS_PER_OPERATOR). */
 export const AGENTS_PER_OPERATOR = 8;
-/** Devices one member may hold in a room, under the room's 16: one person can't fill the room with devices of their own. */
+/** Total admitted devices a room may hold at once (sized for ~25-member rooms with companions and agents). */
+export const MAX_ROOM_DEVICES = 48;
+/** Devices one member may hold in a room, under MAX_ROOM_DEVICES: one person can't fill the room with devices of their own. */
 export const DEVICES_PER_MEMBER = 4;
 /** Device codes a device may get wrong in a room per window before `link` answers 429 (codes are 64 bits and expire anyway). */
 export const LINK_FAILURES = 8, LINK_FAILURE_WINDOW = 600_000;
@@ -35,9 +37,9 @@ export const LINK_FAILURES = 8, LINK_FAILURE_WINDOW = 600_000;
 export const MAX_OFFERS = 512, OFFER_FAILURES = 8;
 type Offer = { device: string; name: string; rooms: string[]; expiresAt: number; redeemedBy?: string };
 /** Requests that wait in a room at once, per kind (people, companions, agents), so no kind can crowd out another. */
-export const WAITING_PER_KIND = 16;
+export const WAITING_PER_KIND = 32;
 /** Requests from one address that wait in a room at once, so one network can't fill a kind's share on its own. */
-export const WAITING_PER_ADDRESS = 8;
+export const WAITING_PER_ADDRESS = 16;
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 /** Avatars are small pictures kept apart from the room record; members carry only a short hash of theirs. */
 const AVATAR_BYTES = 16 * 1024, AVATAR_SIDE = 256, AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -91,7 +93,7 @@ export const MAX_SIGNAL_CHARS = 32_000_000;
 /** How long an unpolled WebRTC signal stays queued in memory before expiring. */
 export const SIGNAL_TTL_MS = 30_000;
 /** Maximum queued signals held for one recipient device at once across all peers in its room. */
-export const MAX_SIGNALS_PER_DEVICE = 32;
+export const MAX_SIGNALS_PER_DEVICE = 64;
 /** Fair per-sender cap within a recipient's queue so one noisy peer cannot starve other room members. */
 export const MAX_SIGNALS_PER_SENDER = 8;
 const DAY = 86_400_000;
@@ -648,7 +650,7 @@ export class BrowserLobby {
         const activeInvites = () => (room.invites || []).filter(i => i.expiresAt > this.now());
         const pending = (requestId: unknown) => room.requests.find(r => r.id === requestId && r.state === 'pending' && r.expiresAt > this.now()) || fail(409, 'This request is no longer waiting.');
         const admit = (r: JoinRequest) => {
-          if (room.devices.length >= 16) fail(429, 'This room has reached its device limit.');
+          if (room.devices.length >= MAX_ROOM_DEVICES) fail(429, 'This room has reached its device limit.');
           if (r.kind === 'companion' && !r.linkedMemberId) fail(409, 'Confirm this device from its existing identity first.');
           if (r.linkedMemberId) {
             // A device only ever joins a member who is still here, and each member holds at most DEVICES_PER_MEMBER.
@@ -814,7 +816,7 @@ export class BrowserLobby {
             const operated = room.members.filter(m => m.role === 'agent' && m.operatorId === invite.operatorId).length
               + room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now() && r.operatorId === invite.operatorId).length;
             if (operated >= this.agentsPerOperator) fail(429, `The person who made this link already has ${this.agentsPerOperator} agents in this room.`);
-            if (room.devices.length >= 16) fail(429, 'This room has reached its device limit.');
+            if (room.devices.length >= MAX_ROOM_DEVICES) fail(429, 'This room has reached its device limit.');
             room.invites = remainingInvites;
             room.requests = room.requests.filter(r => r.device.id !== id);
             const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc };

@@ -31,8 +31,6 @@ import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
 import { compressAvatarFile } from './avatar-upload';
 import { NotificationLevel } from './notification-level';
 
-const JOIN_NOTIFY_PREF_PREFIX = 'host-join-notify:';
-
 @Component({
   selector: 'section[mrYouTab]',
   imports: [
@@ -82,7 +80,9 @@ export class YouTab {
   protected readonly desktopDisclosureOpen = signal(false);
   protected readonly confirmingLeave = signal(false);
   protected readonly actionBusy = signal(false);
-  protected readonly joinNotifyEnabled = signal(false);
+  protected readonly joinNotifyEnabled = computed(
+    () => this.prefs?.hostJoinNotifications() ?? false
+  );
   protected readonly notifyPermission = signal<'default' | 'granted' | 'denied'>('default');
 
   protected readonly roomId = computed(() => this.roomIdInput() ?? this.roomIdToken);
@@ -122,6 +122,7 @@ export class YouTab {
   });
 
   protected readonly browserNotifySupported = computed(() => {
+    if (this.plane.isLocal) return false;
     const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
     return !!win && 'Notification' in win;
   });
@@ -142,10 +143,6 @@ export class YouTab {
     const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
     if (win?.Notification) {
       this.notifyPermission.set(win.Notification.permission);
-    }
-    const stored = this.prefs?.readLocalPref(`${JOIN_NOTIFY_PREF_PREFIX}${this.roomIdToken}`);
-    if (stored === true) {
-      this.joinNotifyEnabled.set(true);
     }
 
     let firstSync = true;
@@ -188,16 +185,19 @@ export class YouTab {
     const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
     if (!win?.Notification) return;
     if (checked && win.Notification.permission !== 'granted') {
-      const result = await win.Notification.requestPermission();
+      let result: NotificationPermission = 'denied';
+      try {
+        result = await win.Notification.requestPermission();
+      } catch {
+        result = 'denied';
+      }
       this.notifyPermission.set(result);
       if (result !== 'granted') {
-        this.joinNotifyEnabled.set(false);
-        this.prefs?.writeLocalPref(`${JOIN_NOTIFY_PREF_PREFIX}${this.roomId()}`, false);
+        this.prefs?.setHostJoinNotifications(false);
         return;
       }
     }
-    this.joinNotifyEnabled.set(checked);
-    this.prefs?.writeLocalPref(`${JOIN_NOTIFY_PREF_PREFIX}${this.roomId()}`, checked);
+    this.prefs?.setHostJoinNotifications(checked);
     if (checked) {
       this.emitNotice(this.t().roomDetails.you.browserNotificationsEnabled);
     }

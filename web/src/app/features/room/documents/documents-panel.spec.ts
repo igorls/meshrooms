@@ -12,6 +12,25 @@ describe('DocumentsPanel', () => {
   let fixture: ComponentFixture<DocumentsPanel>;
   let el: HTMLElement;
 
+  beforeEach(() => {
+    if (typeof window.matchMedia !== 'function') {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: (query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          dispatchEvent: () => false,
+        }),
+      });
+    }
+  });
+
   async function mount(vfs: FakeRoomVfs | null) {
     TestBed.configureTestingModule({
       providers: [
@@ -59,7 +78,7 @@ describe('DocumentsPanel', () => {
     expect(el.textContent).toContain('Waiting for the room’s host to set up shared documents.');
     vfs.setState(ROOM, { status: 'ready', epoch: 1 });
     await settle();
-    expect(el.textContent).toContain('No documents yet.');
+    expect(el.textContent).toContain('No documents yet');
   });
 
   it('creates a document by name, saves it, and lists it with who changed it', async () => {
@@ -80,7 +99,8 @@ describe('DocumentsPanel', () => {
 
     await click('[data-documents-back]');
     const rows = all('[data-documents-row]');
-    expect(rows.map(r => r.textContent)).toEqual([expect.stringContaining('notes/plan.md')]);
+    expect(rows.map(r => r.getAttribute('title'))).toEqual(['notes/plan.md']);
+    expect(rows[0]?.textContent).toContain('plan.md');
     await click('[data-documents-row]');
     expect(text()).toBe('First line\n');
   });
@@ -255,5 +275,66 @@ describe('DocumentsPanel', () => {
     await click('[data-documents-history]');
     expect(all('[data-documents-entry]')).toHaveLength(2);
     expect((await vfs.history(ROOM, 'a.md'))).toHaveLength(4);
+  });
+
+  async function create(path: string) {
+    await click('[data-documents-new]');
+    await type('[data-documents-name]', path);
+    q('form')!.dispatchEvent(new Event('submit'));
+    await settle();
+  }
+
+  it('writes Markdown with the toolbar and the keyboard, saves on Ctrl+S, and previews it', async () => {
+    const vfs = new FakeRoomVfs();
+    await mount(vfs);
+    await create('notes/plan.md');
+    expect(q('[data-documents-modes]')).toBeTruthy();
+
+    await type('[data-documents-text]', 'Plan\nship it');
+    const field = q('[data-documents-text]') as HTMLTextAreaElement;
+    field.setSelectionRange(5, 12);
+    await click('[data-format="bold"]');
+    expect(text()).toBe('Plan\n**ship it**');
+    field.setSelectionRange(0, 0);
+    await click('[data-format="heading"]');
+    expect(text()).toBe('# Plan\n**ship it**');
+
+    // Enter carries a checklist on.
+    await type('[data-documents-text]', '# Plan\n\n- [x] done');
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(text()).toBe('# Plan\n\n- [x] done\n- [ ] ');
+    await type('[data-documents-text]', '# Plan\n\n- [x] done\n- [ ] next');
+
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect((await vfs.read(ROOM, 'notes/plan.md')).text).toBe('# Plan\n\n- [x] done\n- [ ] next');
+
+    const preview = all('[data-documents-modes] button').find(button => button.textContent.trim() === 'Preview');
+    preview!.click();
+    await settle();
+    expect(q('[data-documents-preview] .md-heading[data-level="1"]')?.textContent).toContain('Plan');
+    expect(all('[data-documents-preview] .md-check').map(box => box.getAttribute('aria-label'))).toEqual(['Done', 'To do']);
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(true);
+    expect(q('[data-format]')).toBeNull();
+  });
+
+  it('keeps plain text plain, and opens a document wide and back with its draft', async () => {
+    const vfs = new FakeRoomVfs();
+    await mount(vfs);
+    await create('notes/todo.txt');
+    expect(q('[data-documents-modes]')).toBeNull();
+    expect(q('[data-format]')).toBeNull();
+    await type('[data-documents-text]', 'draft');
+
+    await click('[data-documents-widen]');
+    expect(q('dialog[data-documents-sheet]')).toBeTruthy();
+    expect(text()).toBe('draft');
+    q('dialog[data-documents-sheet]')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await settle();
+    expect(q('dialog[data-documents-sheet]')).toBeNull();
+    expect(text()).toBe('draft');
+    expect(el.textContent).toContain('New: save to create it');
   });
 });

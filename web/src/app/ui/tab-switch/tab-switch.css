@@ -217,6 +217,18 @@
   }
 }
 
+/* A phone's card tabs keep their compact height; the touch area reaches past it to the full target. */
+@media (max-width: 760px) {
+  @media (pointer: coarse) {
+    .mr-tab-switch__list--cards .mr-tab-switch__tab::after {
+      content: '';
+      position: absolute;
+      inset-block: calc((var(--control-height-compact) - var(--target-min)) / 2);
+      inset-inline: 0;
+    }
+  }
+}
+
 @media (forced-colors: active) {
   .mr-tab-switch__list {
     border: 1px solid CanvasText;

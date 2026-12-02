@@ -23,7 +23,6 @@ import { MESH_HEIGHT, MESH_WIDTH, type MeshNodeDisplay, type MeshViewMode } from
     '[style.top.%]': 'topPct()',
     '[style.--node-delay]': 'delayCss()',
     '[attr.aria-pressed]': 'selected()',
-    '[attr.aria-label]': 'node().accessibleLabel',
     '(click)': 'picked.emit()',
     '(mouseenter)': 'hoverChange.emit(true)',
     '(mouseleave)': 'hoverChange.emit(false)',
@@ -47,6 +46,11 @@ export class MeshNodeButton {
   protected readonly leftPct = computed(() => (this.node().point.x / MESH_WIDTH) * 100);
   protected readonly topPct = computed(() => (this.node().point.y / MESH_HEIGHT) * 100);
   protected readonly delayCss = computed(() => `${String(this.node().index * 40 + 60)}ms`);
+
+  protected readonly showsTag = computed(() => {
+    const n = this.node();
+    return this.mode() === 'links' && !!n.pathTag && !!n.path && n.path !== 'none';
+  });
 
   protected readonly memberView = computed<MemberView>(() => {
     const n = this.node();

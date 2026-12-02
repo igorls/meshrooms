@@ -1,7 +1,6 @@
 import { InjectionToken, type Provider, inject } from '@angular/core';
 import type { RecentRoom } from '@domain/browser/background';
-import { BrowserSource } from '@domain/browser/source';
-import { LocalSource } from '@domain/browser/local-source';
+import { BrowserSource, type RoomSource } from '@domain/browser/source';
 import type { PeerPath } from '@domain/browser/peers';
 import { ENTRY_CONTEXT, type EntryContext } from '../boot/entry-context';
 import type {
@@ -9,6 +8,7 @@ import type {
   AnswerOf,
   CanvasApi,
   ControlPlaneApi,
+  DirectFilesApi,
   DataEvent,
   FindMatch,
   Health,
@@ -59,6 +59,8 @@ export interface DataPlane {
   readonly canvas?: CanvasApi;
   /** The room's shared documents (Room VFS); absent where this data plane runs no engine. */
   readonly vfs?: RoomVfsApi;
+  /** Direct files (large files sent device to device); absent where this data plane connects to no peers itself. */
+  readonly direct?: DirectFilesApi;
   livePort(roomId: string, canvasId: string): Promise<MessagePort>;
   setVisibility(state: 'visible' | 'hidden'): void;
   readonly events: (listener: (batch: readonly DataEvent[]) => void) => () => void;
@@ -66,15 +68,21 @@ export interface DataPlane {
 
 export const DATA_PLANE = new InjectionToken<DataPlane>('DATA_PLANE');
 
+/**
+ * Makes the room source of the page the desktop app serves (LocalSource). main.ts loads it before the app starts, and
+ * only on that page: the hosted site never uses the local API, so its client stays out of the first download.
+ */
+export const LOCAL_SOURCE = new InjectionToken<(accessTicket: string | null) => RoomSource>('LOCAL_SOURCE');
+
 export function provideDataPlane(): Provider {
   return {
     provide: DATA_PLANE,
     useFactory: (): DataPlane => {
       const entry = inject(ENTRY_CONTEXT, { optional: true });
-      const source = entry?.isLocal
-        ? new LocalSource(entry.accessTicket)
-        : new BrowserSource();
-      return new InThreadDataPlane(source);
+      if (!entry?.isLocal) return new InThreadDataPlane(new BrowserSource());
+      const local = inject(LOCAL_SOURCE, { optional: true });
+      if (!local) throw new Error('The local page started without its room source.');
+      return new InThreadDataPlane(local(entry.accessTicket));
     },
   };
 }

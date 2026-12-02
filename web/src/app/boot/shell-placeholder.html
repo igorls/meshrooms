@@ -34,13 +34,10 @@
         <span>{{ t.actions.menu }}</span>
       </button>
       <ng-template
-        cdkConnectedOverlay
-        [cdkConnectedOverlayOrigin]="menuTrigger.origin"
-        [cdkConnectedOverlayOpen]="menuTrigger.expanded()"
-        [cdkConnectedOverlayUsePopover]="'inline'"
-        [cdkConnectedOverlayHasBackdrop]="false"
-        (overlayOutsideClick)="menuTrigger.close()"
-        (detach)="menuTrigger.close()"
+        mrPopover
+        [origin]="menuTrigger.origin"
+        [open]="menuTrigger.expanded()"
+        (dismissed)="menuTrigger.close()"
       >
         <div mrMenu (picked)="onMenuPick($event)">
           <button mrMenuItem type="button" value="reload">{{ t.actions.reload }}</button>

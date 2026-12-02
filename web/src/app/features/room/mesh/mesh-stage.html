@@ -42,7 +42,7 @@
     <button
       type="button"
       mrMeshNode
-      [attr.aria-label]="node.accessibleLabel"
+      [attr.aria-label]="mode() === 'links' ? (node.accessibleLabelWithTag ?? node.accessibleLabel) : node.accessibleLabel"
       [node]="node"
       [mode]="mode()"
       [selected]="selectedId() === node.id"

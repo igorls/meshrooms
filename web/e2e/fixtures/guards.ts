@@ -17,6 +17,11 @@ export async function attachGuards(page: Page, origin: string, options: GuardOpt
   const errors: string[] = [];
   const failedRequests: string[] = [];
   const thirdPartyRequests: string[] = [];
+  // A command sent on a connection that has just been replaced is answered 409 `session-stale`, and the page reconnects.
+  // That is the designed recovery, so each one is forgiven, with the one console line the browser prints for it.
+  const STALE_CONSOLE = 'console.error: Failed to load resource: the server responded with a status of 409 (Conflict)';
+  const staleChecks: Promise<void>[] = [];
+  let staleSessions = 0;
 
   await page.addInitScript(() => {
     const w = window as unknown as { __mrCspViolations?: string[] };
@@ -66,9 +71,23 @@ export async function attachGuards(page: Page, origin: string, options: GuardOpt
     const path = new URL(url).pathname;
     if ((path.startsWith('/assets/') || path.startsWith('/api/')) && res.status() >= 400) {
       const key = `${res.status()} ${path}`;
-      if (!options.allowStatuses?.some(re => re.test(key))) {
+      if (options.allowStatuses?.some(re => re.test(key))) return;
+      if (res.status() !== 409 || path !== '/api/lobby') {
         failedRequests.push(key);
+        return;
       }
+      staleChecks.push(
+        res
+          .json()
+          .then(
+            (body: { code?: unknown }) => body.code === 'session-stale',
+            () => false
+          )
+          .then(stale => {
+            if (stale) staleSessions++;
+            else failedRequests.push(key);
+          })
+      );
     }
   });
 
@@ -81,6 +100,12 @@ export async function attachGuards(page: Page, origin: string, options: GuardOpt
 
       const allViolations = [...cspViolations, ...domViolations].filter(v => !options.allowCspViolations?.some(re => re.test(v)));
       expect(allViolations, 'CSP violations detected').toEqual([]);
+      await Promise.all(staleChecks);
+      for (let left = staleSessions; left > 0; left--) {
+        const at = errors.indexOf(STALE_CONSOLE);
+        if (at < 0) break;
+        errors.splice(at, 1);
+      }
       expect(errors, 'Page/console/worker errors detected').toEqual([]);
       expect(failedRequests, 'Failed same-origin requests detected').toEqual([]);
       expect(thirdPartyRequests, 'Third-party requests detected').toEqual([]);

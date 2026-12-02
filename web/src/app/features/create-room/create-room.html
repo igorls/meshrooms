@@ -33,6 +33,11 @@
   }
 
   <div class="mr-create-room__actions">
+    @if (surface() === 'dialog') {
+      <button mrButton variant="secondary" type="button" (mousedown)="keepFocus($event)" (click)="cancelled.emit()">
+        {{ common().actions.cancel }}
+      </button>
+    }
     <button mrButton variant="primary" type="submit" [busy]="busy()" [disabled]="busy()">
       {{ busy() ? text().creatingSubmit : text().createSubmit }}
     </button>

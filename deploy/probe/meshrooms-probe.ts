@@ -41,7 +41,7 @@ export type State = {
 
 function args(argv: string[]) {
   const options = { send: true, testAlert: false, stateDir: process.env.STATE_DIRECTORY || '/var/lib/meshrooms-probe',
-    origin: process.env.MESHROOMS_PROBE_ORIGIN || 'https://meshrooms.wormdb.dev', confirm: Number(process.env.MESHROOMS_PROBE_CONFIRM || 2) };
+    origin: process.env.MESHROOMS_PROBE_ORIGIN || 'https://meshrooms.ai', confirm: Number(process.env.MESHROOMS_PROBE_CONFIRM || 2) };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--no-send') options.send = false;

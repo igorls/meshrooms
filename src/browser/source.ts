@@ -17,8 +17,10 @@ import type { Decision, DecisionBody, DecisionDraft, VoteBody } from './decision
 import { domainError, type DomainErrorCode } from './errors';
 import type { ActivityRecord } from './activity';
 import type { AttachmentRef } from './files';
-import { BrowserPeers, type FileView, type SavedMessage, type SendThreadOptions } from './peers';
+import { BrowserPeers, type DirectView, type FileView, type SavedMessage, type SendThreadOptions } from './peers';
 import { clearPersistedVfsRoomMarker, createBrowserVfsSession, type RoomSessionVfs } from './vfs-browser';
+import type { DirectOffer, DirectSink } from './direct';
+import type { SinkPlace } from './direct-sinks';
 import type { ReactionChip, ReactionEmoji } from './reactions';
 import type { RetractBody } from './retractions';
 import { identity, persistStorage, read, readArray, write } from './storage';
@@ -56,7 +58,13 @@ export type RoomEvents = {
 };
 /** What the person can do in an open room. */
 export interface RoomSession {
-  send(text: string, replyTo?: string, files?: { ref: AttachmentRef; bytes: Uint8Array }[], thread?: SendThreadOptions): Promise<void>;
+  send(
+    text: string,
+    replyTo?: string,
+    files?: { ref: AttachmentRef; bytes: Uint8Array }[],
+    thread?: SendThreadOptions,
+    direct?: { offer: DirectOffer; manifest: Uint8Array; source: Blob }[]
+  ): Promise<void>;
   react(messageId: string, emoji: ReactionEmoji): Promise<void>;
   /** Delete one of this person's messages for everyone. */
   retract(messageId: string): Promise<void>;
@@ -68,6 +76,20 @@ export interface RoomSession {
   evicted(sha: string): boolean;
   /** How this device reaches each other device right now (device id to path), where the session connects peers itself. */
   paths?(): Promise<Record<string, 'direct' | 'turn' | 'relay'>>;
+  /** Direct files (docs/flows/direct-files.md), where this page connects to peers itself; absent on the local page. */
+  direct?: {
+    on(listener: () => void): () => void;
+    state(manifest: string): DirectView;
+    download(offer: DirectOffer, sink: DirectSink, place: SinkPlace): void;
+    pause(manifest: string, paused: boolean): void;
+    /** Stops a download and forgets it; where it was written, once that file is let go of. */
+    cancel(manifest: string): Promise<SinkPlace | undefined>;
+    share(offer: DirectOffer, manifest: Uint8Array, source: Blob): Promise<void>;
+    stop(manifest: string): void;
+    file(manifest: string): Promise<Blob> | undefined;
+    /** Sharing or downloading: closing the page would stop it. */
+    busy(): boolean;
+  };
   /** Ask peers for an attachment on demand (non-images, or images past the per-sender auto-fetch budget). */
   requestFile(sha: string): void;
   /** The person has read up to this message. */
@@ -287,7 +309,7 @@ export class BrowserSource implements RoomSource {
         peers.setVfsFrameHint(() => { void vfsSession.activate({ reason: 'frame' }); });
         peers.setVfsRosterHint(() => { void vfsSession.activate({ reason: 'revocation-check' }); });
         events.ready({
-          send: (text, replyTo, files, thread) => peers.send(text, replyTo, files, thread),
+          send: (text, replyTo, files, thread, direct) => peers.send(text, replyTo, files, thread, direct),
           react: (messageId, emoji) => peers.react(messageId, emoji),
           retract: messageId => peers.retract(messageId),
           changeTask: (change, current, removed) => peers.changeTask(change, current, removed),
@@ -296,6 +318,12 @@ export class BrowserSource implements RoomSource {
           vote: (decision, optionId, comment) => peers.vote(decision, optionId, comment),
           evicted: sha => peers.evicted(sha),
           paths: () => peers.paths(),
+          direct: {
+            on: listener => peers.onDirect(listener), state: manifest => peers.directState(manifest),
+            download: (offer, sink, place) => peers.directDownload(offer, sink, place), pause: (manifest, paused) => peers.directPause(manifest, paused),
+            cancel: manifest => peers.directCancel(manifest), share: (offer, manifest, source) => peers.directShare(offer, manifest, source),
+            stop: manifest => peers.directStop(manifest), file: manifest => peers.directFile(manifest), busy: () => peers.directBusy(),
+          },
           requestFile: sha => peers.requestFile(sha),
           markRead: messageId => saveReadPosition(deviceId, urlRoom, messageId, fence),
           publishCount: count => publishCount(deviceId, urlRoom, count),

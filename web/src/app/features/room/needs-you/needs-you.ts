@@ -1,5 +1,5 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import { finishOf, messageMark, taskMark } from '@domain/browser/attention';
+import { handedInOf, messageMark, taskMark } from '@domain/browser/attention';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { Task } from '@domain/collab';
@@ -131,14 +131,15 @@ export class NeedsYou {
           title: this.needsYouCopy.format(t.tasksManyTitle, { n: a.tasks.length }),
         });
       } else {
-        const finisher = nameOf(finishOf(firstTask).by);
+        const finisher = nameOf(handedInOf(firstTask).by);
+        const inReview = firstTask.status === 'review';
         result.push({
           kind: 'task',
           icon: 'check',
           label: t.taskSinglePrefix,
           quoted: firstTask.title,
-          suffix: this.needsYouCopy.format(t.taskSingleDoneBy, { name: finisher }),
-          title: this.needsYouCopy.format(t.taskSingleTitle, {
+          suffix: this.needsYouCopy.format(inReview ? t.taskSingleReviewBy : t.taskSingleDoneBy, { name: finisher }),
+          title: this.needsYouCopy.format(inReview ? t.taskSingleReviewTitle : t.taskSingleTitle, {
             title: firstTask.title,
             name: finisher,
           }),

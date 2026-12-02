@@ -59,12 +59,46 @@
   display: none;
 }
 
-.mr-side-pane-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--z-popover) - 1);
-  background: var(--color-backdrop);
+/* The place a panel holds while its code loads for the first time: its surface, empty. */
+.mr-room-workspace__panel-slot {
+  background: var(--color-surface-soft);
+  border-inline-start: 1px solid var(--color-border);
 }
+
+/* Below the side-by-side width every panel covers the conversation the same way and takes all of its room, however
+   narrow its content. Room details, a floating sheet on its own, joins the page's flow here like the others. */
+.mr-room-workspace.is-panel-covering
+  > :is(mr-documents-panel, mr-decision-list, mr-side-pane, .mr-room-workspace__panel-slot):not(
+    [hidden],
+    :has(> aside[hidden])
+  ) {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-room-workspace.is-panel-covering > mr-side-pane {
+  position: relative;
+  z-index: auto;
+  inline-size: auto;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+
+/* Beside the conversation, every panel (tasks, decisions, documents, room details) is the same width: the one the
+   person set with the handle, within the board's bounds. Switching between them leaves the conversation where it is. */
+@media (min-width: 1151px) {
+  .mr-room-workspace
+    > :is(mr-task-board, mr-decision-list, mr-documents-panel, mr-side-pane, .mr-room-workspace__panel-slot):not(
+      [hidden],
+      :has(> aside[hidden])
+    ) {
+    flex: none;
+    inline-size: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px)));
+    --panel-width: 100%;
+    --details-width: 100%;
+  }
+}
+
 
 @media (max-width: 760px) {
   .mr-room-entry {

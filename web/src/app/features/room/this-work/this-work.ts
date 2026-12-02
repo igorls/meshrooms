@@ -31,7 +31,7 @@ import type { DecisionVoteEvent } from '../decisions/decisions';
 import { PaneCopy } from '../side-pane/shared/shared';
 import { DecisionDetail } from './decision-detail';
 import { MessageThreadDetail } from './message-thread-detail';
-import { TaskDetail, type TaskStatusRequest } from './task-detail';
+import { TaskDetail, type TaskStatusRequest, type TaskTopicRequest } from './task-detail';
 import { WorkGlyph } from './work-glyph';
 import { WorkList } from './work-list';
 
@@ -238,6 +238,16 @@ export class ThisWork {
       this.statusError.set(this.paneCopy.errorMessage(error, this.t().thisWork.statusMoveFailed));
     } finally {
       this.pendingStatus.set(null);
+    }
+  }
+
+  protected async onTopicRequested(req: TaskTopicRequest): Promise<void> {
+    if (!this.boardStore || (req.task.topicTag ?? null) === req.topicTag) return;
+    this.statusError.set(null);
+    try {
+      await this.boardStore.changeTask({ topicTag: req.topicTag }, req.task);
+    } catch (error) {
+      this.statusError.set(this.paneCopy.errorMessage(error, this.t().thisWork.topicFailed));
     }
   }
 

@@ -240,14 +240,14 @@ try {
   await local.getByRole('link', { name: /Approvals check/ }).first().click();
   await local.waitForURL(new RegExp(`/r/${roomId}$`));
   await openRoomDetails(local);
-  const section = local.locator('#browser-room-details .browser-local-agents');
-  const row = section.locator('li.browser-local-agent', { has: local.locator('strong', { hasText: 'Elm' }) });
+  const section = local.locator('#browser-room-details mr-local-agents');
+  const row = section.locator('li[mrLocalAgent]', { has: local.locator('strong', { hasText: 'Elm' }) });
   await row.getByRole('button', { name: 'Add to this room' }).click();
-  const request = alex.locator('.browser-request', { hasText: 'Elm' });
+  const request = alex.locator('.mr-room-requests__row', { hasText: 'Elm' });
   await request.getByRole('button', { name: 'Admit', exact: true }).click({ timeout: 60_000 });
   await row.getByText('In this room.').waitFor({ timeout: 60_000 });
   await row.getByRole('button', { name: 'Use an existing session' }).click();
-  const sessions = row.locator('.browser-local-sessions');
+  const sessions = row.locator('mr-sessions-list');
   await sessions.getByText('Synthetic design review').waitFor();
   await sessions.locator('li', { hasText: 'Synthetic design review' }).getByRole('button', { name: /^Use the session/ }).click();
   await row.getByText('Approve this in the Meshrooms app. Waiting for your approval…').waitFor();

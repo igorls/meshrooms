@@ -1,23 +1,21 @@
-import { CdkConnectedOverlay } from '@angular/cdk/overlay';
 import { Component, signal, viewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Button } from '../button/button';
 import { MenuEntry } from './menu-entry';
 import { MenuOpener } from './menu-opener';
 import { MenuPanel } from './menu-panel';
+import { Popover } from '../popover/popover';
 
 @Component({
-  imports: [CdkConnectedOverlay, Button, MenuOpener, MenuPanel, MenuEntry],
+  imports: [Popover, Button, MenuOpener, MenuPanel, MenuEntry],
   template: `
     <button mrButton mrMenuTrigger #trigger="mrMenuTrigger" [menu]="panel()?.ariaMenu" type="button">
       Actions
     </button>
     <ng-template
-      cdkConnectedOverlay
-      [cdkConnectedOverlayOrigin]="trigger.origin"
-      [cdkConnectedOverlayOpen]="trigger.expanded()"
-      [cdkConnectedOverlayUsePopover]="'inline'"
-      [cdkConnectedOverlayHasBackdrop]="false"
+      mrPopover
+      [origin]="trigger.origin"
+      [open]="trigger.expanded()"
       (overlayOutsideClick)="trigger.close()"
       (detach)="trigger.close()"
     >

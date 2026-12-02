@@ -1,0 +1,37 @@
+@let t = text().topics;
+<form class="mr-topic-add" (submit)="submit($event)">
+  <label class="sr-only" for="mr-topic-add-input">{{ t.addInputLabel }}</label>
+  <div class="mr-topic-add__field" [class.is-invalid]="invalid()">
+    <span class="mr-topic-add__hash" aria-hidden="true">#</span>
+    <input
+      #field
+      id="mr-topic-add-input"
+      class="mr-topic-add__input"
+      type="text"
+      maxlength="80"
+      autocomplete="off"
+      spellcheck="false"
+      enterkeyhint="done"
+      [value]="draft()"
+      [placeholder]="t.addPlaceholder"
+      [attr.aria-invalid]="invalid()"
+      aria-describedby="mr-topic-add-hint"
+      (input)="onInput($event)"
+      (keydown.escape)="closed.emit({ refocus: true })"
+      (blur)="onBlur()"
+    />
+    <button
+      type="submit"
+      class="mr-topic-add__submit mr-focus-ring"
+      [disabled]="!normalized()"
+      [attr.aria-label]="t.addSubmit"
+      [attr.title]="t.addSubmit"
+      (mousedown)="$event.preventDefault()"
+    >
+      <svg mrIcon name="check" [size]="14" />
+    </button>
+  </div>
+  <p id="mr-topic-add-hint" class="mr-topic-add__hint" [class.is-invalid]="invalid()" aria-live="polite">
+    {{ hint() }}
+  </p>
+</form>

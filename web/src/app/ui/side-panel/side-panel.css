@@ -1,4 +1,7 @@
+/* Positioned so its own positioned children (the visually hidden labels) are placed and clipped here, never against the
+   page, which they would stretch past the viewport. */
 :host {
+  position: relative;
   display: flex;
   flex-direction: column;
   inline-size: 100%;

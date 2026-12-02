@@ -36,8 +36,19 @@ export type Attention = {
 
 /** A done task's finish: who moved it to done, when, and at which revision (the last change, for a task without it). */
 export const finishOf = (task: Task) => task.finished ?? { by: task.updatedBy, at: task.updatedAt, revision: task.revision };
-/** The mark a task leaves when seen: finishing it again later asks again; editing its notes or link doesn't. */
-export const taskMark = (task: Task) => `task:${task.id}@${finishOf(task).revision}`;
+/**
+ * When a task came back to the people who asked for it: handed in for review, or finished. A task in review that
+ * predates the record (an older device's operation) counts from its last change, like `finishOf`.
+ */
+export const handedInOf = (task: Task) =>
+  task.status === 'review' ? task.submitted ?? { by: task.updatedBy, at: task.updatedAt, revision: task.revision } : finishOf(task);
+/** Whether a task waits on whoever created or assigned it: work handed in for review, or finished. */
+export const handedIn = (task: Task) => task.status === 'review' || task.status === 'done';
+/**
+ * The mark a task leaves when seen: handing it in or finishing it again later asks again (so seeing it in review
+ * doesn't hide its finish); editing its notes or link doesn't.
+ */
+export const taskMark = (task: Task) => `task:${task.id}@${handedInOf(task).revision}`;
 export const messageMark = (id: string) => `message:${id}`;
 export const decisionMark = (decision: Pick<Decision, 'key'>) => `decision:${decision.key}`;
 
@@ -99,10 +110,10 @@ export function attentionAt(forYou: ForYou[], { memberId, participants, decision
     : [];
 
   const review = tasks.filter(t => {
-    if (t.status !== 'done' || !(t.createdBy === memberId || t.assignedBy === memberId)) return false;
-    const finish = finishOf(t);
-    return finish.by !== memberId && now - Date.parse(finish.at) <= TASK_WINDOW_MS && !seen.has(taskMark(t));
-  }).sort((a, b) => Date.parse(finishOf(a).at) - Date.parse(finishOf(b).at));
+    if (!handedIn(t) || !(t.createdBy === memberId || t.assignedBy === memberId)) return false;
+    const back = handedInOf(t);
+    return back.by !== memberId && now - Date.parse(back.at) <= TASK_WINDOW_MS && !seen.has(taskMark(t));
+  }).sort((a, b) => Date.parse(handedInOf(a).at) - Date.parse(handedInOf(b).at));
 
   return { messages, decisions: asked, tasks: review };
 }

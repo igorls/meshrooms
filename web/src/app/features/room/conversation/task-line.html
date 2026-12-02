@@ -11,6 +11,9 @@
   } @else {
     <span class="mr-task-line__text" dir="auto">{{ description() }}</span>
   }
+  @if (shownTopic(); as tag) {
+    <mr-topic-badge class="mr-task-line__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
+  }
   <time mrTimeAgo [at]="clampedAt()" format="clock" class="mr-task-line__time"></time>
 </p>
 @if (row().threadSummary; as summary) {

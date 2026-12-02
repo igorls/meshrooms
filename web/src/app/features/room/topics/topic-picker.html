@@ -1,0 +1,102 @@
+@let t = text().topics;
+<button
+  #trigger
+  #origin="cdkOverlayOrigin"
+  cdkOverlayOrigin
+  type="button"
+  class="mr-topic-picker mr-focus-ring"
+  [class.is-field]="appearance() === 'field'"
+  [class.has-value]="!!value()"
+  [disabled]="disabled()"
+  aria-haspopup="listbox"
+  [attr.aria-expanded]="open()"
+  [attr.aria-label]="triggerLabel()"
+  [attr.title]="t.pickerTitle"
+  data-topic-picker
+  (click)="toggle()"
+>
+  <svg mrIcon name="hash" [size]="15" class="mr-topic-picker__glyph" />
+  <span class="mr-topic-picker__value" dir="auto">{{ display() }}</span>
+  <svg mrIcon name="chevron-down" [size]="14" class="mr-topic-picker__chevron" />
+</button>
+
+<ng-template
+  mrPopover
+  placement="above-start"
+  [origin]="origin"
+  [open]="open()"
+  (attached)="onAttach()"
+  (dismissed)="open.set(false)"
+>
+  <div class="mr-topic-picker__popup mr-popover-surface">
+    <div class="mr-topic-picker__search" [class.is-invalid]="invalid()">
+      <svg mrIcon name="search" [size]="14" />
+      <input
+        #search
+        type="text"
+        role="combobox"
+        class="mr-topic-picker__input"
+        maxlength="80"
+        autocomplete="off"
+        spellcheck="false"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        [attr.aria-controls]="uid + '-list'"
+        [attr.aria-activedescendant]="activeId()"
+        [attr.aria-label]="t.pickerSearch"
+        [placeholder]="t.pickerSearch"
+        [value]="query()"
+        (input)="onQuery($event)"
+        (keydown)="onKeydown($event)"
+      />
+    </div>
+    <div [id]="uid + '-list'" role="listbox" class="mr-topic-picker__list" [attr.aria-label]="t.picker">
+      @for (option of options(); track option.id; let i = $index) {
+        <div
+          role="option"
+          class="mr-topic-picker__option"
+          [id]="option.id"
+          [class.is-active]="i === activeIndex()"
+          [class.is-create]="option.kind === 'create'"
+          [class.is-depth-2]="option.depth === 2"
+          [class.is-depth-3]="option.depth === 3"
+          tabindex="-1"
+          [attr.aria-selected]="option.path === value()"
+          (mousemove)="activeIndex.set(i)"
+          (mousedown)="$event.preventDefault()"
+          (click)="pick(option)"
+          (keydown.enter)="pick(option)"
+        >
+          @switch (option.kind) {
+            @case ('none') {
+              <svg mrIcon name="close" [size]="13" class="mr-topic-picker__lead" />
+              <span class="mr-topic-picker__name">{{ option.label }}</span>
+            }
+            @case ('create') {
+              <svg mrIcon name="plus" [size]="13" class="mr-topic-picker__lead" />
+              <span class="mr-topic-picker__name">{{ option.label }}</span>
+            }
+            @default {
+              <span class="mr-topic-picker__lead mr-topic-picker__hash" aria-hidden="true">{{
+                option.depth > 1 ? '↳' : '#'
+              }}</span>
+              <span class="mr-topic-picker__name" dir="auto">
+                @if (option.depth > 1) {
+                  {{ option.segments[option.segments.length - 1] }}
+                } @else {
+                  {{ option.segments.join(' › ') }}
+                }
+              </span>
+            }
+          }
+          @if (option.path === value()) {
+            <svg mrIcon name="check" [size]="14" class="mr-topic-picker__check" />
+          }
+        </div>
+      }
+    </div>
+    @if (hint(); as line) {
+      <p class="mr-topic-picker__empty" [class.is-invalid]="invalid()" aria-live="polite">{{ line }}</p>
+    }
+  </div>
+</ng-template>

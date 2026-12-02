@@ -2,14 +2,58 @@
   @if (heading(); as title) {
     <h2 class="mr-recent-rooms__heading">{{ title }}</h2>
   }
-  <ul class="mr-recent-rooms__list">
-    @for (room of rooms(); track room.id) {
-      <li>
-        <a class="mr-recent-rooms__link mr-focus-ring" [routerLink]="['/r', room.id]">
-          <span class="mr-recent-rooms__title">{{ room.title }}</span>
-          <mr-room-badges [count]="counts()[room.id]" [inline]="true" />
-        </a>
-      </li>
+
+  @if (attentionRows().length > 0) {
+    <p class="mr-recent-rooms__group is-attention" role="heading" [attr.aria-level]="groupLevel()">
+      <span class="mr-recent-rooms__group-dot" aria-hidden="true"></span>
+      <span>{{ text().shell.needsYou }}</span>
+      <span class="mr-recent-rooms__group-count mr-tabular">{{ attentionRows().length }}</span>
+    </p>
+    <ul class="mr-recent-rooms__list">
+      @for (room of attentionRows(); track room.id) {
+        <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+      }
+    </ul>
+    @if (otherRows().length > 0) {
+      <p class="mr-recent-rooms__group" role="heading" [attr.aria-level]="groupLevel()">
+        <span>{{ text().shell.rooms }}</span>
+        <span class="mr-recent-rooms__group-count mr-tabular">{{ otherRows().length }}</span>
+      </p>
     }
-  </ul>
+  }
+
+  @if (otherRows().length > 0) {
+    <ul class="mr-recent-rooms__list">
+      @for (room of otherRows(); track room.id) {
+        <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+      }
+    </ul>
+  }
 </nav>
+
+<ng-template #row let-room>
+  <li class="mr-recent-rooms__item">
+    <a
+      class="mr-recent-rooms__link mr-room-tone mr-focus-ring"
+      [class.has-unread]="room.unread"
+      [class.needs-you]="room.attention"
+      [class.is-lit]="room.id === lit()"
+      [attr.data-tone]="room.tone"
+      [routerLink]="['/r', room.id]"
+      (pointerenter)="setHot(room.id)"
+      (pointerleave)="setHot(null)"
+      (focus)="setHot(room.id)"
+      (blur)="setHot(null)"
+    >
+      <span class="mr-recent-rooms__mono" aria-hidden="true">{{ room.mono }}</span>
+      <span class="mr-recent-rooms__text">
+        <span class="mr-recent-rooms__title" dir="auto">{{ room.title }}</span>
+        @if (room.status) {
+          <span class="mr-recent-rooms__status mr-tabular" aria-hidden="true">{{ room.status }}</span>
+        }
+      </span>
+      <mr-room-badges [count]="room.count" [inline]="true" />
+      <svg mrIcon class="mr-recent-rooms__go" name="chevron-right" [size]="18" [stroke]="2"></svg>
+    </a>
+  </li>
+</ng-template>

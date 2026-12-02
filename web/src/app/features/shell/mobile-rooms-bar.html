@@ -6,4 +6,15 @@
   <a routerLink="/devices" class="mr-mobile-rooms-bar__link mr-focus-ring">
     <span>{{ text().nav.devices }}</span>
   </a>
+  <button
+    type="button"
+    class="mr-mobile-rooms-bar__link mr-mobile-rooms-bar__create mr-focus-ring"
+    aria-haspopup="dialog"
+    data-create-room
+    [attr.aria-label]="text().shell.createRoom"
+    [attr.title]="text().shell.createRoom"
+    (click)="requestCreate()"
+  >
+    <svg mrIcon name="plus" [size]="18"></svg>
+  </button>
 </nav>

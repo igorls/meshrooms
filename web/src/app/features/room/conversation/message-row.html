@@ -27,6 +27,10 @@
       }
 
       <time mrTimeAgo [at]="row().at" format="clock" class="mr-message__time mr-muted"></time>
+
+      @if (shownTopic(); as tag) {
+        <mr-topic-badge class="mr-message__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
+      }
     }
 
     <div class="mr-message__actions">
@@ -179,21 +183,36 @@
     }
   }
 
+  @if (row().offers?.length && !row().retracted) {
+    @defer (when !!row().offers?.length) {
+      <mr-direct-offers
+        [roomId]="roomId()"
+        [offers]="row().offers ?? []"
+        [ownDevice]="row().ownDevice"
+        [author]="authorLabel()"
+      />
+    } @error {
+      <mr-defer-error />
+    }
+  }
+
   @if (reactionButtons().length > 0) {
     <div class="mr-message__reactions">
       @for (rb of reactionButtons(); track rb.chip.emoji) {
         <button
+          mrReactionChip
           type="button"
           class="mr-message__reaction mr-focus-ring"
+          [emoji]="rb.chip.emoji"
+          [count]="rb.count"
+          [owed]="rb.owed"
+          (landed)="onReactionsLanded(rb.chip.emoji, $event)"
           [class.is-mine]="rb.mine"
           [disabled]="busy() || !admitted()"
           [attr.title]="rb.tooltip"
           [attr.aria-label]="rb.ariaLabel"
           (click)="onToggleReactionChip(rb.chip.emoji)"
-        >
-          <span aria-hidden="true">{{ rb.chip.emoji }}</span>
-          <span class="mr-tabular">{{ rb.count }}</span>
-        </button>
+        ></button>
       }
 
       @if (!row().retracted && row().isCanonical && admitted()) {

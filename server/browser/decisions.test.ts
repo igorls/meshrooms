@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { COMPACT_DECISIONS_AT, admissible, castVote, compactDecisions, decisionChunks, decisionWakes, due, foldDecisions, nextVoteRevision, openDecision, reviseDecision, tallyVotes, validDecisionBody, validVoteBody,
+import { COMPACT_DECISIONS_AT, MAX_ASK_AGENTS, MAX_ASK_AGENTS_CREATE, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionChunks, decisionWakes, due, foldDecisions, nextVoteRevision, openDecision, reviseDecision, tallyVotes, validDecisionBody, validVoteBody,
   type DecisionBody, type DecisionPacket, type RoomMembers, type VoteBody } from '../../src/browser/decisions';
 
 const roomId = crypto.randomUUID(), deviceId = 'a'.repeat(64);
@@ -216,7 +216,7 @@ test('compaction keeps verified outcomes and latest votes, and drops superseded 
   expect([kept.has(v1.id), kept.has(v2.id), kept.has(vDom.id), kept.has(open.id), kept.has(closed.id)]).toEqual([false, true, true, true, true]);
   const before = foldDecisions(all, room)[0], after = foldDecisions(compactDecisions(packets).map(p => p.body), room)[0];
   expect(after).toMatchObject({ state: 'closed', verified: true, outcome: before.outcome, revision: before.revision });
-  expect(COMPACT_DECISIONS_AT).toBeLessThan(4000);
+  expect(COMPACT_DECISIONS_AT).toBeLessThan(MAX_DECISION_OPS);
 });
 
 test('compaction never changes what a device folds, and keeps pinned votes even when a newer vote exists', () => {
@@ -249,4 +249,39 @@ test('several people and agents: advice apart, an added option, a changed vote, 
   expect(final).toMatchObject({ state: 'closed', verified: true, outcome: { optionIds: [scann] } });
   expect(decisionWakes(all, room, gemini, all.slice(start.length)).resolved.map(d => d.outcome?.optionIds)).toEqual([[scann]]);
   expect(foldDecisions(compactDecisions(all.map(body => ({ body }))).map(p => p.body), room)[0]).toMatchObject({ state: 'closed', verified: true, outcome: final.outcome });
+});
+
+test('PB-09: 25-member room splits askAgents accept-32 vs create-16 and holds 25 voters across 200 decisions within MAX_DECISION_OPS', () => {
+  // Beta.18 backward-compat: compaction threshold stays strictly below beta.18's 4000-op cap.
+  expect(COMPACT_DECISIONS_AT).toBeLessThan(4000);
+  expect(COMPACT_DECISIONS_AT).toBeLessThan(MAX_DECISION_OPS);
+
+  // Creation caps specific askAgents at MAX_ASK_AGENTS_CREATE (16) so beta.18 peers never drop new decisions.
+  const agents16 = Array.from({ length: MAX_ASK_AGENTS_CREATE }, () => crypto.randomUUID());
+  const created16 = openDecision({ ...as(igor), question: 'Review architecture?', options: ['Approve', 'Revise'], askAgents: agents16 });
+  expect(validDecisionBody(created16, roomId)).toBe(true);
+  const agents17 = Array.from({ length: MAX_ASK_AGENTS_CREATE + 1 }, () => crypto.randomUUID());
+  expect(() => openDecision({ ...as(igor), question: 'Too many specific agents?', options: ['Approve', 'Revise'], askAgents: agents17 })).toThrow();
+
+  // Acceptance (validDecisionBody) allows up to MAX_ASK_AGENTS (32) from newer peers, and rejects 33.
+  const accepted32 = { ...created16, askAgents: Array.from({ length: MAX_ASK_AGENTS }, () => crypto.randomUUID()) };
+  expect(validDecisionBody(accepted32, roomId)).toBe(true);
+  const tooMany = { ...created16, askAgents: Array.from({ length: MAX_ASK_AGENTS + 1 }, () => crypto.randomUUID()) };
+  expect(validDecisionBody(tooMany, roomId)).toBe(false);
+
+  const members = Array.from({ length: 25 }, () => crypto.randomUUID());
+  const bigRoom: RoomMembers = { ownerId: members[0], members: members.map(id => ({ id, role: 'human' as const })) };
+  const ops: (DecisionBody | VoteBody)[] = [];
+  for (let d = 0; d < 200; d++) {
+    const creator = members[d % members.length];
+    const open = openDecision({ ...as(creator), question: `Decision ${d}`, options: ['Yes', 'No'] });
+    const folded = foldDecisions([open], bigRoom)[0];
+    ops.push(open);
+    for (const voter of members) ops.push(castVote(as(voter), folded, 'o1'));
+  }
+  expect(ops.length).toBe(5200);
+  expect(ops.length).toBeLessThan(MAX_DECISION_OPS);
+  const compacted = compactDecisions(ops.map(body => ({ body })));
+  expect(compacted).toHaveLength(5200);
+  expect(foldDecisions(compacted.map(p => p.body), bigRoom)).toHaveLength(200);
 });

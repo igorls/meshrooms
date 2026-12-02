@@ -76,6 +76,22 @@ export class LayoutState {
     };
   }
 
+  /** Calls `onWidth` with the element's width now and whenever it changes; returns the function that stops it. */
+  observeWidth(element: HTMLElement, onWidth: (width: number) => void): () => void {
+    const win = this.doc.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
+    if (!win?.ResizeObserver) {
+      return () => undefined;
+    }
+    const observer = new win.ResizeObserver(entries => {
+      const entry = entries.at(0);
+      if (entry) onWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }
+
   private watchQuery(query: string, set: (matches: boolean) => void, fallback: boolean): void {
     const win = this.doc.defaultView;
     if (!win) {

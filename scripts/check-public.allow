@@ -20,3 +20,9 @@ server/browser/bridge-runner.test.ts 0b1c2d3e-0000-4000-8000-1234567890ab.local 
 server/interfaces-eperm.fixture.ts 0b1c2d3e-0000-4000-8000-1234567890ab.local  # a synthetic browser mDNS candidate name that triggers the multicast-dns EPERM crash
 server/interfaces.test.ts 0b1c2d3e-0000-4000-8000-1234567890ab.local  # a synthetic browser mDNS candidate name the stripping must drop
 server/interfaces.test.ts ABCDEF.LOCAL  # an upper-case mDNS candidate name the stripping must also drop
+docs/privacy.md security@meshrooms.ai  # official public security and abuse contact address
+docs/privacy.md support@meshrooms.ai  # official public beta support contact address
+website/privacy/index.html security@meshrooms.ai  # official public security and abuse contact address
+website/privacy/index.html support@meshrooms.ai  # official public beta support contact address
+SECURITY.md security@meshrooms.ai  # official public security and abuse contact address
+SECURITY.md support@meshrooms.ai  # official public beta support contact address

@@ -7,7 +7,7 @@ import {
   watcherRunnerCheck, withRunnerLock, type FoundRunner, type RepairDeps,
 } from '../agent-cli';
 import {
-  BrowserAgent, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, UPGRADE_BACKOFF_MS, runBridge, withGatheredCandidates, runnerStopped, runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
+  BrowserAgent, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, UPGRADE_BACKOFF_MS, newPeerConnection, runBridge, withGatheredCandidates, runnerStopped, runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
 } from '../browser-agent';
 import { CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, PRIMARY_CHANNEL_LABEL, SYNC_REQUEST, UNHEALTHY_GRACE_MS } from '../../src/browser/pacer';
 import { fakeRunner } from './fake-runner';
@@ -660,6 +660,15 @@ test('a runner alone in its room counts as synced, so a watcher can start; with 
   expect(String(await bridge)).toContain('closed by its host');
 }, 40_000);
 
+test("the runner's connections use only the room's ICE servers: werift's default STUN server stays off, through a refresh", async () => {
+  const pc = newPeerConnection({ iceServers: [] });
+  try {
+    expect(pc.config.iceUseDefaultStunServer).toBe(false);
+    pc.setConfiguration({ iceServers: [{ urls: 'turn:turn.example:3478', username: '1000:room', credential: 'cred' }] });
+    expect(pc.config.iceUseDefaultStunServer).toBe(false);
+  } finally { await pc.close(); }
+});
+
 test('OPS-11: runBridge applies exponential backoff on HTTP 429 honoring Retry-After and resets on success', async () => {
   const pauses: number[] = [];
   let seq = 0;
@@ -685,8 +694,10 @@ test('OPS-11: runBridge applies exponential backoff on HTTP 429 honoring Retry-A
 }, 20_000);
 
 test('OPS-9, SYNC-5, OPS-11, SEC-11: runBridge keeps open peers across epoch changes, opens files channel, refreshes ICE, and recovers zombies/failed signals', async () => {
+  // The runner offers only to devices whose ids sort after its own, and its id is random: both ids sort after any it
+  // could get (an id of 'eee...' lost to one in fifteen, which then never offered to that peer).
   const peerOpenId = 'f'.repeat(64);
-  const peerConnId = 'e'.repeat(64);
+  const peerConnId = 'f'.repeat(63) + 'e';
   let clock = 1_000_000;
   let epoch = 'e1';
   let iceServers: RTCIceServer[] = [{ urls: 'turn:turn.example:3478', username: '1000:room', credential: 'cred-1' }];
@@ -1100,9 +1111,12 @@ test('Canvas M0a seams: bridge closes unknown in-band channel labels and drops 5
     const body = { kind: 'message', roomId, id: msgId, deviceId: peerId, memberId: alex, text: 'hello past 500 unknown packets', at: Date.now() };
     primary.onMessage.fire(JSON.stringify({ body, signature: await signPeer(body) }));
 
-    await r.until(() => r.stored(msgId) === 1);
-    expect(primary.sent.map(s => JSON.parse(s)).filter(p => p.kind === SYNC_REQUEST)).toEqual([]);
-    expect(primary.sent.map(s => JSON.parse(s)).some(p => p.body?.kind === 'receipt' && p.body?.id === msgId)).toBe(true);
+    // The receipt goes out after the message is stored (it is signed first), so the wait is on the receipt itself. Its
+    // handling ends in the same turn as the send, so any sync request it led to would be sent by then too.
+    const sent = () => primary.sent.map(s => JSON.parse(s));
+    await r.until(() => sent().some(p => p.body?.kind === 'receipt' && p.body?.id === msgId));
+    expect(r.stored(msgId)).toBe(1);
+    expect(sent().filter(p => p.kind === SYNC_REQUEST)).toEqual([]);
   } finally { r.state.closed = true; }
   expect(String(await bridge)).toContain('closed by its host');
 }, 20_000);

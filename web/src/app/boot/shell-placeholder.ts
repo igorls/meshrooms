@@ -1,4 +1,3 @@
-import { CdkConnectedOverlay } from '@angular/cdk/overlay';
 import { Component, inject, signal, viewChild } from '@angular/core';
 import { ENTRY_CONTEXT } from './entry-context';
 import { LoadFailure } from './load-failure';
@@ -12,12 +11,13 @@ import { MenuEntry } from '../ui/menu/menu-entry';
 import { MenuOpener } from '../ui/menu/menu-opener';
 import { MenuPanel } from '../ui/menu/menu-panel';
 import { Notice } from '../ui/notice/notice';
+import { Popover } from '../ui/popover/popover';
 import { Select } from '../ui/select/select';
 import type { SelectOption } from '../ui/select/select.model';
 
 @Component({
   selector: 'mr-shell-placeholder',
-  imports: [CdkConnectedOverlay, Button, Icon, Notice, MenuOpener, MenuPanel, MenuEntry, Select],
+  imports: [Button, Icon, Notice, MenuOpener, MenuPanel, MenuEntry, Popover, Select],
   templateUrl: './shell-placeholder.html',
   styleUrl: './shell-placeholder.css',
 })

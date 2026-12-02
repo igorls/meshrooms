@@ -28,12 +28,19 @@ import {
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { IssueChip } from '../board/board';
 import { PaneCopy, describeTaskHistory, toMemberView } from '../side-pane/shared/shared';
+import { TopicStore } from '../../../state/room/topic-store';
+import { TopicPicker } from '../topics/topics';
 import { WorkGlyph } from './work-glyph';
 import { WorkThread } from './work-thread';
 
 export interface TaskStatusRequest {
   readonly task: Task;
   readonly status: TaskStatus;
+}
+
+export interface TaskTopicRequest {
+  readonly task: Task;
+  readonly topicTag: string | null;
 }
 
 interface HistoryRowView {
@@ -56,6 +63,7 @@ interface HistoryRowView {
     TimeAgo,
     WorkGlyph,
     WorkThread,
+    TopicPicker,
   ],
   templateUrl: './task-detail.html',
   styleUrl: './task-detail.css',
@@ -64,6 +72,8 @@ export class TaskDetail {
   private readonly paneCopy = inject(PaneCopy);
   private readonly injector = inject(Injector);
   protected readonly t = this.paneCopy.text;
+  /** Absent outside a room page, as in tests: then the topic isn't offered. */
+  protected readonly topics = inject(TopicStore, { optional: true });
 
   readonly task = input.required<Task>();
   readonly tasks = input<readonly Task[]>([]);
@@ -78,6 +88,7 @@ export class TaskDetail {
 
   readonly selectWork = output<WorkRef>();
   readonly statusRequested = output<TaskStatusRequest>();
+  readonly topicRequested = output<TaskTopicRequest>();
   readonly showOnBoard = output<string>();
 
   protected readonly toggleStatus = linkedSignal<

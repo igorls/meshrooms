@@ -99,7 +99,9 @@ export function describeTaskHistory(
         ? v.movedTodo
         : event.status === 'doing'
           ? v.movedDoing
-          : v.movedDone;
+          : event.status === 'review'
+            ? v.movedReview
+            : v.movedDone;
     phrases.push(paneCopy.format(moveTemplate, { target: it() }));
   }
   if (event.notes) {

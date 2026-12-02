@@ -1,0 +1,333 @@
+/* The map of the person's rooms in the home masthead. Geometry is fixed and drawn left to right in every language. */
+:host {
+  /* The masthead carries the hovered room's tone for its glow; each seat here takes only its own. */
+  --mono-bg: initial;
+  --mono-fg: initial;
+  display: block;
+  direction: ltr;
+  pointer-events: none;
+}
+
+.mr-home-mesh__map {
+  position: relative;
+  inline-size: 340px;
+  block-size: 220px;
+}
+
+/* A link runs from the person's seat out to a room: a hairline that turns about the hub. */
+.mr-home-mesh__link {
+  --tone: var(--color-rail-secondary);
+  --delay: calc(var(--i, 0) * var(--stagger) * 1.6);
+  position: absolute;
+  inset-block-start: 110px;
+  inset-inline-start: 44px;
+  inline-size: var(--len);
+  block-size: 1.5px;
+  margin-block-start: -0.75px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--tone) 30%, transparent);
+  transform-origin: left center;
+  animation: mr-home-mesh-draw var(--dur-draw) var(--ease-arrive) backwards;
+  animation-delay: var(--delay);
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    opacity var(--dur-overlay) var(--ease-out);
+}
+
+.mr-home-mesh__link.is-seat {
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-invite-tone-person) 80%, transparent) 0 5px,
+    transparent 5px 9px
+  );
+}
+
+.mr-home-mesh__link.needs-you {
+  --tone: var(--color-working-3);
+  background: color-mix(in srgb, var(--tone) 55%, transparent);
+}
+
+.mr-home-mesh__link.is-hot {
+  background: var(--mono-fg, var(--color-rail-text));
+}
+
+/* Unread messages travel in from the room. */
+.mr-home-mesh__signal {
+  --signal-delay: calc(var(--i, 0) * var(--dur-arrival) + var(--dur-draw));
+  position: absolute;
+  inset-block-start: -2.25px;
+  inset-inline-start: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mono-fg, var(--color-invite-tone-person)) 38%, transparent);
+  opacity: 0;
+  animation: mr-home-mesh-signal var(--dur-highlight) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+  animation-delay: var(--signal-delay);
+}
+
+.mr-home-mesh__link.needs-you .mr-home-mesh__signal {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-working-3) 45%, transparent);
+}
+
+.mr-home-mesh__seat {
+  --delay: calc(var(--i, 0) * var(--stagger) * 1.6 + var(--dur-base));
+  position: absolute;
+  inset-block-start: var(--y);
+  inset-inline-start: var(--x);
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  margin-block-start: -20px;
+  margin-inline-start: -20px;
+  border-radius: var(--radius-avatar-md);
+  background: var(--mono-bg, var(--color-invite-seat-more-bg));
+  color: var(--mono-fg, var(--color-invite-seat-more-fg));
+  font-size: var(--text-label);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  box-shadow:
+    0 0 0 3px var(--color-rail),
+    inset 0 0 0 1px color-mix(in srgb, var(--mono-fg, var(--color-rail-secondary)) 26%, transparent);
+  animation: mr-home-mesh-land var(--dur-arrival) var(--ease-arrive) backwards;
+  animation-delay: var(--delay);
+  transition:
+    scale var(--dur-bump) var(--ease-arrive),
+    opacity var(--dur-overlay) var(--ease-out),
+    box-shadow var(--dur-overlay) var(--ease-out);
+}
+
+/* A room's seat is a way in: the rest of the map lets the pointer through. */
+.mr-home-mesh__seat.is-room {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.mr-home-mesh__seat.is-room:active {
+  scale: 1.06;
+}
+
+.mr-home-mesh__seat.is-more {
+  font-size: var(--text-micro);
+}
+
+.mr-home-mesh__seat.is-you {
+  --x: 44px;
+  --y: 110px;
+  z-index: 2;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-block-start: -24px;
+  margin-inline-start: -24px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-you-bg);
+  color: var(--color-rail);
+  font-size: var(--text-title);
+  box-shadow:
+    0 0 0 3px var(--color-rail),
+    0 0 0 4.5px color-mix(in srgb, var(--color-rail-text) 25%, transparent);
+  animation: none;
+}
+
+/* The person's seat breathes: one slow ring, so the map is never quite still. */
+.mr-home-mesh__seat.is-you::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border: 1.5px solid color-mix(in srgb, var(--color-rail-text) 55%, transparent);
+  border-radius: var(--radius-round);
+  opacity: 0;
+  animation: mr-home-mesh-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+:host([data-state='lost']) .mr-home-mesh__seat.is-you::after {
+  animation: none;
+}
+
+/* A room that needs the person rings in amber. */
+.mr-home-mesh__seat.needs-you {
+  box-shadow:
+    0 0 0 3px var(--color-rail),
+    0 0 0 4.5px var(--color-working-3);
+}
+
+.mr-home-mesh__seat.needs-you::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border: 1.5px solid var(--color-working-3);
+  border-radius: var(--radius-avatar-lg);
+  opacity: 0;
+  animation: mr-home-mesh-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+/* The room under the pointer in the list steps forward; the others step back. */
+:host([data-hot]) .mr-home-mesh__seat:not(.is-hot, .is-you),
+:host([data-hot]) .mr-home-mesh__link:not(.is-hot) {
+  opacity: 0.4;
+}
+
+.mr-home-mesh__seat.is-hot {
+  scale: 1.16;
+  box-shadow:
+    0 0 0 3px var(--color-rail),
+    0 0 0 4.5px var(--mono-fg, var(--color-rail-text)),
+    0 10px 28px -6px color-mix(in srgb, var(--mono-fg, var(--color-rail-text)) 60%, transparent);
+}
+
+/* The seat of a room being created: dashed until it has a name. */
+.mr-home-mesh__seat.is-seat {
+  --tone: var(--color-invite-tone-person);
+  border: 1.5px dashed var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, var(--color-rail));
+  color: var(--tone);
+  box-shadow: 0 0 0 3px var(--color-rail);
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    border-color var(--dur-overlay) var(--ease-out),
+    color var(--dur-overlay) var(--ease-out),
+    scale var(--dur-bump) var(--ease-arrive);
+}
+
+.mr-home-mesh__seat.is-seat::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid var(--tone);
+  border-radius: var(--radius-avatar-lg);
+  opacity: 0;
+  animation: mr-home-mesh-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+.mr-home-mesh__seat.is-seat.is-named {
+  border-style: solid;
+  background: var(--tone);
+  color: var(--color-rail);
+  scale: 1.08;
+}
+
+.mr-home-mesh__face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-arrival) var(--ease-arrive);
+}
+
+.mr-home-mesh__face.is-letters,
+.mr-home-mesh__seat.is-named .mr-home-mesh__face.is-plus {
+  opacity: 0;
+  transform: scale(0.5) rotate(-12deg);
+}
+
+.mr-home-mesh__seat.is-named .mr-home-mesh__face.is-letters {
+  opacity: 1;
+  transform: none;
+}
+
+/* Rooms cannot be reached: the far seat goes grey and nothing rings. */
+:host([data-state='lost']) .mr-home-mesh__seat.is-seat {
+  --tone: var(--color-offline);
+}
+
+:host([data-state='lost']) .mr-home-mesh__seat.is-seat::after {
+  animation: none;
+}
+
+:host([data-state='lost']) .mr-home-mesh__face.is-plus {
+  opacity: 0;
+}
+
+:host([data-state='lost']) .mr-home-mesh__link.is-seat {
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-offline) 70%, transparent) 0 5px,
+    transparent 5px 9px
+  );
+}
+
+/* Reading the rooms: the ring quickens. */
+:host([data-state='busy']) .mr-home-mesh__seat.is-you::after {
+  animation-duration: var(--dur-draw);
+}
+
+@keyframes mr-home-mesh-draw {
+  from {
+    opacity: 0;
+    scale: 0 1;
+  }
+}
+
+@keyframes mr-home-mesh-land {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    scale: 0.6;
+  }
+}
+
+@keyframes mr-home-mesh-signal {
+  0% {
+    opacity: 0;
+    translate: var(--len) 0;
+  }
+
+  15%,
+  70% {
+    opacity: 1;
+  }
+
+  88%,
+  100% {
+    opacity: 0;
+    translate: 26px 0;
+  }
+}
+
+@keyframes mr-home-mesh-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-home-mesh__signal {
+    display: none;
+  }
+
+  .mr-home-mesh__link,
+  .mr-home-mesh__seat,
+  .mr-home-mesh__seat::after {
+    animation: none;
+  }
+
+  .mr-home-mesh__link,
+  .mr-home-mesh__seat,
+  .mr-home-mesh__face {
+    transition-duration: 0s;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-home-mesh__link {
+    background: CanvasText;
+  }
+
+  .mr-home-mesh__seat {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}

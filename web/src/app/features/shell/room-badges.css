@@ -25,7 +25,7 @@
   text-align: center;
 }
 
-:host(.mr-room-badges--inline) .mr-room-badges__count {
+:host(.mr-room-badges--inline) .mr-room-badges__count:not(.is-mention) {
   background: var(--color-surface-switch);
   color: var(--color-text);
 }

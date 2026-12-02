@@ -19,7 +19,12 @@ test.describe('Room documents in the desktop app @documents @F34', () => {
   };
   const panel = (page: Page) => page.locator('mr-documents-panel');
   const editor = (page: Page) => page.locator('[data-documents-text]');
-  const row = (page: Page, name: string) => page.locator('[data-documents-row]', { hasText: name });
+  // A row shows a document's name and its folder apart ("plan.md", "notes/"), so it is found by both.
+  const row = (page: Page, path: string) => {
+    const at = path.lastIndexOf('/');
+    const named = page.locator('[data-documents-row]', { hasText: path.slice(at + 1) });
+    return at < 0 ? named : named.filter({ hasText: path.slice(0, at + 1) });
+  };
   const RESTORE = "Restore";
 
   test('the desktop page makes, edits and restores documents, and a browser guest works on the same ones', async ({

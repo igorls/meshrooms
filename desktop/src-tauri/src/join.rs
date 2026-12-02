@@ -62,7 +62,7 @@ pub enum Route {
 
 /// Every address of the public room service: the same rooms through each. Kept equal to `PUBLIC_ROOM_SERVICES` in
 /// src/browser/protocol.ts (server/person.test.ts checks).
-pub const PUBLIC_ROOM_SERVICES: [&str; 2] = ["https://meshrooms.wormdb.dev", "https://meshrooms.ai"];
+pub const PUBLIC_ROOM_SERVICES: [&str; 2] = ["https://meshrooms.ai", "https://meshrooms.wormdb.dev"];
 
 /// Whether two origins reach the same rooms, as `sameRoomService` in src/browser/protocol.ts: the same origin, or two
 /// addresses of the public service. `person join` then joins through the address the app already uses.

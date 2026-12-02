@@ -9,22 +9,20 @@
   [class.mr-select__trigger--compact]="size() === 'compact'"
   [disabled]="disabled()"
   [attr.aria-label]="ariaLabel()"
+  [preserveContent]="true"
   [(expanded)]="expanded"
 >
   <span class="mr-select__value mr-truncate">{{ selectedLabel() }}</span>
-  <svg mrIcon name="chevron-down" [size]="16" />
+  <svg mrIcon name="chevron-down" class="mr-chevron mr-select__chevron" [size]="16" />
 </div>
 
 <ng-template ngComboboxPopup [combobox]="combobox">
   <ng-template
-    cdkConnectedOverlay
-    [cdkConnectedOverlayOrigin]="triggerOrigin"
-    [cdkConnectedOverlayOpen]="true"
-    [cdkConnectedOverlayUsePopover]="'inline'"
-    [cdkConnectedOverlayMinWidth]="popupMinWidth()"
-    [cdkConnectedOverlayHasBackdrop]="false"
-    (overlayOutsideClick)="onOutsideClick($event, triggerEl)"
-    (detach)="close()"
+    mrPopover
+    [origin]="triggerOrigin"
+    [open]="expanded()"
+    [minWidth]="popupMinWidth()"
+    (dismissed)="onDismissed($event)"
   >
     <div
       ngComboboxWidget
@@ -45,7 +43,7 @@
         >
           <span class="mr-select__option-label">{{ opt.label }}</span>
           @if (opt.value === value()) {
-            <svg mrIcon name="check" [size]="16" />
+            <svg mrIcon name="check" class="mr-select__check" [size]="16" />
           }
         </div>
       } @empty {

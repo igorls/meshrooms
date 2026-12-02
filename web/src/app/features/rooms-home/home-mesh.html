@@ -1,0 +1,63 @@
+<div class="mr-home-mesh__map">
+  @for (node of nodes(); track node.key) {
+    <span
+      class="mr-home-mesh__link mr-room-tone"
+      [class]="'is-' + node.kind"
+      [class.is-hot]="node.hot"
+      [class.needs-you]="node.attention"
+      [attr.data-tone]="node.tone"
+      mrMeshLink
+      [reach]="node.reach"
+      [angle]="node.angle"
+      [order]="node.order"
+    >
+      @if (node.unread) {
+        <i class="mr-home-mesh__signal"></i>
+      }
+    </span>
+  }
+
+  <span class="mr-home-mesh__seat is-you">
+    @if (youInitial(); as initial) {
+      {{ initial }}
+    } @else {
+      <svg mrIcon name="devices" [size]="20" [stroke]="1.9" />
+    }
+  </span>
+
+  @for (node of nodes(); track node.key) {
+    @if (node.kind === 'room') {
+      <a
+        class="mr-home-mesh__seat mr-room-tone is-room"
+        [class.is-hot]="node.hot"
+        [class.needs-you]="node.attention"
+        [attr.data-tone]="node.tone"
+        [routerLink]="['/r', node.key]"
+        tabindex="-1"
+        mrMeshSeat
+        [x]="node.x"
+        [y]="node.y"
+        [order]="node.order"
+        (pointerenter)="setHot(node.key)"
+        (pointerleave)="setHot(null)"
+      >{{ node.text }}</a>
+    } @else {
+      <span
+        class="mr-home-mesh__seat"
+        [class]="'is-' + node.kind"
+        [class.is-named]="node.kind === 'seat' && node.text"
+        mrMeshSeat
+        [x]="node.x"
+        [y]="node.y"
+        [order]="node.order"
+      >
+        @if (node.kind === 'seat') {
+          <span class="mr-home-mesh__face is-plus"><svg mrIcon name="plus" [size]="18" [stroke]="2" /></span>
+          <span class="mr-home-mesh__face is-letters">{{ node.text }}</span>
+        } @else {
+          {{ node.text }}
+        }
+      </span>
+    }
+  }
+</div>

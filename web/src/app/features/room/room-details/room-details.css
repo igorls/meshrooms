@@ -9,15 +9,17 @@
   min-inline-size: 0;
 }
 
+/* Each tab as wide as its name, sharing what is left: at the side panel's narrowest the long names still fit beside
+   the short ones, where equal columns would cut them. */
 .mr-room-details__tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
   gap: var(--space-1);
   border-block-end: 1px solid var(--color-border);
 }
 
 .mr-room-details__tab {
   position: relative;
+  flex: 1 1 auto;
   min-inline-size: 0;
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-3);

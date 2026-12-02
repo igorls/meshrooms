@@ -97,13 +97,13 @@ try {
   await robin.getByLabel('Your name', { exact: true }).fill('Robin');
   await robin.getByRole('button', { name: 'Ask to join', exact: true }).click();
   await alex.getByRole('button', { name: 'Admit', exact: true }).click();
-  await robin.locator('.browser-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
+  await robin.locator('mr-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
 
-  // Before pairing: the room page offers only a hint, which opens Room details at "Use the desktop app".
+  // Before pairing: the room page offers the Desktop app button, which opens the pairing dialog.
   assert.equal(await robin.getByRole('link', { name: 'Open in Meshrooms' }).count(), 0);
-  await robin.getByRole('button', { name: 'Have the desktop app?', exact: true }).click();
-  await robin.locator('details.browser-desktop-pairing[open]').waitFor();
-  await robin.getByRole('button', { name: 'Use the desktop app', exact: true }).waitFor();
+  await robin.getByRole('button', { name: 'Desktop app', exact: true }).click();
+  await robin.locator('mr-desktop-pairing-dialog').waitFor();
+  await robin.locator('mr-desktop-pairing-dialog').getByRole('button', { name: 'Use the desktop app', exact: true }).waitFor();
   await snapshot(robin, 'join-link-room-hint.png');
   // And the join page of a room this browser isn't in: a hint, never the button.
   const sam = await page();
@@ -132,7 +132,8 @@ try {
 
   // Pairing, through the app's window: the phrase Robin's browser shows, typed there, then the final Pair.
   await robin.goto(`${origin}/rooms`);
-  await robin.getByRole('button', { name: 'Use the desktop app', exact: true }).click();
+  await robin.getByRole('button', { name: 'Set up the desktop app', exact: true }).click();
+  await robin.locator('mr-desktop-pairing-dialog').getByRole('button', { name: 'Use the desktop app', exact: true }).click();
   const phrase = (await robin.locator('.browser-pairing-phrase').innerText()).trim();
   const pairLink = await robin.locator('a.browser-pairing-open').getAttribute('href');
   from = mark();
@@ -153,7 +154,7 @@ try {
   const inRoom = robin.getByRole('link', { name: 'Open in Meshrooms', exact: true });
   await inRoom.waitFor();
   assert.equal(await inRoom.getAttribute('href'), joinHref(first));
-  assert.equal(await robin.getByRole('button', { name: 'Have the desktop app?' }).count(), 0);
+  assert.equal(await robin.getByRole('button', { name: 'Desktop app' }).count(), 0);
   await snapshot(robin, 'join-link-room-open.png');
   await robin.setViewportSize({ width: 390, height: 844 });
   await snapshot(robin, 'join-link-room-open-mobile.png');
@@ -182,7 +183,7 @@ try {
   await local.goto(firstLink);
   await local.waitForURL(u => !u.hash && u.pathname === `/r/${first}`);
   await local.getByRole('heading', { name: 'Join check' }).first().waitFor({ timeout: 45_000 });
-  await local.locator('.browser-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
+  await local.locator('mr-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
 
   await cooldown();
 
@@ -209,7 +210,7 @@ try {
   await local.goto(secondLink);
   await local.waitForURL(u => !u.hash && u.pathname === `/r/${second}`);
   await local.getByRole('heading', { name: 'Second room' }).first().waitFor({ timeout: 45_000 });
-  await local.locator('.browser-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
+  await local.locator('mr-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
   await snapshot(local, 'join-link-local-second.png');
   assert.equal((await view()).stage, 'done');
   hand('--dev-join-cancel');

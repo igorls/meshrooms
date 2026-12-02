@@ -1,4 +1,4 @@
-import { Component, Signal, computed, effect, inject, input, output, signal } from '@angular/core';
+import { Component, Signal, computed, effect, inject, input, linkedSignal, output, signal } from '@angular/core';
 import { IMAGE_TYPES, displayKind } from '@domain/browser/files';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
@@ -18,7 +18,11 @@ import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { Markdown } from '../../../ui/markdown/markdown';
+import { ReactionSeen } from '../../../state/prefs/reaction-seen';
+import { ReactionChip, type ReactionOwed } from '../../../ui/reaction-chip/reaction-chip';
+import { reactionLandings } from '../../../ui/reaction-chip/reaction-landings';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
 
 /** Something an outcome produced, linked from its text: a pull request, an issue, a commit, or another page. */
@@ -62,13 +66,14 @@ interface OutcomeReactionView {
   readonly chip: ReactionChipView;
   readonly count: number;
   readonly mine: boolean;
+  readonly owed: readonly ReactionOwed[];
   readonly tooltip: string;
   readonly ariaLabel: string;
 }
 
 @Component({
   selector: 'mr-outcome-card',
-  imports: [Avatar, Attachments, Button, Icon, Markdown, TimeAgo],
+  imports: [Avatar, Attachments, Button, Icon, Markdown, ReactionChip, TimeAgo],
   templateUrl: './outcome-card.html',
   styleUrl: './outcome-card.css',
 })
@@ -258,12 +263,18 @@ export class OutcomeCard {
     });
   });
 
+  private readonly reactionSeen = inject(ReactionSeen);
+  private readonly landings = linkedSignal({ source: this.row, computation: reactionLandings });
+
   protected readonly reactionButtons = computed<readonly OutcomeReactionView[]>(() => {
     const r = this.row();
     if (r.reactions.length === 0) return [];
     const vId = this.viewerId();
     const rows = this.text().rows;
-    const memberMap = new Map(this.members().map(m => [m.id, m.name]));
+    const members = this.members();
+    const memberMap = new Map(members.map(m => [m.id, m.name]));
+    const landings = this.landings();
+    const roomId = this.roomId();
 
     return r.reactions.map(chip => {
       const names = chip.memberIds
@@ -274,6 +285,15 @@ export class OutcomeCard {
         chip,
         count,
         mine: chip.reacted,
+        owed: reactionsOwed({
+          roomId,
+          message: r,
+          chip,
+          landing: landings.get(chip.emoji),
+          members,
+          viewerId: vId,
+          seen: this.reactionSeen,
+        }),
         tooltip: names,
         ariaLabel: this.copy.format(
           chip.reacted ? rows.reactChipAriaRemove : rows.reactChipAriaAdd,
@@ -308,6 +328,13 @@ export class OutcomeCard {
 
   protected onToggleReaction(emoji: ReactionEmoji): void {
     this.react.emit({ messageId: this.row().id, emoji });
+  }
+
+  /** The reader has now seen these land; this device will not play them again. */
+  protected onReactionsLanded(emoji: ReactionEmoji, landed: readonly ReactionOwed[]): void {
+    const row = this.row();
+    const others = landed.filter(o => !o.self).map(o => o.memberId);
+    this.reactionSeen.mark(this.roomId(), row.id, row.at, emoji, others);
   }
 
   protected onFetchAttachment(item: AttachmentView): void {

@@ -46,6 +46,9 @@ export const ERROR_CODE_KEYS = {
   'retract-not-joined': 'retractNotJoined',
   'retract-not-author': 'retractNotAuthor',
   'message-not-in-browser': 'messageNotInBrowser',
+  'direct-offer-invalid': 'directOfferInvalid',
+  'direct-file-changed': 'directFileChanged',
+  'direct-file-too-large': 'directFileTooLarge',
 
   'room-not-claimed': 'roomNotClaimed',
   'host-transfer-no-roster': 'hostTransferNoRoster',
@@ -225,6 +228,7 @@ export const ERROR_CODE_KEYS = {
   'invalid-room-id': 'invalidRoomId',
   'invalid-invite-format': 'invalidInviteFormat',
   'invalid-message': 'invalidMessage',
+  'invalid-topic': 'invalidTopic',
   'message-too-large': 'messageTooLarge',
   'invalid-reply-target': 'invalidReplyTarget',
   'invalid-request-id': 'invalidRequestId',

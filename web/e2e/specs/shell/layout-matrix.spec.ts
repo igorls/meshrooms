@@ -3,6 +3,7 @@ import { expectAccessible } from '../../fixtures/a11y';
 import { AgentFactory } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
 import {
+  expectAtRest,
   expectNestedCardAudit,
   expectNoHorizontalOverflow,
   expectTypeScaleFloor,
@@ -121,6 +122,7 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
         await page.setViewportSize({ width: 390, height: 667 });
         await room.inviteButton().click();
         await expect(invite.dialog()).toBeVisible();
+        await expectAtRest(page);
         const closeBox = await invite.dialog().locator('button.mr-btn--close').boundingBox();
         expect(closeBox).toBeTruthy();
         expect(closeBox!.y + closeBox!.height).toBeLessThanOrEqual(667);

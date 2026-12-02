@@ -36,7 +36,12 @@ export class ComposerPage {
   }
 
   fileInput(): Locator {
-    return this.page.locator('mr-composer input[type="file"]');
+    return this.page.locator('mr-composer input[type="file"]:not([data-composer-direct-input])');
+  }
+
+  /** Send directly's file input: a file offered device to device. */
+  directInput(): Locator {
+    return this.page.locator('mr-composer input[data-composer-direct-input]');
   }
 
   pendingFiles(): Locator {

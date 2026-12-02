@@ -20,10 +20,12 @@ import { DecisionCard, type DecisionVoteEvent } from '../decisions/decisions';
 import { PaneCopy } from '../side-pane/shared/shared';
 import { WorkGlyph } from './work-glyph';
 import { WorkThread } from './work-thread';
+import { TopicStore } from '../../../state/room/topic-store';
+import { TopicBadge } from '../topics/topics';
 
 @Component({
   selector: 'mr-decision-detail',
-  imports: [Button, DecisionCard, WorkGlyph, WorkThread],
+  imports: [Button, DecisionCard, TopicBadge, WorkGlyph, WorkThread],
   templateUrl: './decision-detail.html',
   styleUrl: './decision-detail.css',
 })
@@ -33,6 +35,7 @@ export class DecisionDetail {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly t = this.paneCopy.text;
+  protected readonly topics = inject(TopicStore, { optional: true });
 
   readonly decision = input.required<Decision>();
   readonly tasks = input<readonly Task[]>([]);

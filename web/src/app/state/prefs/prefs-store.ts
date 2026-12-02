@@ -18,6 +18,8 @@ import {
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { STORAGE_PREFIXES } from './storage-names';
 
+const HOST_JOIN_NOTIFICATIONS_KEY = 'host-join-notifications';
+
 @Service()
 export class PrefsStore {
   private readonly _railCollapsed = signal<boolean>(readRailCollapsed());
@@ -28,6 +30,9 @@ export class PrefsStore {
   private readonly _paired = signal<boolean>(pairedHere());
   private readonly _desktopSync = signal<DesktopSync | undefined>(desktopSync());
   private readonly _announced = signal<ReadonlySet<string>>(readAnnouncedRequests());
+  private readonly _hostJoinNotifications = signal<boolean>(
+    this.readLocalPref(HOST_JOIN_NOTIFICATIONS_KEY) === true
+  );
 
   readonly railCollapsed = this._railCollapsed.asReadonly();
   readonly boardWidth = this._boardWidth.asReadonly();
@@ -38,6 +43,8 @@ export class PrefsStore {
   /** The sync key Add to Meshrooms uses (desktop-join.ts), once a pairing left one. */
   readonly desktopSync = this._desktopSync.asReadonly();
   readonly announced = this._announced.asReadonly();
+  /** Opt-in browser-wide alerts for incoming join requests in hosted rooms. */
+  readonly hostJoinNotifications = this._hostJoinNotifications.asReadonly();
 
   setRailCollapsed(collapsed: boolean): void {
     this._railCollapsed.set(collapsed);
@@ -81,6 +88,11 @@ export class PrefsStore {
     for (const id of ids) next.add(id);
     this._announced.set(next);
     saveAnnouncedRequests(next);
+  }
+
+  setHostJoinNotifications(enabled: boolean): void {
+    this._hostJoinNotifications.set(enabled);
+    this.writeLocalPref(HOST_JOIN_NOTIFICATIONS_KEY, enabled);
   }
 
   readLocalPref(key: string): unknown {

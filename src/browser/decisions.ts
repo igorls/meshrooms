@@ -1,4 +1,5 @@
 import { domainError } from './errors';
+import { isValidTopicTag } from './work-topics';
 
 /**
  * Browser-room decisions: a question the room settles by majority of people's votes. Agents open them (the multiplayer
@@ -14,7 +15,7 @@ import { domainError } from './errors';
  */
 export type DecisionMode = 'choice' | 'plan-review';
 export type DecisionState = 'open' | 'closed' | 'withdrawn';
-export type DecisionDraft = { question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean; closesAt: number | null };
+export type DecisionDraft = { question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean; closesAt: number | null; topicTag?: string };
 export type DecisionOption = { id: string; label: string; addedBy: string };
 export type Outcome = {
   result: 'decided' | 'draw' | 'no-votes';
@@ -33,6 +34,8 @@ export type DecisionBody = {
   /** Wake every agent (true) or these agents for their advice. */
   askAgents: boolean | string[];
   closesAt: number | null; state: DecisionState; outcome?: Outcome; counted?: Counted[];
+  /** Optional nested topic tag (`a/b/c`); absent when untagged. */
+  topicTag?: string;
 };
 export type VoteBody = {
   kind: 'vote'; roomId: string; id: string; deviceId: string; memberId: string; at: number;
@@ -48,6 +51,7 @@ export type Decision = {
   /** `key` identifies the decision (creator and id); `id` is what people and agents quote. */
   key: string; id: string; question: string; context: string; mode: DecisionMode; options: DecisionOption[]; askAgents: boolean | string[];
   closesAt: number | null; state: DecisionState; outcome?: Outcome; createdBy: string; createdAt: number; updatedAt: number; revision: number;
+  topicTag?: string;
   votes: Vote[];
   /** For open decisions: people's votes so far, and whether the result can no longer change (a majority is reached, so it closes). */
   tally: Outcome; settled: boolean;
@@ -55,16 +59,23 @@ export type Decision = {
   verified: boolean; uncounted: number;
 };
 
-export const MAX_DECISION_OPS = 4000;
+export const MAX_DECISION_OPS = 8000;
 /**
  * Operations one member may hold in a room's decisions log, so nobody can fill the shared cap alone. It bounds what is
  * stored, not lifetime traffic: compaction drops superseded votes, and every device counts only what it holds, so
  * devices that joined at different times still admit the same operations and fold to the same decisions.
  */
 export const MAX_MEMBER_DECISION_OPS = 400;
-/** Devices compact their decisions past this many operations, keeping the log well under MAX_DECISION_OPS. */
+/**
+ * Devices compact their decisions past this many operations, keeping the log well under MAX_DECISION_OPS
+ * and below 0.2.0-beta.18's 4000-op cap until the minimum bridge version advances.
+ */
 export const COMPACT_DECISIONS_AT = 2000;
 export const MAX_OPTIONS = 8;
+/** Maximum specific agents accepted in `askAgents` (sized for ~25-member rooms). */
+export const MAX_ASK_AGENTS = 32;
+/** Maximum specific agents newly created decisions may name so 0.2.0-beta.18 peers do not drop them. */
+export const MAX_ASK_AGENTS_CREATE = 16;
 export const PLAN_REVIEW_OPTIONS: Omit<DecisionOption, 'addedBy'>[] = [
   { id: 'approve', label: 'Approve' }, { id: 'changes', label: 'Request changes' }, { id: 'reject', label: 'Reject' }];
 const SYNC_CHUNK_CHARS = 15_000;
@@ -97,9 +108,10 @@ export function validDecisionBody(b: any, roomId: string): b is DecisionBody {
     && new Set(b.options.map((o: any) => o.id)).size === b.options.length
     && (b.mode !== 'plan-review' || (b.options.length === PLAN_REVIEW_OPTIONS.length
       && PLAN_REVIEW_OPTIONS.every((o, i) => b.options[i].id === o.id && b.options[i].label === o.label)))
-    && (typeof b.askAgents === 'boolean' || (Array.isArray(b.askAgents) && b.askAgents.length <= 16 && b.askAgents.every(uuid)))
+    && (typeof b.askAgents === 'boolean' || (Array.isArray(b.askAgents) && b.askAgents.length <= MAX_ASK_AGENTS && b.askAgents.every(uuid)))
     && (b.closesAt === null || (Number.isSafeInteger(b.closesAt) && b.closesAt > 0 && b.closesAt <= MAX_TIME)) && ['open', 'closed', 'withdrawn'].includes(b.state)
     && (b.state === 'closed' ? validOutcome(b.outcome) && validCounted(b.counted) && outcomeMatchesCounted(b.options, b.counted, b.outcome) : b.outcome === undefined && b.counted === undefined)
+    && (b.topicTag === undefined || isValidTopicTag(b.topicTag))
     && (b.revision !== 1 || b.memberId === b.createdBy);
 }
 function validCounted(c: any) {
@@ -202,7 +214,7 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
     const uncounted = current.state === 'closed' ? votes.filter(v => v.counts && v.optionId !== null && !pinned.has(v.op)).length : 0;
     const verified = [...pinned].every(op => held.has(op)) && !(current.state === 'closed' && pinned.size === 0 && uncounted > 0);
     decisions.push({ key, id: first.decisionId, question: current.question, context: current.context, mode: current.mode, options: current.options, askAgents: current.askAgents,
-      closesAt: current.closesAt, state: current.state, ...(current.outcome ? { outcome: current.outcome } : {}), createdBy: first.memberId, createdAt: first.at,
+      closesAt: current.closesAt, state: current.state, ...(current.outcome ? { outcome: current.outcome } : {}), ...(first.topicTag ? { topicTag: first.topicTag } : {}), createdBy: first.memberId, createdAt: first.at,
       updatedAt: current.at, revision: current.revision, votes, tally: current.outcome ?? live.tally, settled: current.state !== 'open' || live.settled,
       verified, uncounted });
   }
@@ -216,11 +228,16 @@ type Author = { roomId: string; deviceId: string; memberId: string };
 const stampOf = (a: Author) => ({ roomId: a.roomId, id: crypto.randomUUID(), deviceId: a.deviceId, memberId: a.memberId, at: Date.now() });
 
 /** A new decision. Plan reviews always offer Approve / Request changes / Reject. */
-export function openDecision(a: Author & { question: string; context?: string; mode?: DecisionMode; options?: string[]; askAgents?: boolean | string[]; closesAt?: number | null; decisionId?: string }): DecisionBody {
+export function openDecision(a: Author & { question: string; context?: string; mode?: DecisionMode; options?: string[]; askAgents?: boolean | string[]; closesAt?: number | null; decisionId?: string; topicTag?: string }): DecisionBody {
   const mode = a.mode ?? 'choice';
   const labels = mode === 'plan-review' ? PLAN_REVIEW_OPTIONS : (a.options || []).map((label, i) => ({ id: `o${i + 1}`, label: label.trim() }));
+  if (a.topicTag !== undefined && !isValidTopicTag(a.topicTag)) throw new Error('Invalid topic tag.');
+  if (Array.isArray(a.askAgents) && a.askAgents.length > MAX_ASK_AGENTS_CREATE) {
+    throw domainError('decision-invalid', `Name at most ${MAX_ASK_AGENTS_CREATE} specific agents (or ask all agents).`);
+  }
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: a.memberId, decisionId: a.decisionId ?? crypto.randomUUID(), revision: 1, question: a.question.trim(), context: (a.context || '').trim(),
-    mode, options: labels.map(o => ({ ...o, addedBy: a.memberId })), askAgents: a.askAgents ?? false, closesAt: a.closesAt ?? null, state: 'open' };
+    mode, options: labels.map(o => ({ ...o, addedBy: a.memberId })), askAgents: a.askAgents ?? false, closesAt: a.closesAt ?? null, state: 'open',
+    ...(a.topicTag !== undefined ? { topicTag: a.topicTag } : {}) };
   if (!validDecisionBody(body, a.roomId)) throw domainError('decision-invalid', 'Ask a question of up to 200 characters with 2 to 8 distinct options of up to 120 characters.');
   return body;
 }
@@ -247,6 +264,7 @@ export function reviseDecision(a: Author, current: Decision, change: { addOption
     : undefined;
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: current.createdBy, decisionId: current.id, revision: current.revision + 1, question: current.question,
     context: current.context, mode: current.mode, options, askAgents: current.askAgents, closesAt: current.closesAt, state,
+    ...(current.topicTag ? { topicTag: current.topicTag } : {}),
     ...(state === 'closed' ? { outcome, counted } : {}) };
   if (!validDecisionBody(body, a.roomId)) throw domainError('decision-options-limit', 'Options have up to 120 characters, and a decision has at most 8.');
   return body;

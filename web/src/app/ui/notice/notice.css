@@ -53,3 +53,7 @@
   align-items: center;
   gap: var(--space-2);
 }
+
+.mr-notice__actions:empty {
+  display: none;
+}

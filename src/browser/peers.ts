@@ -7,6 +7,8 @@ import {
   COMPACT_DECISIONS_AT, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionChunks, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody,
   type Decision, type DecisionBody, type DecisionPacket, type VoteBody,
 } from './decisions';
+import { DIRECT_CHANNEL_ID, DIRECT_CHANNEL_LABEL, DirectTransfers, LOW_WATER as DIRECT_LOW_WATER, Pieces, isDirectPacket, offerText, validManifest, validOffers, type BinaryChannel, type DirectOffer, type DirectSink, type DirectState } from './direct';
+import { dropPrivate, placeFile, type SinkPlace } from './direct-sinks';
 import { FileTransfers, IMAGE_TYPES, LOW_WATER, MAX_MESSAGE_ATTACHMENTS, attachmentText, autoFetchFiles, isFilePacket, isSha256, retainedFiles, shownText, validAttachments, type AttachmentRef, type TransferState } from './files';
 import {
   COMPACT_REACTIONS_AT, MAX_PENDING_PER_MEMBER, MAX_PENDING_REACTIONS, MAX_REACTION_OPS, capReactions, compactReactions, currentRevision,
@@ -52,14 +54,17 @@ const isVfsRejection = (err: unknown): boolean =>
   err instanceof VfsError || (err instanceof Error && (err as { code?: unknown }).code === 'VFS_UNAUTHORIZED');
 import { loadReadPosition, mentionable, mentionsMember } from './unread';
 import { validateThreadFields, type SendThreadOptions } from './work-threads';
+import { isValidTopicTag } from './work-topics';
 
 export type { SendThreadOptions };
 
-/** `replyTo`, `attachments`, `visibility`, `seq`, `audienceUntil`, `threadId` and `surface` are optional so older browsers keep verifying and storing these packets. */
+/** `replyTo`, `attachments`, `visibility`, `seq`, `audienceUntil`, `threadId`, `surface` and `topicTag` are optional so older browsers keep verifying and storing these packets. */
 type MessageBody = {
   kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number;
   replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number;
-  threadId?: string; surface?: string;
+  threadId?: string; surface?: string; topicTag?: string;
+  /** Direct files (docs/flows/direct-files.md): offered, fetched only on request. Older devices ignore the field. */
+  offers?: DirectOffer[];
 };
 const isId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
@@ -91,6 +96,7 @@ export function roomViewOf(status: Pick<RoomStatus, 'members' | 'settings' | 'cl
       ...(body.replyTo ? { replyTo: body.replyTo } : {}),
       ...(body.threadId ? { threadId: body.threadId } : {}),
       ...(body.surface ? { surface: body.surface } : {}),
+      ...(body.topicTag ? { topicTag: body.topicTag } : {}),
       ...(mentions.length ? { mentions } : {}),
     };
   });
@@ -102,6 +108,8 @@ export function roomViewOf(status: Pick<RoomStatus, 'members' | 'settings' | 'cl
  */
 type Peer = {
   pc: RTCPeerConnection; session: string; channel?: RTCDataChannel; fileChannel?: RTCDataChannel;
+  /** The pre-negotiated binary channel for direct files, and whether the peer said it takes them. */
+  directChannel?: RTCDataChannel; direct?: boolean;
   started: number; unhealthySince?: number; openedOnce?: boolean; offerSent?: boolean;
   iceKey?: string; remoteUfrag?: string;
   sent: Map<string, number>; queue?: SendQueue; resync: Resync;
@@ -116,6 +124,17 @@ export const WEBRTC_OFFER_BACKOFF_MS = [30_000, 120_000, 300_000, 600_000] as co
 export const LITE_BUFFER_FLUSH_MS = 10_000;
 /** How long an active peer file pull keeps WebRTC open in lite background mode when idle. */
 const FILE_PULL_GRACE_MS = 30_000;
+/** A direct download kept across reloads: the offer, where it is written, the pieces committed, and its manifest. */
+type DirectRecord = { offer: DirectOffer; place: SinkPlace; bits: Uint8Array; manifest?: Uint8Array };
+const isDirectRecord = (v: unknown, key: string): v is DirectRecord => isPlainObject(v) && validOffers([v.offer]) && (v.offer as DirectOffer).manifest === key
+  && v.bits instanceof Uint8Array && isPlainObject(v.place) && (v.manifest === undefined || v.manifest instanceof Uint8Array);
+/** What the page shows for a direct file here. `resumable`: saved from an earlier visit, waiting for Resume. */
+export type DirectView = {
+  download?: DirectState | { state: 'resumable'; received: number; size: number; speed: number; sources: number; reason?: string };
+  sharing?: { uploads: number }; place?: SinkPlace;
+};
+/** A manifest, fetched and served like an attachment of the message that offers it. */
+const manifestRefOf = (offer: DirectOffer): AttachmentRef => ({ id: offer.id, name: 'manifest', type: 'application/octet-stream', size: offer.pieces * 32, sha256: offer.manifest });
 /** Online hosts periodically re-sign the roster so cold cloud senders have fresh host-authenticated membership. */
 export const ROSTER_REFRESH_MS = 5 * 60_000;
 /** A file of this room as this browser sees it: a blob URL once verified and stored, else how fetching goes. */
@@ -163,6 +182,7 @@ function isSavedMessage(value: unknown, roomId: string): value is SavedMessage {
   if (b.attachments !== undefined && (!Array.isArray(b.attachments) || !b.attachments.every(isAttachmentRefShape))) return false;
   if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
   if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
+  if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) return false;
   if (value.receivedAt !== undefined && (typeof value.receivedAt !== 'number' || !Number.isFinite(value.receivedAt))) return false;
   if (value.replicated !== undefined && value.replicated !== true) return false;
   return isStringArray(value.targets) && isStringArray(value.receipts) && (value.retracted === undefined || value.retracted === true);
@@ -185,7 +205,12 @@ export type PeerPath = 'direct' | 'turn' | 'relay';
  * or straight between the devices. Chrome names the pair on the transport; Firefox marks it `selected`. Only when
  * neither says which pair is in use does a nominated, succeeded pair stand in for it.
  */
-export function pathOf(stats: RTCStatsReport): 'direct' | 'turn' {
+export function pathOf(stats: RTCStatsReport): 'direct' | 'turn' { return selectedPath(stats) ?? 'direct'; }
+/**
+ * The path of the candidate pair in use, or undefined when the report doesn't say (no selected or nominated pair, or
+ * candidates without a type). Serving a direct file uses this and fails closed; the Mesh view may assume direct.
+ */
+export function selectedPath(stats: RTCStatsReport): 'direct' | 'turn' | undefined {
   let pairId: string | undefined, selected: any, nominated: any;
   stats.forEach((report: any) => { if (report.type === 'transport' && report.selectedCandidatePairId) pairId = report.selectedCandidatePairId; });
   stats.forEach((report: any) => {
@@ -194,9 +219,10 @@ export function pathOf(stats: RTCStatsReport): 'direct' | 'turn' {
     else if (!pairId && report.nominated && report.state === 'succeeded') nominated = nominated ?? report;
   });
   const pair = selected ?? nominated;
-  if (!pair) return 'direct';
+  if (!pair) return undefined;
   const local: any = stats.get(pair.localCandidateId), remote: any = stats.get(pair.remoteCandidateId);
-  return local?.candidateType === 'relay' || remote?.candidateType === 'relay' ? 'turn' : 'direct';
+  if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') return 'turn';
+  return local?.candidateType && remote?.candidateType ? 'direct' : undefined;
 }
 /** Real browser data channels; the lobby carries connection descriptions only. */
 export class BrowserPeers {
@@ -249,6 +275,16 @@ export class BrowserPeers {
   private filesKey: string;
   private index: FileIndex = {};
   private refs = new Map<string, AttachmentRef>();
+  /** Direct files: the engine, the manifests held here, downloads waiting for theirs, and where each download is written. */
+  private direct: DirectTransfers;
+  private manifests = new Map<string, Uint8Array>();
+  private wantedManifests = new Map<string, { offer: DirectOffer; sink: DirectSink; held?: Pieces }>();
+  private directPlaces = new Map<string, DirectRecord>();
+  private directKey: string;
+  private directListeners = new Set<() => void>();
+  /** The direct-files engine winding down after `stop`, and the last save of its records: `close` waits for both. */
+  private directClosed?: Promise<void>;
+  private directSaved: Promise<unknown> = Promise.resolve();
   private retained = new Map<string, AttachmentRef>();
   /** Attachments explicitly requested by the person on demand (non-images, or images past the auto-fetch budget). */
   private requested = new Set<string>();
@@ -418,6 +454,7 @@ export class BrowserPeers {
     this.seqKey = `seq:${deviceId}:${roomId}`;
     this.relaySeenKey = `relay-seen:${deviceId}:${roomId}`;
     this.filesKey = `files:${deviceId}:${roomId}`;
+    this.directKey = `direct:${deviceId}:${roomId}`;
     this.quota = new ReceiveQuota(() => this.now());
     this.quotaDrops = new QuotaDrops(() => this.now());
     this.historyServeLimiter = new PeerRateLimiter(() => this.now(), HISTORY_SERVE_PER_MINUTE, HISTORY_SERVE_BURST);
@@ -434,7 +471,7 @@ export class BrowserPeers {
     this.files = new FileTransfers({
       roomId,
       referenced: (sha, peer) => {
-        if (!peer) return this.refs.get(sha);
+        if (!peer) return this.refs.get(sha) ?? this.manifestRef(sha);
         if (this.lite) {
           const entries = this.liteFileRefs.get(sha);
           if (!entries) return undefined;
@@ -448,11 +485,19 @@ export class BrowserPeers {
           if (!mayServeMessage(m, peer, this.status, this.status?.memberId, this.verifiedRoster)) continue;
           const match = m.packet.body.attachments?.find(a => a.sha256 === sha);
           if (match) return match;
+          // A direct file's manifest is servable like an attachment of the message that offers it.
+          const offer = m.packet.body.offers?.find(o => o.manifest === sha);
+          if (offer) return manifestRefOf(offer);
         }
         return undefined;
       },
+      direct: { hello: (id, direct) => { const p = this.peers.get(id); if (p) { p.direct = direct; if (direct) this.direct.opened(id); } } },
       changed: () => this.notifyFiles(), now: () => this.now(),
-      store: { has: sha => sha in this.index, get: sha => this.readFile(sha), put: (sha, bytes, type) => this.storeFile(sha, bytes, type) },
+      store: {
+        has: sha => sha in this.index || this.manifests.has(sha),
+        get: sha => this.manifests.has(sha) ? Promise.resolve(this.manifests.get(sha)) : this.readFile(sha),
+        put: (sha, bytes, type) => this.wantedManifests.has(sha) ? this.acceptManifest(sha, bytes) : this.storeFile(sha, bytes, type),
+      },
       channel: id => {
         const peer = this.peers.get(id);
         const wrapChannel = (ch: RTCDataChannel) => !this.lite ? ch : {
@@ -486,6 +531,43 @@ export class BrowserPeers {
         }
         return [...set];
       } });
+    this.direct = new DirectTransfers({
+      roomId, now: () => this.now(), changed: () => this.notifyDirect(),
+      control: (id, packet) => {
+        const p = this.peers.get(id), channel = p?.fileChannel?.readyState === 'open' ? p.fileChannel : p?.channel?.readyState === 'open' ? p.channel : undefined;
+        if (!channel) return false;
+        channel.send(JSON.stringify(packet)); return true;
+      },
+      binary: id => {
+        const p = this.peers.get(id), channel = p?.directChannel;
+        if (!p?.direct || channel?.readyState !== 'open') return undefined;
+        const binary: BinaryChannel & { maxMessageSize?: number } = {
+          get readyState() { return channel.readyState; }, get bufferedAmount() { return channel.bufferedAmount; },
+          get bufferedAmountLowThreshold() { return channel.bufferedAmountLowThreshold; }, set bufferedAmountLowThreshold(v) { channel.bufferedAmountLowThreshold = v ?? 0; },
+          maxMessageSize: p.pc.sctp?.maxMessageSize,
+          send: data => channel.send(data as Uint8Array<ArrayBuffer>),
+          addEventListener: (type, listener, options) => channel.addEventListener(type, listener, options),
+          removeEventListener: (type, listener) => channel.removeEventListener(type, listener),
+        };
+        return binary;
+      },
+      peers: () => [...this.peers].filter(([id, p]) => p.direct && p.directChannel?.readyState === 'open' && this.status?.devices?.some(d => d.id === id)).map(([id]) => id),
+      // Bytes only over a path that is direct device to device, read strictly: unknown counts as not direct.
+      allowed: async id => { const p = this.peers.get(id); if (!p) return false; try { return selectedPath(await p.pc.getStats()) === 'direct'; } catch { return false; } },
+      offered: (manifest, peer) => {
+        for (const m of this.messages) {
+          if (isRetracted(m) || !mayServeMessage(m, peer, this.status, this.status?.memberId, this.verifiedRoster)) continue;
+          const offer = m.packet.body.offers?.find(o => o.manifest === manifest);
+          if (offer) return offer;
+        }
+        return undefined;
+      },
+      author: manifest => this.messages.find(m => m.packet.body.offers?.some(o => o.manifest === manifest))?.packet.body.deviceId,
+      // Also while the room closes: the pieces committed then are the ones a later visit resumes from.
+      persist: d => { const saved = this.directPlaces.get(d.offer.manifest); if (saved) { saved.bits = d.have.bits.slice(); this.saveDirect(true); } },
+      // A finished download is shared on from here while the page is open.
+      finished: d => { void d.sink.file().then(file => { if (!this.stopped) this.direct.share(d.offer, d.digests, file); }).catch(() => {}); },
+    });
   }
   /** Currently verified host-signed roster, if any. */
   roster(): SignedRoster | undefined { return this.verifiedRoster; }
@@ -794,7 +876,7 @@ export class BrowserPeers {
         id: String(body.taskId ?? body.id ?? ''),
         title: String(body.title ?? ''),
         notes: String(body.notes ?? ''),
-        status: (body.status === 'doing' || body.status === 'done' ? body.status : 'todo'),
+        status: body.status === 'done' ? 'done' : body.status === 'doing' ? (body.review === true ? 'review' : 'doing') : 'todo',
         assigneeId: body.assigneeId,
         assignedBy: body.memberId,
         createdBy: body.memberId,
@@ -1183,6 +1265,10 @@ export class BrowserPeers {
     this.lastAuthorSeq = savedSeq ?? 0;
     this.relaySeen = RelayReplayGuard.from(await read<unknown>(this.relaySeenKey));
     this.index = await readRecord(this.filesKey, isFileIndexEntry);
+    for (const [manifest, record] of Object.entries(await readRecord(this.directKey, isDirectRecord))) {
+      this.directPlaces.set(manifest, record);
+      if (record.manifest) this.manifests.set(manifest, record.manifest);
+    }
     this.retractOps = await readArray(this.retractKey, (v): v is RetractPacket => isRetractPacket(v, this.roomId));
     if (this.lite) {
       const stored = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
@@ -1271,7 +1357,7 @@ export class BrowserPeers {
     this.retained = retainedFiles(lists, undefined, undefined, owners);
     for (const sha of this.requested) if (!this.retained.has(sha)) this.requested.delete(sha);
     const auto = autoFetchFiles(lists, owners, this.retained);
-    this.files.keep(sha => this.retained.has(sha) && (auto.has(sha) || this.requested.has(sha)));
+    this.files.keep(sha => this.wantedManifests.has(sha) || (this.retained.has(sha) && (auto.has(sha) || this.requested.has(sha))));
     for (const ref of auto.values()) this.files.want(ref);
     for (const sha of this.requested) { const ref = this.retained.get(sha); if (ref) this.files.want(ref); }
     // Always queued, behind any write under way, which the index doesn't show yet.
@@ -1300,6 +1386,85 @@ export class BrowserPeers {
     const view: Record<string, FileView> = {};
     for (const sha of this.refs.keys()) view[sha] = { url: this.urls.get(sha), type: this.index[sha]?.type, transfer: this.files.state(sha) };
     this.filesChanged(view);
+  }
+  private manifestRef(sha: string) {
+    const offer = this.messages.flatMap(m => m.packet.body.offers ?? []).find(o => o.manifest === sha);
+    return offer && manifestRefOf(offer);
+  }
+  private async acceptManifest(sha: string, bytes: Uint8Array) {
+    const wanted = this.wantedManifests.get(sha); if (!wanted) return;
+    if (!await validManifest(wanted.offer, bytes)) throw new Error('That file list does not match its offer.');
+    this.wantedManifests.delete(sha); this.manifests.set(sha, bytes);
+    const saved = this.directPlaces.get(sha); if (saved) { saved.manifest = bytes; this.saveDirect(); }
+    this.direct.download(wanted.offer, bytes, wanted.sink, wanted.held);
+  }
+  private saveDirect(closing = false) {
+    if (this.stopped && !closing) return;
+    this.directSaved = this.put([[this.directKey, Object.fromEntries(this.directPlaces)]]).catch(() => {});
+  }
+  private notifyDirect() { if (!this.stopped) for (const listener of this.directListeners) listener(); }
+  /** Calls `listener` whenever a direct file's state changes here; returns the way to stop. */
+  onDirect(listener: () => void) { this.directListeners.add(listener); return () => { this.directListeners.delete(listener); }; }
+  /** Downloads a direct file into `sink` (written at `place`), resuming from the pieces saved for it. */
+  directDownload(offer: DirectOffer, sink: DirectSink, place: SinkPlace) {
+    if (this.stopped || this.direct.downloading(offer.manifest)) return;
+    const saved = this.directPlaces.get(offer.manifest);
+    const held = saved ? new Pieces(offer.pieces, saved.bits) : undefined;
+    this.directPlaces.set(offer.manifest, { offer, place, bits: held?.bits.slice() ?? new Uint8Array(Math.ceil(offer.pieces / 8)), ...(this.manifests.has(offer.manifest) ? { manifest: this.manifests.get(offer.manifest) } : {}) });
+    this.saveDirect();
+    const digests = this.manifests.get(offer.manifest);
+    if (digests) this.direct.download(offer, digests, sink, held);
+    else { this.wantedManifests.set(offer.manifest, { offer, sink, held }); this.files.want(manifestRefOf(offer)); }
+    this.notifyDirect();
+  }
+  directPause(manifest: string, paused: boolean) { this.direct.pause(manifest, paused); }
+  /**
+   * Stops a download and forgets it, finished or not. Resolves with where it was written once that file is let go of,
+   * so the caller can drop a private file. A finished private file is also what is shared on from here, so that ends.
+   */
+  async directCancel(manifest: string) {
+    const closed = this.direct.cancel(manifest); this.wantedManifests.delete(manifest); this.files.keep(sha => sha !== manifest);
+    const place = this.directPlaces.get(manifest)?.place;
+    if (place?.kind === 'private') this.direct.unshare(manifest);
+    this.directPlaces.delete(manifest); this.saveDirect(); this.notifyDirect();
+    await closed;
+    return place;
+  }
+  /** Offers that only deleted messages carried: sharing them stops, their downloads are cancelled and their private files dropped. */
+  private dropRetractedOffers(before: SavedMessage[], after: SavedMessage[]) {
+    const offered = (list: SavedMessage[]) => new Set(list.filter(m => !isRetracted(m)).flatMap(m => m.packet.body.offers ?? []).map(o => o.manifest));
+    const live = offered(after);
+    for (const manifest of offered(before)) {
+      if (live.has(manifest)) continue;
+      this.direct.unshare(manifest);
+      void this.directCancel(manifest).then(place => place && dropPrivate(place)).catch(() => {});
+    }
+  }
+  /** Shares a file this device offered (again, after a reload) once its manifest matches the offer. */
+  async directShare(offer: DirectOffer, manifest: Uint8Array, source: Blob) {
+    if (!await validManifest(offer, manifest) || source.size !== offer.size) throw new Error('That isn’t the same file. Pick the file you offered.');
+    this.manifests.set(offer.manifest, manifest);
+    this.direct.share(offer, manifest, source);
+  }
+  directStop(manifest: string) { this.direct.unshare(manifest); }
+  /** A download's file for Save: the live download's, or after a reload the finished file read from where it was written. */
+  directFile(manifest: string) {
+    const live = this.direct.file(manifest); if (live) return live;
+    const saved = this.directPlaces.get(manifest);
+    return saved && new Pieces(saved.offer.pieces, saved.bits).complete ? placeFile(saved.place, saved.offer) : undefined;
+  }
+  directBusy() { return this.direct.busy(); }
+  /** A direct file's state on this device: its download (live, or saved and resumable), and whether it's shared from here. */
+  directState(manifest: string): DirectView {
+    const live = this.direct.state(manifest), saved = this.directPlaces.get(manifest), sharing = this.direct.sharing(manifest);
+    const view: DirectView = { ...(sharing ? { sharing } : {}), ...(saved ? { place: saved.place } : {}) };
+    if (live) return { ...view, download: live };
+    if (this.wantedManifests.has(manifest)) return { ...view, download: { state: 'waiting', received: 0, size: this.wantedManifests.get(manifest)!.offer.size, speed: 0, sources: 0 } };
+    if (saved) {
+      const held = new Pieces(saved.offer.pieces, saved.bits);
+      return { ...view, download: { state: held.complete ? 'done' : 'resumable', received: Math.min(saved.offer.size, held.count * saved.offer.pieceSize), size: saved.offer.size, speed: 0, sources: 0 } };
+    }
+    return view;
   }
   /** True when this browser no longer keeps the file because newer files filled the room's share of storage. */
   evicted(sha: string) { return this.refs.has(sha) && !this.retained.has(sha); }
@@ -1466,6 +1631,7 @@ export class BrowserPeers {
           this.pendingUnreadBodies = this.pendingUnreadBodies.filter(b => !fullyRetracted.has(b.id));
         }
         this.outbox = this.outbox.filter(m => !fullyRetracted.has(m.packet.body.id));
+        this.dropRetractedOffers(stored, messages);
         this.messageContentEpoch++;
         this.relayMetaCache.clear();
         this.notify();
@@ -1487,6 +1653,7 @@ export class BrowserPeers {
     if (reactions.length !== this.reactionOps.length) { this.reactionOps = reactions; this.notifyReactions(); }
     if (changed.length) {
       this.dropPendingForMessages(fullyRetracted);
+      this.dropRetractedOffers(this.messages, messages);
       this.messages = messages; this.messageContentEpoch++; this.relayMetaCache.clear(); this.notify(); this.syncFiles();
     }
   }
@@ -1749,8 +1916,10 @@ export class BrowserPeers {
       if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > 4000 || !Number.isSafeInteger(b.at) || b.at < 0 || b.at > 8_640_000_000_000_000) continue;
       if (b.replyTo !== undefined && !isId(b.replyTo)) continue;
       if (b.attachments !== undefined && !validAttachments(b.attachments)) continue;
+      if (b.offers !== undefined && !validOffers(b.offers)) continue;
       if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) continue;
       if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) continue;
+      if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) continue;
       const maxHeld = baseMaxSeq.get(b.deviceId) ?? batchAnchor.get(b.deviceId) ?? 0;
       if (!withinSeqJump(b.seq, maxHeld)) continue;
       const author = this.signerFor(b.deviceId, b.at, fromRelay, b.memberId);
@@ -2628,29 +2797,43 @@ export class BrowserPeers {
     }
   }
   /** Files are stored here before the message that names them, so this browser can serve them as soon as peers ask. */
-  async send(text: string, replyTo?: string, files: { ref: AttachmentRef; bytes: Uint8Array }[] = [], thread?: SendThreadOptions) {
+  async send(
+    text: string,
+    replyTo?: string,
+    files: { ref: AttachmentRef; bytes: Uint8Array }[] = [],
+    thread?: SendThreadOptions,
+    direct: { offer: DirectOffer; manifest: Uint8Array; source: Blob }[] = []
+  ) {
     return this.transaction(async () => {
       if (!this.status?.memberId || this.stopped) throw domainError('send-not-joined', 'Join the room before sending.');
-      if ((!text.trim() && !files.length) || text.length > 4000) throw domainError('message-text-invalid', 'Write a message of up to 4,000 characters.');
+      if ((!text.trim() && !files.length && !direct.length) || text.length > 4000) throw domainError('message-text-invalid', 'Write a message of up to 4,000 characters.');
+      const offers = direct.map(d => d.offer);
+      if (direct.length && !validOffers(offers)) throw domainError('direct-offer-invalid', 'These files can’t be offered. Remove them and add them again.');
+      for (const d of direct) if (!await validManifest(d.offer, d.manifest)) throw domainError('direct-file-changed', 'A file changed while it was prepared. Add it again.');
       if (files.length > MAX_MESSAGE_ATTACHMENTS) throw domainError('message-too-many-attachments', `Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
       const attachments = files.map(f => f.ref);
       if (files.length && !validAttachments(attachments)) throw domainError('message-invalid-attachments', 'These files cannot be attached. Remove them and attach them again.');
       if (replyTo !== undefined && !this.messages.some(m => m.packet.body.id === replyTo)) throw domainError('reply-target-not-in-browser', 'The message you replied to is not in this browser.');
       const id = crypto.randomUUID();
       if (!validateThreadFields({ id, threadId: thread?.threadId, surface: thread?.surface })) throw new Error('Invalid work thread or surface.');
+      if (thread?.topicTag !== undefined && !isValidTopicTag(thread.topicTag)) throw new Error('Invalid topic tag.');
       for (const { ref, bytes } of files) if (!this.index[ref.sha256]) await this.storeFile(ref.sha256, bytes, ref.type);
       const visibility: MessageVisibility = this.status.settings?.historyForNewcomers ? 'room' : 'members';
       const audienceUntil = visibility === 'members' ? currentAudienceUntil(this.status) : undefined;
       const seq = nextAuthorSeq(this.messages, this.deviceId, this.lastAuthorSeq);
       const body: MessageBody = {
         kind: 'message', roomId: this.roomId, id, deviceId: this.deviceId, memberId: this.status.memberId,
-        text: text.trim() || attachmentText(attachments), at: Date.now(), visibility, seq,
+        text: text.trim() || (files.length ? attachmentText(attachments) : offerText(offers)), at: Date.now(), visibility, seq,
         ...(audienceUntil !== undefined ? { audienceUntil } : {}),
         ...(replyTo ? { replyTo } : {}),
         ...(thread?.threadId ? { threadId: thread.threadId } : {}),
         ...(thread?.surface ? { surface: thread.surface } : {}),
+        ...(thread?.topicTag ? { topicTag: thread.topicTag } : {}),
         ...(files.length ? { attachments } : {}),
+        ...(direct.length ? { offers } : {}),
       };
+      // Shared before the message goes out, so this device can serve the first request.
+      for (const d of direct) { this.manifests.set(d.offer.manifest, d.manifest); this.direct.share(d.offer, d.manifest, d.source); }
       const packet = { body, signature: await sign(body) };
       const saved: SavedMessage = { packet, targets: this.status.devices!.filter(d => d.id !== this.deviceId).map(d => d.id), receipts: [], receivedAt: this.now() };
       await this.save(saved);
@@ -2730,6 +2913,12 @@ export class BrowserPeers {
     channel?: RTCDataChannel,
     relayMeta?: { cursor?: number; replay?: { from: string; id: string }; volatile?: boolean },
   ): Promise<void> | undefined {
+    // Direct files' control packets: WebRTC only, from an admitted device on its current connection (the bytes never
+    // take the relay, so neither does asking for them).
+    if (isDirectPacket(packet as unknown)) {
+      if (!this.stopped && !fromRelay && peer && this.peers.get(id) === peer && this.status?.devices?.some(d => d.id === id)) this.direct.handle(id, packet as unknown);
+      return;
+    }
     // File transfers bypass the message queue: chunks arrive by the hundred and are cheap to check.
     if (isFilePacket(packet)) {
       const authorized = fromRelay
@@ -2860,8 +3049,10 @@ export class BrowserPeers {
         // The replied-to message may predate this browser's admission, so only its form is checked.
         if (b.replyTo !== undefined && !isId(b.replyTo)) return false;
         if (b.attachments !== undefined && !validAttachments(b.attachments)) return false;
+        if (b.offers !== undefined && !validOffers(b.offers)) return false;
         if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
         if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
+        if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) return false;
         if (this.lite) {
           const msgKey = messageKey(b.deviceId, b.id);
           if (this.knownMessageKeys.has(msgKey)) {
@@ -3137,6 +3328,7 @@ export class BrowserPeers {
     if (this.peers.get(id) === peer) {
       this.peers.delete(id);
       this.files.closed(id);
+      this.direct.closed(id);
       this.forget(id);
     }
   }
@@ -3160,6 +3352,19 @@ export class BrowserPeers {
     const tried = `${device.id}:${device.session}`;
     if (!this.firstOffer.has(tried)) { if (this.firstOffer.size >= 256) this.firstOffer.clear(); this.firstOffer.set(tried, peer.started); }
     this.peers.set(device.id, peer);
+    // Direct files' bytes: both ends make this channel now, with a fixed id, so using it later never renegotiates.
+    try {
+      const direct = pc.createDataChannel(DIRECT_CHANNEL_LABEL, { negotiated: true, id: DIRECT_CHANNEL_ID, ordered: true });
+      direct.binaryType = 'arraybuffer';
+      try { direct.bufferedAmountLowThreshold = DIRECT_LOW_WATER; } catch { /* Read-only in some stacks. */ }
+      peer.directChannel = direct;
+      direct.onmessage = event => {
+        if (this.stopped || this.peers.get(device.id) !== peer || !peer.direct || !(event.data instanceof ArrayBuffer)) return;
+        if (!this.status?.devices?.some(d => d.id === device.id)) return;
+        this.direct.frame(device.id, event.data);
+      };
+      direct.onopen = () => { if (peer.direct && this.peers.get(device.id) === peer) this.direct.opened(device.id); };
+    } catch { /* A WebRTC stack without negotiated channels takes no direct files. */ }
     pc.ondatachannel = event => {
       const ch = event.channel;
       if (ch.label === PRIMARY_CHANNEL_LABEL) this.connectChannel(peer, device.id, ch);
@@ -3308,6 +3513,7 @@ export class BrowserPeers {
       }
     }
     this.files.tick();
+    this.direct.tick();
     if (typeof RTCPeerConnection === 'function') {
       const work: Promise<unknown>[] = [];
       for (const signal of dedupeSignals(status.signals || [], available)) {
@@ -3669,6 +3875,9 @@ export class BrowserPeers {
     if (this.idleWebRtcDropTimer) { clearTimeout(this.idleWebRtcDropTimer); this.idleWebRtcDropTimer = undefined; }
     this.removePageHide?.(); this.removePageHide = undefined;
     if (this.lite) void this.transaction(() => this.flushBufferWork()).catch(() => {});
+    // Direct files: uploads stop, and each download commits the pieces it has written and closes its file, so they
+    // are saved as held for the next visit. Before the channels close, so holders hear the downloads stop asking.
+    this.directClosed ??= this.direct.stop().catch(() => {});
     this.disconnect();
     // No file is fetched for a stopped engine: another owner, if any, fetches what the room needs.
     this.files.keep(() => false);
@@ -3691,6 +3900,7 @@ export class BrowserPeers {
   async close() {
     if (this.lite) await this.flushBuffer().catch(() => {});
     this.stop();
+    await this.directClosed; await this.directSaved;
     for (let serial = this.serial, files = this.fileSerial; ; serial = this.serial, files = this.fileSerial) {
       await serial; await files;
       if (serial === this.serial && files === this.fileSerial) return;

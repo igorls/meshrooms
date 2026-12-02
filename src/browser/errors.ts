@@ -41,6 +41,9 @@ export const DOMAIN_ERROR_CODES = [
   'retract-not-joined',
   'retract-not-author',
   'message-not-in-browser',
+  'direct-offer-invalid',
+  'direct-file-changed',
+  'direct-file-too-large',
 
   // Room ownership & host transfer (`peers.ts`)
   'room-not-claimed',

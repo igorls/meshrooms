@@ -44,7 +44,7 @@ const LOCAL_ERROR_CODES = [
   'invalid-bind-request', 'invalid-session-id', 'exec-has-no-sessions',
   'session-not-found', 'agents-unavailable', 'remote-unavailable', 'not-found',
   'room-not-found', 'invalid-room-id', 'invalid-invite-format', 'invalid-message',
-  'message-too-large', 'invalid-reply-target', 'invalid-request-id',
+  'invalid-topic', 'message-too-large', 'invalid-reply-target', 'invalid-request-id',
   'too-many-attachments', 'invalid-attachment', 'attachment-not-found',
   'runner-busy', 'invalid-limit', 'invalid-cursor', 'invalid-message-id',
   'message-not-found', 'forbidden', 'invalid-reaction', 'invalid-task',

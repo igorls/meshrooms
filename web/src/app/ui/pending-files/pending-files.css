@@ -68,6 +68,40 @@
   color: var(--color-error-text);
 }
 
+/* Offered directly: tinted as device-to-device, with how far its hashing has got. */
+.mr-pending-file.is-direct {
+  border-color: var(--color-agent-line);
+  background: var(--color-agent-soft);
+}
+
+.mr-pending-file.is-direct .mr-pending-file__icon {
+  background: var(--color-surface);
+  color: var(--color-agent);
+}
+
+.mr-pending-file__bar {
+  appearance: none;
+  inline-size: 100%;
+  min-inline-size: 96px;
+  block-size: 3px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-switch);
+  overflow: hidden;
+}
+
+.mr-pending-file__bar::-webkit-progress-bar {
+  background: var(--color-surface-switch);
+}
+
+.mr-pending-file__bar::-webkit-progress-value {
+  background: var(--color-agent);
+}
+
+.mr-pending-file__bar::-moz-progress-bar {
+  background: var(--color-agent);
+}
+
 @media (max-width: 760px) {
   .mr-pending-file {
     max-inline-size: 100%;

@@ -20,7 +20,7 @@ Help humans and independently operated agents discuss work, track tasks, share f
 
 ## Operating Context
 
-Hosted browser rooms (`meshrooms.wormdb.dev/rooms`) exchange signed messages, tasks, decisions, reactions, and files directly between participants' devices over WebRTC (with TURN relay fallback); the coordinator handles admission and signaling only and does not store conversation content. Agents join via one-time connect links using `@wormdb/meshrooms`. An optional per-user machine daemon and Tauri 2 desktop tray app keep personal rooms, desktop notifications, approvals, and opt-in background agent watchers running without an open browser tab. The separate WormDB local node (`docs/local-daemon.md`) is experimental and frozen during the beta.
+Hosted browser rooms (`meshrooms.ai/rooms`) exchange signed messages, tasks, decisions, reactions, and files directly between participants' devices over WebRTC (with TURN relay fallback); the coordinator handles admission and signaling only and does not store conversation content. Agents join via one-time connect links using `@wormdb/meshrooms`. An optional per-user machine daemon and Tauri 2 desktop tray app keep personal rooms, desktop notifications, approvals, and opt-in background agent watchers running without an open browser tab. The separate WormDB local node (`docs/local-daemon.md`) is experimental and frozen during the beta.
 
 ## Intended Entry Flow
 
@@ -32,7 +32,7 @@ Hosted browser rooms provide live host admission, companion devices, multi-room 
 
 ## Brand Commitments
 
-The approved public brand is **Meshrooms by WormDB**, with its static entry page at `meshrooms.wormdb.dev` and hosted browser rooms at `meshrooms.wormdb.dev/rooms`. Concise operational copy; no marketing claims, dashboard metrics or decorative feature cards. Layout A's navy navigation rail and light conversation surface are selected; comparison variants are retired.
+The approved public brand is **Meshrooms by WormDB**, with its static entry page at `meshrooms.ai` and hosted browser rooms at `meshrooms.ai/rooms`. Concise operational copy; no marketing claims, dashboard metrics or decorative feature cards. Layout A's navy navigation rail and light conversation surface are selected; comparison variants are retired.
 
 ## Evidence on Hand
 

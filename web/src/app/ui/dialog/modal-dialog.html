@@ -1,3 +1,11 @@
-<div class="mr-dialog__panel">
+<div #panel class="mr-dialog__panel">
+  <div
+    class="mr-dialog__grab"
+    aria-hidden="true"
+    (pointerdown)="onGrabStart($event)"
+    (pointermove)="onGrabMove($event)"
+    (pointerup)="onGrabEnd($event)"
+    (pointercancel)="onGrabEnd($event)"
+  ></div>
   <ng-content />
 </div>

@@ -1,7 +1,7 @@
 # Public site deployment
 
 `website/` is the static entry page for **Meshrooms by WormDB** at
-<https://meshrooms.wormdb.dev/>. It needs no build or application runtime.
+<https://meshrooms.ai/> (and the former <https://meshrooms.wormdb.dev/>). It needs no build or application runtime.
 The static directory contains no private invitations, credentials, or user data.
 The [browser runtime](browser-deployment.md) separately serves /rooms, /r/,
 /api/lobby, and its built assets through Nginx. The root WormDB site remains separate.
@@ -34,7 +34,7 @@ unless IPv6 HTTP/HTTPS is also reachable. Leave root and `www` records unchanged
 
    ```sh
    certbot certonly --webroot --webroot-path /var/www/certbot \
-     --cert-name meshrooms.wormdb.dev -d meshrooms.wormdb.dev \
+     --cert-name meshrooms.wormdb.dev -d meshrooms.wormdb.dev -d meshrooms.ai \
      --non-interactive --keep-until-expiring
    ```
 

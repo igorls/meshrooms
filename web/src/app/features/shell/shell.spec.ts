@@ -314,6 +314,52 @@ describe('M1 Shell components', () => {
       expect(plain.defaultPrevented).toBe(false);
     });
 
+    it('opens the create-a-room dialog from the rail and the phone bar, once at a time', async () => {
+      TestBed.inject(RoomsStore).applyRecent([{ id: ROOM_A, title: 'Core Team' }]);
+      const fixture = TestBed.createComponent(RoomsShell);
+      fixture.componentRef.setInput('joined', true);
+      fixture.componentRef.setInput('openRoomId', ROOM_A);
+      await fixture.whenStable();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const create = el.querySelector<HTMLButtonElement>('.mr-room-nav__create')!;
+      expect(create.tagName).toBe('BUTTON');
+      expect(create.getAttribute('aria-haspopup')).toBe('dialog');
+
+      // A second press while the form loads, or the phone bar's button, never stacks another dialog.
+      create.click();
+      create.click();
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('mr-create-room-dialog').length).toBe(1);
+      });
+      el.querySelector<HTMLButtonElement>('.mr-mobile-rooms-bar__create')!.click();
+      await fixture.whenStable();
+      expect(document.querySelectorAll('mr-create-room-dialog').length).toBe(1);
+
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[mrDialog]')!;
+      expect(dialog.classList).toContain('mr-dialog--sheet-compact');
+      expect(dialog.classList).toContain('mr-dialog--form');
+      expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toContain('Create a room');
+      expect(dialog.querySelectorAll('mr-create-room input').length).toBeGreaterThanOrEqual(2);
+      expect(dialog.querySelector('mr-create-room button[type="submit"]')?.textContent).toContain('Create room');
+
+      // Cancel closes it, and the rail opens it again.
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('mr-create-room button'))
+        .find(button => button.textContent.includes('Cancel'))!
+        .click();
+      await vi.waitFor(() => {
+        expect(document.querySelector('mr-create-room-dialog')).toBeNull();
+      });
+      create.click();
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('mr-create-room-dialog').length).toBe(1);
+      });
+      document.querySelector<HTMLButtonElement>('mr-create-room-dialog .mr-btn--close')!.click();
+      await vi.waitFor(() => {
+        expect(document.querySelector('mr-create-room-dialog')).toBeNull();
+      });
+    });
+
     it('filters, moves with the arrows and opens the highlighted room with Enter', async () => {
       const data: RoomJumpData = {
         fullPage: false,

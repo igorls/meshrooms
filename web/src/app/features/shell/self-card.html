@@ -38,13 +38,12 @@
 </div>
 
 <ng-template
-  cdkConnectedOverlay
-  [cdkConnectedOverlayOrigin]="prefsOrigin"
-  [cdkConnectedOverlayOpen]="prefsOpen()"
-  [cdkConnectedOverlayHasBackdrop]="false"
-  (overlayOutsideClick)="closePrefs()"
-  (overlayKeydown)="$event.key === 'Escape' && closePrefs()"
-  (detach)="closePrefs()"
+  mrPopover
+  placement="above-start"
+  layer="global"
+  [origin]="prefsOrigin"
+  [open]="prefsOpen()"
+  (dismissed)="closePrefs()"
 >
   <div class="mr-self-card__popover mr-popover-surface mr-stack" role="dialog" [attr.aria-label]="text().shell.preferences">
     <div class="mr-stack-tight">

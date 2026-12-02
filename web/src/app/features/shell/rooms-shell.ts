@@ -8,9 +8,12 @@ import {
   input,
   output,
   DestroyRef,
+  type TemplateRef,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { TranslationService } from '@angular-translation-service/core';
 import type { UnreadCount } from '@domain/browser/unread';
+import { LoadFailure } from '../../boot/load-failure';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
@@ -60,6 +63,8 @@ export class RoomsShell {
   private readonly destroyRef = inject(DestroyRef);
   private readonly doc = inject(DOCUMENT);
   private readonly dialogs = inject(DialogService);
+  private readonly i18n = inject(TranslationService);
+  private readonly loadFailure = inject(LoadFailure);
   private readonly plane = inject(DATA_PLANE);
   private readonly copy = inject(Copy);
   private readonly errorCopy = inject(ErrorCopy);
@@ -87,6 +92,8 @@ export class RoomsShell {
   readonly signInRequired = input<boolean>(false);
   /** Agents in the open room for the rail's "Active in room" card (shown only when at least one is actively working). */
   readonly activeAgents = input<readonly RailAgent[]>([]);
+  /** The open room's own part of the rail (its topics), drawn under its row. */
+  readonly roomRail = input<TemplateRef<unknown> | null>(null);
 
   readonly dismissError = output();
   readonly dismissNotice = output();
@@ -97,6 +104,8 @@ export class RoomsShell {
   private readonly fullPageRooms =
     (globalThis as { MR_FULL_PAGE_ROOMS?: boolean }).MR_FULL_PAGE_ROOMS === true;
   private jumpRef: DialogRef<string | undefined> | null = null;
+  /** The create-a-room dialog while it is open, or on its way (its form and copy load on the first press). */
+  private createRef: DialogRef<string | undefined> | 'loading' | null = null;
 
   /**
    * The room list stays in the rail whenever there are rooms to list, not only once a room opened: a room that fails to
@@ -219,6 +228,25 @@ export class RoomsShell {
     void ref.afterClosed().then(() => {
       if (this.jumpRef === ref) this.jumpRef = null;
     });
+  }
+
+  /** Create a room, from the rail or the phone's rooms bar: a dialog, which is a bottom sheet on a phone. */
+  protected openCreate(): void {
+    if (this.createRef) return;
+    this.createRef = 'loading';
+    void Promise.all([this.i18n.ensureNamespaces(['home']), import('../create-room/create-room-dialog')]).then(
+      ([, { openCreateRoomDialog }]) => {
+        const ref = openCreateRoomDialog(this.dialogs, { name: this.selfMember()?.name || this.rooms.name() });
+        this.createRef = ref;
+        void ref.afterClosed().then(() => {
+          if (this.createRef === ref) this.createRef = null;
+        });
+      },
+      (err: unknown) => {
+        this.createRef = null;
+        this.loadFailure.fromChunk(err);
+      }
+    );
   }
 
   /** ⌘K on Apple devices, Ctrl+K elsewhere, unless another dialog is open or an input method is composing. */

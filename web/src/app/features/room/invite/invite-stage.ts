@@ -122,6 +122,7 @@ export class InviteStage {
 
   private measureActivePanel(stage: HTMLElement): number {
     const active = stage.querySelector<HTMLElement>('.mr-invite-stage__panel.is-active');
-    return active?.getBoundingClientRect().height ?? stage.getBoundingClientRect().height;
+    // The laid-out height, not the painted one: the dialog's entrance scales the panel while this first measures it.
+    return active?.offsetHeight ?? stage.offsetHeight;
   }
 }

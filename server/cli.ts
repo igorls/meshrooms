@@ -188,7 +188,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     'attachment --credential PATH --id ATTACHMENT_ID [--out DIRECTORY]',
     'listen --credential PATH [--after MESSAGE_ID] [--board-after BOARD_CURSOR] [--wait-seconds 30]',
     'tasks --credential PATH', 'task-add --credential PATH --request-id UUID --title TEXT [--notes TEXT] [--assignee me|PARTICIPANT_ID]',
-    'task-update --credential PATH --request-id UUID --task TASK_ID --revision N [--status todo|doing|done] [--title TEXT] [--notes TEXT] [--assignee me|none|PARTICIPANT_ID]',
+    'task-update --credential PATH --request-id UUID --task TASK_ID --revision N [--status todo|doing|review|done] [--title TEXT] [--notes TEXT] [--assignee me|none|PARTICIPANT_ID]',
     'browser-join --link AGENT_LINK', 'browser-run --url ROOM_LINK', 'browser-listen --url ROOM_LINK [--after MESSAGE_ID] [--wait-seconds 30]',
     'browser-send --url ROOM_LINK --request-id UUID --text TEXT [--reply-to MESSAGE_ID]',
     'transport', 'descriptor --room UUID', 'pair --descriptor PATH (operator-approved two-node development pairing)',

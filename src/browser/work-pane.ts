@@ -23,15 +23,19 @@ export const RECENT_DONE_MS = 3 * 24 * 60 * 60_000;
 /** To-do tasks the list shows before "Show all". */
 export const TODO_PREVIEW = 5;
 
-export type WorkList = { doing: Task[]; decisions: Decision[]; todo: Task[]; done: Task[] };
+export type WorkList = { doing: Task[]; review: Task[]; decisions: Decision[]; todo: Task[]; done: Task[] };
 
 const updated = (t: Task) => Date.parse(t.updatedAt) || 0;
 const newest = (a: Task, b: Task) => updated(b) - updated(a);
 
-/** The room's work for the pane's list: what moves now first, then what waits on a vote, then the queue, then what just finished. */
+/**
+ * The room's work for the pane's list: what moves now first, then finished work waiting on a reviewer, then what waits
+ * on a vote, then the queue, then what just finished.
+ */
 export function workList(tasks: Task[], decisions: Decision[], now: number): WorkList {
   return {
     doing: tasks.filter(t => t.status === 'doing').sort(newest),
+    review: tasks.filter(t => t.status === 'review').sort(newest),
     decisions: decisions.filter(d => d.state === 'open')
       .sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || b.createdAt - a.createdAt),
     todo: tasks.filter(t => t.status === 'todo').sort(newest),
@@ -39,7 +43,7 @@ export function workList(tasks: Task[], decisions: Decision[], now: number): Wor
   };
 }
 
-export const workCount = (list: WorkList) => list.doing.length + list.decisions.length + list.todo.length + list.done.length;
+export const workCount = (list: WorkList) => list.doing.length + list.review.length + list.decisions.length + list.todo.length + list.done.length;
 
 /** The selected work as the room holds it now, or undefined once it is gone (a removed task, a decision not held, or a message thread). */
 export function resolveWork(ref: WorkRef | undefined, tasks: Task[], decisions: Decision[]) {

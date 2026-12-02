@@ -461,6 +461,7 @@ export class LocalSource implements RoomSource {
             ...(replyTo ? { replyTo } : {}),
             ...(thread?.threadId ? { threadId: thread.threadId } : {}),
             ...(thread?.surface ? { surface: thread.surface } : {}),
+            ...(thread?.topicTag ? { topicTag: thread.topicTag } : {}),
             requestId: crypto.randomUUID(),
             ...(attachments.length ? { attachments } : {}),
           },

@@ -250,6 +250,7 @@ export class TaskBoard {
     const emptyMap: Record<TaskStatus, string> = {
       todo: b.emptyTodo,
       doing: b.emptyDoing,
+      review: b.emptyReview,
       done: b.emptyDone,
     };
 

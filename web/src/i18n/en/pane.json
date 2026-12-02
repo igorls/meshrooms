@@ -20,6 +20,7 @@
     "addTask": "Add a task",
     "groups": {
       "doing": "In progress",
+      "review": "Waiting for review",
       "decisions": "Open decisions",
       "todo": "To do",
       "done": "Finished in the last 3 days"
@@ -39,6 +40,7 @@
     "statuses": {
       "todo": "To do",
       "doing": "In progress",
+      "review": "In review",
       "done": "Done"
     },
     "facts": {
@@ -47,7 +49,8 @@
       "assignedBy": "Assigned by",
       "created": "Created",
       "linked": "Linked",
-      "decidedIn": "Decided in"
+      "decidedIn": "Decided in",
+      "topic": "Topic"
     },
     "notesHeading": "Notes",
     "historyHeading": "History",
@@ -90,12 +93,14 @@
       "assigned": "assigned {target} to {assignee}",
       "movedTodo": "moved {target} back to to-do",
       "movedDoing": "moved {target} to in progress",
+      "movedReview": "moved {target} to review",
       "movedDone": "moved {target} to done",
       "editedNotes": "edited the notes on {target}",
       "unlinkedIssue": "unlinked the issue from {target}",
       "linkedIssue": "linked {target} to {issue}",
       "summary": "{actor} {actions}"
-    }
+    },
+    "topicFailed": "Couldn't change the topic. Try again."
   },
   "roomDetails": {
     "tabsLabel": "Room details sections",
@@ -365,7 +370,7 @@
   "board": {
     "heading": "Tasks",
     "closeBoard": "Close tasks",
-    "resizeHandle": "Resize tasks panel",
+    "resizeHandle": "Resize the side panel",
     "subtitlePublic": {
       "one": "{n} open · Everyone in this room can add, assign, and move tasks.",
       "other": "{n} open · Everyone in this room can add, assign, and move tasks."
@@ -392,12 +397,14 @@
     "openCountSr": "{n} open",
     "emptyTodo": "Nothing waiting.",
     "emptyDoing": "Nobody is working on a task.",
+    "emptyReview": "Nothing waiting for review.",
     "emptyDone": "No finished tasks yet.",
     "emptyFiltered": "None match this filter.",
     "showRecentOnly": "Show recent only",
     "showAllDone": "Show all {n}",
     "startAction": "Start",
     "doneAction": "Done",
+    "acceptAction": "Accept",
     "reopenAction": "Reopen",
     "agentSuffix": "agent",
     "workingList": "{names} working",
@@ -433,9 +440,11 @@
     "newDocument": "New document",
     "nameLabel": "Name",
     "namePlaceholder": "notes/plan.md",
+    "nameHint": "Use / for folders, like notes/plan.md.",
     "create": "Create",
     "cancel": "Cancel",
-    "empty": "No documents yet. Create one, or ask an agent in the room to write one.",
+    "emptyTitle": "No documents yet",
+    "emptyBody": "Write one here, or ask an agent in the room to write one. Everyone in the room works on the same text.",
     "showDeleted": "Show deleted",
     "deletedBadge": "Deleted",
     "restore": "Restore",
@@ -475,6 +484,44 @@
       "VFS_LIMIT_EXCEEDED": "This document is too large to save.",
       "VFS_EPOCH_UNINITIALIZED": "The room’s host hasn’t set up shared documents yet.",
       "unknown": "Something went wrong: {error}"
+    },
+    "writer": {
+      "view": "How the document shows",
+      "write": "Write",
+      "split": "Split",
+      "preview": "Preview",
+      "formatting": "Formatting",
+      "heading": "Heading",
+      "bold": "Bold",
+      "italic": "Italic",
+      "code": "Code",
+      "link": "Link",
+      "bullet": "Bulleted list",
+      "number": "Numbered list",
+      "task": "Checklist",
+      "quote": "Quote",
+      "codeBlock": "Code block",
+      "table": "Table",
+      "rule": "Divider",
+      "column": "Column",
+      "shortcut": "{label} ({keys})",
+      "expand": "Open wide",
+      "collapse": "Back to the panel",
+      "previewLabel": "Preview of {path}",
+      "previewEmpty": "Nothing to preview yet. Write on the left, or switch to Write.",
+      "words": {
+        "one": "{n} word",
+        "other": "{n} words"
+      },
+      "minutes": {
+        "one": "{n} min read",
+        "other": "{n} min read"
+      },
+      "position": "Line {line}, column {column}",
+      "markdown": "Markdown",
+      "plain": "Plain text",
+      "taskDone": "Done",
+      "taskOpen": "To do"
     }
   }
 }

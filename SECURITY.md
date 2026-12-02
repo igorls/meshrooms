@@ -1,13 +1,13 @@
 # Security
 
 Meshrooms is in active beta preview. Only the latest release of hosted browser rooms
-(`meshrooms.wormdb.dev`), the `@wormdb/meshrooms` agent bridge, and the desktop shell
+(`meshrooms.ai`), the `@wormdb/meshrooms` agent bridge, and the desktop shell
 (`desktop/`) is maintained. The separate experimental native WormDB local node is
 frozen during the beta and must stay bound to loopback if built from source.
 
 ## Trust boundaries
 
-### Hosted browser rooms (`meshrooms.wormdb.dev`)
+### Hosted browser rooms (`meshrooms.ai`, also served at `meshrooms.wormdb.dev`)
 
 - **Peer-to-peer transport:** Room messages, task updates, decisions, reactions, and
   files travel between admitted devices over DTLS-encrypted WebRTC data channels, with
@@ -70,10 +70,10 @@ frozen during the beta and must stay bound to loopback if built from source.
 
 ## Reporting a vulnerability
 
-Please use
-[GitHub private vulnerability reporting](https://github.com/igorls/meshrooms/security/advisories/new)
-for security issues. If that form is unavailable, open an issue requesting a private
-reporting channel without exploit details or credentials.
+Please email [security@meshrooms.ai](mailto:security@meshrooms.ai) for security issues or private
+abuse reports (or [support@meshrooms.ai](mailto:support@meshrooms.ai) for general Private Beta
+support). If you cannot use email, open an issue requesting a private reporting channel without
+exploit details or credentials.
 
 Never attach agent keys, one-time connect links, browser sign-in tickets,
 `local-api.json`, `control.key`, TURN secrets, client credential files, or unredacted

@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   model,
   output,
   signal,
@@ -21,7 +22,10 @@ import {
   attachmentRef,
   type AttachmentRef,
 } from '@domain/browser/files';
+import { MAX_MESSAGE_OFFERS } from '@domain/browser/direct';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
+import type { DirectSend } from '../../../data-plane/protocol.model';
+import { DirectFiles } from '../direct/direct';
 import { Copy } from '../../../platform/i18n/copy';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
 import { LayoutState } from '../../../platform/layout-state';
@@ -30,6 +34,7 @@ import { DecisionsStore } from '../../../state/room/decisions-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
+import { TopicStore } from '../../../state/room/topic-store';
 import { Button } from '../../../ui/button/button';
 import { ComposerCore } from '../../../ui/composer-core/composer-core';
 import { Icon } from '../../../ui/icon/icon';
@@ -38,6 +43,7 @@ import type {
   MentionParticipant,
 } from '../../../ui/mention-autocomplete/mention-autocomplete.model';
 import { PendingFiles } from '../../../ui/pending-files/pending-files';
+import { TopicPicker, topicLabel } from '../topics/topics';
 import type { PendingFileView } from '../../../ui/pending-files/pending-files.model';
 import { ComposeMenu } from './compose-menu';
 import { ConnectionLine } from './connection-line';
@@ -62,6 +68,16 @@ interface ChosenFile {
   readonly error?: string | null;
 }
 
+/** A file to offer directly: hashed into its manifest on this device before the message can go. */
+interface DirectPick {
+  readonly key: string;
+  readonly file: File;
+  readonly progress: number;
+  readonly status: 'uploading' | 'ready' | 'failed';
+  readonly prepared?: DirectSend;
+  readonly error?: string | null;
+}
+
 @Component({
   selector: 'mr-composer',
   imports: [
@@ -74,6 +90,7 @@ interface ChosenFile {
     DecisionForm,
     VisibilityNote,
     ConnectionLine,
+    TopicPicker,
   ],
   templateUrl: './composer.html',
   styleUrl: './composer.css',
@@ -85,15 +102,29 @@ export class Composer {
   protected readonly layout = inject(LayoutState);
   private readonly drafts = inject(DraftStore);
   private readonly roomStore = inject(RoomStore);
+  /** Absent where a composer stands alone, as in tests: then nothing is tagged. */
+  protected readonly topics = inject(TopicStore, { optional: true });
   private readonly timelineStore = inject(TimelineStore);
   private readonly presenceStore = inject(PresenceStore);
   private readonly decisionsStore = inject(DecisionsStore);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly directFiles = inject(DirectFiles);
 
   protected readonly text = this.copy.select('room');
+  /** This page connects to peers itself, so it can offer files directly. */
+  protected readonly canDirect = this.directFiles.available;
+  /**
+   * Where what you send goes: the topic shown, until you pick another. A pick belongs to its room: moving to another
+   * room starts from that room's shown topic again, even when both rooms show none.
+   */
+  protected readonly topic = linkedSignal<{ room: string; shown: string | null }, string | null>({
+    source: () => ({ room: this.roomId(), shown: this.topics?.activeTopic() ?? null }),
+    computation: source => source.shown,
+  });
 
   private readonly core = viewChild.required(ComposerCore);
   private readonly fileInput = viewChild.required<ElementRef<HTMLInputElement>>('fileInput');
+  private readonly directInput = viewChild<ElementRef<HTMLInputElement>>('directInput');
 
   readonly roomId = input.required<string>();
   readonly title = input<string>('');
@@ -109,6 +140,7 @@ export class Composer {
 
   protected readonly draftText = signal('');
   protected readonly chosenFiles = signal<readonly ChosenFile[]>([]);
+  protected readonly directPicks = signal<readonly DirectPick[]>([]);
   protected readonly deciding = signal(false);
   protected readonly decisionBusy = signal(false);
   protected readonly sendInFlight = signal(false);
@@ -157,21 +189,38 @@ export class Composer {
     if (this.layout.compact()) {
       return hasAgents ? c.placeholderCompactAgents : c.placeholderCompactPlain;
     }
+    const topic = this.topic();
     return this.copy.format(hasAgents ? c.placeholderAgents : c.placeholderPlain, {
-      title: this.title(),
+      title: topic ? topicLabel(topic) : this.title(),
     });
   });
 
-  protected readonly pendingFileViews = computed<readonly PendingFileView[]>(() =>
-    this.chosenFiles().map(f => ({
-      key: f.key,
-      name: f.name,
-      size: f.file.size,
-      previewUrl: f.previewUrl,
-      status: f.status,
-      error: f.error ?? null,
-    }))
-  );
+  protected readonly pendingFileViews = computed<readonly PendingFileView[]>(() => {
+    const d = this.text().direct;
+    return [
+      ...this.chosenFiles().map(f => ({
+        key: f.key,
+        name: f.name,
+        size: f.file.size,
+        previewUrl: f.previewUrl,
+        status: f.status,
+        error: f.error ?? null,
+      })),
+      ...this.directPicks().map(p => ({
+        key: p.key,
+        name: p.file.name,
+        size: p.file.size,
+        status: p.status,
+        error: p.error ?? null,
+        direct: true,
+        progress: p.status === 'uploading' ? p.progress : null,
+        note:
+          p.status === 'uploading'
+            ? this.copy.format(d.preparing, { percent: Math.floor(p.progress * 100) })
+            : this.copy.format(d.ready, { size: formatBytes(p.file.size) }),
+      })),
+    ];
+  });
 
   protected readonly replyTarget = computed(() => {
     const id = this.replyToId();
@@ -192,6 +241,7 @@ export class Composer {
 
   protected readonly canSend = computed(() => {
     const files = this.chosenFiles();
+    const picks = this.directPicks();
     const readyFiles = files.filter(f => f.status === 'ready');
     return (
       !this.roomBusy() &&
@@ -199,20 +249,14 @@ export class Composer {
       !this.signInRequired() &&
       files.length <= MAX_MESSAGE_ATTACHMENTS &&
       files.every(f => f.status === 'ready') &&
-      (this.draftText().trim().length > 0 || readyFiles.length > 0)
+      picks.length <= MAX_MESSAGE_OFFERS &&
+      picks.every(p => p.status === 'ready') &&
+      (this.draftText().trim().length > 0 || readyFiles.length > 0 || picks.length > 0)
     );
   });
 
-  protected readonly draftNotice = computed(() => {
-    const c = this.text().composer;
-    if (this.drafts.saveFailed()) return null;
-    if (this.sendInFlight()) return null;
-    const hasTextOrReply = Boolean(this.draftText() || this.replyToId());
-    const hasFiles = this.chosenFiles().length > 0;
-    if (!hasTextOrReply && !hasFiles) return null;
-    if (hasTextOrReply && hasFiles) return `${c.draftSaved} ${c.draftFilesNote}`;
-    return hasTextOrReply ? c.draftSaved : c.draftFilesNote;
-  });
+  /** Text drafts keep themselves without a word; chosen files don't outlive the page, and that is worth saying. */
+  protected readonly filesNote = computed(() => !this.sendInFlight() && this.chosenFiles().length > 0);
 
   protected readonly draftSaveFailed = this.drafts.saveFailed;
 
@@ -359,6 +403,58 @@ export class Composer {
     this.fileInput().nativeElement.click();
   }
 
+  protected openDirectPicker(): void {
+    this.directInput()?.nativeElement.click();
+  }
+
+  protected onDirectInputChange(event: Event): void {
+    const inputEl = event.target as HTMLInputElement;
+    this.addDirect(inputEl.files);
+    inputEl.value = '';
+  }
+
+  /** Files to offer directly, any size: each is hashed piece by piece here, with its progress shown. */
+  addDirect(files: FileList | readonly File[] | null | undefined): void {
+    const picked = (files ? Array.from(files) : []).filter(f => f.size > 0);
+    if (picked.length === 0) return;
+    const roomLeft = Math.max(0, MAX_MESSAGE_OFFERS - this.directPicks().length);
+    const accepted = picked.slice(0, roomLeft);
+    if (accepted.length < picked.length) {
+      this.roomStore.setError(this.copy.format(this.text().direct.limit, { max: MAX_MESSAGE_OFFERS }));
+    }
+    const items: DirectPick[] = accepted.map(file => ({
+      key: crypto.randomUUID(),
+      file,
+      progress: 0,
+      status: 'uploading',
+    }));
+    this.directPicks.update(list => [...list, ...items]);
+    for (const item of items) void this.prepareDirect(item);
+  }
+
+  private async prepareDirect(item: DirectPick): Promise<void> {
+    this.patchPick(item.key, { status: 'uploading', progress: 0, error: null });
+    let shown = 0;
+    try {
+      const prepared = await this.directFiles.prepare(item.file, done => {
+        if (done - shown >= 0.01 || done === 1) {
+          shown = done;
+          this.patchPick(item.key, { progress: done });
+        }
+      });
+      this.patchPick(item.key, { status: 'ready', progress: 1, prepared });
+    } catch (err) {
+      this.patchPick(item.key, {
+        status: 'failed',
+        error: this.errorCopy.messageFor(err, this.text().direct.readFailed),
+      });
+    }
+  }
+
+  private patchPick(key: string, patch: Partial<DirectPick>): void {
+    this.directPicks.update(list => list.map(p => (p.key === key ? { ...p, ...patch } : p)));
+  }
+
   protected onFileInputChange(event: Event): void {
     const inputEl = event.target as HTMLInputElement;
     this.addFiles(inputEl.files);
@@ -366,6 +462,10 @@ export class Composer {
   }
 
   protected removeFile(key: string): void {
+    if (this.directPicks().some(p => p.key === key)) {
+      this.directPicks.update(list => list.filter(p => p.key !== key));
+      return;
+    }
     const item = this.chosenFiles().find(f => f.key === key);
     if (item?.previewUrl) {
       URL.revokeObjectURL(item.previewUrl);
@@ -374,6 +474,11 @@ export class Composer {
   }
 
   protected retryFile(key: string): void {
+    const pick = this.directPicks().find(p => p.key === key);
+    if (pick) {
+      void this.prepareDirect(pick);
+      return;
+    }
     const item = this.chosenFiles().find(f => f.key === key);
     if (item) {
       void this.prepareFile(item);
@@ -389,7 +494,8 @@ export class Composer {
     this.decisionBusy.set(true);
     this.roomStore.setError(null);
     try {
-      await this.decisionsStore.openDecision(draft);
+      const topic = this.topic();
+      await this.decisionsStore.openDecision(topic && draft.topicTag === undefined ? { ...draft, topicTag: topic } : draft);
       this.deciding.set(false);
       this.decisionOpened.emit();
     } catch (err) {
@@ -406,17 +512,23 @@ export class Composer {
 
     const sendingText = this.draftText();
     const sendingReply = this.replyToId();
+    const sendingTopic = this.topic();
     const sendingFiles = this.chosenFiles().filter(
       (f): f is ChosenFile & { ref: AttachmentRef; bytes: Uint8Array } =>
         f.status === 'ready' && Boolean(f.ref) && Boolean(f.bytes)
     );
     const sendingKeys = new Set(sendingFiles.map(f => f.key));
+    const sendingPicks = this.directPicks().filter(
+      (p): p is DirectPick & { prepared: DirectSend } => p.status === 'ready' && Boolean(p.prepared)
+    );
+    const pickKeys = new Set(sendingPicks.map(p => p.key));
 
     this.sendInFlight.set(true);
     this.roomStore.setError(null);
     this.draftText.set('');
     this.replyToId.set(null);
     this.chosenFiles.update(list => list.filter(f => !sendingKeys.has(f.key)));
+    this.directPicks.update(list => list.filter(p => !pickKeys.has(p.key)));
     this.persistDraft();
 
     try {
@@ -424,9 +536,11 @@ export class Composer {
         kind: 'send',
         text: sendingText,
         ...(sendingReply ? { replyTo: sendingReply } : {}),
+        ...(sendingTopic ? { topicTag: sendingTopic } : {}),
         ...(sendingFiles.length > 0
           ? { files: sendingFiles.map(f => ({ ref: f.ref, bytes: f.bytes })) }
           : {}),
+        ...(sendingPicks.length > 0 ? { direct: sendingPicks.map(p => p.prepared) } : {}),
       });
       for (const f of sendingFiles) {
         if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -442,6 +556,7 @@ export class Composer {
       );
       this.replyToId.update(current => current ?? sendingReply);
       this.chosenFiles.update(current => [...sendingFiles, ...current]);
+      this.directPicks.update(current => [...sendingPicks, ...current]);
       this.persistDraft();
       this.roomStore.setError(this.errorCopy.messageFor(err));
     } finally {

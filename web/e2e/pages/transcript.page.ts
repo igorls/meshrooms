@@ -121,6 +121,20 @@ export class TranscriptPage {
     return this.page.locator('mr-conversation .mr-conversation__find-btn');
   }
 
+  /** Opens Find the way the layout offers it: the button over the conversation, or the room actions menu on a phone. */
+  async openFind(): Promise<void> {
+    const button = this.findButton();
+    if (await button.isVisible()) {
+      await button.click();
+      return;
+    }
+    await this.page.locator('mr-room-actions-menu button[mrMenuTrigger]').click();
+    const menu = this.page.getByRole('menu');
+    await menu.locator('button[value="find"]').click();
+    // The menu fades out; it is gone before anything measures the page.
+    await menu.waitFor({ state: 'detached' });
+  }
+
   findBar(): Locator {
     return this.page.locator('mr-find-bar');
   }

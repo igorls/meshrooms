@@ -6,6 +6,8 @@
   padding-block-end: max(var(--space-4), env(safe-area-inset-bottom));
   border-block-start: 1px solid var(--color-border);
   background: var(--color-page);
+  /* The side panel decides how wide the composer is, so the tool row answers to the composer, not the window. */
+  container: composer / inline-size;
 }
 
 .mr-composer {
@@ -18,12 +20,28 @@
   white-space: nowrap;
 }
 
-.mr-composer__draft-saved,
-.mr-composer__draft-problem {
+/* Under the box, one line: a note on the start side, the connection on the end side. They wrap only when both
+   can't fit. */
+.mr-composer__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-5);
   max-inline-size: var(--measure-column);
   margin-inline: auto;
   margin-block-start: var(--space-2);
   font-size: var(--text-meta);
+}
+
+.mr-composer__footer > :first-child:not(mr-connection-line) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-composer__footer > mr-connection-line {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  margin-inline-start: auto;
 }
 
 .mr-composer__draft-problem {
@@ -36,23 +54,41 @@
     padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
       max(var(--space-5), env(safe-area-inset-right, 0px));
   }
-
-  /* The short lines under the composer (who will see this, the draft, the connection) share one line on a phone and
-     wrap only when they don't fit, instead of stacking a line each. */
-  .mr-composer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: var(--space-5);
-  }
-
-  .mr-composer > mr-composer-core {
-    flex: 1 0 100%;
-  }
 }
 
 @media (max-height: 500px) {
   :host {
     padding-block: var(--space-2) max(var(--space-2), env(safe-area-inset-bottom));
+  }
+}
+
+/* The key hint takes only the room the tools leave, and shows whole or not at all. The slot is one line tall; its
+   zero-width first item holds that line, so a hint too long for it wraps to the second line, out of sight, instead of
+   running under Send. The keys still work either way. */
+.mr-composer__hint-slot {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  block-size: 1.5em;
+  overflow: hidden;
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+
+.mr-composer__hint-slot::before {
+  content: '';
+  block-size: 100%;
+}
+
+/* A composer squeezed by a wide side panel keeps its tools as icons; their names stay for screen readers. */
+@container composer (max-width: 600px) {
+  .mr-composer__tool-btn > span {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }

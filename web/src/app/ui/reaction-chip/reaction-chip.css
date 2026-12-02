@@ -1,0 +1,21 @@
+/* The landing motion is played by reaction-landing-fx.ts; these are the boxes it moves and the layer it anchors. */
+:host {
+  position: relative;
+  transition: opacity var(--dur-feedback) var(--ease-out);
+}
+
+/* A chip nobody has seen land keeps its place and stays out of sight until its landing plays. */
+:host(.is-unseen) {
+  opacity: 0;
+}
+
+.mr-reaction-chip__emoji,
+.mr-reaction-chip__count {
+  display: inline-block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host {
+    transition: none;
+  }
+}

@@ -55,6 +55,8 @@ export interface MeshNodeDisplay extends MeshNode {
   readonly point: MeshPoint;
   readonly index: number;
   readonly accessibleLabel: string;
+  /** The label while the path tag is drawn on the node: the tag follows the name, as it reads on screen. */
+  readonly accessibleLabelWithTag?: string;
   readonly pathTag?: string;
   readonly pathDescription?: string;
 }
@@ -352,7 +354,11 @@ export function buildMeshDisplayNodes(input: {
     const accessibleName = you ? `${t.youBadge} · ${member.name}` : member.name;
     const pathDescription = path ? t.pathText[path] : undefined;
     const pathTag = path && path !== 'none' ? t.pathTag[path] : undefined;
-    const accessibleLabel = `${accessibleName}. ${kind}. ${doing}${pathDescription ? `. ${pathDescription}` : ''}`;
+    const described = `${kind}. ${doing}${pathDescription ? `. ${pathDescription}` : ''}`;
+    const accessibleLabel = `${accessibleName}. ${described}`;
+    const accessibleLabelWithTag = pathTag
+      ? `${you ? `${t.youBadge} ${pathTag} · ${member.name}` : `${member.name} ${pathTag}`}. ${described}`
+      : undefined;
 
     nodes.push({
       id: member.id,
@@ -370,6 +376,7 @@ export function buildMeshDisplayNodes(input: {
       point,
       index,
       accessibleLabel,
+      ...(accessibleLabelWithTag ? { accessibleLabelWithTag } : {}),
       ...(pathTag ? { pathTag } : {}),
       ...(pathDescription ? { pathDescription } : {}),
     });

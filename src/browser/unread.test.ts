@@ -292,4 +292,21 @@ describe('people waiting to join rooms you host', () => {
     const next = hostJoinNotifications([{ roomId: R1, roomTitle: 'Launch', waiting: [{ id: 'req-4', name: 'New', kind: 'person' }] }], seen);
     expect(next.map(n => n.key)).toEqual([`${R1}:req-4`]);
   });
+
+  test('PB-09: waitingOf preserves all 25 waiting requests for a 25-member join burst', async () => {
+    const { MAX_WAITING } = await import('./unread');
+    const requests = Array.from({ length: 25 }, (_, i) => ({
+      id: `req-${i + 1}`,
+      name: `Member ${i + 1}`,
+      kind: 'person' as const,
+      state: 'pending' as const,
+      expiresAt: Date.now() + 60_000,
+      device: { id: '0'.repeat(64), publicKey: 'k', label: 'Browser', memberId: '', admittedAt: 0 },
+    }));
+    const waiting = waitingOf({ requests } as any);
+    expect(waiting).toHaveLength(25);
+    expect(MAX_WAITING).toBeGreaterThanOrEqual(25);
+    publishCount('dev', R1, { unread: 0, mentions: 0, waiting });
+    expect(publishedCounts('dev')[R1].waiting).toHaveLength(25);
+  });
 });

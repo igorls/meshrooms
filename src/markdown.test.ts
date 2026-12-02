@@ -77,9 +77,10 @@ describe('parseMarkdown parser', () => {
       { type: 'paragraph', children: [{ type: 'code', text: 'a ` b' }] },
     ]);
     expect(parseMarkdown('# Heading ##\n\nbody')).toEqual([
-      { type: 'heading', children: [{ type: 'text', text: 'Heading' }] },
+      { type: 'heading', level: 1, children: [{ type: 'text', text: 'Heading' }] },
       { type: 'paragraph', children: [{ type: 'text', text: 'body' }] },
     ]);
+    expect(parseMarkdown('### Three\n###### Six')).toMatchObject([{ type: 'heading', level: 3 }, { type: 'heading', level: 6 }]);
   });
 
   test('parses fenced code, lists, blockquotes, rules, and GFM tables', () => {

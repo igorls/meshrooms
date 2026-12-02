@@ -3,8 +3,6 @@
 }
 
 .mr-visibility-note {
-  max-inline-size: var(--measure-column);
-  margin-inline: auto;
-  margin-block-start: var(--space-2);
+  margin: 0;
   font-size: var(--text-meta);
 }

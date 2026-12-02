@@ -109,12 +109,12 @@ export type CommandAnswer = { admitted?: boolean; preview?: PairingPreview; revo
   /** `claim`: who holds the message now (this agent, or the one that got there first); none once released. */
   claim?: Claim | null };
 /** The public room service (docs/browser-rooms.md): where the desktop app makes new rooms unless told otherwise. */
-export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.wormdb.dev';
+export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.ai';
 /**
  * Every address of the public room service. It is one service: the same rooms, reached through each. A browser keeps
  * its identity and rooms per address, so an address stays served once people have used it.
  */
-export const PUBLIC_ROOM_SERVICES: readonly string[] = [PUBLIC_ROOM_SERVICE, 'https://meshrooms.ai'];
+export const PUBLIC_ROOM_SERVICES: readonly string[] = [PUBLIC_ROOM_SERVICE, 'https://meshrooms.wormdb.dev'];
 /** Whether two room service origins reach the same rooms: the same origin, or two addresses of the public service. */
 export const sameRoomService = (a: string, b: string) => a === b || (PUBLIC_ROOM_SERVICES.includes(a) && PUBLIC_ROOM_SERVICES.includes(b));
 /** Host-controlled room rules. Agents' own bridges enforce the floor and wake rules; the room service enforces admission. */

@@ -1,6 +1,6 @@
 import { expectAccessible } from '../../fixtures/a11y';
 import { attachGuards } from '../../fixtures/guards';
-import { expectNoHorizontalOverflow } from '../../fixtures/layout';
+import { expectAtRest, expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { expect, test } from '../../fixtures/test';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { RoomPageObject } from '../../pages/room.page';
@@ -54,6 +54,8 @@ test.describe('Invite dialog stage, tabs, and mobile bottom sheet @F14 @F31 @mob
         await room.inviteButton().click();
         await expect(invite.dialog()).toHaveClass(/mr-dialog--sheet-compact/);
         await expect(invite.dialog().locator('.mr-invite-stage__panel.is-active')).toHaveCSS('opacity', '1');
+        // The sheet has slid up before its place on the screen is measured.
+        await expectAtRest(page);
         const closeBox = await invite.dialog().locator('button.mr-btn--close').boundingBox();
         expect(closeBox).toBeTruthy();
         expect(closeBox!.y + closeBox!.height).toBeLessThanOrEqual(vp.height);

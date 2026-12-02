@@ -1,0 +1,82 @@
+@let a = text().away;
+@if (store.awayVisible()) {
+  <section class="mr-away" [class.is-expanded]="expanded()" [attr.aria-label]="a.label">
+    <div class="mr-away__bar">
+      <span class="mr-away__glyph" aria-hidden="true">
+        <svg mrIcon name="clock" [size]="16" />
+      </span>
+      <p class="mr-away__line">
+        <strong class="mr-away__heading">{{ a.heading }}</strong>
+        <span class="mr-away__duration mr-tabular">{{ duration() }}</span>
+        @for (fact of facts(); track fact.key; let i = $index) {
+          <span class="mr-away__fact" [attr.data-tone]="fact.tone">{{ fact.label }}</span>
+        }
+      </p>
+      <div class="mr-away__actions">
+        @if (highlights().length > 0) {
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            class="mr-away__toggle"
+            aria-controls="mr-away-details"
+            [attr.aria-label]="expanded() ? a.collapse : a.expand"
+            [attr.aria-expanded]="expanded()"
+            (click)="toggle()"
+          >
+            <span>{{ expanded() ? a.collapse : a.expand }}</span>
+            <svg mrIcon name="chevron-down" [size]="14" class="mr-away__chevron" />
+          </button>
+        }
+        <button
+          mrButton
+          variant="icon"
+          size="compact"
+          type="button"
+          [attr.aria-label]="a.dismiss"
+          [attr.title]="a.dismiss"
+          (click)="store.dismissAway()"
+        >
+          <svg mrIcon name="close" [size]="15" [stroke]="1.8" />
+        </button>
+      </div>
+    </div>
+
+    <div id="mr-away-details" class="mr-away__details" [attr.inert]="expanded() ? null : ''">
+      <div class="mr-away__details-inner">
+        @if (topicsLine(); as topics) {
+          <p class="mr-away__topics">{{ topics }}</p>
+        }
+        <ol class="mr-away__list">
+          @for (item of highlights(); track item.kind + item.id) {
+            <li class="mr-away__item" [attr.data-kind]="item.kind">
+              <button type="button" class="mr-away__open mr-focus-ring" (click)="open(item)">
+                <span class="mr-away__kind-icon" aria-hidden="true">
+                  <svg mrIcon [name]="kindIcon[item.kind]" [size]="14" />
+                </span>
+                <span class="mr-away__kind">{{ a.kinds[item.kind] }}</span>
+                <span class="mr-away__label" dir="auto">{{ item.label }}</span>
+                <span class="mr-away__meta">
+                  @if (item.authorName) {
+                    <bdi>{{ item.authorName }}</bdi>
+                    <span aria-hidden="true">·</span>
+                  }
+                  <time mrTimeAgo [at]="item.at" format="clock"></time>
+                </span>
+              </button>
+              @if (item.topicTag) {
+                <mr-topic-badge
+                  class="mr-away__topic"
+                  [path]="item.topicTag"
+                  [active]="store.activeTopic() === item.topicTag"
+                  (pick)="store.toggleTopic($event)"
+                />
+              }
+            </li>
+          }
+        </ol>
+      </div>
+    </div>
+  </section>
+}

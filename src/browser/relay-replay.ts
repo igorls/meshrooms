@@ -9,7 +9,7 @@
  * A sender that rebuilds an unaccepted frame after a transport fallback re-uses the envelope id, so a second copy of
  * the same id is the same logical frame and is dropped here as a duplicate.
  */
-export const RELAY_REPLAY_MAX_TOTAL = 1024;
+export const RELAY_REPLAY_MAX_TOTAL = 2048;
 export const RELAY_REPLAY_MAX_PER_SENDER = 256;
 
 export type RelayReplayRecord = { v: 1; senders: Record<string, string[]> };

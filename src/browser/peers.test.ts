@@ -13,6 +13,7 @@ import { MAX_LIVE_TASKS_PER_MEMBER, syncChunks, taskBody } from './board';
 import { FenceError, claimFence, identity } from './storage';
 import { QUOTA_BURST, QuotaDrops } from './quota';
 import { MAX_PENDING_PER_MEMBER, MAX_REACTION_KEYS_PER_MEMBER, REACTION_EMOJI, reactionSyncChunks, type ReactionPacket } from './reactions';
+import { PIECE_SIZE, prepareOffer } from './direct';
 
 /**
  * BrowserPeers over an in-memory IndexedDB and fake data channels, so the receive paths (window, receipts, quotas,
@@ -904,9 +905,9 @@ describe('WebRTC WAN stability and dedicated file channel (OPS-9, SYNC-5, OPS-11
     await engine.update(makeStatus());
     const peer = engine.peers.get(peerHigh);
     const pc = peer.pc as FakePC;
-    // Offerer creates both primary and dedicated 'files' channels.
-    expect(pc.channels.map(c => c.label)).toEqual([PRIMARY_CHANNEL_LABEL, FILE_CHANNEL_LABEL]);
-    const [primary, filesCh] = pc.channels;
+    // Offerer creates both primary and dedicated 'files' channels, after the pre-negotiated direct-files channel every peer makes.
+    expect(pc.channels.map(c => c.label)).toEqual(['meshrooms-direct-v1', PRIMARY_CHANNEL_LABEL, FILE_CHANNEL_LABEL]);
+    const [, primary, filesCh] = pc.channels;
     pc.connectionState = 'connected';
     pc.iceConnectionState = 'connected';
     primary.readyState = 'open';
@@ -1817,5 +1818,85 @@ describe('work thread message validation (send, live accept, history sync, stora
     await settle();
     expect(engine.messages).toHaveLength(2);
     expect(engine.messages[1].packet.body.threadId).toBe('file:doc-42');
+  });
+});
+
+describe('direct files in the room engine (docs/flows/direct-files.md)', () => {
+  const sinkOf = () => {
+    const sink = { writes: 0, commits: 0, closed: false, aborted: false,
+      async write() { sink.writes++; }, async commit() { sink.commits++; }, async close() { sink.closed = true; }, async abort() { sink.aborted = true; },
+      async file() { return new Blob([]); } };
+    return sink;
+  };
+  const offered = async (size = 1000) => {
+    const source = new Blob([crypto.getRandomValues(new Uint8Array(1000)), new Uint8Array(size - 1000)]);
+    return { ...await prepareOffer(source, 'footage.bin'), source };
+  };
+  const offerFrom = async (offer: unknown) => {
+    const body = { kind: 'message', roomId, id: crypto.randomUUID(), deviceId: remote.id, memberId: them, text: 'Offered footage.bin', at: Date.now(), offers: [offer] };
+    return { body, signature: await remote.sign(body) };
+  };
+
+  test('deleting the message that offers a file stops sharing it', async () => {
+    const { engine } = await room();
+    const { offer, manifest, source } = await offered();
+    await engine.send('', undefined, [], undefined, [{ offer, manifest, source }]);
+    const id = engine.messages.find((m: any) => m.packet.body.offers)!.packet.body.id;
+    expect(engine.directBusy()).toBe(true);
+    expect(engine.directState(offer.manifest).sharing).toEqual({ uploads: 0 });
+    await engine.retract(id);
+    expect(engine.directState(offer.manifest).sharing).toBeUndefined();
+    expect(engine.directBusy()).toBe(false);
+  });
+
+  test('a download is cancelled and forgotten when its message is deleted', async () => {
+    const { engine, deliver, settle } = await room();
+    const { offer, manifest } = await offered();
+    const message = await offerFrom(offer);
+    deliver(message); await settle();
+    engine.manifests.set(offer.manifest, manifest);
+    const sink = sinkOf();
+    engine.directDownload(offer, sink, { kind: 'private', name: `${offer.manifest}.part` });
+    expect(engine.directBusy()).toBe(true);
+    expect(engine.directState(offer.manifest).download).toBeDefined();
+    const body = { kind: 'retract', roomId, id: crypto.randomUUID(), deviceId: remote.id, memberId: them, at: Date.now(), target: message.body.id };
+    deliver({ body, signature: await remote.sign(body) }); await settle();
+    await Bun.sleep(5);
+    expect(engine.messages.find((m: any) => m.packet.body.id === message.body.id).retracted).toBe(true);
+    expect(engine.directState(offer.manifest).download).toBeUndefined();
+    expect(engine.directBusy()).toBe(false);
+    expect(sink.aborted).toBe(true);
+    expect(engine.directPlaces.has(offer.manifest)).toBe(false);
+  });
+
+  test('closing the room commits the pieces written, and the next visit resumes from them', async () => {
+    const { engine } = await room();
+    const { offer, manifest } = await offered(3 * PIECE_SIZE);
+    engine.manifests.set(offer.manifest, manifest);
+    const sink = sinkOf();
+    engine.directDownload(offer, sink, { kind: 'private', name: `${offer.manifest}.part` });
+    // One piece verified and written, not yet at a checkpoint.
+    const download = engine.direct.downloads.get(offer.manifest);
+    download.pending.push(1); download.pendingBytes = PIECE_SIZE;
+    await engine.close();
+    expect(sink.commits).toBe(1);
+    expect(sink.closed).toBe(true);
+    const next = await room();
+    expect(next.engine.directState(offer.manifest).download).toMatchObject({ state: 'resumable', received: PIECE_SIZE });
+    await next.engine.directCancel(offer.manifest);
+  });
+
+  test('after a reload a finished download is still saved from where it was written', async () => {
+    const { engine } = await room();
+    const { offer, source } = await offered();
+    expect(engine.directFile(offer.manifest)).toBeUndefined();
+    const place = { kind: 'picked', handle: { name: 'footage.bin', getFile: async () => source } };
+    engine.directPlaces.set(offer.manifest, { offer, place, bits: new Uint8Array([1]) });
+    expect(engine.directState(offer.manifest).download.state).toBe('done');
+    expect(await engine.directFile(offer.manifest)).toBe(source);
+    // A file that is gone or cut short is an error, never an empty save.
+    place.handle.getFile = async () => new Blob([]);
+    await expect(engine.directFile(offer.manifest)).rejects.toThrow('no longer in this browser');
+    engine.directPlaces.delete(offer.manifest);
   });
 });
