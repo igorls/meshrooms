@@ -1,7 +1,7 @@
 @if (agents().length > 0 || hasAgentMessages()) {
-  <section class="mr-agent-strip" [attr.aria-label]="t().sectionLabel">
+  <section #strip class="mr-agent-strip" [attr.aria-label]="t().sectionLabel">
     @if (workingCards().length > 0) {
-      <div class="mr-agent-strip__lane">
+      <div #lane class="mr-agent-strip__lane" (wheel)="onLaneWheel($event)">
         @for (card of workingCards(); track card.id) {
           <mr-agent-card
             [card]="card"
@@ -14,18 +14,18 @@
     }
 
     @if (stackMembers().length > 0) {
-      <span class="mr-agent-strip__pill">
+      <span #pill class="mr-agent-strip__pill">
         <span class="mr-agent-strip__clusters" aria-hidden="true" (click)="openMesh.emit()">
           @for (c of clusters(); track c.id) {
-            <span class="mr-agent-strip__cluster" [attr.title]="c.operator.name">
+            <span class="mr-agent-strip__cluster" [mrTooltip]="c.operator.name">
               <mr-avatar class="mr-agent-strip__operator" [member]="c.operator" size="xs" />
-              @if (isCompact()) {
+              @if (countForm()) {
                 <span class="mr-agent-strip__count mr-tabular">{{ c.agents.length + c.more }}</span>
               } @else {
               <span class="mr-agent-strip__link"></span>
               <span class="mr-agent-strip__agents">
                 @for (a of c.agents; track a.id) {
-                  <span class="mr-agent-strip__face" [class.is-offline]="a.status === 'offline'" [attr.title]="a.title">
+                  <span class="mr-agent-strip__face" [class.is-offline]="a.status === 'offline'" [mrTooltip]="a.title">
                     <mr-avatar [member]="a" size="xs" />
                     <span mrStatusDot class="mr-agent-strip__dot" [state]="a.status ?? 'offline'" [quiet]="!!a.quiet"></span>
                   </span>
@@ -46,16 +46,18 @@
           class="mr-agent-strip__roster mr-focus-ring"
           aria-haspopup="dialog"
           [attr.aria-label]="stackAccessibleLabel()"
-          [attr.title]="stackFaceTitles()[0] ?? summary().label"
+          [mrTooltip]="showSummary() ? (stackFaceTitles()[0] ?? summary().label) : summary().label"
           (click)="openMesh.emit()"
         >
-          <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
+          @if (showSummary()) {
+            <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
+          }
         </button>
       </span>
     }
 
     @if (hasAgentMessages()) {
-      <mr-zoom-switch [(value)]="timelineZoom" [compact]="isCompact()" />
+      <mr-zoom-switch [(value)]="timelineZoom" [compact]="isCompact()" [shortLabels]="shortZoomLabels()" />
     }
   </section>
 }

@@ -1,11 +1,10 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import type { RemoteTurnRecord } from '../../state/devices/control-storage';
 import { Button } from '../../ui/button/button';
-import { EmptyState } from '../../ui/empty-state/empty-state';
-import { Facts } from '../../ui/facts/facts';
 import { Field } from '../../ui/field/field';
+import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
-import { Spinner } from '../../ui/spinner/spinner';
+import { StatusDot } from '../../ui/status-dot/status-dot';
 import { TimeAgo } from '../../ui/time-ago/time-ago';
 import { DevicesCopy } from './devices-copy';
 import type { SessionPaneContext } from './devices.model';
@@ -16,7 +15,7 @@ const utf8Encoder = new TextEncoder();
 
 @Component({
   selector: 'mr-session-pane',
-  imports: [Button, EmptyState, Facts, Field, Notice, Spinner, TimeAgo],
+  imports: [Button, Field, Icon, Notice, StatusDot, TimeAgo],
   templateUrl: './session-pane.html',
   styleUrl: './session-pane.css',
 })
@@ -32,6 +31,32 @@ export class SessionPane {
 
   protected readonly t = this.devicesCopy.text;
   protected readonly draft = signal('');
+
+  private readonly thread = viewChild<ElementRef<HTMLElement>>('thread');
+  /** Changes whenever the thread gains a turn or its last turn moves on, so the newest stays in view. */
+  private readonly threadTail = computed(() => {
+    const ctx = this.context();
+    const last = ctx?.turns.at(-1);
+    return ctx ? `${ctx.machineDevice}:${ctx.sessionId}:${String(ctx.turns.length)}:${last?.status ?? ''}` : '';
+  });
+
+  constructor() {
+    let seenSession = '';
+    effect(() => {
+      const tail = this.threadTail();
+      const el = this.thread()?.nativeElement;
+      if (!tail || !el || typeof el.scrollTo !== 'function') return;
+      const session = tail.split(':').slice(0, 2).join(':');
+      const smooth = session === seenSession;
+      seenSession = session;
+      const view = el.ownerDocument.defaultView;
+      const toEnd = (): void => {
+        el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+      };
+      if (typeof view?.requestAnimationFrame === 'function') view.requestAnimationFrame(toEnd);
+      else toEnd();
+    });
+  }
 
   protected readonly blockingNotice = computed<string | null>(() => {
     const ctx = this.context();

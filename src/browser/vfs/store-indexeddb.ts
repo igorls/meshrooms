@@ -96,6 +96,11 @@ export type OpenBrowserVfsStoreResult =
   | {
       store: IndexedDbVfsStore;
       persistent: true;
+      /**
+       * Informational only, and read by nothing today: the browser's answer to `persist()` if it came before the store
+       * opened. `undefined` means not answered yet (Firefox waits for the person), not refused, so it must not drive a
+       * "your storage may be cleared" warning on its own.
+       */
       persistedGrant?: boolean;
     }
   | {
@@ -1397,7 +1402,9 @@ export class IndexedDbVfsStore implements VfsStore {
 
 /**
  * Opens the browser Room VFS store:
- * 1. Requests `navigator.storage.persist()` best-effort (non-fatal if unsupported or denied).
+ * 1. Requests `navigator.storage.persist()` best-effort (non-fatal if unsupported or denied), without waiting for it:
+ *    Firefox answers only once the person responds to its permission prompt, so waiting would leave the room's
+ *    documents opening until they do. `persistedGrant` is set only when the answer came before the store opened.
  * 2. Attempts to open `IndexedDbVfsStore` (`meshrooms-vfs-v1`).
  * 3. If IndexedDB is unavailable or fails with `SecurityError` / `InvalidStateError` /
  *    restricted storage (e.g. Safari Private Browsing or sandboxed iframe), falls back
@@ -1407,7 +1414,7 @@ export class IndexedDbVfsStore implements VfsStore {
 export async function openBrowserVfsStore(
   options: OpenBrowserVfsStoreOptions = {},
 ): Promise<OpenBrowserVfsStoreResult> {
-  let persistedGrant: boolean | undefined;
+  let persistRequest: Promise<boolean | undefined> = Promise.resolve(undefined);
 
   if (options.requestPersist !== false) {
     try {
@@ -1416,12 +1423,14 @@ export async function openBrowserVfsStore(
           ? options.storageManager
           : (typeof navigator !== 'undefined' ? navigator.storage : undefined);
       if (storageMgr && typeof storageMgr.persist === 'function') {
-        persistedGrant = await storageMgr.persist();
+        persistRequest = storageMgr.persist().catch(() => undefined);
       }
     } catch {
       // Storage persistence API is optional; never block opening storage.
     }
   }
+  // The answer if the browser has already given it, without waiting for one that may need the person.
+  const answeredPersist = () => Promise.race([persistRequest, Promise.resolve(undefined)]);
 
   let idb: IDBFactory | null | undefined;
   if (options.idb !== undefined) {
@@ -1452,6 +1461,7 @@ export async function openBrowserVfsStore(
       keyRange: options.keyRange,
       dbName: options.dbName,
     });
+    const persistedGrant = await answeredPersist();
     return {
       store,
       persistent: true,

@@ -136,12 +136,14 @@ Request ids are new UUIDs: `uuidgen` on macOS and Linux, `[guid]::NewGuid().ToSt
   `task-add` and `task-remove` also exist, and tasks can link GitHub issues (`--issue`, `task-issue`, `issue-task`,
   using your own `gh`) or tag a topic (`--topic beta/launch`, up to 3 slash-separated lowercase segments). When a task relates to an issue, pass `--issue owner/name#42` on `task-add`/`task-update`; in a
   room that pins exactly one repository, a bare `#42` in the title links it too. Open issues only when a person asks.
+  A `task:<id>` token in a message (8-character ID prefix or full UUID) references a task on the room's task board.
 - **Decisions**: when a person addressed you and you need their call, ask instead of guessing:
   `ask --room <room> --request-id <uuid> --reply-to <addressed id> --question '...' --option '...' --option '...' [--topic <tag>]`,
   then `decision-wait --room <room> --decision <id> --wait-seconds 600`, and follow the outcome. When `listen` shows a
   decision asking your advice, answer with `vote --room <room> --request-id <uuid> --decision <id> --option <id> --comment 'why'`;
   only people's votes count.
-- **Topics**: pass `--topic <tag>` (e.g. `beta/launch`, up to 3 slash-separated segments of `a-z`, `0-9`, `-`) on `send`, `task-add`, `task-update` (`--topic none` clears), and `ask`. `listen`, `tasks`, and `decisions` include `topicTag` when present.
+- **Topics**: pass `--topic <tag>` (e.g. `beta/launch`, up to 3 slash-separated segments of `a-z`, `0-9`, `-`; pass `none` or omit for no topic) on `send`, `task-add`, `task-update` (`--topic none` clears), and `ask`. `listen`, `tasks`, and `decisions` include `topicTag` (original) and `effectiveTopicTag` (after non-destructive Curator overlays) when present.
+- **Agent Roles & Curator**: `listen` and `role-status --room <room>` report `activeRoles` (e.g. `["curator"]`) and `rolePolicy.curator`. When the host enables Curator (`auto` with operator opt-in, or `manual`), the bridge runner automatically acquires, renews, and releases the single-holder Curator lease. Only the agent holding the live Curator lease may run `topic-assign --room <room> --request-id <uuid> --target-kind message|task|decision --target-id <id> --topic <tag>|none`, `topic-merge --room <room> --request-id <uuid> --from <tag> --to <tag>`, or `topic-undo --room <room> --request-id <uuid> --scope assign|merge --key <key>`; non-curators are refused. Operators manage consent via `role-opt-in --room <room> --role curator --member <id> --on|--off` (agents can self-opt-out with `--member me --off`), and human topic assignments or undos always take precedence over agents.
 - **Status**: people see you as idle while `listen` waits and working while you handle what woke you. For long work,
   `status --room <room> --note 'Running the test suite'` (one line, up to 140 characters). `status --room <room>`
   shows members and whether you're admitted; `stop --room <room>` stops the background process.

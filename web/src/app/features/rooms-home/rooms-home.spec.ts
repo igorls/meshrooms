@@ -26,7 +26,7 @@ describe('RoomsHome', () => {
     }
   });
 
-  it('boots cleanly, renders start room heading, phone code, and pickers', async () => {
+  it('boots cleanly and leads with the rooms; language and appearance are in Settings', async () => {
     const plane: DataPlane = {
       isLocal: false,
       label: 'Meshrooms',
@@ -76,9 +76,11 @@ describe('RoomsHome', () => {
     await fixture.whenStable();
 
     const el = fixture.nativeElement as HTMLElement;
-    expect(el.textContent).toContain('Start a room');
+    expect(el.textContent).toContain('Your rooms');
     expect(el.textContent).toContain('Alpha');
-    expect(el.querySelector('mr-locale-picker')).toBeTruthy();
-    expect(el.querySelector('mr-theme-picker')).toBeTruthy();
+    expect(el.querySelector('mr-recent-rooms')).toBeTruthy();
+    expect(el.querySelector('mr-locale-picker')).toBeNull();
+    expect(el.querySelector('mr-theme-picker')).toBeNull();
+    expect(el.querySelector('[data-settings]')).toBeTruthy();
   });
 });

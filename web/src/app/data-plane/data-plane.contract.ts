@@ -106,6 +106,7 @@ export function makeRoomStatus(overrides: Partial<RoomStatus> = {}): RoomStatus 
 
 export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
   source: RoomSource;
+  session: RoomSession;
   getEvents: () => RoomEvents | undefined;
   setWatchHooks: (hooks: { counts: (c: Record<string, UnreadCount>) => void; recent: (r: RecentRoom[]) => void }) => void;
   getWatchHooks: () => { counts: (c: Record<string, UnreadCount>) => void; recent: (r: RecentRoom[]) => void } | undefined;
@@ -133,6 +134,11 @@ export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
     openDecision: () => { storeWrites.count++; return Promise.resolve('dec-1'); },
     reviseDecision: () => { storeWrites.count++; return Promise.resolve(); },
     vote: () => { storeWrites.count++; return Promise.resolve(); },
+    roleOptIn: (role, memberId, optedIn) => { storeWrites.count++; return Promise.resolve({ role, memberId, optedIn, updatedBy: 'm-1', at: 0 }); },
+    roleLease: () => { storeWrites.count++; return Promise.resolve(null); },
+    assignTopic: () => { storeWrites.count++; return Promise.resolve(); },
+    mergeTopic: () => { storeWrites.count++; return Promise.resolve(); },
+    undoTopic: () => { storeWrites.count++; return Promise.resolve(); },
     evicted: () => false,
     ...(options.isLocal ? {} : { paths: () => Promise.resolve({ 'dev-other': 'direct' as const }) }),
     requestFile: () => undefined,
@@ -222,6 +228,7 @@ export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
 
   return {
     source,
+    session: fakeSession,
     getEvents: () => activeEvents,
     setWatchHooks: hooks => { watchHooks = hooks; },
     getWatchHooks: () => watchHooks,

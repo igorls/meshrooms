@@ -41,7 +41,8 @@ test.describe('React -> Angular storage contract (M0a/M0b) @smoke', () => {
 
       // Boot Angular on /rooms and then /r/:id
       await page.goto(`${srv.origin}/rooms`);
-      await expect(page.getByRole('heading', { name: 'Start a room' })).toBeVisible();
+      // The stored room is listed, so the page leads with the rooms.
+      await expect(page.getByRole('heading', { name: 'Your rooms', level: 1 })).toBeVisible();
 
       await page.goto(`${srv.origin}/r/${SAMPLE_ROOM_ID}`);
       await expect(page.getByRole('heading', { name: 'Your room could not be opened' })).toBeVisible();

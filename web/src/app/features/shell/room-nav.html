@@ -5,7 +5,10 @@
     aria-haspopup="dialog"
     [attr.aria-keyshortcuts]="shortcutKeys() || null"
     [attr.aria-label]="collapsed() ? text().shell.jumpToRoom : null"
-    [attr.title]="collapsed() ? text().shell.jumpToRoom : null"
+    [mrTooltip]="collapsed() ? text().shell.jumpTitle : null"
+    [mrTooltipKeys]="shortcutLabel()"
+    mrTooltipPlacement="end"
+    mrTooltipAria="none"
     (click)="requestJump()"
   >
     <svg mrIcon name="search" [size]="15"></svg>
@@ -16,7 +19,7 @@
   </button>
 
   @if (attentionRooms().length > 0) {
-    <h2 class="mr-room-nav__heading is-attention">
+    <h2 class="mr-room-nav__heading is-attention" [mrTooltip]="tips().needsYouTip" mrTooltipPlacement="end">
       <span>{{ text().shell.needsYou }}</span>
       <span class="mr-room-nav__heading-count mr-tabular">{{ attentionRooms().length }}</span>
     </h2>
@@ -49,7 +52,9 @@
     aria-haspopup="dialog"
     data-create-room
     [attr.aria-label]="collapsed() ? text().shell.createRoom : null"
-    [attr.title]="collapsed() ? text().shell.createRoom : null"
+    [mrTooltip]="collapsed() ? text().shell.createRoom : null"
+    mrTooltipPlacement="end"
+    mrTooltipAria="none"
     (click)="requestCreate()"
   >
     <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="plus" [size]="16"></svg></span>
@@ -57,11 +62,15 @@
   </button>
   <a
     class="mr-room-nav__item mr-room-nav__devices mr-focus-ring"
-    routerLink="/devices"
-    [attr.title]="collapsed() ? text().nav.devices : null"
+    [routerLink]="isLocal() ? '/agent-apps' : '/devices'"
+    [mrTooltip]="collapsed() ? toolsLabel() : null"
+    mrTooltipPlacement="end"
+    mrTooltipAria="none"
   >
-    <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="devices" [size]="16"></svg></span>
-    <span class="mr-room-nav__label">{{ text().nav.devices }}</span>
+    <span class="mr-room-nav__icon" aria-hidden="true">
+      <svg mrIcon [name]="isLocal() ? 'terminal' : 'devices'" [size]="16"></svg>
+    </span>
+    <span class="mr-room-nav__label">{{ toolsLabel() }}</span>
   </a>
 </nav>
 
@@ -72,7 +81,9 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [href]="'/r/' + room.id"
-      [attr.title]="room.hint"
+      [mrTooltip]="room.tip"
+      mrTooltipPlacement="end"
+      mrTooltipAria="none"
       [attr.aria-current]="room.isOpen ? 'page' : null"
       [attr.aria-describedby]="room.status || room.draft ? 'room-status-' + room.id : null"
     >
@@ -84,7 +95,9 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [routerLink]="['/r', room.id]"
-      [attr.title]="room.hint"
+      [mrTooltip]="room.tip"
+      mrTooltipPlacement="end"
+      mrTooltipAria="none"
       [attr.aria-current]="room.isOpen ? 'page' : null"
       [attr.aria-describedby]="room.status || room.draft ? 'room-status-' + room.id : null"
     >
@@ -96,7 +109,7 @@
 <ng-template #rowBody let-room>
   <span class="mr-room-nav__mono" [attr.data-tone]="room.tone" aria-hidden="true">{{ room.mono }}</span>
   <span class="mr-room-nav__text">
-    <span class="mr-room-nav__label" dir="auto" [attr.title]="collapsed() ? null : room.title">{{ room.title }}</span>
+    <span class="mr-room-nav__label" dir="auto" [attr.title]="collapsed() || room.tip ? null : room.title">{{ room.title }}</span>
     @if (room.status || room.draft) {
       <span [id]="'room-status-' + room.id" class="mr-room-nav__status" aria-hidden="true">
         @if (room.status) {

@@ -1,9 +1,13 @@
 import { Component, computed, inject, input, output } from '@angular/core';
-import type { MessageRowView } from '../../../data-plane/protocol.model';
+import type { BrowserMember } from '@domain/browser/protocol';
+import type { MessageRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
+import { TopicStore } from '../../../state/room/topic-store';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
+import { Button } from '../../../ui/button/button';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { TopicBadge } from '../topics/topics';
 
 /** The first sentence of a message, as plain text: markdown marks, code and link targets dropped. */
 export function firstSentence(text: string, max = 140): string {
@@ -26,18 +30,67 @@ export function firstSentence(text: string, max = 140): string {
  */
 @Component({
   selector: 'mr-agent-line',
-  imports: [Avatar, TimeAgo],
+  imports: [Avatar, Button, TimeAgo, TopicBadge],
   templateUrl: './agent-line.html',
   styleUrl: './agent-line.css',
 })
 export class AgentLine {
   private readonly copy = inject(Copy);
+  protected readonly topics = inject(TopicStore, { optional: true });
   protected readonly text = this.copy.select('room');
 
   readonly row = input.required<MessageRowView>();
   readonly viewerId = input<string | undefined>(undefined);
+  readonly members = input<readonly BrowserMember[]>([]);
+  readonly admitted = input<boolean>(true);
+  readonly busy = input<boolean>(false);
+  readonly undoPending = input<boolean>(false);
   /** The row to unfold: its key, and the DOM id the whole message will carry (focus moves there). */
   readonly expand = output<{ readonly key: string; readonly domId: string }>();
+  readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
+
+  protected readonly shownTopic = computed(() => {
+    const tag = this.row().topicTag;
+    return tag && tag !== this.topics?.activeTopic() ? tag : null;
+  });
+
+  protected readonly viewerIsHuman = computed(() => {
+    const vId = this.viewerId();
+    if (!vId) return false;
+    const viewer = this.members().find(m => m.id === vId);
+    return viewer ? (viewer.role ?? 'human') === 'human' : false;
+  });
+
+  protected readonly canUndoTopic = computed(() =>
+    Boolean(this.row().topicCurated && !this.row().retracted && this.admitted() && this.viewerIsHuman())
+  );
+
+  protected readonly undoTopicTitle = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    if (curated?.scope === 'merge') {
+      return curated.byName
+        ? this.copy.format(rows.topicUndoMergeTitle, { curator: curated.byName })
+        : rows.topicUndoMergeTitleFallback;
+    }
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoTitle, { curator: curated.byName })
+      : rows.topicUndoTitleFallback;
+  });
+
+  protected readonly undoTopicAria = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoAria, { curator: curated.byName })
+      : rows.topicUndoAriaFallback;
+  });
+
+  protected onUndoTopic(): void {
+    if (this.busy() || this.undoPending()) return;
+    const curated = this.row().topicCurated;
+    if (curated) this.undoTopic.emit({ scope: curated.scope, key: curated.key });
+  }
 
   protected readonly author = computed(() => {
     const r = this.row();

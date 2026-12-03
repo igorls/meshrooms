@@ -9,6 +9,7 @@ import { installPerfInitScripts, median, PerfHarness, type WindowSample } from '
 import { freePort } from '../fixtures/test';
 import { InviteDialogPageObject } from '../pages/invite.page';
 import { RoomPageObject } from '../pages/room.page';
+import { RoomsHomePage } from '../pages/rooms-home.page';
 import { TranscriptPage } from '../pages/transcript.page';
 
 /**
@@ -81,10 +82,7 @@ async function measure(perf: PerfHarness, page: Page, windows = WINDOWS, warmupM
 
 async function createRoom(page: Page, origin: string, name: string, title: string): Promise<string> {
   await page.goto(`${origin}/rooms`);
-  await page.getByLabel('Your name', { exact: true }).fill(name);
-  await page.getByLabel('Room name', { exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Create room', exact: true }).click();
-  await page.waitForURL(/\/r\/[a-f0-9-]{36}$/);
+  await new RoomsHomePage(page).createRoom(name, title);
   await expect(new RoomPageObject(page).title()).toHaveText(title, { timeout: 15_000 });
   return new URL(page.url()).pathname.split('/r/')[1]!;
 }

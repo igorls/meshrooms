@@ -6,12 +6,13 @@ import { MenuEntry } from '../../../ui/menu/menu-entry';
 import { MenuOpener } from '../../../ui/menu/menu-opener';
 import { MenuPanel } from '../../../ui/menu/menu-panel';
 import { Popover } from '../../../ui/popover/popover';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type ComposeMenuAction = 'attach' | 'direct' | 'decide';
 
 @Component({
   selector: 'mr-compose-menu',
-  imports: [Popover, Button, Icon, MenuOpener, MenuPanel, MenuEntry],
+  imports: [Popover, Button, Icon, MenuOpener, MenuPanel, MenuEntry, Tooltip],
   templateUrl: './compose-menu.html',
   styleUrl: './compose-menu.css',
 })

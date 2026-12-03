@@ -122,6 +122,9 @@
     "taskSingleTitle": "Review “{title}” · done by {name}: open it in This work",
     "taskSingleReviewBy": "handed in by {name}",
     "taskSingleReviewTitle": "Review “{title}” · handed in by {name}: open it in This work",
+    "curatorVacant": "Curator vacant",
+    "curatorVacantTitle": "No agent holds Topic Curator right now: open Rules",
+    "curatorVacantTitleOperator": "No agent holds Topic Curator right now: open Members",
     "formerMember": "Former member"
   },
   "mesh": {

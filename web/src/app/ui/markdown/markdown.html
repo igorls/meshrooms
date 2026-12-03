@@ -4,8 +4,9 @@
   @for (node of nodes; track $index) {{{ node.plain }}@switch (node.type) {
       @case ('mark') {<mark class="mr-find-mark">{{ node.text }}</mark>}
       @case ('mention') {<span class="mention" [class.you]="node.you">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</span>}
-      @case ('strong') {<strong><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></strong>}
-      @case ('em') {<em><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></em>}
+      @case ('task-ref') {<button type="button" class="md-task-ref mr-focus-ring" [attr.data-stage]="node.status" [attr.data-task-id]="node.taskId" [attr.title]="node.title" (click)="openTask.emit(node.taskId)"><span class="md-task-ref__dot" aria-hidden="true"></span><span class="md-task-ref__title" dir="auto">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.title }}}</span><span class="sr-only"> — </span><span class="md-task-ref__stage">{{ node.statusLabel }}</span></button>}
+      @case ('strong') {<strong>@if (node.children.length === 1 && node.children[0].type === 'text') {{{ node.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</strong>}
+      @case ('em') {<em>@if (node.children.length === 1 && node.children[0].type === 'text') {{{ node.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</em>}
       @case ('code') {<code>@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</code>}
       @case ('br') {<br />}
       @case ('link') {

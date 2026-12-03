@@ -1,0 +1,323 @@
+:host,
+.mr-doc-viewer,
+.mr-doc-viewer__html {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.mr-doc-viewer__bar,
+.mr-doc-viewer__table-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-5);
+  background: var(--color-surface-2);
+  flex: none;
+}
+
+.mr-doc-viewer__bar {
+  border-block-end: 1px solid var(--color-border);
+}
+
+.mr-doc-viewer__table-foot {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-doc-viewer__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+}
+
+.mr-doc-viewer__badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-label);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.mr-doc-viewer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.mr-doc-viewer__actions .is-active {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-doc-viewer__notice-wrap {
+  padding-block: var(--space-4) 0;
+  padding-inline: var(--space-5);
+}
+
+.mr-doc-viewer__empty {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+/* Markdown reading page: clear typographic hierarchy and comfortable reading measure. */
+.mr-doc-viewer__markdown-wrap {
+  padding-block: var(--space-6);
+  padding-inline: var(--space-7);
+}
+
+.is-wide .mr-doc-viewer__markdown-wrap {
+  padding-inline: max(var(--space-7), calc((100% - var(--measure-message)) / 2));
+}
+
+.mr-doc-viewer__markdown {
+  --md-h1: var(--text-display);
+  --md-h1-pad: 0.35em;
+  --md-h1-rule: 1px solid var(--color-border);
+  --md-h2: var(--text-heading);
+  --md-h3: var(--text-title);
+  --md-gap: 0.9em;
+
+  font-size: var(--text-body);
+  line-height: 1.7;
+}
+
+/* JSON pretty-printed viewer with accessible theme tokens. */
+.mr-doc-viewer__json {
+  margin: 0;
+  padding-block: var(--space-5);
+  padding-inline: var(--space-6);
+  overflow: auto;
+  flex: 1 1 auto;
+  font-family: var(--font-mono-code);
+  font-size: var(--text-label);
+  line-height: 1.65;
+  color: var(--color-text);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.mr-doc-viewer__json:focus-visible,
+.mr-doc-viewer__code:focus-visible,
+.mr-doc-viewer__table-wrap:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-inset));
+}
+
+.mr-json-key {
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
+.mr-json-string {
+  color: var(--color-outcome-ink);
+}
+
+.mr-json-number {
+  color: var(--color-working-ink);
+}
+
+.mr-json-boolean {
+  color: var(--color-phone);
+  font-weight: 600;
+}
+
+.mr-json-null {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+/* Line-numbered code & plain-text viewer. */
+.mr-doc-viewer__code {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding-block: var(--space-4);
+  font-family: var(--font-mono-code);
+  font-size: var(--text-label);
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.mr-doc-viewer__lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: table;
+  min-inline-size: 100%;
+}
+
+.mr-doc-viewer__line {
+  display: table-row;
+}
+
+.mr-doc-viewer__line:hover {
+  background: var(--color-tint-soft);
+}
+
+.mr-doc-viewer__ln {
+  display: table-cell;
+  inline-size: 1%;
+  min-inline-size: 3.2ch;
+  padding-inline: var(--space-4) var(--space-3);
+  border-inline-end: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  text-align: end;
+  vertical-align: top;
+  user-select: none;
+}
+
+.mr-doc-viewer__src {
+  display: table-cell;
+  padding-inline: var(--space-4) var(--space-5);
+  color: var(--color-text);
+  white-space: pre;
+  min-block-size: 1lh;
+}
+
+.mr-doc-viewer__code.is-wrapped .mr-doc-viewer__src {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* CSV / TSV sortable table viewer. */
+.mr-doc-viewer__table-wrap {
+  flex: 1 1 auto;
+  overflow: auto;
+  max-block-size: 65dvh;
+}
+
+.mr-doc-viewer__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.mr-doc-viewer__table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--z-row);
+  padding: 0;
+  border-block-end: 1px solid var(--color-border-control);
+  border-inline-end: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+  text-align: start;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mr-doc-viewer__table thead th:last-child,
+.mr-doc-viewer__table tbody td:last-child {
+  border-inline-end: 0;
+}
+
+.mr-doc-viewer__sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-doc-viewer__sort:hover {
+  background: var(--color-tint-hover);
+}
+
+.mr-doc-viewer__sort-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mr-doc-viewer__sort-icon {
+  flex: none;
+  color: var(--color-accent-ink);
+}
+
+.mr-doc-viewer__table tbody td {
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border-block-end: 1px solid var(--color-border);
+  border-inline-end: 1px solid var(--color-border);
+  color: var(--color-text);
+  vertical-align: top;
+  white-space: pre-wrap;
+  max-inline-size: 36ch;
+  overflow-wrap: anywhere;
+}
+
+.mr-doc-viewer__table tbody tr:nth-child(even) {
+  background: var(--color-tint-soft);
+}
+
+.mr-doc-viewer__table tbody tr:hover {
+  background: var(--color-tint-hover);
+}
+
+.mr-doc-viewer__table-empty {
+  color: var(--color-text-muted);
+  text-align: center;
+  padding-block: var(--space-6);
+}
+
+/* Isolated SVG preview stage (neutral subtle checker so light and dark artwork stays legible). */
+.mr-doc-viewer__svg-stage {
+  display: grid;
+  place-items: center;
+  flex: 1 1 auto;
+  min-block-size: 16rem;
+  padding: var(--space-6);
+  overflow: auto;
+  background-color: var(--color-surface-soft);
+  background-image:
+    linear-gradient(45deg, var(--color-tint-soft) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--color-tint-soft) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--color-tint-soft) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--color-tint-soft) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.mr-doc-viewer__svg-img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 60dvh;
+  object-fit: contain;
+}
+
+@media (max-width: 760px) {
+  .mr-doc-viewer__markdown-wrap {
+    padding-inline: var(--space-5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-doc-viewer__sort {
+    transition: none;
+  }
+}

@@ -32,7 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 
 const POLL: Duration = Duration::from_secs(10);
@@ -480,6 +480,27 @@ fn app_origin(app: &AppHandle) -> Url {
     Url::parse(if cfg!(windows) { "http://tauri.localhost/" } else { "tauri://localhost/" }).expect("static URL")
 }
 
+/// Left click opens the app. Right click keeps the native menu. A press does not open, so the window
+/// does not appear before the click finishes. Windows also reports a double-click; opening again only focuses.
+fn opens_on_tray_click(button: MouseButton, released: bool, double: bool) -> bool {
+    button == MouseButton::Left && (released || double)
+}
+
+fn on_tray_click(app: &AppHandle, event: &TrayIconEvent) {
+    let open = match event {
+        TrayIconEvent::Click { button, button_state, .. } => opens_on_tray_click(
+            *button,
+            *button_state == tauri::tray::MouseButtonState::Up,
+            false,
+        ),
+        TrayIconEvent::DoubleClick { button, .. } => opens_on_tray_click(*button, false, true),
+        _ => false,
+    };
+    if open {
+        show_window(app);
+    }
+}
+
 fn show_window(app: &AppHandle) {
     let window = match app.get_webview_window("main") {
         Some(window) => window,
@@ -739,7 +760,10 @@ fn main() {
                 .icon_as_template(cfg!(target_os = "macos"))
                 .tooltip("Meshrooms")
                 .menu(&menu)
-                .show_menu_on_left_click(true)
+                // Left click opens the window where the tray reports the click (macOS and Windows). Right click keeps this menu.
+                // Linux libappindicator never emits TrayIconEvent, so both clicks still open this menu there.
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| on_tray_click(tray.app_handle(), &event))
                 .on_menu_event(|app, event| menu_action(app, event.id.as_ref()))
                 .build(app)?;
             // Started by a deep link, the link's own window is what the person sees. After an update (update.rs), a
@@ -835,6 +859,15 @@ fn main() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_left_click_opens_the_app_and_a_right_click_does_not() {
+        assert!(opens_on_tray_click(MouseButton::Left, true, false));
+        assert!(opens_on_tray_click(MouseButton::Left, false, true));
+        assert!(!opens_on_tray_click(MouseButton::Left, false, false));
+        assert!(!opens_on_tray_click(MouseButton::Right, true, false));
+        assert!(!opens_on_tray_click(MouseButton::Middle, true, false));
+    }
 
     #[test]
     fn only_this_computers_local_ui_at_the_page_asked_for_is_opened() {

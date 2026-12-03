@@ -54,11 +54,13 @@ test.describe('Room documents between two people @documents', () => {
     await host.page.locator('[data-documents-save]').click();
     await expect(panelText(host.page)).toContainText('Saved', { timeout: 15_000 });
 
-    // The guest gets the room's key and the document.
+    // The guest gets the room's key and the document (opens in View mode by default).
     await openPanel(guest.page);
     const guestRow = guest.page.locator('[data-documents-row]', { hasText: 'plan.md' });
     await expect(guestRow).toBeVisible({ timeout: 60_000 });
     await guestRow.click();
+    await expect(guest.page.locator('[data-documents-preview]')).toContainText('First line', { timeout: 15_000 });
+    await guest.page.locator('[data-documents-modes] button', { hasText: 'Edit' }).click();
     await expect(editor(guest.page)).toHaveValue('# Plan\n\nFirst line\n', { timeout: 15_000 });
 
     // The guest's edit shows at once in the host's open document (no draft there).
@@ -79,11 +81,14 @@ test.describe('Room documents between two people @documents', () => {
     // Stored in the browser: after a reload the document is still there.
     await host.page.reload();
     await expect(hostRoom.title()).toHaveText('Docs Room', { timeout: 15_000 });
-    const panel = host.page.locator('mr-documents-panel');
-    if (!(await panel.isVisible())) await openPanel(host.page);
+    // The panel may come back open after the reload; it opens only if it didn't (its button says which), since pressing
+    // the button while it is still appearing would close it.
+    const documentsButton = host.page.locator('button[aria-controls="browser-documents"]');
+    await expect(documentsButton).toBeVisible();
+    if ((await documentsButton.getAttribute('aria-expanded')) !== 'true') await openPanel(host.page);
     const hostRow = host.page.locator('[data-documents-row]', { hasText: 'plan.md' });
     await expect(hostRow).toBeVisible({ timeout: 30_000 });
     await hostRow.click();
-    await expect(editor(host.page)).toHaveValue('# Plan\n\nFirst line\nSecond line from Grace\nThird\n', { timeout: 15_000 });
+    await expect(host.page.locator('[data-documents-preview]')).toContainText('Third', { timeout: 15_000 });
   });
 });

@@ -1,14 +1,27 @@
 <form class="mr-composer-core__form" (submit)="onSubmit($event)">
   @let m = mention();
+  @let tm = taskMention();
   @if (m.open()) {
     <ul
       mrMentionList
       animate.leave="is-leaving"
+      [id]="listId"
       [options]="m.filteredOptions()"
       [activeIndex]="m.activeIndex()"
       [listId]="listId"
       [ariaLabel]="mentionListLabel()"
       (picked)="m.choose($event)"
+    ></ul>
+  } @else if (tm.open()) {
+    <ul
+      mrTaskMentionList
+      animate.leave="is-leaving"
+      [id]="taskListId"
+      [options]="tm.filteredOptions()"
+      [activeIndex]="tm.activeIndex()"
+      [listId]="taskListId"
+      [ariaLabel]="taskListLabel()"
+      (picked)="tm.choose($event)"
     ></ul>
   }
 
@@ -16,11 +29,19 @@
   <textarea
     #textareaEl
     mrMentionAutocomplete
+    mrTaskMentionAutocomplete
     class="mr-composer-core__input"
     [id]="inputId"
     [options]="effectiveOptions()"
     [listId]="listId"
     [disabled]="disabled()"
+    [externalExpanded]="tm.open()"
+    [externalControls]="tm.open() ? taskListId : null"
+    [externalActiveDescendant]="tm.activeOptionId()"
+    [taskOptions]="effectiveTaskOptions()"
+    [taskListId]="taskListId"
+    [taskDisabled]="disabled()"
+    [taskSuppressed]="m.open()"
     [value]="text()"
     [placeholder]="placeholder()"
     [attr.maxlength]="maxLength()"
@@ -28,6 +49,8 @@
     (input)="onInput($event)"
     (draftChange)="text.set($event)"
     (chose)="mentionChosen.emit($event)"
+    (taskDraftChange)="text.set($event)"
+    (taskChose)="taskMentionChosen.emit($event)"
     (keydown)="onKeyDown($event)"
     (paste)="onPaste($event)"
   ></textarea>
@@ -49,7 +72,7 @@
     [disabled]="!effectiveCanSend()"
     [busy]="busy()"
     [attr.aria-label]="sendAriaLabel() ?? sendLabel()"
-    [attr.title]="sendLabel()"
+    [mrTooltip]="sendLabel()"
   >
     <span class="mr-composer-core__send-label">{{ sendLabel() }}</span>
     <svg mrIcon name="send" [size]="16" />

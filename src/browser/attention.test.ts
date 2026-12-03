@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import type { Task } from '../collab';
-import { DECISION_WINDOW_MS, MAX_SEEN, MESSAGE_WINDOW_MS, TASK_WINDOW_MS, attentionAt, attentionOf, decisionMark, loadSeen, markSeen, messageMark, messagesForYou, taskMark, type AttentionInput, type AttentionMessage } from './attention';
+import { DECISION_WINDOW_MS, DIGEST_MAX_EACH, MAX_SEEN, MESSAGE_WINDOW_MS, TASK_WINDOW_MS, attentionAt, attentionCount, attentionOf, decisionMark, digestNow, digestOf, excerptOf, isDigest, loadSeen, markSeen, messageMark, messagesForYou, taskMark, type AttentionInput, type AttentionMessage } from './attention';
 import type { Decision } from './decisions';
 
 class MemoryStorage {
@@ -205,3 +205,57 @@ describe('seen marks', () => {
     expect(loadSeen('room-c').size).toBe(0);
   });
 });
+
+describe('a room digest, for a reader that does not hold the room', () => {
+  test('names what needs the person: who, an excerpt, the topic, the thread, and each thing once', () => {
+    const mine = msg('me', 'shipping today');
+    const mention = { ...msg('bot', '@Alex can you   approve\nthe font?'), topicTag: 'design/type' };
+    const reply = msg('sam', 'nice', { replyTo: mine.id });
+    const asked = msg('bot', 'Need approval to deploy', { threadId: 'task:t-1', surface: 'needs-human' });
+    const vote = decision({ topicTag: 'design' } as Partial<Decision>), done = task();
+    const digest = digestOf({ memberId: 'me', participants, messages: [mine, mention, reply, asked], reactions: [], decisions: [vote], tasks: [done] }, NOW);
+    expect(digest.memberId).toBe('me');
+    expect(digest.items).toEqual([
+      { kind: 'message', id: mention.id, memberId: 'bot', name: 'Helper', how: 'mention', at: mention.at, topicTag: 'design/type', excerpt: '@Alex can you approve the font?' },
+      { kind: 'message', id: reply.id, memberId: 'sam', name: 'Sam', how: 'reply', at: reply.at, excerpt: 'nice' },
+      { kind: 'message', id: asked.id, memberId: 'bot', name: 'Helper', how: 'needs-human', at: asked.at, threadId: 'task:t-1', excerpt: 'Need approval to deploy' },
+      { kind: 'decision', key: vote.key, question: 'Which font?', at: vote.createdAt, closesAt: null, topicTag: 'design' },
+      { kind: 'task', id: done.id, title: 'Fix the side panel', mark: taskMark(done), memberId: 'bot', name: 'Helper', at: NOW - 60_000 },
+    ]);
+    expect(isDigest(JSON.parse(JSON.stringify(digest)))).toBe(true);
+  });
+
+  test('read now, it is the same list the room itself would show: the same count, windows and seen marks', () => {
+    const mine = msg('me', 'shipping today');
+    const mention = msg('bot', '@Alex look'), old = msg('sam', '@Alex earlier', { at: NOW - MESSAGE_WINDOW_MS + 60_000 });
+    const vote = decision(), timed = decision({ closesAt: NOW + 60_000 }), done = task();
+    const source = { memberId: 'me', participants, messages: [mine, old, mention], reactions: [], decisions: [vote, timed], tasks: [done] };
+    const digest = digestOf(source, NOW);
+    const same = (seen: Set<string>, now: number) =>
+      expect(digestNow(digest, seen, now).length).toBe(attentionCount(attentionOf(input({ ...source, seen, now }))));
+    same(new Set(), NOW);
+    expect(digestNow(digest, new Set(), NOW).length).toBe(5);
+    // Seen on this device: gone from the digest's reading as from the room's own.
+    same(new Set([messageMark(mention.id), taskMark(done), decisionMark(vote)]), NOW);
+    // Only time passed: the old mention leaves its window with no new digest.
+    same(new Set(), NOW + 2 * 60_000);
+    expect(digestNow(digest, new Set(), NOW + 2 * 60_000).map(i => i.kind)).toEqual(['message', 'decision', 'decision', 'task']);
+    // Later still only the decision with a deadline asks, until a steward closes it.
+    same(new Set(), NOW + DECISION_WINDOW_MS + TASK_WINDOW_MS);
+    expect(digestNow(digest, new Set(), NOW + DECISION_WINDOW_MS + TASK_WINDOW_MS).map(i => i.kind)).toEqual(['decision']);
+    expect(digestNow(undefined, new Set(), NOW)).toEqual([]);
+  });
+
+  test('keeps the newest messages when there are many, cuts long text, and refuses a damaged record', () => {
+    const many = Array.from({ length: DIGEST_MAX_EACH + 5 }, (_, i) => msg('sam', `@Alex number ${i}`));
+    const digest = digestOf({ memberId: 'me', participants, messages: many, reactions: [], decisions: [], tasks: [] }, NOW);
+    expect(digest.items.length).toBe(DIGEST_MAX_EACH);
+    expect(digest.items.at(-1)).toMatchObject({ id: many.at(-1)!.id });
+    expect(excerptOf('x'.repeat(500)).length).toBe(160);
+    expect(excerptOf('  a\n\n b  ')).toBe('a b');
+    expect(isDigest({ memberId: 'me', items: [{ kind: 'message', id: 'm', memberId: 'sam', name: 'Sam', how: 'shout', at: 1 }] })).toBe(false);
+    expect(isDigest({ memberId: 'me', items: 'none' })).toBe(false);
+    expect(isDigest(null)).toBe(false);
+  });
+});
+

@@ -16,12 +16,14 @@ import {
 } from '@angular/core';
 import { MAX_TIME } from '@domain/browser/board';
 import type { ReactionEmoji } from '@domain/browser/reactions';
+import type { Task } from '@domain/collab';
 import type { Participant } from '@domain/room';
 import { DataBridge } from '../../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
-import type { DataEvent, MessageRowView, TimelineRowView } from '../../../data-plane/protocol.model';
+import type { DataEvent, MessageRowView, TimelineRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
+import { BoardStore } from '../../../state/room/board-store';
 import { FilesStore } from '../../../state/room/files-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
@@ -123,6 +125,7 @@ export class Transcript {
   private readonly timelineStore = inject(TimelineStore);
   private readonly presenceStore = inject(PresenceStore);
   private readonly filesStore = inject(FilesStore);
+  private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
 
@@ -164,11 +167,17 @@ export class Transcript {
   protected readonly connectedCount = this.presenceStore.connectedCount;
   protected readonly files = this.filesStore.files;
   protected readonly evictedShas = this.filesStore.evicted;
+  protected readonly tasks = computed<readonly Task[]>(() => this.boardStore?.tasks() ?? []);
   protected readonly highlightKey = this.timelineStore.highlightKey;
   protected readonly findQuery = this.timelineStore.findQuery;
 
   /** Agent messages unfolded from their one line in the Humans & Outcomes view, by row key (this session). */
   private readonly unfolded = signal<ReadonlySet<string>>(new Set());
+  private readonly pendingUndoKeys = signal<ReadonlySet<string>>(new Set());
+
+  protected isUndoPending(curated: TopicCuratedView | undefined): boolean {
+    return curated ? this.pendingUndoKeys().has(`${curated.scope}:${curated.key}`) : false;
+  }
 
   /**
    * Whether an agent's message reads as one line here: in Humans & Outcomes only, never an outcome or a question for a
@@ -418,6 +427,26 @@ export class Transcript {
     void this.plane.session(roomId, { kind: 'retract', messageId }).catch((err: unknown) => {
       this.roomStore.setError(this.errorCopy.messageFor(err));
     });
+  }
+
+  protected onUndoTopic(req: Pick<TopicCuratedView, 'scope' | 'key'>): void {
+    const roomId = this.roomId();
+    if (!roomId) return;
+    const token = `${req.scope}:${req.key}`;
+    if (this.pendingUndoKeys().has(token)) return;
+    this.pendingUndoKeys.update(set => new Set(set).add(token));
+    void this.plane
+      .session(roomId, { kind: 'undoTopic', scope: req.scope, key: req.key })
+      .catch((err: unknown) => {
+        this.roomStore.setError(this.errorCopy.messageFor(err));
+      })
+      .finally(() => {
+        this.pendingUndoKeys.update(set => {
+          const next = new Set(set);
+          next.delete(token);
+          return next;
+        });
+      });
   }
 
   protected onFetchFile(sha: string): void {

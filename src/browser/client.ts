@@ -1,6 +1,6 @@
 import { domainError, type DomainErrorCode } from './errors';
 import { parseRetryAfter } from './pacer';
-import { browserProtocol, PROTOCOL_VERSION as WIRE_PROTOCOL_VERSION, UPGRADE_REQUIRED, type Command, type RoomStatus, type SignedCommand } from './protocol';
+import { ACCOUNT_ROOM_ID, browserProtocol, PROTOCOL_VERSION as WIRE_PROTOCOL_VERSION, UPGRADE_REQUIRED, type AccountAction, type Command, type RoomStatus, type SignedCommand } from './protocol';
 import { identity, sign } from './storage';
 
 export type ApiError = Error & { status?: number; code?: string; retryAfterMs?: number };
@@ -87,6 +87,26 @@ export class BrowserApi {
             : ('room-service-rejected' satisfies DomainErrorCode);
       const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
       throw Object.assign(new Error(result?.error || fallback), { status: response.status, code, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
+    }
+    if (!result || typeof result !== 'object') throw domainError('room-service-unexpected-response', 'The room service returned an unexpected response.');
+    return result;
+  }
+  /** A BentoKit Account command (docs/flows/bentokit-account.md), signed by this device like a room command. */
+  async account(action: AccountAction, payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const i = await identity();
+    const command: Command = { protocol: browserProtocol, origin: location.origin, id: crypto.randomUUID(), at: this.now(), action, roomId: ACCOUNT_ROOM_ID, payload };
+    const envelope: SignedCommand = { command, publicKey: i.publicKey, signature: await sign(command) };
+    let response: Response;
+    try {
+      response = await fetch('/api/account', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal: AbortSignal.timeout(20_000) });
+    } catch {
+      throw domainError('room-service-unreachable', 'Cannot reach the room service. Your action can be retried.');
+    }
+    let result: Record<string, unknown> | undefined;
+    try { result = await response.json() as Record<string, unknown>; } catch { /* handled below */ }
+    if (!response.ok) {
+      const code = typeof result?.code === 'string' ? result.code : response.status === 429 ? 'rate-limited' : 'room-service-rejected';
+      throw Object.assign(new Error(typeof result?.error === 'string' ? result.error : 'The room service rejected this action.'), { status: response.status, code });
     }
     if (!result || typeof result !== 'object') throw domainError('room-service-unexpected-response', 'The room service returned an unexpected response.');
     return result;

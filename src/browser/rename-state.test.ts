@@ -31,8 +31,11 @@ test('a name is checked as the room service will check it', () => {
   expect(renameProblem('x'.repeat(MAX_AGENT_NAME + 1), codex, members)).toContain('64 characters');
   expect(renameProblem('Agents', codex, members)).toContain('reserved');
   expect(renameProblem(' ＡＧＥＮＴＳ ', codex, members)).toContain('reserved');
+  expect(renameProblem('you', codex, members)).toContain('reserved');
+  expect(renameProblem('você', codex, members)).toContain('reserved');
+  expect(renameProblem('\u0443\u043eu', codex, members)).toContain('reserved');
   expect(renameProblem('Codex', codex, members)).toBe('That is already its name.');
-  for (const taken of ['wren', ' WREN ', 'ＷＲＥＮ', 'sam', 'Alex']) expect(renameProblem(taken, codex, members)).toContain('already uses that name');
+  for (const taken of ['wren', ' WREN ', 'ＷＲＥＮ', 'sam', 'Alex', '\u0410lex']) expect(renameProblem(taken, codex, members)).toContain('already uses that name');
   // Its own name in another case is a change; a link waiting for someone else's agent holds its name.
   expect(renameProblem('CODEX', codex, members)).toBeUndefined();
   expect(renameProblem('Later', codex, members, ['Later'])).toContain('already uses that name');

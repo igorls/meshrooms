@@ -1,5 +1,6 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { Copy } from '../../platform/i18n/copy';
+import { Tooltip } from '../../ui/tooltip/tooltip';
 
 /** An agent in the open room, as the rail shows it. `note` is the agent's own one-line status (user content). */
 export interface RailAgent {
@@ -15,6 +16,7 @@ export const RAIL_WORKING_ROWS = 3;
 /** "Active in room": agents actively working right now. Collapses cleanly when nobody is working. Opens the Mesh. */
 @Component({
   selector: 'mr-rail-presence',
+  imports: [Tooltip],
   templateUrl: './rail-presence.html',
   styleUrl: './rail-presence.css',
   host: { class: 'mr-rail-presence' },

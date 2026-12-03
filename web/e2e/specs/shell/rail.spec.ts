@@ -19,10 +19,14 @@ test.describe('M1 shell rail & self card @F1 @F2 @mobile @cross', () => {
 
     const isMobile = testInfo.project.name.includes('mobile');
     if (isMobile) {
-      await expect(shell.mobileRoomsBar()).toBeVisible();
+      // Inside a room the phone gives the conversation the height: no rail, and no rooms bar either.
+      await expect(shell.mobileRoomsBar()).toBeHidden();
       await expect(shell.roomNav()).toBeHidden();
       await expect(shell.selfCard()).toBeHidden();
       await expect(shell.railToggle()).toBeHidden();
+      // The room header's back link leads to the rooms, where the bar is.
+      await room.backToRoomsLink().click();
+      await expect(shell.mobileRoomsBar()).toBeVisible();
     } else {
       await expect(shell.railToggle()).toHaveAttribute('aria-expanded', 'true');
       await shell.railToggle().click();
@@ -36,13 +40,13 @@ test.describe('M1 shell rail & self card @F1 @F2 @mobile @cross', () => {
       await shell.railToggle().click();
       await expect(shell.railToggle()).toHaveAttribute('aria-expanded', 'true');
 
-      // SelfCard preferences popover opens custom mr-select locale & theme pickers
+      // SelfCard settings dialog opens custom mr-select locale & theme pickers
       await shell.preferencesButton().click();
-      await expect(page.locator('.mr-self-card__popover')).toBeVisible();
-      await expect(page.locator('.mr-self-card__popover mr-locale-picker')).toBeVisible();
-      await expect(page.locator('.mr-self-card__popover mr-theme-picker')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog mr-locale-picker')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog mr-theme-picker')).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.locator('.mr-self-card__popover')).toBeHidden();
+      await expect(page.locator('mr-settings-dialog')).toBeHidden();
     }
 
     await expectAccessible(page);

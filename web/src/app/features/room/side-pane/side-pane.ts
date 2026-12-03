@@ -84,6 +84,7 @@ export class SidePane {
   readonly openTask = output<string>();
   readonly showMessage = output<string>();
   readonly openSessions = output<string>();
+  readonly openAudit = output();
   readonly notice = output<string>();
 
   private readonly headingEl = viewChild<ElementRef<HTMLHeadingElement>>('headingEl');

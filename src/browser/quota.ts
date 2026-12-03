@@ -10,7 +10,7 @@
  * flood in an envelope; what that can do is bounded by the per-member caps (live reaction keys, decision shares, task
  * revision jumps) and the room-wide log caps, not by this quota.
  */
-export type QuotaKind = 'message' | 'history' | 'task' | 'decision' | 'reaction' | 'retract' | 'vfs' | 'vfs-sync';
+export type QuotaKind = 'message' | 'history' | 'task' | 'decision' | 'reaction' | 'retract' | 'curation' | 'vfs' | 'vfs-key' | 'vfs-sync' | 'canvas' | 'canvas-sync';
 export const QUOTA_PER_MINUTE = 60, QUOTA_BURST = 20;
 /**
  * History replication receive quota per author member: a higher burst (512) and refill (600/min) lets a newcomer
@@ -20,12 +20,23 @@ export const QUOTA_PER_MINUTE = 60, QUOTA_BURST = 20;
 export const HISTORY_QUOTA_PER_MINUTE = 600, HISTORY_QUOTA_BURST = 512;
 /**
  * Room VFS receive quotas (`docs/flows/room-vfs.md` §6.2):
- * - `'vfs'`: live signed `vfs-record` / `vfs-key-*` packets per author/peer (60/min, burst 30)
+ * - `'vfs'`: live signed `vfs-record` packets per author/peer (60/min, burst 30)
+ * - `'vfs-key'`: control/key packets (`vfs-key-epoch`, `vfs-key-wrap`, `vfs-key-grant`) per peer (60/min, burst 30),
+ *   isolated from `'vfs'` data bursts so uploading many files never starves or drops epoch key delivery
  * - `'vfs-sync'`: batched `vfs-ops` catch-up entries per peer (1,024 entries/min, burst 512)
  * Isolated in separate buckets so an abusive VFS flood never drops or starves chat/history/tasks/decisions.
  */
 export const VFS_QUOTA_PER_MINUTE = 60, VFS_QUOTA_BURST = 30;
+export const VFS_KEY_QUOTA_PER_MINUTE = 60, VFS_KEY_QUOTA_BURST = 30;
 export const VFS_SYNC_QUOTA_PER_MINUTE = 1024, VFS_SYNC_QUOTA_BURST = 512;
+/**
+ * Multiplayer Canvas receive quotas (`01-model-and-protocol.md` §6.2):
+ * - `'canvas'`: live signed `canvas-record` packets per author (120/min, burst 60)
+ * - `'canvas-sync'`: batched `canvas-ops` catch-up entries per peer (1,024 entries/min, burst 512)
+ * Isolated from VFS docs and chat so a canvas flood never starves docs or conversation.
+ */
+export const CANVAS_QUOTA_PER_MINUTE = 120, CANVAS_QUOTA_BURST = 60;
+export const CANVAS_SYNC_QUOTA_PER_MINUTE = 1024, CANVAS_SYNC_QUOTA_BURST = 512;
 /**
  * Cost-based per-peer serve budget for inbound `vfs-have` anti-entropy requests (B1):
  * - A matched/empty probe costs 1 unit; serving a full 14 KB / 64-record page debits proportional
@@ -36,19 +47,38 @@ export const VFS_SERVE_UNITS_PER_MINUTE = 120, VFS_SERVE_BURST_UNITS = 48;
 export const VFS_SERVE_MAX_RETRY_AFTER_MS = 30_000;
 /** A peer whose state was dropped over quota is asked for it again once no drop has happened for this long. */
 export const QUOTA_QUIET_MS = 5000;
+/** Upper bound on waiting for quietness when drops trickle continuously, so sync catch-up is never starved. */
+export const QUOTA_MAX_WAIT_MS = 15_000;
 
 /**
- * Peers whose live task, decision or reaction operations were dropped over quota. `due` (called from a tick) names each
- * once its burst is over, to be sent a sync request; the answer comes in sync envelopes, which are not charged, and the
- * peer answers at most once per RESYNC_INTERVAL_MS, so a steady over-quota sender converges without a reconnect.
+ * Peers whose live task, decision, reaction, history, or VFS operations were dropped over quota. `due` (called from a
+ * tick) names each once its burst is quiet for `quiet` ms (or at most `maxWait` ms from the first drop in a sustained
+ * trickle), to be sent a sync request; the answer comes in sync envelopes / `vfs-ops` batches, so an over-quota burst
+ * converges cleanly without a reconnect.
  */
 export class QuotaDrops {
   private dropped = new Map<string, number>();
-  constructor(private now: () => number = () => Date.now(), private quiet = QUOTA_QUIET_MS) {}
-  drop(peer: string) { this.dropped.set(peer, this.now()); }
+  private firstDropped = new Map<string, number>();
+  constructor(
+    private now: () => number = () => Date.now(),
+    private quiet = QUOTA_QUIET_MS,
+    private maxWait = QUOTA_MAX_WAIT_MS,
+  ) {}
+  drop(peer: string) {
+    const at = this.now();
+    this.dropped.set(peer, at);
+    if (!this.firstDropped.has(peer)) this.firstDropped.set(peer, at);
+  }
   due(): string[] {
     const at = this.now(), peers: string[] = [];
-    for (const [peer, last] of this.dropped) if (at - last >= this.quiet) { peers.push(peer); this.dropped.delete(peer); }
+    for (const [peer, last] of this.dropped) {
+      const first = this.firstDropped.get(peer) ?? last;
+      if (at - last >= this.quiet || (this.maxWait > 0 && at - first >= this.maxWait)) {
+        peers.push(peer);
+        this.dropped.delete(peer);
+        this.firstDropped.delete(peer);
+      }
+    }
     return peers;
   }
 }
@@ -70,11 +100,20 @@ export class ReceiveQuota {
     private vfsBurst = VFS_QUOTA_BURST,
     private vfsSyncPerMinute = VFS_SYNC_QUOTA_PER_MINUTE,
     private vfsSyncBurst = VFS_SYNC_QUOTA_BURST,
+    private canvasPerMinute = CANVAS_QUOTA_PER_MINUTE,
+    private canvasBurst = CANVAS_QUOTA_BURST,
+    private canvasSyncPerMinute = CANVAS_SYNC_QUOTA_PER_MINUTE,
+    private canvasSyncBurst = CANVAS_SYNC_QUOTA_BURST,
+    private vfsKeyPerMinute = VFS_KEY_QUOTA_PER_MINUTE,
+    private vfsKeyBurst = VFS_KEY_QUOTA_BURST,
   ) {}
   private limits(kind: QuotaKind) {
     if (kind === 'history') return { perMinute: this.historyPerMinute, burst: this.historyBurst };
     if (kind === 'vfs') return { perMinute: this.vfsPerMinute, burst: this.vfsBurst };
+    if (kind === 'vfs-key') return { perMinute: this.vfsKeyPerMinute, burst: this.vfsKeyBurst };
     if (kind === 'vfs-sync') return { perMinute: this.vfsSyncPerMinute, burst: this.vfsSyncBurst };
+    if (kind === 'canvas') return { perMinute: this.canvasPerMinute, burst: this.canvasBurst };
+    if (kind === 'canvas-sync') return { perMinute: this.canvasSyncPerMinute, burst: this.canvasSyncBurst };
     return { perMinute: this.perMinute, burst: this.burst };
   }
   private bucket(memberId: string, kind: QuotaKind) {

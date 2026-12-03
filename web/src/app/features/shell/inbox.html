@@ -1,0 +1,43 @@
+<button
+  #trigger
+  #origin="cdkOverlayOrigin"
+  cdkOverlayOrigin
+  type="button"
+  class="mr-inbox__btn mr-focus-ring"
+  [class.has-items]="total() > 0"
+  [class.is-open]="open()"
+  aria-haspopup="dialog"
+  [attr.aria-expanded]="open()"
+  [attr.aria-label]="label()"
+  [mrTooltip]="open() ? null : label()"
+  mrTooltipPlacement="bottom"
+  mrTooltipAria="none"
+  data-inbox
+  (click)="toggle()"
+>
+  <svg mrIcon name="bell" [size]="18" [stroke]="1.8"></svg>
+  @if (total() > 0) {
+    <span class="mr-inbox__badge mr-tabular" aria-hidden="true">{{ badge() }}</span>
+  }
+</button>
+
+<ng-template
+  mrPopover
+  placement="below-end"
+  layer="global"
+  [origin]="origin"
+  [open]="open()"
+  (dismissed)="close()"
+>
+  @defer (on immediate) {
+    <mr-inbox-panel
+      [roomId]="roomId()"
+      [roomTitle]="roomTitle()"
+      (openMessage)="openMessage.emit($event)"
+      (openThread)="openThread.emit($event)"
+      (openDecision)="openDecision.emit($event)"
+      (openTask)="openTask.emit($event)"
+      (closed)="close($event)"
+    />
+  }
+</ng-template>

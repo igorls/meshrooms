@@ -3,92 +3,375 @@
 }
 
 .mr-devices-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
   max-inline-size: var(--main-max);
   margin-inline: auto;
-  padding-block: var(--space-7);
+  padding-block: var(--space-7) var(--space-9);
   padding-inline: var(--room-gutter);
 }
 
-.mr-devices-page__header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
+/* One machine, or one session: a single column at reading width, under the way back. */
+.mr-devices-page.is-machine,
+.mr-devices-page.is-session {
+  gap: var(--space-5);
+  max-inline-size: calc(var(--measure-column) + var(--room-gutter) * 2);
 }
 
-.mr-devices-page__title {
+/* The masthead is the rail's navy, as in the invite dialog: your machines as the mesh draws them, and the socket's
+   state as the light behind them. */
+.mr-devices-mast {
+  --devices-glow: var(--color-rail);
+  container: devices-mast / inline-size;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'intro mesh'
+    'bar mesh';
+  align-items: start;
+  gap: var(--space-7) 0;
+  overflow: hidden;
+  padding-block: var(--space-8);
+  padding-inline: var(--space-9);
+  border-radius: var(--radius-dialog);
+  background:
+    radial-gradient(520px 260px at 82% 0%, color-mix(in srgb, var(--devices-glow) 30%, transparent), transparent 72%),
+    radial-gradient(circle at 1px 1px, var(--color-invite-dots) 1px, transparent 1.6px) 0 0 / 16px 16px,
+    var(--color-rail);
+  color: var(--color-rail-text);
+  transition: --devices-glow var(--dur-draw) var(--ease-out);
+}
+
+.mr-devices-mast[data-connection='ready'] {
+  --devices-glow: var(--color-invite-glow-agent);
+}
+
+.mr-devices-mast[data-connection='connecting'] {
+  --devices-glow: var(--color-working);
+}
+
+.mr-devices-mast__intro {
+  grid-area: intro;
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.mr-devices-mast__title {
+  color: var(--color-rail-text);
   font-size: var(--text-display);
-  font-weight: 700;
-  line-height: 1.2;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.mr-devices-mast__sub {
+  max-inline-size: 46ch;
+  color: var(--color-invite-sub);
+  font-size: var(--text-ui);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.mr-devices-mast__mesh {
+  grid-area: mesh;
+  align-self: center;
+  margin-inline-start: var(--space-9);
+}
+
+.mr-devices-mast__bar {
+  grid-area: bar;
+  align-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-6);
+}
+
+.mr-devices-mast__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* The control socket, said in words, and only when it is not simply connected. */
+.mr-devices-mast__state {
+  --signal: var(--color-offline);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-rail-secondary);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-devices-mast[data-connection='connecting'] .mr-devices-mast__state {
+  --signal: var(--color-working-3);
+}
+
+.mr-devices-mast__signal {
+  flex-shrink: 0;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: var(--radius-round);
+  background: var(--signal);
+  transition: background-color var(--dur-overlay) var(--ease-out);
+}
+
+.mr-devices-mast[data-connection='connecting'] .mr-devices-mast__signal {
+  animation: mr-devices-blink var(--dur-draw) ease-in-out infinite alternate;
+}
+
+/* On the navy, the second action is drawn in the rail's own ink instead of a light surface. */
+.mr-devices-mast .mr-devices-mast__ghost {
+  border-color: var(--color-invite-track-line);
+  background: color-mix(in srgb, var(--color-rail-text) 6%, transparent);
+  color: var(--color-rail-text);
+}
+
+.mr-devices-mast .mr-devices-mast__ghost:hover:not(:disabled) {
+  border-color: var(--color-invite-tab-desc);
+  background: color-mix(in srgb, var(--color-rail-text) 12%, transparent);
+  color: var(--color-rail-text);
+}
+
+@container devices-mast (max-width: 700px) {
+  .mr-devices-mast__mesh {
+    display: none;
+  }
+}
+
+.mr-devices-page__machines {
+  display: grid;
+  gap: var(--space-5);
+  min-inline-size: 0;
+}
+
+.mr-devices-page__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+}
+
+.mr-devices-page__section-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
 }
 
 .mr-devices-page__section-title {
   font-size: var(--text-heading);
   font-weight: 700;
+  letter-spacing: -0.02em;
   line-height: 1.25;
 }
 
-.mr-devices-page__offer-row,
-.mr-devices-page__local-session {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+.mr-devices-page__count {
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-devices-page__list {
+  display: grid;
   gap: var(--space-3);
-  padding-block: var(--space-3);
-  padding-inline: var(--space-4);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
 }
 
-.mr-devices-page__local-session {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
+/* Machines settle in after the mesh has drawn them. */
+.mr-devices-page__machine {
+  animation: mr-devices-rise var(--dur-arrival) var(--ease-arrive) calc(var(--dur-base) + var(--stagger) * 2 * var(--n, 0))
+    backwards;
 }
 
-.mr-devices-page__local-session-top {
+.mr-devices-page__machine:nth-child(2) {
+  --n: 1;
+}
+
+.mr-devices-page__machine:nth-child(3) {
+  --n: 2;
+}
+
+.mr-devices-page__machine:nth-child(n + 4) {
+  --n: 3;
+}
+
+/* A machine offering control: an open seat, in the tone the mesh draws it. */
+.mr-devices-page__offer-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  min-block-size: 64px;
+  padding-block: var(--space-4);
+  padding-inline: var(--space-6);
+  border: 1px solid var(--color-accent-line);
+  border-radius: var(--radius-surface);
+  background: var(--color-accent-soft);
+}
+
+.mr-devices-page__seat {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 40px;
+  block-size: 40px;
+  border: 1.5px dashed var(--color-accent);
+  border-radius: var(--radius-avatar-md);
+  color: var(--color-accent-ink);
+}
+
+.mr-devices-page__seat::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid var(--color-accent);
+  border-radius: var(--radius-avatar-lg);
+  opacity: 0;
+  pointer-events: none;
+  animation: mr-devices-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+.mr-devices-page__offer-body {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+  flex: 1 1 220px;
+}
+
+.mr-devices-page__offer-title {
+  font-size: var(--text-ui);
+  font-weight: 650;
+}
+
+.mr-devices-page__offer-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--text-meta);
+}
+
+/* First run: what linking a machine takes, before asking for it. */
+.mr-devices-page__blank {
+  display: grid;
+  gap: var(--space-6);
+  padding-block: var(--space-7);
+  padding-inline: var(--space-7);
+  border: 1px dashed var(--color-border-field);
+  border-radius: var(--radius-surface);
+}
+
+.mr-devices-page__blank-intro {
+  display: grid;
   gap: var(--space-2);
 }
 
-.mr-devices-page__workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
-  align-items: start;
-  gap: var(--space-6);
+.mr-devices-page__blank-title {
+  font-size: var(--text-title);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mr-devices-page__blank-body {
+  max-inline-size: 60ch;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  line-height: 1.6;
+}
+
+.mr-devices-page__back {
+  display: flex;
+  margin-inline-start: calc(var(--space-4) * -1);
+}
+
+.mr-devices-page__back-name {
+  overflow: hidden;
+  max-inline-size: 40ch;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Where the machine's name goes while one of its sessions is open. */
+  view-transition-name: mr-device-machine;
 }
 
 .mr-devices-page__pane {
-  position: sticky;
-  inset-block-start: var(--space-6);
-}
-
-.mr-devices-page__local {
-  padding-block-start: var(--space-6);
-}
-
-.mr-devices-page__apps-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-  gap: var(--space-4);
+  min-inline-size: 0;
+  max-block-size: max(480px, calc(100dvh - 132px));
+}
+
+@keyframes mr-devices-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-2));
+  }
+}
+
+@keyframes mr-devices-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+
+  60%,
+  100% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes mr-devices-blink {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0.35;
+  }
 }
 
 @media (max-width: 760px) {
   .mr-devices-page {
-    padding-block: var(--space-5);
+    gap: var(--space-7);
+    padding-block: var(--space-5) var(--space-8);
   }
 
-  .mr-devices-page__workspace {
-    grid-template-columns: minmax(0, 1fr);
+  .mr-devices-mast {
+    padding-block: var(--space-7);
+    padding-inline: var(--space-7);
+    border-radius: var(--radius-surface);
+  }
+
+  .mr-devices-page__offer-row {
+    padding-inline: var(--space-5);
   }
 
   .mr-devices-page__pane {
-    position: static;
+    max-block-size: max(420px, calc(100dvh - 148px));
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-devices-mast {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-devices-mast {
+    transition: none;
+  }
+
+  .mr-devices-mast__signal,
+  .mr-devices-page__seat::after,
+  .mr-devices-page__machine {
+    animation: none;
   }
 }

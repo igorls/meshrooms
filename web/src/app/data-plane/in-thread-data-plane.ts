@@ -18,7 +18,9 @@ import {
 import type { FileView, PeerPath, SavedMessage } from '@domain/browser/peers';
 import type { ReactionChip } from '@domain/browser/reactions';
 import type { RetractBody } from '@domain/browser/retractions';
+import type { AuditRoomInput, AuditVfsCommitInput } from '@domain/browser/audit-trail';
 import { isRetracted } from '@domain/browser/retractions';
+import type { TopicCurationState } from '@domain/browser/topic-curation';
 import { identity, readArray, sign } from '@domain/browser/storage';
 import {
   countUnread,
@@ -33,15 +35,10 @@ import { VfsError } from '@domain/browser/vfs/constants';
 import type { RoomSessionVfs } from '@domain/browser/vfs-browser';
 import type { EntryContext } from '../boot/entry-context';
 import { scheduleInterval } from '../platform/timers';
-import type { Avatars, DataPlane } from './data-plane';
-import {
-  TimelineProjector,
-  deepEqual,
-  diffStatusParts,
-  diffTimelineRows,
-  statusPartsOf,
-  type TimelineProjectionSnapshot,
-} from './projection';
+import type { AccountApi, Avatars, DataPlane } from './data-plane';
+import type { CanvasSceneAdapter } from './canvas-contract';
+import { deepEqual } from './deep-equal';
+import type { TimelineProjectionSnapshot, TimelineProjector } from './projection';
 import {
   PAGE_SIZE,
   WINDOW_CAP,
@@ -92,8 +89,53 @@ export function sameMessageList(
   return true;
 }
 
+function sameMap<V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) {
+    if (!b.has(k) || !deepEqual(v, b.get(k))) return false;
+  }
+  return true;
+}
+
+function sameTopicCurationState(
+  prev: TopicCurationState | undefined,
+  next: TopicCurationState
+): boolean {
+  if (prev === next) return true;
+  if (!prev) {
+    return (
+      next.assignments.size === 0 &&
+      next.targetUndos.size === 0 &&
+      next.aliases.size === 0 &&
+      next.mergeUndos.size === 0
+    );
+  }
+  return (
+    sameMap(prev.assignments, next.assignments) &&
+    sameMap(prev.targetUndos, next.targetUndos) &&
+    sameMap(prev.aliases, next.aliases) &&
+    sameMap(prev.mergeUndos, next.mergeUndos)
+  );
+}
+
+type ProjectionModule = typeof import('./projection');
+
+let projectionModulePromise: Promise<ProjectionModule> | undefined;
+
+function loadProjection(): Promise<ProjectionModule> {
+  if (!projectionModulePromise) {
+    projectionModulePromise = import('./projection').catch((err: unknown) => {
+      projectionModulePromise = undefined;
+      throw err;
+    });
+  }
+  return projectionModulePromise;
+}
+
 interface OpenRoomState {
   readonly roomId: string;
+  readonly projection: ProjectionModule;
   readonly projector: TimelineProjector;
   view: TimelineView;
   handle: { done: Promise<void>; dispose(): void };
@@ -111,6 +153,9 @@ interface OpenRoomState {
   decisions: readonly Decision[];
   reactions: ReactionChip[];
   retractions: RetractBody[];
+  topicCuration: TopicCurationState | undefined;
+  lastCuratorLeaseEpoch: number;
+  curatorVacantSinceAt: number | undefined;
   files: Record<string, FileView>;
   activity: Record<string, ActivityRecord>;
   openingReadPosition: ReadPosition | undefined;
@@ -174,6 +219,8 @@ export class InThreadDataPlane implements DataPlane {
   readonly agentApps?: AgentAppsApi;
   readonly roomNotifications?: RoomNotificationsApi;
   readonly control?: ControlPlaneApi;
+  readonly account?: AccountApi;
+  readonly canvasAdapter?: CanvasSceneAdapter;
   readonly vfs: RoomVfsApi;
   readonly direct?: DirectFilesApi;
 
@@ -184,11 +231,17 @@ export class InThreadDataPlane implements DataPlane {
   private readonly decisionGraceMs: number;
   private readonly listeners = new Set<(batch: readonly DataEvent[]) => void>();
   private readonly rooms = new Map<string, OpenRoomState>();
+  private readonly roomOpenTokens = new Map<string, number>();
   private readonly roomRevSeeds = new Map<string, OpenRoomState['revs']>();
   private readonly avatarEntries = new Map<string, AvatarCacheEntry>();
   private readonly liveChannels = new Map<string, MessagePort>();
+  private readonly livePeerPorts = new Map<string, MessagePort>();
+  private readonly liveSubs = new Map<string, () => void>();
+  private readonly visibilityListeners = new Set<(visible: boolean) => void>();
   private readonly vfsListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
   private readonly directListeners = new Map<string, Set<() => void>>();
+
+  private nextOpenToken = 0;
 
   private deviceId = '';
   private origin = '';
@@ -210,7 +263,28 @@ export class InThreadDataPlane implements DataPlane {
     this.decisionCloseIntervalMs = options.decisionCloseIntervalMs ?? 5_000;
     this.decisionGraceMs = options.decisionGraceMs ?? 10_000;
     this.vfs = this.buildVfsApi();
-    if (!source.isLocal) this.direct = this.buildDirectApi();
+    if (!source.isLocal) {
+      let resolved: CanvasSceneAdapter | undefined;
+      let pending: Promise<CanvasSceneAdapter> | undefined;
+      const load = (): Promise<CanvasSceneAdapter> =>
+        (pending ??= import('./vfs-canvas-adapter').then(m => (resolved = m.createVfsCanvasAdapter(id => this.rooms.get(id)?.session?.canvas))));
+      this.canvasAdapter = new Proxy({} as CanvasSceneAdapter, {
+        get: (_, prop: string) => (...args: unknown[]) => {
+          if (resolved) return (resolved as unknown as Record<string, (...a: unknown[]) => unknown>)[prop](...args);
+          if (prop === 'getState') return 'loading';
+          if (prop === 'getUnsupportedCount') return 0;
+          if (prop.startsWith('can')) return false;
+          if (prop === 'sendLiveCursor') return undefined;
+          if (!prop.startsWith('subscribe')) return load().then(a => (a as unknown as Record<string, (...a: unknown[]) => unknown>)[prop](...args));
+          let off = false;
+          let unsub: (() => void) | undefined;
+          void load().then(a => { if (!off) unsub = (a[prop as 'subscribe'] as (...a: unknown[]) => () => void)(...args); }, () => undefined);
+          return () => { off = true; unsub?.(); };
+        },
+      });
+      this.direct = this.buildDirectApi();
+    }
+    if (source.account) this.account = source.account;
 
     if (source.agents) {
       const agents = source.agents;
@@ -298,6 +372,17 @@ export class InThreadDataPlane implements DataPlane {
         };
         refreshCounts();
         const stopCounts = onCountsChanged(refreshCounts);
+        // The digests' code is fetched now, apart from the page's first load.
+        let stopDigests: () => void = () => undefined;
+        let watchingDigests = true;
+        void import('@domain/browser/attention-digest')
+          .then(m => {
+            if (!watchingDigests) return;
+            stopDigests = m.watchDigests(this.deviceId, digests => {
+              this.emit([{ t: 'digests', digests }]);
+            });
+          })
+          .catch(() => undefined);
         const stopRooms = onRoomsChanged(() => {
           void readArray<RecentRoom>('recent-rooms', (v): v is RecentRoom =>
             !!v && typeof v === 'object' && typeof (v as RecentRoom).id === 'string' && typeof (v as RecentRoom).title === 'string'
@@ -312,6 +397,8 @@ export class InThreadDataPlane implements DataPlane {
         this.background = bg;
         this.stopWatch = () => {
           stopCounts();
+          watchingDigests = false;
+          stopDigests();
           stopRooms();
           stopBeats();
           bg.dispose();
@@ -324,6 +411,9 @@ export class InThreadDataPlane implements DataPlane {
           },
           recent: rooms => {
             this.publishRecentIfChanged(rooms);
+          },
+          digests: digests => {
+            this.emit([{ t: 'digests', digests }]);
           },
         });
       }
@@ -349,10 +439,25 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   async open(roomId: string, view: TimelineView): Promise<void> {
+    const token = ++this.nextOpenToken;
+    this.roomOpenTokens.set(roomId, token);
+
     const existing = this.rooms.get(roomId);
     if (existing) {
-      await this.close(roomId);
+      await this.closeRoomState(roomId, existing);
     }
+    if (this.roomOpenTokens.get(roomId) !== token) return;
+
+    let projection: ProjectionModule;
+    try {
+      projection = await loadProjection();
+    } catch (err: unknown) {
+      if (this.roomOpenTokens.get(roomId) === token) {
+        this.roomOpenTokens.delete(roomId);
+      }
+      throw err;
+    }
+    if (this.roomOpenTokens.get(roomId) !== token) return;
 
     const revs = this.roomRevSeeds.get(roomId) ?? {
       status: 0,
@@ -370,7 +475,8 @@ export class InThreadDataPlane implements DataPlane {
 
     const state: OpenRoomState = {
       roomId,
-      projector: new TimelineProjector(),
+      projection,
+      projector: new projection.TimelineProjector(),
       view,
       handle: { done: Promise.resolve(), dispose: () => undefined },
       session: undefined,
@@ -386,6 +492,9 @@ export class InThreadDataPlane implements DataPlane {
       decisions: [],
       reactions: [],
       retractions: [],
+      topicCuration: undefined,
+      lastCuratorLeaseEpoch: 0,
+      curatorVacantSinceAt: undefined,
       files: {},
       activity: {},
       openingReadPosition: undefined,
@@ -450,6 +559,9 @@ export class InThreadDataPlane implements DataPlane {
           state.decisionTimer = scheduleInterval(() => {
             if (this.rooms.get(roomId) !== state || state.closed) return;
             this.closeDueDecisions(state);
+            const ev: DataEvent[] = [];
+            this.recomputeAttention(state, ev);
+            if (ev.length > 0) this.emit(ev);
           }, this.decisionCloseIntervalMs);
         }
         this.attachRoomVfsListeners(roomId, state);
@@ -465,8 +577,8 @@ export class InThreadDataPlane implements DataPlane {
         if (this.rooms.get(roomId) !== state) return;
         const events: DataEvent[] = [];
         this.clearNetworkIfSet(roomId, state, events);
-        const normalized = statusPartsOf(next);
-        const changed = diffStatusParts(state.status, normalized);
+        const normalized = projection.statusPartsOf(next);
+        const changed = projection.diffStatusParts(state.status, normalized);
         if (Object.keys(changed).length === 0) {
           if (events.length > 0) this.emit(events);
           return;
@@ -481,6 +593,13 @@ export class InThreadDataPlane implements DataPlane {
           if (changed.members !== undefined) {
             this.emitFilesIfChanged(state, events);
           }
+        } else if (
+          changed.roleLeases !== undefined ||
+          changed.roleOptIns !== undefined ||
+          changed.memberId !== undefined ||
+          changed.ownerId !== undefined
+        ) {
+          this.recomputeAttention(state, events);
         }
         this.emit(events);
         this.publishRoomCountIfChanged(state);
@@ -581,6 +700,14 @@ export class InThreadDataPlane implements DataPlane {
         this.recomputeTimeline(state, events);
         if (events.length > 0) this.emit(events);
       },
+      topicCuration: next => {
+        if (this.rooms.get(roomId) !== state) return;
+        if (sameTopicCurationState(state.topicCuration, next)) return;
+        state.topicCuration = next;
+        const events: DataEvent[] = [];
+        this.recomputeTimeline(state, events);
+        if (events.length > 0) this.emit(events);
+      },
       position: pos => {
         if (this.rooms.get(roomId) !== state) return;
         state.openingReadPosition = pos;
@@ -618,7 +745,12 @@ export class InThreadDataPlane implements DataPlane {
       .catch((err: unknown) => {
         if (!readySettled) {
           readySettled = true;
-          this.rooms.delete(roomId);
+          if (this.rooms.get(roomId) === state) {
+            this.rooms.delete(roomId);
+          }
+          if (this.roomOpenTokens.get(roomId) === token) {
+            this.roomOpenTokens.delete(roomId);
+          }
           rejectReady(err);
         }
       })
@@ -630,14 +762,21 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   async close(roomId: string): Promise<void> {
+    this.roomOpenTokens.delete(roomId);
     const state = this.rooms.get(roomId);
     if (!state) return;
+    await this.closeRoomState(roomId, state);
+  }
+
+  private async closeRoomState(roomId: string, state: OpenRoomState): Promise<void> {
     this.stopDecisionTimer(state);
     state.vfsUnsub?.();
     state.vfsUnsub = undefined;
     state.directUnsub?.();
     state.directUnsub = undefined;
-    this.rooms.delete(roomId);
+    if (this.rooms.get(roomId) === state) {
+      this.rooms.delete(roomId);
+    }
     this.closeLivePortsForRoom(roomId);
     state.handle.dispose();
     await state.handle.done.catch(() => undefined);
@@ -711,7 +850,7 @@ export class InThreadDataPlane implements DataPlane {
         state.loadingOlder = false;
         const postLoadEvents: DataEvent[] = [];
         this.recomputeTimeline(state, postLoadEvents);
-        const ops = diffTimelineRows(prevRows, state.windowRows);
+        const ops = state.projection.diffTimelineRows(prevRows, state.windowRows);
         return { ops, window: state.window, found: loaded };
       }
       return { ops: [], window: state.window, found: false };
@@ -844,6 +983,17 @@ export class InThreadDataPlane implements DataPlane {
       case 'vote':
         await session.vote(call.decision, call.optionId, call.comment);
         return undefined as ResultOf<C>;
+      case 'roleOptIn':
+        return (await session.roleOptIn(call.role, call.memberId, call.optedIn)) as ResultOf<C>;
+      case 'assignTopic':
+        await session.assignTopic(call.targetKind, call.targetId, call.topicTag, call.reason);
+        return undefined as ResultOf<C>;
+      case 'mergeTopic':
+        await session.mergeTopic(call.sourceTopic, call.targetTopic, call.reason);
+        return undefined as ResultOf<C>;
+      case 'undoTopic':
+        await session.undoTopic(call.scope, call.key, call.reason);
+        return undefined as ResultOf<C>;
       case 'requestFile':
         session.requestFile(call.sha);
         return undefined as ResultOf<C>;
@@ -866,16 +1016,140 @@ export class InThreadDataPlane implements DataPlane {
     return state.session.paths();
   }
 
+  async auditSnapshot(roomId: string): Promise<AuditRoomInput | undefined> {
+    const state = this.rooms.get(roomId);
+    if (!state) return undefined;
+    if (state.session?.auditSnapshot) {
+      return state.session.auditSnapshot();
+    }
+    const status = state.status;
+    let vfsCommits: AuditRoomInput['vfsCommits'];
+    let vfsHistoryTruncated = false;
+    if (state.session?.vfs && state.session.vfs.state().status === 'ready') {
+      try {
+        const docs = await state.session.vfs.list({ includeDeleted: true });
+        const collected: AuditVfsCommitInput[] = [];
+        for (const doc of docs) {
+          const entries = await state.session.vfs.history(doc.nodeId, { limit: 200 });
+          if (entries.length >= 200) vfsHistoryTruncated = true;
+          for (const entry of entries) {
+            collected.push({ ...entry, path: entry.path ?? doc.path, verifiedByEngine: true });
+          }
+        }
+        if (collected.length) vfsCommits = collected;
+      } catch {
+        // VFS audit records are optional when unavailable.
+      }
+    }
+    return {
+      roomId,
+      ...(status?.title ? { roomTitle: status.title } : {}),
+      ...(status?.deviceId ? { selfDeviceId: status.deviceId } : {}),
+      ...(status?.memberId ? { selfMemberId: status.memberId } : {}),
+      ...(status?.ownerId ? { ownerId: status.ownerId } : {}),
+      ...(status?.members
+        ? {
+            members: status.members.map(m => ({
+              id: m.id,
+              name: m.name,
+              role: m.role,
+              ...(m.operatorId ? { operatorId: m.operatorId } : {}),
+            })),
+          }
+        : {}),
+      ...(status?.devices
+        ? {
+            devices: status.devices.map(d => ({
+              id: d.id,
+              memberId: d.memberId,
+              label: d.label,
+              publicKey: d.publicKey,
+              ...(d.priorMembers?.length ? { priorMembers: d.priorMembers } : {}),
+            })),
+          }
+        : {}),
+      ...(status?.formerDevices
+        ? {
+            formerDevices: status.formerDevices.map(d => ({
+              id: d.id,
+              memberId: d.memberId,
+              publicKey: d.publicKey,
+              ...(d.role ? { role: d.role } : {}),
+              ...(d.retiredAt !== undefined ? { retiredAt: d.retiredAt } : {}),
+              ...(d.revoked ? { revoked: true } : {}),
+            })),
+          }
+        : {}),
+      taskOps: state.taskOps.map(body => ({ body })),
+      decisionOps: state.decisionOps.map(body => ({ body })),
+      retractOps: state.retractions.map(body => ({ body })),
+      messages: state.messages,
+      ...(vfsCommits ? { vfsCommits } : {}),
+      ...(vfsHistoryTruncated ? { vfsHistoryTruncated: true } : {}),
+    };
+  }
+
+  canSignAudit(roomId: string): boolean {
+    const state = this.rooms.get(roomId);
+    return typeof state?.session?.signAudit === 'function';
+  }
+
+  async signAudit(roomId: string, value: unknown): Promise<string | undefined> {
+    const state = this.rooms.get(roomId);
+    if (!state?.session?.signAudit) return undefined;
+    return state.session.signAudit(value);
+  }
+
   livePort(roomId: string, canvasId: string): Promise<MessagePort> {
     const key = `${roomId}:${canvasId}`;
+    const prevSub = this.liveSubs.get(key);
+    if (prevSub) {
+      prevSub();
+      this.liveSubs.delete(key);
+    }
     const prev = this.liveChannels.get(key);
     if (prev) {
       prev.close();
       this.liveChannels.delete(key);
     }
+    this.livePeerPorts.delete(key);
     const channel = new MessageChannel();
     this.liveChannels.set(key, channel.port1);
+    this.livePeerPorts.set(key, channel.port2);
+    const loadCanvas = this.rooms.get(roomId)?.session?.canvas;
+    if (loadCanvas) {
+      let cancelled = false;
+      let innerUnsub: (() => void) | undefined;
+      this.liveSubs.set(key, () => {
+        cancelled = true;
+        innerUnsub?.();
+      });
+      void loadCanvas().then(canvasSession => {
+        if (cancelled || this.liveChannels.get(key) !== channel.port1) return;
+        innerUnsub = canvasSession.subscribeLive(canvasId, msg => {
+          if (this.liveChannels.get(key) === channel.port1) {
+            this.dispatchLiveMessage(roomId, canvasId, msg);
+          }
+        });
+      }).catch(() => undefined);
+    }
     return Promise.resolve(channel.port2);
+  }
+
+  releaseLivePort(roomId: string, canvasId: string, peerPort?: MessagePort): void {
+    const key = `${roomId}:${canvasId}`;
+    if (peerPort && this.livePeerPorts.get(key) !== peerPort) return;
+    const prevSub = this.liveSubs.get(key);
+    if (prevSub) {
+      prevSub();
+      this.liveSubs.delete(key);
+    }
+    const prev = this.liveChannels.get(key);
+    if (prev) {
+      prev.close();
+      this.liveChannels.delete(key);
+    }
+    this.livePeerPorts.delete(key);
   }
 
   /** Direct live-lane forwarding (M10 seam + M1 live-isolation contract): never emits DataEvents or writes stores. */
@@ -887,15 +1161,35 @@ export class InThreadDataPlane implements DataPlane {
     return true;
   }
 
+  /** Forwards a decoded live-lane batch (cursors/hands) straight to the renderer port without touching DataEvent or stores. */
+  dispatchLiveMessage(roomId: string, canvasId: string, msg: unknown): boolean {
+    if (!this.visible) return false;
+    const port = this.liveChannels.get(`${roomId}:${canvasId}`);
+    if (!port) return false;
+    port.postMessage(msg);
+    return true;
+  }
+
+  onVisibility(listener: (visible: boolean) => void): () => void {
+    this.visibilityListeners.add(listener);
+    return () => {
+      this.visibilityListeners.delete(listener);
+    };
+  }
+
   setVisibility(state: 'visible' | 'hidden'): void {
     const nextVisible = state === 'visible';
     if (this.visible === nextVisible) return;
     this.visible = nextVisible;
     if (!nextVisible) {
+      for (const unsub of this.liveSubs.values()) unsub();
+      this.liveSubs.clear();
       for (const port of this.liveChannels.values()) {
         port.close();
       }
       this.liveChannels.clear();
+      this.livePeerPorts.clear();
+      for (const fn of [...this.visibilityListeners]) fn(false);
       return;
     }
 
@@ -914,6 +1208,7 @@ export class InThreadDataPlane implements DataPlane {
       }
     }
     if (events.length > 0) this.emit(events);
+    for (const fn of [...this.visibilityListeners]) fn(true);
   }
 
   readonly events = (listener: (batch: readonly DataEvent[]) => void): (() => void) => {
@@ -924,12 +1219,16 @@ export class InThreadDataPlane implements DataPlane {
   };
 
   dispose(): void {
+    this.roomOpenTokens.clear();
     this.stopWatch?.();
     this.stopWatch = undefined;
+    for (const unsub of this.liveSubs.values()) unsub();
+    this.liveSubs.clear();
     for (const port of this.liveChannels.values()) {
       port.close();
     }
     this.liveChannels.clear();
+    this.livePeerPorts.clear();
     for (const roomId of [...this.rooms.keys()]) {
       void this.close(roomId);
     }
@@ -950,10 +1249,17 @@ export class InThreadDataPlane implements DataPlane {
 
   private closeLivePortsForRoom(roomId: string): void {
     const prefix = `${roomId}:`;
+    for (const [key, unsub] of this.liveSubs) {
+      if (key.startsWith(prefix)) {
+        unsub();
+        this.liveSubs.delete(key);
+      }
+    }
     for (const [key, port] of this.liveChannels) {
       if (key.startsWith(prefix)) {
         port.close();
         this.liveChannels.delete(key);
+        this.livePeerPorts.delete(key);
       }
     }
   }
@@ -1108,6 +1414,40 @@ export class InThreadDataPlane implements DataPlane {
       ...state.decisions.filter(d => d.state === 'open').map(decision => ({ kind: 'decision' as const, decision })),
       ...state.tasks.filter(t => t.status === 'done' || t.status === 'review').map(task => ({ kind: 'task' as const, task })),
     ];
+    const curatorSetting = state.status?.settings.curator;
+    const viewer = members.find(m => m.id === viewerId);
+    const viewerIsHuman = viewer !== undefined && (viewer.role ?? 'human') === 'human';
+    const isHost = viewerId === state.status?.ownerId;
+    const now = this.now();
+    const curatorLease = (state.status?.roleLeases ?? []).find(l => l.role === 'curator');
+    if (curatorLease && curatorLease.epoch > state.lastCuratorLeaseEpoch) {
+      state.lastCuratorLeaseEpoch = curatorLease.epoch;
+    }
+    const curatorActive = curatorLease !== undefined && curatorLease.until > now;
+    const curatorMode = curatorSetting?.mode;
+    const canActOnVacancy =
+      curatorMode === 'auto'
+        ? isHost || members.some(m => m.role === 'agent' && m.operatorId === viewerId)
+        : curatorMode === 'manual'
+          ? isHost ||
+            (!!curatorSetting?.memberId &&
+              members.some(m => m.id === curatorSetting.memberId && m.operatorId === viewerId))
+          : false;
+    if (curatorActive || (curatorMode !== 'auto' && curatorMode !== 'manual')) {
+      state.curatorVacantSinceAt = undefined;
+    } else if (viewerIsHuman && canActOnVacancy) {
+      state.curatorVacantSinceAt ??= curatorLease?.until ?? now;
+      candidates.push({
+        kind: 'role-vacant',
+        role: 'curator',
+        mode: curatorMode,
+        ...(curatorMode === 'manual' && curatorSetting?.memberId
+          ? { pinnedMemberId: curatorSetting.memberId }
+          : {}),
+        epoch: state.lastCuratorLeaseEpoch,
+        sinceAt: state.curatorVacantSinceAt,
+      });
+    }
     if (deepEqual(state.lastAttention, candidates)) return;
     state.lastAttention = candidates;
     state.revs.attention++;
@@ -1128,6 +1468,7 @@ export class InThreadDataPlane implements DataPlane {
       status: state.status,
       reactions: state.reactions,
       retractions: state.retractions,
+      topicCuration: state.topicCuration,
       readPosition: state.openingReadPosition,
       awayReferenceNow: state.awayOpenedAt,
       view: state.view,
@@ -1211,7 +1552,7 @@ export class InThreadDataPlane implements DataPlane {
       const start = 0;
       const end = Math.min(snap.totalRows, this.windowSize);
       const nextWindowRows = snap.materialize(start, end);
-      const ops = diffTimelineRows(state.windowRows, nextWindowRows);
+      const ops = state.projection.diffTimelineRows(state.windowRows, nextWindowRows);
       state.windowStart = start;
       state.windowEnd = end;
       state.windowMode = end < snap.totalRows ? 'detached' : 'live';
@@ -1238,7 +1579,7 @@ export class InThreadDataPlane implements DataPlane {
       const total = snap.totalRows;
       const start = Math.max(0, total - this.windowSize);
       const nextWindowRows = snap.materialize(start, total);
-      const ops = diffTimelineRows(state.windowRows, nextWindowRows);
+      const ops = state.projection.diffTimelineRows(state.windowRows, nextWindowRows);
       state.windowStart = start;
       state.windowEnd = total;
       const nextWindow = this.computeWindow(state);
@@ -1310,7 +1651,7 @@ export class InThreadDataPlane implements DataPlane {
       state.windowMode = 'live';
     }
     const nextWindowRows = snap.materialize(start, end);
-    const ops = diffTimelineRows(state.windowRows, nextWindowRows);
+    const ops = state.projection.diffTimelineRows(state.windowRows, nextWindowRows);
     const nextWindow = this.computeWindow(state);
     if (ops.length === 0 && deepEqual(state.window, nextWindow)) return;
     state.windowRows = nextWindowRows;
@@ -1442,6 +1783,13 @@ export class InThreadDataPlane implements DataPlane {
         this.requireRoomVfs(roomId).write(nodeIdOrPath, text, opts),
       history: async (roomId, nodeIdOrPath, opts) =>
         this.requireRoomVfs(roomId).history(nodeIdOrPath, opts),
+      attributeRevision: async (roomId, nodeIdOrPath, opts) => {
+        const vfs = this.requireRoomVfs(roomId);
+        if (!vfs.attributeRevision) {
+          throw new Error('VFS revision attribution is unavailable for this room.');
+        }
+        return vfs.attributeRevision(nodeIdOrPath, opts);
+      },
       diff: async (roomId, nodeIdOrPath, fromRev, toRev) =>
         this.requireRoomVfs(roomId).diff(nodeIdOrPath, fromRev, toRev),
       revert: async (roomId, nodeIdOrPath, targetCommitId, opts) =>

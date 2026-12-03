@@ -22,15 +22,21 @@ test.describe('M0a boot CSP & primitives under nonce @F1 @mobile', () => {
       expect(fontLoaded).toBe(true);
 
       // Verify custom Aria select works under nonce
+      await page.locator('[data-settings]:visible').click();
       const langCombo = page.getByRole('combobox', { name: 'Language' });
       await langCombo.click();
       await expect(page.getByRole('listbox')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByRole('listbox')).toBeHidden();
+      await page.locator('mr-settings-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.locator('mr-settings-dialog')).toBeHidden();
 
-      // Verify disclosure works under nonce
-      await page.locator('mr-phone-code-entry summary').click();
-      await expect(page.locator('mr-phone-code-entry details')).toHaveAttribute('open', '');
+      // Verify disclosure works under nonce (connecting a phone is offered on a phone only)
+      const phoneSummary = page.locator('mr-phone-code-entry summary');
+      if (await phoneSummary.isVisible()) {
+        await phoneSummary.click();
+        await expect(page.locator('mr-phone-code-entry details')).toHaveAttribute('open', '');
+      }
 
       // Verify bundled module Data Worker runs under strict CSP
       const uiDir = process.env['MESHROOMS_E2E_UI_DIR'] ?? resolve(import.meta.dirname, '..', '..', '..', 'dist-served');

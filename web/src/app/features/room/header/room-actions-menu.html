@@ -10,7 +10,7 @@
   aria-haspopup="menu"
   [attr.aria-expanded]="trigger.expanded()"
   [attr.aria-label]="triggerAriaLabel()"
-  [attr.title]="text().header.roomActions"
+  [mrTooltip]="text().header.roomActions"
 >
   <svg mrIcon name="menu" [size]="16"></svg>
 </button>
@@ -59,6 +59,12 @@
       <button mrMenuItem value="documents" type="button" [attr.aria-expanded]="documentsOpen()">
         <svg mrIcon name="file" [size]="16"></svg>
         <span>{{ text().header.documents }}</span>
+      </button>
+    }
+    @if (canvasAvailable()) {
+      <button mrMenuItem value="canvas" type="button" [attr.aria-expanded]="canvasOpen()">
+        <svg mrIcon name="canvas" [size]="16"></svg>
+        <span>{{ text().header.canvas }}</span>
       </button>
     }
     <button mrMenuItem value="details" type="button" [attr.aria-expanded]="detailsOpen()">

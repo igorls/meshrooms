@@ -1,0 +1,173 @@
+{
+  "panelHeading": "Canvas",
+  "closePanel": "Fechar Canvas",
+  "backToConversation": "Conversa",
+  "maximize": "Maximizar Canvas",
+  "restoreSize": "Restaurar tamanho do Canvas",
+  "canvasSelectLabel": "Selecionar canvas",
+  "defaultCanvasTitle": "Canvas {n}",
+  "newCanvas": "Novo canvas",
+  "renameCanvas": "Renomear canvas",
+  "renameLabel": "Nome do canvas",
+  "save": "Salvar",
+  "cancel": "Cancelar",
+  "archiveCanvas": "Arquivar canvas",
+  "limitReached": "Esta sala já tem 32 canvas.",
+  "status": {
+    "loading": "Abrindo canvas…",
+    "waitingKey": "Aguardando o anfitrião da sala ativar o armazenamento compartilhado…",
+    "hostNeedsUpdate": "O anfitrião precisa atualizar para usar o Canvas",
+    "peersWithoutCanvas": {
+      "one": "{n} pessoa nesta sala ainda não pode ver o Canvas.",
+      "many": "{n} pessoas nesta sala ainda não podem ver o Canvas.",
+      "other": "{n} pessoas nesta sala ainda não podem ver o Canvas."
+    },
+    "unavailable": "O armazenamento do canvas não está disponível neste navegador."
+  },
+  "undo": "Desfazer",
+  "redo": "Refazer",
+  "viewModeLabel": "Modo de visualização do Canvas",
+  "viewCanvas": "Canvas",
+  "viewOutline": "Estrutura",
+  "surfaceLabel": "Superfície interativa do Canvas",
+  "toolbarLabel": "Ferramentas do Canvas",
+  "tools": {
+    "select": "Selecionar (V)",
+    "hand": "Mover tela (H)",
+    "note": "Nota (N)",
+    "text": "Texto (T)",
+    "shape": "Forma (S)",
+    "shapeRect": "Retângulo",
+    "shapeEllipse": "Elipse",
+    "shapeDiamond": "Losango",
+    "frame": "Quadro (F)",
+    "connector": "Conectar (C)",
+    "card": "Adicionar da sala"
+  },
+  "zoom": {
+    "controlsLabel": "Controles de zoom",
+    "out": "Reduzir zoom",
+    "reset": "Redefinir zoom para 100%",
+    "in": "Aumentar zoom",
+    "fit": "Ajustar ao conteúdo"
+  },
+  "empty": {
+    "body": "Coloque ideias, tarefas e decisões lado a lado. Pressione N para uma nota ou adicione uma tarefa desta sala.",
+    "createCanvas": "Criar canvas",
+    "addNote": "Adicionar nota",
+    "addFromRoom": "Adicionar da sala…"
+  },
+  "editor": {
+    "label": "Editar texto do item",
+    "placeholder": "Escreva algo…"
+  },
+  "inspector": {
+    "label": "Propriedades da seleção",
+    "colorLabel": "Cor",
+    "textSizeLabel": "Tamanho do texto",
+    "sizeS": "P",
+    "sizeM": "M",
+    "sizeL": "G",
+    "bringToFront": "Trazer para frente",
+    "sendToBack": "Enviar para trás",
+    "lock": "Bloquear",
+    "unlock": "Desbloquear",
+    "connectTo": "Conectar a…",
+    "delete": "Excluir",
+    "openTask": "Abrir tarefa",
+    "openDecision": "Abrir decisão",
+    "openDocument": "Abrir documento",
+    "openMessage": "Abrir mensagem",
+    "colors": {
+      "neutral": "Neutro",
+      "slate": "Ardósia",
+      "blue": "Azul",
+      "green": "Verde",
+      "amber": "Âmbar",
+      "red": "Vermelho",
+      "violet": "Violeta",
+      "teal": "Petróleo"
+    }
+  },
+  "picker": {
+    "heading": "Adicionar da sala",
+    "close": "Fechar seletor da sala",
+    "searchLabel": "Filtrar itens da sala",
+    "searchPlaceholder": "Filtrar tarefas, decisões, documentos…",
+    "tasks": "Tarefas",
+    "decisions": "Decisões",
+    "documents": "Documentos",
+    "empty": "Nenhum item desta sala corresponde ainda."
+  },
+  "outline": {
+    "treeLabel": "Estrutura de objetos do Canvas",
+    "shortcutsHint": "Setas navegam pelos itens, Enter edita, G vai para o item no canvas, M ativa o modo mover, C conecta, Delete exclui.",
+    "empty": "Este canvas ainda não tem objetos.",
+    "goTo": "Ir para",
+    "moveMode": "Modo mover",
+    "moveModeActive": "Movendo ({dx}, {dy}) · Setas movem, Enter confirma, Esc cancela",
+    "connect": "Conectar a…",
+    "connectTargetLabel": "Conectar ao objeto",
+    "connectConfirm": "Conectar",
+    "edit": "Editar",
+    "delete": "Excluir",
+    "locked": "Bloqueado",
+    "connectorItem": "Conector: {from} → {to}",
+    "kinds": {
+      "frame": "Quadro",
+      "note": "Nota",
+      "text": "Texto",
+      "shape": "Forma",
+      "connector": "Conector",
+      "card": "Cartão"
+    }
+  },
+  "renderer": {
+    "defaultFrameTitle": "Quadro",
+    "emptyNotePlaceholder": "Escreva uma nota…",
+    "cardNotHeld": "Indisponível neste dispositivo",
+    "cardDeleted": "Removido da sala",
+    "agentForOperator": "{agent} · de {operator}",
+    "cardKinds": {
+      "task": "Tarefa",
+      "decision": "Decisão",
+      "document": "Documento",
+      "message": "Mensagem"
+    },
+    "cardStatuses": {
+      "todo": "A fazer",
+      "doing": "Em andamento",
+      "done": "Concluída",
+      "blocked": "Bloqueada",
+      "open": "Aberta",
+      "closed": "Encerrada",
+      "withdrawn": "Retirada"
+    },
+    "handIntents": {
+      "idle": "Visualizando",
+      "pointing": "Apontando",
+      "drawing": "Posicionando…",
+      "editing": "Organizando…",
+      "reading": "Lendo"
+    }
+  },
+  "announce": {
+    "added": "Adicionado: {kind}.",
+    "deleted": {
+      "one": "{n} objeto excluído.",
+      "many": "{n} objetos excluídos.",
+      "other": "{n} objetos excluídos."
+    },
+    "moved": "Seleção movida.",
+    "connected": "Objetos conectados.",
+    "undone": "Última alteração desfeita.",
+    "redone": "Alteração refeita.",
+    "moveModeOn": "Modo mover ativado. Use as setas para mover, Shift para passos maiores, Enter para confirmar, Escape para cancelar.",
+    "moveModeOff": "Modo mover encerrado.",
+    "pasted": {
+      "one": "{n} objeto colado.",
+      "many": "{n} objetos colados.",
+      "other": "{n} objetos colados."
+    }
+  }
+}

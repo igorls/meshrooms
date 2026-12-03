@@ -105,6 +105,8 @@ export type VfsKeyEpochHeaderBody = {
   keyCommit: string;
   /** Optional host-signed per-device revocation cutoffs (`deviceId -> { seq, lamport }`). Omitted when empty. */
   revocationCutoffs?: Record<string, VfsRevocationCutoff>;
+  /** Optional host-signed per-device canvas-family revocation cutoffs (`01` §6.2, R3-B1). Omitted when empty. */
+  canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>;
 };
 
 export type VfsKeyEpochHeader = {
@@ -436,6 +438,7 @@ export function isValidKeyEpochHeaderShape(value: unknown): value is VfsKeyEpoch
   if (typeof b.epk !== 'string' || b.epk.length !== 88) return false;
   if (typeof b.keyCommit !== 'string' || !HEX_64.test(b.keyCommit)) return false;
   if (b.revocationCutoffs !== undefined && !isValidRevocationCutoffsMap(b.revocationCutoffs)) return false;
+  if (b.canvasRevocationCutoffs !== undefined && !isValidRevocationCutoffsMap(b.canvasRevocationCutoffs)) return false;
   return true;
 }
 
@@ -898,6 +901,35 @@ export class VfsKeyring {
     return out;
   }
 
+  /**
+   * Returns the earliest epoch's host-signed canvas-family revocation cutoff recorded for `deviceId`,
+   * or `undefined` if none was signed (distinct from the VFS document log cutoff, R3-B1).
+   */
+  getCanvasRevocationCutoff(deviceId: string): VfsRevocationCutoffRecord | undefined {
+    if (!HEX_64.test(deviceId)) return undefined;
+    for (const epoch of this.listEpochs()) {
+      const cutoffs = this.epochs.get(epoch)?.header.body.canvasRevocationCutoffs;
+      if (!cutoffs || !Object.prototype.hasOwnProperty.call(cutoffs, deviceId)) continue;
+      return { epoch, ...cloneRevocationCutoff(cutoffs[deviceId]) };
+    }
+    return undefined;
+  }
+
+  /** Returns all cumulative host-signed canvas-family revocation cutoffs across held epochs (R3-B1). */
+  getAllCanvasRevocationCutoffs(): Record<string, VfsRevocationCutoffRecord> {
+    const out: Record<string, VfsRevocationCutoffRecord> = {};
+    for (const epoch of this.listEpochs()) {
+      const cutoffs = this.epochs.get(epoch)?.header.body.canvasRevocationCutoffs;
+      if (!cutoffs) continue;
+      for (const [devId, c] of Object.entries(cutoffs)) {
+        if (!out[devId]) {
+          out[devId] = { epoch, ...cloneRevocationCutoff(c) };
+        }
+      }
+    }
+    return out;
+  }
+
   /** Marks revoked `deviceId`s whose epoch rotation has already been processed (persisted across restarts). */
   markRevokedRotated(deviceIds: Iterable<string>): void {
     for (const id of deviceIds) {
@@ -1079,7 +1111,10 @@ export class VfsKeyring {
    */
   async rotateEpoch(
     roster: SignedRoster,
-    options?: { revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>> },
+    options?: {
+      revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+      canvasRevocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+    },
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     if (roster.body.room !== this.roomId) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
@@ -1104,8 +1139,9 @@ export class VfsKeyring {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Removed host device cannot rotate VFS key epochs.', { status: 403 });
     }
     const normalizedCutoffs = normalizeRevocationCutoffs(options?.revocationCutoffs);
+    const normalizedCanvasCutoffs = normalizeRevocationCutoffs(options?.canvasRevocationCutoffs);
     const at = this.now();
-    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs);
+    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs, normalizedCanvasCutoffs);
     prev.revokedAt = at;
     this.pinnedHost = this.selfDeviceId;
     return minted;
@@ -1117,6 +1153,7 @@ export class VfsKeyring {
     roster: SignedRoster,
     at = this.now(),
     revocationCutoffs?: Record<string, VfsRevocationCutoff>,
+    canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>,
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     const roomKey = generateVfsKey();
     const keyCommit = await computeVfsKeyCommit(this.roomId, epoch, roomKey);
@@ -1135,6 +1172,7 @@ export class VfsKeyring {
       epk,
       keyCommit,
       ...(revocationCutoffs !== undefined ? { revocationCutoffs } : {}),
+      ...(canvasRevocationCutoffs !== undefined ? { canvasRevocationCutoffs } : {}),
     });
     const estimatedWireBytes = utf8Bytes(
       JSON.stringify({

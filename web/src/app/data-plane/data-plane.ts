@@ -1,8 +1,10 @@
 import { InjectionToken, type Provider, inject } from '@angular/core';
 import type { RecentRoom } from '@domain/browser/background';
-import { BrowserSource, type RoomSource } from '@domain/browser/source';
+import type { AuditRoomInput } from '@domain/browser/audit-trail';
+import { BrowserSource, type AccountSource, type RoomSource } from '@domain/browser/source';
 import type { PeerPath } from '@domain/browser/peers';
 import { ENTRY_CONTEXT, type EntryContext } from '../boot/entry-context';
+import type { CanvasSceneAdapter } from './canvas-contract';
 import type {
   AgentAppsApi,
   AnswerOf,
@@ -33,6 +35,9 @@ export interface Avatars {
   release(roomId: string, memberId: string, hash: string): void;
 }
 
+/** Signing in with the BentoKit Account (the hosted site only). */
+export type AccountApi = AccountSource;
+
 export interface DataPlane {
   readonly isLocal: boolean;
   readonly label: string;
@@ -51,18 +56,31 @@ export interface DataPlane {
   command<A extends RoomAction>(roomId: string, action: A, payload: PayloadOf<A>): Promise<AnswerOf<A>>;
   session<C extends SessionCall>(roomId: string, call: C): Promise<ResultOf<C>>;
   paths?(roomId: string): Promise<Record<string, PeerPath>>;
+  /** Locally held signed room records for the lazy-loaded Layer 1 audit trail. */
+  auditSnapshot?(roomId: string): Promise<AuditRoomInput | undefined>;
+  /** Whether this room session can sign JSONL audit export footers with the device's ECDSA P-256 key. */
+  canSignAudit?(roomId: string): boolean;
+  /** Signs a canonical value with this device's ECDSA P-256 key (for signed JSONL audit export footers). */
+  signAudit?(roomId: string, value: unknown): Promise<string | undefined>;
   readonly avatars: Avatars;
   readonly localAgents?: LocalAgentsApi;
   readonly agentApps?: AgentAppsApi;
   readonly roomNotifications?: RoomNotificationsApi;
   readonly control?: ControlPlaneApi;
+  readonly account?: AccountApi;
   readonly canvas?: CanvasApi;
+  /** Optional Canvas persistence & sync adapter plugged in by canvas-substrate; falls back to LocalCanvasAdapter. */
+  readonly canvasAdapter?: CanvasSceneAdapter;
   /** The room's shared documents (Room VFS); absent where this data plane runs no engine. */
   readonly vfs?: RoomVfsApi;
   /** Direct files (large files sent device to device); absent where this data plane connects to no peers itself. */
   readonly direct?: DirectFilesApi;
   livePort(roomId: string, canvasId: string): Promise<MessagePort>;
+  /** Releases and closes the data-plane end of a canvas livePort (scoped to `port` when supplied so stale callers never close a newer port). */
+  releaseLivePort?(roomId: string, canvasId: string, port?: MessagePort): void;
   setVisibility(state: 'visible' | 'hidden'): void;
+  /** Optional hook notified when setVisibility() flips state, so live-port consumers re-acquire a fresh port on visible. */
+  onVisibility?(listener: (visible: boolean) => void): () => void;
   readonly events: (listener: (batch: readonly DataEvent[]) => void) => () => void;
 }
 

@@ -131,9 +131,97 @@ export function loadSeen(roomId: string): Set<string> {
     return new Set(Array.isArray(list) ? list.filter((s): s is string => typeof s === 'string') : []);
   } catch { return new Set(); }
 }
+/** Follow seen marks set in the person's other tabs. */
+export function onSeenChanged(listener: () => void) {
+  const heard = (event: StorageEvent) => { if (event.key === null || event.key.startsWith('meshrooms:attention-seen:')) listener(); };
+  addEventListener('storage', heard);
+  return () => removeEventListener('storage', heard);
+}
 /** Adds marks, keeping the newest MAX_SEEN, and returns the new set. */
 export function markSeen(roomId: string, current: ReadonlySet<string>, marks: string[]): Set<string> {
   const next = [...current.values()].filter(m => !marks.includes(m)).concat(marks).slice(-MAX_SEEN);
   try { localStorage.setItem(seenKey(roomId), JSON.stringify(next)); } catch {}
   return new Set(next);
+}
+
+/**
+ * A room's digest: what may need this person there, worked out by whoever holds the room (the tab showing it, the
+ * leader keeping it in the background, or the person device on this computer) for a reader that does not hold it.
+ * It carries every candidate inside its window when it was made; the reader applies the windows again at its own
+ * time and drops what this device has marked seen (`digestNow`), so a digest stays right while only time passes.
+ */
+export type DigestMessage = { kind: 'message'; id: string; memberId: string; name: string; how: ForYou['how']; at: number; threadId?: string; topicTag?: string; excerpt?: string };
+export type DigestDecision = { kind: 'decision'; key: string; question: string; at: number; closesAt: number | null; topicTag?: string };
+/** `mark` is the task's seen mark (it names the finish), `name` who finished it. */
+export type DigestTask = { kind: 'task'; id: string; title: string; mark: string; memberId: string; name: string; at: number; topicTag?: string };
+export type DigestItem = DigestMessage | DigestDecision | DigestTask;
+export type AttentionDigest = { memberId: string; items: DigestItem[] };
+export type DigestInput = Viewer & {
+  messages: (AttentionMessage & { topicTag?: string })[];
+  reactions: { messageId: string; memberIds: string[] }[];
+  decisions: Decision[];
+  tasks: Task[];
+};
+
+/** A digest names at most this many messages (the newest), decisions and tasks each: a list, not a second history. */
+export const DIGEST_MAX_EACH = 30;
+const EXCERPT_MAX = 160, FORMER = '';
+
+/** A message's opening on one line: enough to recognise it in a list. */
+export function excerptOf(text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > EXCERPT_MAX ? `${line.slice(0, EXCERPT_MAX - 1).trimEnd()}…` : line;
+}
+
+export function digestOf(input: DigestInput, now: number): AttentionDigest {
+  const names = new Map(input.participants.map(p => [p.id, p.name]));
+  const nameOf = (id: string) => names.get(id) ?? FORMER;
+  const byId = new Map<string, DigestInput['messages'][number]>();
+  for (const m of input.messages) if (!byId.has(m.id)) byId.set(m.id, m);
+  const a = attentionAt(messagesForYou(input), { ...input, seen: new Set(), now });
+  const messages: DigestMessage[] = a.messages.slice(-DIGEST_MAX_EACH).map(m => {
+    const full = byId.get(m.id), excerpt = full ? excerptOf(full.text) : '';
+    return { kind: 'message', id: m.id, memberId: m.memberId, name: nameOf(m.memberId), how: m.how, at: full?.at ?? now,
+      ...(m.threadId ? { threadId: m.threadId } : {}), ...(full?.topicTag ? { topicTag: full.topicTag } : {}), ...(excerpt ? { excerpt } : {}) };
+  });
+  const decisions: DigestDecision[] = a.decisions.slice(0, DIGEST_MAX_EACH).map(d => ({
+    kind: 'decision', key: d.key, question: d.question, at: d.createdAt, closesAt: d.closesAt, ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+  }));
+  const tasks: DigestTask[] = a.tasks.slice(-DIGEST_MAX_EACH).map(t => {
+    const finish = finishOf(t);
+    return { kind: 'task', id: t.id, title: t.title, mark: taskMark(t), memberId: finish.by, name: nameOf(finish.by), at: Date.parse(finish.at),
+      ...(t.topicTag ? { topicTag: t.topicTag } : {}) };
+  });
+  return { memberId: input.memberId, items: [...messages, ...decisions, ...tasks] };
+}
+
+/** The seen mark of a digest item, as `markSeen` takes it. */
+export const digestMark = (item: DigestItem) => item.kind === 'message' ? messageMark(item.id) : item.kind === 'decision' ? `decision:${item.key}` : item.mark;
+
+/** What of a digest needs the person now: inside its window at `now`, and not marked seen on this device. */
+export function digestNow(digest: AttentionDigest | undefined, seen: ReadonlySet<string>, now: number): DigestItem[] {
+  if (!digest) return [];
+  return digest.items.filter(item => {
+    if (seen.has(digestMark(item))) return false;
+    if (item.kind === 'message') return now - item.at <= MESSAGE_WINDOW_MS;
+    // A decision with a deadline asks until a steward closes it (an operation, which makes a new digest); one
+    // without asks for its window. The same rule the room applies to its own list.
+    if (item.kind === 'decision') return item.closesAt !== null || now - item.at <= DECISION_WINDOW_MS;
+    return now - item.at <= TASK_WINDOW_MS;
+  });
+}
+
+const str = (v: unknown, max = 4096): v is string => typeof v === 'string' && v.length <= max;
+const optStr = (v: unknown) => v === undefined || str(v, 200);
+const time = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** A stored digest is read back as untrusted as anything else in storage. */
+export function isDigest(value: unknown): value is AttentionDigest {
+  const d = value as AttentionDigest | null;
+  if (!d || typeof d !== 'object' || !str(d.memberId, 100) || !Array.isArray(d.items) || d.items.length > DIGEST_MAX_EACH * 3) return false;
+  return d.items.every((i: DigestItem | null) => {
+    if (!i || typeof i !== 'object' || !time(i.at) || !optStr(i.topicTag)) return false;
+    if (i.kind === 'message') return str(i.id, 100) && str(i.memberId, 100) && str(i.name, 200) && (i.how === 'mention' || i.how === 'reply' || i.how === 'needs-human') && optStr(i.threadId) && optStr(i.excerpt);
+    if (i.kind === 'decision') return str(i.key, 200) && str(i.question) && (i.closesAt === null || time(i.closesAt));
+    return i.kind === 'task' && str(i.id, 100) && str(i.title) && str(i.mark, 200) && str(i.memberId, 100) && str(i.name, 200);
+  });
 }

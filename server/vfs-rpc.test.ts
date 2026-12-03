@@ -879,7 +879,21 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     const listBefore = await rt.handleRpcRequest({ type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list' }, ctx);
     expect(listBefore.ok).toBe(true);
     if (listBefore.ok) {
-      expect((listBefore.data as VfsListReplyData).activeEpoch).toBe(0);
+      const data = listBefore.data as VfsListReplyData;
+      expect(data.activeEpoch).toBe(0);
+      expect(data.epochState).toBe('waiting-for-host');
+      expect(data.highestObservedEpoch).toBeUndefined();
+    }
+
+    // Observing an existing room epoch while still at activeEpoch 0 reports 'waiting-for-key-grant'.
+    rt.engine.noteObservedEpoch(1);
+    const listWaitingGrant = await rt.handleRpcRequest({ type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list' }, ctx);
+    expect(listWaitingGrant.ok).toBe(true);
+    if (listWaitingGrant.ok) {
+      const data = listWaitingGrant.data as VfsListReplyData;
+      expect(data.activeEpoch).toBe(0);
+      expect(data.epochState).toBe('waiting-for-key-grant');
+      expect(data.highestObservedEpoch).toBe(1);
     }
 
     const writeBeforeEpoch = await rt.handleRpcRequest(
@@ -894,6 +908,15 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
 
     const roster = await buildSignedRoster(roomId, actor, [actor]);
     await rt.engine.bootstrapEpoch1(roster);
+
+    const listAfter = await rt.handleRpcRequest({ type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list' }, ctx);
+    expect(listAfter.ok).toBe(true);
+    if (listAfter.ok) {
+      const data = listAfter.data as VfsListReplyData;
+      expect(data.activeEpoch).toBe(1);
+      expect(data.epochState).toBe('ready');
+      expect(data.highestObservedEpoch).toBeUndefined();
+    }
 
     const badPath = await rt.handleRpcRequest(
       { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: '../escape.md', content: 'x' },

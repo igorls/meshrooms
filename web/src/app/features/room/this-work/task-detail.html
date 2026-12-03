@@ -73,13 +73,28 @@
     @if (topics) {
       <div class="mr-task-detail__wide-fact">
         <dt>{{ tw.facts.topic }}</dt>
-        <dd>
+        <dd class="mr-task-detail__topic-row">
           <mr-topic-picker
             appearance="field"
-            [value]="item.topicTag ?? null"
+            [value]="effectiveTopicTag() ?? null"
             [disabled]="disabled()"
             (valueChange)="topicRequested.emit({ task: item, topicTag: $event })"
           />
+          @if (canUndoTopic()) {
+            <button
+              mrButton
+              variant="text"
+              size="compact"
+              type="button"
+              class="mr-task-detail__topic-undo"
+              [disabled]="undoPending()"
+              [mrTooltip]="undoTopicTitle()"
+              [attr.aria-label]="undoTopicAria()"
+              (click)="onUndoTopic()"
+            >
+              {{ tw.topicUndo }}
+            </button>
+          }
         </dd>
       </div>
     }

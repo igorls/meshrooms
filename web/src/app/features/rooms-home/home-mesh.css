@@ -42,6 +42,50 @@
   );
 }
 
+/* The room is being made: the link is real now, and a signal runs out along it to the seat. */
+.mr-home-mesh__link.is-seat.is-live {
+  background: var(--mono-fg, var(--color-invite-tone-person));
+}
+
+.mr-home-mesh__send {
+  position: absolute;
+  inset-block-start: -2.25px;
+  inset-inline-start: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mono-fg, var(--color-invite-tone-person)) 38%, transparent);
+  animation: mr-home-mesh-send var(--dur-draw) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+
+/* The beta invite is a gate on the way to the room. Turned down, it goes amber and shakes its head once. */
+.mr-home-mesh__gate {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  margin-block-start: -9px;
+  margin-inline-start: -9px;
+  border: 1.5px solid var(--color-invite-tone-person);
+  border-radius: var(--radius-round);
+  background: var(--color-rail);
+  color: var(--color-invite-tone-person);
+  animation: mr-home-mesh-land var(--dur-bump) var(--ease-arrive) backwards;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    color var(--dur-base) var(--ease-out);
+}
+
+.mr-home-mesh__gate.is-refused {
+  border-color: var(--color-working-3);
+  color: var(--color-working-3);
+  animation: mr-home-mesh-refuse var(--dur-arrival) var(--ease-out);
+}
+
 .mr-home-mesh__link.needs-you {
   --tone: var(--color-working-3);
   background: color-mix(in srgb, var(--tone) 55%, transparent);
@@ -204,9 +248,18 @@
 
 .mr-home-mesh__seat.is-seat.is-named {
   border-style: solid;
-  background: var(--tone);
-  color: var(--color-rail);
+  border-color: var(--mono-fg, var(--tone));
+  background: var(--mono-bg, var(--tone));
+  color: var(--mono-fg, var(--color-rail));
   scale: 1.08;
+}
+
+.mr-home-mesh__seat.is-seat.is-live {
+  scale: 1.16;
+}
+
+.mr-home-mesh__seat.is-seat.is-live::after {
+  animation-duration: var(--dur-draw);
 }
 
 .mr-home-mesh__face {
@@ -217,6 +270,10 @@
   transition:
     opacity var(--dur-base) var(--ease-out),
     transform var(--dur-arrival) var(--ease-arrive);
+}
+
+.mr-home-mesh__seat.is-you .mr-home-mesh__face {
+  border-radius: var(--radius-round);
 }
 
 .mr-home-mesh__face.is-letters,
@@ -289,6 +346,37 @@
   }
 }
 
+@keyframes mr-home-mesh-send {
+  0% {
+    opacity: 0;
+    translate: 26px 0;
+  }
+
+  15%,
+  75% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    translate: calc(var(--len) - 22px) 0;
+  }
+}
+
+@keyframes mr-home-mesh-refuse {
+  25% {
+    translate: -3px 0;
+  }
+
+  50% {
+    translate: 3px 0;
+  }
+
+  75% {
+    translate: -2px 0;
+  }
+}
+
 @keyframes mr-home-mesh-ping {
   0% {
     opacity: 0.7;
@@ -303,18 +391,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mr-home-mesh__signal {
+  .mr-home-mesh__signal,
+  .mr-home-mesh__send {
     display: none;
   }
 
   .mr-home-mesh__link,
   .mr-home-mesh__seat,
-  .mr-home-mesh__seat::after {
+  .mr-home-mesh__seat::after,
+  .mr-home-mesh__gate,
+  .mr-home-mesh__gate.is-refused {
     animation: none;
   }
 
   .mr-home-mesh__link,
   .mr-home-mesh__seat,
+  .mr-home-mesh__gate,
   .mr-home-mesh__face {
     transition-duration: 0s;
   }

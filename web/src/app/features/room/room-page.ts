@@ -54,6 +54,7 @@ import { RoomsShell, type RailAgent } from '../shell/shell';
 import { AgentStrip, type AgentMessageSummary } from './agent-strip/agent-strip';
 import { ResizeHandle } from '../../ui/resize-handle/resize-handle';
 import { TaskBoard } from './board/board';
+import { CanvasPanel } from './canvas/canvas';
 import { Composer } from './composer/composer';
 import { Conversation } from './conversation/conversation';
 import { RoomAvatarUrls } from './conversation/room-avatar-urls';
@@ -81,6 +82,7 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
   tasks: 'task-board',
   decisions: 'browser-decisions',
   documents: 'browser-documents',
+  canvas: 'browser-canvas',
   details: 'browser-room-details',
   work: 'browser-room-details',
 };
@@ -108,6 +110,7 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     SidePane,
     DecisionsPanel,
     DocumentsPanel,
+    CanvasPanel,
     TaskBoard,
     ResizeHandle,
     LocalAgents,
@@ -190,10 +193,18 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly isLocal = this.plane.isLocal;
   /** Whether this data plane runs the room's shared documents (Room VFS): only then does the header offer them. */
   protected readonly documentsAvailable = !!this.plane.vfs;
+  /** Whether this data plane provides a room-shared Canvas adapter (enabled once canvas-substrate wires DataPlane.canvasAdapter). */
+  protected readonly canvasAvailable = !!this.plane.canvasAdapter;
   /** A Documents panel saved from another visit reopens only where this data plane runs them. */
   private readonly closeUnavailableDocuments = effect(() => {
     if (!this.documentsAvailable && this.sidePanel.kind() === 'documents') {
       untracked(() => { this.sidePanel.close(); });
+    }
+  });
+  /** A Canvas panel saved from another visit reopens only where this data plane enables shared Canvas. */
+  private readonly closeUnavailableCanvas = effect(() => {
+    if (!this.canvasAvailable && this.sidePanel.kind() === 'canvas') {
+      untracked(() => { this.sidePanel.closeWithoutSaving(); });
     }
   });
   protected readonly boardMin = BOARD_MIN;
@@ -487,6 +498,21 @@ export class RoomPage implements LeaveRoomCheck {
       this.timelineStore.setViewerId(this.roomStore.memberId());
     });
 
+    // A row of the bell pointed here from another room: show what it named, once the room is on the page.
+    effect(() => {
+      const roomId = this.id();
+      if (!this.roomStore.admitted() || this.rooms.openTarget()?.roomId !== roomId) return;
+      untracked(() => {
+        const target = this.rooms.takeOpenTarget(roomId);
+        if (!target) return;
+        if (target.kind === 'invite') this.openInvite('person');
+        else if (target.kind === 'decision') this.openDecisionWork(target.key);
+        else if (target.kind === 'message') this.onOpenMessage(target.id);
+        else if (target.kind === 'thread') this.openThread(target.id);
+        else this.openTask(target.id);
+      });
+    });
+
     effect(() => {
       this.timelineStore.setTopic(this.topicStore.activeTopic());
     });
@@ -708,6 +734,23 @@ export class RoomPage implements LeaveRoomCheck {
       });
   }
 
+  protected openAudit(): void {
+    const roomId = this.id();
+    void Promise.all([this.i18n.ensureNamespaces(['pane']), import('./audit/audit-dialog')])
+      .then(([, { openAuditDialog }]) => {
+        openAuditDialog(this.dialogs, {
+          roomId,
+          roomTitle: this.displayTitle(),
+          onNotice: message => {
+            this.roomStore.setNotice(message);
+          },
+        });
+      })
+      .catch((err: unknown) => {
+        this.loadFailure.fromChunk(err);
+      });
+  }
+
   protected onReplyRequested(messageId: string): void {
     this.replyToId.set(messageId);
   }
@@ -726,6 +769,10 @@ export class RoomPage implements LeaveRoomCheck {
 
   protected openDecisionWork(decisionKey: string): void {
     this.sidePanel.openWork({ kind: 'decision', key: decisionKey });
+  }
+
+  protected openRoles(): void {
+    this.sidePanel.openDetails(this.roomStore.isHost() ? 'rules' : 'members');
   }
 
   protected openThread(threadId: string): void {

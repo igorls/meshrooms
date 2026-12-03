@@ -4,7 +4,7 @@
   [href]="link()"
   target="_blank"
   rel="noopener noreferrer"
-  [attr.title]="isPull() ? b.issueChipTitlePr : b.issueChipTitleIssue"
+  [mrTooltip]="isPull() ? b.issueChipTitlePr : b.issueChipTitleIssue"
 >
   <svg mrIcon [name]="isPull() ? 'ref-pull' : 'ref-issue'" [size]="12" [stroke]="1.6" />
   <span class="mr-truncate">{{ label() }}</span>

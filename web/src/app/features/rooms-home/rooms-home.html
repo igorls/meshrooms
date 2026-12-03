@@ -46,30 +46,17 @@
       }
     }
   } @else {
-    @let listed = isLocal && rooms.recent().length > 0;
+    @let listed = rooms.recent().length > 0;
     <section class="mr-home">
       <ng-container
         [ngTemplateOutlet]="mast"
         [ngTemplateOutletContext]="{
           title: listed ? text().yourRoomsHeading : text().startRoomHeading,
-          sub: listed ? text().pairedSubtitle : text().startSubtitle,
+          sub: listed ? (isLocal ? text().pairedSubtitle : text().hostedSubtitle) : text().startSubtitle,
           state: 'idle',
+          flow: !listed,
         }"
       />
-
-      @if (!isLocal && rooms.recent().length === 0) {
-        <p class="mr-home__hint mr-muted">
-          <span mrRichText [text]="text().phoneHint"></span>
-        </p>
-      }
-
-      @if (!isLocal && pairingReady()) {
-        @defer (on immediate) {
-          <mr-phone-code-entry (linked)="onTypedPhone($event)" />
-        } @error {
-          <mr-defer-error />
-        }
-      }
 
       @if (listed) {
         <mr-recent-rooms
@@ -107,75 +94,113 @@
       } @else {
         <div class="mr-home__panel">
           <mr-create-room
+            #flowForm
+            surface="steps"
             [initialName]="rooms.name()"
             [inviteRequired]="inviteRequired()"
             [isLocal]="isLocal"
             [roomService]="roomService()"
+            [accountSignIn]="accountSignIn()"
             (inviteNeeded)="markInviteNeeded()"
             (titleDraft)="draftTitle.set($event)"
           />
         </div>
       }
 
-      @if (!isLocal) {
-        <section #desktopSection id="desktop-app" class="mr-home__section mr-home__desktop">
-          <h2 class="mr-home__section-heading">{{ text().desktopAppHeading }}</h2>
-          @if (prefs.paired()) {
-            <p class="mr-muted">{{ text().desktopAppPaired }}</p>
-          } @else {
-            <p class="mr-muted">{{ text().desktopAppHint }}</p>
-            <div class="mr-home__actions">
-              <button mrButton variant="primary" type="button" aria-haspopup="dialog" data-desktop-app (click)="openDesktopApp()">
-                {{ text().desktopAppButton }}
-              </button>
-            </div>
-          }
-        </section>
+      @if (!isLocal && !listed) {
+        <p class="mr-home__hint mr-muted">
+          <span mrRichText [text]="text().phoneHint"></span>
+        </p>
       }
 
-      @if (!isLocal && rooms.recent().length > 0) {
-        <section class="mr-home__section">
-          <mr-recent-rooms
-            [rooms]="rooms.recent()"
-            [counts]="rooms.counts()"
-            [heading]="text().yourRoomsHeading"
-            [lit]="hotRoom()"
-          (hot)="hotRoom.set($event)"
-          />
-        </section>
+      @if (!isLocal && pairingReady()) {
+        @defer (on immediate) {
+          <mr-phone-code-entry (linked)="onTypedPhone($event)" />
+        } @error {
+          <mr-defer-error />
+        }
       }
 
-      <footer class="mr-home__prefs">
-        @let c = common();
-        <div class="mr-stack-tight">
-          <span class="mr-eyebrow">{{ c.locale.label }}</span>
-          <mr-locale-picker size="regular" />
-        </div>
-        <div class="mr-stack-tight">
-          <span class="mr-eyebrow">{{ c.theme.label }}</span>
-          <mr-theme-picker size="regular" />
-        </div>
+      @if (listed && !isLocal && !prefs.paired() && !nudgeDismissed()) {
+        <aside id="desktop-app" class="mr-home__nudge" [attr.aria-label]="text().desktopAppHeading">
+          <svg mrIcon name="devices" class="mr-home__nudge-icon" [size]="18"></svg>
+          <p class="mr-home__nudge-text">{{ text().desktopAppHint }}</p>
+          <button mrButton variant="secondary" size="compact" type="button" aria-haspopup="dialog" data-desktop-app (click)="openDesktopApp()">
+            {{ text().desktopAppButton }}
+          </button>
+          <button
+            mrButton
+            variant="icon"
+            type="button"
+            class="mr-home__nudge-dismiss"
+            data-desktop-app-dismiss
+            [attr.aria-label]="common().actions.dismiss"
+            (click)="dismissNudge()"
+          >
+            <svg mrIcon name="close" [size]="16"></svg>
+          </button>
+        </aside>
+      }
+
+      <!-- A phone has no rail, so the way to Settings is at the foot of the page. -->
+      <footer class="mr-home__foot">
+        <button mrButton variant="secondary" size="compact" type="button" aria-haspopup="dialog" data-settings (click)="openSettings()">
+          <svg mrIcon name="settings" [size]="16"></svg>
+          <span>{{ common().shell.preferences }}</span>
+        </button>
       </footer>
     </section>
   }
 </mr-rooms-shell>
 
-<!-- The navy masthead: what this page is, and the person's rooms drawn as a map beside it. -->
-<ng-template #mast let-title="title" let-sub="sub" let-state="state">
+<!-- The navy masthead: what this page is (and, before there is a room, the steps to one), and the person's rooms drawn as a map beside it. -->
+<ng-template #mast let-title="title" let-sub="sub" let-state="state" let-flow="flow">
   <header class="mr-home__mast mr-room-tone" [attr.data-tone]="hotTone()">
     <div class="mr-home__intro">
       <h1 class="mr-home__title">{{ title }}</h1>
-      <p class="mr-home__subtitle">{{ sub }}</p>
+      @if (flow) {
+        <!-- No room yet: the masthead shows the steps to one; the question itself is on the page below. -->
+        @if (flowForm(); as form) {
+          <ol class="mr-home__steps">
+            @for (id of form.steps(); track id; let i = $index) {
+              <li
+                class="mr-home__step"
+                [class.is-current]="i === form.stepIndex()"
+                [class.is-done]="i < form.stepIndex()"
+                [attr.aria-current]="i === form.stepIndex() ? 'step' : null"
+              >
+                @if (i < form.stepIndex()) {
+                  <button type="button" class="mr-home__step-button mr-focus-ring" [disabled]="form.busy()" (click)="form.go(id)">
+                    <span class="mr-home__step-mark" aria-hidden="true"><svg mrIcon name="check" [size]="11" [stroke]="2.5"></svg></span>
+                    <span>{{ form.stepLabel(id) }}</span>
+                  </button>
+                } @else {
+                  <span class="mr-home__step-mark" aria-hidden="true">{{ i + 1 }}</span>
+                  <span>{{ form.stepLabel(id) }}</span>
+                }
+              </li>
+            }
+          </ol>
+        }
+      } @else {
+        <p class="mr-home__subtitle">{{ sub }}</p>
+      }
     </div>
     <mr-home-mesh
       class="mr-home__mesh"
       [rooms]="state === 'idle' ? rooms.recent() : []"
       [counts]="rooms.counts()"
-      [you]="rooms.name()"
+      [you]="flow ? (flowForm()?.nameDraft() ?? rooms.name()) : rooms.name()"
       [(hot)]="hotRoom"
       [seat]="state === 'idle' && seatShown()"
       [seatTitle]="draftTitle()"
+      [seatTone]="seatTone()"
+      [gate]="flow ? gate() : 'none'"
+      [creating]="createForm()?.busy() ?? false"
       [state]="state"
     />
+    @if (rooms.recent().length > 0) {
+      <mr-inbox class="mr-home__inbox" surface="rail" />
+    }
   </header>
 </ng-template>

@@ -17,6 +17,14 @@
   scrollbar-color: var(--color-scrollbar-thumb) transparent;
 }
 
+/* Inside a joined room every pane owns its own scroller; the outer document never scrolls or pushes the shell off-screen. */
+:where(html:has(mr-rooms-shell.is-joined)),
+:where(html:has(mr-rooms-shell.is-joined) body) {
+  block-size: 100%;
+  overflow: clip;
+  overscroll-behavior: none;
+}
+
 :where(body) {
   font-size: var(--text-ui);
 }

@@ -13,7 +13,9 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { confusableSkeleton, hasMixedConfusableScripts, isReservedDisplayName } from '@domain/browser/protocol';
 import type { RoomVfsApi, VfsDiffResult, VfsHistoryEntry } from '../../../data-plane/protocol.model';
+import { RoomStore } from '../../../state/room/room-store';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
 import { HistoryRail } from '../../../ui/history-rail/history-rail';
@@ -25,9 +27,14 @@ import { PaneCopy } from '../side-pane/shared/shared';
 import type { OpenDocument } from './documents-panel';
 import { vfsCode, vfsProblem } from './documents-errors';
 import { DocumentDiff } from './document-diff';
-import { docPathParts } from './documents-path';
+import type { HtmlDisplayMode } from './document-viewer';
+import { docFormat, docPathParts } from './documents-path';
 import { DocWriter, type Caret, type WriterMode } from './doc-writer';
-import { isMarkdownPath } from './markdown-commands';
+import {
+  HtmlArtifactFrame,
+  type ArtifactApprovalState,
+  type ArtifactAuthorInfo,
+} from './html-artifact/html-artifact-frame';
 
 /** What is open: the head as last read (or nothing yet for a new document), and the person's draft of it. */
 type Loaded = {
@@ -49,7 +56,7 @@ type Loaded = {
  */
 @Component({
   selector: 'mr-document-editor',
-  imports: [Avatar, Button, DocumentDiff, DocWriter, HistoryRail, Icon, NgTemplateOutlet, Notice, TimeAgo],
+  imports: [Avatar, Button, DocumentDiff, DocWriter, HistoryRail, HtmlArtifactFrame, Icon, NgTemplateOutlet, Notice, TimeAgo],
   // Escape in the wide sheet brings it back to the panel: the panel around it must not hear it and close too.
   host: { '(keydown.escape)': 'wide() && $event.stopPropagation()' },
   templateUrl: './document-editor.html',
@@ -60,6 +67,7 @@ export class DocumentEditor {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly layout = inject(LayoutState);
+  private readonly roomStore = inject(RoomStore, { optional: true });
   protected readonly t = this.paneCopy.text;
 
   readonly roomId = input.required<string>();
@@ -67,6 +75,8 @@ export class DocumentEditor {
   readonly doc = input.required<OpenDocument>();
   readonly nameOf = input.required<(memberId: string) => string>();
   readonly memberOf = input.required<(memberId: string) => MemberView>();
+  /** Viewer's own member ID, passed to `HtmlArtifactFrame` so only verified self-signed edits auto-continue. */
+  readonly selfMemberId = input<string | null>(null);
 
   /** Leaving the document (the person confirmed losing a draft, if there was one); its node id, once it has one. */
   readonly back = output<string | null>();
@@ -84,13 +94,90 @@ export class DocumentEditor {
   protected readonly historyOpen = signal(false);
   protected readonly history = signal<readonly VfsHistoryEntry[]>([]);
   protected readonly comparing = signal<{ readonly entry: VfsHistoryEntry; readonly diff: VfsDiffResult } | null>(null);
-  /** Open over the room instead of in the panel; how the text shows (kept from one document to the next). */
+  /** Open over the room instead of in the panel; View by default for existing documents, Edit for new ones. */
   protected readonly wide = signal(false);
-  protected readonly mode = signal<WriterMode>('write');
+  protected readonly mode = signal<WriterMode>('view');
+  protected readonly htmlMode = signal<HtmlDisplayMode>('preview');
+  protected readonly artifactExpanded = signal(false);
+  /** Preserved Run approval for the open HTML artifact across View/Edit switches and exact-byte draft saves. */
+  protected readonly approvedArtifact = signal<ArtifactApprovalState | null>(null);
   /** Where the caret was, so it stays put while the document moves between the panel and wide. */
   protected caret: Caret | null = null;
   protected readonly canWiden = computed(() => !this.layout.viewportCompact());
-  protected readonly markdown = computed(() => isMarkdownPath(this.loaded()?.path ?? ''));
+  protected readonly docKind = computed(() => docFormat(this.loaded()?.path ?? ''));
+  /**
+   * Viewer's own member ID (explicit input or active `RoomStore.memberId()`), passed to
+   * `HtmlArtifactFrame` so only verified self-signed edits auto-continue.
+   */
+  protected readonly effectiveSelfMemberId = computed<string | null>(
+    () => this.selfMemberId() ?? this.roomStore?.memberId() ?? null
+  );
+  /**
+   * Revision passed to `HtmlArtifactFrame`: bound strictly to the saved VFS head revision when clean,
+   * or `null` when viewing an unsaved local draft so unsaved changes always require a fresh Run click.
+   */
+  protected readonly artifactRevision = computed<string | null>(() =>
+    this.dirty() ? null : (this.loaded()?.rev ?? null)
+  );
+  /**
+   * Roster-backed author metadata resolver for `HtmlArtifactFrame`: distinguishes self with a real
+   * display name + unforgeable self badge, attaches avatar, host/agent role, short member tag, and
+   * flags mixed-script, reserved-pronoun, or room-colliding homoglyph names.
+   */
+  protected readonly artifactAuthorInfoOf = computed<(memberId: string) => ArtifactAuthorInfo>(() => {
+    const selfId = this.effectiveSelfMemberId();
+    const roomStore = this.roomStore as Partial<RoomStore> | null;
+    const members = this.roomStore?.members() ?? [];
+    const formerDevices = roomStore?.formerDevices ? roomStore.formerDevices() : [];
+    const ownerId = this.roomStore?.ownerId() ?? null;
+    const memberOf = this.memberOf();
+    const nameOf = this.nameOf();
+    const fallbackSelfLabel = this.t().documents.you;
+    const fallbackSomeone = this.t().documents.someone;
+    const formerMemberLabel = this.t().thisWork.formerMember;
+    const hasRoster = members.length > 0;
+    const byId = new Map(members.map(m => [m.id, m]));
+    const formerRoleById = new Map<string, 'human' | 'agent'>();
+    for (const d of formerDevices) {
+      if (d.role && !formerRoleById.has(d.memberId)) formerRoleById.set(d.memberId, d.role);
+    }
+    const skeletonCounts = new Map<string, number>();
+    for (const m of members) {
+      const sk = confusableSkeleton(m.name);
+      skeletonCounts.set(sk, (skeletonCounts.get(sk) ?? 0) + 1);
+    }
+
+    return (memberId: string): ArtifactAuthorInfo => {
+      const isSelf = selfId !== null && memberId === selfId;
+      const member = byId.get(memberId);
+      const resolvedName = member?.name ?? (isSelf ? fallbackSelfLabel : nameOf(memberId));
+      const departed = !isSelf && ((hasRoster && !member) || (!hasRoster && resolvedName === fallbackSomeone));
+      const name = departed && resolvedName === fallbackSomeone ? formerMemberLabel : resolvedName;
+      const effectiveRole = member?.role ?? (departed ? formerRoleById.get(memberId) : undefined);
+      const role: 'host' | 'member' | 'agent' =
+        effectiveRole === 'agent' ? 'agent' : ownerId && memberId === ownerId ? 'host' : 'member';
+      const operatorName =
+        member?.role === 'agent' && member.operatorId ? byId.get(member.operatorId)?.name : undefined;
+      // Computed inline so `DocumentEditor` keeps only type/template references to `html-artifact-frame` (preserving `@defer` chunk splitting).
+      const cleanId = memberId.replace(/[^a-zA-Z0-9]/g, '');
+      const shortId = (cleanId.slice(0, 4) || memberId.slice(0, 4)).toLowerCase();
+      const skeleton = confusableSkeleton(name);
+      const collides = !departed && (skeletonCounts.get(skeleton) ?? 0) > 1;
+      const confusable =
+        !isSelf && !departed && (hasMixedConfusableScripts(name) || isReservedDisplayName(name) || collides);
+      return {
+        memberId,
+        name,
+        ...(departed ? {} : { avatar: memberOf(memberId) }),
+        role,
+        ...(operatorName ? { operatorName } : {}),
+        isSelf,
+        ...(departed ? { departed: true } : {}),
+        shortId,
+        confusable,
+      };
+    };
+  });
 
   private readonly writer = viewChild(DocWriter);
   private readonly sheet = viewChild<ElementRef<HTMLDialogElement>>('sheet');
@@ -153,11 +240,16 @@ export class DocumentEditor {
     this.confirmLeave.set(false);
     this.comparing.set(null);
     this.historyOpen.set(false);
+    this.htmlMode.set('preview');
+    this.artifactExpanded.set(false);
+    this.approvedArtifact.set(null);
     this.caret = null;
     if ('newPath' in doc) {
+      this.mode.set('edit');
       this.loaded.set({ nodeId: null, path: doc.newPath, rev: null, text: '', deleted: false, large: false });
       this.draft.set('');
     } else {
+      this.mode.set('view');
       await this.read(doc.nodeId, 'replace');
     }
     this.focusText();
@@ -200,6 +292,7 @@ export class DocumentEditor {
     const nodeId = this.loaded()?.nodeId;
     if (!nodeId) return;
     this.conflictBy.set(null);
+    this.approvedArtifact.set(null);
     await this.read(nodeId, 'replace');
   }
 
@@ -213,6 +306,14 @@ export class DocumentEditor {
   protected saveShortcut(): void {
     if (this.loaded()?.deleted || this.saving() || (!this.dirty() && !this.isNew())) return;
     void this.save();
+  }
+
+  protected onArtifactApprovalChange(state: ArtifactApprovalState | null): void {
+    this.approvedArtifact.set(state);
+  }
+
+  protected onArtifactEscape(): void {
+    if (this.wide()) this.setWide(false);
   }
 
   /** Between the panel and wide: the page is drawn again in its new place, with the caret where it was. */
@@ -235,13 +336,23 @@ export class DocumentEditor {
       if (over && loaded.nodeId) baseRev = (await vfs.read(roomId, loaded.nodeId)).rev;
       const saved = await vfs.write(roomId, loaded.nodeId ?? loaded.path, text, loaded.nodeId ? (baseRev ? { baseRev } : {}) : { createOnly: true });
       if (roomId !== this.roomId()) return;
+      // Another member's change merged in while this one was on its way: show the head, unless the person typed on.
+      const changedBy = this.takeChangedDuringSave();
+      const prevApproved = this.approvedArtifact();
+      if (
+        !changedBy &&
+        prevApproved &&
+        prevApproved.path === saved.path &&
+        prevApproved.rev === null &&
+        prevApproved.html === text
+      ) {
+        this.approvedArtifact.set({ path: saved.path, rev: saved.rev, html: text });
+      }
       this.loaded.set({ ...loaded, nodeId: saved.nodeId, path: saved.path, rev: saved.rev, text, large: saved.overSoftLimit });
       this.conflictBy.set(null);
       this.comparing.set(null);
       this.savedOnce.set(true);
       if (!loaded.nodeId) this.created.emit(saved.nodeId);
-      // Another member's change merged in while this one was on its way: show the head, unless the person typed on.
-      const changedBy = this.takeChangedDuringSave();
       if (changedBy) await this.read(saved.nodeId, 'follow', changedBy);
       if (this.historyOpen()) void this.loadHistory();
     } catch (error) {
@@ -308,6 +419,7 @@ export class DocumentEditor {
       await vfs.revert(this.roomId(), loaded.nodeId, entry.commitId, loaded.rev ? { baseRev: loaded.rev } : {});
       this.comparing.set(null);
       this.conflictBy.set(null);
+      this.approvedArtifact.set(null);
       await this.read(loaded.nodeId, 'replace');
       await this.loadHistory();
     } catch (error) {

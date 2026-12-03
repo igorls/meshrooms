@@ -1,0 +1,40 @@
+<div class="mr-devices-mesh__map">
+  <svg class="mr-devices-mesh__links" viewBox="0 0 440 148" width="440" height="148" focusable="false">
+    @for (slot of slots(); track slot.key) {
+      <g class="mr-devices-mesh__link" [class]="slot.state" [mrMeshPlace]="slot.index">
+        <path class="mr-devices-mesh__wire" pathLength="100" [attr.d]="slot.path" />
+        <path class="mr-devices-mesh__pulse" pathLength="100" [attr.d]="slot.path" />
+      </g>
+    }
+  </svg>
+
+  <span class="mr-devices-mesh__hub">
+    <svg mrIcon name="globe" [size]="18" [stroke]="2" />
+  </span>
+
+  @for (slot of slots(); track slot.key) {
+    <span
+      class="mr-devices-mesh__node"
+      [class]="slot.state"
+      [mrMeshPlace]="slot.index"
+      [x]="slot.x - 14"
+      [y]="slot.y - 14"
+    >
+      @if (slot.kind === 'seat') {
+        <svg mrIcon name="plus" [size]="14" [stroke]="2.2" />
+      } @else {
+        {{ slot.text }}
+      }
+    </span>
+    @if (slot.label) {
+      <span
+        class="mr-devices-mesh__label"
+        [class]="slot.state"
+        [mrMeshPlace]="slot.index"
+        [x]="slot.x + 24"
+        [y]="slot.y - 9"
+        [room]="440 - slot.x - 24"
+      >{{ slot.label }}</span>
+    }
+  }
+</div>

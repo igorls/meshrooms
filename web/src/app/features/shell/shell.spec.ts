@@ -1,5 +1,6 @@
 import { ApplicationRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, provideRouter } from '@angular/router';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { vi } from 'vitest';
@@ -9,6 +10,7 @@ import { ThemeStore } from '../../platform/theme-store';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { DialogService } from '../../ui/dialog/dialog';
+import { Tooltip } from '../../ui/tooltip/tooltip';
 import { BannerStack, SUCCESS_NOTICE_DURATION_MS } from './banner-stack';
 import { LocalePicker } from './locale-picker';
 import { RailPresence } from './rail-presence';
@@ -103,7 +105,7 @@ describe('M1 Shell components', () => {
       ],
     });
     const i18n = TestBed.inject(TranslationService);
-    await i18n.ensureNamespaces([...BOOT_NAMESPACES]);
+    await i18n.ensureNamespaces([...BOOT_NAMESPACES, 'inbox']);
   });
 
   it('renders custom mr-select without native <select> in LocalePicker and ThemePicker', async () => {
@@ -243,13 +245,25 @@ describe('M1 Shell components', () => {
       expect(rooms.map(a => a.querySelector('.mr-room-nav__mono')?.textContent?.trim())).toEqual(['TW', 'CT', 'LC', 'QC']);
       expect(rooms[0].querySelector('.mr-room-nav__mono')?.getAttribute('data-tone')).toBe(String(roomTone(ROOM_B)));
       expect(rooms[0].classList).toContain('needs-you');
-      expect(rooms[0].querySelector('.mr-room-nav__status')?.textContent).toContain('1 join request · @2');
+      expect(rooms[0].querySelector('.mr-room-nav__status')?.textContent).toContain('1 join request · 2 for you');
       // The open room never counts as needing you, and quiet rooms stay on one line.
       expect(rooms[1].getAttribute('aria-current')).toBe('page');
       expect(rooms[1].querySelector('.mr-room-nav__status')).toBeNull();
       expect(rooms[2].querySelector('.mr-room-nav__status')?.textContent).toContain('4 unread');
       expect(rooms[3].querySelector('.mr-room-nav__status')).toBeNull();
       expect(el.querySelector('.mr-room-nav__kbd')?.textContent).toContain('Ctrl+K');
+
+      // Each row's tooltip spells its numbers out; a quiet room in the wide rail has none.
+      const tips = fixture.debugElement
+        .queryAll(By.css('a.mr-room-nav__room'))
+        .map(row => row.injector.get(Tooltip).text());
+      expect(tips).toEqual([
+        'Testing with Wren\n3 unread messages. 2 things here need you (mentions, replies, votes or finished tasks). 1 join request is waiting for you.',
+        null,
+        'Launch checklist\n4 unread messages.',
+        null,
+      ]);
+      expect(rooms.every(a => !a.hasAttribute('title'))).toBe(true);
 
       fixture.componentRef.setInput('counts', {});
       await fixture.whenStable();
@@ -364,7 +378,7 @@ describe('M1 Shell components', () => {
       const data: RoomJumpData = {
         fullPage: false,
         rooms: [
-          { id: ROOM_B, title: 'Testing with Wren', mono: 'TW', tone: 1, meta: '@2', attention: true, current: false },
+          { id: ROOM_B, title: 'Testing with Wren', mono: 'TW', tone: 1, meta: '2 for you', attention: true, current: false },
           { id: ROOM_A, title: 'Core Team', mono: 'CT', tone: 2, meta: null, attention: false, current: true },
           { id: ROOM_C, title: 'Launch checklist', mono: 'LC', tone: 3, meta: '4 unread', attention: false, current: false },
           { id: ROOM_D, title: 'Launch retro', mono: 'LR', tone: 4, meta: null, attention: false, current: false },

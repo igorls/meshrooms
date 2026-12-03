@@ -3,16 +3,18 @@
     <span>{{ text().shell.yourRooms }}</span>
     <mr-room-badges [count]="count()" [inline]="true" />
   </a>
-  <a routerLink="/devices" class="mr-mobile-rooms-bar__link mr-focus-ring">
-    <span>{{ text().nav.devices }}</span>
+  <a [routerLink]="isLocal() ? '/agent-apps' : '/devices'" class="mr-mobile-rooms-bar__link mr-focus-ring">
+    <span>{{ isLocal() ? text().nav.agentApps : text().nav.devices }}</span>
   </a>
+  <mr-inbox class="mr-mobile-rooms-bar__inbox" surface="rail" />
   <button
     type="button"
     class="mr-mobile-rooms-bar__link mr-mobile-rooms-bar__create mr-focus-ring"
     aria-haspopup="dialog"
     data-create-room
     [attr.aria-label]="text().shell.createRoom"
-    [attr.title]="text().shell.createRoom"
+    [mrTooltip]="text().shell.createRoom"
+    mrTooltipAria="none"
     (click)="requestCreate()"
   >
     <svg mrIcon name="plus" [size]="18"></svg>

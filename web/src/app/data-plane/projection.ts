@@ -1,5 +1,6 @@
 import {
   AGENT_CHAIN_LIMIT,
+  loopGuardLimits,
   proseText,
   type Task,
   type TaskStatus,
@@ -58,6 +59,13 @@ import {
   topicMatchesFilter,
 } from '@domain/browser/work-topics';
 import {
+  curationTargetKey,
+  resolveEffectiveTopic,
+  type CurationTargetKind,
+  type EffectiveTopicResolution,
+  type TopicCurationState,
+} from '@domain/browser/topic-curation';
+import {
   MAX_STACK_PINS,
   STACK_WINDOW_MS,
   transcriptItemAt,
@@ -88,10 +96,15 @@ import type {
   TimelineRowView,
   TimelineView,
   TopicCountsView,
+  TopicCuratedOverlayEntry,
+  TopicCuratedView,
   TopicsSnapshot,
   TopicTreeNodeView,
 } from './protocol.model';
 
+import { deepEqual } from './deep-equal';
+
+export { deepEqual } from './deep-equal';
 export { topicMatchesFilter } from '@domain/browser/work-topics';
 
 const EMPTY_THREADS_SNAPSHOT: ThreadsSnapshot = { threads: {}, summaries: {} };
@@ -122,29 +135,6 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_SUMMARY_MAP: ReadonlyMap<string, ThreadSummaryView> = new Map();
 const EMPTY_CONTEXT_MAP: ReadonlyMap<string, ThreadContextView> = new Map();
 
-export function deepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null) return false;
-  if (typeof a !== 'object') return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
-    if (!deepEqual(objA[key], objB[key])) return false;
-  }
-  return true;
-}
-
 export function statusPartsOf(status: RoomStatus): StatusParts {
   const settings = status.settings ?? DEFAULT_ROOM_SETTINGS;
   return {
@@ -164,6 +154,8 @@ export function statusPartsOf(status: RoomStatus): StatusParts {
     historyForNewcomers: status.settings?.historyForNewcomers ?? status.historyForNewcomers ?? false,
     repositories: status.repositories ?? [],
     claims: status.claims ?? [],
+    roleLeases: status.roleLeases ?? [],
+    roleOptIns: status.roleOptIns ?? [],
     agentInvites: status.agentInvites ?? [],
     expiresAt: status.expiresAt,
     relayUrl: status.relayUrl,
@@ -242,7 +234,93 @@ class LocalDayClock {
   }
 }
 
-function isGrouped(prev: SavedMessage | undefined, curr: SavedMessage, clock: LocalDayClock): boolean {
+function hasTopicCuration(state: TopicCurationState | undefined): state is TopicCurationState {
+  return (
+    state !== undefined &&
+    (state.assignments.size > 0 ||
+      state.aliases.size > 0 ||
+      state.targetUndos.size > 0 ||
+      state.mergeUndos.size > 0)
+  );
+}
+
+function decisionCurationTargetId(
+  state: TopicCurationState,
+  decision: { readonly id: string; readonly key: string }
+): string {
+  const byKey = curationTargetKey('decision', decision.key);
+  if (state.assignments.has(byKey) || state.targetUndos.has(byKey)) {
+    return decision.key;
+  }
+  return decision.id;
+}
+
+function resolveOverlay(
+  state: TopicCurationState | undefined,
+  kind: CurationTargetKind,
+  targetId: string,
+  rawTag: string | undefined
+): EffectiveTopicResolution | undefined {
+  if (!hasTopicCuration(state)) return undefined;
+  return resolveEffectiveTopic(state, kind, targetId, rawTag);
+}
+
+function effectiveTagFor(
+  state: TopicCurationState | undefined,
+  kind: CurationTargetKind,
+  targetId: string,
+  rawTag: string | undefined
+): string | undefined {
+  return hasTopicCuration(state)
+    ? resolveEffectiveTopic(state, kind, targetId, rawTag).topicTag
+    : rawTag;
+}
+
+function effectiveDecisionTag(
+  state: TopicCurationState | undefined,
+  decision: { readonly id: string; readonly key: string; readonly topicTag?: string }
+): string | undefined {
+  if (!hasTopicCuration(state)) return decision.topicTag;
+  return resolveEffectiveTopic(state, 'decision', decisionCurationTargetId(state, decision), decision.topicTag)
+    .topicTag;
+}
+
+function topicCuratedFrom(
+  res: EffectiveTopicResolution | undefined,
+  kind: CurationTargetKind,
+  targetId: string,
+  memberMap: ReadonlyMap<string, BrowserMember>
+): TopicCuratedView | undefined {
+  if (!res?.curatedByAgent) return undefined;
+  if (res.source === 'curator-merge' && res.appliedMerge) {
+    const by = res.appliedMerge.by;
+    const byName = memberMap.get(by)?.name;
+    return {
+      scope: 'merge',
+      key: res.appliedMerge.sourceTopic,
+      by,
+      ...(byName ? { byName } : {}),
+      ...(res.originalTopicTag ? { previousTag: res.originalTopicTag } : {}),
+    };
+  }
+  const by = res.assignment?.byRole === 'agent' ? res.assignment.by : res.appliedMerge?.by;
+  if (!by) return undefined;
+  const byName = memberMap.get(by)?.name;
+  return {
+    scope: 'assign',
+    key: curationTargetKey(kind, targetId),
+    by,
+    ...(byName ? { byName } : {}),
+    ...(res.originalTopicTag ? { previousTag: res.originalTopicTag } : {}),
+  };
+}
+
+function isGrouped(
+  prev: SavedMessage | undefined,
+  curr: SavedMessage,
+  clock: LocalDayClock,
+  topicCuration?: TopicCurationState
+): boolean {
   if (!prev) return false;
   const p = prev.packet.body;
   const c = curr.packet.body;
@@ -254,7 +332,10 @@ function isGrouped(prev: SavedMessage | undefined, curr: SavedMessage, clock: Lo
     !c.replyTo &&
     !p.threadId &&
     !c.threadId &&
-    p.topicTag === c.topicTag
+    (topicCuration
+      ? effectiveTagFor(topicCuration, 'message', p.id, p.topicTag) ===
+        effectiveTagFor(topicCuration, 'message', c.id, c.topicTag)
+      : p.topicTag === c.topicTag)
   );
 }
 
@@ -1106,6 +1187,7 @@ export interface ProjectionInput {
   readonly status: StatusParts | undefined;
   readonly reactions: readonly ReactionChip[];
   readonly retractions: readonly RetractBody[];
+  readonly topicCuration?: TopicCurationState;
   readonly readPosition: ReadPosition | undefined;
   readonly view: TimelineView;
   readonly hasOlder: boolean;
@@ -1460,6 +1542,7 @@ export class TimelineProjector {
   private prevLoadingOlderForSlots = false;
   private prevStatusForSlots: StatusParts | undefined = undefined;
   private prevTasksForSlots: readonly Task[] | undefined = undefined;
+  private prevTopicCurationForSlots: TopicCurationState | undefined = undefined;
   private cachedSlots: TimelineSlot[] = [];
   private cachedIndexByKey: Map<string, number> | undefined = undefined;
   private cachedFirstUnreadKey: string | null = null;
@@ -1493,6 +1576,7 @@ export class TimelineProjector {
     turnedIntoTaskId?: string | null;
     threadSummary?: ThreadSummaryView;
     threadContext?: ThreadContextView;
+    topicCuration?: TopicCurationState;
     tasksRef?: readonly Task[];
     until?: number;
     agentName?: string;
@@ -1744,7 +1828,13 @@ export class TimelineProjector {
     settings: RoomSettings,
     ctx: MentionContext
   ): void {
-    if (settings.floor !== 'people-and-agents' || members.length === 0 || messages.length === 0) {
+    const { chainLimit } = loopGuardLimits(settings.agentLoopGuard);
+    if (
+      settings.floor !== 'people-and-agents' ||
+      !Number.isFinite(chainLimit) ||
+      members.length === 0 ||
+      messages.length === 0
+    ) {
       this.pausedThreadLastMsgs = new Set();
       this.threadRootsByMsgId = new Map();
       this.cachedLoopResolved = new Map();
@@ -1790,13 +1880,13 @@ export class TimelineProjector {
         if (isHumanOnRoster) {
           if (!added.retracted) {
             this.cachedLoopHops.set(root, 0);
-          } else if ((this.cachedLoopHops.get(root) ?? 0) >= AGENT_CHAIN_LIMIT) {
+          } else if ((this.cachedLoopHops.get(root) ?? 0) >= chainLimit) {
             this.pausedThreadLastMsgs.add(ab.id);
           }
         } else {
           const nextHops = (this.cachedLoopHops.get(root) ?? 0) + 1;
           this.cachedLoopHops.set(root, nextHops);
-          if (nextHops >= AGENT_CHAIN_LIMIT) {
+          if (nextHops >= chainLimit) {
             this.pausedThreadLastMsgs.add(ab.id);
           }
         }
@@ -1880,7 +1970,7 @@ export class TimelineProjector {
 
     const paused = new Set<string>();
     for (const [root, count] of hops) {
-      if (count >= AGENT_CHAIN_LIMIT) {
+      if (count >= chainLimit) {
         const lastId = lastByRoot.get(root);
         if (lastId) paused.add(lastId);
       }
@@ -2157,6 +2247,7 @@ export class TimelineProjector {
     const repos = status?.repositories;
     const issueRepository = repos && repos.length > 0 && repos.length < 2 ? repos[0] : undefined;
     const messages = input.messages;
+    const topicCuration = input.topicCuration;
 
     const ctx = this.ensureMentionContext(members, viewerId);
     this.ensureCanonicalKeys(messages);
@@ -2188,7 +2279,8 @@ export class TimelineProjector {
       }
       for (const t of tasksList) {
         taskRootTitleById.set(t.id, t.title);
-        if (t.topicTag) taskTopicById.set(t.id, t.topicTag);
+        const effTaskTag = effectiveTagFor(topicCuration, 'task', t.id, t.topicTag);
+        if (effTaskTag) taskTopicById.set(t.id, effTaskTag);
       }
       const decisionByKey = new Map<string, Decision>();
       for (const d of decisions) {
@@ -2302,7 +2394,8 @@ export class TimelineProjector {
           if (gb.at > lastAt) lastAt = gb.at;
           if (isRetracted(gm)) continue;
           count++;
-          if (gb.topicTag) lastMsgTopicTag = gb.topicTag;
+          const effMsgTag = effectiveTagFor(topicCuration, 'message', gb.id, gb.topicTag);
+          if (effMsgTag) lastMsgTopicTag = effMsgTag;
           if (!seenParticipants.has(gb.memberId)) {
             seenParticipants.add(gb.memberId);
             participants.push(gb.memberId);
@@ -2316,13 +2409,19 @@ export class TimelineProjector {
           }
         }
         const parsedTid = parseThreadId(threadId);
+        const rootDec = parsedTid?.kind === 'decision' ? decisionByKey.get(parsedTid.decisionKey) : undefined;
+        const rootMsg = parsedTid?.kind === 'message' ? this.canonicalById.get(parsedTid.messageId) : undefined;
         const rootTopicTag =
           parsedTid?.kind === 'task'
             ? taskTopicById.get(parsedTid.taskId)
             : parsedTid?.kind === 'decision'
-              ? decisionByKey.get(parsedTid.decisionKey)?.topicTag
+              ? rootDec
+                ? effectiveDecisionTag(topicCuration, rootDec)
+                : undefined
               : parsedTid?.kind === 'message'
-                ? this.canonicalById.get(parsedTid.messageId)?.packet.body.topicTag
+                ? rootMsg
+                  ? effectiveTagFor(topicCuration, 'message', rootMsg.packet.body.id, rootMsg.packet.body.topicTag)
+                  : undefined
                 : undefined;
         const threadTopicTag = rootTopicTag ?? lastMsgTopicTag;
         summariesMap.set(threadId, {
@@ -2393,6 +2492,7 @@ export class TimelineProjector {
       input.status === this.prevStatusForSlots &&
       (input.tasks === this.prevTasksForSlots ||
         (!input.tasks?.length && !this.prevTasksForSlots?.length)) &&
+      topicCuration === this.prevTopicCurationForSlots &&
       this.prevViewForSlots !== undefined &&
       input.view.zoom === this.prevViewForSlots.zoom &&
       deepEqual(input.view.expandedStacks, this.prevViewForSlots.expandedStacks) &&
@@ -2808,7 +2908,7 @@ export class TimelineProjector {
       }
 
       if (input.view.topic != null && input.view.topic !== '') {
-        slots = filterSlotsByTopic(slots, input.view.topic, tasksList);
+        slots = filterSlotsByTopic(slots, input.view.topic, tasksList, topicCuration);
         indexByKey = undefined;
       }
 
@@ -2819,6 +2919,7 @@ export class TimelineProjector {
       this.prevLoadingOlderForSlots = input.loadingOlder;
       this.prevStatusForSlots = input.status;
       this.prevTasksForSlots = input.tasks;
+      this.prevTopicCurationForSlots = topicCuration;
       this.cachedSlots = slots;
       this.cachedIndexByKey = indexByKey;
       this.cachedHiddenMessageIds = hiddenMessageIds;
@@ -2900,6 +3001,7 @@ export class TimelineProjector {
           cached.eq === eq &&
           cached.col === col &&
           cached.isCan === isCanonical &&
+          cached.topicCuration === topicCuration &&
           deepEqual(cached.threadSummary, msgThreadSummary) &&
           deepEqual(cached.threadContext, msgThreadContext)
         ) {
@@ -2913,7 +3015,7 @@ export class TimelineProjector {
       const authorRole = member?.role ?? 'human';
       const operator = member?.operatorId ? ctx.memberMap.get(member.operatorId) : undefined;
       const gone = isRetracted(m);
-      const continuation = inStackId === null && isGrouped(prevMsg, m, this.dayClock);
+      const continuation = inStackId === null && isGrouped(prevMsg, m, this.dayClock, topicCuration);
       const targetBody = replied?.packet.body;
       const targetMember = targetBody ? ctx.memberMap.get(targetBody.memberId) : undefined;
       const shown = gone ? '' : shownText(body);
@@ -2949,7 +3051,7 @@ export class TimelineProjector {
         ownDevice &&
         !gone &&
         (!nextMsg ||
-          !isGrouped(m, nextMsg, this.dayClock) ||
+          !isGrouped(m, nextMsg, this.dayClock, topicCuration) ||
           m.receipts.length < m.targets.length);
 
       const segments =
@@ -2973,6 +3075,10 @@ export class TimelineProjector {
 
       const blocks = gone || !shown ? EMPTY_BLOCKS : parseMarkdownCached(shown, issueRepository);
 
+      const msgTopicRes = topicCuration ? resolveOverlay(topicCuration, 'message', body.id, body.topicTag) : undefined;
+      const msgTopicTag = msgTopicRes ? msgTopicRes.topicTag : body.topicTag;
+      const msgTopicCurated = msgTopicRes ? topicCuratedFrom(msgTopicRes, 'message', body.id, ctx.memberMap) : undefined;
+
       const row: MessageRowView = {
         kind: 'message',
         key: msgKey,
@@ -2986,6 +3092,7 @@ export class TimelineProjector {
         operatorId: member?.operatorId ?? null,
         operatorName: operator?.name ?? null,
         runtimeLabel: runtimeLabelOf(member),
+        harnessLabel: member?.role === 'agent' && member.harness ? member.harness : null,
         at: body.at,
         text: shown,
         blocks,
@@ -3011,7 +3118,8 @@ export class TimelineProjector {
         inStackId,
         ...(body.threadId ? { threadId: body.threadId } : {}),
         ...(body.surface ? { surface: body.surface } : {}),
-        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(msgTopicTag ? { topicTag: msgTopicTag } : {}),
+        ...(msgTopicCurated ? { topicCurated: msgTopicCurated } : {}),
         ...(msgThreadContext ? { threadContext: msgThreadContext } : {}),
         ...(msgThreadSummary ? { threadSummary: msgThreadSummary } : {}),
         estimate: estimateMessageHeight(
@@ -3038,6 +3146,7 @@ export class TimelineProjector {
           isCan: isCanonical,
           threadSummary: msgThreadSummary,
           threadContext: msgThreadContext,
+          topicCuration,
           row,
         });
       }
@@ -3260,12 +3369,13 @@ export class TimelineProjector {
         }
 
         case 'thread-pause-note': {
+          const { chainLimit } = loopGuardLimits(settings.agentLoopGuard);
           return {
             kind: 'thread-pause-note',
             key: slot.key,
             messageId: slot.messageId,
             chainRoot: slot.chainRoot,
-            limit: AGENT_CHAIN_LIMIT,
+            limit: Number.isFinite(chainLimit) ? chainLimit : AGENT_CHAIN_LIMIT,
             estimate: 32,
           };
         }
@@ -3273,7 +3383,10 @@ export class TimelineProjector {
         case 'task-line': {
           const s = slot.summary;
           const taskThreadSummary = threadSummaries.get(formatTaskThreadId(s.taskId));
-          const taskTopicTag = tasksList.find(t => t.id === s.taskId)?.topicTag;
+          const rawTaskTag = tasksList.find(t => t.id === s.taskId)?.topicTag;
+          const taskTopicRes = resolveOverlay(topicCuration, 'task', s.taskId, rawTaskTag);
+          const taskTopicTag = taskTopicRes ? taskTopicRes.topicTag : rawTaskTag;
+          const taskTopicCurated = topicCuratedFrom(taskTopicRes, 'task', s.taskId, ctx.memberMap);
           return {
             kind: 'task-line',
             key: slot.key,
@@ -3298,6 +3411,7 @@ export class TimelineProjector {
             issueChanged: s.issueChanged,
             issue: s.issue,
             ...(taskTopicTag ? { topicTag: taskTopicTag } : {}),
+            ...(taskTopicCurated ? { topicCurated: taskTopicCurated } : {}),
             taskExists: s.taskExists,
             ...(taskThreadSummary ? { threadSummary: taskThreadSummary } : {}),
             at: s.at,
@@ -3341,6 +3455,7 @@ export class TimelineProjector {
             cached.membersRef === members &&
             cached.viewerId === viewerId &&
             cached.turnedIntoTaskId === turnedIntoTaskId &&
+            cached.topicCuration === topicCuration &&
             deepEqual(cached.threadSummary, decThreadSummary)
           ) {
             return cached.row;
@@ -3348,6 +3463,12 @@ export class TimelineProjector {
           const viewerVote = viewerId ? d.votes.find(v => v.memberId === viewerId) : undefined;
           const viewerRole = viewerId ? (ctx.memberMap.get(viewerId)?.role ?? 'human') : undefined;
           const creator = ctx.memberMap.get(d.createdBy);
+          const decTargetId = hasTopicCuration(topicCuration)
+            ? decisionCurationTargetId(topicCuration, d)
+            : d.id;
+          const decTopicRes = resolveOverlay(topicCuration, 'decision', decTargetId, d.topicTag);
+          const decTopicTag = decTopicRes ? decTopicRes.topicTag : d.topicTag;
+          const decTopicCurated = topicCuratedFrom(decTopicRes, 'decision', decTargetId, ctx.memberMap);
           const row: TimelineRowView = {
             kind: 'decision',
             key: slot.key,
@@ -3376,7 +3497,8 @@ export class TimelineProjector {
             canVote: d.state === 'open' && viewerRole === 'human',
             canManage: isSteward(d, viewerId, ownerId, [...members]),
             turnedIntoTaskId,
-            ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+            ...(decTopicTag ? { topicTag: decTopicTag } : {}),
+            ...(decTopicCurated ? { topicCurated: decTopicCurated } : {}),
             ...(decThreadSummary ? { threadSummary: decThreadSummary } : {}),
             estimate: 140 + d.options.length * 36,
           };
@@ -3387,6 +3509,7 @@ export class TimelineProjector {
             viewerId,
             turnedIntoTaskId,
             threadSummary: decThreadSummary,
+            topicCuration,
             row,
           });
           return row;
@@ -3435,6 +3558,8 @@ export class TimelineProjector {
         messages,
         tasks: tasksList,
         decisions,
+        members,
+        topicCuration,
         activeFilter: input.view.topic ?? null,
         readPosition: input.readPosition,
         viewerId,
@@ -3452,6 +3577,7 @@ export class TimelineProjector {
         members,
         selfMemberId: viewerId,
         readPosition: input.readPosition,
+        topicCuration,
         now: input.awayReferenceNow ?? now,
       });
       return lazyAwaySummary;
@@ -3545,10 +3671,16 @@ function patchFields(
   if (prev === next) return null;
   if (prev.kind !== next.kind) return null;
   const fields: Record<string, unknown> = {};
-  const keys = Object.keys(next) as (keyof TimelineRowView)[];
-  for (const k of keys) {
-    if (!deepEqual(prev[k], next[k])) {
-      fields[k] = next[k];
+  const prevRec = prev as Record<string, unknown>;
+  const nextRec = next as Record<string, unknown>;
+  for (const k of Object.keys(nextRec)) {
+    if (!deepEqual(prevRec[k], nextRec[k])) {
+      fields[k] = nextRec[k];
+    }
+  }
+  for (const k of Object.keys(prevRec)) {
+    if (!(k in nextRec) && prevRec[k] !== undefined) {
+      fields[k] = undefined;
     }
   }
   return Object.keys(fields).length > 0 ? fields : null;
@@ -3640,6 +3772,8 @@ export interface ProjectTopicsInput {
   readonly messages: readonly SavedMessage[];
   readonly tasks: readonly Task[];
   readonly decisions: readonly Decision[];
+  readonly members?: readonly BrowserMember[];
+  readonly topicCuration?: TopicCurationState;
   readonly activeFilter?: string | null;
   readonly readPosition?: ReadPosition;
   readonly viewerId?: string;
@@ -3678,16 +3812,19 @@ function compareTopicNodes(a: TopicTreeNodeView, b: TopicTreeNodeView): number {
  */
 export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot {
   const activeFilter = input.activeFilter ? (normalizeTopicTag(input.activeFilter) ?? null) : null;
-  const { messages, tasks, decisions, readPosition, viewerId } = input;
+  const { messages, tasks, decisions, readPosition, viewerId, topicCuration } = input;
+  const curated = hasTopicCuration(topicCuration);
 
-  // Fast path when no item carries a topicTag (preserves 5k-message benchmark speed).
-  let anyTag = false;
+  // Fast path when no item carries a topicTag and no curation state exists (preserves 5k-message benchmark speed).
+  let anyTag = curated;
   let liveMessages = 0;
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    if (isRetracted(m)) continue;
-    liveMessages++;
-    if (m.packet.body.topicTag) anyTag = true;
+  if (!anyTag) {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (isRetracted(m)) continue;
+      liveMessages++;
+      if (m.packet.body.topicTag) anyTag = true;
+    }
   }
   if (!anyTag) {
     for (let i = 0; i < tasks.length; i++) {
@@ -3769,12 +3906,40 @@ export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot
 
   let taggedItems = 0;
   let untaggedItems = 0;
+  let curatedByTarget: Record<string, TopicCuratedOverlayEntry> | undefined;
+  let memberMap: Map<string, BrowserMember> | undefined;
+  const getMemberMap = () => {
+    memberMap ??= new Map((input.members ?? []).map(m => [m.id, m]));
+    return memberMap;
+  };
+  const recordOverlay = (
+    key: string,
+    res: EffectiveTopicResolution,
+    kind: CurationTargetKind,
+    targetId: string,
+    rawTag: string | undefined
+  ) => {
+    const info = topicCuratedFrom(res, kind, targetId, getMemberMap());
+    if (res.topicTag !== rawTag || info !== undefined || res.source === 'human-assign') {
+      curatedByTarget ??= {};
+      curatedByTarget[key] = {
+        ...(res.topicTag !== undefined ? { topicTag: res.topicTag } : {}),
+        ...(info ? { curated: info } : {}),
+      };
+    }
+  };
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (isRetracted(m)) continue;
     const body = m.packet.body;
-    const parsed = body.topicTag ? parseTopicTag(body.topicTag) : null;
+    let effTag = body.topicTag;
+    if (curated) {
+      const res = resolveEffectiveTopic(topicCuration, 'message', body.id, body.topicTag);
+      effTag = res.topicTag;
+      recordOverlay(`message:${body.id}`, res, 'message', body.id, body.topicTag);
+    }
+    const parsed = effTag ? parseTopicTag(effTag) : null;
     if (!parsed) {
       untaggedItems++;
       continue;
@@ -3793,7 +3958,13 @@ export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot
 
   for (let i = 0; i < tasks.length; i++) {
     const t = tasks[i];
-    const parsed = t.topicTag ? parseTopicTag(t.topicTag) : null;
+    let effTag = t.topicTag;
+    if (curated) {
+      const res = resolveEffectiveTopic(topicCuration, 'task', t.id, t.topicTag);
+      effTag = res.topicTag;
+      recordOverlay(`task:${t.id}`, res, 'task', t.id, t.topicTag);
+    }
+    const parsed = effTag ? parseTopicTag(effTag) : null;
     if (!parsed) {
       untaggedItems++;
       continue;
@@ -3813,7 +3984,17 @@ export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot
 
   for (let i = 0; i < decisions.length; i++) {
     const d = decisions[i];
-    const parsed = d.topicTag ? parseTopicTag(d.topicTag) : null;
+    let effTag = d.topicTag;
+    if (curated) {
+      const targetId = decisionCurationTargetId(topicCuration, d);
+      const res = resolveEffectiveTopic(topicCuration, 'decision', targetId, d.topicTag);
+      effTag = res.topicTag;
+      recordOverlay(`decision:${d.key}`, res, 'decision', targetId, d.topicTag);
+      if (d.id !== d.key) {
+        recordOverlay(`decision:${d.id}`, res, 'decision', targetId, d.topicTag);
+      }
+    }
+    const parsed = effTag ? parseTopicTag(effTag) : null;
     if (!parsed) {
       untaggedItems++;
       continue;
@@ -3877,7 +4058,7 @@ export function projectTopicsSnapshot(input: ProjectTopicsInput): TopicsSnapshot
     activeMatchCount,
   };
 
-  return { roots, flat, counts };
+  return { roots, flat, counts, ...(curatedByTarget ? { curatedByTarget } : {}) };
 }
 
 export interface ProjectAwayInput {
@@ -3887,6 +4068,7 @@ export interface ProjectAwayInput {
   readonly members: readonly BrowserMember[];
   readonly selfMemberId: string | undefined;
   readonly readPosition: ReadPosition | undefined;
+  readonly topicCuration?: TopicCurationState;
   readonly now?: number;
   /** Minimum elapsed gap (`now - readPosition.at`) before showing "Since you were away". Defaults to `AWAY_MIN_GAP_MS` (10 min). */
   readonly minGapMs?: number;
@@ -3913,7 +4095,7 @@ const MAX_AWAY_TOPICS = 5;
  * and prioritizes up to 5 highlights (decision -> mention -> outcome -> task -> thread).
  */
 export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAwaySummary {
-  const { messages, tasks, decisions, members, selfMemberId, readPosition } = input;
+  const { messages, tasks, decisions, members, selfMemberId, readPosition, topicCuration } = input;
   if (!readPosition || readPosition.at <= 0) return EMPTY_AWAY_SUMMARY;
 
   const sinceAt = readPosition.at;
@@ -3989,7 +4171,8 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
     if (selfMemberId && body.memberId === selfMemberId) continue;
 
     unreadMessages++;
-    bumpTopic(body.topicTag);
+    const msgTopicTag = effectiveTagFor(topicCuration, 'message', body.id, body.topicTag);
+    bumpTopic(msgTopicTag);
 
     const eff = effectiveSurface(body.surface);
     const snippet = cleanSnippetText(shownText(body), 120);
@@ -4016,7 +4199,7 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
         label: snippet,
         authorName,
         at: body.at,
-        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(msgTopicTag ? { topicTag: msgTopicTag } : {}),
         ...(body.threadId ? { threadId: body.threadId } : {}),
         messageId: body.id,
       });
@@ -4030,7 +4213,7 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
         label: snippet,
         authorName,
         at: body.at,
-        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(msgTopicTag ? { topicTag: msgTopicTag } : {}),
         ...(body.threadId ? { threadId: body.threadId } : {}),
         messageId: body.id,
       });
@@ -4041,7 +4224,7 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
         label: snippet,
         authorName,
         at: body.at,
-        ...(body.topicTag ? { topicTag: body.topicTag } : {}),
+        ...(msgTopicTag ? { topicTag: msgTopicTag } : {}),
         threadId: body.threadId,
         messageId: body.id,
       });
@@ -4056,14 +4239,15 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
     if (at <= sinceAt) continue;
     if (selfMemberId && d.votes.some(v => v.memberId === selfMemberId)) continue;
     pendingDecisions++;
-    bumpTopic(d.topicTag);
+    const decTopicTag = effectiveDecisionTag(topicCuration, d);
+    bumpTopic(decTopicTag);
     highlights.push({
       kind: 'decision',
       id: d.key,
       label: cleanSnippetText(d.question, 120),
       authorName: getMemberName(d.createdBy),
       at,
-      ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+      ...(decTopicTag ? { topicTag: decTopicTag } : {}),
       threadId: formatDecisionKeyThreadId(d.key),
     });
   }
@@ -4074,14 +4258,15 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
     const updatedMs = taskUpdatedMs(t);
     if (updatedMs <= sinceAt) continue;
     taskUpdates++;
-    bumpTopic(t.topicTag);
+    const taskTopicTag = effectiveTagFor(topicCuration, 'task', t.id, t.topicTag);
+    bumpTopic(taskTopicTag);
     highlights.push({
       kind: 'task',
       id: t.id,
       label: cleanSnippetText(t.title, 120),
       authorName: getMemberName(t.assigneeId),
       at: updatedMs,
-      ...(t.topicTag ? { topicTag: t.topicTag } : {}),
+      ...(taskTopicTag ? { topicTag: taskTopicTag } : {}),
       threadId: formatTaskThreadId(t.id),
     });
   }
@@ -4140,7 +4325,8 @@ export function projectSinceYouWereAway(input: ProjectAwayInput): SinceYouWereAw
 function filterSlotsByTopic(
   slots: readonly TimelineSlot[],
   activeFilter: string,
-  tasks: readonly Task[]
+  tasks: readonly Task[],
+  topicCuration?: TopicCurationState
 ): TimelineSlot[] {
   const normalized = normalizeTopicTag(activeFilter);
   if (!normalized) {
@@ -4149,7 +4335,8 @@ function filterSlotsByTopic(
   const taskTopicById = new Map<string, string>();
   for (let i = 0; i < tasks.length; i++) {
     const t = tasks[i];
-    if (t.topicTag) taskTopicById.set(t.id, t.topicTag);
+    const effTag = effectiveTagFor(topicCuration, 'task', t.id, t.topicTag);
+    if (effTag) taskTopicById.set(t.id, effTag);
   }
 
   const out: TimelineSlot[] = [];
@@ -4184,7 +4371,8 @@ function filterSlotsByTopic(
         pendingUnread = slot;
         break;
       case 'message': {
-        if (!topicMatchesFilter(slot.msg.packet.body.topicTag, normalized)) break;
+        const msgTag = effectiveTagFor(topicCuration, 'message', slot.msg.packet.body.id, slot.msg.packet.body.topicTag);
+        if (!topicMatchesFilter(msgTag, normalized)) break;
         flushDividers();
         const adjusted: TimelineSlot =
           slot.prevMsg === lastMatchedMsg ? slot : { ...slot, prevMsg: lastMatchedMsg };
@@ -4208,14 +4396,18 @@ function filterSlotsByTopic(
         break;
       }
       case 'decision': {
-        if (!topicMatchesFilter(slot.decision.topicTag, normalized)) break;
+        if (!topicMatchesFilter(effectiveDecisionTag(topicCuration, slot.decision), normalized)) break;
         flushDividers();
         out.push(slot);
         lastMatchedMsg = undefined;
         break;
       }
       case 'stack': {
-        if (!slot.entry.messages.some(m => topicMatchesFilter(m.packet.body.topicTag, normalized))) {
+        if (
+          !slot.entry.messages.some(m =>
+            topicMatchesFilter(effectiveTagFor(topicCuration, 'message', m.packet.body.id, m.packet.body.topicTag), normalized)
+          )
+        ) {
           break;
         }
         flushDividers();

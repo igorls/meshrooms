@@ -12,7 +12,17 @@ test.describe('M1 home page @F1 @F12 @mobile @cross', () => {
 
     await home.goto(coordinator.origin);
     await expect(home.heading()).toHaveText('Start a room');
-    await expect(home.phoneCodeSummary()).toBeVisible();
+    // Connecting a phone is offered on a phone only, and nothing can need a person who has no rooms yet.
+    if (testInfo.project.name.includes('mobile')) {
+      await expect(home.phoneCodeSummary()).toBeVisible();
+    } else {
+      await expect(home.phoneCodeSummary()).toBeHidden();
+    }
+    await expect(page.locator('mr-inbox')).toHaveCount(0);
+    // The page asks one thing: the first question of a new room.
+    await expect(page.getByLabel('What’s your name?')).toBeVisible();
+    await expect(page.locator('mr-rooms-home').getByRole('button', { name: 'Continue' })).toBeVisible();
+    await expect(home.titleInput()).toHaveCount(0);
     expect(await page.locator('select').count()).toBe(0);
 
     await expectAccessible(page);
@@ -21,7 +31,10 @@ test.describe('M1 home page @F1 @F12 @mobile @cross', () => {
       await expectTouchTargets(page);
     }
 
-    // Switch to dark mode and verify axe cleanly
+    // Language and appearance are in Settings, not on the page. Switch to dark mode there and verify axe cleanly.
+    await expect(page.locator('mr-rooms-home mr-theme-picker')).toHaveCount(0);
+    await home.settingsButton().click();
+    await expect(page.locator('mr-settings-dialog')).toBeVisible();
     await home.themeCombobox().click();
     await page.getByRole('option', { name: 'Dark' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -30,6 +43,8 @@ test.describe('M1 home page @F1 @F12 @mobile @cross', () => {
     // Reset theme back to System
     await home.themeCombobox().click();
     await page.getByRole('option', { name: 'System' }).click();
+    await page.locator('mr-settings-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('mr-settings-dialog')).toBeHidden();
 
     await guards.assertClean();
   });

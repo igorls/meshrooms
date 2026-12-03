@@ -59,6 +59,7 @@
       <section
         mrRulesTab
         [roomIdInput]="roomIdInput()"
+        (openAudit)="openAudit.emit()"
         (notice)="notice.emit($event)"
       ></section>
     </ng-template>

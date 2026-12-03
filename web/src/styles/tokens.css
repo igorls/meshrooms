@@ -46,6 +46,14 @@
   --color-rail-text: #f2f6f9;
   --color-rail-secondary: #c4d1de;
 
+  /* Tooltip: darker than the rail in light, lifted off the page in dark, so its edge shows on both. */
+  --color-tooltip: #0e1721;
+  --color-tooltip-text: #f2f6f9;
+  --color-tooltip-secondary: #c4d1de;
+  --color-tooltip-border: #ffffff26;
+  --tooltip-max-inline: 260px;
+  --tooltip-shift: 3px;
+
   /* Invite masthead: drawn on the rail's navy, so one set serves both themes. */
   --color-invite-seat-bg: #394b66;
   --color-invite-seat-fg: #dbe5ff;
@@ -130,8 +138,36 @@
   /* Overlays & selection */
   --color-backdrop: #182634a8;
   --color-sheet-grab: #8793a399;
-  --color-selection-bg: #e9f3ee;
+  /* Selected text: a clear tint of the accent on white and on the page (#e9f3ee was ~1.1:1 and read as nothing). */
+  --color-selection-bg: #b9cdf7;
   --color-scrollbar-thumb: #c4cedb;
+
+  /* Canvas surface presets (8 accessible room-token tones) and person cursor palette (no collision with focus/agent) */
+  --canvas-selection-fill: #285de51a;
+  --canvas-fill-neutral: var(--color-surface);
+  --canvas-stroke-neutral: var(--color-border-control);
+  --canvas-fill-slate: var(--color-surface-switch);
+  --canvas-stroke-slate: var(--color-border-field);
+  --canvas-fill-blue: var(--color-accent-tint);
+  --canvas-stroke-blue: var(--color-accent-line);
+  --canvas-fill-green: var(--color-success-bg);
+  --canvas-stroke-green: var(--color-outcome-border);
+  --canvas-fill-amber: var(--color-working-soft);
+  --canvas-stroke-amber: var(--color-warn-border);
+  --canvas-fill-red: var(--color-error-bg);
+  --canvas-stroke-red: #e5a59d;
+  --canvas-fill-violet: var(--color-phone-soft);
+  --canvas-stroke-violet: var(--color-phone-line);
+  --canvas-fill-teal: #dff3f8;
+  --canvas-stroke-teal: #7ec2d4;
+  --canvas-person-0: #c2410c;
+  --canvas-person-1: #0e7490;
+  --canvas-person-2: #6d28d9;
+  --canvas-person-3: #be185d;
+  --canvas-person-4: #a16207;
+  --canvas-person-5: #1d4ed8;
+  --canvas-person-6: #3f6212;
+  --canvas-person-7: #9f1239;
 
   /* Typography */
   --font-ui: 'Manrope Variable', 'Segoe UI', sans-serif;
@@ -281,6 +317,11 @@
     --color-rail-text: #edf3f9;
     --color-rail-secondary: #a8b9cb;
 
+    --color-tooltip: #2c3e56;
+    --color-tooltip-text: #f2f6f9;
+    --color-tooltip-secondary: #c4d1de;
+    --color-tooltip-border: #ffffff24;
+
     --color-rail-mono-0-bg: #1f3b4d;
     --color-rail-mono-0-fg: #7dd3fc;
     --color-rail-mono-1-bg: #263a2e;
@@ -335,6 +376,19 @@
     --color-selection-bg: #1c3a2f;
     --color-scrollbar-thumb: #3b4c63;
 
+    --canvas-selection-fill: #7ba1ff24;
+    --canvas-stroke-red: #8c443b;
+    --canvas-fill-teal: #12313b;
+    --canvas-stroke-teal: #2b6f82;
+    --canvas-person-0: #c94b12;
+    --canvas-person-1: #0c7b99;
+    --canvas-person-2: #8447f5;
+    --canvas-person-3: #d12b70;
+    --canvas-person-4: #9c6307;
+    --canvas-person-5: #3464e2;
+    --canvas-person-6: #4c7e10;
+    --canvas-person-7: #d62b4d;
+
     --shadow-pop: 0 1px 2px #04080d59, 0 8px 18px -4px #04080d66, 0 20px 44px -10px #04080d99;
     --shadow-float: 0 6px 20px #04080d73;
     --shadow-dialog: 0 24px 64px #03070cb3;
@@ -387,6 +441,11 @@
   --color-rail-active: #203146;
   --color-rail-text: #edf3f9;
   --color-rail-secondary: #a8b9cb;
+
+  --color-tooltip: #2c3e56;
+  --color-tooltip-text: #f2f6f9;
+  --color-tooltip-secondary: #c4d1de;
+  --color-tooltip-border: #ffffff24;
 
   --color-rail-mono-0-bg: #1f3b4d;
   --color-rail-mono-0-fg: #7dd3fc;
@@ -442,6 +501,19 @@
   --color-selection-bg: #1c3a2f;
   --color-scrollbar-thumb: #3b4c63;
 
+  --canvas-selection-fill: #7ba1ff24;
+  --canvas-stroke-red: #8c443b;
+  --canvas-fill-teal: #12313b;
+  --canvas-stroke-teal: #2b6f82;
+  --canvas-person-0: #c94b12;
+  --canvas-person-1: #0c7b99;
+  --canvas-person-2: #8447f5;
+  --canvas-person-3: #d12b70;
+  --canvas-person-4: #9c6307;
+  --canvas-person-5: #3464e2;
+  --canvas-person-6: #4c7e10;
+  --canvas-person-7: #d62b4d;
+
   --shadow-pop: 0 1px 2px #04080d59, 0 8px 18px -4px #04080d66, 0 20px 44px -10px #04080d99;
   --shadow-float: 0 6px 20px #04080d73;
   --shadow-dialog: 0 24px 64px #03070cb3;
@@ -455,4 +527,11 @@
   syntax: '<color>';
   inherits: true;
   initial-value: #285de5;
+}
+
+/* The devices masthead's glow eases between the control socket's states. */
+@property --devices-glow {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #182634;
 }

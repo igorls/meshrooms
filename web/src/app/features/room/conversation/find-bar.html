@@ -28,7 +28,8 @@
         type="button"
         [disabled]="matches().length === 0"
         [attr.aria-label]="text().find.prevMatch"
-        [attr.title]="text().find.prevMatch"
+        [mrTooltip]="text().find.prevMatch"
+        mrTooltipAria="none"
         (click)="prev()"
       >
         <svg mrIcon name="chevron-up" [size]="16" />
@@ -40,7 +41,8 @@
         type="button"
         [disabled]="matches().length === 0"
         [attr.aria-label]="text().find.nextMatch"
-        [attr.title]="text().find.nextMatch"
+        [mrTooltip]="text().find.nextMatch"
+        mrTooltipAria="none"
         (click)="next()"
       >
         <svg mrIcon name="chevron-down" [size]="16" />
@@ -50,7 +52,8 @@
         variant="close"
         type="button"
         [attr.aria-label]="text().find.close"
-        [attr.title]="text().find.close"
+        [mrTooltip]="text().find.close"
+        mrTooltipAria="none"
         (click)="close()"
       >
         <svg mrIcon name="close" [size]="16" />

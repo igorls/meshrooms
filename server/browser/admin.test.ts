@@ -1,114 +1,115 @@
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { adminHandler, adminOrigin } from './admin';
+import { adminApiTokenHashes, adminHandler, adminOrigin } from './admin';
 import { admitBetaDevice } from './invites';
 import { openAdmission } from './store';
 
-const origin = 'https://meshrooms.example.ts.net:8443', password = 'test-only-32-byte-administrator-credential';
-function setup() {
-  const db = openAdmission(':memory:'), log: object[] = [];
+const origin = 'https://meshrooms.example.ts.net:8443';
+const token = 'control-plane-token-0123456789abcdef', next = 'control-plane-token-next-0123456789';
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+function api(hashes: string[] = [hash(token)]) {
+  const db = openAdmission(':memory:'), log: Record<string, unknown>[] = [];
   let now = Date.now();
-  const handle = adminHandler(db, { origin, passwordHash: createHash('sha256').update(password).digest('hex'), now: () => now, log: e => log.push(e) });
-  const request = (path: string, data?: unknown, headers: Record<string, string> = {}, address = '127.0.0.1') => handle(new Request(origin + path, {
-    method: data === undefined ? 'GET' : 'POST', headers: { host: new URL(origin).host, ...(data === undefined ? {} : { origin, 'content-type': 'application/json' }), ...headers },
-    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-  }), address);
-  const login = async () => {
-    const response = await request('/api/login', { password });
-    expect(response.status).toBe(200);
-    const cookie = response.headers.get('set-cookie')!;
-    expect(cookie).toContain('Secure; HttpOnly; SameSite=Strict');
-    return { cookie: cookie.split(';')[0], 'x-csrf-token': (await response.json()).csrf as string };
-  };
-  return { db, request, login, log, advance: () => { now += 9 * 3_600_000; } };
+  const handle = adminHandler(db, { origin, apiTokenHashes: hashes, now: () => now, log: e => log.push(e as Record<string, unknown>) });
+  const call = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; address?: string } = {}) => handle(new Request(origin + path, {
+    method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
+    headers: { host: new URL(origin).host, authorization: `Bearer ${token}`, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }), ...init.headers },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  }), init.address ?? '127.0.0.1');
+  return { db, log, call, advance: (ms: number) => { now += ms; } };
 }
-test('admin ingress rejects public addresses, foreign hosts and missing authentication', async () => {
-  const s = setup();
-  try {
+
+describe('the admin API', () => {
+  test('only Tailscale Serve on this host reaches it, at its own Tailnet origin', async () => {
     expect(() => adminOrigin('https://meshrooms.wormdb.dev')).toThrow('Tailnet');
     expect(() => adminOrigin('http://machine.example.ts.net')).toThrow('Tailnet');
-    expect((await s.request('/api/state')).status).toBe(401);
-    expect((await s.request('/api/state', undefined, {}, '100.64.1.2')).status).toBe(403);
-    expect((await s.request('/api/state', undefined, { host: 'meshrooms.wormdb.dev' })).status).toBe(403);
-    expect((await s.request('/api/login', { password }, { origin: 'https://attacker.example' })).status).toBe(403);
-    expect((await s.request('/api/login', { password: 'wrong' })).status).toBe(401);
-    for (let i = 0; i < 9; i++) await s.request('/api/login', { password: 'wrong' });
-    expect((await s.request('/api/login', { password })).status).toBe(429);
-  } finally { s.db.close(); }
-});
-test('admin mints once, lists hashes only, enforces CSRF and revokes without leaking secrets', async () => {
-  const s = setup();
-  try {
-    const headers = await s.login();
-    expect((await s.request('/api/invites', { uses: 1, days: 30 }, { cookie: headers.cookie })).status).toBe(403);
-    expect((await s.request('/api/invites', { uses: 1, days: 30 }, { ...headers, origin: 'https://attacker.example' })).status).toBe(403);
-    expect((await s.request('/api/invites', { uses: 0, days: 30 }, headers)).status).toBe(400);
-    const minted = await s.request('/api/invites', { uses: 1, days: 30, note: '<script>plain text</script>' }, headers);
-    expect(minted.status).toBe(201); const invite = await minted.json();
-    const stateResponse = await s.request('/api/state', undefined, headers), state = await stateResponse.json();
-    expect(state.invites).toHaveLength(1); expect(state.invites[0].remaining).toBe(1);
-    expect(JSON.stringify(state)).not.toContain(invite.code); expect(JSON.stringify(s.log)).not.toContain(invite.code); expect(JSON.stringify(s.log)).not.toContain(password);
-    expect(stateResponse.headers.get('cache-control')).toBe('no-store');
-    expect((await s.request(`/api/invites/${invite.id}/revoke`, {}, headers)).status).toBe(200);
-    expect((await s.request('/api/state', undefined, headers)).status).toBe(200);
-    s.advance(); expect((await s.request('/api/state', undefined, headers)).status).toBe(401);
-  } finally { s.db.close(); }
-});
-test('signing out invalidates the session and the credential is never put in a cookie', async () => {
-  const s = setup();
-  try { const h = await s.login(); expect(h.cookie).not.toContain(password); await s.request('/api/logout', {}, h); expect((await s.request('/api/state', undefined, h)).status).toBe(401); }
-  finally { s.db.close(); }
-});
+    const s = api();
+    try {
+      expect((await s.call('/api/state', { address: '100.64.1.2' })).status).toBe(403);
+      expect((await s.call('/api/state', { headers: { host: 'meshrooms.wormdb.dev' } })).status).toBe(403);
+      expect((await s.call('/api/state')).status).toBe(200);
+    } finally { s.db.close(); }
+  });
 
-test('admin serves preloaded assets with HSTS, enforces constant-time CSRF lengths, and revokes beta people', async () => {
-  const s = setup();
-  try {
-    const html = await s.request('/');
-    expect(html.status).toBe(200);
-    expect(html.headers.get('content-type')).toContain('text/html');
-    expect(html.headers.get('strict-transport-security')).toBe('max-age=86400');
-    expect(await html.text()).toContain('id="people"');
-    const js = await s.request('/admin.js');
-    expect(js.status).toBe(200);
-    expect(js.headers.get('strict-transport-security')).toBe('max-age=86400');
-    const jsText = await js.text();
-    expect(jsText).toContain('response.json().catch');
-    expect(jsText).toContain('/api/people/revoke');
-    // Serving the same preloaded asset repeatedly stays healthy.
-    expect((await s.request('/admin.css')).status).toBe(200);
-    expect((await s.request('/admin.css')).status).toBe(200);
+  test('a bearer works on the four routes, and the audit names the API and the operator', async () => {
+    const s = api();
+    try {
+      admitBetaDevice(s.db, 'a'.repeat(64), 'a'.repeat(64), 1000);
+      const operator = { 'x-operator': 'ops@example.com\u0007\n' };
+      const minted = await s.call('/api/invites', { body: { uses: 2, days: 7, note: '<script>plain text</script>' }, headers: operator });
+      expect(minted.status).toBe(201);
+      const invite = await minted.json();
+      expect(invite.code).toBeString();
+      expect((await s.call('/api/invites', { body: { uses: 0, days: 7 } })).status).toBe(400);
+      const stateResponse = await s.call('/api/state');
+      expect(stateResponse.headers.get('cache-control')).toBe('no-store');
+      const state = await stateResponse.json();
+      expect(state.csrf).toBeUndefined();
+      expect(state.invites).toHaveLength(1);
+      expect(state.invites[0].remaining).toBe(2);
+      expect(state.people).toHaveLength(1);
+      expect(JSON.stringify(state)).not.toContain(invite.code);
+      expect((await s.call(`/api/invites/${invite.id}/revoke`, { body: {}, headers: operator })).status).toBe(200);
+      expect((await s.call(`/api/invites/${invite.id}/revoke`, { body: {} })).status).toBe(404);
+      expect((await s.call('/api/people/revoke', { body: { person: 'a'.repeat(64) }, headers: operator })).status).toBe(200);
+      expect((await s.call('/api/people/revoke', { body: { person: 'not a person!' } })).status).toBe(400);
+      expect(s.log).toContainEqual(expect.objectContaining({ event: 'admin-invite-minted', id: invite.id, via: 'api', operator: 'ops@example.com' }));
+      expect(s.log).toContainEqual(expect.objectContaining({ event: 'admin-invite-revoked', via: 'api', operator: 'ops@example.com' }));
+      expect(s.log).toContainEqual(expect.objectContaining({ action: 'revoke-person', via: 'api', operator: 'ops@example.com' }));
+      expect(JSON.stringify(s.log)).not.toContain(invite.code);
+      expect(JSON.stringify(s.log)).not.toContain(token);
+    } finally { s.db.close(); }
+  });
 
-    const personA = 'a'.repeat(64), devA2 = 'b'.repeat(64), personB = 'c'.repeat(64);
-    admitBetaDevice(s.db, personA, personA, 1000);
-    admitBetaDevice(s.db, devA2, personA, 2000);
-    admitBetaDevice(s.db, personB, personB, 3000);
+  test('there is no panel: no page, sign-in, sign-out or session, and a browser is refused', async () => {
+    const s = api();
+    try {
+      for (const path of ['/', '/admin.js', '/admin.css']) expect((await s.call(path)).status).toBe(404);
+      const login = await s.call('/api/login', { body: { password: 'anything' } });
+      expect(login.status).toBe(404);
+      expect(login.headers.get('set-cookie')).toBeNull();
+      expect((await s.call('/api/logout', { body: {} })).status).toBe(404);
+      expect((await s.call('/api/state', { headers: { origin } })).status).toBe(403);
+      expect((await s.call('/api/state', { headers: { 'sec-fetch-site': 'same-origin' } })).status).toBe(403);
+      expect((await s.call('/api/state', { headers: { cookie: '__Host-meshrooms-admin=x' } })).status).toBe(403);
+      expect((await s.call('/api/state', { method: 'DELETE' })).status).toBe(404);
+    } finally { s.db.close(); }
+  });
 
-    const headers = await s.login();
-    const stateRes = await s.request('/api/state', undefined, headers);
-    expect(stateRes.headers.get('strict-transport-security')).toBe('max-age=86400');
-    const state = await stateRes.json();
-    expect(state.people).toEqual([
-      { id: personB, devices: 1, admittedAt: 3000 },
-      { id: personA, devices: 2, admittedAt: 1000 },
-    ]);
+  test('a bearer is refused when wrong, short or rotated out; two tokens work at once', async () => {
+    const rotated = api([hash(next)]);
+    try {
+      expect((await rotated.call('/api/state')).status).toBe(401);
+      expect((await rotated.call('/api/state', { headers: { authorization: `Bearer ${next}` } })).status).toBe(200);
+    } finally { rotated.db.close(); }
+    const both = api([hash(token), hash(next)]);
+    try {
+      expect((await both.call('/api/state')).status).toBe(200);
+      expect((await both.call('/api/state', { headers: { authorization: `Bearer ${next}` } })).status).toBe(200);
+    } finally { both.db.close(); }
+    const s = api();
+    try {
+      expect((await s.call('/api/state', { headers: { authorization: 'Bearer short' } })).status).toBe(401);
+      expect((await s.call('/api/state', { headers: { authorization: 'Basic abc' } })).status).toBe(401);
+      expect(s.log).toContainEqual(expect.objectContaining({ event: 'admin-api-refused', via: 'api' }));
+    } finally { s.db.close(); }
+  });
 
-    // Wrong-length and same-length wrong CSRF tokens are rejected cleanly without throwing.
-    expect((await s.request('/api/people/revoke', { person: personA }, { cookie: headers.cookie, 'x-csrf-token': 'short' })).status).toBe(403);
-    expect((await s.request('/api/people/revoke', { person: personA }, { cookie: headers.cookie, 'x-csrf-token': 'x'.repeat(headers['x-csrf-token'].length) })).status).toBe(403);
-
-    // Invalid person ids are rejected with 400; unknown person returns 404.
-    expect((await s.request('/api/people/revoke', { person: '' }, headers)).status).toBe(400);
-    expect((await s.request('/api/people/revoke', { person: '../bad id' }, headers)).status).toBe(400);
-    expect((await s.request('/api/people/revoke', { person: 'd'.repeat(64) }, headers)).status).toBe(404);
-
-    // Valid revocation removes all devices for personA and writes a secret-free audit log.
-    const revoked = await s.request('/api/people/revoke', { person: personA }, headers);
-    expect(revoked.status).toBe(200);
-    expect(await revoked.json()).toEqual({ revoked: true, removed: 2 });
-    expect((await (await s.request('/api/state', undefined, headers)).json()).people).toEqual([
-      { id: personB, devices: 1, admittedAt: 3000 },
-    ]);
-    expect(s.log).toContainEqual(expect.objectContaining({ event: 'admin', action: 'revoke-person', person: personA, removed: 2 }));
-    expect(JSON.stringify(s.log)).not.toContain(password);
-  } finally { s.db.close(); }
+  test('failed bearers are rate-limited for a minute, and the service needs a valid hash to start', async () => {
+    const s = api();
+    try {
+      for (let i = 0; i < 10; i++) expect((await s.call('/api/state', { headers: { authorization: `Bearer wrong-token-${i}-0123456789` } })).status).toBe(401);
+      expect((await s.call('/api/state')).status).toBe(429);
+      s.advance(61_000);
+      expect((await s.call('/api/state')).status).toBe(200);
+    } finally { s.db.close(); }
+    const db = openAdmission(':memory:');
+    try { expect(() => adminHandler(db, { origin, apiTokenHashes: [] })).toThrow('MESHROOMS_ADMIN_API_TOKEN_SHA256'); }
+    finally { db.close(); }
+    expect(adminApiTokenHashes(undefined)).toEqual([]);
+    expect(adminApiTokenHashes(` ${hash('a').toUpperCase()} , ${hash('b')} `)).toEqual([hash('a'), hash('b')]);
+    expect(() => adminApiTokenHashes('not-hex')).toThrow('MESHROOMS_ADMIN_API_TOKEN_SHA256');
+    expect(() => adminApiTokenHashes([hash('a'), hash('b'), hash('c')].join(','))).toThrow('at most two');
+  });
 });

@@ -1,148 +1,155 @@
 @let copy = t();
 @let m = machine();
-<article class="mr-card mr-stack" [attr.aria-label]="m.record.name || m.record.device">
-  <header class="mr-device-card__header">
-    <div class="mr-device-card__identity">
-      <div class="mr-row">
-        <span mrStatusDot [state]="m.online ? 'online' : 'offline'"></span>
-        <h3 class="mr-device-card__name mr-truncate">
-          <bdi dir="auto">{{ m.record.name || m.record.device }}</bdi>
-        </h3>
-        @if (m.record.platform) {
-          <span class="mr-pill">{{ m.record.platform }}</span>
-        }
-      </div>
-      <div class="mr-cluster mr-device-card__meta">
-        <span class="mr-pill" [class.mr-pill--online]="m.online">
-          {{ m.online ? copy.machines.online : copy.machines.offline }}
-        </span>
+<article class="mr-device" [class]="'is-' + state()" [attr.aria-labelledby]="headingId()">
+  <header class="mr-device__head">
+    <span class="mr-device__glyph" aria-hidden="true">{{ initial() }}</span>
+    <div class="mr-device__identity">
+      <h1 class="mr-device__name" [id]="headingId()">
+        <bdi dir="auto">{{ m.record.name || m.record.device }}</bdi>
+      </h1>
+      <p class="mr-device__status">
+        <span class="mr-device__presence">{{ phrase() }}</span>
         @if (!m.online && m.lastSeen) {
-          <span class="mr-muted">
+          <span class="mr-device__seen">
             {{ copy.machines.lastSeenPrefix }}
             <time mrTimeAgo [at]="m.lastSeen"></time>
           </span>
         }
-        <span class="mr-pill" [class.mr-pill--trusted]="m.trusted" [class.mr-pill--warn]="!m.trusted">
-          {{ m.trusted ? copy.machines.trusted : copy.machines.untrusted }}
-        </span>
-        <span class="mr-pill" [class.mr-pill--online]="m.policyEnabled">
-          {{ m.policyEnabled ? copy.machines.policyOn : copy.machines.policyOff }}
-        </span>
-      </div>
-    </div>
-
-    <div class="mr-cluster">
-      <button
-        mrButton
-        type="button"
-        variant="secondary"
-        size="compact"
-        [disabled]="busy() || !m.online"
-        (click)="onRefresh()"
-      >
-        {{ copy.machines.refreshMachine }}
-      </button>
-      <button
-        mrButton
-        type="button"
-        variant="danger"
-        size="compact"
-        [disabled]="busy()"
-        (click)="onRevoke()"
-      >
-        <svg mrIcon name="trash" [size]="14" />
-        <span>{{ copy.machines.revokeMachine }}</span>
-      </button>
+      </p>
     </div>
   </header>
 
-  <div class="mr-device-card__harness-bar">
-    <div class="mr-device-card__select">
-      <span class="mr-eyebrow">{{ copy.machines.harnessLabel }}</span>
-      <mr-select
-        [options]="harnessOptions()"
-        [value]="m.selectedHarness"
-        [ariaLabel]="copy.machines.harnessLabel"
-        [placeholder]="copy.machines.harnessPlaceholder"
-        size="compact"
-        (valueChange)="onHarnessPick($event)"
-      />
-    </div>
-    @if (activeHarnessInfo(); as info) {
-      <div class="mr-cluster">
-        <span class="mr-pill" [class.mr-pill--online]="info.detected">
-          {{ info.detected ? copy.machines.harnessDetected : copy.machines.harnessMissing }}
-        </span>
-        <span class="mr-pill" [class.mr-pill--trusted]="harnessAllowed()" [class.mr-pill--warn]="!harnessAllowed()">
-          {{ harnessAllowed() ? copy.machines.harnessAllowed : copy.machines.harnessBlocked }}
-        </span>
+  @if (state() !== 'ready') {
+    <mr-machine-setup
+      [title]="setupTitle()"
+      [steps]="setupSteps()"
+      [recheckLabel]="copy.machines.refreshMachine"
+      [busy]="busy()"
+      (recheck)="onRefresh()"
+    />
+  } @else {
+    <div class="mr-device__harness">
+      <div class="mr-device__harness-set" role="radiogroup" [attr.aria-label]="copy.machines.harnessLabel">
+        @for (choice of harnessChoices(); track choice.value) {
+          <label
+            class="mr-device__harness-opt"
+            [class.is-on]="choice.selected"
+            [class.is-detected]="choice.detected === true"
+            [class.is-missing]="choice.detected === false"
+          >
+            <input
+              class="mr-device__harness-input"
+              type="radio"
+              [name]="radioName()"
+              [checked]="choice.selected"
+              (change)="onHarnessPick(choice.value)"
+            />
+            <span class="mr-device__harness-dot" aria-hidden="true"></span>
+            <span>{{ choice.label }}</span>
+          </label>
+        }
       </div>
-    }
-  </div>
-
-  <section class="mr-stack-tight" [attr.aria-label]="copy.machines.sessionsHeading">
-    <div class="mr-section-header">
-      <h4 class="mr-eyebrow">{{ copy.machines.sessionsHeading }}</h4>
-      @if (m.selectedHarness && m.online) {
-        <button
-          mrButton
-          type="button"
-          variant="quiet"
-          size="compact"
-          [disabled]="busy()"
-          (click)="onRefresh()"
-        >
-          {{ copy.machines.loadSessions }}
-        </button>
+      @if (activeHarnessInfo(); as info) {
+        <ul class="mr-device__flags">
+          <li class="mr-device__flag" [class.is-off]="!info.detected">
+            <svg mrIcon [name]="info.detected ? 'check' : 'search'" [size]="14" [stroke]="2" />
+            <span>{{ info.detected ? copy.machines.harnessDetected : copy.machines.harnessMissing }}</span>
+          </li>
+          <li class="mr-device__flag" [class.is-warn]="!harnessAllowed()">
+            <svg mrIcon [name]="harnessAllowed() ? 'check' : 'alert'" [size]="14" [stroke]="2" />
+            <span>{{ harnessAllowed() ? copy.machines.harnessAllowed : copy.machines.harnessBlocked }}</span>
+          </li>
+        </ul>
       }
     </div>
 
-    @if (m.sessionListing && !m.sessionListing.sessionsAvailable) {
-      <p class="mr-muted">{{ copy.machines.sessionsUnavailable }}</p>
-    } @else if (sessionRows().length === 0) {
-      <mr-empty-state icon="clock">
-        <span title>{{ copy.machines.sessionsEmpty }}</span>
-      </mr-empty-state>
-    } @else {
-      <ul class="mr-stack-tight">
-        @for (row of sessionRows(); track row.key) {
-          <li class="mr-device-card__session" [class.is-selected]="row.selected">
-            <div class="mr-device-card__session-body">
-              <div class="mr-device-card__session-top">
-                <strong class="mr-device-card__session-title mr-truncate">
-                  <bdi dir="auto">{{ row.session.title || copy.machines.untitledSession }}</bdi>
-                </strong>
-                @if (row.activeAtMs !== null) {
-                  <time class="mr-muted" mrTimeAgo [at]="row.activeAtMs"></time>
-                } @else if (row.session.lastActiveLabel) {
-                  <span class="mr-muted">{{ row.session.lastActiveLabel }}</span>
-                }
-              </div>
-              <code class="mr-code mr-code--fingerprint" dir="auto">
-                {{ row.session.folder || copy.machines.folderUnknown }}
-              </code>
-              @if (row.rooms.length > 0) {
-                <div class="mr-cluster">
-                  <span class="mr-eyebrow">{{ copy.machines.roomsServedLabel }}:</span>
-                  @for (rm of row.rooms; track rm.roomId) {
-                    <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
-                  }
-                </div>
-              }
-            </div>
-
-            <button
-              mrButton
-              type="button"
-              [variant]="row.selected ? 'primary' : 'secondary'"
-              size="compact"
-              (click)="onSessionOpen(row.session.id)"
-            >
-              {{ row.selected ? copy.machines.selectedSession : copy.machines.openSession }}
-            </button>
-          </li>
+    <section class="mr-device__sessions" [attr.aria-label]="copy.machines.sessionsHeading">
+      <div class="mr-device__sessions-head">
+        <h2 class="mr-device__section-title">{{ copy.machines.sessionsHeading }}</h2>
+        @if (m.selectedHarness) {
+          <button mrButton type="button" variant="quiet" size="compact" [disabled]="busy()" (click)="onRefresh()">
+            {{ copy.machines.loadSessions }}
+          </button>
         }
-      </ul>
-    }
-  </section>
+      </div>
+
+      @if (m.sessionListing && !m.sessionListing.sessionsAvailable) {
+        <p class="mr-device__quiet">{{ copy.machines.sessionsUnavailable }}</p>
+      } @else if (sessionRows().length === 0) {
+        <p class="mr-device__quiet">{{ copy.machines.sessionsEmpty }}</p>
+      } @else {
+        <ul class="mr-device__session-list">
+          @for (row of sessionRows(); track row.key) {
+            <li class="mr-device__session-item">
+              <button type="button" class="mr-device__session" (click)="onSessionOpen(row.session.id)">
+                <span class="mr-device__session-body">
+                  <strong class="mr-device__session-title" [class.is-morph]="morphKey() === row.key">
+                    <bdi dir="auto">{{ row.session.title || copy.machines.untitledSession }}</bdi>
+                  </strong>
+                  <code class="mr-device__session-folder" dir="auto">
+                    {{ row.session.folder || copy.machines.folderUnknown }}
+                  </code>
+                  @if (row.rooms.length > 0) {
+                    <span class="mr-device__session-rooms">
+                      <span class="mr-device__session-rooms-label">{{ copy.machines.roomsServedLabel }}:</span>
+                      @for (rm of row.rooms; track rm.roomId) {
+                        <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
+                      }
+                    </span>
+                  }
+                </span>
+                <span class="mr-device__session-side">
+                  @if (row.activeAtMs !== null) {
+                    <time class="mr-device__session-when" mrTimeAgo [at]="row.activeAtMs"></time>
+                  } @else if (row.session.lastActiveLabel) {
+                    <span class="mr-device__session-when">{{ row.session.lastActiveLabel }}</span>
+                  }
+                  <span class="mr-device__session-cta">
+                    <span>{{ copy.machines.openSession }}</span>
+                    <svg mrIcon name="chevron-right" [size]="14" [stroke]="2.2" />
+                  </span>
+                </span>
+              </button>
+            </li>
+          }
+        </ul>
+      }
+    </section>
+  }
+
+  <details mrDisclosure class="mr-device__details">
+    <summary>
+      <span>{{ copy.machines.details }}</span>
+      <svg mrIcon class="mr-device__details-mark" name="chevron-down" [size]="14" [stroke]="2.2" />
+    </summary>
+    <div class="mr-device__details-body">
+      <dl class="mr-device__facts">
+        <dt>{{ copy.offers.deviceIdLabel }}</dt>
+        <dd><code class="mr-code mr-code--fingerprint">{{ m.record.device }}</code></dd>
+        @if (m.record.platform) {
+          <dt>{{ copy.machines.platformLabel }}</dt>
+          <dd><span class="mr-device__platform">{{ m.record.platform }}</span></dd>
+        }
+      </dl>
+      <div class="mr-device__actions">
+        @if (state() === 'ready') {
+          <button mrButton type="button" variant="secondary" size="compact" [disabled]="busy()" (click)="onRefresh()">
+            {{ copy.machines.refreshMachine }}
+          </button>
+        }
+        <button
+          mrButton
+          class="mr-device__revoke"
+          type="button"
+          variant="secondary"
+          size="compact"
+          [disabled]="busy()"
+          (click)="onRevoke()"
+        >
+          <svg mrIcon name="trash" [size]="14" />
+          <span>{{ copy.machines.revokeMachine }}</span>
+        </button>
+      </div>
+    </div>
+  </details>
 </article>

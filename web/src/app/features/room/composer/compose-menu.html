@@ -10,7 +10,8 @@
   aria-haspopup="menu"
   [attr.aria-expanded]="trigger.expanded()"
   [attr.aria-label]="text().composer.menuTriggerLabel"
-  [attr.title]="text().composer.menuTriggerLabel"
+  [mrTooltip]="text().composer.menuTriggerLabel"
+  mrTooltipAria="none"
   [disabled]="disabled()"
 >
   <svg mrIcon name="plus" [size]="16" />

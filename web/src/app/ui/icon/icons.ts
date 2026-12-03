@@ -19,6 +19,7 @@ export const ICONS = {
   sun: { paths: ['M12 3v2', 'M12 19v2', 'm4.93 4.93 1.41 1.41', 'm17.66 17.66 1.41 1.41', 'M3 12h2', 'M19 12h2', 'm4.93 19.07 1.41-1.41', 'm17.66 6.34 1.41-1.41', 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z'] },
   moon: { paths: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'] },
   globe: { paths: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z'] },
+  settings: { paths: ['M21 5h-7', 'M10 5H3', 'M21 12h-9', 'M8 12H3', 'M21 19h-5', 'M12 19H3', 'M14 3v4', 'M8 10v4', 'M16 17v4'] },
   plus: { paths: ['M12 5v14', 'M5 12h14'] },
   hash: { paths: ['M4 9h16', 'M4 15h16', 'M10 3 8 21', 'M16 3l-2 18'] },
   search: { paths: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'm21 21-4.35-4.35'] },
@@ -52,6 +53,8 @@ export const ICONS = {
   play: { paths: ['m8 5 11 7-11 7z'], mirrored: true },
   stop: { paths: ['M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7z'] },
   share: { paths: ['M12 15V4', 'm7 9 5-5 5 5', 'M5 20h14'] },
+  bell: { paths: ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'] },
+  canvas: { paths: ['M3 3h8v8H3z', 'M13 3h8v5h-8z', 'M13 11h8v10h-8z', 'M3 14h8v7H3z'] },
 } as const satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

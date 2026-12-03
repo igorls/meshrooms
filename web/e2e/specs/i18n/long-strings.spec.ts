@@ -206,7 +206,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         // 6. SidePane: Task Board -> This Work -> Room Details (Members/Shared/Rules/You) -> Decisions
         if (isMobile) {
           await room.actionsMenuTrigger().click();
-          await room.actionsMenu().getByRole('menuitem').nth(4).click();
+          await room.actionsMenu().locator('[value="tasks"]').click();
         } else {
           await room.openTasks();
         }
@@ -222,7 +222,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
 
         if (isMobile) {
           await room.actionsMenuTrigger().click();
-          await room.actionsMenu().getByRole('menuitem').nth(2).click();
+          await room.actionsMenu().locator('[value="work"]').click();
         } else {
           await room.openThisWork();
         }
@@ -247,7 +247,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
 
         if (isMobile) {
           await room.actionsMenuTrigger().click();
-          await room.actionsMenu().getByRole('menuitem').nth(3).click();
+          await room.actionsMenu().locator('[value="decisions"]').click();
         } else {
           await room.openDecisions();
         }
@@ -256,10 +256,10 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await assertControlsNotClipped(page, 'Decisions');
         await decisions.panel().locator('button.mr-btn--close').click();
 
-        // Check SelfCard preferences popover on desktop
+        // Check SelfCard settings dialog on desktop
         if (!isMobile) {
           await shell.preferencesButton().click();
-          await expect(page.locator('.mr-self-card__popover')).toBeVisible();
+          await expect(page.locator('mr-settings-dialog')).toBeVisible();
           await expectNoHorizontalOverflow(page);
           await assertControlsNotClipped(page, 'SelfCard preferences');
           await page.keyboard.press('Escape');

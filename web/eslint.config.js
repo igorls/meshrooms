@@ -223,12 +223,61 @@ export default tseslint.config(
     },
   },
 
-  // The Canvas's renderer: block exists from M0a.
+  // The Canvas's renderer: block exists from M0a (both worker src/render/ and in-app src/app/render/).
   {
-    files: ['src/render/**/*.ts'],
+    files: ['src/render/**/*.ts', 'src/app/render/**/*.ts'],
     extends: [...tseslint.configs.strictTypeChecked],
     plugins: { mr: mrPlugin },
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            '@angular/*',
+            '**/state/**',
+            '**/features/**',
+            '**/ui/**',
+            '**/platform/**',
+            '**/worker/**',
+            '**/data-plane/data-plane*',
+            '**/data-plane/in-thread-data-plane*',
+            '**/data-plane/data-bridge*',
+            '**/data-plane/projection*',
+            '**/data-plane/protocol.model*',
+            '**/data-plane/worker-host*',
+            '**/data-plane/fake-room-vfs*',
+            '@domain/browser/peers',
+            '@domain/browser/relay-client',
+            '@domain/browser/storage',
+            '@domain/browser/background',
+            '@domain/browser/source',
+            '@domain/browser/local-source',
+            '@domain/browser/vfs/engine',
+            ...keyBearing,
+          ],
+        },
+      ],
+      'no-restricted-properties': [
+        'error',
+        { object: 'crypto', property: 'subtle', message: 'The renderer holds no keys' },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[object.name='crypto'][property.name='subtle']",
+          message: 'The renderer holds no keys',
+        },
+        {
+          selector: "MemberExpression[object.type='MemberExpression'][object.property.name='crypto'][property.name='subtle']",
+          message: 'The renderer holds no keys',
+        },
+      ],
+      'mr/no-copy-literal': ['error', { drawCalls: ['fillText', 'strokeText'] }],
+    },
+  },
+  {
+    files: ['src/render/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -245,15 +294,22 @@ export default tseslint.config(
           ],
         },
       ],
-      'no-restricted-properties': [
-        'error',
-        ...['crypto', 'self.crypto', 'globalThis.crypto'].map(object => ({
-          object,
-          property: 'subtle',
-          message: 'The renderer holds no keys',
-        })),
-      ],
-      'mr/no-copy-literal': ['error', { drawCalls: ['fillText', 'strokeText'] }],
+    },
+  },
+  {
+    files: ['src/app/render/**/*.spec.ts'],
+    rules: {
+      '@typescript-eslint/no-non-null-assertion': 'off',
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-floating-promises': 'off',
+      '@typescript-eslint/require-await': 'off',
+      '@typescript-eslint/no-confusing-void-expression': 'off',
+      '@typescript-eslint/no-unnecessary-type-assertion': 'off',
+      '@typescript-eslint/no-unnecessary-condition': 'off',
+      'mr/no-copy-literal': 'off',
     },
   },
 

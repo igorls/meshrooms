@@ -1,8 +1,9 @@
 import { Service, computed, signal } from '@angular/core';
 import { readSidePanel, saveSidePanel } from '@domain/browser/prefs';
 import type { DetailsTab } from '@domain/browser/work-stream';
+import { STORAGE_KEYS } from './storage-names';
 
-export type SidePanelKind = 'none' | 'details' | 'work' | 'tasks' | 'decisions' | 'documents';
+export type SidePanelKind = 'none' | 'details' | 'work' | 'tasks' | 'decisions' | 'documents' | 'canvas';
 
 export interface SelectedWorkRef {
   readonly kind: 'task' | 'decision' | 'message';
@@ -12,6 +13,8 @@ export interface SelectedWorkRef {
 export interface SidePanelState {
   readonly kind: SidePanelKind;
   readonly tab?: DetailsTab;
+  readonly canvasId?: string;
+  readonly restored?: boolean;
   readonly selectedWork?: SelectedWorkRef;
   readonly opener?: string;
 }
@@ -56,6 +59,13 @@ export class SidePanelStore {
 
     const saved = readSidePanel(true);
     if (!saved.panel) {
+      let raw: string | null = null;
+      try { raw = localStorage.getItem(STORAGE_KEYS.sidePanel); } catch { /* ignore */ }
+      if (raw === 'canvas' || raw?.startsWith('canvas:')) {
+        const id = raw.slice(7);
+        this._panel.set(id ? { kind: 'canvas', canvasId: id, restored: true } : { kind: 'canvas', restored: true });
+        return;
+      }
       this._panel.set(DEFAULT_PANEL);
       return;
     }
@@ -102,10 +112,26 @@ export class SidePanelStore {
     saveSidePanel('documents');
   }
 
+  openCanvas(canvasId?: string, opener?: string): void {
+    this._panel.set({ kind: 'canvas', ...(canvasId && { canvasId }), ...(opener && { opener }) });
+    saveSidePanel(canvasId ? `canvas:${canvasId}` : 'canvas');
+  }
+
+  setCanvasId(canvasId: string): void {
+    const cur = this._panel();
+    if (cur.kind !== 'canvas' || cur.canvasId === canvasId) return;
+    this._panel.set({ ...cur, canvasId, restored: false });
+    saveSidePanel(`canvas:${canvasId}`);
+  }
+
   close(): void {
     const opener = this._panel().opener;
     this._panel.set({ kind: 'none', ...(opener ? { opener } : {}) });
     saveSidePanel('none');
+  }
+
+  closeWithoutSaving(): void {
+    this._panel.set(DEFAULT_PANEL);
   }
 
   resetInMemory(): void {

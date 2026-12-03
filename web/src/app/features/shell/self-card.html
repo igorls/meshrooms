@@ -13,46 +13,26 @@
         class="mr-self-card__btn"
         aria-haspopup="dialog"
         [attr.aria-label]="text().shell.connectPhone"
-        [attr.title]="text().shell.connectPhone"
+        [mrTooltip]="text().shell.connectPhone"
+        mrTooltipAria="none"
         (click)="connectPhone.emit()"
       >
         <svg mrIcon name="plus" [size]="16"></svg>
       </button>
     }
     <button
-      #prefsOrigin="cdkOverlayOrigin"
-      cdkOverlayOrigin
       mrButton
       variant="icon"
       type="button"
       class="mr-self-card__btn"
       aria-haspopup="dialog"
-      [attr.aria-expanded]="prefsOpen()"
+      data-settings
       [attr.aria-label]="text().shell.preferences"
-      [attr.title]="text().shell.preferences"
-      (click)="togglePrefs()"
+      [mrTooltip]="text().shell.preferences"
+      mrTooltipAria="none"
+      (click)="settings.emit()"
     >
-      <svg mrIcon name="globe" [size]="16"></svg>
+      <svg mrIcon name="settings" [size]="16"></svg>
     </button>
   </div>
 </div>
-
-<ng-template
-  mrPopover
-  placement="above-start"
-  layer="global"
-  [origin]="prefsOrigin"
-  [open]="prefsOpen()"
-  (dismissed)="closePrefs()"
->
-  <div class="mr-self-card__popover mr-popover-surface mr-stack" role="dialog" [attr.aria-label]="text().shell.preferences">
-    <div class="mr-stack-tight">
-      <span class="mr-eyebrow">{{ text().locale.label }}</span>
-      <mr-locale-picker size="compact" />
-    </div>
-    <div class="mr-stack-tight">
-      <span class="mr-eyebrow">{{ text().theme.label }}</span>
-      <mr-theme-picker size="compact" />
-    </div>
-  </div>
-</ng-template>

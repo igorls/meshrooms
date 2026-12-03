@@ -15,9 +15,13 @@ import { autoFetchFiles, retainedFiles } from './files';
 import type { FileView, SavedMessage } from './peers';
 import type { ReactionChip } from './reactions';
 import { retractedStub, type RetractBody } from './retractions';
+import type { RoleLease, RoleOptIn } from './roles';
+import type { TopicCurationOpBody } from './topic-curation';
+import type { AuditRoomInput, AuditVfsCommitInput } from './audit-trail';
 import { messageKey } from './history-sync';
 import type { RecentRoom } from './background';
 import type { UnreadCount, Waiting } from './unread';
+import type { AttentionDigest } from './attention';
 import type { BrowserDevice, RoomStatus } from './protocol';
 import type { HarnessScan, LocalAgent, LocalAgents, MessageNotificationLevel, RoomAction, RoomEvents, RoomNotifications, RoomSession, RoomSource, SessionListing } from './source';
 import { localRoomVfs } from './local-room-vfs';
@@ -25,12 +29,14 @@ import { localRoomVfs } from './local-room-vfs';
 const TOKEN_KEY = 'meshrooms:local-session';
 const SIGN_IN = 'Open Meshrooms and choose Open your rooms to sign in again. Keep this tab open if you have an unsent draft.';
 /** The page's routes on the local origin; another path is never navigated to. */
-type RoomSummary = { roomId: string; origin: string; title: string | null; state: string; unread: number; mentions: number; waiting?: Waiting[] };
+type RoomSummary = { roomId: string; origin: string; title: string | null; state: string; unread: number; mentions: number; waiting?: Waiting[]; memberId?: string; needs?: unknown };
 type PersonStatus = Omit<RoomStatus, 'devices' | 'signals' | 'iceServers'> & { devices?: (BrowserDevice & { online: boolean })[]; connected: string[]; activity: Record<string, ActivityRecord> };
 type View = {
   roomId: string; origin: string; title: string | null; state: 'joined' | 'waiting' | 'declined' | 'expired' | 'closed' | 'removed' | 'starting'; code?: string; reason?: string;
   memberId: string | null; status: PersonStatus | null; messages: SavedMessage[]; deleted: string[]; more: boolean; taskOps: TaskBody[]; decisionOps: (DecisionBody | VoteBody)[];
-  reactions: ReactionChip[]; retractOps?: RetractBody[]; files: Record<string, { held: boolean; transfer?: FileView['transfer'] }>; read: { id?: string; at: number };
+  reactions: ReactionChip[]; retractOps?: RetractBody[]; topicCurationOps?: TopicCurationOpBody[];
+  topicCurationMembers?: { id: string; role: 'human' | 'agent' }[]; topicCurationFormer?: { id: string; role?: 'human' | 'agent' }[];
+  files: Record<string, { held: boolean; transfer?: FileView['transfer'] }>; read: { id?: string; at: number };
 };
 type LocalEvent = { type: 'message' | 'members' | 'room' | 'vfs'; roomId: string } | { type: 'rooms'; roomIds: string[] };
 export type ApiFailure = Error & { status?: number };
@@ -191,9 +197,29 @@ export class LocalSource implements RoomSource {
   counts() {
     return Object.fromEntries(this.rooms.map(r => [r.roomId, { unread: r.unread, mentions: r.mentions, ...(r.waiting?.length ? { waiting: r.waiting } : {}) } satisfies UnreadCount]));
   }
-  watch(_deviceId: string, _openRoom: string, on: { counts(counts: Record<string, UnreadCount>): void; recent(rooms: RecentRoom[]): void }) {
+  /** What may need the person in each room, as the person device worked it out with the room list. Its check is fetched on first use. */
+  async digests() {
+    const { isDigest } = await import('./attention');
+    const out: Record<string, AttentionDigest> = {};
+    for (const r of this.rooms) {
+      const digest = { memberId: r.memberId, items: r.needs };
+      if (isDigest(digest)) out[r.roomId] = digest;
+    }
+    return out;
+  }
+  watch(_deviceId: string, _openRoom: string, on: { counts(counts: Record<string, UnreadCount>): void; recent(rooms: RecentRoom[]): void; digests?(digests: Record<string, AttentionDigest>): void }) {
     let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, dirtyWhileHidden = false;
-    let lastRecentJson = '', lastCountsJson = '';
+    let lastRecentJson = '', lastCountsJson = '', lastDigestsJson = '';
+    const emitDigests = () => {
+      const onDigests = on.digests;
+      if (!onDigests) return;
+      void this.digests().then(next => {
+        const json = JSON.stringify(next);
+        if (stopped || json === lastDigestsJson) return;
+        lastDigestsJson = json;
+        onDigests(next);
+      }).catch(() => { /* The check could not be fetched: the next change tries again. */ });
+    };
     const emitIfChanged = (rooms: RecentRoom[]) => {
       const nextRecentJson = JSON.stringify(rooms);
       if (nextRecentJson !== lastRecentJson) {
@@ -206,6 +232,7 @@ export class LocalSource implements RoomSource {
         lastCountsJson = nextCountsJson;
         on.counts(nextCounts);
       }
+      emitDigests();
     };
     const refresh = () => {
       clearTimeout(timer);
@@ -220,6 +247,7 @@ export class LocalSource implements RoomSource {
     const initialCounts = this.counts();
     lastCountsJson = JSON.stringify(initialCounts);
     on.counts(initialCounts);
+    emitDigests();
     // Any room's change can change its badge: the list is read again, at most every 300 ms.
     // While hidden, defer non-message/room-list ticks until the tab is visible again.
     const stop = this.subscribe((list, reset) => {
@@ -284,7 +312,7 @@ export class LocalSource implements RoomSource {
 
   open(roomId: string, _deviceId: string, events: RoomEvents) {
     let disposed = false, timer: ReturnType<typeof setTimeout> | undefined, older: SavedMessage[] = [], current: SavedMessage[] = [], more = false;
-    let shown = new Set<string>(), first = true, lastRead: string | undefined, closed = false;
+    let shown = new Set<string>(), first = true, lastRead: string | undefined, closed = false, hadCuration = false;
     const files = new Map<string, FileView>(), wanted = new Set<string>(), base = `/api/local/rooms/${roomId}`;
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
@@ -405,6 +433,24 @@ export class LocalSource implements RoomSource {
         events.decisions(view.decisionOps);
         events.reactions(view.reactions);
         if (view.retractOps) events.retractions?.(view.retractOps);
+        if (events.topicCuration) {
+          const ops = view.topicCurationOps ?? [];
+          if (ops.length > 0) {
+            hadCuration = true;
+            const tc = await import('./topic-curation');
+            const ctx = view.topicCurationMembers
+              ? { members: view.topicCurationMembers, ...(view.topicCurationFormer?.length ? { former: view.topicCurationFormer } : {}) }
+              : tc.curationRoomContextFrom(undefined, {
+                  ...next,
+                  ...(view.topicCurationFormer?.length ? { former: view.topicCurationFormer } : {}),
+                });
+            if (!disposed) events.topicCuration(tc.foldTopicCuration(ops, ctx));
+          } else if (hadCuration) {
+            hadCuration = false;
+            const tc = await import('./topic-curation');
+            if (!disposed) events.topicCuration(tc.EMPTY_TOPIC_CURATION_STATE);
+          }
+        }
         pruneFiles(referencedShas());
         events.files(mergeFiles(view.files));
         events.activity(view.status?.activity ?? {});
@@ -480,6 +526,20 @@ export class LocalSource implements RoomSource {
         await this.changed(`${base}/decision`, { requestId: crypto.randomUUID(), decisionId: decision.id, ...action }); soon();
       },
       vote: async (decision, optionId, comment = '') => { await this.changed(`${base}/decision`, { requestId: crypto.randomUUID(), decisionId: decision.id, action: 'vote', optionId, comment }); soon(); },
+      roleOptIn: async (role, memberId, optedIn) => (await this.command('role-opt-in', roomId, { role, memberId, optedIn }) as { roleOptIn: RoleOptIn }).roleOptIn,
+      roleLease: async (role, opts) => (await this.command('role-lease', roomId, { role, ...(opts?.release ? { release: true } : {}) }) as { roleLease?: RoleLease | null }).roleLease ?? null,
+      assignTopic: async (targetKind, targetId, topicTag, reason) => {
+        await this.changed(`${base}/topic-curation`, { requestId: crypto.randomUUID(), action: 'assign', targetKind, targetId, topicTag, ...(reason !== undefined ? { reason } : {}) });
+        soon();
+      },
+      mergeTopic: async (sourceTopic, targetTopic, reason) => {
+        await this.changed(`${base}/topic-curation`, { requestId: crypto.randomUUID(), action: 'merge', sourceTopic, targetTopic, ...(reason !== undefined ? { reason } : {}) });
+        soon();
+      },
+      undoTopic: async (scope, key, reason) => {
+        await this.changed(`${base}/topic-curation`, { requestId: crypto.randomUUID(), action: 'undo', scope, key, ...(reason !== undefined ? { reason } : {}) });
+        soon();
+      },
       // The person device keeps the room's newest files, as a browser does; what it let go is fetched again on request.
       evicted: () => false,
       requestFile: sha => {
@@ -515,6 +575,31 @@ export class LocalSource implements RoomSource {
       },
       hasOlder: () => more,
       vfs,
+      auditSnapshot: async () => {
+        const snapshot = await this.call<AuditRoomInput>(`${base}/audit`);
+        if (vfs.state().status !== 'ready') return snapshot;
+        try {
+          const docs = await vfs.list({ includeDeleted: true });
+          const vfsCommits: AuditVfsCommitInput[] = [];
+          let vfsHistoryTruncated = false;
+          for (const doc of docs) {
+            const entries = await vfs.history(doc.nodeId, { limit: 200 });
+            if (entries.length >= 200) vfsHistoryTruncated = true;
+            for (const entry of entries) {
+              vfsCommits.push({ ...entry, path: entry.path ?? doc.path, verifiedByEngine: true });
+            }
+          }
+          return vfsCommits.length
+            ? { ...snapshot, vfsCommits, ...(vfsHistoryTruncated ? { vfsHistoryTruncated: true } : {}) }
+            : snapshot;
+        } catch {
+          return snapshot;
+        }
+      },
+      signAudit: async value => {
+        const res = await this.call<{ signature: string }>(`${base}/audit-sign`, { method: 'POST', json: value });
+        return res.signature;
+      },
       stop: cleanup,
     };
     events.ready(session);

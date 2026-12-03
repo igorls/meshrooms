@@ -1,0 +1,12 @@
+<div
+  class="mr-tooltip"
+  [class.is-warm]="warm()"
+  [class.is-leaving]="leaving()"
+  [attr.data-side]="side()"
+  aria-hidden="true"
+>
+  <span class="mr-tooltip__text" dir="auto">{{ text() }}</span>
+  @if (keys()) {
+    <kbd class="mr-tooltip__keys">{{ keys() }}</kbd>
+  }
+</div>

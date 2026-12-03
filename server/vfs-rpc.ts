@@ -27,6 +27,7 @@ import type {
   VfsDeleteResult,
   VfsDiffResult,
   VfsDocSummary,
+  VfsEpochState,
   VfsHistoryEntry,
   VfsPatchResult,
   VfsReadDocResult,
@@ -84,13 +85,40 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 // RPC Request & Reply Types
 // ---------------------------------------------------------------------------
 
-export type VfsQueryOp = 'vfs-list' | 'vfs-read' | 'vfs-history' | 'vfs-diff' | 'vfs-changes' | VfsPageQueryOp;
-export type VfsMutationOp = 'vfs-write' | 'vfs-patch' | 'vfs-revert' | 'vfs-delete' | VfsPageMutationOp;
+export type CanvasQueryOp = 'canvas-list' | 'canvas-read' | 'canvas-history';
+export type CanvasMutationOp =
+  | 'canvas-create'
+  | 'canvas-add'
+  | 'canvas-update'
+  | 'canvas-connect'
+  | 'canvas-group'
+  | 'canvas-layout'
+  | 'canvas-annotate'
+  | 'canvas-delete';
+export const CANVAS_QUERY_OPS: readonly CanvasQueryOp[] = ['canvas-list', 'canvas-read', 'canvas-history'];
+export const CANVAS_MUTATION_OPS: readonly CanvasMutationOp[] = [
+  'canvas-create',
+  'canvas-add',
+  'canvas-update',
+  'canvas-connect',
+  'canvas-group',
+  'canvas-layout',
+  'canvas-annotate',
+  'canvas-delete',
+];
+export const isCanvasRpcOp = (op: unknown): op is CanvasQueryOp | CanvasMutationOp =>
+  (CANVAS_QUERY_OPS as readonly unknown[]).includes(op) || (CANVAS_MUTATION_OPS as readonly unknown[]).includes(op);
+
+export type VfsQueryOp = 'vfs-list' | 'vfs-read' | 'vfs-history' | 'vfs-diff' | 'vfs-changes' | VfsPageQueryOp | CanvasQueryOp;
+export type VfsMutationOp = 'vfs-write' | 'vfs-patch' | 'vfs-revert' | 'vfs-delete' | VfsPageMutationOp | CanvasMutationOp;
 /** The desktop page's ops (see the header): where the documents stand, and one whole document. */
 export type VfsPageQueryOp = 'vfs-state' | 'vfs-doc';
 /** The desktop page's changes, as `upsertDoc`, `deleteDoc` and `restoreDoc` make them in a browser. */
 export type VfsPageMutationOp = 'vfs-upsert' | 'vfs-remove' | 'vfs-restore';
-export const VFS_MUTATION_OPS: readonly VfsMutationOp[] = ['vfs-write', 'vfs-patch', 'vfs-revert', 'vfs-delete', 'vfs-upsert', 'vfs-remove', 'vfs-restore'];
+export const VFS_MUTATION_OPS: readonly VfsMutationOp[] = [
+  'vfs-write', 'vfs-patch', 'vfs-revert', 'vfs-delete', 'vfs-upsert', 'vfs-remove', 'vfs-restore',
+  ...CANVAS_MUTATION_OPS,
+];
 export const isVfsMutationOp = (op: unknown): op is VfsMutationOp => (VFS_MUTATION_OPS as readonly unknown[]).includes(op);
 export type VfsRpcOp = VfsQueryOp | VfsMutationOp;
 export type VfsRpcTargetKind = 'path' | 'nodeId';
@@ -160,6 +188,37 @@ export type VfsDocRpc = {
   rev?: string;
 };
 
+export type CanvasListRpc = {
+  type: 'vfs-query';
+  id: string;
+  op: 'canvas-list';
+  includeArchived?: boolean;
+  limit?: number;
+  cursor?: string;
+};
+
+export type CanvasReadRpc = {
+  type: 'vfs-query';
+  id: string;
+  op: 'canvas-read';
+  canvasId: string;
+  frameId?: string;
+  nearObjectId?: string;
+  kind?: string;
+  limit?: number;
+  cursor?: string;
+  summary?: boolean;
+};
+
+export type CanvasHistoryRpc = {
+  type: 'vfs-query';
+  id: string;
+  op: 'canvas-history';
+  canvasId: string;
+  limit?: number;
+  before?: string;
+};
+
 export type VfsQueryRpc =
   | VfsListRpc
   | VfsReadRpc
@@ -167,7 +226,10 @@ export type VfsQueryRpc =
   | VfsDiffRpc
   | VfsChangesRpc
   | VfsStateRpc
-  | VfsDocRpc;
+  | VfsDocRpc
+  | CanvasListRpc
+  | CanvasReadRpc
+  | CanvasHistoryRpc;
 
 type VfsMutationTiming = {
   createdAt?: number;
@@ -255,6 +317,120 @@ export type VfsRestoreRpc = VfsMutationTiming & {
   replyTo?: string;
 };
 
+export type CanvasCreateRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-create';
+  canvasId?: string;
+  title?: string;
+  replyTo?: string;
+};
+
+export type CanvasAddRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-add';
+  canvasId: string;
+  kind: string;
+  text?: string;
+  title?: string;
+  ref?: string;
+  shape?: string;
+  color?: string;
+  textSize?: string;
+  inFrame?: string;
+  near?: string;
+  side?: 'right' | 'below';
+  at?: [number, number];
+  w?: number;
+  h?: number;
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasUpdateRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-update';
+  canvasId: string;
+  objectId: string;
+  baseRev?: string;
+  text?: string;
+  title?: string;
+  color?: string;
+  textSize?: string;
+  moveTo?: string;
+  at?: [number, number];
+  w?: number;
+  h?: number;
+  locked?: boolean;
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasConnectRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-connect';
+  canvasId: string;
+  fromId: string;
+  toId: string;
+  label?: string;
+  route?: 'straight' | 'elbow';
+  heads?: 'none' | 'end' | 'both';
+  color?: string;
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasGroupRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-group';
+  canvasId: string;
+  objectIds: string[];
+  frameTitle?: string;
+  asGroup?: boolean;
+  color?: string;
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasLayoutRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-layout';
+  canvasId: string;
+  frameId?: string;
+  objectIds?: string[];
+  algorithm: 'layered' | 'tree' | 'grid';
+  direction?: 'down' | 'right';
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasAnnotateRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-annotate';
+  canvasId: string;
+  objectId: string;
+  text: string;
+  color?: string;
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
+export type CanvasDeleteRpc = VfsMutationTiming & {
+  type: 'vfs-mutation';
+  id: string;
+  op: 'canvas-delete';
+  canvasId: string;
+  objectIds: string[];
+  dryRun?: boolean;
+  replyTo?: string;
+};
+
 export type VfsMutationRpc =
   | VfsWriteRpc
   | VfsPatchRpc
@@ -262,7 +438,15 @@ export type VfsMutationRpc =
   | VfsDeleteRpc
   | VfsUpsertRpc
   | VfsRemoveRpc
-  | VfsRestoreRpc;
+  | VfsRestoreRpc
+  | CanvasCreateRpc
+  | CanvasAddRpc
+  | CanvasUpdateRpc
+  | CanvasConnectRpc
+  | CanvasGroupRpc
+  | CanvasLayoutRpc
+  | CanvasAnnotateRpc
+  | CanvasDeleteRpc;
 
 export type VfsRpcRequest = VfsQueryRpc | VfsMutationRpc;
 
@@ -274,7 +458,10 @@ export type VfsQueryRpcInput =
   | (Omit<VfsDiffRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
   | (Omit<VfsChangesRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
   | (Omit<VfsStateRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
-  | (Omit<VfsDocRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string });
+  | (Omit<VfsDocRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
+  | (Omit<CanvasListRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
+  | (Omit<CanvasReadRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string })
+  | (Omit<CanvasHistoryRpc, 'type' | 'id'> & { type?: 'vfs-query'; id?: string });
 
 /** Input shape for `writeVfsRpcMutation` (`type` may be omitted; `id` is required for idempotency). */
 export type VfsMutationRpcInput =
@@ -284,13 +471,27 @@ export type VfsMutationRpcInput =
   | (Omit<VfsDeleteRpc, 'type'> & { type?: 'vfs-mutation' })
   | (Omit<VfsUpsertRpc, 'type'> & { type?: 'vfs-mutation' })
   | (Omit<VfsRemoveRpc, 'type'> & { type?: 'vfs-mutation' })
-  | (Omit<VfsRestoreRpc, 'type'> & { type?: 'vfs-mutation' });
+  | (Omit<VfsRestoreRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasCreateRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasAddRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasUpdateRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasConnectRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasGroupRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasLayoutRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasAnnotateRpc, 'type'> & { type?: 'vfs-mutation' })
+  | (Omit<CanvasDeleteRpc, 'type'> & { type?: 'vfs-mutation' });
+
+export type { VfsEpochState };
 
 export type VfsListReplyData = {
   roomId: string;
   vfsCursor: number;
   docs: VfsDocSummary[];
   activeEpoch: number;
+  /** Additive diagnostic readiness state (`'ready' | 'waiting-for-host' | 'waiting-for-key-grant'`). */
+  epochState?: VfsEpochState;
+  /** Included when an authorized peer/header advertised an epoch newer than `activeEpoch`. */
+  highestObservedEpoch?: number;
 };
 
 export type VfsReadReplyData = {
@@ -390,6 +591,20 @@ export type VfsRpcErrorCode =
 
 export const VFS_DISABLED_MESSAGE =
   'The Room VFS is disabled for this agent (MESHROOMS_VFS=0 or --no-vfs where its bridge runs). Do not retry; tell the person if they need it.';
+
+export const CANVAS_DISABLED_MESSAGE =
+  'Multiplayer Canvas is off for this agent (MESHROOMS_CANVAS=0 or Room VFS off where its bridge runs). Do not retry; tell the person if they need it.';
+
+export function canvasDisabledReply(id: string, op?: VfsRpcOp | string): VfsRpcErrorReply {
+  return {
+    ok: false,
+    id,
+    ...(op !== undefined ? { op } : {}),
+    status: 403,
+    code: 'CANVAS_DISABLED',
+    error: CANVAS_DISABLED_MESSAGE,
+  };
+}
 
 export function vfsDisabledReply(id: string, op?: VfsRpcOp | string): VfsRpcErrorReply {
   return {
@@ -759,6 +974,55 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
           },
         };
       }
+      case 'canvas-list': {
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-query',
+            id: item.id,
+            op: 'canvas-list',
+            ...(item.includeArchived === true ? { includeArchived: true } : {}),
+            ...(typeof item.limit === 'number' && Number.isSafeInteger(item.limit) && item.limit > 0 ? { limit: item.limit } : {}),
+            ...(typeof item.cursor === 'string' && item.cursor.length > 0 && item.cursor.length <= 32 ? { cursor: item.cursor } : {}),
+          },
+        };
+      }
+      case 'canvas-read': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-query',
+            id: item.id,
+            op: 'canvas-read',
+            canvasId: item.canvasId,
+            ...(typeof item.frameId === 'string' && VFS_RPC_UUID_RE.test(item.frameId) ? { frameId: item.frameId } : {}),
+            ...(typeof item.nearObjectId === 'string' && VFS_RPC_UUID_RE.test(item.nearObjectId) ? { nearObjectId: item.nearObjectId } : {}),
+            ...(typeof item.kind === 'string' ? { kind: item.kind } : {}),
+            ...(typeof item.limit === 'number' && Number.isSafeInteger(item.limit) && item.limit > 0 ? { limit: item.limit } : {}),
+            ...(typeof item.cursor === 'string' ? { cursor: item.cursor } : {}),
+            ...(item.summary === true ? { summary: true } : {}),
+          },
+        };
+      }
+      case 'canvas-history': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-query',
+            id: item.id,
+            op: 'canvas-history',
+            canvasId: item.canvasId,
+            ...(typeof item.limit === 'number' && Number.isSafeInteger(item.limit) && item.limit > 0 ? { limit: item.limit } : {}),
+            ...(typeof item.before === 'string' ? { before: item.before } : {}),
+          },
+        };
+      }
       default:
         return { ok: false, id: item.id, op, error: `Unknown VFS query op "${String(item.op)}"` };
     }
@@ -939,6 +1203,221 @@ export function parseVfsOutboxItem(item: unknown): ParseVfsRpcResult {
             op: item.op,
             nodeIdOrPath: item.nodeIdOrPath as string,
             ...(item.summary !== undefined ? { summary: item.summary as string } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-create': {
+        if (item.canvasId !== undefined && (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId))) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-create',
+            ...(typeof item.canvasId === 'string' ? { canvasId: item.canvasId } : {}),
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-add': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (typeof item.kind !== 'string' || item.kind.length === 0) {
+          return { ok: false, id: item.id, op: item.op, error: 'kind must be a non-empty string' };
+        }
+        const rawAt = Array.isArray(item.at) && item.at.length === 2
+          && typeof item.at[0] === 'number' && typeof item.at[1] === 'number'
+          ? [item.at[0], item.at[1]] as [number, number]
+          : undefined;
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-add',
+            canvasId: item.canvasId,
+            kind: item.kind,
+            ...(typeof item.text === 'string' ? { text: item.text } : {}),
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(typeof item.ref === 'string' ? { ref: item.ref } : {}),
+            ...(typeof item.shape === 'string' ? { shape: item.shape } : {}),
+            ...(typeof item.color === 'string' ? { color: item.color } : {}),
+            ...(typeof item.textSize === 'string' ? { textSize: item.textSize } : {}),
+            ...(typeof item.inFrame === 'string' && VFS_RPC_UUID_RE.test(item.inFrame) ? { inFrame: item.inFrame } : {}),
+            ...(typeof item.near === 'string' && VFS_RPC_UUID_RE.test(item.near) ? { near: item.near } : {}),
+            ...(item.side === 'right' || item.side === 'below' ? { side: item.side } : {}),
+            ...(rawAt ? { at: rawAt } : {}),
+            ...(typeof item.w === 'number' ? { w: item.w } : {}),
+            ...(typeof item.h === 'number' ? { h: item.h } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-update': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (typeof item.objectId !== 'string' || !VFS_RPC_UUID_RE.test(item.objectId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'objectId must be a lowercase UUID' };
+        }
+        const rawAt = Array.isArray(item.at) && item.at.length === 2
+          && typeof item.at[0] === 'number' && typeof item.at[1] === 'number'
+          ? [item.at[0], item.at[1]] as [number, number]
+          : undefined;
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-update',
+            canvasId: item.canvasId,
+            objectId: item.objectId,
+            ...(typeof item.baseRev === 'string' ? { baseRev: item.baseRev } : {}),
+            ...(typeof item.text === 'string' ? { text: item.text } : {}),
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(typeof item.color === 'string' ? { color: item.color } : {}),
+            ...(typeof item.textSize === 'string' ? { textSize: item.textSize } : {}),
+            ...(typeof item.moveTo === 'string' && VFS_RPC_UUID_RE.test(item.moveTo) ? { moveTo: item.moveTo } : {}),
+            ...(rawAt ? { at: rawAt } : {}),
+            ...(typeof item.w === 'number' ? { w: item.w } : {}),
+            ...(typeof item.h === 'number' ? { h: item.h } : {}),
+            ...(typeof item.locked === 'boolean' ? { locked: item.locked } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-connect': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (typeof item.fromId !== 'string' || !VFS_RPC_UUID_RE.test(item.fromId)
+          || typeof item.toId !== 'string' || !VFS_RPC_UUID_RE.test(item.toId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'fromId and toId must be lowercase UUIDs' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-connect',
+            canvasId: item.canvasId,
+            fromId: item.fromId,
+            toId: item.toId,
+            ...(typeof item.label === 'string' ? { label: item.label } : {}),
+            ...(item.route === 'straight' || item.route === 'elbow' ? { route: item.route } : {}),
+            ...(item.heads === 'none' || item.heads === 'end' || item.heads === 'both' ? { heads: item.heads } : {}),
+            ...(typeof item.color === 'string' ? { color: item.color } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-group': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (!Array.isArray(item.objectIds) || item.objectIds.length === 0
+          || item.objectIds.some(o => typeof o !== 'string' || !VFS_RPC_UUID_RE.test(o))) {
+          return { ok: false, id: item.id, op: item.op, error: 'objectIds must be a non-empty array of lowercase UUIDs' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-group',
+            canvasId: item.canvasId,
+            objectIds: item.objectIds as string[],
+            ...(typeof item.frameTitle === 'string' ? { frameTitle: item.frameTitle } : {}),
+            ...(item.asGroup === true ? { asGroup: true } : {}),
+            ...(typeof item.color === 'string' ? { color: item.color } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-layout': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (item.algorithm !== 'layered' && item.algorithm !== 'tree' && item.algorithm !== 'grid') {
+          return { ok: false, id: item.id, op: item.op, error: 'algorithm must be layered, tree, or grid' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-layout',
+            canvasId: item.canvasId,
+            algorithm: item.algorithm,
+            ...(typeof item.frameId === 'string' && VFS_RPC_UUID_RE.test(item.frameId) ? { frameId: item.frameId } : {}),
+            ...(Array.isArray(item.objectIds) && item.objectIds.every(o => typeof o === 'string' && VFS_RPC_UUID_RE.test(o))
+              ? { objectIds: item.objectIds as string[] }
+              : {}),
+            ...(item.direction === 'down' || item.direction === 'right' ? { direction: item.direction } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-annotate': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (typeof item.objectId !== 'string' || !VFS_RPC_UUID_RE.test(item.objectId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'objectId must be a lowercase UUID' };
+        }
+        if (typeof item.text !== 'string' || item.text.length === 0) {
+          return { ok: false, id: item.id, op: item.op, error: 'text must be a non-empty string' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-annotate',
+            canvasId: item.canvasId,
+            objectId: item.objectId,
+            text: item.text,
+            ...(typeof item.color === 'string' ? { color: item.color } : {}),
+            ...(item.dryRun === true ? { dryRun: true } : {}),
+            ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
+            ...timing,
+          },
+        };
+      }
+      case 'canvas-delete': {
+        if (typeof item.canvasId !== 'string' || !VFS_RPC_UUID_RE.test(item.canvasId)) {
+          return { ok: false, id: item.id, op: item.op, error: 'canvasId must be a lowercase UUID' };
+        }
+        if (!Array.isArray(item.objectIds) || item.objectIds.length === 0
+          || item.objectIds.some(o => typeof o !== 'string' || !VFS_RPC_UUID_RE.test(o))) {
+          return { ok: false, id: item.id, op: item.op, error: 'objectIds must be a non-empty array of lowercase UUIDs' };
+        }
+        return {
+          ok: true,
+          request: {
+            type: 'vfs-mutation',
+            id: item.id,
+            op: 'canvas-delete',
+            canvasId: item.canvasId,
+            objectIds: item.objectIds as string[],
+            ...(item.dryRun === true ? { dryRun: true } : {}),
             ...(item.replyTo !== undefined ? { replyTo: item.replyTo as string } : {}),
             ...timing,
           },

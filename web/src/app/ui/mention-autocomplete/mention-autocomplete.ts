@@ -25,9 +25,9 @@ interface MentionState {
   host: {
     role: 'combobox',
     'aria-autocomplete': 'list',
-    '[attr.aria-expanded]': 'open()',
-    '[attr.aria-controls]': 'open() ? listId() : null',
-    '[attr.aria-activedescendant]': 'activeOptionId()',
+    '[attr.aria-expanded]': 'open() || externalExpanded()',
+    '[attr.aria-controls]': 'open() ? listId() : externalControls()',
+    '[attr.aria-activedescendant]': 'open() ? activeOptionId() : externalActiveDescendant()',
     '(input)': 'onInput()',
     '(click)': 'onSelect()',
     '(keyup)': 'onSelect()',
@@ -43,6 +43,9 @@ export class MentionAutocomplete {
   readonly options = input.required<readonly MentionOption[]>();
   readonly listId = input<string>('mention-list');
   readonly disabled = input<boolean>(false);
+  readonly externalExpanded = input<boolean>(false);
+  readonly externalControls = input<string | null>(null);
+  readonly externalActiveDescendant = input<string | null>(null);
 
   readonly chose = output<MentionOption>();
   readonly draftChange = output<string>();

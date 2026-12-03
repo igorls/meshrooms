@@ -26,7 +26,8 @@ test('backs up a live WAL admission database into a verified standalone copy', (
     expect(checked.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
     expect(checked.counts).toEqual({
       rooms: 1, receipts: 0, avatars: 0, room_activity: 0, closed_rooms: 0, service_state: 1, creation_invites: 0, beta_admissions: 0,
-      room_devices: 0, retired_devices: 0, beta_revocations: 0, room_rosters: 0,
+      room_devices: 0, retired_devices: 0, beta_revocations: 0, room_rosters: 0, room_audit_log: 0, room_audit_anchors: 0,
+      room_owners: 0, billing_statements: 0, billing_people: 0,
     });
     expect(readdirSync(out).filter(name => name.endsWith('.partial'))).toEqual([]);
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -72,6 +73,14 @@ test('refuses a file that is not a healthy admission database', () => {
     edit2.exec('DROP TABLE room_devices');
     edit2.close();
     expect(() => verify(missingRoomDevices)).toThrow(/no room_devices table/);
+    // A backup with only half of the optional room audit table pair is refused.
+    const missingAuditAnchors = join(dir, 'missing-audit-anchors.sqlite');
+    const lobby3 = new BrowserLobby(missingAuditAnchors, { origin: 'http://127.0.0.1:4320' });
+    lobby3.close();
+    const edit3 = new Database(missingAuditAnchors);
+    edit3.exec('DROP TABLE room_audit_anchors');
+    edit3.close();
+    expect(() => verify(missingAuditAnchors)).toThrow(/room_audit_log without room_audit_anchors/);
     // Pre-migration v0 backups (all base tables, user_version=0) still pass pre-deploy backup verification.
     const legacyV0 = join(dir, 'legacy-v0.sqlite');
     const v0 = new Database(legacyV0);

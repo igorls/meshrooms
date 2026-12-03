@@ -169,7 +169,15 @@ export class TimelineStore {
         case 'patch': {
           const sig = this.rows.get(op.key);
           if (sig) {
-            sig.set({ ...sig(), ...op.fields } as TimelineRowView);
+            const merged: Record<string, unknown> = { ...sig() };
+            for (const [k, v] of Object.entries(op.fields as Record<string, unknown>)) {
+              if (v === undefined) {
+                Reflect.deleteProperty(merged, k);
+              } else {
+                merged[k] = v;
+              }
+            }
+            sig.set(merged as TimelineRowView);
             if (op.key === 'unread-divider') unreadTouched = true;
           }
           break;

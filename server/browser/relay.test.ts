@@ -29,7 +29,9 @@ import {
 } from '../../src/browser/relay-crypto';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
+import { serviceWebsocket } from './sockets';
 import {
+  INBOX_MAX_FRAMES_PER_SENDER,
   INBOX_TTL_MS,
   RELAY_RATE_FRAMES_PER_MIN,
   RelayService,
@@ -725,7 +727,7 @@ test('Bounded ciphertext inbox: non-wakeable gets no inbox, wakeable 500-frame /
     await relay.handleHttp('/api/relay/v1/poll', await guest.signed('relay-poll', room, { session: guest.session, ackCursor: guestDrain.cursor }));
     expect(relay.inboxStats(room, guest.id).count).toBe(0);
 
-    // 4. 500-frame cap on wakeable agent: send 505 frames -> oldest 5 evicted, newest 500 retained.
+    // 4. 500-frame cap on wakeable agent in an uncontested 1:1 room: sole sender sending 505 frames keeps its newest 500.
     const sentIds: string[] = [];
     for (let i = 0; i < 505; i++) {
       const e = await encryptRelayEnvelope({ idx: i }, {
@@ -1413,6 +1415,429 @@ test('PB-09: HTTPS relay /send accepts 25-envelope batches under RELAY_MAX_SEND_
     const overBatch = Array.from({ length: RELAY_MAX_SEND_BATCH + 1 }, () => ({}));
     const badRes = await post('/api/relay/v1/send', await host.signed('relay-send', room, { session: hostOpen.session, envelopes: overBatch }));
     expect(badRes.status).toBe(400);
+  } finally {
+    relay.close();
+    lobby.close();
+  }
+});
+
+test('PR #140 Finding #8: per-sender fair eviction protects quiet senders (even against wake-stamped floods), preserves 1:1 capacity, and restricts wakeable to agents', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const now = Date.now();
+  const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
+  const wakeHooks: number[] = [];
+  const wakeConnector = new WakeConnector({ allowLoopbackHttp: true, now: () => now, fetch: async () => { wakeHooks.push(1); return new Response('ok', { status: 200 }); } });
+  const { room, host, guest, agent, hostEntry, agentEntry } = await setupRoom(lobby, origin, () => now);
+
+  // Pre-existing legacy human wakeable flag + webhook registration must be pruned on RelayService startup.
+  lobby.setDeviceWakeable(room, host.id, true);
+  wakeConnector.register(room, host.id, 'http://127.0.0.1:9999/legacy-human-wake', 'tok');
+
+  const relay = new RelayService({
+    lobby,
+    wakeConnector,
+    now: () => now,
+    rateFramesPerMin: 2000,
+    rateBytesPerMin: 64 * 1024 * 1024,
+  });
+  try {
+    expect(lobby.isWakeableDevice(room, host.id)).toBe(false);
+
+    // Even if a human device's wakeable flag is forced later, delivery ignores it (0 frames held, 0 wakes fired).
+    lobby.setDeviceWakeable(room, host.id, true);
+    wakeConnector.register(room, host.id, 'http://127.0.0.1:9999/forced-human-wake', 'tok');
+    const toHuman = await encryptRelayEnvelope({ to: 'human' }, {
+      room, from: guest.id, id: crypto.randomUUID(), seq: 1, rosterVersion: 1, lane: 'primary', recipients: [hostEntry], hold: true, wake: [host.id],
+      sign: guest.sign,
+    });
+    await relay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: crypto.randomUUID(), envelopes: [toHuman] }));
+    await new Promise(r => setTimeout(r, 15));
+    expect(relay.inboxStats(room, host.id).count).toBe(0);
+    expect(wakeHooks).toHaveLength(0);
+    lobby.setDeviceWakeable(room, host.id, false);
+    wakeConnector.unregister(room, host.id);
+
+    // 1. Human devices cannot register a wake URL to self-promote to wakeable (403 agent-required).
+    let humanErr: unknown;
+    try {
+      await relay.handleHttp('/api/relay/v1/wake-register', await host.signed('relay-wake-register', room, { url: 'http://127.0.0.1:9999/wake', key: 'tok' }));
+    } catch (err) {
+      humanErr = err;
+    }
+    expect((humanErr as { status?: number; code?: string })?.status).toBe(403);
+    expect((humanErr as { status?: number; code?: string })?.code).toBe('agent-required');
+    expect(lobby.isWakeableDevice(room, host.id)).toBe(false);
+
+    // Admitted agent device succeeds.
+    await relay.handleHttp('/api/relay/v1/wake-register', await agent.signed('relay-wake-register', room, { url: 'http://127.0.0.1:9999/wake', key: 'tok' }));
+    expect(lobby.isWakeableDevice(room, agent.id)).toBe(true);
+
+    // 2. Uncontested 1:1 room: sole sender keeps all 200 held frames (no artificial 125-frame cut when inbox has room).
+    const soloSess = crypto.randomUUID();
+    for (let i = 1; i <= 200; i++) {
+      const env = await encryptRelayEnvelope({ solo: i }, {
+        room, from: host.id, id: crypto.randomUUID(), seq: i, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+        sign: host.sign,
+      });
+      await relay.handleHttp('/api/relay/v1/send', await host.signed('relay-send', room, { session: soloSess, envelopes: [env] }));
+    }
+    expect(relay.inboxStats(room, agent.id).count).toBe(200);
+    const soloDrain = (await relay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session }))) as { frames: { cursor: number; envelope: RelayEnvelope }[]; cursor: number };
+    await relay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session, ackCursor: soloDrain.cursor }));
+
+    // 3. Under contention at device cap: quiet sender (`guest`) sends 2 unaddressed frames; noisy sender (`host`) floods 530 addressed (wake-stamped) frames.
+    const guestSess = crypto.randomUUID();
+    const guestIds: string[] = [];
+    for (let i = 1; i <= 2; i++) {
+      const env = await encryptRelayEnvelope({ from: 'guest', n: i }, {
+        room, from: guest.id, id: crypto.randomUUID(), seq: i, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+        sign: guest.sign,
+      });
+      guestIds.push(env.id);
+      await relay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: guestSess, envelopes: [env] }));
+    }
+
+    const hostSess = crypto.randomUUID();
+    for (let i = 1; i <= 530; i++) {
+      const env = await encryptRelayEnvelope({ from: 'host', n: i }, {
+        room, from: host.id, id: crypto.randomUUID(), seq: i, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true, wake: [agent.id],
+        sign: host.sign,
+      });
+      await relay.handleHttp('/api/relay/v1/send', await host.signed('relay-send', room, { session: hostSess, envelopes: [env] }));
+    }
+
+    // Inbox caps at 500, host self-evicts past its share, and BOTH of guest's unaddressed frames survive!
+    expect(relay.inboxStats(room, agent.id).count).toBe(500);
+    const polled = (await relay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session }))) as { frames: { envelope: RelayEnvelope }[] };
+    const receivedIds = new Set(polled.frames.map(f => f.envelope.id));
+    expect(receivedIds.has(guestIds[0])).toBe(true);
+    expect(receivedIds.has(guestIds[1])).toBe(true);
+
+    // 4. Heaviest-sender-first beats sender-asserted `wake`: guest has 1 unaddressed frame, host has 5 addressed frames (cap 6), guest sends 2nd unaddressed frame -> host loses 1, guest keeps both!
+    const fairRelay = new RelayService({
+      lobby,
+      wakeConnector,
+      now: () => now,
+      inboxMaxFrames: 6,
+      inboxMaxFramesPerSender: 5,
+    });
+    try {
+      const sGuest = crypto.randomUUID();
+      const sHost = crypto.randomUUID();
+      const g1 = await encryptRelayEnvelope({ quiet: true }, {
+        room, from: guest.id, id: crypto.randomUUID(), seq: 1, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+        sign: guest.sign,
+      });
+      await fairRelay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: sGuest, envelopes: [g1] }));
+      for (let i = 1; i <= 5; i++) {
+        const h = await encryptRelayEnvelope({ loud: i }, {
+          room, from: host.id, id: crypto.randomUUID(), seq: i, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true, wake: [agent.id],
+          sign: host.sign,
+        });
+        await fairRelay.handleHttp('/api/relay/v1/send', await host.signed('relay-send', room, { session: sHost, envelopes: [h] }));
+      }
+      const g2 = await encryptRelayEnvelope({ quiet: 2 }, {
+        room, from: guest.id, id: crypto.randomUUID(), seq: 2, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+        sign: guest.sign,
+      });
+      await fairRelay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: sGuest, envelopes: [g2] }));
+
+      const drained = (await fairRelay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session }))) as { frames: { envelope: RelayEnvelope }[] };
+      expect(drained.frames).toHaveLength(6);
+      const ids = drained.frames.map(f => f.envelope.id);
+      expect(ids).toContain(g1.id);
+      expect(ids).toContain(g2.id);
+    } finally {
+      fairRelay.close();
+    }
+    void INBOX_MAX_FRAMES_PER_SENDER;
+  } finally {
+    relay.close();
+    wakeConnector.close();
+    lobby.close();
+  }
+});
+
+test('PR #140 Finding #11a: relay dedupe and inbox uniqueness are scoped by (room, sender, envelope id), including legacy DB migration', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const wakeConnector = new WakeConnector({ allowLoopbackHttp: true });
+  const relay = new RelayService({ lobby, wakeConnector });
+  try {
+    const { room, host, guest, agent, agentEntry } = await setupRoom(lobby, origin);
+    await relay.handleHttp('/api/relay/v1/wake-register', await agent.signed('relay-wake-register', room, { url: 'http://127.0.0.1:9999/wake', key: 'tok' }));
+
+    const sharedId = 'shared-frame-id-42';
+    const hostEnv = await encryptRelayEnvelope({ who: 'host' }, {
+      room, from: host.id, id: sharedId, seq: 1, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+      sign: host.sign,
+    });
+    const guestEnv = await encryptRelayEnvelope({ who: 'guest' }, {
+      room, from: guest.id, id: sharedId, seq: 1, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+      sign: guest.sign,
+    });
+
+    const hostRes = (await relay.handleHttp('/api/relay/v1/send', await host.signed('relay-send', room, { session: host.session, envelopes: [hostEnv] }))) as { accepted: string[]; rejected: { id: string; reason: string }[] };
+    expect(hostRes.accepted).toEqual([sharedId]);
+
+    // Different sender reusing the same envelope id must NOT collide with host's dedupe entry or inbox row!
+    const guestRes = (await relay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: guest.session, envelopes: [guestEnv] }))) as { accepted: string[]; rejected: { id: string; reason: string }[] };
+    expect(guestRes.accepted).toEqual([sharedId]);
+
+    // Same sender resending the same id IS still rejected as duplicate.
+    const hostDup = (await relay.handleHttp('/api/relay/v1/send', await host.signed('relay-send', room, { session: host.session, envelopes: [hostEnv] }))) as { accepted: string[]; rejected: { id: string; reason: string }[] };
+    expect(hostDup.rejected).toEqual([{ id: sharedId, reason: 'duplicate' }]);
+
+    // Both frames were stored and delivered to the agent.
+    expect(relay.inboxStats(room, agent.id).count).toBe(2);
+    const polled = (await relay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session }))) as { frames: { envelope: RelayEnvelope }[] };
+    expect(polled.frames.map(f => f.envelope.from).sort()).toEqual([host.id, guest.id].sort());
+
+    // Legacy relay.sqlite with UNIQUE(room_id, recipient_id, frame_id) migrates cleanly and preserves rows.
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'mr-relay-mig-'));
+    try {
+      const dbPath = join(dir, 'relay.sqlite');
+      const legacy = new Database(dbPath, { create: true });
+      legacy.exec(`
+        CREATE TABLE relay_inbox (
+          cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+          room_id TEXT NOT NULL,
+          recipient_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          frame_id TEXT NOT NULL,
+          envelope_json TEXT NOT NULL,
+          bytes INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          addressed INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(room_id, recipient_id, frame_id)
+        );
+      `);
+      // Insert 10 rows then ack/delete rows 2..10 so sqlite_sequence.seq (10) is well above max surviving cursor (1).
+      for (let i = 1; i <= 10; i++) {
+        legacy.query('INSERT INTO relay_inbox (room_id, recipient_id, sender_id, frame_id, envelope_json, bytes, created_at, expires_at, addressed) VALUES (?,?,?,?,?,?,?,?,?)')
+          .run(room, agent.id, host.id, i === 1 ? 'legacy-shared' : `acked-${i}`, JSON.stringify(hostEnv), 100, Date.now(), Date.now() + INBOX_TTL_MS, i === 1 ? 1 : 0);
+      }
+      legacy.query('DELETE FROM relay_inbox WHERE cursor > 1').run();
+      legacy.close();
+
+      const migrated = new RelayService({ lobby, wakeConnector, dbPath });
+      try {
+        expect(migrated.inboxStats(room, agent.id).count).toBe(1);
+        const guestLegacy = await encryptRelayEnvelope({ who: 'guest-migrated' }, {
+          room, from: guest.id, id: 'legacy-shared', seq: 1, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true,
+          sign: guest.sign,
+        });
+        const res = (await migrated.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session: crypto.randomUUID(), envelopes: [guestLegacy] }))) as { accepted: string[] };
+        expect(res.accepted).toEqual(['legacy-shared']);
+        expect(migrated.inboxStats(room, agent.id).count).toBe(2);
+
+        // First new cursor after migration MUST be strictly above old sqlite_sequence.seq (10), so a client resuming at after=10 sees it and ackCursor=10 does not delete it!
+        const resumed = (await migrated.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: crypto.randomUUID(), after: 10, ackCursor: 10 }))) as { frames: { cursor: number; envelope: RelayEnvelope }[] };
+        expect(resumed.frames).toHaveLength(1);
+        expect(resumed.frames[0].envelope.id).toBe('legacy-shared');
+        expect(resumed.frames[0].envelope.from).toBe(guest.id);
+        expect(resumed.frames[0].cursor).toBeGreaterThan(10);
+      } finally {
+        migrated.close();
+      }
+
+      // Verify indexes, addressed flag preservation, sqlite_sequence, and idempotent second start.
+      const again = new RelayService({ lobby, wakeConnector, dbPath });
+      again.close();
+      const checkDb = new Database(dbPath, { readonly: true });
+      try {
+        const indexes = (checkDb.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'relay_inbox'").all() as { name: string }[]).map(r => r.name);
+        expect(indexes).toEqual(expect.arrayContaining(['relay_inbox_expires', 'relay_inbox_recipient', 'relay_inbox_room', 'relay_inbox_sender']));
+        const seqRow = checkDb.query("SELECT seq FROM sqlite_sequence WHERE name = 'relay_inbox'").get() as { seq: number };
+        expect(seqRow.seq).toBeGreaterThanOrEqual(11);
+      } finally {
+        checkDb.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    relay.close();
+    wakeConnector.close();
+    lobby.close();
+  }
+});
+
+test('PR #140 Finding #11b & #11c: held long-poll frames persist until ackCursor, and relay-poll rejects replayed command IDs', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const wakeConnector = new WakeConnector({ allowLoopbackHttp: true });
+  const relay = new RelayService({ lobby, wakeConnector });
+  const handler = browserHandler(lobby, origin, '.', { relay });
+  const post = (path: string, body: unknown) => handler(new Request(`${origin}${path}`, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }));
+
+  try {
+    const { room, host, agent, agentEntry } = await setupRoom(lobby, origin);
+    await post('/api/relay/v1/wake-register', await agent.signed('relay-wake-register', room, { url: 'http://127.0.0.1:9999/wake', key: 'tok' }));
+    const hostOpen = await (await post('/api/relay/v1/open', await host.signed('relay-open', room, { session: host.session }))).json() as { session: string };
+    const agentOpen = await (await post('/api/relay/v1/open', await agent.signed('relay-open', room, { session: agent.session }))).json() as { session: string };
+
+    // #11c: Replaying the exact same signed relay-poll command returns 409 duplicate-request.
+    const pollCmd = await agent.signed('relay-poll', room, { session: agentOpen.session, waitSeconds: 0 });
+    expect((await post('/api/relay/v1/poll', pollCmd)).status).toBe(200);
+    const replayRes = await post('/api/relay/v1/poll', pollCmd);
+    expect(replayRes.status).toBe(409);
+
+    // #11b: Start a waiting long-poll for wakeable agent, then send a hold: true frame.
+    const waitPoll = post('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agentOpen.session, after: 0, waitSeconds: 5 }));
+    await new Promise(r => setTimeout(r, 15));
+
+    const heldEnv = await encryptRelayEnvelope({ durable: true }, {
+      room, from: host.id, id: crypto.randomUUID(), seq: 1, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true, wake: [agent.id],
+      sign: host.sign,
+    });
+    expect((await post('/api/relay/v1/send', await host.signed('relay-send', room, { session: hostOpen.session, envelopes: [heldEnv] }))).status).toBe(200);
+
+    const firstDelivery = await (await waitPoll).json() as { frames: { cursor: number; envelope: RelayEnvelope }[]; cursor: number };
+    expect(firstDelivery.frames).toHaveLength(1);
+    expect(firstDelivery.frames[0].envelope.id).toBe(heldEnv.id);
+    expect(firstDelivery.frames[0].cursor).toBeGreaterThan(0);
+
+    // Frame MUST still be persisted in relay_inbox until ackCursor is received (survives client crash).
+    expect(relay.inboxStats(room, agent.id).count).toBe(1);
+
+    // Simulated client reconnect without acking still retrieves the unacked frame.
+    const redelivery = await (await post('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: crypto.randomUUID(), after: 0, waitSeconds: 0 }))).json() as { frames: { cursor: number; envelope: RelayEnvelope }[] };
+    expect(redelivery.frames).toHaveLength(1);
+    expect(redelivery.frames[0].envelope.id).toBe(heldEnv.id);
+    expect(redelivery.frames[0].cursor).toBe(firstDelivery.frames[0].cursor);
+
+    // Only after explicit ackCursor is the inbox row removed.
+    expect((await post('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agentOpen.session, after: firstDelivery.cursor, ackCursor: firstDelivery.cursor, waitSeconds: 0 }))).status).toBe(200);
+    expect(relay.inboxStats(room, agent.id).count).toBe(0);
+  } finally {
+    relay.close();
+    wakeConnector.close();
+    lobby.close();
+  }
+});
+
+test('PR #140 Finding #11d: WSS upgrade enforces Origin / Sec-Fetch-Site headers and binds relay-open command.origin to socket origin', async () => {
+  const origin = 'https://meshrooms.ai';
+  const alias = 'https://meshrooms.wormdb.dev';
+  const lobby = new BrowserLobby(':memory:', { origin, aliases: [alias], relayEnabled: true });
+  const relay = new RelayService({ lobby });
+  const handler = browserHandler(lobby, [origin, alias], '.', { relay });
+  let upgradedCount = 0;
+  let lastSocketData: unknown;
+  const fakeUpgrade = (_req: Request, data: unknown) => { upgradedCount++; lastSocketData = data; return true; };
+
+  try {
+    // 1. Cross-origin Origin header rejected (403).
+    const crossOrigin = await handler(new Request(`${origin}/api/relay/v1`, {
+      headers: { Host: 'meshrooms.ai', Upgrade: 'websocket', Origin: 'https://evil.example' },
+    }), '127.0.0.1', fakeUpgrade);
+    expect(crossOrigin.status).toBe(403);
+    expect(upgradedCount).toBe(0);
+
+    // 2. Empty Origin header rejected (403 — no falsy-string bypass).
+    const emptyOrigin = await handler(new Request(`${origin}/api/relay/v1`, {
+      headers: { Host: 'meshrooms.ai', Upgrade: 'websocket', Origin: '' },
+    }), '127.0.0.1', fakeUpgrade);
+    expect(emptyOrigin.status).toBe(403);
+    expect(upgradedCount).toBe(0);
+
+    // 3. Cross-site and same-site Sec-Fetch-Site headers (without Origin) are rejected (403).
+    for (const site of ['cross-site', 'same-site']) {
+      const refusedSite = await handler(new Request(`${origin}/api/relay/v1`, {
+        headers: { Host: 'meshrooms.ai', Upgrade: 'websocket', 'Sec-Fetch-Site': site },
+      }), '127.0.0.1', fakeUpgrade);
+      expect(refusedSite.status).toBe(403);
+    }
+    expect(upgradedCount).toBe(0);
+
+    // 4. Same-origin browser upgrade succeeds and binds socket data to `origin`.
+    await handler(new Request(`${origin}/api/relay/v1`, {
+      headers: { Host: 'meshrooms.ai', Upgrade: 'websocket', Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+    }), '127.0.0.1', fakeUpgrade);
+    expect(upgradedCount).toBe(1);
+    expect((lastSocketData as { origin?: string }).origin).toBe(origin);
+
+    // 5. End-to-end WSS authentication through browserHandler for a non-browser bridge (no Origin, no Sec-Fetch-Site).
+    const probeServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('') });
+    const e2ePort = probeServer.port!;
+    probeServer.stop(true);
+    const e2eOrigin = `http://127.0.0.1:${e2ePort}`;
+    const e2eLobby = new BrowserLobby(':memory:', { origin: e2eOrigin, relayEnabled: true });
+    const e2eRelay = new RelayService({ lobby: e2eLobby });
+    const e2eHandler = browserHandler(e2eLobby, e2eOrigin, '.', { relay: e2eRelay });
+    const e2eServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: e2ePort,
+      fetch: (req, srv) => e2eHandler(req, '127.0.0.1', (r, data) => srv.upgrade(r, { data })),
+      websocket: serviceWebsocket(e2eRelay),
+    });
+    try {
+      const e2eRoom = await setupRoom(e2eLobby, e2eOrigin);
+      const ws = new WebSocket(`ws://127.0.0.1:${e2ePort}/api/relay/v1`);
+      const msgs: Record<string, unknown>[] = [];
+      await new Promise<void>((resolve, reject) => {
+        ws.onerror = () => reject(new Error('ws error'));
+        ws.onmessage = async ev => {
+          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          msgs.push(msg);
+          if (msg.t === 'challenge') {
+            ws.send(JSON.stringify({ t: 'auth', signed: await e2eRoom.agent.signed('relay-open', e2eRoom.room, { nonce: msg.nonce, session: e2eRoom.agent.session }) }));
+          } else if (msg.t === 'ready' || msg.t === 'error') {
+            resolve();
+          }
+        };
+      });
+      ws.close();
+      expect(msgs.at(-1)?.t).toBe('ready');
+    } finally {
+      e2eServer.stop(true);
+      e2eRelay.close();
+      e2eLobby.close();
+    }
+
+    // 6. Live WSS auth rejects a relay-open command signed for a different origin than the socket's upgrade origin.
+    const { room, host } = await setupRoom(lobby, origin);
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (req, srv) => {
+        // Pretend this listener is serving `alias` while host signs for `origin`.
+        const data = relay.createSocketData('127.0.0.1', alias);
+        return srv.upgrade(req, { data }) ? undefined : new Response('upgrade required', { status: 426 });
+      },
+      websocket: relay.websocket,
+    });
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${server.port}/api/relay/v1`);
+      const events: Record<string, unknown>[] = [];
+      const closed = new Promise<number>(resolve => { ws.onclose = e => resolve(e.code); });
+      await new Promise<void>((resolve, reject) => {
+        ws.onerror = () => reject(new Error('ws error'));
+        ws.onmessage = async ev => {
+          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          events.push(msg);
+          if (msg.t === 'challenge') {
+            // Sign with `origin` (meshrooms.ai) while socket upgraded on `alias` (meshrooms.wormdb.dev) -> rejected!
+            const signed = await host.signed('relay-open', room, { nonce: msg.nonce, session: host.session });
+            ws.send(JSON.stringify({ t: 'auth', signed }));
+          } else if (msg.t === 'error') {
+            resolve();
+          }
+        };
+      });
+      expect(events.some(e => e.t === 'error')).toBe(true);
+      expect(await closed).toBe(4001);
+    } finally {
+      server.stop(true);
+    }
   } finally {
     relay.close();
     lobby.close();

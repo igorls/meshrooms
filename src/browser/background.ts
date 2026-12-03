@@ -1,3 +1,4 @@
+import type { DigestPublisher } from './attention-digest';
 import { BrowserApi, type ApiError } from './client';
 import { BrowserPeers } from './peers';
 import { ROOM_CLOSED, type RoomStatus } from './protocol';
@@ -17,6 +18,8 @@ import { clearWaiting, publishCount, publishedCounts, readPosition, waitingOf, t
  * A tab opening a room takes the room lock, tells the leader, and waits for the connection lock; the leader stops that
  * room, waits for its writes to finish and releases it, and the tab loads the stored history with its own session.
  */
+/** Runs `use` with the digest's code, fetched when first needed: it is no part of the page's first load. Offline with it not fetched yet, the next holder of a room writes its digest. */
+export const withDigests = (use: (m: typeof import('./attention-digest')) => unknown) => { void import('./attention-digest').then(use).catch(() => {}); };
 export type RecentRoom = { id: string; title: string };
 
 /**
@@ -171,6 +174,7 @@ export class BackgroundRoom {
   private engine?: BrowserPeers;
   private status?: RoomStatus;
   private position?: ReadPosition;
+  private digest?: DigestPublisher;
   /** Settles once the room's connection lock is released. */
   done: Promise<void>;
   /** True once the lock was granted; false if another tab had the room. */
@@ -181,6 +185,7 @@ export class BackgroundRoom {
     this.halted = new Promise(resolve => {
       this.halt = () => {
         this.stopping = true; this.abort.abort(); clearTimeout(this.timer); this.timer = undefined;
+        this.digest?.stop();
         this.engine?.stop(); this.wake?.(); resolve();
       };
     });
@@ -211,22 +216,25 @@ export class BackgroundRoom {
   private async run(fence: Fence) {
     const session = crypto.randomUUID();
     let cursor = 0, epoch = '', backoff = 0, healthy = false;
+    const touch = () => { this.digest?.touch(); };
     const engine = this.engine = new BrowserPeers(
       this.api as BrowserApi,
       this.roomId,
       this.deviceId,
       session,
-      () => { this.recount(); },
+      () => { this.recount(); touch(); },
       () => { /* Retried by the next poll. */ },
+      touch,
       undefined,
       undefined,
+      touch,
+      touch,
       undefined,
-      undefined,
-      undefined,
-      undefined,
-      { lite: true },
+      { lite: true, topicCurationChanged: touch },
     );
     engine.fenced(fence);
+    // What needs the person here, for the bell and the room list of every tab (attention-digest.ts).
+    withDigests(m => { if (!this.stopping) this.digest = m.publish(this.deviceId, this.roomId, engine, () => this.status, fence); });
     await engine.load();
     if (this.stopping) return;
     this.position = await readPosition(this.deviceId, this.roomId, engine.baselineBodies(), fence);
@@ -246,6 +254,7 @@ export class BackgroundRoom {
         // Removed from the room (or never admitted on this device): nothing to show here any more.
         if (!next.memberId) { this.events.gone('removed'); break; }
         this.status = next;
+        this.digest?.status(next);
         await engine.update(next);
         for (const signal of next.signals || []) cursor = Math.max(cursor, signal.seq);
         if (!watching) { watching = true; engine.watchStatus({ session, epoch, cursor }, () => { const wake = this.wake; this.wake = undefined; if (this.timer) { clearTimeout(this.timer); this.timer = undefined; } wake?.(); }); }
@@ -386,6 +395,7 @@ export class BackgroundRooms {
     if (!paused) {
       // Rooms nobody holds live show no count: past the cap, closed, or left.
       for (const roomId of Object.keys(publishedCounts(this.deviceId))) if (!wanted.has(roomId) && !shown.has(roomId)) publishCount(this.deviceId, roomId, undefined);
+      withDigests(m => m.clearDigestsExcept(this.deviceId, new Set([...wanted, ...shown])));
     }
     for (const roomId of due) {
       if (this.rooms.has(roomId) || this.disposed) continue;

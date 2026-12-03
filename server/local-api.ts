@@ -48,6 +48,10 @@
  *   GET    /api/local/events?after=<cursor>&wait=<s>      long poll, see EventFeed
  *   GET    /api/local/rooms/:id/notify                    the person's notification level for the room (notifications.ts)
  *   POST   /api/local/rooms/:id/notify {level}            mentions (the default), all or off; kept in the person folder
+ *   GET    /api/local/rooms/:id/audit                     locally held signed room records for the Layer 1 audit trail
+ *   POST   /api/local/rooms/:id/audit-sign {type:'footer',v:1,roomId,eventCount,chainHash,exportedAt,exporterDeviceId}
+ *                                                         signs the fixed audit JSONL footer shape with this device key
+ *                                                         (attests that this device's holder signed the hash; content-blind)
  *   GET    /api/local/notifications?after=<cursor>        (control token only) the app's notification feed, see Notifier
  *   GET    /api/local/app/review                          (control token only) the bound agents, for the app's start notice
  *   POST   /api/local/app/rooms/:id/agents/:member/pause|resume   (control token only) the app's Review window
@@ -66,12 +70,14 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, replaceFile } from './browser-agent';
+import { canonicalize } from '../src/browser/relay-crypto';
 import { isVersion } from '../src/browser/versions';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../src/browser/artifact-frame';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
 import { sniff } from '../src/attachments';
 import {
-  VIEW_LIMIT, listedAgents, localMessages, markReadUpTo, messagePage, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, roomMembers, roomState, roomSummary, roomView,
+  VIEW_LIMIT, listedAgents, localMessages, markReadUpTo, messagePage, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
   personHome, personAgent, personIdentity, storeUpload, uploadAllowed, wantFile, createRoom, defaultRoomService, type LocalMessage,
 } from './person';
 import { agentRoute, type AgentServices } from './local-agents';
@@ -241,7 +247,7 @@ type EventBody =
 export type LocalEvent = { seq: number; at: string } & EventBody;
 const KEPT_EVENTS = 1_000;
 /** A room's files besides its history and roster whose changes the page hears of as one `room` event. */
-const ROOM_FILES = ['tasks.json', 'decisions.json', 'reactions.json', PERSON_STATUS_FILE, 'transfers.json', 'read.json'];
+const ROOM_FILES = ['tasks.json', 'decisions.json', 'reactions.json', 'topic-curation.json', PERSON_STATUS_FILE, 'transfers.json', 'read.json'];
 /**
  * The events behind GET /api/local/events, a long poll. The person's rooms are written by their runners, which are
  * other processes, so the feed looks at each room's files once a second (`poll`, by size and mtime first) and turns
@@ -331,8 +337,8 @@ export class EventFeed {
 
 const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
-/** The page's policy, as the old local node's: its own scripts, styles and images only, never framed. */
-export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/** The page's policy, as the old local node's: its own scripts, styles and images (plus data/blob images for isolated previews), never framed. */
+export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30;
 /** Marks the page as served by the local API, so it talks to the person device (LocalSource) instead of the room service. */
 export const LOCAL_PAGE_FLAG = '<meta name="meshrooms-source" content="local" />';
@@ -341,7 +347,7 @@ const PAGE_ROUTES = /^\/(?:|rooms|devices|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-
 /** Built assets: the UI build's hashed files, by name only. Nothing else in the folder is ever served. */
 const ASSET = /^\/assets\/[\w.-]{1,200}$/;
 /** Room service actions the page may ask the person device to sign. Never create, status or signal (the runner's). */
-export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'transfer-host', 'close'] as const;
+export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'role-opt-in', 'transfer-host', 'close'] as const;
 /** Avatars are 16 KB at most in the room service; a proxied one is kept in memory, at most this many. */
 const AVATAR_BYTES = 16 * 1024, AVATAR_CACHE = 256, AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -532,10 +538,46 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (part === 'read' && !key && method === 'POST') return json(markReadUpTo(at().agent, (await body(request)).messageId));
       if (part === 'notify' && !key && method === 'GET') { at(); return json({ roomId, level: notifyLevel(home, roomId) }); }
       if (part === 'notify' && !key && method === 'POST') { at(); return json(setNotifyLevel(home, roomId, (await body(request)).level)); }
+      if (part === 'audit' && !key && method === 'GET') {
+        const { agent } = at();
+        const id = await agent.ensureIdentity();
+        return json(agent.auditInput({ selfDeviceId: id.id }));
+      }
+      if (part === 'audit-sign' && !key && method === 'POST') {
+        const { agent } = at();
+        const id = await agent.ensureIdentity();
+        const input = await body(request);
+        const allowedKeys = new Set(['type', 'v', 'roomId', 'eventCount', 'chainHash', 'exportedAt', 'exporterDeviceId']);
+        const keys = Object.keys(input);
+        if (
+          keys.length !== allowedKeys.size
+          || !keys.every(k => allowedKeys.has(k))
+          || input.type !== 'footer'
+          || input.v !== 1
+          || input.roomId !== roomId
+          || typeof input.eventCount !== 'number' || !Number.isSafeInteger(input.eventCount) || input.eventCount < 0
+          || typeof input.chainHash !== 'string' || !/^[a-f0-9]{64}$/.test(input.chainHash)
+          || typeof input.exportedAt !== 'number' || !Number.isSafeInteger(input.exportedAt) || input.exportedAt <= 0
+          || input.exporterDeviceId !== id.id
+        ) {
+          fail(400, 'Invalid audit footer payload.', 'invalid-audit-footer');
+        }
+        const signature = await agent.sign(canonicalize({
+          type: 'footer',
+          v: 1,
+          roomId,
+          eventCount: input.eventCount,
+          chainHash: input.chainHash,
+          exportedAt: input.exportedAt,
+          exporterDeviceId: id.id,
+        }));
+        return json({ signature });
+      }
       if (part === 'task' && !key && method === 'POST') return json(await queueTask(at().agent, await body(request)));
       if (part === 'react' && !key && method === 'POST') return json(await queueReaction(at().agent, await body(request)));
       if (part === 'retract' && !key && method === 'POST') return json(await queueRetract(at().agent, await body(request)));
       if (part === 'decision' && !key && method === 'POST') return json(await queueDecision(at().agent, await body(request)));
+      if (part === 'topic-curation' && !key && method === 'POST') return json(await queueTopicCuration(at().agent, await body(request)));
       if (part === 'command' && !key && method === 'POST') return json(await command(at(), await body(request)));
       if (part === 'files' && !key && method === 'POST') {
         const name = url.searchParams.get('name') ?? '', { agent } = at();
@@ -591,7 +633,11 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     const result = await agent.command(action, signedPayload).catch((error: Error & { status?: number; code?: string }) => {
       throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message, error.code);
     });
-    return action === 'agent-invite' && typeof result?.token === 'string' ? { token: result.token } : { ok: true };
+    return action === 'agent-invite' && typeof result?.token === 'string'
+      ? { token: result.token }
+      : action === 'role-opt-in' && result?.roleOptIn
+        ? { roleOptIn: result.roleOptIn }
+        : { ok: true };
   }
   /** A file of the room this device holds, re-hashed as it is read. Only verified raster images are served as images. */
   async function file(agent: ReturnType<typeof room>['agent'], sha: string) {
@@ -641,6 +687,9 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
    */
   async function page(url: URL, request: Request) {
     if (request.method !== 'GET' && request.method !== 'HEAD') fail(405, 'Use GET for pages.', 'method-not-allowed');
+    if (url.pathname === ARTIFACT_FRAME_PATH) {
+      return new Response(request.method === 'HEAD' ? null : ARTIFACT_FRAME_HTML, { headers: ARTIFACT_FRAME_HEADERS });
+    }
     if (uiFiles) return fromMemory(url, request, uiFiles);
     if (!distDir || !existsSync(join(distDir, 'index.html'))) fail(404, 'This version of Meshrooms serves no local page yet.', 'ui-not-built');
     const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };

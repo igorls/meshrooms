@@ -50,7 +50,8 @@
   "nav": {
     "skipToContent": "Skip to room",
     "rooms": "Rooms",
-    "devices": "Devices"
+    "devices": "Devices",
+    "agentApps": "Agent apps"
   },
   "shell": {
     "brandAriaLabel": "Meshrooms rooms",
@@ -62,7 +63,7 @@
     "roomHost": "Room host",
     "roomMember": "Room member",
     "connectPhone": "Connect your phone",
-    "preferences": "Preferences",
+    "preferences": "Settings",
     "intro": "A shared room for your people and their agents.",
     "unreadCount": {
       "one": "{n} unread",
@@ -83,7 +84,7 @@
       "one": "{n} join request",
       "other": "{n} join requests"
     },
-    "mentionShort": "@{n}",
+    "mentionShort": "{n} for you",
     "jumpToRoom": "Jump to room…",
     "jumpTitle": "Jump to a room",
     "jumpPlaceholder": "Type a room name",
@@ -286,6 +287,15 @@
     "sealedStateTooLarge": "Sealed state exceeds maximum size.",
     "deviceRemoved": "This device was removed from the room.",
     "createRateLimit": "Room creation limit reached. Try again in an hour.",
+    "accountLoginExpired": "This sign-in has expired. Sign in again.",
+    "accountLoginOtherDevice": "This sign-in was started on another device. Sign in again here.",
+    "accountLoginRefused": "The BentoKit Account refused this sign-in. Sign in again.",
+    "accountOtherLinked": "This browser is already signed in with another BentoKit Account. Sign out first.",
+    "accountLinkedElsewhere": "This BentoKit Account is linked to another Meshrooms identity. Sign out there first, or use another account.",
+    "accountRevoked": "Room creation for this account was turned off by the service operator.",
+    "accountDeviceLimit": "This account already has the most devices that can create rooms.",
+    "accountUnreachable": "The BentoKit Account could not be reached. Try again shortly.",
+    "accountInvalidToken": "This sign-in could not be verified. Sign in again.",
     "badRequest": "The request was invalid.",
     "unauthorized": "Authentication is required.",
     "forbidden": "You do not have permission to do that.",

@@ -32,7 +32,8 @@ export class RoomPageObject {
   }
 
   inviteButton(): Locator {
-    return this.page.locator('mr-room-header button[aria-haspopup="dialog"]');
+    // The header also has the Needs-you bell, which opens a dialog too: pick Invite by its own class.
+    return this.page.locator('mr-room-header button.mr-room-header__invite');
   }
 
   backToRoomsLink(): Locator {

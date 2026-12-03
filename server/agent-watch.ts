@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { LISTEN_HEARTBEAT_MS, validNote } from '../src/browser/activity';
 import { DEFAULT_VFS_ENABLED, replaceFile, type PeekResult } from './browser-agent';
+import { createPauseGrace, type PausedBetween } from './pause-clock';
 import { tryLock } from './locks';
 import type { LiveGate, LiveHold, RecentRun } from './agent-live';
 import { terminalSafe } from './terminal-text';
@@ -96,7 +97,7 @@ export const HERMES_EXPECTED_TOOLS = ['listen', 'send', 'tasks'] as const;
  */
 /** Room VFS subcommands exposed to confined wakes when Room VFS is enabled (read-only + floor-gated mutations via file-mailbox RPC). */
 export const VFS_WAKE_COMMANDS = ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete'] as const;
-export const BASE_HERMES_ROOM_TOOLS = ['listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status'] as const;
+export const BASE_HERMES_ROOM_TOOLS = ['listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
 export const HERMES_ROOM_TOOLS = [...BASE_HERMES_ROOM_TOOLS, ...VFS_WAKE_COMMANDS] as const;
 export const hermesRoomTools = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? HERMES_ROOM_TOOLS : BASE_HERMES_ROOM_TOOLS);
 /**
@@ -357,7 +358,7 @@ export const emptyState = (): WatchState => ({ wakes: [], noProgress: 0 });
 
 /** What a harness the watcher woke may run: reading the room and taking part in it, nothing that configures the bridge. */
 export const BASE_WAKE_COMMANDS = ['help', 'version', 'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'task-remove', 'decisions', 'decision-wait',
-  'vote', 'ask', 'decision-option', 'decision-close', 'attachment', 'status'] as const;
+  'vote', 'ask', 'decision-option', 'decision-close', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
 export const WAKE_COMMANDS = [...BASE_WAKE_COMMANDS, ...VFS_WAKE_COMMANDS] as const;
 export const wakeCommands = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? WAKE_COMMANDS : BASE_WAKE_COMMANDS);
 /**
@@ -1582,7 +1583,8 @@ export type WatchDeps = {
   /** One harness run; `onStart` receives its pid as soon as it runs. `offer`: what it is offered, and what is already answered. */
   run(onStart: (pid: number, identity?: RunIdentity) => void, offer?: { items: WorkItem[]; answered: string[] }): Promise<RunOutcome>;
   /** Starts the bridge's runner if it isn't running, so room messages keep arriving. */
-  ensureRunner(): Promise<unknown>;
+  /** `pauseSince` and `pausedBetween` exclude detected host pauses from stuck/stale checks without forgiving hung time. */
+  ensureRunner(pauseSince?: number, pausedBetween?: PausedBetween): Promise<unknown>;
   /**
    * Whether that pid is still the harness run the watcher started (its command line and start time, not just the pid),
    * or 'unknown' when a process with that pid runs and can't be identified (see runIdentity).
@@ -1646,6 +1648,15 @@ export const HALTED_NOTE = 'wakeup halted: needs its operator';
  */
 export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'maxAgentWakesPerHour' | 'harness' | 'generation'>, deps: WatchDeps, timing = WATCH_TIMING): Promise<'stopped'> {
   const stopped = () => !!deps.stopped?.();
+  const pauses = createPauseGrace();
+  /** The sleep this loop asked for, compared against monotonic time so local stalls are not read as host pauses. */
+  const sleep = async (ms: number) => {
+    const before = deps.now(), beforeMono = performance.now();
+    await deps.sleep(ms);
+    const now = deps.now(), monoElapsed = performance.now() - beforeMono;
+    const jumped = pauses.note(now - before, ms, now, monoElapsed);
+    if (jumped) deps.log(`host clock jumped ${Math.round(jumped / 1000)} s; not treating the runner as stuck for that time`);
+  };
   let state = deps.readState();
   const save = () => deps.writeState(state);
   const clearOwnNote = () => { if (deps.activity.currentNote()?.startsWith(NOTE_PREFIX)) deps.activity.setNote(''); };
@@ -1695,7 +1706,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       let beat = deps.now();
       while ((alive = deps.runAlive(orphan)) && deps.now() < until && !stopped()) {
         if (deps.now() - beat >= timing.heartbeatMs) { deps.activity.touch(); beat = deps.now(); state.aliveAt = beat; save(); }
-        await deps.sleep(timing.pollMs);
+        await sleep(timing.pollMs);
       }
       // Only a run past its time is stopped: a wait cut short (this binding was turned off or bound again meanwhile) leaves
       // a legitimate run alone, for the watcher of the current binding to wait for.
@@ -1725,12 +1736,12 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
     const now = deps.now();
     if (now - runnerChecked >= timing.runnerCheckMs) {
       runnerChecked = now;
-      try { await deps.ensureRunner(); } catch (error) { deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`); }
+      try { await deps.ensureRunner(pauses.since(0, now), pauses.pausedBetween); } catch (error) { deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`); }
     }
     if (now - beat >= timing.heartbeatMs) { deps.activity.touch(); state.lastCheck = now; state.aliveAt = now; save(); beat = now; }
     // A room that won't offer its session anything this time (halted, not ready, no work, backing off, paused, capped)
     // leaves the session's line, so it never sits at its head while other rooms wait.
-    const standBy = async () => { deps.withdrawSession?.(); await deps.sleep(timing.pollMs); };
+    const standBy = async () => { deps.withdrawSession?.(); await sleep(timing.pollMs); };
     if (state.halted) { note(HALTED_NOTE); await standBy(); continue; }
     if (deps.ready && !deps.ready()) { await standBy(); continue; }
     // The agent's own session listening live owns the mailbox: never a headless wake beside it, for any harness.
@@ -1777,7 +1788,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       }
       if (wait.wait === 'owned') { if (!state.busy) { state.busy = true; save(); } note(BUSY_NOTE); }
       if (wait.wait === 'halted' || wait.wait === 'broken') note(HALTED_NOTE);
-      await deps.sleep(timing.pollMs); continue;
+      await sleep(timing.pollMs); continue;
     }
     const claim = asked;
     claimLogged = undefined;
@@ -1802,12 +1813,16 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
     deps.log(`waking ${config.harness}: ${peek.addressed.length} message(s), ${peek.tasks.length} task(s), ${peek.decisions.length} decision(s) (${peek.state})`);
     deps.activity.working({ messages: peek.addressed.slice(-8), tasks: peek.tasks.slice(-8) });
     // Each heartbeat during a run also checks the runner, so one that stops mid-wake is repaired then, not afterwards.
-    let checking = false;
+    let checking = false, beatWall = deps.now(), beatMono = performance.now();
     const ticking = setInterval(() => {
-      deps.activity.touch(); state.aliveAt = deps.now(); save();
+      const now = deps.now(), nowMono = performance.now();
+      const jumped = pauses.note(now - beatWall, timing.heartbeatMs, now, nowMono - beatMono);
+      if (jumped) deps.log(`host clock jumped ${Math.round(jumped / 1000)} s; not treating the runner as stuck for that time`);
+      beatWall = now; beatMono = nowMono;
+      deps.activity.touch(); state.aliveAt = now; save();
       if (checking) return;
       checking = true;
-      void deps.ensureRunner().catch(error => deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { checking = false; });
+      void deps.ensureRunner(pauses.since(0, now), pauses.pausedBetween).catch(error => deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { checking = false; });
     }, timing.heartbeatMs);
     let outcome: RunOutcome;
     try { const answered = deps.answered?.(items, since) ?? []; outcome = await deps.run((pid, identity) => { state.activeRun = { pid, startedAt: started, ...identity }; save(); claim.started(pid); deps.live?.started(pid); }, { items, answered }); }

@@ -141,16 +141,12 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.mr-doc-writer__text,
-.mr-doc-writer__preview {
+.mr-doc-writer__text {
   min-block-size: 18rem;
+  inline-size: 100%;
   overflow-y: auto;
   padding-block: var(--space-6);
   padding-inline: var(--space-7);
-}
-
-.mr-doc-writer__text {
-  inline-size: 100%;
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -162,17 +158,22 @@
   caret-color: var(--color-accent);
 }
 
+.mr-doc-writer__preview {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 18rem;
+  min-inline-size: 0;
+  overflow-y: auto;
+  background: var(--color-surface);
+  animation: mr-doc-writer-in var(--dur-base) var(--ease-out) both;
+}
+
 .mr-doc-writer__text:focus {
   outline: none;
 }
 
 .mr-doc-writer__text::selection {
   background: var(--color-accent-soft);
-}
-
-.mr-doc-writer__preview {
-  background: var(--color-surface);
-  animation: mr-doc-writer-in var(--dur-base) var(--ease-out) both;
 }
 
 [data-view='split'] .mr-doc-writer__preview {
@@ -185,37 +186,13 @@
   outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
-/* Wide and preview only: the page keeps a reading measure in the middle of the sheet. */
-.is-wide[data-view='preview'] .mr-doc-writer__page,
-.is-wide[data-view='write'] .mr-doc-writer__text {
+/* Wide and edit only: the text keeps a reading measure in the middle of the sheet. */
+.is-wide[data-view='edit'] .mr-doc-writer__text {
   padding-inline: max(var(--space-7), calc((100% - var(--measure-message)) / 2));
-}
-
-.is-wide[data-view='preview'] .mr-doc-writer__preview {
-  padding-inline: 0;
-}
-
-/* A document's page: headings by level, and room to read (the renderer reads these). */
-.mr-doc-writer__page {
-  --md-h1: var(--text-display);
-  --md-h1-pad: 0.35em;
-  --md-h1-rule: 1px solid var(--color-border);
-  --md-h2: var(--text-heading);
-  --md-h3: var(--text-title);
-  --md-gap: 0.9em;
-
-  font-size: var(--text-body);
-  line-height: 1.7;
 }
 
 .mr-doc-writer__glyph.is-mirrored:dir(rtl) {
   transform: scaleX(-1);
-}
-
-.mr-doc-writer__empty {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--text-label);
 }
 
 .mr-doc-writer__status {
@@ -254,8 +231,7 @@
 }
 
 @media (max-width: 760px) {
-  .mr-doc-writer__text,
-  .mr-doc-writer__preview {
+  .mr-doc-writer__text {
     padding-inline: var(--space-5);
   }
 }

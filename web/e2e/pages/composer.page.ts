@@ -72,6 +72,10 @@ export class ComposerPage {
     return this.page.locator('.mr-mention-list [role="option"]');
   }
 
+  taskMentionOptions(): Locator {
+    return this.page.locator('.mr-task-mention-list [role="option"]');
+  }
+
   async sendMessage(text: string): Promise<void> {
     const area = this.input();
     await expect(area).toBeEnabled();

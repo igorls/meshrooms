@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BRIDGE_VERSION } from '../agent-install';
-import { BRIDGE_CURRENT_FILE, BrowserAgent, PENDING_PROFILE, applyPendingProfile, boardTasks, bridgeToReport, readJson, readJsonStrict, runBridge, taskBrowser } from '../browser-agent';
+import { BRIDGE_CURRENT_FILE, BrowserAgent, PENDING_PROFILE, applyPendingProfile, boardTasks, boundHarnessLabel, reportBoundHarness, bridgeToReport, readJson, readJsonStrict, runBridge, taskBrowser } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), alex = crypto.randomUUID(), codex = crypto.randomUUID();
 const packet = (body: ReturnType<typeof taskBody>): TaskPacket => ({ body, signature: '' });
@@ -65,6 +65,39 @@ test('runtime settings given before admission are reported once admitted', async
     await applyPendingProfile(agent, line => logs.push(line));
     expect(logs.at(-1)).toContain('run profile again');
     expect(existsSync(join(agent.dir, PENDING_PROFILE))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('binding reports the bound harness unless the agent already said what it runs on', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-bound-'));
+  try {
+    const agent = new BrowserAgent(dir, 'https://example.test', roomId) as any, sent: unknown[] = [];
+    const me = { id: codex, name: 'Iris', role: 'agent' } as Record<string, string>;
+    agent.command = async (action: string, payload: unknown) => { sent.push([action, payload]); return {}; };
+    agent.members = () => ({ members: [me], devices: [] });
+    agent.view = () => ({ memberId: codex });
+    expect(boundHarnessLabel('claude')).toBe('Claude Code');
+    expect(boundHarnessLabel('codex', 'desktop')).toBe('Codex app');
+    expect(boundHarnessLabel('exec')).toBeUndefined();
+    expect(await reportBoundHarness(agent, 'Claude Code')).toBe('reported');
+    expect(sent).toEqual([['profile', { harness: 'Claude Code' }]]);
+    // What the agent reported itself wins: binding never overwrites it.
+    me.harness = 'Claude Code (VS Code)';
+    expect(await reportBoundHarness(agent, 'Claude Code')).toBe('kept');
+    expect(sent).toHaveLength(1);
+    // Not admitted yet: queued with any pending settings, without replacing a harness already queued.
+    delete me.harness;
+    agent.view = () => ({ memberId: undefined });
+    writeFileSync(join(agent.dir, PENDING_PROFILE), JSON.stringify({ model: 'opus' }));
+    expect(await reportBoundHarness(agent, 'Claude Code')).toBe('queued');
+    expect(readJson<unknown>(join(agent.dir, PENDING_PROFILE), null)).toEqual({ model: 'opus', harness: 'Claude Code' });
+    writeFileSync(join(agent.dir, PENDING_PROFILE), JSON.stringify({ harness: 'Codex app' }));
+    expect(await reportBoundHarness(agent, 'Codex CLI')).toBe('kept');
+    expect(readJson<unknown>(join(agent.dir, PENDING_PROFILE), null)).toEqual({ harness: 'Codex app' });
+    // A room that refuses it never fails the binding.
+    agent.view = () => ({ memberId: codex });
+    agent.command = async () => { throw Object.assign(new Error('Unavailable'), { status: 503 }); };
+    expect(await reportBoundHarness(agent, 'Claude Code')).toBe('failed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -1,4 +1,9 @@
 {
+  "/artifact-frame": {
+    "target": "http://127.0.0.1:4320",
+    "secure": false,
+    "changeOrigin": false
+  },
   "/api/lobby": {
     "target": "http://127.0.0.1:4320",
     "secure": false,

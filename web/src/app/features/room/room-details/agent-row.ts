@@ -20,6 +20,7 @@ import { MemberMenu } from '../../../ui/member-menu/member-menu';
 import type { MemberMenuAction, MemberMenuTarget } from '../../../ui/member-menu/member-menu.model';
 import { PaneCopy, formatShortDuration, toMemberView } from '../side-pane/shared/shared';
 import { AgentRename } from './agent-rename';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export interface ReplyAuthorLink {
   readonly messageId: string;
@@ -41,7 +42,7 @@ export interface AgentWorkDetail {
 
 @Component({
   selector: 'mr-agent-row',
-  imports: [AgentRename, Avatar, InlineConfirm, MemberMenu],
+  imports: [AgentRename, Avatar, InlineConfirm, MemberMenu, Tooltip],
   templateUrl: './agent-row.html',
   styleUrl: './agent-row.css',
 })
@@ -63,11 +64,14 @@ export class AgentRow {
   readonly busy = input<boolean>(false);
   readonly renamingError = input<string | null>(null);
   readonly avatarUrl = input<string | null | undefined>(undefined);
+  readonly isCurator = input<boolean>(false);
+  readonly curatorOptedIn = input<boolean>(false);
 
   readonly renameAgent = output<{ readonly member: BrowserMember; readonly name: string }>();
   readonly setPicture = output<BrowserMember>();
   readonly removePicture = output<BrowserMember>();
   readonly removeAgent = output<BrowserMember>();
+  readonly toggleCuratorOptIn = output<{ readonly member: BrowserMember; readonly optedIn: boolean }>();
   readonly openTask = output<string>();
   readonly showMessage = output<string>();
   readonly openSessions = output<string>();
@@ -194,6 +198,17 @@ export class AgentRow {
     if (this.member().avatar && (this.operatesIt() || this.isHost())) {
       actions.push({ id: 'clear-avatar', label: rm.removePicture });
     }
+    if (this.operatesIt()) {
+      actions.push({
+        id: 'curator-opt-in',
+        label: this.curatorOptedIn() ? rm.curatorOptOut : rm.curatorOptIn,
+      });
+    } else if ((this.isHost() || this.self()?.id === this.member().id) && this.curatorOptedIn()) {
+      actions.push({
+        id: 'curator-opt-out',
+        label: rm.curatorOptOut,
+      });
+    }
     if (this.removable()) {
       actions.push({ id: 'remove', label: rm.removeAgent, tone: 'danger' });
     }
@@ -224,6 +239,12 @@ export class AgentRow {
       this.setPicture.emit(this.member());
     } else if (actionId === 'clear-avatar') {
       this.removePicture.emit(this.member());
+      this.restoreMenuFocus();
+    } else if (actionId === 'curator-opt-in') {
+      this.toggleCuratorOptIn.emit({ member: this.member(), optedIn: !this.curatorOptedIn() });
+      this.restoreMenuFocus();
+    } else if (actionId === 'curator-opt-out') {
+      this.toggleCuratorOptIn.emit({ member: this.member(), optedIn: false });
       this.restoreMenuFocus();
     } else if (actionId === 'remove') {
       this.confirmingRemove.set(true);

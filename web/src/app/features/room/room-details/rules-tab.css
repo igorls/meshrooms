@@ -8,6 +8,7 @@
 }
 
 .mr-rules-tab__settings,
+.mr-rules-tab__audit,
 .mr-rules-tab__danger {
   display: grid;
   gap: var(--space-4);
@@ -47,12 +48,14 @@
   line-height: 1.5;
 }
 
+.mr-rules-tab__audit,
 .mr-rules-tab__danger {
   justify-items: start;
   padding-block-start: var(--space-5);
   border-block-start: 1px solid var(--color-border);
 }
 
+.mr-rules-tab__audit-copy,
 .mr-rules-tab__danger-copy {
   margin: 0;
   font-size: var(--text-meta);

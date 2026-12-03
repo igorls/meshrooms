@@ -1,0 +1,17 @@
+{
+  // F5 opens Meshrooms in a debuggable browser, starting its server first.
+  // The "🕸️ Meshrooms" prefix and port 4320 keep these clear of bentokit's and palacemind's launch/tasks.
+  // Each config uses its own browser profile under .local/ (gitignored) so it never shares one with another repo's session.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "🕸️ Meshrooms Browser Rooms (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:4320/rooms",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "🕸️ Meshrooms: Browser Rooms",
+      "userDataDir": "${workspaceFolder}/.local/vscode-browser/meshrooms-rooms"
+    }
+  ]
+}

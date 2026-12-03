@@ -4,7 +4,7 @@
     class="mr-topic-badge is-interactive mr-focus-ring"
     [class.is-active]="active()"
     [attr.aria-pressed]="active()"
-    [attr.title]="title()"
+    [mrTooltip]="title()"
     (click)="onClick($event)"
   >
     <ng-container [ngTemplateOutlet]="body" />

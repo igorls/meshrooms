@@ -1509,4 +1509,410 @@ describe('VFS transport integration', () => {
     expect(hostNode.errors).toEqual([]);
     expect(peerNode.errors).toEqual([]);
   });
+
+  // ---------------------------------------------------------------------------
+  // 9. Real-World Bug Repro: Non-Host Agent Epoch Key Delivery & 34-File Burst Catch-Up
+  // ---------------------------------------------------------------------------
+
+  test('non-host agent recovers from activeEpoch: 0 via on-demand human vfs-key-grant (historyForNewcomers: false) and converges after 34-file burst upload', async () => {
+    let clock = 100_000;
+    const roomId = crypto.randomUUID();
+    const hostHuman = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'HostHuman', role: 'human' });
+    const hostAgent = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'HostAgent', role: 'agent' });
+    const guestHuman = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'GuestHuman', role: 'human' });
+    const guestAgent = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'GuestAgent', role: 'agent' });
+
+    // 1. HostHuman & HostAgent start the room and bootstrap Epoch 1 BEFORE GuestHuman & GuestAgent join.
+    const rosterV1 = await buildSignedRoster(roomId, hostHuman, [hostHuman, hostAgent], { version: 1, at: clock });
+    const hostNode = await openNode({ roomId, device: hostHuman, isHost: true, now: () => clock, pinnedHost: hostHuman.id });
+    const hostAgentNode = await openNode({ roomId, device: hostAgent, isHost: false, now: () => clock, pinnedHost: hostHuman.id });
+    const guestHumanNode = await openNode({ roomId, device: guestHuman, isHost: false, now: () => clock, pinnedHost: hostHuman.id });
+    const guestAgentNode = await openNode({ roomId, device: guestAgent, isHost: false, now: () => clock, pinnedHost: hostHuman.id });
+    activeNodes.push(hostNode, hostAgentNode, guestHumanNode, guestAgentNode);
+
+    const epoch1 = await hostNode.vfs!.bootstrapEpoch1(rosterV1);
+    for (const pkt of epoch1.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await hostAgentNode.vfs!.acceptKeyEpoch(pkt, { roster: rosterV1 });
+      if (pkt.kind === 'vfs-key-wrap') await hostAgentNode.vfs!.acceptKeyWrap(pkt, { roster: rosterV1 });
+    }
+    expect(hostAgentNode.vfs!.keyring.activeEpoch).toBe(1);
+
+    // 2. GuestHuman (admitted human) & GuestAgent (operated by GuestHuman) join in rosterV2 with `historyForNewcomers: false`.
+    const rosterV2 = await buildSignedRoster(roomId, hostHuman, [hostHuman, hostAgent, guestHuman, guestAgent], {
+      version: 2,
+      previous: rosterV1,
+      at: clock + 100,
+    });
+    const statusFor = (self: TestDevice): RoomStatus => ({
+      ...buildStatus({ roomId, self, owner: hostHuman, devices: [hostHuman, hostAgent, guestHuman, guestAgent], roster: rosterV2 }),
+      settings: {
+        floor: 'people-and-agents',
+        agentAssignmentsWake: true,
+        historyForNewcomers: false,
+        guestAgentApproval: false,
+        hostApprovesDevices: false,
+      },
+    });
+    await hostNode.peers.update(statusFor(hostHuman));
+    await hostAgentNode.peers.update(statusFor(hostAgent));
+    await guestHumanNode.peers.update(statusFor(guestHuman));
+    await guestAgentNode.peers.update(statusFor(guestAgent));
+
+    // GuestHuman receives Epoch 1 via delegated grant (so GuestHuman has ZERO broadcast `epochBundles`!).
+    const guestHumanEntry = rosterV2.body.devices.find(d => d.id === guestHuman.id)!;
+    const guestHumanGrants = await hostNode.vfs!.createKeyGrantPackets(guestHumanEntry, rosterV2);
+    for (const g of guestHumanGrants) await guestHumanNode.vfs!.acceptKeyGrant(g, { roster: rosterV2 });
+    expect(guestHumanNode.vfs!.keyring.activeEpoch).toBe(1);
+
+    // Simulate HostHuman's proactive grant to GuestAgent having been lost in transit (HostHuman already marked GuestAgent granted).
+    await hostNode.vfs!.confirmKeyGrantSent(guestAgent.id, 1, 1);
+    expect(hostNode.vfs!.keyring.needsKeyGrant(guestAgent.id, 1, 1)).toBe(false);
+    expect(guestAgentNode.vfs!.keyring.activeEpoch).toBe(0);
+
+    // Connect WebRTC channels: GuestAgent <-> HostAgent, GuestAgent <-> GuestHuman (HostHuman is NOT directly connected to GuestAgent!).
+    const chGuestAgentHostAgent = makeChannelPair();
+    attachDirectChannel(guestAgentNode, hostAgent.id, chGuestAgentHostAgent.a, clock);
+    attachDirectChannel(hostAgentNode, guestAgent.id, chGuestAgentHostAgent.b, clock);
+
+    const chGuestAgentGuestHuman = makeChannelPair();
+    attachDirectChannel(guestAgentNode, guestHuman.id, chGuestAgentGuestHuman.a, clock);
+    attachDirectChannel(guestHumanNode, guestAgent.id, chGuestAgentGuestHuman.b, clock);
+
+    await guestAgentNode.settle();
+    await hostAgentNode.settle();
+    await guestHumanNode.settle();
+
+    // 3. HostAgent uploads 34 small source files sequentially (102 vfs-record packets, > VFS_QUOTA_BURST=30).
+    const burstPackets: VfsPacket[] = [];
+    for (let i = 0; i < 34; i++) {
+      const created = await hostAgentNode.vfs!.createDoc({
+        path: `src/file-${String(i).padStart(2, '0')}.ts`,
+        content: `export const file${i} = ${JSON.stringify('x'.repeat(200 + i * 20))};\n`,
+        requestId: crypto.randomUUID(),
+      });
+      burstPackets.push(...created.outbound);
+    }
+    expect(burstPackets.length).toBe(102);
+
+    const origDebug = console.debug;
+    console.debug = () => {};
+    try {
+      // Blast all 102 live vfs-record frames to GuestAgent (tripping 'vfs' receive quota AND hitting VFS_EPOCH_UNKNOWN).
+      hostAgentNode.peers.sendVfsPackets(burstPackets, [guestAgent.id]);
+
+      // Advance clock across quiet/retry windows and pump ticks so GuestAgent receives Epoch 1 from GuestHuman
+      // AND catches up ALL 34 files from HostAgent automatically!
+      const expectedFrontier = await hostAgentNode.vfs!.getFrontierHash();
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline) {
+        if (
+          guestAgentNode.vfs!.keyring.activeEpoch === 1
+          && (await guestAgentNode.vfs!.getFrontierHash()) === expectedFrontier
+        ) {
+          break;
+        }
+        clock += QUOTA_QUIET_MS + 1_000;
+        (guestAgentNode.peers as unknown as { tick: () => void }).tick();
+        (hostAgentNode.peers as unknown as { tick: () => void }).tick();
+        (guestHumanNode.peers as unknown as { tick: () => void }).tick();
+        await Bun.sleep(15);
+      }
+
+      expect(guestAgentNode.vfs!.keyring.activeEpoch).toBe(1);
+      expect(guestAgentNode.vfs!.listDocs()).toHaveLength(34);
+      expect(await guestAgentNode.vfs!.getFrontierHash()).toBe(expectedFrontier);
+    } finally {
+      console.debug = origDebug;
+    }
+  });
+
+  test('vfs-key-grant is never starved or dropped when sender member exhausts vfs data receive quota', async () => {
+    let clock = 200_000;
+    const roomId = crypto.randomUUID();
+    const host = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
+    const newcomer = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Newcomer', role: 'agent' });
+    const rosterV1 = await buildSignedRoster(roomId, host, [host], { version: 1, at: clock });
+    const rosterV2 = await buildSignedRoster(roomId, host, [host, newcomer], { version: 2, previous: rosterV1, at: clock + 10 });
+
+    const hostNode = await openNode({ roomId, device: host, isHost: true, now: () => clock, pinnedHost: host.id });
+    const newcomerNode = await openNode({ roomId, device: newcomer, isHost: false, now: () => clock, pinnedHost: host.id });
+    activeNodes.push(hostNode, newcomerNode);
+
+    await hostNode.vfs!.bootstrapEpoch1(rosterV1);
+    await hostNode.peers.update(buildStatus({ roomId, self: host, owner: host, devices: [host, newcomer], roster: rosterV2 }));
+    await newcomerNode.peers.update(buildStatus({ roomId, self: newcomer, owner: host, devices: [host, newcomer], roster: rosterV2 }));
+
+    const pair = makeChannelPair();
+    attachDirectChannel(hostNode, newcomer.id, pair.a, clock);
+    attachDirectChannel(newcomerNode, host.id, pair.b, clock);
+    await hostNode.settle();
+    await newcomerNode.settle();
+
+    // Generate 15 docs (= 45 vfs-record packets > VFS_QUOTA_BURST = 30) on Host, PLUS a vfs-key-grant for Newcomer.
+    const dataBurst: VfsPacket[] = [];
+    for (let i = 0; i < 15; i++) {
+      const res = await hostNode.vfs!.createDoc({
+        path: `doc-${i}.md`,
+        content: `hello ${i}`,
+        requestId: crypto.randomUUID(),
+      });
+      dataBurst.push(...res.outbound);
+    }
+    const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomer.id)!;
+    const grants = await hostNode.vfs!.createKeyGrantPackets(newcomerEntry, rosterV2);
+    expect(grants.length).toBeGreaterThanOrEqual(1);
+
+    const origDebug = console.debug;
+    console.debug = () => {};
+    try {
+      // Exhaust Newcomer's 'vfs' receive quota from Host with 45 vfs-record frames FIRST,
+      // then IMMEDIATELY deliver the vfs-key-grant from the SAME member!
+      for (const pkt of dataBurst) {
+        pair.b.onmessage?.({ data: JSON.stringify(pkt) });
+      }
+      for (const grant of grants) {
+        pair.b.onmessage?.({ data: JSON.stringify(grant) });
+      }
+      await newcomerNode.settle();
+
+      // Key grant MUST NOT be dropped by the exhausted 'vfs' data bucket!
+      expect(newcomerNode.vfs!.keyring.activeEpoch).toBe(1);
+    } finally {
+      console.debug = origDebug;
+    }
+  });
+
+  test('relay control queue prioritizes vfs-key-grant ahead of queued vfs-record bursts without eviction', async () => {
+    let clock = 300_000;
+    const roomId = crypto.randomUUID();
+    const relayUrl = 'wss://relay.example/api/relay/v1';
+    const bus = new FakeRelayBus();
+
+    const host = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
+    const newcomer = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Newcomer', role: 'agent' });
+    const rosterV1 = await buildSignedRoster(roomId, host, [host], { version: 1, at: clock });
+    const rosterV2 = await buildSignedRoster(roomId, host, [host, newcomer], { version: 2, previous: rosterV1, at: clock + 10 });
+
+    // Tight relay ops budget (2 ops frames/min) so a burst immediately fills vfsRelayQueue.
+    const tightBudget = new VfsRelayBudget({
+      maxFramesPerMin: 2,
+      maxOpsFramesPerMin: 2,
+      now: () => clock,
+    });
+    const hostNode = await openNode({
+      roomId,
+      device: host,
+      isHost: true,
+      relayBus: bus,
+      vfsRelayBudget: tightBudget,
+      now: () => clock,
+      pinnedHost: host.id,
+    });
+    const newcomerNode = await openNode({
+      roomId,
+      device: newcomer,
+      isHost: false,
+      relayBus: bus,
+      now: () => clock,
+      pinnedHost: host.id,
+    });
+    activeNodes.push(hostNode, newcomerNode);
+
+    await hostNode.vfs!.bootstrapEpoch1(rosterV1);
+    await hostNode.peers.update(buildStatus({ roomId, self: host, owner: host, devices: [host, newcomer], roster: rosterV2, relayUrl }));
+    await newcomerNode.peers.update(buildStatus({ roomId, self: newcomer, owner: host, devices: [host, newcomer], roster: rosterV2, relayUrl }));
+    await hostNode.settle();
+    await newcomerNode.settle();
+
+    // Queue 150 vfs-record frames (> VFS_RELAY_QUEUE_MAX = 128) so the data queue overflows and exhausts the 2/min budget,
+    // THEN enqueue a vfs-key-grant to Newcomer.
+    const records: VfsPacket[] = [];
+    for (let i = 0; i < 50; i++) {
+      const res = await hostNode.vfs!.createDoc({
+        path: `q/doc-${i}.md`,
+        content: `body ${i}`,
+        requestId: crypto.randomUUID(),
+      });
+      records.push(...res.outbound);
+    }
+    expect(records.length).toBe(150);
+
+    const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomer.id)!;
+    const grants = await hostNode.vfs!.createKeyGrantPackets(newcomerEntry, rosterV2);
+    expect(grants.length).toBe(1);
+
+    hostNode.peers.sendVfsPackets(records, [newcomer.id]);
+    hostNode.peers.sendVfsPackets(grants, [newcomer.id]);
+    // Wait for the initial 2 budget-admitted relay frames to finish async WebCrypto sealing on the bus.
+    await waitForCondition(() => bus.captured.filter(f => f.from === host.id).length >= 2);
+    await hostNode.settle();
+
+    // Advance 61s so the next 2 relay ops frames drain: the vfs-key-grant MUST drain FIRST ahead of the 128 queued vfs-records!
+    clock += 61_000;
+    const capturedBefore = bus.captured.length;
+    (hostNode.peers as unknown as { tick: () => void }).tick();
+    await waitForCondition(() => bus.captured.length > capturedBefore);
+
+    const drainedKinds = bus.captured
+      .slice(capturedBefore)
+      .filter(f => f.from === host.id)
+      .map(f => (f.packet as { kind?: string }).kind);
+    expect(drainedKinds[0]).toBe('vfs-key-grant');
+    await waitForCondition(() => newcomerNode.vfs!.keyring.activeEpoch === 1);
+  });
+
+  test('B1 + S1 + S2 hardening: forged latestEpoch causes bounded probing, repeated grant requests reuse cache without redundant storage writes, and vfs-have floods never evict queued key grants', async () => {
+    let clock = 400_000;
+    const roomId = crypto.randomUUID();
+    const relayUrl = 'wss://relay.example/api/relay/v1';
+    const bus = new FakeRelayBus();
+
+    const host = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
+    const human2 = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Human2', role: 'human' });
+    const agent = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Agent', role: 'agent' });
+    const others = await Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        createTestDevice({ roomId, memberId: crypto.randomUUID(), name: `Peer${i}`, role: 'human' })),
+    );
+    const all = [host, human2, agent, ...others];
+    const roster = await buildSignedRoster(roomId, host, all, { version: 1, at: clock });
+
+    const hostNode = await openNode({
+      roomId,
+      device: host,
+      isHost: true,
+      relayBus: bus,
+      vfsRelayBudget: new VfsRelayBudget({ maxFramesPerMin: 1, maxOpsFramesPerMin: 1, now: () => clock }),
+      now: () => clock,
+      pinnedHost: host.id,
+    });
+    const agentNode = await openNode({
+      roomId,
+      device: agent,
+      isHost: false,
+      now: () => clock,
+      pinnedHost: host.id,
+    });
+    activeNodes.push(hostNode, agentNode);
+
+    const ep1 = await hostNode.vfs!.bootstrapEpoch1(roster);
+    for (const pkt of ep1.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await agentNode.vfs!.acceptKeyEpoch(pkt, { roster });
+      if (pkt.kind === 'vfs-key-wrap') await agentNode.vfs!.acceptKeyWrap(pkt, { roster });
+    }
+    expect(agentNode.vfs!.keyring.activeEpoch).toBe(1);
+    expect(agentNode.vfs!.highestObservedEpoch).toBe(1);
+
+    await hostNode.peers.update(buildStatus({ roomId, self: host, owner: host, devices: all, roster, relayUrl }));
+    await agentNode.peers.update(buildStatus({ roomId, self: agent, owner: host, devices: all, roster }));
+    await waitForCondition(() => (hostNode.peers as unknown as { relayClient?: { isConnected(): boolean } }).relayClient?.isConnected() === true);
+
+    // --- B1: Forged unsigned vfs-have(latestEpoch: 4_294_967_295) MUST NOT poison highestObservedEpoch or cause a probe loop ---
+    const chHost = makeChannelPair();
+    attachDirectChannel(agentNode, host.id, chHost.a, clock);
+    const chHuman2 = makeChannelPair();
+    attachDirectChannel(agentNode, human2.id, chHuman2.a, clock);
+    await agentNode.settle();
+
+    const agentInternals = agentNode.peers as unknown as {
+      serveVfsHave(peerId: string, have: unknown, peer?: unknown, fromRelay?: boolean): Promise<boolean>;
+      sendVfsKeyProbe(peerId: string): Promise<boolean>;
+      flushVfsSync(): void;
+    };
+    let keyProbes = 0;
+    const origKeyProbe = agentInternals.sendVfsKeyProbe.bind(agentNode.peers);
+    agentInternals.sendVfsKeyProbe = async (peerId: string) => {
+      keyProbes++;
+      return origKeyProbe(peerId);
+    };
+
+    const frontier = await agentNode.vfs!.getFrontierHash();
+    await agentInternals.serveVfsHave(human2.id, {
+      kind: 'vfs-have',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: human2.id,
+      frontierHash: frontier,
+      latestEpoch: 4_294_967_295,
+      heads: {},
+    }, undefined, false);
+
+    // Durable highestObservedEpoch MUST stay 1 (host-authenticated only!), and 10 simulated minutes of ticks send 0 further probes.
+    expect(agentNode.vfs!.highestObservedEpoch).toBe(1);
+    expect(agentNode.vfs!.epochState).toBe('ready');
+    expect(keyProbes).toBeLessThanOrEqual(1);
+    const probesAfterHint = keyProbes;
+    for (let m = 0; m < 60; m++) {
+      clock += 10_000;
+      agentInternals.flushVfsSync();
+    }
+    expect(keyProbes - probesAfterHint).toBe(0);
+
+    // --- S1: Repeated latestEpoch: 0 probes reuse cached grant and persist confirmKeyGrantSent at most once ---
+    const hostInternals = hostNode.peers as unknown as {
+      serveVfsHave(peerId: string, have: unknown, peer?: unknown, fromRelay?: boolean): Promise<boolean>;
+      sendVfsPacketsToPeer(peerId: string, packets: readonly VfsPacket[]): boolean;
+      vfsRelayControlQueue: Array<{ packet: VfsPacket }>;
+    };
+    let confirmCalls = 0;
+    const origConfirm = hostNode.vfs!.confirmKeyGrantSent.bind(hostNode.vfs!);
+    hostNode.vfs!.confirmKeyGrantSent = async (...args: Parameters<typeof origConfirm>) => {
+      confirmCalls++;
+      return origConfirm(...args);
+    };
+    // Clear grantedDevices entry so the first on-demand grant needs confirmation, then repeat 20 times.
+    const hostRosterV2 = await buildSignedRoster(roomId, host, all, { version: 2, previous: roster, at: clock + 10 });
+    await hostNode.vfs!.rotateEpoch(hostRosterV2);
+    // Simulate a newcomer not yet marked granted for epoch 2 by adding a fresh device in roster v3.
+    const newcomer = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Newcomer', role: 'agent' });
+    const allWithNew = [...all, newcomer];
+    const hostRosterV3 = await buildSignedRoster(roomId, host, allWithNew, { version: 3, previous: hostRosterV2, at: clock + 20 });
+    await hostNode.peers.update(buildStatus({ roomId, self: host, owner: host, devices: allWithNew, roster: hostRosterV3, relayUrl }));
+
+    const origSendToPeer = hostInternals.sendVfsPacketsToPeer.bind(hostNode.peers);
+    const sentGrants: VfsPacket[] = [];
+    hostInternals.sendVfsPacketsToPeer = (to, packets) => {
+      for (const p of packets) if (p.kind === 'vfs-key-grant') sentGrants.push(p);
+      return true;
+    };
+    for (let i = 0; i < 10; i++) {
+      await hostInternals.serveVfsHave(newcomer.id, {
+        kind: 'vfs-have',
+        v: VFS_PROTOCOL_VERSION,
+        roomId,
+        deviceId: newcomer.id,
+        frontierHash: '0'.repeat(64),
+        latestEpoch: 0,
+        heads: {},
+      }, undefined, true);
+      clock += 2_000;
+    }
+    expect(sentGrants.length).toBeGreaterThanOrEqual(2);
+    // Repeated grant packets within TTL are identical cached instances (no re-minting) and confirmKeyGrantSent fires ONLY once!
+    expect(sentGrants[0]).toBe(sentGrants[1]);
+    expect(confirmCalls).toBe(1);
+
+    // --- S2: 128+ vfs-have probes coalesce per target and NEVER evict a queued vfs-key-grant ---
+    hostInternals.sendVfsPacketsToPeer = origSendToPeer;
+    const grants = await hostNode.vfs!.createKeyGrantPackets(hostRosterV3.body.devices.find(d => d.id === newcomer.id)!, hostRosterV3);
+    const mkHave = (): VfsPacket => ({
+      kind: 'vfs-have',
+      v: VFS_PROTOCOL_VERSION,
+      roomId,
+      deviceId: host.id,
+      frontierHash: 'a'.repeat(64),
+      latestEpoch: 2,
+      heads: {},
+    });
+    // Exhaust the 1/min relay budget, then queue the grant, then flood 128 vfs-have probes across 4 peers.
+    hostInternals.sendVfsPacketsToPeer(others[0]!.id, [mkHave()]);
+    const grantAccepted = hostInternals.sendVfsPacketsToPeer(newcomer.id, grants);
+    expect(grantAccepted).toBe(true);
+    for (let i = 0; i < 128; i++) {
+      hostInternals.sendVfsPacketsToPeer(others[i % others.length]!.id, [mkHave()]);
+    }
+    expect(hostInternals.vfsRelayControlQueue.some(e => e.packet.kind === 'vfs-key-grant')).toBe(true);
+    expect(hostInternals.vfsRelayControlQueue[0]!.packet.kind).toBe('vfs-key-grant');
+    expect(hostInternals.vfsRelayControlQueue.length).toBeLessThanOrEqual(128);
+  });
 });

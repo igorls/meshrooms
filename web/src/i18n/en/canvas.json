@@ -1,0 +1,170 @@
+{
+  "panelHeading": "Canvas",
+  "closePanel": "Close Canvas",
+  "backToConversation": "Conversation",
+  "maximize": "Maximize Canvas",
+  "restoreSize": "Restore Canvas size",
+  "canvasSelectLabel": "Select canvas",
+  "defaultCanvasTitle": "Canvas {n}",
+  "newCanvas": "New canvas",
+  "renameCanvas": "Rename canvas",
+  "renameLabel": "Canvas name",
+  "save": "Save",
+  "cancel": "Cancel",
+  "archiveCanvas": "Archive canvas",
+  "limitReached": "This room already has 32 canvases.",
+  "status": {
+    "loading": "Opening canvas…",
+    "waitingKey": "Waiting for the room host to enable shared storage…",
+    "hostNeedsUpdate": "The host needs to update to use the Canvas",
+    "peersWithoutCanvas": {
+      "one": "{n} person in this room can't see the Canvas yet.",
+      "other": "{n} people in this room can't see the Canvas yet."
+    },
+    "unavailable": "Canvas storage is unavailable in this browser."
+  },
+  "undo": "Undo",
+  "redo": "Redo",
+  "viewModeLabel": "Canvas view",
+  "viewCanvas": "Canvas",
+  "viewOutline": "Outline",
+  "surfaceLabel": "Interactive canvas surface",
+  "toolbarLabel": "Canvas tools",
+  "tools": {
+    "select": "Select (V)",
+    "hand": "Hand (H)",
+    "note": "Note (N)",
+    "text": "Text (T)",
+    "shape": "Shape (S)",
+    "shapeRect": "Rectangle",
+    "shapeEllipse": "Ellipse",
+    "shapeDiamond": "Diamond",
+    "frame": "Frame (F)",
+    "connector": "Connect (C)",
+    "card": "Add from room"
+  },
+  "zoom": {
+    "controlsLabel": "Zoom controls",
+    "out": "Zoom out",
+    "reset": "Reset zoom to 100%",
+    "in": "Zoom in",
+    "fit": "Fit to content"
+  },
+  "empty": {
+    "body": "Put ideas, tasks and decisions side by side. Press N for a note, or add a task from this room.",
+    "createCanvas": "Create canvas",
+    "addNote": "Add a note",
+    "addFromRoom": "Add from room…"
+  },
+  "editor": {
+    "label": "Edit item text",
+    "placeholder": "Type something…"
+  },
+  "inspector": {
+    "label": "Selection properties",
+    "colorLabel": "Color",
+    "textSizeLabel": "Text size",
+    "sizeS": "S",
+    "sizeM": "M",
+    "sizeL": "L",
+    "bringToFront": "Bring to front",
+    "sendToBack": "Send to back",
+    "lock": "Lock",
+    "unlock": "Unlock",
+    "connectTo": "Connect to…",
+    "delete": "Delete",
+    "openTask": "Open task",
+    "openDecision": "Open decision",
+    "openDocument": "Open document",
+    "openMessage": "Open message",
+    "colors": {
+      "neutral": "Neutral",
+      "slate": "Slate",
+      "blue": "Blue",
+      "green": "Green",
+      "amber": "Amber",
+      "red": "Red",
+      "violet": "Violet",
+      "teal": "Teal"
+    }
+  },
+  "picker": {
+    "heading": "Add from room",
+    "close": "Close room picker",
+    "searchLabel": "Filter room items",
+    "searchPlaceholder": "Filter tasks, decisions, documents…",
+    "tasks": "Tasks",
+    "decisions": "Decisions",
+    "documents": "Documents",
+    "empty": "Nothing in this room matches yet."
+  },
+  "outline": {
+    "treeLabel": "Canvas objects outline",
+    "shortcutsHint": "Arrow keys move between items, Enter edits, G goes to item on canvas, M starts move mode, C connects, Delete removes.",
+    "empty": "This canvas has no objects yet.",
+    "goTo": "Go to",
+    "moveMode": "Move mode",
+    "moveModeActive": "Moving ({dx}, {dy}) · Arrows nudge, Enter commits, Esc cancels",
+    "connect": "Connect to…",
+    "connectTargetLabel": "Connect to object",
+    "connectConfirm": "Connect",
+    "edit": "Edit",
+    "delete": "Delete",
+    "locked": "Locked",
+    "connectorItem": "Connector: {from} → {to}",
+    "kinds": {
+      "frame": "Frame",
+      "note": "Note",
+      "text": "Text",
+      "shape": "Shape",
+      "connector": "Connector",
+      "card": "Card"
+    }
+  },
+  "renderer": {
+    "defaultFrameTitle": "Frame",
+    "emptyNotePlaceholder": "Write a note…",
+    "cardNotHeld": "Not available on this device",
+    "cardDeleted": "Removed from room",
+    "agentForOperator": "{agent} · for {operator}",
+    "cardKinds": {
+      "task": "Task",
+      "decision": "Decision",
+      "document": "Document",
+      "message": "Message"
+    },
+    "cardStatuses": {
+      "todo": "To do",
+      "doing": "In progress",
+      "done": "Done",
+      "blocked": "Blocked",
+      "open": "Open",
+      "closed": "Closed",
+      "withdrawn": "Withdrawn"
+    },
+    "handIntents": {
+      "idle": "Viewing",
+      "pointing": "Pointing",
+      "drawing": "Placing…",
+      "editing": "Arranging…",
+      "reading": "Reading"
+    }
+  },
+  "announce": {
+    "added": "Added {kind}.",
+    "deleted": {
+      "one": "Deleted {n} object.",
+      "other": "Deleted {n} objects."
+    },
+    "moved": "Moved selection.",
+    "connected": "Connected objects.",
+    "undone": "Undid last change.",
+    "redone": "Redid change.",
+    "moveModeOn": "Move mode on. Use arrow keys to nudge, Shift for larger steps, Enter to commit, Escape to cancel.",
+    "moveModeOff": "Move mode ended.",
+    "pasted": {
+      "one": "Pasted {n} object.",
+      "other": "Pasted {n} objects."
+    }
+  }
+}

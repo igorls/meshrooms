@@ -98,6 +98,7 @@
       [isLocal]="isLocal"
       [appPaired]="prefs.paired()"
       [documentsAvailable]="documentsAvailable"
+      [canvasAvailable]="canvasAvailable"
       [appInRoom]="appInRoom()"
       [addingToApp]="desktopAdd.adding() === id()"
       (inviteRequested)="openInvite($event)"
@@ -105,6 +106,10 @@
       (findRequested)="findTick.set(findTick() + 1)"
       (addToApp)="addToApp()"
       (desktopApp)="openDesktopApp()"
+      (openMessage)="onOpenMessage($event)"
+      (openThread)="openThread($event)"
+      (openDecision)="openDecisionWork($event)"
+      (openTask)="openTask($event)"
     />
 
     <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
@@ -162,6 +167,7 @@
           (openThread)="openThread($event)"
           (openDecision)="openDecisionWork($event.key)"
           (openTask)="openTask($event.id)"
+          (openRoles)="openRoles()"
         />
         @defer (on immediate) {
           <mr-away-strip
@@ -197,6 +203,7 @@
             [(replyToId)]="replyToId"
             [droppedFiles]="droppedFiles()"
             [mentionRequest]="mentionRequest()"
+            [tasks]="boardStore.tasks()"
             [signInRequired]="signInRequired()"
             [upgradeRequired]="upgradeRequired()"
             [connectionProblem]="!!connectionProblem()"
@@ -241,6 +248,7 @@
             (openTask)="openTask($event)"
             (showMessage)="onOpenMessage($event)"
             (openSessions)="openLocalSessions($event)"
+            (openAudit)="openAudit()"
             (notice)="onChildNotice($event)"
           >
             @if (isLocal) {
@@ -289,6 +297,12 @@
         @if (sidePanel.kind() === 'documents') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
+      } @error {
+        <mr-defer-error />
+      }
+
+      @defer (when canvasAvailable && sidePanel.kind() === 'canvas') {
+        <mr-canvas-panel [roomId]="id()" (openMessage)="onOpenMessage($event)" />
       } @error {
         <mr-defer-error />
       }

@@ -8,6 +8,7 @@ import type { IconName } from '../../../ui/icon/icons';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicBadge } from './topic-badge';
 import { topicLabel } from './topic-path';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 interface AwayFact {
   readonly key: string;
@@ -29,7 +30,7 @@ const KIND_ICON: Readonly<Record<AwayHighlightKind, IconName>> = {
  */
 @Component({
   selector: 'mr-away-strip',
-  imports: [Button, Icon, TimeAgo, TopicBadge],
+  imports: [Button, Icon, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './away-strip.html',
   styleUrl: './away-strip.css',
 })

@@ -1,5 +1,19 @@
 @if (roomPaused()) {
-  <p mrNotice tone="warn" live="status" class="mr-pause-banner">
+  <div mrNotice tone="warn" live="status" class="mr-pause-banner">
     {{ bannerText() }}
-  </p>
+    @if (canResume()) {
+      <button
+        actions
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [busy]="resuming()"
+        [disabled]="resuming()"
+        (click)="resume()"
+      >
+        {{ text().notices.resumeAgents }}
+      </button>
+    }
+  </div>
 }

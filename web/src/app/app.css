@@ -2,3 +2,9 @@
   display: block;
   min-block-size: 100dvh;
 }
+
+:host:has(mr-rooms-shell.is-joined) {
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: clip;
+}

@@ -36,6 +36,11 @@ export const VERSIONED_TABLES = [
   { minVersion: 2, table: 'beta_revocations' },
   { minVersion: 3, table: 'room_rosters' },
 ] as const;
+/**
+ * Additive tables created on schema v3 without bumping `PRAGMA user_version` (rollback-safe): the room audit log, paid
+ * plans' tables (server/browser/billing.ts), and sign-in's account links (only where sign-in is on).
+ */
+export const OPTIONAL_TABLES = ['room_audit_log', 'room_audit_anchors', 'room_owners', 'billing_statements', 'billing_people', 'account_links'] as const;
 const DAY = 86_400_000;
 /** Must match BACKUP_STATUS_FILE in server/browser/backup-status.ts (a test checks both sides). */
 export const STATUS_FILE = 'last-backup.json';
@@ -70,6 +75,14 @@ export function verify(file: string) {
       if (schemaVersion >= minVersion && !present.has(table)) {
         throw new Error(`${file} has no ${table} table; it is not a valid schema v${schemaVersion} admission database`);
       }
+      if (present.has(table)) counts[table] = (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    }
+    const hasAuditLog = present.has('room_audit_log');
+    const hasAuditAnchors = present.has('room_audit_anchors');
+    if (hasAuditLog !== hasAuditAnchors) {
+      throw new Error(`${file} has ${hasAuditLog ? 'room_audit_log without room_audit_anchors' : 'room_audit_anchors without room_audit_log'}; audit table pair is incomplete`);
+    }
+    for (const table of OPTIONAL_TABLES) {
       if (present.has(table)) counts[table] = (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     }
     return { integrity: 'ok', schemaVersion, counts, bytes: statSync(file).size };

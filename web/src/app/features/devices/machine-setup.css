@@ -1,0 +1,134 @@
+:host {
+  display: block;
+}
+
+/* Not ready yet: the steps, in order, with the one that blocks spelled out. */
+.mr-machine-setup {
+  display: grid;
+  gap: var(--space-5);
+  padding-block: var(--space-6) var(--space-3);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-machine-setup__section-title {
+  font-size: var(--text-title);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mr-machine-setup__steps {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.mr-machine-setup__step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-5);
+  color: var(--color-text-muted);
+  animation: mr-machine-setup-rise var(--dur-arrival) var(--ease-arrive) calc(var(--stagger) * var(--n, 0)) backwards;
+}
+
+.mr-machine-setup__step:nth-child(2) {
+  --n: 1;
+}
+
+.mr-machine-setup__step:nth-child(3) {
+  --n: 2;
+}
+
+.mr-machine-setup__step:nth-child(4) {
+  --n: 3;
+}
+
+.mr-machine-setup__step-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border: 2px solid var(--color-border-control);
+  border-radius: var(--radius-round);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.mr-machine-setup__step.is-done {
+  color: var(--color-text-secondary);
+}
+
+.mr-machine-setup__step.is-done .mr-machine-setup__step-dot {
+  border-color: var(--color-agent);
+  background: var(--color-agent);
+  color: var(--color-text-on-accent);
+}
+
+.mr-machine-setup__step.is-now {
+  color: var(--color-text);
+}
+
+.mr-machine-setup__step.is-now .mr-machine-setup__step-dot {
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.mr-machine-setup__step.is-now .mr-machine-setup__step-dot::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border: 1.5px solid var(--color-accent-line);
+  border-radius: var(--radius-round);
+  animation: mr-machine-setup-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+.mr-machine-setup__step-body {
+  display: grid;
+  gap: var(--space-1);
+  padding-block-start: 2px;
+}
+
+.mr-machine-setup__step-label {
+  font-size: var(--text-ui);
+  font-weight: 650;
+}
+
+.mr-machine-setup__step-note {
+  max-inline-size: 60ch;
+  color: var(--color-text-secondary);
+  font-size: var(--text-label);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.mr-machine-setup__actions {
+  display: flex;
+  padding-inline-start: calc(24px + var(--space-5));
+}
+
+@keyframes mr-machine-setup-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-1));
+  }
+}
+
+@keyframes mr-machine-setup-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+
+  60%,
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-machine-setup__step,
+  .mr-machine-setup__step-dot::after {
+    animation: none;
+  }
+}

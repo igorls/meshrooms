@@ -948,13 +948,32 @@ test('SEC-8: display names and titles normalize NFKC/control chars and enforce c
     await expect(host.send('create', room, { title: '\u200b\u202e\t  ', name: 'Alex', label: 'Desktop' })).rejects.toMatchObject({ status: 400 });
     await expect(host.send('create', room, { title: 'Work', name: '\u200b\u202e\u0000 ', label: 'Desktop' })).rejects.toMatchObject({ status: 400 });
     await expect(host.send('create', room, { title: 'Work', name: 'Ａｇｅｎｔｓ', label: 'Desktop' })).rejects.toThrow('reserved');
+    // UI viewer pronouns and departed-author labels (and homoglyph/filler/Unicode-dash variants) are reserved so peers cannot spoof "you" / "você" / "Former member" / "Ex-membro".
+    for (const reserved of ['you', 'You', 'você', 'voce', '\u0443\u043eu', 'someone', 'alguém', 'Former member', 'F\u0585rmer member', 'Ex-membro', 'Ex\u2010membro', 'Ex\u2013membro', 'Ex\u2212membro', 'Ex membro']) {
+      await expect(host.send('create', room, { title: 'Work', name: reserved, label: 'Desktop' })).rejects.toMatchObject({ status: 400, code: 'reserved-name' });
+    }
+    // Invisible Hangul/Braille filler-only or variation-selector-only names are refused as empty.
+    await expect(host.send('create', room, { title: 'Work', name: '\u3164\u2800\u1160', label: 'Desktop' })).rejects.toMatchObject({ status: 400 });
+    await expect(host.send('create', room, { title: 'Work', name: '\ufe0f\ufe0e', label: 'Desktop' })).rejects.toMatchObject({ status: 400 });
     // Normalized titles and display names strip invisible/bidi chars and collapse whitespace.
     await host.send('create', room, { title: '  \u202eProject   Room\u200b ', name: '  Ａｌｅｘ   M.\u200b ', label: 'Desktop' });
     expect(lobby.publicRoom(room)).toEqual({ roomId: room, title: 'Project Room', historyForNewcomers: false });
     expect((await host.status(room)).members![0].name).toBe('Alex M.');
 
-    // Lookalike person requests collide via NFKC + case-folding.
-    for (const spoof of ['alex m.', 'ALEX  M.', 'Ａｌｅｘ M.', 'A\u200blex M.', '\u202eAlex M.\u202c']) {
+    // Lookalike person requests collide via NFKC, case-folding, and Cyrillic/Greek/Armenian homoglyph folding.
+    for (const spoof of ['alex m.', 'ALEX  M.', 'Ａｌｅｘ M.', 'A\u200blex M.', '\u202eAlex M.\u202c', '\u0410lex M.', 'Álex M.']) {
+      await expect((await client(lobby)).send('request', room, { name: spoof, label: 'Browser', kind: 'person' }))
+        .rejects.toMatchObject({ status: 409, message: 'Someone in this room already uses that name. Choose a different name.' });
+    }
+    // Admit Ada, Nina, Bob, Kai ❤️ (emoji variation selector preserved) & international names, then verify spoofs collide.
+    for (const name of ['Ada', 'Nina', 'Bob', 'Kai ❤️', 'Νίκος', 'Արամ', '太郎', '田中 Taro', 'ʻIolani', 'ユーキ Yuki', 'أحمد Ahmed']) {
+      const peer = await client(lobby);
+      await peer.send('request', room, { name, label: 'Desktop', kind: 'person' });
+      const req = (await host.status(room)).requests!.find(r => r.name === name)!;
+      await host.send('decide', room, { requestId: req.id, admit: true });
+    }
+    expect((await host.status(room)).members!.some(m => m.name === 'Kai ❤️')).toBe(true);
+    for (const spoof of ['\u039dina', 'B\u0585b', 'B\u0555b', 'Ada\u3164', 'Ada\u1160', 'Ada\u2800', '\ua4eeda', '\u13aada', '\uab7ada', '\u1d00da', 'Kai ❤']) {
       await expect((await client(lobby)).send('request', room, { name: spoof, label: 'Browser', kind: 'person' }))
         .rejects.toMatchObject({ status: 409, message: 'Someone in this room already uses that name. Choose a different name.' });
     }

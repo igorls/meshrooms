@@ -7,8 +7,9 @@ import {
   watcherRunnerCheck, withRunnerLock, type FoundRunner, type RepairDeps,
 } from '../agent-cli';
 import {
-  BrowserAgent, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, UPGRADE_BACKOFF_MS, newPeerConnection, runBridge, withGatheredCandidates, runnerStopped, runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
+  BrowserAgent, LOBBY_FRESH_MS, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, STALL_POLL_BACKOFF_MAX_MS, UPGRADE_BACKOFF_MS, newPeerConnection, runBridge, withGatheredCandidates, runnerStopped, runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
 } from '../browser-agent';
+import { PAUSE_GAP_MS, PAUSE_WALL_BACKSTOP_MS, createPauseGrace, pauseExcess, stalledTransport } from '../pause-clock';
 import { CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, PRIMARY_CHANNEL_LABEL, SYNC_REQUEST, UNHEALTHY_GRACE_MS } from '../../src/browser/pacer';
 import { fakeRunner } from './fake-runner';
 import { mentionedIds } from '../../src/collab';
@@ -210,6 +211,248 @@ test('only a loop that stopped coming round counts against a runner: an outage o
   expect(runnerTrouble(r.agent, 0, now)).toBeUndefined();
   expect(stuckFor({ pid: 1, at: now }, now)).toBeUndefined();
 });
+
+test('time the host was paused is not stuck time, and a loop that stays hung after the resume still is', async () => {
+  // A paused VM stepped the wall clock by about 25 s while the monotonic clock advanced about 5 s. Past a 1 s tick
+  // that monotonic gap is under 5 s, so a detector that only watches it misses the freeze. The wall gap does not.
+  expect(pauseExcess(25_500, 1_000)).toBe(24_500);
+  expect(pauseExcess(5_200, 1_000)).toBe(0);
+  expect(pauseExcess(1_050, 1_000)).toBe(0);
+  expect(pauseExcess(6_001, 1_000)).toBe(5_001);
+  const resumed = 5_000_000;
+  const grace = createPauseGrace();
+  expect(grace.note(2_000, 2_000, resumed)).toBe(0);
+  expect(grace.resumedAt).toBe(0);
+  expect(grace.note(32_000, 2_000, resumed)).toBe(30_000);
+  expect(grace.since(resumed - 10_000)).toBe(resumed);
+  // The heartbeat and the loop are both from before the resume. Right after, the runner is kept.
+  const paused = { pid: 50, at: resumed - 40_000, loopAt: resumed - 45_000, polledAt: resumed - 45_000 };
+  expect(runnerHealth(50, paused, resumed + 500, resumed)).toEqual({ stuck: false, polledAt: resumed - 45_000 });
+  const kept = fakeRepairs({ runner: { pid: 50, verified: true, stuck: false } });
+  expect(await repairRunner(kept.deps)).toMatchObject({ outcome: 'kept', pid: 50 });
+  expect(kept.calls).toEqual(['look']);
+  // A heartbeat that is never written again is stopped once the stale limit passes after the resume, not before.
+  const r = room();
+  const prove = (proof: object) => writeFileSync(join(r.agent.dir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, ...proof }));
+  prove({ at: resumed - 40_000, loopAt: resumed - 45_000 });
+  expect(runnerTrouble(r.agent, resumed, resumed + 1_000)).toBeUndefined();
+  expect(runnerTrouble(r.agent, resumed, resumed + RUNNER_STALE_MS + 1)).toBe('stopped');
+  // Refreshed after the resume: still answering.
+  prove({ at: resumed + 1_000, loopAt: resumed + 1_000 });
+  expect(runnerTrouble(r.agent, resumed, resumed + 20_000)).toBeUndefined();
+  // A hung await keeps the 1 s heartbeat (no clock jump, so no grace) and is still replaced.
+  expect(runnerStuck({ at: resumed, loopAt: resumed - 90_000 }, resumed)).toBe(true);
+  expect(runnerHealth(50, { pid: 50, at: resumed + RUNNER_STUCK_MS, loopAt: resumed - 1_000 }, resumed + RUNNER_STUCK_MS + 1, resumed).stuck).toBe(true);
+  const replaced = fakeRepairs({ runner: { pid: 50, verified: true, stuck: true } });
+  expect(await repairRunner(replaced.deps)).toMatchObject({ outcome: 'restarted' });
+  expect(stalledTransport(Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }))).toBe(true);
+  expect(stalledTransport(new Error('the room service did not answer within 11 s'))).toBe(true);
+  expect(stalledTransport(Object.assign(new Error('no'), { status: 426 }))).toBe(false);
+  expect(stalledTransport(Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError', status: 500 }))).toBe(false);
+  // S2: a synchronous event-loop stall advances both wall and monotonic clocks together and is not a host pause.
+  expect(pauseExcess(11_000, 5_000, undefined, 11_000)).toBe(0);
+  expect(pauseExcess(25_000, 5_000, undefined, 5_000)).toBe(20_000);
+  // S1: repeated pauses (< RUNNER_STUCK_MS apart) never hide a hung loop indefinitely — via pausedBetween or since().
+  const periodic = createPauseGrace();
+  let t = 20_000_000;
+  const hungAt = t;
+  const hungProof = { pid: 7, at: t, loopAt: hungAt };
+  let stuckViaSince = false, stuckViaSpansAt = 0;
+  for (let s = 0; s < 10 * 60; s += 2) {
+    const late = (s / 2) % 22 === 21 ? 7_000 : 0;
+    t += 2_000 + late;
+    periodic.note(2_000 + late, 2_000, t, 2_000);
+    hungProof.at = t;
+    if (!stuckViaSpansAt && runnerHealth(7, hungProof, t, 0, periodic.pausedBetween).stuck) stuckViaSpansAt = s + 2;
+    if (!stuckViaSince && runnerHealth(7, hungProof, t, periodic.since(0, t)).stuck) { stuckViaSince = true; break; }
+  }
+  expect(stuckViaSpansAt).toBe(62);
+  expect(stuckViaSince).toBe(true);
+  // N1: a forward jump followed by a backward wall-clock step clears the future floor so stuck checks keep firing.
+  const back = createPauseGrace();
+  const base = 30_000_000;
+  back.note(3_600_000 + 2_000, 2_000, base + 3_600_000, 2_000);
+  back.note(-3_600_000, 2_000, base + 2_000, 2_000);
+  expect(back.since(0)).toBe(0);
+  expect(runnerHealth(7, { pid: 7, at: base + 240_000, loopAt: base - 60_000 }, base + 240_000, back.since(0)).stuck).toBe(true);
+  // Even a future `since` passed directly cannot hide a stuck loop.
+  expect(runnerHealth(7, { pid: 7, at: base + 240_000, loopAt: base - 60_000 }, base + 240_000, base + 3_600_000).stuck).toBe(true);
+});
+
+test('R2-S1 & R2-N3: >60 s sleep is detected even when monotonic advances with wall clock, <60 s stalls are rejected, and runner+checker do not double-exclude one freeze', () => {
+  // R2-S1: OS suspend where performance.now() counts sleep (Linux CLOCK_BOOTTIME / macOS CLOCK_MONOTONIC)
+  // exceeds the 60 s wall backstop and is treated as a host pause.
+  const threeHours = 3 * 3_600_000;
+  expect(pauseExcess(threeHours + 2_000, 2_000, PAUSE_GAP_MS, threeHours + 2_000)).toBe(threeHours);
+  expect(pauseExcess(PAUSE_WALL_BACKSTOP_MS + 2_001, 2_000, PAUSE_GAP_MS, PAUSE_WALL_BACKSTOP_MS + 2_001)).toBe(PAUSE_WALL_BACKSTOP_MS + 1);
+  // Synchronous local stalls up to 60 s where both clocks advance together are still rejected.
+  expect(pauseExcess(11_000, 5_000, PAUSE_GAP_MS, 11_000)).toBe(0);
+  expect(pauseExcess(55_000, 5_000, PAUSE_GAP_MS, 55_000)).toBe(0);
+  expect(pauseExcess(PAUSE_WALL_BACKSTOP_MS + 2_000, 2_000, PAUSE_GAP_MS, PAUSE_WALL_BACKSTOP_MS + 2_000)).toBe(0);
+  // Field VM freeze (<60 s wall, slower monotonic) still excludes only the wall-minus-monotonic excess.
+  expect(pauseExcess(2_000 + 25_000, 2_000, PAUSE_GAP_MS, 2_000 + 5_000)).toBe(20_000);
+
+  // Checker grace records a 3 h sleep even when mono === wall, keeping a healthy runner whose proof predates wake.
+  const sleepGrace = createPauseGrace();
+  const wakeNow = 50_000_000;
+  expect(sleepGrace.note(threeHours + 2_000, 2_000, wakeNow, threeHours + 2_000)).toBe(threeHours);
+  const preWake = { pid: 7, at: wakeNow - threeHours - 1_000, loopAt: wakeNow - threeHours - 2_000 };
+  expect(runnerHealth(7, preWake, wakeNow, 0, sleepGrace.pausedBetween).stuck).toBe(false);
+  const r = room();
+  writeFileSync(join(r.agent.dir, RUNNER_ALIVE), JSON.stringify({ ...preWake, pid: process.pid }));
+  expect(runnerTrouble(r.agent, 0, wakeNow, sleepGrace.pausedBetween)).toBeUndefined();
+
+  // R2-N3: Once the runner shifts loopAt and records loopPausedAt, the checker does not subtract the same freeze again.
+  const simHung = (pauseMs: number, everyRunningMs: number, monoShare: number) => {
+    const grace = createPauseGrace();
+    let now = 100_000_000, running = 0, sinceLastPause = 0;
+    const proof: { pid: number; at: number; loopAt: number; loopPausedAt?: number } = { pid: 7, at: now, loopAt: now };
+    while (running < 10 * 60_000) {
+      now += 2_000; running += 2_000; sinceLastPause += 2_000;
+      let wallGap = 2_000, monoGap = 2_000;
+      if (sinceLastPause >= everyRunningMs) {
+        sinceLastPause = 0;
+        now += pauseMs; wallGap += pauseMs; monoGap += monoShare * pauseMs;
+        // Checker wakes before runner writes its post-wake proof: still excludes the freeze so healthy runners stay safe.
+        grace.note(wallGap, 2_000, now, monoGap);
+        if (running <= RUNNER_STUCK_MS - 10_000) {
+          expect(runnerHealth(7, proof, now, 0, grace.pausedBetween).stuck).toBe(false);
+        }
+        // Runner wakes, shifts loopAt by its own excess (with monotonic delta), and records loopPausedAt.
+        const runnerExcess = pauseExcess(1_000 + pauseMs, 1_000, PAUSE_GAP_MS, 1_000 + monoShare * pauseMs);
+        if (runnerExcess > 0) {
+          proof.loopAt = Math.min(now, proof.loopAt + runnerExcess);
+          proof.loopPausedAt = Math.max(proof.loopPausedAt ?? 0, now);
+        }
+      } else {
+        grace.note(wallGap, 2_000, now, monoGap);
+      }
+      proof.at = now;
+      if (runnerHealth(7, proof, now, 0, grace.pausedBetween).stuck) return running;
+    }
+    return Infinity;
+  };
+  // Single 25 s freeze (5 s mono) 30 s into a hang: caught at ~58-62 s of non-paused running time, not ~86 s.
+  expect(simHung(25_000, 30_000, 0.2)).toBeLessThanOrEqual(RUNNER_STUCK_MS + 4_000);
+  // Repeated 25 s freezes every 20 s of running time: still caught right around RUNNER_STUCK_MS, not ~112 s.
+  expect(simHung(25_000, 20_000, 0.2)).toBeLessThanOrEqual(RUNNER_STUCK_MS + 4_000);
+  // A future loopPausedAt (e.g. backward wall-clock jump) is ignored and never hides a stuck loop.
+  expect(stuckFor({ loopAt: 1_000, loopPausedAt: 9_999_999 }, 100_000, 0)).toBe(99_000);
+});
+
+test('R2-N1: timed-out status polls cap exponential backoff at 10 s and reset on the next answer', async () => {
+  const pauses: number[] = [];
+  let seq = 0;
+  const r = room({
+    status: () => {
+      seq++;
+      if (seq <= 6) return new Promise(() => {});
+      return undefined; // 7+: answers and resets backoff back to 1 s
+    },
+  });
+  const bridge = runBridge(r.agent, () => {}, {
+    deadlines: { poll: 30 },
+    pause: async ms => { pauses.push(ms); await Bun.sleep(5); },
+  }).catch(error => error);
+  try {
+    await r.until(() => pauses.length >= 7);
+    expect(STALL_POLL_BACKOFF_MAX_MS).toBe(10_000);
+    expect(pauses.slice(0, 7)).toEqual([2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 1_000]);
+  } finally { r.state.closed = true; }
+  expect(String(await bridge)).toContain('closed by its host');
+}, 15_000);
+
+test('R2-N2 & R2-S1: runner samplePause ignores <60 s local stalls (wall === mono) and detects >60 s sleep when mono advances with wall', async () => {
+  const origDateNow = Date.now;
+  const origPerfNow = performance.now.bind(performance);
+  let wallOffset = 0, monoOffset = 0, reconnects = 0, created = 0;
+  const logs: string[] = [];
+  const waitReal = async (done: () => boolean) => {
+    for (const by = origDateNow() + 10_000; !done();) {
+      if (origDateNow() > by) throw new Error('timed out waiting');
+      await Bun.sleep(20);
+    }
+  };
+  Date.now = () => origDateNow() + wallOffset;
+  performance.now = () => origPerfNow() + monoOffset;
+  const r = room({
+    status: () => Promise.resolve({
+      roomId, memberId: wren, ownerId: alex, epoch: 'one', members, devices: [],
+      relayUrl: 'wss://relay.example/api/relay/v1',
+      settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+    }),
+  });
+  const fakeRelay = new Proxy({} as Record<string | symbol, unknown>, {
+    get(target, prop) {
+      if (prop === 'reconnect') return () => { reconnects++; };
+      if (prop === 'lastHeardAt') return Date.now();
+      if (prop === 'statusLive') return false;
+      if (prop === 'isConnected') return () => true;
+      if (prop === 'pendingPrimaryCount' || prop === 'currentFileInFlightBytes') return 0;
+      if (prop === 'then') return undefined;
+      return target[prop] ?? (() => undefined);
+    },
+  });
+  (r.agent as unknown as { createRelayClient: () => Promise<unknown> }).createRelayClient = async () => { created++; return fakeRelay; };
+  const bridge = runBridge(r.agent, line => logs.push(line), { pause: () => Bun.sleep(15) }).catch(error => error);
+  try {
+    await waitReal(() => created >= 1 && r.state.polls >= 2);
+    // 1. Local 10 s event-loop stall: wall and monotonic advance together (<60 s) -> NOT a host pause, no relay reconnect.
+    wallOffset += 10_000;
+    monoOffset += 10_000;
+    const pollsAfterStall = r.state.polls;
+    await waitReal(() => r.state.polls >= pollsAfterStall + 2);
+    expect(logs.some(line => line.includes('host clock jumped'))).toBe(false);
+    expect(reconnects).toBe(0);
+
+    // 2. Laptop 90 s sleep where monotonic also advances (+90 s, CLOCK_BOOTTIME / macOS CLOCK_MONOTONIC) -> detected!
+    wallOffset += 90_000;
+    monoOffset += 90_000;
+    await waitReal(() => logs.some(line => line.includes('host clock jumped')) && reconnects >= 1);
+    expect(logs.filter(line => line.includes('host clock jumped'))).toHaveLength(1);
+    expect(reconnects).toBe(1);
+  } finally {
+    r.state.closed = true;
+    Date.now = origDateNow;
+    performance.now = origPerfNow;
+  }
+  expect(String(await bridge)).toContain('closed by its host');
+}, 15_000);
+
+test('a slow lobby that keeps timing out does not cause a relay reconnect storm', async () => {
+  let reconnects = 0, created = 0, lastHeardAt = 0, polls = 0;
+  const r = room({
+    status: () => ++polls >= 2
+      ? new Promise(() => {})
+      : Promise.resolve({ roomId, memberId: wren, ownerId: alex, epoch: 'one', members, devices: [], relayUrl: 'wss://relay.example/api/relay/v1',
+        settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true } }),
+  });
+  const fake = new Proxy({} as Record<string | symbol, unknown>, {
+    get(target, prop) {
+      if (prop === 'reconnect') return () => { reconnects++; };
+      if (prop === 'lastHeardAt') return lastHeardAt;
+      if (prop === 'statusLive') return false;
+      if (prop === 'isConnected') return () => true;
+      if (prop === 'pendingPrimaryCount' || prop === 'currentFileInFlightBytes') return 0;
+      if (prop === 'then') return undefined;
+      return target[prop] ?? (() => undefined);
+    },
+  });
+  (r.agent as unknown as { createRelayClient: () => Promise<unknown> }).createRelayClient = async () => { created++; return fake; };
+  // First: relay is actively hearing pings -> 0 reconnects despite repeated poll timeouts.
+  lastHeardAt = Date.now();
+  const bridge = runBridge(r.agent, () => {}, { deadlines: { poll: 80 }, pause: () => Bun.sleep(10) }).catch(error => error);
+  try {
+    await r.until(() => created >= 1 && r.state.polls >= 5);
+    expect(reconnects).toBe(0);
+    // Now relay goes quiet -> at most 1 reconnect across repeated timeouts inside the fresh-connection window.
+    lastHeardAt = Date.now() - 60_000;
+    const pollsBefore = r.state.polls;
+    await r.until(() => r.state.polls >= pollsBefore + 4);
+    expect(reconnects).toBe(1);
+  } finally { r.state.closed = true; }
+  await bridge;
+}, 15_000);
 
 test('health is read only from the runner\'s own proof; status reports a stuck runner as none, and an outage as its own state', () => {
   const now = 10_000_000;
@@ -953,7 +1196,9 @@ test('an offer whose gathering outlasts the gather deadline goes out with the ca
     expect(signals[0].description.type).toBe('offer');
     expect(signals[0].description.sdp).toContain('a=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n');
     expect(signals[0].description.sdp).toContain(`a=${relay}\r\n`);
+    expect(logs.filter(line => line.includes('still running after'))).toHaveLength(1);
     expect(logs.some(line => line.includes('sending 2 candidate(s) gathered so far'))).toBe(true);
+    expect(logs.some(line => line.includes('no relay candidate'))).toBe(false);
     expect(logs.some(line => line.includes('did not finish within'))).toBe(false);
     expect(pcs[0].closed).toBe(false);
 
@@ -969,10 +1214,135 @@ test('an offer whose gathering outlasts the gather deadline goes out with the ca
 
     // Kept only until the connect timeout: one that never opens is dropped and tried afresh.
     clock += CONNECT_TIMEOUT_MS + 1;
-    await r.until(() => pcs[0].closed && pcs.length >= 2);
+    await r.until(() => pcs[0].closed && pcs.length >= 2 && pcs[1].localDescription);
+    // The same device and session is gathered again on the next pass. One line, not one per pass.
+    await Bun.sleep(80);
+    expect(logs.filter(line => line.includes('still running after'))).toHaveLength(1);
+    expect(logs.some(line => line.includes('no relay candidate'))).toBe(false);
   } finally { r.state.closed = true; }
   expect(String(await bridge)).toContain('closed by its host');
 }, 20_000);
+
+test('gathering that never produces a relay candidate warns once, and the still-running line is once per device session', async () => {
+  const peerId = 'e'.repeat(64);
+  const sub = <T,>() => ({ handlers: [] as ((v: T) => void)[], subscribe(fn: (v: T) => void) { this.handlers.push(fn); return { unSubscribe: () => { this.handlers = this.handlers.filter(h => h !== fn); } }; }, fire(v: T) { for (const fn of this.handlers) fn(v); } });
+  const pcs: any[] = [];
+  const createPeerConnection = () => {
+    const pc: any = {
+      connectionState: 'new', iceConnectionState: 'new', signalingState: 'stable', localDescription: null, remoteDescription: null, closed: false,
+      onDataChannel: sub(), connectionStateChange: sub(), iceConnectionStateChange: sub(), onIceCandidate: sub<{ candidate: string; sdpMLineIndex: number } | undefined>(),
+      createDataChannel: (label: string) => ({ label, readyState: 'connecting', bufferedAmount: 0, bufferedAmountLowThreshold: 0, send() {}, stateChanged: sub(), onMessage: sub(), bufferedAmountLow: sub() }),
+      async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:host1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n' }; },
+      setLocalDescription(d: { type: string; sdp: string }) {
+        pc.localDescription = d; pc.signalingState = 'have-local-offer';
+        pc.onIceCandidate.fire({ candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host', sdpMLineIndex: 0 });
+        return new Promise<void>(() => {});
+      },
+      setRemoteDescription() { return new Promise<void>(() => {}); },
+      setConfiguration() {},
+      async close() { pc.closed = true; pc.connectionState = 'closed'; },
+    };
+    pcs.push(pc);
+    return pc;
+  };
+  const logs: string[] = [];
+  let clock = 2_000_000;
+  const r = room({
+    status: () => Promise.resolve({
+      roomId, memberId: wren, ownerId: alex, epoch: 'one', members, iceServers: [], signals: [],
+      devices: [{ id: peerId, memberId: alex, publicKey: 'A'.repeat(88), label: 'browser', admittedAt: 1, session: 's-host' }],
+      settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+    }),
+  });
+  const bridge = runBridge(r.agent, line => logs.push(line), {
+    pause: () => Bun.sleep(15), now: () => clock, gatherMs: 0, gatherDeadlineMs: 40, deadlines: { signals: 150 }, createPeerConnection: createPeerConnection as any,
+  }).catch(error => error);
+  try {
+    await r.until(() => pcs[0]?.localDescription);
+    await Bun.sleep(80);
+    expect(logs.filter(line => line.includes('still running after'))).toHaveLength(1);
+    expect(logs.filter(line => line.includes('produced no relay candidate'))).toHaveLength(1);
+    clock += CONNECT_TIMEOUT_MS + 1;
+    await r.until(() => pcs.length >= 2 && pcs[1].localDescription);
+    await Bun.sleep(80);
+    expect(logs.filter(line => line.includes('still running after'))).toHaveLength(1);
+    expect(logs.filter(line => line.includes('produced no relay candidate'))).toHaveLength(1);
+  } finally { r.state.closed = true; }
+  expect(String(await bridge)).toContain('closed by its host');
+});
+
+test('a timed-out lobby request is retried on a new connection, and an HTTP answer keeps the pool', async () => {
+  const originalFetch = globalThis.fetch;
+  const home = tempDir();
+  const agent = new BrowserAgent(home, 'https://meshrooms.example', roomId);
+  const seen: (boolean | undefined)[] = [];
+  let calls = 0;
+  globalThis.fetch = Object.assign(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    seen.push(init?.keepalive);
+    calls++;
+    if (calls === 1) throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+    return Response.json({ ok: true });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    await expect(agent.command('status', {})).rejects.toThrow(/timed out/i);
+    await agent.command('status', {});
+    expect(seen[0]).toBeUndefined();
+    expect(seen[1]).toBe(false);
+    agent.useFreshConnection(Date.now() - LOBBY_FRESH_MS - 5_000);
+    await agent.command('status', {});
+    // The window from the timeout is still open, so this stays on a fresh connection. A separate agent checks expiry.
+  } finally { globalThis.fetch = originalFetch; }
+  expect(seen[2]).toBe(false);
+
+  const expired = new BrowserAgent(tempDir(), 'https://meshrooms.example', roomId);
+  const again: (boolean | undefined)[] = [];
+  globalThis.fetch = Object.assign(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    again.push(init?.keepalive);
+    return Response.json({ ok: true });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    expired.useFreshConnection(Date.now() - LOBBY_FRESH_MS - 5_000);
+    await expired.command('status', {});
+    expired.useFreshConnection();
+    await expired.command('status', {});
+    expect(again).toEqual([undefined, false]);
+  } finally { globalThis.fetch = originalFetch; }
+
+  const rejected = new BrowserAgent(tempDir(), 'https://meshrooms.example', roomId);
+  const pooled: (boolean | undefined)[] = [];
+  globalThis.fetch = Object.assign(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    pooled.push(init?.keepalive);
+    return Response.json({ error: 'Bridge version unsupported.', code: 'upgrade-required' }, { status: 426 });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    await expect(rejected.command('status', {})).rejects.toMatchObject({ status: 426 });
+    await expect(rejected.command('status', {})).rejects.toMatchObject({ status: 426 });
+    expect(pooled).toEqual([undefined, undefined]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('a status poll that never answers asks for a fresh connection, and an HTTP rejection does not', async () => {
+  const hung = room({ status: () => new Promise(() => {}) });
+  let fresh = 0;
+  const orig = hung.agent.useFreshConnection.bind(hung.agent);
+  hung.agent.useFreshConnection = (at?: number) => { fresh++; return orig(at); };
+  const bridge = runBridge(hung.agent, () => {}, { pause: hung.pause, deadlines: { poll: 200 } }).catch(error => error);
+  try {
+    await hung.until(() => fresh >= 1 && (hung.proof().failure ?? '').includes('did not answer within'));
+  } finally { hung.state.closed = true; }
+  expect(String(await bridge)).toContain('closed by its host');
+
+  const denied = room({ status: () => Promise.reject(Object.assign(new Error('nope'), { status: 403 })) });
+  let opened = 0;
+  const keep = denied.agent.useFreshConnection.bind(denied.agent);
+  denied.agent.useFreshConnection = (at?: number) => { opened++; return keep(at); };
+  const other = runBridge(denied.agent, () => {}, { pause: denied.pause }).catch(error => error);
+  try {
+    await denied.until(() => denied.state.polls >= 3);
+    expect(opened).toBe(0);
+  } finally { denied.state.closed = true; }
+  expect(String(await other)).toContain('closed by its host');
+});
 
 // A sandbox that denies getifaddrs made os.networkInterfaces throw EPERM, and the runner crashed in multicast-dns as
 // soon as a browser's `.local` candidate arrived. With no interfaces it now connects through the room's relay only.

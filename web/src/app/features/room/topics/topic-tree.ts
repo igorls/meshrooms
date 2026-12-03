@@ -5,6 +5,7 @@ import { TopicStore } from '../../../state/room/topic-store';
 import { Icon } from '../../../ui/icon/icon';
 import { TopicAdd } from './topic-add';
 import { topicLabel, topicWithin } from './topic-path';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 interface TreeRow {
   readonly path: string;
@@ -28,7 +29,7 @@ interface TreeRow {
  */
 @Component({
   selector: 'mr-topic-tree',
-  imports: [Icon, TopicAdd],
+  imports: [Icon, TopicAdd, Tooltip],
   templateUrl: './topic-tree.html',
   styleUrl: './topic-tree.css',
 })

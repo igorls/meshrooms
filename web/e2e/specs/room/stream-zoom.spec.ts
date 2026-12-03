@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '../../fixtures/test';
+import { expect, test, requirePeerConnections } from '../../fixtures/test';
 import { ScriptedAgent } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
 import { LobbyPage } from '../../pages/lobby.page';
@@ -75,6 +75,7 @@ test.describe('M2 stream zoom (Response Stack #158 & persistence) @F8 @F16 @F17 
     coordinator,
   }) => {
     test.setTimeout(90_000);
+    await requirePeerConnections(page);
     const guards = await attachGuards(page, coordinator.origin);
     const scripted = await createRoomWithAgentAndHostApi(coordinator.origin, 'Zoom Stream');
     const agent1 = new ScriptedAgent('mr-zoom-a-');

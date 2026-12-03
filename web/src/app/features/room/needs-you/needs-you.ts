@@ -3,7 +3,7 @@ import { handedInOf, messageMark, taskMark } from '@domain/browser/attention';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { Task } from '@domain/collab';
-import { AttentionStore, type AttentionState } from '../../../state/room/attention-store';
+import { AttentionStore, roleVacantMark, type AttentionState } from '../../../state/room/attention-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { Button } from '../../../ui/button/button';
 import { ChipStrip } from '../../../ui/chip-strip/chip-strip';
@@ -12,6 +12,7 @@ import { Icon } from '../../../ui/icon/icon';
 import { AttentionChip } from './attention-chip';
 import { NeedsYouCopy } from './needs-you-copy';
 import type { AttentionChipView } from './needs-you.model';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export { AttentionChip } from './attention-chip';
 export type { AttentionChipKind, AttentionChipView } from './needs-you.model';
@@ -21,7 +22,7 @@ const EMPTY_ATTENTION: AttentionState = { messages: [], decisions: [], tasks: []
 
 @Component({
   selector: 'mr-needs-you',
-  imports: [AttentionChip, Button, ChipStrip, Count, Icon],
+  imports: [AttentionChip, Button, ChipStrip, Count, Icon, Tooltip],
   providers: [NeedsYouCopy],
   templateUrl: './needs-you.html',
   styleUrl: './needs-you.css',
@@ -40,6 +41,7 @@ export class NeedsYou {
   readonly openThread = output<string>();
   readonly openDecision = output<Decision>();
   readonly openTask = output<Task>();
+  readonly openRoles = output();
   readonly clearAll = output();
 
   protected readonly announcement = signal('');
@@ -54,7 +56,7 @@ export class NeedsYou {
 
   protected readonly total = computed(() => {
     const a = this.activeAttention();
-    return a.messages.length + a.decisions.length + a.tasks.length;
+    return a.messages.length + a.decisions.length + a.tasks.length + (a.roles?.length ?? 0);
   });
 
   private readonly memberNames = computed(() => {
@@ -147,6 +149,16 @@ export class NeedsYou {
       }
     }
 
+    if (a.roles?.length) {
+      const isHost = this.roomStore?.isHost() ?? true;
+      result.push({
+        kind: 'role-vacant',
+        icon: 'alert',
+        label: t.curatorVacant,
+        title: isHost ? t.curatorVacantTitle : t.curatorVacantTitleOperator,
+      });
+    }
+
     return result;
   });
 
@@ -188,6 +200,17 @@ export class NeedsYou {
       const first = a.decisions.at(0);
       if (!first) return;
       this.openDecision.emit(first);
+      return;
+    }
+    if (kind === 'role-vacant') {
+      const first = a.roles?.at(0);
+      if (!first) return;
+      if (useStore) {
+        this.attentionStore.markSeen([
+          roleVacantMark(first.role, first.epoch, first.mode, first.pinnedMemberId ?? ''),
+        ]);
+      }
+      this.openRoles.emit();
       return;
     }
     const first = a.tasks.at(0);

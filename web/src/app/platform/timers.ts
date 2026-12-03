@@ -10,6 +10,14 @@ export function scheduleInterval(fn: () => void, ms: number): () => void {
   };
 }
 
+/** Runs `fn` once after `ms` milliseconds and returns a cancel function. */
+export function scheduleTimeout(fn: () => void, ms: number): () => void {
+  const id = setTimeout(fn, ms);
+  return () => {
+    clearTimeout(id);
+  };
+}
+
 /** Resolves after `ms` milliseconds. */
 export function delay(ms: number): Promise<void> {
   return new Promise(resolve => {

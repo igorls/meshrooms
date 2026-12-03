@@ -64,12 +64,6 @@
   color: var(--color-rail-text);
 }
 
-.mr-self-card__popover {
-  min-inline-size: var(--rail-width);
-  padding: var(--space-5);
-  color: var(--color-text);
-}
-
 :host(.is-collapsed) {
   padding-inline: 0;
 }

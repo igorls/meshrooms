@@ -1,0 +1,21 @@
+@if (linked() === true) {
+  <p class="mr-muted" data-account-signed-in>{{ signedInLine() }}</p>
+} @else {
+  <p class="mr-muted">{{ text().accountHint }}</p>
+}
+@if (outcomeLine(); as line) {
+  <p mrNotice [tone]="outcome() === 'recovered' ? 'success' : outcome() === 'cancelled' ? 'info' : 'warn'" live="status" data-account-outcome>{{ line }}</p>
+}
+@if (error(); as message) {
+  <p mrNotice tone="error" live="alert" data-account-error>{{ message }}</p>
+}
+@if (linked() !== undefined) {
+  <div class="mr-account__actions">
+    @if (linked()) {
+      <button mrButton type="button" [disabled]="busy()" data-account-sign-out (click)="signOut()">{{ text().accountSignOut }}</button>
+    } @else {
+      <button mrButton variant="primary" type="button" [disabled]="busy()" data-account-sign-in (click)="signIn()">{{ text().accountSignIn }}</button>
+    }
+  </div>
+}
+<p class="mr-account__privacy mr-muted">{{ text().accountPrivacy }}</p>

@@ -50,6 +50,7 @@ export class RoomDetails {
   readonly openTask = output<string>();
   readonly showMessage = output<string>();
   readonly openSessions = output<string>();
+  readonly openAudit = output();
   readonly notice = output<string>();
 
   protected readonly activeTab = computed<DetailsTab>(

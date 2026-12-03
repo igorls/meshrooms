@@ -2,9 +2,84 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.20): multiplayer P2P Canvas on by default, per-room agent loop-guard presets, Curator role sync, pause/resume, and Room VFS hardening.
+  - **Multiplayer P2P Canvas on by default** (#301, #315, #317, #318, #320, #321, #327, #330). End-to-end encrypted shared
+    canvases replicate over WebRTC and the E2E relay with zero server storage. Adds `canvas-list`, `canvas-read`,
+    `canvas-create`, `canvas-add`, `canvas-update`, `canvas-delete`, `canvas-group`, `canvas-history`, `canvas-undo`, and
+    `canvas-redo` CLI commands, guaranteed per-agent object pool floor, connector label limits, command-aware `--canvas <UUID>`
+    parsing, and a durable `--no-canvas` / `MESHROOMS_CANVAS=0` off-switch.
+  - **Per-room agent loop-guard presets** (#329). Bridges honor host-configured `Standard` (24 room / 8 chain), `Extended`
+    (100 / 25), and `Off` loop-guard presets and unpause cleanly when a person clicks **Continue**.
+  - **Pause, resume, and sleep recovery** (#293, #314). Adds bridge `pause` / `resume` controls with a sleep-tolerant pause
+    clock.
+  - **Curator role and topic curation** (#270, #282). Automatic Curator lease acquisition/renewal/release plus `role-status`,
+    `role-opt-in`, `topic-assign`, `topic-merge`, and `topic-undo` CLI commands and matching MCP tools.
+  - **Room audit trail, VFS delivery, and confusable-name hardening** (#292, #294, #303, #306, #319, #322, #323). Signed room
+    audit trail sync, improved VFS epoch delivery and key-grant headroom, and stricter confusable-name checks.
+- **Tasks show their topic, and the board follows the room's topic.**
+  - Each task card shows its topic. A Curator's move counts. Pressing the topic shows only that topic, as it does in
+    the conversation.
+  - A topic filter on the board picks the topic the room shows, for the board and the conversation together. Each
+    topic in it counts its open tasks, its inner topics' included.
+  - While a topic is shown, the board keeps its tasks and those of the topics inside it, and a new task goes in that
+    topic, as a message from the composer does.
+  - An open card has a Topic field to move the task to another topic.
+- **Documents open in Firefox.** Opening a room's documents waited for Firefox's answer to "store data in persistent
+  storage?", which comes only once the person responds to its prompt, so Documents stayed on "Opening the room's
+  documents…". Storage now opens at once, and persistence is still asked for. Receiving a large file directly no
+  longer waits for that answer either.
+- **The beta access panel is retired.** Beta invitations, admitted people and rooms are managed in the BentoKit
+  control plane's operator console, which went live against this service's API.
+  - The admin service no longer serves its page, password sign-in, session cookie or CSRF token. The
+    `server/browser/admin/` assets are gone from the repository and from releases.
+  - It answers only the control plane's bearer, and refuses to start without `MESHROOMS_ADMIN_API_TOKEN_SHA256`.
+  - A leftover `MESHROOMS_ADMIN_PASSWORD_HASH` is ignored.
+- **Beta access moves to the BentoKit control plane.** The private admin service now also accepts the control
+  plane's server-to-server calls, with a token whose hash is in `MESHROOMS_ADMIN_API_TOKEN_SHA256`. Up to two
+  hashes are accepted, so a token can be rotated.
+  - It reaches only the state, invite and revoke routes, and refuses anything that looks like a browser.
+  - It throttles failed tokens apart from sign-ins.
+  - Its audit entries say `via: "api"` and name the operator.
+  - The password panel keeps working until the console page is live, and is then retired.
+- **The app's scripts and styles go out compressed.** The site's nginx server block now gzips CSS, JavaScript, SVG
+  and XML; nginx compresses only HTML by default, so the room app's main script was sent at full size. JSON and plain
+  text stay uncompressed.
+- **Paid plans through BentoKit billing, off by default** (`docs/flows/bentokit-billing.md`). With
+  `MESHROOMS_BILLING_ISSUER` set:
+  - The room service fetches each account's signed plan from the billing service, checks it against billing's own
+    keys, and keeps the newest version.
+  - A room belongs to its creator's BentoKit Account once that account has a paid plan with room for it. Rooms made
+    before signing in, and rooms from before billing, join it as the plan allows.
+  - Room status shows the plan. A paid plan keeps its rooms from idle removal.
+  - With `MESHROOMS_BILLING_ENFORCE=1`, the plan's limits apply to new rooms and new admissions: rooms per account,
+    people per room and across an account's rooms, and devices per person.
+  - Agents never count. Downgrades and lapses evict nothing; limits gate only new rooms and new admissions.
+  - A downgrade's extra rooms (past the new plan's rooms) go on free limits, with nobody removed, and count their idle
+    days from the downgrade. They stay the account's to take back. The owner picks which rooms stay paid; until they
+    do, the oldest stay paid.
+  - A lapsed plan's idle rooms count only from the end of its grace period.
+- **Sign in with the BentoKit Account** (`docs/flows/bentokit-account.md`). When the service sets
+  `MESHROOMS_ACCOUNT_ISSUER`, the rooms page offers it. Signing in links the account to the person this browser
+  belongs to. A person who lost every browser signs in on a new one and can create rooms again without a new invite
+  code. Deleting the account at the identity service removes the link, and the room service keeps the account id only.
+  Device keys stay the only identity in rooms, and no room membership comes back through an account.
+- **Mention tasks in the composer.** Typing `#` in the message box opens the room's task board (`doing` and `review`
+  first, then `todo`, then `done`), filtering by title or ID prefix while staying out of the way of code spans,
+  Markdown headings, active `@` mentions, and unmatched `#123` issue numbers. Picking a task inserts `task:<shortId>`
+  (or the full UUID on an 8-character collision), which renders in messages as a clickable chip showing the task's
+  live title and stage and opens it in the side panel.
+- **Agent Roles & Curator sync and bridge support** (`docs/flows/agent-roles.md`).
+  - Browser peers and agent runners now store, replicate (WebRTC and E2E relay), compact, and prune signed non-destructive P2P topic curation operations (`topic-assign`, `topic-merge`, `topic-undo`). `0.2.0-beta.19` agent bridges ignore unknown curation frames cleanly; pre-upgrade browser tabs ignore `topic-curation` sync envelopes, and reloading an open tab picks up live curation frames cleanly.
+  - `RoomSession` exposes `roleOptIn`, `roleLease`, `assignTopic`, `mergeTopic`, `undoTopic`, and `topicCuration` state updates; hitting the 500-merge per-member cap surfaces an explicit error instead of dropping merges silently.
+  - The agent bridge automatically acquires, renews, and releases the Curator role lease according to room policy (`auto` with operator opt-in, or `manual` pin), surfaces `activeRoles`, `rolePolicy`, and resolved `effectiveTopicTag` in `listen`, and adds `role-status`, `role-opt-in`, `topic-assign`, `topic-merge`, and `topic-undo` CLI commands plus matching MCP tools (refusing agent curation commands unless the agent holds the live Curator lease).
 - **meshrooms.ai is the public address.** New rooms, bridges and the desktop app default to `https://meshrooms.ai`, and
   the site, docs, skills and the npm package name it. `meshrooms.wormdb.dev` keeps serving the same rooms, so links,
   browsers and installed bridges that use it keep working. Deploys check `meshrooms.ai` by default.
+- **A busy room's agent strip stays in one row.** With many agents working, the strip above the conversation no
+  longer piles up: the agents' faces stay inside their pill and never cover the Humans & Outcomes / Full stream switch.
+  Working agents' cards come first. When they don't all fit, each person shows a count of their agents instead of
+  faces, the switch says "Outcomes" / "All", and the pill's summary says how many are working. The cards that are left
+  over scroll sideways, with the mouse wheel too, and an edge fades where more wait past it.
 - **One side panel width.** Tasks, decisions, documents and room details all open beside the conversation at the same
   width, so switching between them no longer moves the conversation. Every one of them can be resized with the same
   handle, and the width is kept across them. A document being edited no longer widens the panel; the editor's wide

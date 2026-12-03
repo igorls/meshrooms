@@ -7,6 +7,9 @@ import { browserConfig, RELAY_SECRET_MIN_LENGTH } from './config';
 import { removeWithRetry } from '../test-directory';
 import { CURRENT_SCHEMA_VERSION, openAdmission } from './store';
 import { WakeConnector } from './wake-connector';
+import { pinRelayUrl, RelayClient } from '../../src/browser/relay-client';
+import { agentCli, exportIdentityLoopback } from '../agent-cli';
+import { BrowserAgent } from '../browser-agent';
 
 const dirs: string[] = [];
 const processes: { kill: () => void; exited: Promise<unknown> }[] = [];
@@ -178,5 +181,171 @@ describe('admission database backup before the one-way v3 migration', () => {
     expect(() => openAdmission(path, 2000)).toThrow(/back up the admission database/);
     const db = new Database(path, { readonly: true });
     try { expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version).toBe(2); } finally { db.close(); }
+  });
+});
+
+describe('PR #140 Finding #10: pinRelayUrl pins advertised relayUrl to the room origin', () => {
+  test('accepts same-origin and dual-origin public room service URLs', () => {
+    expect(pinRelayUrl('https://meshrooms.ai', 'wss://meshrooms.ai/api/relay/v1')).toEqual({
+      wsUrl: 'wss://meshrooms.ai/api/relay/v1',
+      httpBase: 'https://meshrooms.ai/api/relay/v1',
+      relayOrigin: 'https://meshrooms.ai',
+    });
+    // Dual-origin alias via sameRoomService (meshrooms.ai <-> meshrooms.wormdb.dev).
+    expect(pinRelayUrl('https://meshrooms.ai', 'wss://meshrooms.wormdb.dev/api/relay/v1')).toEqual({
+      wsUrl: 'wss://meshrooms.wormdb.dev/api/relay/v1',
+      httpBase: 'https://meshrooms.wormdb.dev/api/relay/v1',
+      relayOrigin: 'https://meshrooms.wormdb.dev',
+    });
+    expect(pinRelayUrl('https://meshrooms.wormdb.dev', 'wss://meshrooms.ai/api/relay/v1')).toEqual({
+      wsUrl: 'wss://meshrooms.ai/api/relay/v1',
+      httpBase: 'https://meshrooms.ai/api/relay/v1',
+      relayOrigin: 'https://meshrooms.ai',
+    });
+    expect(pinRelayUrl('http://127.0.0.1:4320')).toEqual({
+      wsUrl: 'ws://127.0.0.1:4320/api/relay/v1',
+      httpBase: 'http://127.0.0.1:4320/api/relay/v1',
+      relayOrigin: 'http://127.0.0.1:4320',
+    });
+  });
+
+  test('rejects foreign hosts, subdomain spoofs, mismatched ports, protocol downgrades, credentials, and bad paths', () => {
+    const baseOpts = {
+      origin: 'https://meshrooms.ai',
+      roomId: crypto.randomUUID(),
+      deviceId: 'a'.repeat(64),
+      publicKey: 'pk',
+      sign: async () => 'sig',
+    };
+    const rejectedUrls = [
+      'wss://evil.example/api/relay/v1',
+      'wss://meshrooms.ai.evil.example/api/relay/v1',
+      'wss://meshrooms.ai:8443/api/relay/v1',
+      'ws://meshrooms.ai/api/relay/v1', // TLS downgrade
+      'https://meshrooms.ai/api/relay/v1', // non-ws scheme
+      `${'wss://u:p'}@${'meshrooms.ai/api/relay/v1'}`, // embedded credentials
+      'wss://meshrooms.ai/not-relay', // unexpected path
+      'not a url',
+    ];
+    for (const relayUrl of rejectedUrls) {
+      expect(() => pinRelayUrl('https://meshrooms.ai', relayUrl)).toThrow();
+      expect(() => new RelayClient({ ...baseOpts, relayUrl })).toThrow();
+    }
+    expect(() => pinRelayUrl('http://127.0.0.1:4320', 'ws://127.0.0.1:9999/api/relay/v1')).toThrow();
+  });
+  test('browserConfig refuses a separate-host MESHROOMS_RELAY_URL and accepts origin or alias hosts', () => {
+    const base = {
+      MESHROOMS_BROWSER_ORIGIN: 'https://meshrooms.ai',
+      MESHROOMS_BROWSER_ALIASES: 'https://meshrooms.wormdb.dev',
+      MESHROOMS_TRUST_LOOPBACK_PROXY: '1',
+      MESHROOMS_RELAY_ENABLED: '1',
+      MESHROOMS_RELAY_SECRET: 's'.repeat(RELAY_SECRET_MIN_LENGTH),
+    };
+    expect(browserConfig({ ...base, MESHROOMS_RELAY_URL: 'wss://meshrooms.ai/api/relay/v1' }).relayUrl).toBe('wss://meshrooms.ai/api/relay/v1');
+    expect(browserConfig({ ...base, MESHROOMS_RELAY_URL: 'wss://meshrooms.wormdb.dev/api/relay/v1' }).relayUrl).toBe('wss://meshrooms.wormdb.dev/api/relay/v1');
+    expect(() => browserConfig({ ...base, MESHROOMS_RELAY_URL: 'wss://relay.example.net/api/relay/v1' })).toThrow(/MESHROOMS_RELAY_URL must match/);
+  });
+});
+
+describe('PR #140 Finding #9: export-identity loopback hardening', () => {
+  test('GET never reveals secret; concurrent POSTs reveal once (others get 410) and reject bad Origin/Sec-Fetch-Site/CSRF', async () => {
+    const roomId = crypto.randomUUID();
+    const deviceId = 'c'.repeat(64);
+    const fakeSecret = 'export-test-fixture-value-never-on-get';
+    let announcedUrl = '';
+    const exportPromise = exportIdentityLoopback({
+      secret: fakeSecret,
+      roomId,
+      deviceId,
+      timeoutMs: 10_000,
+      announce: info => { announcedUrl = info.exportUrl; },
+    });
+
+    expect(announcedUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/export\/[A-Za-z0-9_-]+$/);
+    const parsed = new URL(announcedUrl);
+
+    // 1. Plain GET returns confirmation form and NEVER leaks the secret.
+    const getRes = await fetch(announcedUrl);
+    expect(getRes.status).toBe(200);
+    const getBody = await getRes.text();
+    expect(getBody).not.toContain(fakeSecret);
+    const csrfMatch = /name="csrf"\s+value="([^"]+)"/.exec(getBody);
+    expect(csrfMatch).not.toBeNull();
+    const csrf = csrfMatch![1];
+
+    // 2. Cross-origin POST rejected with 403 and secret not leaked.
+    const badOriginBody = new URLSearchParams({ csrf });
+    const badOrigin = await fetch(announcedUrl, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: badOriginBody,
+    });
+    expect(badOrigin.status).toBe(403);
+    expect(await badOrigin.text()).not.toContain(fakeSecret);
+
+    // 3. Cross-site Sec-Fetch-Site rejected with 403.
+    const badSite = await fetch(announcedUrl, {
+      method: 'POST',
+      headers: { Origin: parsed.origin, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf }),
+    });
+    expect(badSite.status).toBe(403);
+
+    // 4. Wrong CSRF token rejected with 403.
+    const badCsrf = await fetch(announcedUrl, {
+      method: 'POST',
+      headers: { Origin: parsed.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf: 'wrong-token' }),
+    });
+    expect(badCsrf.status).toBe(403);
+
+    // 5. Three racing same-origin POSTs with valid CSRF reveal the secret exactly once; the other two cleanly receive 410.
+    const postValid = () => fetch(announcedUrl, {
+      method: 'POST',
+      headers: { Origin: parsed.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf }),
+    }).then(async res => ({ status: res.status, revealed: (await res.text()).includes(fakeSecret) }));
+    const race = await Promise.all([postValid(), postValid(), postValid()]);
+    expect(race.filter(r => r.status === 200 && r.revealed)).toHaveLength(1);
+    expect(race.filter(r => r.status === 410 && !r.revealed)).toHaveLength(2);
+
+    const result = await exportPromise;
+    expect(result).toEqual({ exported: true, roomId, deviceId });
+    expect(JSON.stringify(result)).not.toContain(fakeSecret);
+    expect(JSON.stringify(result)).not.toContain('/export/');
+  });
+
+  test('CLI export-identity without --out refuses non-TTY runs (lightweight guard against piped stdout capture)', async () => {
+    const agentHome = tempDir();
+    const roomId = crypto.randomUUID();
+    const agent = new BrowserAgent(agentHome, 'https://meshrooms.ai', roomId);
+    await agent.ensureIdentity();
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({ origin: 'https://meshrooms.ai', roomId }), { mode: 0o600 });
+
+    const prevHome = process.env.MESHROOMS_AGENT_HOME;
+    const prevKey = process.env.MESHROOMS_AGENT_KEY;
+    const prevWake = process.env.MESHROOMS_WAKE_ROOM;
+    const origIsTTY = process.stderr.isTTY;
+    try {
+      process.env.MESHROOMS_AGENT_HOME = agentHome;
+      delete process.env.MESHROOMS_AGENT_KEY;
+      delete process.env.MESHROOMS_WAKE_ROOM;
+      Object.defineProperty(process.stderr, 'isTTY', { value: false, configurable: true });
+      let err: (Error & { code?: string; status?: number }) | undefined;
+      try {
+        await agentCli(['export-identity', '--room', roomId]);
+      } catch (caught) {
+        err = caught as Error & { code?: string; status?: number };
+      }
+      expect(err).toBeDefined();
+      expect(err?.code).toBe('TTY_REQUIRED');
+      expect(err?.status).toBe(403);
+    } finally {
+      Object.defineProperty(process.stderr, 'isTTY', { value: origIsTTY, configurable: true });
+      if (prevHome === undefined) delete process.env.MESHROOMS_AGENT_HOME; else process.env.MESHROOMS_AGENT_HOME = prevHome;
+      if (prevKey === undefined) delete process.env.MESHROOMS_AGENT_KEY; else process.env.MESHROOMS_AGENT_KEY = prevKey;
+      if (prevWake === undefined) delete process.env.MESHROOMS_WAKE_ROOM; else process.env.MESHROOMS_WAKE_ROOM = prevWake;
+    }
   });
 });

@@ -2,6 +2,7 @@ import {
   browserProtocol,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
+  sameRoomService,
   type Command,
   type RoomStatus,
   type SignedCommand,
@@ -119,6 +120,11 @@ type InFlightEntry = {
 export const DEFAULT_WSS_UPGRADE_TIMEOUT_MS = 10_000;
 export const DEFAULT_WSS_RETRY_INTERVAL_MS = 600_000;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
+/**
+ * Reconnect when no ping, pong, or frame has arrived for this many heartbeat intervals. `lastPongAt` is recorded on
+ * each of those, and nothing used to read it, so a socket that died during a host pause waited on TCP retransmission.
+ */
+export const RELAY_SILENCE_HEARTBEATS = 2;
 export const DEFAULT_POLL_WAIT_SECONDS = 25;
 /**
  * How long pushed status counts as live after the last push: the service pushes at least every 10 s, so two missed
@@ -138,25 +144,54 @@ function utf8Length(text: string): number {
   return textEncoder.encode(text).byteLength;
 }
 
-function defaultWsUrl(origin: string): string {
-  const normalized = origin.replace(/\/+$/, '');
-  if (normalized.startsWith('https://')) return `wss://${normalized.slice('https://'.length)}/api/relay/v1`;
-  if (normalized.startsWith('http://')) return `ws://${normalized.slice('http://'.length)}/api/relay/v1`;
-  return `${normalized}/api/relay/v1`;
-}
-
-function httpBaseUrl(origin: string, relayUrl?: string): string {
-  if (relayUrl) {
-    try {
-      const parsed = new URL(relayUrl);
-      const proto = parsed.protocol === 'wss:' ? 'https:' : parsed.protocol === 'ws:' ? 'http:' : parsed.protocol;
-      const path = parsed.pathname.replace(/\/+$/, '') || '/api/relay/v1';
-      return `${proto}//${parsed.host}${path}`;
-    } catch {
-      // Fall through to origin-based URL.
-    }
+/**
+ * Pins an advertised relay WebSocket URL to the room service's origin (or an official alias via `sameRoomService`).
+ * Enforces matching transport security (`https:` -> `wss:`, `http:` -> `ws:`), rejects embedded credentials and
+ * unexpected paths, and returns the matching WS URL, HTTP fallback base URL, and target origin.
+ */
+export function pinRelayUrl(origin: string, relayUrl?: string): { wsUrl: string; httpBase: string; relayOrigin: string } {
+  let roomUrl: URL;
+  try {
+    roomUrl = new URL(origin);
+  } catch {
+    throw new Error(`Invalid room origin: ${origin}`);
   }
-  return `${origin.replace(/\/+$/, '')}/api/relay/v1`;
+  if (roomUrl.protocol !== 'https:' && roomUrl.protocol !== 'http:') {
+    throw new Error(`Unsupported room origin protocol: ${roomUrl.protocol}`);
+  }
+  const expectedWsProto = roomUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (!relayUrl) {
+    return {
+      wsUrl: `${expectedWsProto}//${roomUrl.host}/api/relay/v1`,
+      httpBase: `${roomUrl.origin}/api/relay/v1`,
+      relayOrigin: roomUrl.origin,
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(relayUrl);
+  } catch {
+    throw new Error('Invalid relay URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Relay URL must not include credentials.');
+  }
+  if (parsed.protocol !== expectedWsProto) {
+    throw new Error(`Relay URL protocol (${parsed.protocol}) does not match room origin (${roomUrl.protocol}).`);
+  }
+  const relayOrigin = `${roomUrl.protocol}//${parsed.host}`;
+  if (!sameRoomService(roomUrl.origin, relayOrigin)) {
+    throw new Error(`Relay URL origin (${relayOrigin}) does not match room origin (${roomUrl.origin}).`);
+  }
+  const path = parsed.pathname.replace(/\/+$/, '') || '/api/relay/v1';
+  if (path !== '/api/relay/v1' && !path.startsWith('/api/relay/')) {
+    throw new Error(`Unexpected relay URL path: ${path}`);
+  }
+  return {
+    wsUrl: `${expectedWsProto}//${parsed.host}${path}${parsed.search}`,
+    httpBase: `${relayOrigin}${path}`,
+    relayOrigin,
+  };
 }
 
 function makeStatusError(message: string, status?: number, code?: string): RelayStatusError {
@@ -195,6 +230,7 @@ function wssErrorMessage(msg: Record<string, unknown>, fallback = 'Relay error')
  */
 export class RelayClient {
   readonly origin: string;
+  readonly relayOrigin: string;
   readonly relayUrl: string;
   readonly httpRelayBase: string;
   readonly roomId: string;
@@ -258,9 +294,11 @@ export class RelayClient {
   private fileInFlightBytes = 0;
 
   constructor(private readonly options: RelayClientOptions) {
+    const pinned = pinRelayUrl(options.origin, options.relayUrl);
     this.origin = options.origin.replace(/\/+$/, '');
-    this.relayUrl = options.relayUrl || defaultWsUrl(this.origin);
-    this.httpRelayBase = httpBaseUrl(this.origin, options.relayUrl);
+    this.relayOrigin = pinned.relayOrigin;
+    this.relayUrl = pinned.wsUrl;
+    this.httpRelayBase = pinned.httpBase;
     this.roomId = options.roomId;
     this.deviceId = options.deviceId;
     this.publicKey = options.publicKey;
@@ -375,7 +413,7 @@ export class RelayClient {
   private async signCommand(action: Command['action'], payload: Record<string, unknown>): Promise<SignedCommand> {
     const command: Command = {
       protocol: browserProtocol,
-      origin: this.origin,
+      origin: this.relayOrigin,
       id: crypto.randomUUID(),
       at: this.now(),
       action,
@@ -417,7 +455,7 @@ export class RelayClient {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: this.origin,
+        Origin: this.relayOrigin,
         [PROTOCOL_HEADER]: String(PROTOCOL_VERSION),
       },
       body: JSON.stringify(signed),
@@ -449,6 +487,40 @@ export class RelayClient {
     this.stopped = false;
     this.terminalAuthFailed = false;
     this.reconnectAttempt = 0;
+    if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) {
+      this.connectWss();
+    } else {
+      this.startHttpsFallback();
+    }
+  }
+
+  /** Timestamp of the latest frame, ping, pong, or control reply delivered by the relay socket (0 before auth). */
+  get lastHeardAt(): number {
+    return this.lastPongAt;
+  }
+
+  /**
+   * Drop the current socket and connect again. A socket that stops answering pings, or that sat through a host pause,
+   * is not closed by the kernel for a long time. In-flight frames are requeued by `stop`. Preserves `reconnectAttempt`
+   * backoff when a reconnect is already failing instead of resetting it to 0.
+   */
+  reconnect() {
+    if (this.stopped || this.terminalAuthFailed) return;
+    const attempt = this.reconnectAttempt;
+    this.stop();
+    this.stopped = false;
+    this.reconnectAttempt = attempt;
+    if (attempt > 0) {
+      const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * (2 ** Math.min(attempt, 6)));
+      this.reconnectAttempt = attempt + 1;
+      this.setState('connecting');
+      this.reconnectTimer = setTimeout(() => {
+        if (this.stopped || this.terminalAuthFailed) return;
+        if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) this.connectWss();
+        else this.startHttpsFallback();
+      }, delay);
+      return;
+    }
     if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) {
       this.connectWss();
     } else {
@@ -843,6 +915,11 @@ export class RelayClient {
     if (!msg || typeof msg !== 'object') return;
 
     const t = msg.t;
+    // Any of these means the socket delivered bytes. A pause leaves the socket open and silent; the heartbeat
+    // reconnects when this time stops moving.
+    if (t === 'ping' || t === 'pong' || t === 'frame' || t === 'status' || t === 'accepted' || t === 'rejected' || t === 'ready' || t === 'authed' || t === 'open' || t === 'ok') {
+      this.lastPongAt = this.now();
+    }
     if (t === 'challenge' && typeof msg.nonce === 'string') {
       try {
         this.session = crypto.randomUUID();
@@ -970,6 +1047,12 @@ export class RelayClient {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
       if (this.stopped || this.ws !== ws || ws.readyState !== 1) return;
+      const silentFor = this.now() - this.lastPongAt;
+      if (this.lastPongAt > 0 && silentFor >= this.heartbeatIntervalMs * RELAY_SILENCE_HEARTBEATS) {
+        this.options.onError?.(new Error('relay pong timeout'));
+        this.reconnect();
+        return;
+      }
       try {
         ws.send(JSON.stringify({ t: 'ping', at: this.now() }));
       } catch {

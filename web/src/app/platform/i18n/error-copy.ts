@@ -189,6 +189,17 @@ export const ERROR_CODE_KEYS = {
   'device-removed': 'deviceRemoved',
   'create-rate-limit': 'createRateLimit',
 
+  // BentoKit Account sign-in (`server/browser/account.ts`)
+  'account-login-expired': 'accountLoginExpired',
+  'account-login-other-device': 'accountLoginOtherDevice',
+  'account-login-refused': 'accountLoginRefused',
+  'account-other-linked': 'accountOtherLinked',
+  'account-linked-elsewhere': 'accountLinkedElsewhere',
+  'account-revoked': 'accountRevoked',
+  'account-device-limit': 'accountDeviceLimit',
+  'account-unreachable': 'accountUnreachable',
+  'account-invalid-token': 'accountInvalidToken',
+
   // Status & HTTP transport codes
   'bad-request': 'badRequest',
   unauthorized: 'unauthorized',

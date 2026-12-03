@@ -13,6 +13,12 @@
           (floorChange)="onFloorChange($event)"
         />
 
+        <mr-loop-guard-control
+          [preset]="loopGuardPreset()"
+          [disabled]="busy()"
+          (presetChange)="onLoopGuardChange($event)"
+        />
+
         <div class="mr-rules-tab__toggles">
           <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
           <label mrCheckboxRow [checked]="s.agentAssignmentsWake" [disabled]="busy()" (checkedChange)="onToggleSetting('agentAssignmentsWake', $event)">
@@ -38,6 +44,17 @@
             <span>{{ rules.historyForNewcomersDetail }}</span>
           </label>
         </div>
+
+        <mr-curator-control
+          [setting]="curatorSetting()"
+          [agents]="agents()"
+          [roleLeases]="roleLeases()"
+          [roleOptIns]="roleOptIns()"
+          [now]="now()"
+          [disabled]="busy()"
+          [resetNonce]="curatorResetNonce()"
+          (curatorChange)="onCuratorChange($event)"
+        />
       } @else {
         <ul class="mr-rules-tab__summary">
           @for (line of summaryLines(); track line) {
@@ -47,6 +64,22 @@
       }
     }
   </section>
+
+  @if (admitted()) {
+    <section class="mr-rules-tab__audit" [attr.aria-label]="rules.auditHeading">
+      <h3 class="mr-rules-tab__heading">{{ rules.auditHeading }}</h3>
+      <p class="mr-rules-tab__audit-copy">{{ rules.auditDescription }}</p>
+      <button
+        mrButton
+        variant="secondary"
+        type="button"
+        aria-haspopup="dialog"
+        (click)="openAudit.emit()"
+      >
+        {{ rules.auditOpenButton }}
+      </button>
+    </section>
+  }
 
   @if (isHost()) {
     <section class="mr-rules-tab__danger">

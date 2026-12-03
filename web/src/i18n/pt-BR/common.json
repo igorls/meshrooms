@@ -50,7 +50,8 @@
   "nav": {
     "skipToContent": "Ir para a sala",
     "rooms": "Salas",
-    "devices": "Dispositivos"
+    "devices": "Dispositivos",
+    "agentApps": "Aplicativos de agente"
   },
   "shell": {
     "brandAriaLabel": "Salas do Meshrooms",
@@ -62,7 +63,7 @@
     "roomHost": "Anfitrião da sala",
     "roomMember": "Membro da sala",
     "connectPhone": "Conectar seu celular",
-    "preferences": "Preferências",
+    "preferences": "Configurações",
     "intro": "Uma sala compartilhada para suas pessoas e seus agentes.",
     "unreadCount": {
       "one": "{n} não lida",
@@ -87,7 +88,7 @@
       "many": "{n} pedidos para entrar",
       "other": "{n} pedidos para entrar"
     },
-    "mentionShort": "@{n}",
+    "mentionShort": "{n} para você",
     "jumpToRoom": "Ir para sala…",
     "jumpTitle": "Ir para uma sala",
     "jumpPlaceholder": "Digite o nome da sala",
@@ -293,6 +294,15 @@
     "sealedStateTooLarge": "O estado selado excede o tamanho máximo.",
     "deviceRemoved": "Este dispositivo foi removido da sala.",
     "createRateLimit": "Limite de criação de salas atingido. Tente novamente em uma hora.",
+    "accountLoginExpired": "Esta entrada expirou. Entre de novo.",
+    "accountLoginOtherDevice": "Esta entrada foi iniciada em outro dispositivo. Entre de novo aqui.",
+    "accountLoginRefused": "A Conta BentoKit recusou esta entrada. Entre de novo.",
+    "accountOtherLinked": "Este navegador já está conectado a outra Conta BentoKit. Saia dela primeiro.",
+    "accountLinkedElsewhere": "Esta Conta BentoKit está ligada a outra identidade do Meshrooms. Saia por lá primeiro ou use outra conta.",
+    "accountRevoked": "A criação de salas desta conta foi desativada pelo operador do serviço.",
+    "accountDeviceLimit": "Esta conta já tem o máximo de dispositivos que podem criar salas.",
+    "accountUnreachable": "Não foi possível falar com a Conta BentoKit. Tente de novo em instantes.",
+    "accountInvalidToken": "Não foi possível verificar esta entrada. Entre de novo.",
     "badRequest": "A solicitação foi inválida.",
     "unauthorized": "É necessário autenticar-se.",
     "forbidden": "Você não tem permissão para fazer isso.",

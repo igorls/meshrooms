@@ -3,6 +3,7 @@ import { deviceFingerprint, type BrowserMember, type JoinRequest } from '@domain
 import { Copy } from '../../../platform/i18n/copy';
 import { Button } from '../../../ui/button/button';
 import { CodeDisplay } from '../../../ui/code-display/code-display';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export interface JoinRequestDecision {
   readonly requestId: string;
@@ -12,7 +13,7 @@ export interface JoinRequestDecision {
 
 @Component({
   selector: 'mr-join-requests',
-  imports: [Button, CodeDisplay],
+  imports: [Button, CodeDisplay, Tooltip],
   templateUrl: './join-requests.html',
   styleUrl: './join-requests.css',
 })

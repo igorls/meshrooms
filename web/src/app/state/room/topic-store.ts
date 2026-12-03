@@ -1,4 +1,5 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import type { CurationTargetKind, CurationUndoScope } from '@domain/browser/topic-curation';
 import {
   normalizeTopicTag,
   parseTopicTag,
@@ -6,10 +7,12 @@ import {
   topicMatchesFilter,
 } from '@domain/browser/work-topics';
 import { DataBridge } from '../../data-plane/data-bridge';
+import { DATA_PLANE } from '../../data-plane/data-plane';
 import type {
   DataEvent,
   SinceYouWereAwaySummary,
   TopicCountsView,
+  TopicCuratedView,
   TopicTreeNodeView,
   TopicsSnapshot,
 } from '../../data-plane/protocol.model';
@@ -169,6 +172,7 @@ function mergeDraftTopics(
 
 @Injectable()
 export class TopicStore {
+  private readonly plane = inject(DATA_PLANE, { optional: true });
   private readonly bridge = inject(DataBridge);
   private readonly destroyRef = inject(DestroyRef);
   private roomId = inject(ROOM_ID, { optional: true }) ?? '';
@@ -275,6 +279,52 @@ export class TopicStore {
 
   matchesActiveTopic(tag: string | undefined): boolean {
     return topicMatchesFilter(tag, this._activeTopic());
+  }
+
+  effectiveTopic(
+    kind: 'message' | 'task' | 'decision',
+    id: string,
+    rawTag: string | undefined
+  ): string | undefined {
+    const map = this._baseSnapshot().curatedByTarget;
+    if (!map) return rawTag;
+    const key = `${kind}:${id}`;
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key].topicTag : rawTag;
+  }
+
+  curatedOf(
+    kind: 'message' | 'task' | 'decision',
+    id: string
+  ): TopicCuratedView | undefined {
+    const map = this._baseSnapshot().curatedByTarget;
+    if (!map) return undefined;
+    const key = `${kind}:${id}`;
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key].curated : undefined;
+  }
+
+  hasOverlay(kind: 'message' | 'task' | 'decision', id: string): boolean {
+    const map = this._baseSnapshot().curatedByTarget;
+    if (!map) return false;
+    return Object.prototype.hasOwnProperty.call(map, `${kind}:${id}`);
+  }
+
+  assignTopic(
+    targetKind: CurationTargetKind,
+    targetId: string,
+    topicTag: string | null
+  ): Promise<void> {
+    if (!this.plane || !this.roomId) return Promise.resolve();
+    return this.plane.session(this.roomId, {
+      kind: 'assignTopic',
+      targetKind,
+      targetId,
+      topicTag,
+    });
+  }
+
+  undoTopic(scope: CurationUndoScope, key: string): Promise<void> {
+    if (!this.plane || !this.roomId) return Promise.resolve();
+    return this.plane.session(this.roomId, { kind: 'undoTopic', scope, key });
   }
 
   dismissAway(): void {

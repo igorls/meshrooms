@@ -1,6 +1,10 @@
+/* The composer keeps its height and the conversation gives way to it. Only the decision form inside can shrink, so a
+   form taller than the column scrolls instead of running under the bottom of the screen. */
 :host {
-  display: block;
-  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-block-size: 0;
   padding-block: var(--space-3) var(--space-4);
   padding-inline: var(--room-gutter);
   padding-block-end: max(var(--space-4), env(safe-area-inset-bottom));
@@ -12,6 +16,13 @@
 
 .mr-composer {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.mr-composer.is-form-only > :is(mr-composer-core, mr-reply-draft) {
+  display: none;
 }
 
 .mr-composer__key-hint {
@@ -27,6 +38,7 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 var(--space-5);
+  inline-size: 100%;
   max-inline-size: var(--measure-column);
   margin-inline: auto;
   margin-block-start: var(--space-2);

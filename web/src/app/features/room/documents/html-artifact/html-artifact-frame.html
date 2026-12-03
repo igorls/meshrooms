@@ -1,0 +1,296 @@
+@let t = copy();
+@let isExpanded = expanded();
+@let isRunning = running();
+@let isVerifying = verifyingRevision();
+
+@if (isExpanded) {
+  <div
+    class="mr-art__backdrop"
+    aria-hidden="true"
+    data-artifact-backdrop
+    (click)="exitExpanded()"
+  ></div>
+}
+
+<section
+  #root
+  class="mr-html-artifact"
+  [class.is-expanded]="isExpanded"
+  [attr.role]="isExpanded ? 'dialog' : null"
+  [attr.aria-modal]="isExpanded ? 'true' : null"
+  [attr.aria-label]="isExpanded ? frameTitle() : null"
+  tabindex="-1"
+  data-artifact-root
+>
+  @if (isExpanded) {
+    <span
+      class="mr-art__sentinel"
+      tabindex="0"
+      aria-hidden="true"
+      data-artifact-sentinel-start
+      (focus)="focusLastInDialog()"
+    ></span>
+  }
+
+  <header class="mr-art__bar" role="toolbar" [attr.aria-label]="frameTitle()">
+    <span class="mr-art__badge" data-artifact-badge>
+      <svg mrIcon name="shield" [size]="14"></svg>
+      <span>{{ sandboxBadgeText() }}</span>
+    </span>
+
+    <div class="mr-art__controls">
+      @if (isRunning) {
+        <button
+          mrButton
+          variant="quiet"
+          size="compact"
+          type="button"
+          data-artifact-refresh
+          [attr.aria-label]="t.refresh"
+          [attr.title]="t.refresh"
+          (click)="refresh()"
+        >
+          <svg
+            class="mr-art__glyph"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            @for (d of glyphs.refresh; track $index) {
+              <svg:path [attr.d]="d" />
+            }
+          </svg>
+          <span class="mr-art__btn-label">{{ t.refresh }}</span>
+        </button>
+
+        <button
+          mrButton
+          variant="quiet"
+          size="compact"
+          type="button"
+          data-artifact-stop
+          [attr.aria-label]="t.stop"
+          [attr.title]="t.stop"
+          (click)="stop()"
+        >
+          <svg mrIcon name="stop" [size]="14"></svg>
+          <span class="mr-art__btn-label">{{ t.stop }}</span>
+        </button>
+      }
+
+      <button
+        #expandBtn
+        mrButton
+        variant="quiet"
+        size="compact"
+        type="button"
+        data-artifact-expand
+        [attr.aria-pressed]="isExpanded"
+        [attr.aria-label]="isExpanded ? t.collapse : t.expand"
+        [attr.title]="isExpanded ? t.collapse : t.expand"
+        (click)="toggleExpanded()"
+      >
+        <svg
+          class="mr-art__glyph"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          @for (d of (isExpanded ? glyphs.collapse : glyphs.expand); track $index) {
+            <svg:path [attr.d]="d" />
+          }
+        </svg>
+        <span class="mr-art__btn-label">{{ isExpanded ? t.collapse : t.expand }}</span>
+      </button>
+    </div>
+  </header>
+
+  @if (lastError(); as err) {
+    <div class="mr-art__error-wrap" data-artifact-error>
+      <div class="mr-art__error" role="alert">
+        <svg mrIcon name="alert" [size]="15"></svg>
+        <p class="mr-art__error-text">{{ t.errorBanner }}</p>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          data-artifact-error-toggle
+          [attr.aria-expanded]="errorDetailsOpen()"
+          (click)="toggleErrorDetails()"
+        >
+          {{ errorDetailsOpen() ? t.errorHideDetails : t.errorShowDetails }}
+        </button>
+        <button
+          mrButton
+          variant="icon"
+          size="compact"
+          type="button"
+          data-artifact-error-dismiss
+          [attr.aria-label]="t.dismissError"
+          (click)="dismissError()"
+        >
+          <svg mrIcon name="close" [size]="14"></svg>
+        </button>
+      </div>
+      @if (errorDetailsOpen()) {
+        <pre class="mr-art__error-details" data-artifact-error-details>{{ err.message }}@if (errorLocation(); as loc) { ({{ loc }})}</pre>
+      }
+    </div>
+  }
+
+  <div class="mr-art__stage">
+    @if (isRunning && !isVerifying) {
+      @for (gen of [frameGen()]; track gen) {
+        <iframe
+          #frame
+          class="mr-art__iframe"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          [attr.title]="frameTitle()"
+          data-artifact-iframe
+          (load)="onFrameLoad()"
+          (error)="onFrameError()"
+        ></iframe>
+      }
+    } @else if (isVerifying) {
+      <div class="mr-art__gate" data-artifact-verifying>
+        <p class="mr-art__notice mr-art__notice--info" role="status">
+          <svg mrIcon name="info" [size]="15"></svg>
+          <span>{{ t.verifyingNotice }}</span>
+        </p>
+      </div>
+    } @else {
+      <div class="mr-art__gate" data-artifact-gate>
+        @switch (stopReason()) {
+          @case ('navigated-away') {
+            <p class="mr-art__notice mr-art__notice--warn" role="status" data-artifact-navigated>
+              <svg mrIcon name="alert" [size]="15"></svg>
+              <span>{{ t.navigatedNotice }}</span>
+            </p>
+          }
+          @case ('abuse-stopped') {
+            <p class="mr-art__notice mr-art__notice--warn" role="status" data-artifact-abuse-stopped>
+              <svg mrIcon name="alert" [size]="15"></svg>
+              <span>{{ t.abuseStoppedNotice }}</span>
+            </p>
+          }
+          @case ('host-unavailable') {
+            <p class="mr-art__notice mr-art__notice--warn" role="alert" data-artifact-host-unavailable>
+              <svg mrIcon name="alert" [size]="15"></svg>
+              <span>{{ t.hostUnavailableNotice }}</span>
+            </p>
+          }
+          @case ('updated-by-other') {
+            <p class="mr-art__notice mr-art__notice--info" role="status" data-artifact-updated-notice>
+              <svg mrIcon name="info" [size]="15"></svg>
+              <span>{{ t.gateUpdatedNotice }}</span>
+            </p>
+          }
+        }
+
+        <div class="mr-art__gate-card">
+          <div class="mr-art__gate-head">
+            <span class="mr-art__gate-icon" aria-hidden="true">
+              <svg mrIcon name="shield" [size]="20"></svg>
+            </span>
+            <div class="mr-art__gate-titles">
+              <h4 class="mr-art__gate-title">{{ t.gateTitle }}</h4>
+              <div class="mr-art__gate-meta" data-artifact-authors>
+                @if (signedAuthors().length === 0) {
+                  <span>{{ t.gateUnknownAuthor }}</span>
+                } @else {
+                  <span class="mr-art__authors-label">{{ t.gateAuthorsLabel }}</span>
+                  <ul class="mr-art__author-list">
+                    @for (author of signedAuthors(); track author.memberId) {
+                      <li
+                        class="mr-art__author-chip"
+                        [class.is-self]="author.isSelf"
+                        [class.is-departed]="author.departed"
+                        [class.is-confusable]="author.confusable && !author.departed"
+                        [attr.data-artifact-author-self]="author.isSelf ? '' : null"
+                        [attr.data-artifact-author-other]="author.isSelf ? null : ''"
+                        [attr.data-artifact-author-departed]="author.departed ? '' : null"
+                      >
+                        @if (author.departed) {
+                          <span class="mr-art__author-ghost" aria-hidden="true" data-artifact-departed-icon>—</span>
+                        } @else if (author.avatar; as av) {
+                          <mr-avatar [member]="av" size="xs" />
+                        }
+                        <span class="mr-art__author-name">{{ author.name }}</span>
+                        @if (author.isSelf) {
+                          <span class="mr-art__author-pill mr-art__author-pill--self" data-artifact-self-badge>{{ t.gateAuthorYouBadge }}</span>
+                        } @else {
+                          @if (author.shortId; as tag) {
+                            <span class="mr-art__author-id" data-artifact-author-id>#{{ tag }}</span>
+                          }
+                          @if (author.role === 'host') {
+                            <span class="mr-art__author-pill" data-artifact-author-role="host">{{ t.gateAuthorHostBadge }}</span>
+                          } @else if (author.role === 'agent') {
+                            <span class="mr-art__author-pill" data-artifact-author-role="agent">{{ author.operatorName ? formatCopy(t.gateAuthorAgentBy, { operator: author.operatorName }) : t.gateAuthorAgentBadge }}</span>
+                          }
+                          @if (author.confusable && !author.departed) {
+                            <span class="mr-art__author-pill mr-art__author-pill--warn" data-artifact-author-confusable>{{ t.gateAuthorLookalikeBadge }}</span>
+                          }
+                        }
+                      </li>
+                    }
+                    @if (extraAuthorCount(); as extra) {
+                      <li class="mr-art__author-more">{{ formatCopy(t.gateMoreAuthors, { count: extra }) }}</li>
+                    }
+                  </ul>
+                }
+                @if (updatedAtSummary(); as when) {
+                  <span class="mr-art__gate-updated" data-artifact-updated-at>{{ when }}</span>
+                }
+              </div>
+            </div>
+          </div>
+
+          @if (attributionFlags().length > 0) {
+            <ul class="mr-art__gate-flags" data-artifact-flags>
+              @for (flag of attributionFlags(); track flag) {
+                <li>{{ flag }}</li>
+              }
+            </ul>
+          }
+
+          <p class="mr-art__gate-scope" data-artifact-scope>{{ scopeSummaryText() }}</p>
+          <p class="mr-art__gate-disclosure">{{ t.gateDisclosure }}</p>
+
+          <div class="mr-art__gate-actions">
+            <button
+              mrButton
+              variant="primary"
+              size="compact"
+              type="button"
+              data-artifact-run
+              (click)="run()"
+            >
+              <svg mrIcon name="play" [size]="14"></svg>
+              <span>{{ t.gateRun }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+  </div>
+
+  @if (isExpanded) {
+    <span
+      class="mr-art__sentinel"
+      tabindex="0"
+      aria-hidden="true"
+      data-artifact-sentinel-end
+      (focus)="focusFirstInDialog()"
+    ></span>
+  }
+</section>

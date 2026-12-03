@@ -1,5 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ElementRef, Component, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
 import { parsePhoneFragment, type PhoneLink } from '@domain/browser/phone-pairing';
 import { DeferError } from '../../boot/defer-error';
@@ -20,11 +21,13 @@ import { RichText } from '../../ui/rich-text/rich-text';
 import { CreateRoom } from '../create-room/create-room';
 import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
 import { PhoneCodeEntry, PhoneLanding } from '../phone/phone';
-import { LocalePicker, RoomsShell, ThemePicker, roomTone } from '../shell/shell';
-import { HomeMesh } from './home-mesh';
+import { Inbox, RoomsShell, roomTone } from '../shell/shell';
+import { HomeMesh, type HomeMeshGate } from './home-mesh';
 import { RecentRooms } from './recent-rooms';
 
 export { RecentRooms } from './recent-rooms';
+
+const NUDGE_DISMISSED_PREF = 'desktop-nudge-dismissed';
 
 function parseIncomingPhone(raw: string | null | undefined): PhoneLink | 'invalid' | null {
   if (raw === null || raw === undefined) return null;
@@ -39,12 +42,11 @@ function parseIncomingPhone(raw: string | null | undefined): PhoneLink | 'invali
     Button,
     Icon,
     HomeMesh,
+    Inbox,
     DeferError,
     Disclosure,
     RichText,
     RoomsShell,
-    LocalePicker,
-    ThemePicker,
     CreateRoom,
     RecentRooms,
     PhoneCodeEntry,
@@ -65,20 +67,37 @@ export class RoomsHome {
   protected readonly prefs = inject(PrefsStore);
   private readonly dialogs = inject(DialogService);
   private readonly frames = inject(Frames);
+  private readonly route = inject(ActivatedRoute);
 
   protected readonly text = this.copy.select('home');
   protected readonly common = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
   protected readonly pairingReady = signal(false);
 
-  private readonly desktopSection = viewChild<ElementRef<HTMLElement>>('desktopSection');
   private readonly createDetails = viewChild<ElementRef<HTMLDetailsElement>>('createDetails');
+  /** The questions that start the first room: the masthead draws their steps. */
+  protected readonly flowForm = viewChild<CreateRoom>('flowForm');
+  /** The create form on the page, as steps or in the dashed row: the map follows what it is doing. */
+  protected readonly createForm = viewChild(CreateRoom);
+  /** The rail tone the room being created will keep. */
+  protected readonly seatTone = computed(() => {
+    const form = this.createForm();
+    return form ? roomTone(form.draftId()) : null;
+  });
+  /** The invite as a gate on the map, while its question is the one on screen. */
+  protected readonly gate = computed<HomeMeshGate>(() => {
+    const form = this.flowForm();
+    if (form?.current() !== 'invite') return 'none';
+    return form.inviteRefused() ? 'refused' : 'shut';
+  });
 
   /** The room under the pointer or the keyboard focus in the list: the map lights it, and the masthead takes its tone. */
   protected readonly hotRoom = signal<string | null>(null);
+  /** With no room under the pointer, the masthead takes the tone of the room being named. */
   protected readonly hotTone = computed(() => {
     const id = this.hotRoom();
-    return id === null ? null : roomTone(id);
+    if (id !== null) return roomTone(id);
+    return this.seatShown() && this.draftTitle().trim() ? this.seatTone() : null;
   });
 
   protected readonly createOpen = signal(false);
@@ -86,11 +105,17 @@ export class RoomsHome {
   protected readonly draftTitle = signal('');
   /** The map draws a seat for the room being created whenever its form is on the page. */
   protected readonly seatShown = computed(
-    () => this.createOpen() || !(this.isLocal && this.rooms.recent().length > 0)
+    () => this.createOpen() || this.rooms.recent().length === 0
   );
 
   protected readonly inviteRequired = signal(false);
   protected readonly roomService = signal<string | undefined>(undefined);
+  /** The room service takes a BentoKit sign-in where it asks for an invite (the hosted site only). */
+  protected readonly accountSignIn = computed(
+    () => !this.isLocal && this.rooms.health()?.accountSignIn === true && Boolean(this.plane.account)
+  );
+  /** The desktop app's row under the rooms, until the person closes it on this browser. */
+  protected readonly nudgeDismissed = signal(this.prefs.readLocalPref(NUDGE_DISMISSED_PREF) === true);
   protected readonly typedPhone = signal<PhoneLink | undefined>(undefined);
   protected readonly phoneDismissed = signal(false);
 
@@ -174,9 +199,21 @@ export class RoomsHome {
       wasOpen = open;
     });
 
+    // What the room service asks for, each time it is asked: Settings asks again after a sign-in brought access back.
+    effect(() => {
+      const health = this.rooms.health();
+      if (!health) return;
+      this.inviteRequired.set(health.inviteRequired === true);
+      if (health.roomService) this.roomService.set(health.roomService);
+    });
+
     afterNextRender(() => {
-      if (this.entry?.desktopAppHash) {
-        this.desktopSection()?.nativeElement.scrollIntoView({ block: 'start' });
+      if (this.isLocal) return;
+      // A return from the identity service is finished in Settings, where the account is.
+      if (this.entry?.accountCallback) {
+        this.openSettings();
+      } else if (this.entry?.desktopAppHash || this.route.snapshot.fragment === 'desktop-app') {
+        this.openDesktopApp();
       }
     });
   }
@@ -184,17 +221,7 @@ export class RoomsHome {
   protected async boot(): Promise<void> {
     try {
       await this.rooms.ensureStarted();
-      void this.rooms
-        .refreshHealth()
-        .then(health => {
-          if (health.inviteRequired === true) {
-            this.inviteRequired.set(true);
-          }
-          if (health.roomService) {
-            this.roomService.set(health.roomService);
-          }
-        })
-        .catch(() => undefined);
+      void this.rooms.refreshHealth().catch(() => undefined);
     } catch {
       // Captured in RoomsStore.startError and rendered in the recovery view.
     }
@@ -217,6 +244,23 @@ export class RoomsHome {
 
   protected markInviteNeeded(): void {
     this.inviteRequired.set(true);
+  }
+
+  protected dismissNudge(): void {
+    this.prefs.writeLocalPref(NUDGE_DISMISSED_PREF, true);
+    this.nudgeDismissed.set(true);
+  }
+
+  /** Settings, for a phone, which has no rail to open them from. */
+  protected openSettings(): void {
+    void Promise.all([this.i18n.ensureNamespaces(['home', 'pairing']), import('../settings/settings-dialog')]).then(
+      ([, { openSettingsDialog }]) => {
+        openSettingsDialog(this.dialogs);
+      },
+      (err: unknown) => {
+        this.loadFailure.fromChunk(err);
+      }
+    );
   }
 
   /** The desktop app's dialog: why to use it, its installer, and pairing this browser with it. */

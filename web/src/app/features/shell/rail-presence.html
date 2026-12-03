@@ -7,7 +7,7 @@
     <ul class="mr-rail-presence__list">
       @for (agent of shownWorking(); track agent.id) {
         <li>
-          <button type="button" class="mr-rail-presence__row mr-focus-ring" [attr.title]="t.openMesh" (click)="requestMesh()">
+          <button type="button" class="mr-rail-presence__row mr-focus-ring" [mrTooltip]="t.openMesh" (click)="requestMesh()">
             <span class="mr-rail-presence__dot is-working" aria-hidden="true"></span>
             <bdi class="mr-rail-presence__name">{{ agent.name }}</bdi>
             <span class="mr-rail-presence__note" dir="auto">{{ agent.note || t.agentWorking }}</span>

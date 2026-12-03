@@ -1,0 +1,43 @@
+@let c = common();
+<header class="mr-dialog-header">
+  <h2 class="mr-dialog-title" id="mr-settings-title">{{ c.shell.preferences }}</h2>
+  <button mrButton variant="close" type="button" [attr.aria-label]="c.actions.close" (click)="close()">
+    <svg mrIcon name="close" [size]="18" />
+  </button>
+</header>
+<div class="mr-dialog-body mr-settings">
+  <section class="mr-settings__look">
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ c.locale.label }}</span>
+      <mr-locale-picker size="regular" />
+    </div>
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow">{{ c.theme.label }}</span>
+      <mr-theme-picker size="regular" />
+    </div>
+  </section>
+
+  @if (!isLocal) {
+    <!-- Not a labelled region: Firefox crashed closing a dialog that held one once its accessibility tree was in use. -->
+    <section class="mr-settings__group mr-settings__desktop">
+      <h3 class="mr-settings__heading">{{ text().desktopAppHeading }}</h3>
+      @if (prefs.paired()) {
+        <p class="mr-muted">{{ text().desktopAppPaired }}</p>
+      } @else {
+        <p class="mr-muted">{{ text().desktopAppHint }}</p>
+      }
+      <div class="mr-settings__actions">
+        <button mrButton variant="secondary" type="button" data-settings-desktop-app (click)="openDesktopApp()">
+          {{ text().desktopAppButton }}
+        </button>
+      </div>
+    </section>
+  }
+
+  @if (accountSignIn()) {
+    <section class="mr-settings__group">
+      <h3 class="mr-settings__heading">{{ text().accountHeading }}</h3>
+      <mr-account-section (accessChanged)="refreshAccess()" />
+    </section>
+  }
+</div>

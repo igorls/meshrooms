@@ -1,5 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Service, computed, effect, inject, signal } from '@angular/core';
+import { digestNow, type AttentionDigest, type DigestItem } from '@domain/browser/attention';
 import { Router } from '@angular/router';
 import type { RecentRoom } from '@domain/browser/background';
 import { hostJoinNotifications, type UnreadCount, type Waiting } from '@domain/browser/unread';
@@ -9,6 +10,7 @@ import { TabTitle } from '../../boot/tab-title';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import type { DataEvent, Health } from '../../data-plane/protocol.model';
+import { Clock } from '../../platform/clock';
 import { Copy } from '../../platform/i18n/copy';
 import { Visibility } from '../../platform/visibility';
 import { PrefsStore } from '../prefs/prefs-store';
@@ -44,6 +46,14 @@ function sameRecent(a: readonly RecentRoom[], b: readonly RecentRoom[]): boolean
   return true;
 }
 
+/** Something to show as soon as a room is on the page: what a row of the bell pointed at in another room. */
+export type RoomOpenTarget = { readonly roomId: string } & (
+  | { readonly kind: 'message' | 'thread' | 'task'; readonly id: string }
+  | { readonly kind: 'decision'; readonly key: string }
+  /** The invite dialog: the room was just created, and it is the person's first. */
+  | { readonly kind: 'invite' }
+);
+
 @Service()
 export class RoomsStore {
   private readonly plane = inject(DATA_PLANE);
@@ -57,12 +67,15 @@ export class RoomsStore {
   private readonly router = inject(Router, { optional: true });
   private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
+  private readonly clock = inject(Clock);
   private readonly notifiedRequests = new Set<string>();
 
   private readonly _deviceId = signal('');
   private readonly _name = signal('');
   private readonly _recent = signal<readonly RecentRoom[]>([], { equal: sameRecent });
   private readonly _counts = signal<Readonly<Record<string, UnreadCount>>>({}, { equal: sameCounts });
+  private readonly _digests = signal<Readonly<Record<string, AttentionDigest>>>({});
+  private readonly _openTarget = signal<RoomOpenTarget | null>(null);
   private readonly _health = signal<Health | null>(null);
   private readonly _storageProblem = signal<string | undefined>(undefined);
   private readonly _started = signal(false);
@@ -73,12 +86,47 @@ export class RoomsStore {
   readonly deviceId = this._deviceId.asReadonly();
   readonly name = this._name.asReadonly();
   readonly recent = this._recent.asReadonly();
-  readonly counts = this._counts.asReadonly();
+  /**
+   * What needs the person in each room that has a digest, right now: inside its window and not marked seen on this
+   * device. It is the same list the room's own Needs you strip shows once the room is open.
+   */
+  readonly needs = computed<Readonly<Record<string, readonly DigestItem[]>>>(() => {
+    const now = this.clock.minute();
+    this.prefs.attentionSeenRev();
+    const out: Record<string, readonly DigestItem[]> = {};
+    for (const [roomId, digest] of Object.entries(this._digests())) {
+      out[roomId] = digestNow(digest, this.prefs.loadAttentionSeen(roomId), now);
+    }
+    return out;
+  });
+  /**
+   * Each room's badge. `mentions` is how much is for the person: where the room has a digest it is the digest's
+   * count, so the room list, the bell and the room's own strip all say the same number; without one it is the unread
+   * mentions and replies, as counted by whoever holds the room.
+   */
+  readonly counts = computed<Readonly<Record<string, UnreadCount>>>(
+    () => {
+      const raw = this._counts();
+      const needs = this.needs();
+      let out: Record<string, UnreadCount> | undefined;
+      for (const [roomId, items] of Object.entries(needs)) {
+        const count = raw[roomId] as UnreadCount | undefined;
+        if (!count && items.length === 0) continue;
+        if (count?.mentions === items.length) continue;
+        out ??= { ...raw };
+        out[roomId] = { ...(count ?? { unread: 0 }), mentions: items.length };
+      }
+      return out ?? raw;
+    },
+    { equal: sameCounts }
+  );
   readonly health = this._health.asReadonly();
   readonly storageProblem = this._storageProblem.asReadonly();
   readonly started = this._started.asReadonly();
   readonly startError = this._startError.asReadonly();
   readonly openRoomId = this._openRoomId.asReadonly();
+  /** What the room about to open should show first; the room takes it once it is ready. */
+  readonly openTarget = this._openTarget.asReadonly();
 
   readonly totalUnread = computed(() => {
     const map = this._counts();
@@ -98,7 +146,7 @@ export class RoomsStore {
   });
 
   readonly otherMentions = computed(() => {
-    const map = this._counts();
+    const map = this.counts();
     const openId = this._openRoomId();
     let total = 0;
     for (const [id, c] of Object.entries(map)) {
@@ -272,6 +320,8 @@ export class RoomsStore {
     for (const event of events) {
       if (event.t === 'counts') {
         this._counts.set(event.counts);
+      } else if (event.t === 'digests') {
+        this._digests.set(event.digests);
       } else if (event.t === 'recent') {
         this._recent.set(event.rooms);
       } else if (event.t === 'room.closed' && event.roomId === this._openRoomId()) {
@@ -286,6 +336,28 @@ export class RoomsStore {
 
   applyCounts(counts: Readonly<Record<string, UnreadCount>>): void {
     this._counts.set(counts);
+  }
+
+  requestOpen(target: RoomOpenTarget): void {
+    this._openTarget.set(target);
+  }
+
+  /** The target for this room, handed over once: null when there is none, or it is for another room. */
+  takeOpenTarget(roomId: string): RoomOpenTarget | null {
+    const target = this._openTarget();
+    if (target?.roomId !== roomId) return null;
+    this._openTarget.set(null);
+    return target;
+  }
+
+  applyDigests(digests: Readonly<Record<string, AttentionDigest>>): void {
+    this._digests.set(digests);
+  }
+
+  /** Mark things in a room seen from outside it (the bell): they leave the room list, the bell and the room's strip. */
+  markSeen(roomId: string, marks: readonly string[]): void {
+    if (marks.length === 0) return;
+    this.prefs.saveAttentionSeen(roomId, this.prefs.loadAttentionSeen(roomId), marks);
   }
 
   applyStorageProblem(problem: string | undefined): void {

@@ -1,0 +1,172 @@
+@let copy = t();
+
+<div class="mr-audit-dialog">
+  <header class="mr-audit-dialog__head">
+    <div class="mr-audit-dialog__heading">
+      <h2 id="mr-audit-title" class="mr-dialog-title">{{ copy.title }}</h2>
+      <p class="mr-audit-dialog__coverage mr-muted">{{ rosterCoverageText() }}</p>
+    </div>
+
+    <div class="mr-audit-dialog__export-actions">
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [disabled]="loading() || exporting() || !trail()"
+        (click)="downloadJsonl()"
+      >
+        {{ exporting() ? copy.exporting : copy.exportJsonl }}
+      </button>
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [disabled]="loading() || exporting() || !trail()"
+        (click)="downloadCsv()"
+      >
+        {{ copy.exportCsv }}
+      </button>
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        [attr.aria-label]="copy.closeLabel"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+  </header>
+
+  <div class="mr-audit-dialog__body mr-scroll-y">
+    <p id="mr-audit-disclaimer" class="mr-audit-dialog__disclaimer">
+      {{ copy.disclaimer }}
+      @if (!canSignExport()) {
+        {{ copy.unsignedModeNote }}
+      }
+    </p>
+
+    @if (exportError()) {
+      <p class="mr-audit-dialog__error" role="alert">{{ copy.exportError }}</p>
+    }
+
+    <div class="mr-audit-dialog__controls">
+      <div class="mr-audit-dialog__filter-row">
+        <input
+          type="search"
+          class="mr-audit-dialog__search mr-focus-ring"
+          [value]="searchQuery()"
+          [placeholder]="copy.searchPlaceholder"
+          [attr.aria-label]="copy.searchLabel"
+          (input)="onSearchInput($event)"
+        />
+        <mr-segmented-toggle
+          [options]="roleOptions()"
+          [value]="roleFilter()"
+          (valueChange)="onRoleChange($event)"
+          [ariaLabel]="copy.roleToolbarLabel"
+          [groupLabel]="copy.roleGroupLabel"
+          [compact]="true"
+        />
+      </div>
+
+      <div class="mr-audit-dialog__categories" role="group" [attr.aria-label]="copy.categoriesLabel">
+        @for (cat of categoryOptions(); track cat.id) {
+          <button
+            type="button"
+            class="mr-audit-dialog__chip mr-focus-ring"
+            [class.is-active]="categoryFilter() === cat.id"
+            [attr.aria-pressed]="categoryFilter() === cat.id"
+            (click)="onCategoryClick(cat.id)"
+          >
+            {{ cat.label }}
+          </button>
+        }
+      </div>
+
+      <div class="mr-audit-dialog__toggles">
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label mrCheckboxRow [checked]="includeMessages()" (checkedChange)="onToggleMessages($event)">
+          <strong>{{ copy.includeMessagesTitle }}</strong>
+          <span>{{ copy.includeMessagesDetail }}</span>
+        </label>
+
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label mrCheckboxRow [checked]="includeProofs()" (checkedChange)="onToggleProofs($event)">
+          <strong>{{ copy.includeProofsTitle }}</strong>
+          <span>{{ copy.includeProofsDetail }}</span>
+        </label>
+      </div>
+    </div>
+
+    <p
+      class="mr-audit-dialog__status mr-muted"
+      [class.mr-audit-dialog__count]="!loading()"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      {{ statusSummaryText() }}
+    </p>
+
+    @if (loadError() && !loading()) {
+      <p class="mr-audit-dialog__error" role="alert">{{ copy.loadError }}</p>
+    } @else if (!loading()) {
+      @if (filteredEntries().length === 0) {
+        <div class="mr-audit-dialog__empty">
+          <h3>{{ copy.emptyTitle }}</h3>
+          <p class="mr-muted">{{ copy.emptyBody }}</p>
+        </div>
+      } @else {
+        <ol class="mr-audit-dialog__list">
+          @for (entry of filteredEntries(); track entry.seq) {
+            <li class="mr-audit-dialog__item">
+              <div class="mr-audit-dialog__item-top">
+                <div class="mr-audit-dialog__item-tags">
+                  <span class="mr-audit-dialog__seq">#{{ entry.seq }}</span>
+                  <span class="mr-audit-dialog__category">{{ categoryLabel(entry.category) }}</span>
+                  <code class="mr-audit-dialog__action">{{ entry.action }}</code>
+                </div>
+                <div class="mr-audit-dialog__item-right">
+                  <span
+                    class="mr-audit-dialog__badge"
+                    [class.is-chain]="entry.verification === 'chain-verified'"
+                    [class.is-verified]="entry.verification === 'verified'"
+                    [class.is-unverified]="entry.verification === 'unverified'"
+                  >
+                    {{ verificationLabel(entry.verification) }}
+                  </span>
+                  <span class="mr-audit-dialog__time mr-muted">{{ formatTimestamp(entry.at) }}</span>
+                </div>
+              </div>
+
+              <p class="mr-audit-dialog__summary">{{ entrySummary(entry) }}</p>
+
+              <div class="mr-audit-dialog__meta mr-muted">
+                <strong class="mr-audit-dialog__actor">{{ entryActorName(entry) }}</strong>
+                <span class="mr-audit-dialog__role" [class.is-agent]="entry.actorRole === 'agent'">
+                  {{ entry.actorRole === 'agent' ? copy.actorRoleAgent : copy.actorRoleHuman }}
+                </span>
+                @if (entryOperatorName(entry); as opName) {
+                  <span>{{ operatorLabel(opName) }}</span>
+                }
+                @if (entry.deviceFingerprint) {
+                  <span class="mr-audit-dialog__device">{{ deviceLabel(entry.deviceFingerprint) }}</span>
+                }
+              </div>
+
+              @if (includeProofs() && entry.proof) {
+                <details class="mr-audit-dialog__proof">
+                  <summary>{{ copy.proofHeading }}</summary>
+                  <code>{{ formatProof(entry) }}</code>
+                </details>
+              }
+            </li>
+          }
+        </ol>
+      }
+    }
+  </div>
+</div>

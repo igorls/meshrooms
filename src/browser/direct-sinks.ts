@@ -71,7 +71,8 @@ export async function newSink(offer: DirectOffer): Promise<{ sink: DirectSink; p
   if (estimate?.quota !== undefined && estimate.usage !== undefined && estimate.quota - estimate.usage < offer.size) {
     throw new Error(`Not enough room in this browser for ${offer.name}. Free some space and try again.`);
   }
-  await navigator.storage.persist?.().catch(() => false);
+  // Asked, not awaited: Firefox answers only once the person responds to its prompt, and the file can be written meanwhile.
+  void navigator.storage.persist?.().catch(() => false);
   const name = `${offer.manifest}.part`;
   return { sink: new HandleSink(await privateHandle(name), offer.size), place: { kind: 'private', name } };
 }

@@ -9,6 +9,7 @@
     "src/env.d.ts",
     "src/worker/**/*.ts",
     "src/render/**/*.ts",
+    "src/app/render/canvas/**/*.ts",
     "src/i18n/messages.ts"
   ],
   "exclude": [

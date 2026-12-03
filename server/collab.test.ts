@@ -5,7 +5,7 @@ import { createHandler } from './http';
 import { NodeAccess } from './access';
 import { testStartupManager } from './startup';
 import { tokenHash } from './model';
-import { AGENT_CHAIN_LIMIT, AGENT_ROOM_LIMIT, CLAIM_TTL_MS, assignmentWakes, authorWakes, chainRoot, claimHolder, claimRefusal, evaluateWake, groupTasks, loopGuard, matchesTaskFilter, mayAgentSpeak, mentionSegments, mentionedIds, needsClaim, proseText, speakRefusal, wakes, type Claim, type Task } from '../src/collab';
+import { AGENT_CHAIN_LIMIT, AGENT_EXTENDED_CHAIN_LIMIT, AGENT_EXTENDED_ROOM_LIMIT, AGENT_ROOM_LIMIT, CLAIM_TTL_MS, assignmentWakes, authorWakes, chainRoot, claimHolder, claimRefusal, evaluateWake, groupTasks, loopGuard, loopGuardLimits, matchesTaskFilter, mayAgentSpeak, mentionSegments, mentionedIds, needsClaim, proseText, speakRefusal, wakes, type AgentLoopGuardPreset, type Claim, type Task } from '../src/collab';
 import type { Message } from '../src/room';
 
 const people = [
@@ -678,6 +678,69 @@ describe('people and agents', () => {
     expect(speakRefusal('people-and-agents')).toContain('@Name');
     expect(speakRefusal('humans-first')).toContain('humans-first');
     expect(speakRefusal('open')).toContain('operator');
+  });
+
+  test('per-room agentLoopGuard presets: standard (24/8), extended (100/25), off (unlimited), and omitted default', () => {
+    expect(loopGuardLimits(undefined)).toEqual({ chainLimit: AGENT_CHAIN_LIMIT, roomLimit: AGENT_ROOM_LIMIT });
+    expect(loopGuardLimits('standard')).toEqual({ chainLimit: 8, roomLimit: 24 });
+    expect(loopGuardLimits('extended')).toEqual({ chainLimit: 25, roomLimit: 100 });
+    expect(loopGuardLimits('off')).toEqual({ chainLimit: Infinity, roomLimit: Infinity });
+
+    const withPreset = (messages: Message[], agentLoopGuard?: AgentLoopGuardPreset) => ({
+      ...room(messages),
+      ...(agentLoopGuard ? { agentLoopGuard } : {}),
+    });
+
+    // Chain of 8 pauses under omitted/standard, continues up to 25 under extended, and never pauses under off.
+    const chain = [
+      message('root', 'igor', '@Grok start'),
+      ...Array.from({ length: AGENT_CHAIN_LIMIT }, (_, i) =>
+        message(`c${i}`, i % 2 === 0 ? 'grok' : 'codex', i % 2 === 0 ? '@Codex next' : '@Grok next', {
+          replyTo: i === 0 ? 'root' : `c${i - 1}`,
+        })),
+    ];
+    const nextInChain = message('cNext', 'grok', '@Codex keep going', { replyTo: `c${AGENT_CHAIN_LIMIT - 1}` });
+    expect(loopGuard(withPreset(chain)).chains.get('root')?.paused).toBe(true);
+    expect(wakes(withPreset(chain), nextInChain, 'codex')).toBe(false);
+    expect(loopGuard(withPreset(chain, 'standard')).chains.get('root')?.paused).toBe(true);
+    expect(loopGuard(withPreset(chain, 'extended')).chains.get('root')?.paused).toBe(false);
+    expect(wakes(withPreset(chain, 'extended'), nextInChain, 'codex')).toBe(true);
+
+    const extendedChain = [
+      message('root', 'igor', '@Grok start'),
+      ...Array.from({ length: AGENT_EXTENDED_CHAIN_LIMIT }, (_, i) =>
+        message(`ec${i}`, i % 2 === 0 ? 'grok' : 'codex', i % 2 === 0 ? '@Codex next' : '@Grok next', {
+          replyTo: i === 0 ? 'root' : `ec${i - 1}`,
+        })),
+    ];
+    const overExtendedChain = message('ecOver', 'codex', '@Grok stop?', { replyTo: `ec${AGENT_EXTENDED_CHAIN_LIMIT - 1}` });
+    expect(loopGuard(withPreset(extendedChain, 'extended')).chains.get('root')?.paused).toBe(true);
+    expect(wakes(withPreset(extendedChain, 'extended'), overExtendedChain, 'grok')).toBe(false);
+    expect(loopGuard(withPreset(extendedChain, 'off')).chains.get('root')?.paused).toBe(false);
+    expect(wakes(withPreset(extendedChain, 'off'), overExtendedChain, 'grok')).toBe(true);
+
+    // Room-wide hops across independent roots: pauses at 24 under standard, 100 under extended, never under off,
+    // and resets cleanly on a human @agents resume message.
+    const burst99 = Array.from({ length: AGENT_EXTENDED_ROOM_LIMIT - 1 }, (_, i) =>
+      message(`r${i}`, i % 2 === 0 ? 'grok' : 'codex', '@Codex ping'));
+    expect(loopGuard(withPreset(burst99)).roomPaused).toBe(true);
+    expect(loopGuard(withPreset(burst99, 'extended')).roomPaused).toBe(false);
+    const burst100 = [...burst99, message('r99', 'codex', '@Grok ping')];
+    expect(loopGuard(withPreset(burst100, 'extended')).roomPaused).toBe(true);
+    expect(wakes(withPreset(burst100, 'extended'), message('r100', 'grok', '@Codex extra'), 'codex')).toBe(false);
+    expect(loopGuard(withPreset(burst100, 'off')).roomPaused).toBe(false);
+    expect(wakes(withPreset(burst100, 'off'), message('r100', 'grok', '@Codex extra'), 'codex')).toBe(true);
+
+    // Even with an incomplete ancestor, 'off' never auto-pauses.
+    const orphanOff = message('orph', 'codex', '@Grok still works', { replyTo: 'trimmed-root' });
+    expect(wakes(withPreset([orphanOff], 'off'), orphanOff, 'grok')).toBe(true);
+
+    // Human Continue (@agents) resets roomHops = 0 and wakes all agents.
+    const resume = message('resume', 'igor', '@agents Please continue.');
+    const resumedRoom = withPreset([...burst100, resume], 'extended');
+    expect(loopGuard(resumedRoom)).toMatchObject({ roomHops: 0, roomPaused: false });
+    expect(wakes(resumedRoom, resume, 'codex')).toBe(true);
+    expect(wakes(resumedRoom, resume, 'grok')).toBe(true);
   });
 });
 

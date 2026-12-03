@@ -12,12 +12,20 @@
     <div class="mr-agent-row__line">
       <div class="mr-agent-row__title">
         <strong [attr.title]="m.name"><bdi>{{ m.name }}</bdi></strong>
+        @if (isCurator()) {
+          <span
+            class="mr-chip mr-agent-row__badge is-curator"
+            [mrTooltip]="rm.curatorBadgeTitle"
+          >
+            {{ rm.curatorBadge }}
+          </span>
+        }
       </div>
 
       <span
         class="mr-agent-row__state mr-tabular"
         [class.is-working]="st.isWorking"
-        [attr.title]="st.quietTitle"
+        [mrTooltip]="st.quietTitle"
       >
         {{ st.text }}
       </span>
@@ -35,7 +43,7 @@
       }
     </div>
 
-    <span class="mr-agent-row__meta" [attr.title]="runtimeTooltip()">{{ runtimeLabel() }}</span>
+    <span class="mr-agent-row__meta" [mrTooltip]="runtimeTooltip()">{{ runtimeLabel() }}</span>
 
     @if (activeTask(); as task) {
       <span class="mr-agent-row__detail">
@@ -43,7 +51,7 @@
         <button
           type="button"
           class="mr-agent-row__link mr-focus-ring"
-          [attr.title]="openTaskTitle(task.title)"
+          [mrTooltip]="openTaskTitle(task.title)"
           (click)="openTask.emit(task.id)"
         >
           {{ task.title }}
@@ -56,7 +64,7 @@
           <button
             type="button"
             class="mr-agent-row__link mr-focus-ring"
-            [attr.title]="rm.showMessageTitle"
+            [mrTooltip]="rm.showMessageTitle"
             (click)="showMessage.emit(reply.messageId)"
           >
             {{ reply.name }}

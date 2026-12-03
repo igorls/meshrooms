@@ -236,7 +236,7 @@ describe('DevicesPage (browser mode)', () => {
     };
   }
 
-  it('handles deep links, mr-select harness switching, prompt/reply/cancel, light/dark themes, pt-BR, and passes axe', async () => {
+  it('handles deep links, harness switching, prompt/reply/cancel, light/dark themes, pt-BR, and passes axe', async () => {
     const { fixture, router, i18n, loader } = await setupBrowser();
     await router.navigate(['/devices'], {
       queryParams: { machine: 'dev-alpha', session: 'sess-a1' },
@@ -268,11 +268,15 @@ describe('DevicesPage (browser mode)', () => {
     await fixture.whenStable();
     expect(hostEl.textContent).toContain('All checks passed cleanly.');
 
-    // Switch harness via custom mr-select
-    const selects = await loader.getAllHarnesses(SelectHarness);
-    expect(selects.length).toBeGreaterThanOrEqual(2);
-    const harnessSelect = selects[1];
-    await harnessSelect.selectByText('Codex');
+    // Back on the machine's own screen, its harnesses are radios
+    await router.navigate(['/devices'], { queryParams: { machine: 'dev-alpha' } });
+    await fixture.whenStable();
+    expect(hostEl.querySelector('h1')?.textContent).toContain('Alpha Workstation');
+    const codexRadio = Array.from(
+      hostEl.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]')
+    ).find(input => input.closest('label')?.textContent?.trim() === 'Codex');
+    expect(codexRadio).toBeTruthy();
+    codexRadio?.click();
     await fixture.whenStable();
     expect(hostEl.textContent).toContain('Codex rollout');
 
@@ -289,7 +293,13 @@ describe('DevicesPage (browser mode)', () => {
     // The dark page colour, --color-page in src/styles/tokens.css (#111926 since the room redesign).
     expect(getComputedStyle(document.body).backgroundColor).toBe('rgb(17, 25, 38)');
     // Settled, not all: a dropdown still closing is taken off the page, which cancels what was running on it.
-    await Promise.allSettled(document.getAnimations().map(a => a.finished));
+    // Only the ones that end: the mesh's pulses and the running turn's beat go on for as long as they are true.
+    await Promise.allSettled(
+      document
+        .getAnimations()
+        .filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map(a => a.finished)
+    );
     await fixture.whenStable();
     const darkAxe = await axe.run(hostEl);
     const darkSerious = darkAxe.violations.filter(
@@ -298,10 +308,18 @@ describe('DevicesPage (browser mode)', () => {
     expect(darkSerious).toEqual([]);
 
     // Switch to pt-BR
+    // The list keeps the machine filter as the custom mr-select, and passes axe too
+    await router.navigate(['/devices']);
+    await fixture.whenStable();
+    const selects = await loader.getAllHarnesses(SelectHarness);
+    expect(selects.length).toBeGreaterThanOrEqual(1);
+    const listAxe = await axe.run(hostEl);
+    expect(listAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
+
     await i18n.setLang('pt-BR');
     await fixture.whenStable();
     expect(hostEl.textContent).toContain('Dispositivos');
-    expect(hostEl.textContent).toContain('Enviar comando');
+    expect(hostEl.textContent).toContain('Máquinas vinculadas');
   });
 
   it('opens EnrolDialog via DialogService with 5 words, copyable meshrooms://control link, enrolled state, and inline revoke', async () => {

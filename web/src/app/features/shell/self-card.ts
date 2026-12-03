@@ -1,16 +1,13 @@
-import { CdkOverlayOrigin } from '@angular/cdk/overlay';
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import { Copy } from '../../platform/i18n/copy';
 import { Avatar, type MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
 import { Icon } from '../../ui/icon/icon';
-import { Popover } from '../../ui/popover/popover';
-import { LocalePicker } from './locale-picker';
-import { ThemePicker } from './theme-picker';
+import { Tooltip } from '../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-self-card',
-  imports: [CdkOverlayOrigin, Popover, Avatar, Button, Icon, LocalePicker, ThemePicker],
+  imports: [Avatar, Button, Icon, Tooltip],
   templateUrl: './self-card.html',
   styleUrl: './self-card.css',
   host: {
@@ -31,8 +28,8 @@ export class SelfCard {
   readonly collapsed = input<boolean>(false);
 
   readonly connectPhone = output();
-
-  protected readonly prefsOpen = signal(false);
+  /** Settings were asked for: the shell opens them. */
+  readonly settings = output();
 
   protected readonly displayMember = computed<MemberView>(() => {
     const m = this.member();
@@ -49,12 +46,4 @@ export class SelfCard {
     if (!this.inRoom()) return this.isLocal() ? t.selfLocal : t.selfHosted;
     return this.isHost() ? t.roomHost : t.roomMember;
   });
-
-  protected togglePrefs(): void {
-    this.prefsOpen.update(open => !open);
-  }
-
-  protected closePrefs(): void {
-    this.prefsOpen.set(false);
-  }
 }

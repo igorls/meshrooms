@@ -1,11 +1,30 @@
+/* The form takes the height the conversation column can spare and no more. Its body scrolls and its last row stays
+   in view; once the body would be squeezed under a few lines, it keeps that height and the whole form scrolls. */
 :host {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-block-size: 0;
 }
 
 .mr-decision-form {
+  flex: 0 1 auto;
+  inline-size: 100%;
+  min-block-size: 0;
   max-inline-size: var(--measure-column);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin-inline: auto;
   margin-block-end: var(--space-3);
+}
+
+/* The padding, taken back by the margin, keeps focus rings from being cut at the scrolling edge. */
+.mr-decision-form__body {
+  flex: 0 1 auto;
+  min-block-size: 9rem;
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
+  overflow-y: auto;
 }
 
 .mr-decision-form__top {
@@ -50,6 +69,7 @@
 
 .mr-decision-form__bottom {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4) var(--space-6);
@@ -59,6 +79,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.mr-decision-form__closes > mr-select {
+  flex: 0 1 auto;
+  min-inline-size: 0;
 }
 
 .mr-decision-form__closes-label {

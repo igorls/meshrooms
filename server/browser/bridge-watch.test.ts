@@ -1726,3 +1726,31 @@ test('R2-B6: when VFS is disabled (noVfs/vfsEnabled: false), watchPrompt, launch
   const hermesRead = readHarnessOutput('hermes', '', '', 0, 'meshrooms-0a1b2c3d', ['mcp__meshrooms_0a1b2c3d__vfs_write'], false);
   expect(hermesRead.confinementBroken).toBe(true);
 });
+
+test('a clock jump during the watcher sleep is passed to the runner check as time that is not stuck', async () => {
+  let now = 1_000_000, polls = 0;
+  const seen: number[] = [], logs: string[] = [];
+  const deps: WatchDeps = {
+    now: () => now,
+    sleep: async ms => { polls++; now += polls === 1 ? ms + 30_000 : ms; },
+    peek: () => { throw new Error('not ready'); },
+    cursor: () => '',
+    restoreCursor: () => {},
+    ownActions: () => 0,
+    activity: { idle() {}, working() {}, touch() {}, setNote() {}, currentNote: () => undefined },
+    run: async () => ({ exitCode: 0 }),
+    ensureRunner: async pauseSince => { seen.push(pauseSince ?? 0); },
+    runAlive: () => false,
+    killRun: () => {},
+    agentWakes: { recent: () => 0, add: () => {} },
+    claimSession: () => undefined,
+    log: line => logs.push(line),
+    readState: () => emptyState(),
+    writeState: () => {},
+    ready: () => false,
+    stopped: () => polls >= 2,
+  };
+  expect(await watchLoop({ maxWakesPerHour: 20, maxAgentWakesPerHour: 40, harness: 'exec' }, deps, { ...WATCH_TIMING, runnerCheckMs: 1 })).toBe('stopped');
+  expect(seen).toEqual([0, 1_031_000]);
+  expect(logs.some(line => line.includes('host clock jumped'))).toBe(true);
+});

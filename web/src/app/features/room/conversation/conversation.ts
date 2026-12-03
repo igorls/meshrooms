@@ -22,10 +22,11 @@ import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { FindBar } from './find-bar';
 import { Transcript } from './transcript';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-conversation',
-  imports: [Button, Icon, FindBar, Transcript],
+  imports: [Button, Icon, FindBar, Transcript, Tooltip],
   templateUrl: './conversation.html',
   styleUrl: './conversation.css',
   host: {

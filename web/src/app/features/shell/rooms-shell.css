@@ -8,11 +8,12 @@
 }
 
 :host(.is-joined) {
+  position: relative;
   grid-template-rows: minmax(0, 1fr);
   block-size: var(--vvh, 100dvh);
   margin-block-start: var(--vv-offset, 0px);
   min-block-size: 0;
-  overflow: hidden;
+  overflow: clip;
 }
 
 :host(.is-rail-collapsed) {
@@ -32,6 +33,7 @@
 }
 
 :host(.is-joined) .mr-shell__rail {
+  position: relative;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -95,6 +97,31 @@
 
 :host(.is-rail-collapsed) .mr-shell__rail-bottom {
   align-items: center;
+}
+
+/* Settings, where there is no self card yet to carry them. */
+.mr-shell__settings {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-3);
+  min-block-size: var(--control-height);
+  padding-inline: var(--space-3) var(--space-5);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-rail-secondary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-quick) var(--ease-out),
+    color var(--dur-quick) var(--ease-out);
+}
+
+.mr-shell__settings:hover {
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
 }
 
 .mr-shell__footer {
@@ -183,6 +210,7 @@
   .mr-shell__brand,
   .mr-shell__intro,
   .mr-shell__footer,
+  .mr-shell__settings,
   .mr-shell__rail-toggle {
     background: Canvas;
     color: CanvasText;

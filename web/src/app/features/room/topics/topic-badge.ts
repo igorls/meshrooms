@@ -3,6 +3,7 @@ import { Component, computed, inject, input, output } from '@angular/core';
 import { Copy } from '../../../platform/i18n/copy';
 import { LayoutState } from '../../../platform/layout-state';
 import { topicLabel, topicSegments } from './topic-path';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 /**
  * A topic as a small tag: `# room-ui › product`, the deepest level strongest. Pressing it shows only that topic, or
@@ -10,7 +11,7 @@ import { topicLabel, topicSegments } from './topic-path';
  */
 @Component({
   selector: 'mr-topic-badge',
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, Tooltip],
   templateUrl: './topic-badge.html',
   styleUrl: './topic-badge.css',
 })

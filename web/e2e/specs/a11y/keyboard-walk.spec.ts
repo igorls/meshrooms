@@ -82,9 +82,17 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       // 1. Home keyboard walk + custom mr-select keyboard navigation
       await home.goto(relayCoordinator.origin);
       await expect(home.nameInput()).toBeVisible({ timeout: 15_000 });
+      // The caret waits in the first question; the walk starts from the top of the page.
+      await expect(home.nameInput()).toBeFocused();
+      await page.locator('a[href="#browser-main"]').focus();
       const homeStops = await tabWalkAndVerifyVisibleFocus(page, 14);
+      // The brand, Settings, the question and its button: the page asks one thing.
       expect(homeStops).toBeGreaterThanOrEqual(4);
+      // Passing through an empty question is not answering it.
+      await expect(home.nameInput()).not.toHaveAttribute('aria-invalid', 'true');
 
+      // Appearance is in Settings.
+      await home.settingsButton().click();
       const themeCombo = page.locator('mr-theme-picker').getByRole('combobox').first();
       await themeCombo.focus();
       await page.keyboard.press('Enter');
@@ -92,6 +100,8 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Escape');
       await expect(themeCombo).toBeFocused();
+      await page.locator('mr-settings-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.locator('mr-settings-dialog')).toBeHidden();
 
       const roomId = await home.createRoom('Ada', 'Keyboard Room');
       await expect(room.title()).toHaveText('Keyboard Room');

@@ -67,6 +67,12 @@ describe('DocumentsPanel', () => {
     await settle();
   }
   const text = () => (q('[data-documents-text]') as HTMLTextAreaElement | null)?.value;
+  async function setMode(label: 'View' | 'Edit' | 'Split') {
+    const button = all('[data-documents-modes] button').find(b => b.textContent.trim() === label);
+    expect(button, `mode button ${label}`).toBeTruthy();
+    button!.click();
+    await settle();
+  }
 
   it('says when this data plane runs no documents, and waits for the host to set them up', async () => {
     await mount(null);
@@ -102,6 +108,9 @@ describe('DocumentsPanel', () => {
     expect(rows.map(r => r.getAttribute('title'))).toEqual(['notes/plan.md']);
     expect(rows[0]?.textContent).toContain('plan.md');
     await click('[data-documents-row]');
+    // Existing documents open in View mode by default.
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(true);
+    expect(q('[data-documents-preview]')?.textContent).toContain('First line');
     expect(text()).toBe('First line\n');
   });
 
@@ -110,13 +119,14 @@ describe('DocumentsPanel', () => {
     const { nodeId } = await vfs.write(ROOM, 'a.md', 'one\n');
     await mount(vfs);
     await click('[data-documents-row]');
-    expect(text()).toBe('one\n');
+    expect(q('[data-documents-preview]')?.textContent).toContain('one');
 
     vfs.remoteWrite(ROOM, nodeId, 'two\n');
     await settle();
-    expect(text()).toBe('two\n');
+    expect(q('[data-documents-preview]')?.textContent).toContain('two');
     expect(q('[data-documents-theirs]')).toBeNull();
 
+    await setMode('Edit');
     await type('[data-documents-text]', 'mine\n');
     vfs.remoteWrite(ROOM, nodeId, 'theirs\n');
     await settle();
@@ -311,20 +321,20 @@ describe('DocumentsPanel', () => {
     await settle();
     expect((await vfs.read(ROOM, 'notes/plan.md')).text).toBe('# Plan\n\n- [x] done\n- [ ] next');
 
-    const preview = all('[data-documents-modes] button').find(button => button.textContent.trim() === 'Preview');
-    preview!.click();
-    await settle();
+    await setMode('View');
     expect(q('[data-documents-preview] .md-heading[data-level="1"]')?.textContent).toContain('Plan');
     expect(all('[data-documents-preview] .md-check').map(box => box.getAttribute('aria-label'))).toEqual(['Done', 'To do']);
     expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(true);
     expect(q('[data-format]')).toBeNull();
   });
 
-  it('keeps plain text plain, and opens a document wide and back with its draft', async () => {
+  it('supports View/Edit for plain text, and opens a document wide and back with its draft', async () => {
     const vfs = new FakeRoomVfs();
     await mount(vfs);
     await create('notes/todo.txt');
-    expect(q('[data-documents-modes]')).toBeNull();
+    // New empty document auto-opens in Edit mode with the View/Edit toggle available.
+    expect(q('[data-documents-modes]')).toBeTruthy();
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(false);
     expect(q('[data-format]')).toBeNull();
     await type('[data-documents-text]', 'draft');
 
@@ -336,5 +346,272 @@ describe('DocumentsPanel', () => {
     expect(q('dialog[data-documents-sheet]')).toBeNull();
     expect(text()).toBe('draft');
     expect(el.textContent).toContain('New: save to create it');
+  });
+
+  it('defaults extensionless new files to .md, preserves arbitrary extensions, and shows format badges', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'metrics.json', '{"ok":true}');
+    await vfs.write(ROOM, 'data.csv', 'a,b\n1,2\n');
+    await vfs.write(ROOM, 'dashboard.html', '<h1>Hi</h1>');
+    await mount(vfs);
+
+    const tiles = all('.mr-documents__tile');
+    expect(tiles.map(t => t.getAttribute('data-tone'))).toContain('data');
+    expect(tiles.map(t => t.getAttribute('data-tone'))).toContain('web');
+
+    await create('notes/meeting');
+    expect(el.textContent).toContain('notes/meeting.md');
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(false);
+  });
+
+  it('opens an existing extensionless document when its exact name is typed, and moves focus into the editor', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'notes/standup', 'agent notes\n');
+    await mount(vfs);
+
+    await create('notes/standup');
+    expect(el.textContent).not.toContain('New: save to create it');
+    expect(q('[data-documents-preview]')?.textContent).toContain('agent notes');
+    const editor = q('mr-document-editor');
+    expect(editor).toBeTruthy();
+    expect(editor!.contains(document.activeElement)).toBe(true);
+    // Only one focusable "Preview of ..." region (no duplicate nested inner region).
+    const regions = all('[role="region"][tabindex="0"]').filter(
+      r => r.getAttribute('aria-label') === 'Preview of notes/standup'
+    );
+    expect(regions).toHaveLength(1);
+  });
+
+  it('preserves unsaved drafts and renders live draft preview when toggling Edit to View and back', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'notes.md', '# Original\n');
+    await mount(vfs);
+
+    await click('[data-documents-row]');
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(true);
+    expect(q('[data-documents-preview] .md-heading[data-level="1"]')?.textContent).toContain('Original');
+
+    await setMode('Edit');
+    await type('[data-documents-text]', '# Updated Draft\n');
+    expect(el.textContent).toContain('Unsaved changes');
+
+    // Switch Edit -> View: draft is preserved and rendered live, dirty state & Save remain active.
+    await setMode('View');
+    expect(q('[data-documents-preview] .md-heading[data-level="1"]')?.textContent).toContain('Updated Draft');
+    expect(el.textContent).toContain('Unsaved changes');
+    expect((q('[data-documents-save]') as HTMLButtonElement).disabled).toBe(false);
+
+    // Leaving while dirty in View mode still prompts to confirm discarding.
+    await click('[data-documents-back]');
+    expect(q('[data-documents-leave]')?.textContent).toContain('Leave without saving?');
+    await click('[data-documents-leave] button');
+
+    // Switching View -> Edit returns the exact unsaved draft.
+    await setMode('Edit');
+    expect(text()).toBe('# Updated Draft\n');
+  });
+
+  async function setListView(label: 'Folders' | 'Recent') {
+    const button = all('[data-documents-view-mode] button').find(b => b.textContent.trim() === label);
+    expect(button, `list view button ${label}`).toBeTruthy();
+    button!.click();
+    await settle();
+  }
+
+  it('defaults to Recent for root-only rooms and Folders for nested rooms, with Folders/Recent toggle', async () => {
+    const rootVfs = new FakeRoomVfs();
+    await rootVfs.write(ROOM, 'alpha.md', 'a');
+    await rootVfs.write(ROOM, 'beta.md', 'b');
+    await mount(rootVfs);
+
+    expect(q('[data-documents-recent]')).toBeTruthy();
+    expect(q('[data-documents-tree]')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const nestedVfs = new FakeRoomVfs();
+    await nestedVfs.write(ROOM, 'plans/roadmap.md', 'p');
+    await nestedVfs.write(ROOM, 'demos/live-dashboard/index.html', '<h1>Hi</h1>');
+    await nestedVfs.write(ROOM, 'README.md', 'root');
+    await mount(nestedVfs);
+
+    expect(q('[data-documents-tree]')).toBeTruthy();
+    expect(all('[data-documents-folder]').map(f => f.getAttribute('data-folder'))).toEqual([
+      'demos/live-dashboard',
+      'plans',
+    ]);
+    // Zero nested interactive controls inside folder buttons.
+    for (const folderBtn of all('[data-documents-folder]')) {
+      expect(folderBtn.querySelector('button, a, input')).toBeNull();
+    }
+
+    await setListView('Recent');
+    expect(q('[data-documents-recent]')).toBeTruthy();
+    expect(q('[data-documents-tree]')).toBeNull();
+    expect(all('[data-documents-row]')).toHaveLength(3);
+
+    await setListView('Folders');
+    expect(q('[data-documents-tree]')).toBeTruthy();
+  });
+
+  it('auto-collapses folders when > 12 documents exist, expands/collapses on click, and keeps ancestor expanded on back', async () => {
+    const vfs = new FakeRoomVfs();
+    for (let i = 1; i <= 6; i++) {
+      await vfs.write(ROOM, `demos/live-dashboard/file-${String(i)}.html`, `<h1>${String(i)}</h1>`);
+    }
+    for (let i = 1; i <= 5; i++) {
+      await vfs.write(ROOM, `plans/plan-${String(i)}.md`, `# Plan ${String(i)}`);
+    }
+    for (let i = 1; i <= 4; i++) {
+      await vfs.write(ROOM, `reviews/pr294/round2/probes/probe-${String(i)}.md`, `probe ${String(i)}`);
+    }
+    await mount(vfs);
+
+    // 15 documents (> 12): starts collapsed so top-level folders are immediately scannable.
+    const folders = all('[data-documents-folder]');
+    expect(folders.map(f => f.getAttribute('data-folder'))).toEqual([
+      'demos/live-dashboard',
+      'plans',
+      'reviews/pr294/round2/probes',
+    ]);
+    expect(folders.every(f => f.getAttribute('aria-expanded') === 'false')).toBe(true);
+    expect(all('[data-documents-row]')).toHaveLength(0);
+    expect(folders[0]?.textContent).toContain('6');
+    expect(folders[2]?.textContent).toContain('4');
+
+    // Expand demos/live-dashboard and open a file inside it.
+    await click('[data-documents-folder][data-folder="demos/live-dashboard"]');
+    expect(q('[data-documents-folder][data-folder="demos/live-dashboard"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(all('[data-documents-row]')).toHaveLength(6);
+
+    const targetRow = all('[data-documents-row]').find(r => r.getAttribute('title') === 'demos/live-dashboard/file-1.html');
+    expect(targetRow).toBeTruthy();
+    targetRow!.click();
+    await settle();
+
+    // Returning from the editor keeps demos/live-dashboard expanded and restores focus.
+    await click('[data-documents-back]');
+    expect(q('[data-documents-folder][data-folder="demos/live-dashboard"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement?.getAttribute('title')).toBe('demos/live-dashboard/file-1.html');
+
+    // Collapse it again.
+    await click('[data-documents-folder][data-folder="demos/live-dashboard"]');
+    expect(q('[data-documents-folder][data-folder="demos/live-dashboard"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(all('[data-documents-row]')).toHaveLength(0);
+  });
+
+  it('filters across collapsed folders in real time, highlights matches, supports Escape/clear, and shows honest empty state', async () => {
+    const vfs = new FakeRoomVfs();
+    for (let i = 1; i <= 14; i++) {
+      await vfs.write(ROOM, `plans/item-${String(i)}.md`, `plan ${String(i)}`);
+    }
+    await vfs.write(ROOM, 'demos/live-dashboard/index.html', '<h1>Live</h1>');
+    await mount(vfs);
+
+    // Folders start collapsed (> 12 files), yet search finds the file inside collapsed folder.
+    expect(all('[data-documents-row]')).toHaveLength(0);
+
+    await type('[data-documents-search]', 'dashboard');
+    expect(q('[data-documents-search-results]')).toBeTruthy();
+    const matches = all('[data-documents-row]');
+    expect(matches.map(r => r.getAttribute('title'))).toEqual(['demos/live-dashboard/index.html']);
+    expect(matches[0]?.querySelector('mark')?.textContent?.toLowerCase()).toBe('dashboard');
+
+    // Honest empty state when nothing matches.
+    await type('[data-documents-search]', 'nonexistent-xyz');
+    expect(q('[data-documents-search-empty]')?.textContent).toContain('No documents match “nonexistent-xyz”');
+
+    // Escape clears search and stops propagation so the side panel stays open.
+    const searchInput = q('[data-documents-search]') as HTMLInputElement;
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    let bubbled = false;
+    el.addEventListener('keydown', () => { bubbled = true; }, { once: true });
+    searchInput.dispatchEvent(esc);
+    await settle();
+    expect(bubbled).toBe(false);
+    expect(searchInput.value).toBe('');
+    expect(q('[data-documents-tree]')).toBeTruthy();
+
+    // Clear button also clears search.
+    await type('[data-documents-search]', 'index');
+    expect(q('[data-documents-search-clear]')).toBeTruthy();
+    await click('[data-documents-search-clear]');
+    expect((q('[data-documents-search]') as HTMLInputElement).value).toBe('');
+  });
+
+  it('supports clickable folder breadcrumbs, prefills New document with focused folder, and caps deep indent', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'demos/live-dashboard/index.html', '<h1>Dashboard</h1>');
+    await vfs.write(ROOM, 'demos/other/app.html', '<h1>Other</h1>');
+    await vfs.write(ROOM, 'a/f0.md', '0');
+    await vfs.write(ROOM, 'a/b/f1.md', '1');
+    await vfs.write(ROOM, 'a/b/c/f2.md', '2');
+    await vfs.write(ROOM, 'a/b/c/d/f3.md', '3');
+    await vfs.write(ROOM, 'a/b/c/d/e/f4.md', '4');
+    await vfs.write(ROOM, 'a/b/c/d/e/f/f5.md', '5');
+    await mount(vfs);
+
+    // Visual depth is capped at 4 even for 6-level nesting.
+    const deepest = all('.mr-documents__item').find(li =>
+      li.querySelector('[data-documents-row]')?.getAttribute('title') === 'a/b/c/d/e/f/f5.md'
+    );
+    expect(deepest?.getAttribute('data-visual-depth')).toBe('4');
+
+    // Focus into demos/live-dashboard via sibling focus button.
+    await click('[data-documents-focus-folder][data-folder="demos/live-dashboard"]');
+    expect(q('[data-documents-breadcrumbs]')?.textContent).toContain('All documents');
+    expect(q('[data-documents-breadcrumbs]')?.textContent).toContain('demos');
+    expect(q('[data-documents-breadcrumbs]')?.textContent).toContain('live-dashboard');
+    expect(all('[data-documents-row]').map(r => r.getAttribute('title'))).toEqual(['demos/live-dashboard/index.html']);
+
+    // Clicking + New document while focused in a folder prefills the folder prefix and disables Create until a filename is typed.
+    await click('[data-documents-new]');
+    expect((q('[data-documents-name]') as HTMLInputElement).value).toBe('demos/live-dashboard/');
+    const createBtn = q('form.mr-documents__new button[type="submit"]') as HTMLButtonElement;
+    expect(createBtn.disabled).toBe(true);
+    q('form.mr-documents__new')!.dispatchEvent(new Event('submit'));
+    await settle();
+    expect(q('mr-document-editor')).toBeNull();
+    await click('.mr-documents__actions button[variant="text"], .mr-documents__actions button:nth-child(2)');
+
+    // Clicking ancestor crumb `demos` scopes up to `demos` and keeps focus inside the panel (never <body>).
+    await click('[data-documents-crumb="demos"]');
+    expect(document.activeElement).not.toBe(document.body);
+    expect(el.contains(document.activeElement)).toBe(true);
+    expect(all('[data-documents-folder]').map(f => f.getAttribute('data-folder'))).toEqual([
+      'demos/live-dashboard',
+      'demos/other',
+    ]);
+
+    // Clicking `All documents` returns to root, hides breadcrumb bar, and restores focus to the folder row.
+    await click('[data-documents-crumb=""]');
+    expect(q('[data-documents-breadcrumbs]')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(el.contains(document.activeElement)).toBe(true);
+  });
+
+  it('exposes nested folder lists with aria-controls, sr-only folder context on tree rows, and cross-boundary search marks', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'notes/plan.md', '# Plan');
+    await vfs.write(ROOM, 'plans/q1/a.md', '# A');
+    await mount(vfs);
+
+    // Nested <ul> inside expanded folder <li> wired by aria-controls.
+    const notesFolder = q('[data-documents-folder][data-folder="notes"]')!;
+    const groupId = notesFolder.getAttribute('aria-controls');
+    expect(groupId).toBeTruthy();
+    const sublist = el.querySelector(`ul#${groupId!}`);
+    expect(sublist).toBeTruthy();
+    expect(sublist!.querySelector('[data-documents-row][title="notes/plan.md"]')).toBeTruthy();
+
+    // Tree document row retains folder text (visually hidden) for screen readers and e2e row locators.
+    const planRow = q('[data-documents-row][title="notes/plan.md"]')!;
+    expect(planRow.textContent).toContain('plan.md');
+    expect(planRow.textContent).toContain('notes/');
+    expect(planRow.querySelector('.sr-only')?.textContent).toBe('notes/');
+
+    // Cross-boundary search highlights both folder suffix and filename prefix.
+    await type('[data-documents-search]', 'es/pl');
+    const marks = all('[data-documents-search-results] mark').map(m => m.textContent);
+    expect(marks).toEqual(['pl', 'es/']);
   });
 });

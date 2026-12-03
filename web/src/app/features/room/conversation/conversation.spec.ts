@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import type { Task } from '@domain/collab';
 import { parseMarkdown } from '@domain/markdown';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DataBridge } from '../../../data-plane/data-bridge';
@@ -9,6 +10,7 @@ import type { DataEvent, FindMatch, TimelineRowView } from '../../../data-plane/
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { Copy } from '../../../platform/i18n/copy';
 import { FilesStore } from '../../../state/room/files-store';
+import { BoardStore } from '../../../state/room/board-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
@@ -289,6 +291,7 @@ describe('Room conversation', () => {
         TimelineStore,
         PresenceStore,
         FilesStore,
+        BoardStore,
       ],
     });
     const i18n = TestBed.inject(TranslationService);
@@ -574,6 +577,22 @@ describe('Room conversation', () => {
     expect(el.querySelector('.mr-thread-pill__badge.is-outcome')?.textContent).toContain('Outcome');
   });
 
+  it('shows the harness an agent reported as a visible chip marked as unverified', async () => {
+    const agentRow = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm2'
+    )!;
+    const fixture = TestBed.createComponent(MessageRow);
+    fixture.componentRef.setInput('row', { ...agentRow, harnessLabel: 'Codex CLI', runtimeLabel: 'Codex CLI \u00b7 gpt-5.1-codex' });
+    await fixture.whenStable();
+    const chip = (fixture.nativeElement as HTMLElement).querySelector('.mr-message__harness');
+    expect(chip?.textContent?.trim()).toBe('Codex CLI');
+    expect(chip?.getAttribute('title')).toBe('Codex CLI \u00b7 gpt-5.1-codex (reported by the agent)');
+
+    fixture.componentRef.setInput('row', { ...agentRow, harnessLabel: null });
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.mr-message__harness')).toBeNull();
+  });
+
   it('renders MessageRow needs-human context eyebrow, Thread quick action, and OutcomeCard with search highlight', async () => {
     const baseMsg = makeAllTwelveRows().find(
       (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm1'
@@ -641,5 +660,93 @@ describe('Room conversation', () => {
     expect(viewBtn.textContent).toContain('View thread (4)');
     viewBtn.click();
     expect(outOpened).toEqual([taskThreadId]);
+  });
+
+  it('renders clickable task chips for task:<shortId|uuid> outside code spans and emits openTask on click', async () => {
+    const baseMsg = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm1'
+    )!;
+    const baseTask = {
+      notes: '',
+      createdBy: 'm-1',
+      updatedBy: 'm-1',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      revision: 1,
+    };
+    const taskA: Task = {
+      ...baseTask,
+      id: '4e73cb6e-1111-4111-8111-111111111111',
+      title: 'Wire composer task mentions',
+      status: 'doing',
+    };
+    const taskB: Task = {
+      ...baseTask,
+      id: '99aa11bb-2222-4222-8222-222222222222',
+      title: 'Review chip accessibility',
+      status: 'review',
+    };
+
+    const msgFixture = TestBed.createComponent(MessageRow);
+    const openedTasks: string[] = [];
+    msgFixture.componentInstance.openTask.subscribe(id => openedTasks.push(id));
+    msgFixture.componentRef.setInput('tasks', [taskA, taskB]);
+    msgFixture.componentRef.setInput('row', {
+      ...baseMsg,
+      blocks: parseMarkdown(
+        'Check task:4e73cb6e and task:99aa11bb-2222-4222-8222-222222222222, ignore `task:4e73cb6e`, [task:4e73cb6e](https://example.com), and task:deadbeef.\n\n```\ntask:4e73cb6e\n```'
+      ),
+    });
+    await msgFixture.whenStable();
+
+    const el = msgFixture.nativeElement as HTMLElement;
+    const chips = Array.from(el.querySelectorAll('button.md-task-ref')) as HTMLButtonElement[];
+    expect(chips.length).toBe(2);
+    expect(el.querySelector('a button.md-task-ref')).toBeNull();
+
+    expect(chips[0].getAttribute('data-stage')).toBe('doing');
+    expect(chips[0].getAttribute('title')).toBe('Wire composer task mentions');
+    expect(chips[0].textContent).toContain('Wire composer task mentions');
+    expect(chips[0].textContent).toContain('In progress');
+
+    expect(chips[1].getAttribute('data-stage')).toBe('review');
+    expect(chips[1].textContent).toContain('Review chip accessibility');
+    expect(chips[1].textContent).toContain('In review');
+
+    // Inline code and fenced code remain literal code, unmatched token remains plain text.
+    expect(el.querySelector('p code')?.textContent).toBe('task:4e73cb6e');
+    expect(el.querySelector('figure.md-code pre code')?.textContent).toBe('task:4e73cb6e');
+    expect(el.textContent).toContain('task:deadbeef');
+
+    // Clicking chips opens the full task UUID.
+    chips[0].click();
+    chips[1].click();
+    expect(openedTasks).toEqual([taskA.id, taskB.id]);
+
+    // Updating the task live updates the chip title and stage.
+    msgFixture.componentRef.setInput('tasks', [
+      { ...taskA, title: 'Shipped composer task mentions', status: 'done' },
+      taskB,
+    ]);
+    await msgFixture.whenStable();
+    const updatedChip = el.querySelector('button.md-task-ref') as HTMLButtonElement;
+    expect(updatedChip.getAttribute('data-stage')).toBe('done');
+    expect(updatedChip.textContent).toContain('Shipped composer task mentions');
+    expect(updatedChip.textContent).toContain('Done');
+
+    // OutcomeCard also renders clickable task chips and emits openTask.
+    const outFixture = TestBed.createComponent(OutcomeCard);
+    const outTasks: string[] = [];
+    outFixture.componentInstance.openTask.subscribe(id => outTasks.push(id));
+    outFixture.componentRef.setInput('tasks', [taskA]);
+    outFixture.componentRef.setInput('row', {
+      ...baseMsg,
+      surface: 'outcome',
+      blocks: parseMarkdown('Finished task:4e73cb6e cleanly'),
+    });
+    await outFixture.whenStable();
+    const outChip = outFixture.nativeElement.querySelector('button.md-task-ref') as HTMLButtonElement;
+    expect(outChip).toBeTruthy();
+    outChip.click();
+    expect(outTasks).toEqual([taskA.id]);
   });
 });

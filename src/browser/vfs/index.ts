@@ -8,6 +8,7 @@
 export * from './constants';
 export * from './envelope';
 export * from './keyring';
+export * from './move-tree';
 export * from './path';
 export {
   canonicalJson,

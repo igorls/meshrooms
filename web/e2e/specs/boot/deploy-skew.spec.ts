@@ -104,6 +104,11 @@ test.describe('M1 deploy-skew & fallback routes @F12', () => {
         await home.goto(coordinator.origin);
         await home.createRoom('Ada', `Skew ${surface.trigger}`);
         await expect(room.title()).toHaveText(`Skew ${surface.trigger}`);
+        // A first room offers its invite dialog once, which loads that chunk: start again without it.
+        if (surface.trigger === 'invite') {
+          await page.reload();
+          await expect(room.title()).toHaveText(`Skew ${surface.trigger}`);
+        }
 
         if (surface.trigger === 'mesh') {
           await room.inviteButton().click();

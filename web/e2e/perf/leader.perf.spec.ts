@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { startCoordinator } from '../fixtures/coordinator';
 import { seedRoomHistory } from '../fixtures/history';
 import { installPerfInitScripts, median, PerfHarness, type WindowSample } from '../fixtures/perf';
+import { RoomsHomePage } from '../pages/rooms-home.page';
 
 test.describe('M4 leader background-rooms performance budget (10 bg rooms <= 2.0%) @perf', () => {
   test('meets <= 2.0% leader CPU with 10 background rooms (500 msgs each) with relay off and relay on', async ({
@@ -24,10 +25,7 @@ test.describe('M4 leader background-rooms performance budget (10 bg rooms <= 2.0
       try {
         // Foreground room
         await hostPage.goto(`${coord.origin}/rooms`);
-        await hostPage.getByLabel('Your name', { exact: true }).fill('Leader');
-        await hostPage.getByLabel('Room name', { exact: true }).fill('Leader Foreground');
-        await hostPage.getByRole('button', { name: 'Create room', exact: true }).click();
-        await hostPage.waitForURL(/\/r\//);
+        await new RoomsHomePage(hostPage).createRoom('Leader', 'Leader Foreground');
         const fgRoomId = new URL(hostPage.url()).pathname.split('/r/')[1]!;
         await seedRoomHistory(hostPage, {
           roomId: fgRoomId,
@@ -41,10 +39,7 @@ test.describe('M4 leader background-rooms performance budget (10 bg rooms <= 2.0
         for (let b = 0; b < 7; b++) {
           await hostCtx.setExtraHTTPHeaders({ 'X-Real-IP': `198.51.100.${222 + Math.floor(b / 3)}` });
           await hostPage.goto(`${coord.origin}/rooms`);
-          await hostPage.getByLabel('Your name', { exact: true }).fill('Leader');
-          await hostPage.getByLabel('Room name', { exact: true }).fill(`Bg Room ${b + 1}`);
-          await hostPage.getByRole('button', { name: 'Create room', exact: true }).click();
-          await hostPage.waitForURL(/\/r\//);
+          await new RoomsHomePage(hostPage).createRoom('Leader', `Bg Room ${b + 1}`);
           const bgId = new URL(hostPage.url()).pathname.split('/r/')[1]!;
           await seedRoomHistory(hostPage, {
             roomId: bgId,
@@ -64,10 +59,7 @@ test.describe('M4 leader background-rooms performance budget (10 bg rooms <= 2.0
         try {
           for (let b = 7; b < 10; b++) {
             await peerPage.goto(`${coord.origin}/rooms`);
-            await peerPage.getByLabel('Your name', { exact: true }).fill('PeerHost');
-            await peerPage.getByLabel('Room name', { exact: true }).fill(`Bg Room ${b + 1}`);
-            await peerPage.getByRole('button', { name: 'Create room', exact: true }).click();
-            await peerPage.waitForURL(/\/r\//);
+            await new RoomsHomePage(peerPage).createRoom('PeerHost', `Bg Room ${b + 1}`);
             const bgId = new URL(peerPage.url()).pathname.split('/r/')[1]!;
 
             await hostCtx.setExtraHTTPHeaders({ 'X-Real-IP': '198.51.100.228' });

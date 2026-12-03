@@ -37,6 +37,8 @@ export const VfsObjKind = {
   TreeOp: 0x04,
   Manifest: 0x05,
   Chunk: 0x06,
+  CanvasRecord: 0x07,
+  CanvasSnapshot: 0x08,
   DeviceLocal: 0x10,
 } as const;
 
@@ -48,9 +50,19 @@ export function isValidVfsObjKind(value: unknown): value is VfsObjKindValue {
   return typeof value === 'number' && Number.isInteger(value) && VALID_OBJ_KINDS.has(value);
 }
 
+/** Doc-log signed record kinds accepted on `vfs-record` (`0x01`, `0x03`, `0x04` only). */
+export function isVfsDocLogObjKind(kind: VfsObjKindValue): boolean {
+  return kind === VfsObjKind.DocOp || kind === VfsObjKind.Commit || kind === VfsObjKind.TreeOp;
+}
+
 /** Signed op/commit object kinds using two-step keyed deterministic `(salt16, K_op, iv)` derivation. */
 export function isDeterministicVfsObjKind(kind: VfsObjKindValue): boolean {
-  return kind === VfsObjKind.DocOp || kind === VfsObjKind.Commit || kind === VfsObjKind.TreeOp;
+  return (
+    kind === VfsObjKind.DocOp
+    || kind === VfsObjKind.Commit
+    || kind === VfsObjKind.TreeOp
+    || kind === VfsObjKind.CanvasRecord
+  );
 }
 
 // ---------------------------------------------------------------------------

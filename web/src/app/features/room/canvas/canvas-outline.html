@@ -1,0 +1,162 @@
+@let o = t().outline;
+<section class="mr-canvas-outline">
+  @if (store.moveMode()) {
+    <div class="mr-canvas-outline__move-bar" role="status">
+      <span>{{ moveBanner() }}</span>
+      <div class="mr-canvas-outline__move-actions">
+        <button mrButton variant="primary" size="compact" type="button" (click)="store.commitMoveMode()">
+          {{ t().save }}
+        </button>
+        <button mrButton variant="text" size="compact" type="button" (click)="store.cancelMoveMode()">
+          {{ t().cancel }}
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (connectingFromId()) {
+    <div
+      #connectBarEl
+      class="mr-canvas-outline__connect-bar"
+      tabindex="-1"
+      (keydown.escape)="$event.stopPropagation(); cancelConnect()"
+    >
+      <mr-select
+        size="compact"
+        [ariaLabel]="o.connectTargetLabel"
+        [options]="connectTargetOptions()"
+        [(value)]="connectTargetId"
+      />
+      <button
+        mrButton
+        variant="primary"
+        size="compact"
+        type="button"
+        [disabled]="!connectTargetId()"
+        (click)="confirmConnect()"
+      >
+        {{ o.connectConfirm }}
+      </button>
+      <button mrButton variant="text" size="compact" type="button" (click)="cancelConnect()">
+        {{ t().cancel }}
+      </button>
+    </div>
+  }
+
+  @if (nodes().length === 0) {
+    <p #emptyEl tabindex="-1" class="mr-canvas-outline__empty mr-muted">{{ o.empty }}</p>
+  } @else {
+    <p id="mr-canvas-outline-keys" class="sr-only">{{ o.shortcutsHint }}</p>
+    <div
+      #treeEl
+      class="mr-canvas-outline__tree mr-scroll-y mr-focus-ring-inset"
+      role="tree"
+      tabindex="0"
+      [attr.aria-label]="o.treeLabel"
+      aria-describedby="mr-canvas-outline-keys"
+      aria-keyshortcuts="ArrowUp ArrowDown Home End Space Enter g m c Delete"
+      [attr.aria-activedescendant]="activeDomId()"
+      (keydown)="onTreeKeydown($event)"
+    >
+      @for (node of nodes(); track node.id) {
+        @let selected = store.selectedIds().has(node.id);
+        <div
+          class="mr-canvas-outline__row"
+          role="treeitem"
+          tabindex="-1"
+          [id]="'mr-outline-item-' + node.id"
+          [attr.aria-labelledby]="'mr-outline-name-' + node.id"
+          [attr.aria-keyshortcuts]="node.object.locked ? 'g' : node.object.kind === 'connector' ? 'Enter g Delete' : 'Enter g m c Delete'"
+          [class.is-nested]="node.level > 1"
+          [class.is-active]="resolvedActiveId() === node.id"
+          [class.is-selected]="selected"
+          [attr.aria-level]="node.level"
+          [attr.aria-setsize]="node.setSize"
+          [attr.aria-posinset]="node.posInSet"
+          [attr.aria-selected]="selected"
+          (click)="activateNode(node.id, $event.shiftKey)"
+          (keydown.enter)="activateNode(node.id, false)"
+        >
+          <span class="mr-canvas-outline__row-name" [id]="'mr-outline-name-' + node.id">
+            <span class="mr-canvas-outline__badge">{{ node.kindLabel }}</span>
+            <span class="mr-canvas-outline__label mr-truncate">{{ node.label }}</span>
+            @if (node.object.locked) {
+              <span class="mr-canvas-outline__meta mr-muted">{{ o.locked }}</span>
+            }
+          </span>
+
+          <span class="mr-canvas-outline__actions">
+            <button
+              mrButton
+              variant="text"
+              size="compact"
+              type="button"
+              tabindex="-1"
+              (click)="$event.stopPropagation(); goToObject.emit(node.id)"
+            >
+              {{ o.goTo }}
+            </button>
+            @if (node.object.kind !== 'connector' && !node.object.locked) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                tabindex="-1"
+                (click)="$event.stopPropagation(); startMoveFor(node.id)"
+              >
+                {{ o.moveMode }}
+              </button>
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                tabindex="-1"
+                (click)="$event.stopPropagation(); openConnectFor(node.id)"
+              >
+                {{ o.connect }}
+              </button>
+            }
+            @if (node.object.ref; as ref) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                tabindex="-1"
+                (click)="$event.stopPropagation(); openCardRef.emit(ref)"
+              >
+                {{ o.edit }}
+              </button>
+            } @else if (!node.object.locked) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                tabindex="-1"
+                (click)="$event.stopPropagation(); editObject.emit(node.id)"
+              >
+                {{ o.edit }}
+              </button>
+            }
+            @if (!node.object.locked) {
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                tabindex="-1"
+                [attr.aria-label]="o.delete"
+                (click)="$event.stopPropagation(); deleteNode(node.id)"
+              >
+                <svg mrIcon name="trash" [size]="14" />
+              </button>
+            }
+          </span>
+        </div>
+      }
+    </div>
+  }
+</section>

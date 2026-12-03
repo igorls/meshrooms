@@ -9,7 +9,8 @@
         type="button"
         class="mr-topic-tree__add mr-focus-ring"
         [attr.aria-label]="t.add"
-        [attr.title]="t.add"
+        [mrTooltip]="t.add"
+        mrTooltipAria="none"
         (click)="adding.set(true)"
       >
         <svg mrIcon name="plus" [size]="14" />
@@ -24,7 +25,7 @@
       #addButton
       type="button"
       class="mr-topic-tree__empty mr-focus-ring"
-      [attr.title]="t.empty"
+      [mrTooltip]="t.empty"
       (click)="adding.set(true)"
     >
       <svg mrIcon name="plus" [size]="14" />
@@ -51,7 +52,8 @@
               class="mr-topic-tree__fold mr-focus-ring"
               [attr.aria-expanded]="row.expanded"
               [attr.aria-label]="row.toggleLabel"
-              [attr.title]="row.toggleLabel"
+              [mrTooltip]="row.toggleLabel"
+              mrTooltipAria="none"
               (click)="toggleFold(row.path)"
             >
               <svg mrIcon [name]="row.expanded ? 'chevron-down' : 'chevron-right'" [size]="12" [stroke]="2.2" />

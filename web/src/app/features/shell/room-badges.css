@@ -35,10 +35,6 @@
   color: var(--color-text-on-accent);
 }
 
-.mr-room-badges__count.is-mention::before {
-  content: '@';
-}
-
 .mr-room-badges__waiting {
   display: inline-flex;
   align-items: center;

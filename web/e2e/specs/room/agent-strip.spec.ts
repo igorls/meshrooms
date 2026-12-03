@@ -2,7 +2,7 @@ import { expectAccessible } from '../../fixtures/a11y';
 import { AgentFactory } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow, expectTouchTargets } from '../../fixtures/layout';
-import { expect, test } from '../../fixtures/test';
+import { expect, test, requirePeerConnections } from '../../fixtures/test';
 import { AgentStripPageObject } from '../../pages/agent-strip.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
 import { RoomPageObject } from '../../pages/room.page';
@@ -14,6 +14,7 @@ test.describe('Agent strip, zoom switch & short landscape compaction @F8 @F11 @m
     coordinator,
   }) => {
     test.setTimeout(60_000);
+    await requirePeerConnections(page);
     const guards = await attachGuards(page, coordinator.origin);
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);

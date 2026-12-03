@@ -14,6 +14,21 @@
   @if (shownTopic(); as tag) {
     <mr-topic-badge class="mr-task-line__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
   }
+  @if (canUndoTopic()) {
+    <button
+      mrButton
+      variant="text"
+      size="compact"
+      type="button"
+      class="mr-task-line__topic-undo"
+      [disabled]="busy() || undoPending()"
+      [attr.title]="undoTopicTitle()"
+      [attr.aria-label]="undoTopicAria()"
+      (click)="onUndoTopic()"
+    >
+      {{ text().rows.topicUndo }}
+    </button>
+  }
   <time mrTimeAgo [at]="clampedAt()" format="clock" class="mr-task-line__time"></time>
 </p>
 @if (row().threadSummary; as summary) {

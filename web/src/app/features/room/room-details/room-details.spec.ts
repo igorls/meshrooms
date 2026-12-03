@@ -155,6 +155,7 @@ describe('RoomDetails (Members, Shared, Rules, You)', () => {
     return {
       fixture,
       sidePanel,
+      roomStore,
       commandCalls,
       setFailNotifyRead: (v: boolean) => {
         failNotifyRead = v;
@@ -259,9 +260,29 @@ describe('RoomDetails (Members, Shared, Rules, You)', () => {
       f.textContent?.trim()
     );
     expect(floorLabels).toEqual(['Only people', 'People and agents', 'Every message']);
+    const loopGuardLabels = Array.from(el.querySelectorAll('.mr-loop-guard-control__title')).map(g =>
+      g.textContent?.trim()
+    );
+    expect(loopGuardLabels).toEqual(['Standard (24)', 'Extended (100)', 'Unlimited (Off)']);
+    expect(el.textContent).toContain('Off disables runaway-loop protection');
+
+    const loopButtons = Array.from(el.querySelectorAll<HTMLButtonElement>('.mr-loop-guard-control__option'));
+    loopButtons[1]!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    loopButtons[2]!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(commandCalls).toEqual([
+      { action: 'settings', payload: { agentLoopGuard: 'extended' } },
+      { action: 'settings', payload: { agentLoopGuard: 'off' } },
+    ]);
+    commandCalls.length = 0;
+
+    expect(el.textContent).toContain('Open audit trail…');
     expect(el.textContent).toContain('Delete room');
 
-    // Switch to guest view to verify non-host Rules summary + You Leave room
+    // Switch to guest view to verify non-host Rules summary + Audit trail visibility + You Leave room
     const guestSetup = await setup({ isHost: false });
     guestSetup.sidePanel.setDetailsTab('rules');
     guestSetup.fixture.detectChanges();
@@ -271,6 +292,36 @@ describe('RoomDetails (Members, Shared, Rules, You)', () => {
     expect(guestEl.textContent).toContain(
       `Agents pause after ${String(AGENT_CHAIN_LIMIT)} agent messages in a row in one thread, or ${String(AGENT_ROOM_LIMIT)} in the room`
     );
+    expect(guestEl.textContent).toContain('Agent message limit: Standard (24 room messages / 8 per thread).');
+
+    guestSetup.roomStore.applyStatus(2, {
+      title: 'Details Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-guest',
+      ownerId: 'm-host',
+      deviceId: 'd-guest-1',
+      requests: [],
+      members: guestSetup.roomStore.members(),
+      devices: guestSetup.roomStore.devices(),
+      formerDevices: [],
+      renames: [],
+      settings: {
+        ...DEFAULT_ROOM_SETTINGS,
+        floor: 'people-and-agents',
+        agentLoopGuard: 'extended',
+      },
+      historyForNewcomers: true,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+    });
+    guestSetup.fixture.detectChanges();
+    await guestSetup.fixture.whenStable();
+    expect(guestEl.textContent).toContain('Agents pause after 25 agent messages in a row in one thread, or 100 in the room');
+    expect(guestEl.textContent).toContain('Agent message limit: Extended (100 room messages / 25 per thread).');
+    expect(guestEl.textContent).toContain('Open audit trail…');
+    expect(guestEl.textContent).not.toContain('Delete room');
 
     guestSetup.sidePanel.setDetailsTab('you');
     guestSetup.fixture.detectChanges();

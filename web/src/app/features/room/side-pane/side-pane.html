@@ -57,6 +57,7 @@
       (openTask)="onRoomTaskOpen($event)"
       (showMessage)="showMessage.emit($event)"
       (openSessions)="openSessions.emit($event)"
+      (openAudit)="openAudit.emit()"
       (notice)="notice.emit($event)"
     >
       <ng-content ngProjectAs="[localAgents]" select="[localAgents]" />

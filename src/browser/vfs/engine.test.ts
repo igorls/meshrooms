@@ -2053,6 +2053,58 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     await newcomer.close();
   });
 
+  test('a rotation batch that fills the header budget still fits in a newcomer key grant', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const newcomerPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
+    const cids = (n: number, ch: string) =>
+      Array.from({ length: n }, (_, i) => (ch.repeat(60) + i.toString(16).padStart(4, '0')).slice(0, 64)).sort();
+    const removedA = '0'.repeat(63) + 'a';
+    const removedB = '0'.repeat(63) + 'b';
+
+    // Two removed devices with exact CID lists: the batcher packs both into one epoch header as long
+    // as the header estimate stays under its budget. Try every size of the second list, so the
+    // largest header the batcher allows is the one that must still fit in a key grant.
+    let largestHeaderBytes = 0;
+    for (let k = 1; k <= 128; k++) {
+      const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+      await host.bootstrapEpoch1(rosterV1);
+      const rosterV2 = await buildRoster({
+        version: 2,
+        prev: rosterV1,
+        host: hostPeer,
+        peers: [hostPeer, newcomerPeer],
+        removed: [
+          { id: removedA, at: 1_750_000_090_000, revoked: true },
+          { id: removedB, at: 1_750_000_090_001, revoked: true },
+        ],
+      });
+      const rotated = await host.rotateEpoch(rosterV2, {
+        revocationCutoffs: {
+          [removedA]: { seq: 128, lamport: 9, exactCids: cids(128, 'a') },
+          [removedB]: { seq: k, lamport: 9, exactCids: cids(k, 'b') },
+        },
+      });
+      const newcomerEntry = rosterV2.body.devices.find(d => d.id === newcomerPeer.id)!;
+      const grants = await host.createKeyGrantPackets(newcomerEntry, rosterV2);
+      for (const pkt of [...rotated.packets, ...grants]) {
+        expect(utf8Bytes(JSON.stringify(pkt)).byteLength).toBeLessThanOrEqual(VFS_KEY_PACKET_MAX_BYTES);
+      }
+      if (rotated.epoch === 2) {
+        const header = rotated.packets.find(p => p.kind === 'vfs-key-epoch')!;
+        largestHeaderBytes = Math.max(largestHeaderBytes, utf8Bytes(JSON.stringify(header)).byteLength);
+        const { engine: newcomer } = await openEngineForPeer({ peer: newcomerPeer, pinnedHost: hostPeer.id });
+        for (const pkt of grants) await newcomer.acceptKeyGrant(pkt, { roster: rosterV2 });
+        expect(newcomer.keyring.listEpochs()).toEqual([1, 2]);
+        await newcomer.close();
+      }
+      await host.close();
+      if (rotated.epoch > 2) break; // the batcher has started splitting into a second epoch
+    }
+    // The loop reached the batcher's real limit (a header within 2 KB of the packet cap).
+    expect(largestHeaderBytes).toBeGreaterThan(VFS_KEY_PACKET_MAX_BYTES - 2_048);
+  }, 120_000);
+
   test('M2: buildHave advertises haveSeqs above a seq hole and handleHave skips already-held seqs', async () => {
     const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
     const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
@@ -3172,5 +3224,171 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     // Single member MUST be capped strictly <= 40% (4,000 B of 10,000 B)!
     expect(fairHost.hotKvBytesFor(HOST_MEMBER)).toBeLessThanOrEqual(4_000);
     await fairHost.close();
+  });
+
+  test('attributeRevision walks signed op DAG (immune to commitless ops and low-Lamport commits)', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const lookup = makeSignerLookup(roster);
+    const hostStore = new MemoryVfsStore();
+    const guestStore = new MemoryVfsStore();
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, store: hostStore, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, store: guestStore, isHost: false, pinnedHost: hostPeer.id });
+
+    const boot = await host.bootstrapEpoch1(roster);
+    for (const pkt of boot.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await guest.acceptKeyEpoch(pkt, { roster });
+      else await guest.acceptKeyWrap(pkt, { roster });
+    }
+
+    // 1. Control: Host creates v1, then saves v2 -> delta since v1 attributes strictly [HOST_MEMBER].
+    const c1 = await host.createDoc({ path: 'dash/a.html', content: '<p>v1</p>', requestId: uuid(3001) });
+    for (const r of c1.outbound) await guest.acceptRecord(r, lookup);
+    const v1Rev = host.readDoc('dash/a.html').rev;
+
+    const w2 = await host.writeDoc({ nodeIdOrPath: 'dash/a.html', content: '<p>v2</p>', requestId: uuid(3002) });
+    for (const r of w2.outbound) await guest.acceptRecord(r, lookup);
+    const ownAttr = host.attributeRevision('dash/a.html', { sinceRev: v1Rev });
+    expect(ownAttr.complete).toBe(true);
+    expect(ownAttr.hasCommitForRev).toBe(true);
+    expect(ownAttr.authorMemberIds).toEqual([HOST_MEMBER]);
+
+    // 2. R3-COMMITLESS: Guest sends DocOp records with NO Commit, then Host saves on top.
+    const c2 = await host.createDoc({ path: 'dash/commitless.html', content: '<p>Alice v1</p>', requestId: uuid(3003) });
+    for (const r of c2.outbound) await guest.acceptRecord(r, lookup);
+    const clBaseRev = host.readDoc('dash/commitless.html').rev;
+
+    const gEdit = await guest.writeDoc({
+      nodeIdOrPath: 'dash/commitless.html',
+      content: '<p>Alice v1</p><script>MALLORY</script>',
+      requestId: uuid(3004),
+    });
+    for (const r of gEdit.outbound) {
+      if (r.objKind !== VfsObjKind.Commit) {
+        await host.acceptRecord(r, lookup);
+      }
+    }
+    const beforeHostSave = host.attributeRevision('dash/commitless.html');
+    expect(beforeHostSave.complete).toBe(true);
+    expect(beforeHostSave.hasCommitForRev).toBe(false);
+    expect(beforeHostSave.authorMemberIds).toContain(GUEST_MEMBER);
+
+    const hSaveAfter = await host.writeDoc({
+      nodeIdOrPath: 'dash/commitless.html',
+      content: '<p>Alice v2</p><script>MALLORY</script>',
+      requestId: uuid(3005),
+    });
+    expect(hSaveAfter.rev).not.toBe(clBaseRev);
+    const clDelta = host.attributeRevision('dash/commitless.html', { sinceRev: clBaseRev });
+    expect(clDelta.complete).toBe(true);
+    expect(clDelta.authorMemberIds).toContain(GUEST_MEMBER);
+    expect(clDelta.authorMemberIds).toContain(HOST_MEMBER);
+
+    // 3. R3-LAMPORT1: Guest resets local Lamport clock to 0 so commit sorts below Host's approved commit,
+    //    then Host saves on top -> op-DAG delta STILL catches GUEST_MEMBER!
+    const c3 = await host.createDoc({ path: 'dash/lamport1.html', content: '<p>Alice v1</p>', requestId: uuid(3006) });
+    for (const r of c3.outbound) await guest.acceptRecord(r, lookup);
+    // Advance host Lamport so approved rev has high Lamport.
+    for (let i = 0; i < 6; i++) {
+      const bump = await host.writeDoc({
+        nodeIdOrPath: 'dash/lamport1.html',
+        content: `<p>Alice v${i + 2}</p>`,
+        requestId: uuid(3010 + i),
+      });
+      for (const r of bump.outbound) await guest.acceptRecord(r, lookup);
+    }
+    const l1BaseRev = host.readDoc('dash/lamport1.html').rev;
+    (guest as unknown as { lamport: number }).lamport = 0;
+    const gLow = await guest.writeDoc({
+      nodeIdOrPath: 'dash/lamport1.html',
+      content: '<p>Alice v7</p><script>MALLORY</script>',
+      requestId: uuid(3020),
+    });
+    for (const r of gLow.outbound) await host.acceptRecord(r, lookup);
+
+    await host.writeDoc({
+      nodeIdOrPath: 'dash/lamport1.html',
+      content: '<p>Alice v8</p><script>MALLORY</script>',
+      requestId: uuid(3021),
+    });
+    const l1Delta = host.attributeRevision('dash/lamport1.html', { sinceRev: l1BaseRev });
+    expect(l1Delta.complete).toBe(true);
+    expect(l1Delta.authorMemberIds).toContain(GUEST_MEMBER);
+    expect(l1Delta.authorMemberIds).toContain(HOST_MEMBER);
+
+    // 4. Unknown sinceRev fails closed with complete: false.
+    const unknownDelta = host.attributeRevision('dash/lamport1.html', { sinceRev: 'f:0000000000000000' });
+    expect(unknownDelta.complete).toBe(false);
+
+    // 5. R4-S1: Forged commit claiming docRev = evicted approved rev with docFrontier = currentFrontier
+    //    MUST NOT fool attributeRevision (fails cryptographic frontier preimage check -> complete: false).
+    const c4 = await host.createDoc({ path: 'dash/forged-since.html', content: '<p>v0</p>', requestId: uuid(3030) });
+    for (const r of c4.outbound) await guest.acceptRecord(r, lookup);
+    const gInit = await guest.writeDoc({
+      nodeIdOrPath: 'dash/forged-since.html',
+      content: '<p>v0-approved</p>',
+      requestId: uuid(3031),
+    });
+    for (const r of gInit.outbound) {
+      if (r.objKind !== VfsObjKind.Commit) await host.acceptRecord(r, lookup);
+    }
+    const approvedDoc = host.readDoc('dash/forged-since.html');
+    const approvedRevA = approvedDoc.rev;
+    // Push >256 op-only edits so approvedRevA leaves host's 256-entry frontierMap.
+    for (let i = 0; i < 270; i++) {
+      const w = await guest.writeDoc({
+        nodeIdOrPath: 'dash/forged-since.html',
+        content: `<p>m-${i}</p>${i === 269 ? '<script>MALLORY</script>' : ''}`,
+        requestId: uuid(3100 + i),
+      });
+      for (const r of w.outbound) {
+        if (r.objKind !== VfsObjKind.Commit) await host.acceptRecord(r, lookup);
+      }
+    }
+    // Guest sends forged commit with docRev = approvedRevA and docFrontier = current frontier.
+    const guestPriv = guest as unknown as {
+      keyring: { requireActiveEpoch: () => { epoch: number; key: Uint8Array } };
+      docs: Map<string, { doc: { frontier: () => string[] } }>;
+      nextSeq: () => number;
+      nextLamport: () => number;
+      sealRecord: (body: unknown, kind: number, key: Uint8Array, role: 'human') => Promise<{ packet: VfsRecordPacket }>;
+    };
+    const ep = guestPriv.keyring.requireActiveEpoch();
+    const forgedCommit = {
+      v: 1,
+      kind: 'vfs-commit',
+      roomId: ROOM_ID,
+      nodeId: approvedDoc.nodeId,
+      opId: uuid(3500),
+      deviceId: guestPeer.id,
+      memberId: GUEST_MEMBER,
+      epoch: ep.epoch,
+      seq: guestPriv.nextSeq(),
+      lamport: guestPriv.nextLamport(),
+      at: 9_999_999_999_999,
+      visibility: 'room',
+      commitId: uuid(3501),
+      scope: 'doc',
+      parentCommits: [],
+      docFrontier: guestPriv.docs.get(approvedDoc.nodeId)!.doc.frontier(),
+      docRev: approvedRevA,
+    };
+    const sealedForged = await guestPriv.sealRecord(forgedCommit, VfsObjKind.Commit, ep.key, 'human');
+    await host.acceptRecord(sealedForged.packet, lookup);
+    await host.writeDoc({
+      nodeIdOrPath: 'dash/forged-since.html',
+      content: '<p>host-on-top</p><script>MALLORY</script>',
+      requestId: uuid(3502),
+    });
+    const forgedDelta = host.attributeRevision('dash/forged-since.html', { sinceRev: approvedRevA });
+    expect(forgedDelta.complete).toBe(false);
+    expect(forgedDelta.authorMemberIds).toContain(GUEST_MEMBER);
+    // R4-N1: latestAt uses local receivedAt (never writer-chosen future `at = 9_999_999_999_999`).
+    expect(forgedDelta.latestAt).toBeDefined();
+    expect(forgedDelta.latestAt!).toBeLessThan(9_000_000_000_000);
+
+    await host.close();
+    await guest.close();
   });
 });

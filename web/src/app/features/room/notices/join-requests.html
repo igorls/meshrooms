@@ -12,7 +12,7 @@
           <strong class="mr-room-requests__name"><bdi>{{ displayName(req) }}</bdi></strong>
           <span class="mr-room-requests__detail mr-muted">
             {{ kindLabel(req) }} · {{ req.device.label }} ·
-            <code mrCode kind="fingerprint" [attr.title]="keyTitle(req)">
+            <code mrCode kind="fingerprint" [mrTooltip]="keyTitle(req)">
               {{ keyLabel(req) }}
             </code>
           </span>

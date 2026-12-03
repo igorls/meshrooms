@@ -1,0 +1,96 @@
+@let copy = t();
+@let c = common();
+<main id="main-content" class="mr-agent-apps" tabindex="-1">
+  @if (loadFailure?.failed()) {
+    <section mrNotice tone="upgrade" live="alert" [attr.aria-label]="c.notices.updateAvailable">
+      <div class="mr-stack-tight">
+        <strong>{{ c.notices.updateAvailable }}</strong>
+        <p>{{ c.notices.chunkLoadFailed }}</p>
+      </div>
+      <button mrButton actions variant="primary" size="compact" type="button" (click)="reloadPage()">
+        {{ c.actions.reloadPage }}
+      </button>
+    </section>
+  }
+
+  <header class="mr-agent-apps__mast">
+    <div class="mr-agent-apps__intro">
+      <h1 class="mr-agent-apps__title">{{ copy.localMachine.title }}</h1>
+      <p class="mr-agent-apps__sub">{{ copy.localMachine.subtitle }}</p>
+    </div>
+    <div class="mr-agent-apps__bar">
+      <button
+        mrButton
+        class="mr-agent-apps__ghost"
+        type="button"
+        variant="secondary"
+        size="compact"
+        [busy]="busy()"
+        [disabled]="busy()"
+        (click)="refresh()"
+      >
+        {{ busy() ? copy.localMachine.checkingAppsButton : copy.localMachine.checkAppsButton }}
+      </button>
+      @if (listing()) {
+        <ul class="mr-agent-apps__stats mr-tabular">
+          <li>{{ stats().available }}</li>
+          <li>{{ stats().enabled }}</li>
+          @if (stats().due; as due) {
+            <li class="is-due">{{ due }}</li>
+          }
+        </ul>
+      }
+    </div>
+  </header>
+
+  @if (!available()) {
+    <div mrNotice tone="warn" live="status">
+      <span>{{ copy.localMachine.appsUnavailable }}</span>
+    </div>
+  }
+
+  @if (problem(); as text) {
+    <div mrNotice tone="error" live="alert">
+      <span>{{ text }}</span>
+      <button mrButton actions type="button" variant="secondary" size="compact" (click)="refresh()">
+        {{ copy.page.refreshButton }}
+      </button>
+    </div>
+  }
+
+  @if (notice(); as text) {
+    <div mrNotice tone="success" live="status">
+      <span>{{ text }}</span>
+    </div>
+  }
+
+  @if (listing(); as apps) {
+    <mr-delivery-review
+      part="review"
+      [deliveries]="apps.deliveries"
+      [busy]="busy()"
+      (resolveDelivery)="onResolveDelivery($event)"
+    />
+
+    <section class="mr-agent-apps__list" [attr.aria-label]="copy.localMachine.appsGridLabel">
+      @for (app of apps.apps; track app.id) {
+        <mr-agent-app-card
+          class="mr-agent-apps__app"
+          [app]="app"
+          [busy]="busy()"
+          [sessions]="sessions()[app.id]"
+          [roomsBySession]="roomsBySession()"
+          (configure)="onConfigureApp($event)"
+          (sessionsWanted)="onSessionsWanted($event)"
+        />
+      }
+    </section>
+
+    <mr-delivery-review
+      part="rooms"
+      [deliveries]="apps.deliveries"
+      [busy]="busy()"
+      (resolveDelivery)="onResolveDelivery($event)"
+    />
+  }
+</main>

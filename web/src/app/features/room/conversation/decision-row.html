@@ -13,6 +13,21 @@
     @if (shownTopic(); as tag) {
       <mr-topic-badge class="mr-decision-card__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
     }
+    @if (canUndoTopic()) {
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        class="mr-decision-card__topic-undo"
+        [disabled]="busy() || undoPending()"
+        [attr.title]="undoTopicTitle()"
+        [attr.aria-label]="undoTopicAria()"
+        (click)="onUndoTopic()"
+      >
+        {{ text().rows.topicUndo }}
+      </button>
+    }
     <span class="mr-decision-card__state" [class.is-final]="!isOpen()">
       {{ stateLabel() }}
     </span>

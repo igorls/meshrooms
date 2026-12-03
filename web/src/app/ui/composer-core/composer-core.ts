@@ -24,10 +24,19 @@ import {
   type MentionParticipant,
 } from '../mention-autocomplete/mention-autocomplete.model';
 import { MentionList } from '../mention-autocomplete/mention-list';
+import { TaskMentionAutocomplete } from '../task-mention/task-mention-autocomplete';
+import {
+  buildTaskMentionOptions,
+  type TaskMentionItem,
+  type TaskMentionOption,
+  type TaskStatusLabels,
+} from '../task-mention/task-mention.model';
+import { TaskMentionList } from '../task-mention/task-mention-list';
+import { Tooltip } from '../tooltip/tooltip';
 
 @Component({
   selector: 'mr-composer-core',
-  imports: [Button, Icon, MentionAutocomplete, MentionList],
+  imports: [Button, Icon, MentionAutocomplete, MentionList, TaskMentionAutocomplete, TaskMentionList, Tooltip],
   templateUrl: './composer-core.html',
   styleUrl: './composer-core.css',
   host: {
@@ -50,6 +59,9 @@ export class ComposerCore {
   readonly mentionOptions = input<readonly MentionOption[] | null>(null);
   readonly mentionLabels = input<MentionOptionLabels | undefined>(undefined);
   readonly mentionListLabel = input<string>('Mention someone');
+  readonly tasks = input<readonly TaskMentionItem[]>([]);
+  readonly taskStatusLabels = input<TaskStatusLabels | undefined>(undefined);
+  readonly taskListLabel = input<string>('Mention a task');
   readonly inputLabel = input<string>('Message');
   readonly placeholder = input<string>('');
   readonly sendLabel = input.required<string>();
@@ -65,12 +77,15 @@ export class ComposerCore {
   readonly filesChosen = output<File[]>();
   readonly escapePressed = output();
   readonly mentionChosen = output<MentionOption>();
+  readonly taskMentionChosen = output<TaskMentionOption>();
 
   protected readonly inputId = this.ids.next('mr-composer-input');
   protected readonly listId = this.ids.next('mr-mention-list');
+  protected readonly taskListId = this.ids.next('mr-task-mention-list');
 
   private readonly textareaEl = viewChild.required<ElementRef<HTMLTextAreaElement>>('textareaEl');
   protected readonly mention = viewChild.required(MentionAutocomplete);
+  protected readonly taskMention = viewChild.required(TaskMentionAutocomplete);
 
   private readonly resizeTick = signal(0);
   protected readonly dragOver = signal(false);
@@ -80,6 +95,10 @@ export class ComposerCore {
     if (explicit !== null) return explicit;
     return buildMentionOptions(this.participants(), this.viewerId(), this.mentionLabels());
   });
+
+  protected readonly effectiveTaskOptions = computed<readonly TaskMentionOption[]>(() =>
+    buildTaskMentionOptions(this.tasks(), this.taskStatusLabels())
+  );
 
   protected readonly effectiveCanSend = computed(() => {
     if (this.disabled() || this.busy()) return false;
@@ -136,6 +155,9 @@ export class ComposerCore {
 
   protected onKeyDown(event: KeyboardEvent): void {
     if (this.mention().handleKeyDown(event)) {
+      return;
+    }
+    if (this.taskMention().handleKeyDown(event)) {
       return;
     }
     if (event.key === 'Escape') {

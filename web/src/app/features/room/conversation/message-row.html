@@ -16,6 +16,9 @@
         <span class="mr-message__role" [attr.title]="agentRoleTitle()">
           {{ text().rows.agentBadge }}
         </span>
+        @if (row().harnessLabel; as harness) {
+          <span class="mr-message__harness" [attr.title]="agentRoleTitle()"><bdi>{{ harness }}</bdi></span>
+        }
       }
 
       @if (forOperatorText(); as opText) {
@@ -31,6 +34,22 @@
       @if (shownTopic(); as tag) {
         <mr-topic-badge class="mr-message__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
       }
+    }
+
+    @if (canUndoTopic()) {
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        class="mr-message__topic-undo"
+        [disabled]="busy() || undoPending()"
+        [attr.title]="undoTopicTitle()"
+        [attr.aria-label]="undoTopicAria()"
+        (click)="onUndoTopic()"
+      >
+        {{ text().rows.topicUndo }}
+      </button>
     }
 
     <div class="mr-message__actions">
@@ -150,7 +169,10 @@
       [blocks]="row().blocks"
       [participants]="participants()"
       [viewerId]="viewerId()"
+      [tasks]="tasks()"
+      [taskStatusLabels]="text().rows.taskStatusLabels"
       [highlightQuery]="highlightQuery()"
+      (openTask)="openTask.emit($event)"
     ></div>
   }
 

@@ -1,59 +1,175 @@
-<form class="mr-create-room mr-stack" (submit)="onSubmit($event)" novalidate>
-  @if (submitError(); as msg) {
-    <p class="mr-notice mr-notice--error" role="alert">{{ msg }}</p>
-  }
+@if (stepped()) {
+  @let ask = question();
+  <form class="mr-flow" (submit)="onSubmit($event)" novalidate>
+    <label class="mr-flow__ask" [attr.for]="inputId">{{ ask.ask }}</label>
 
-  <mr-field [label]="text().yourNameLabel">
-    <input
-      class="mr-field-control"
-      autocomplete="name"
-      [formField]="createForm.name"
-    />
-  </mr-field>
+    <div class="mr-flow__row">
+      @switch (current()) {
+        @case ('name') {
+          <input
+            #stepInput
+            class="mr-field-control mr-flow__input"
+            autocomplete="name"
+            data-create-field="name"
+            [id]="inputId"
+            [attr.aria-invalid]="stepErrors().length > 0 ? 'true' : null"
+            [attr.aria-describedby]="describedBy()"
+            [formField]="createForm.name"
+          />
+        }
+        @case ('title') {
+          <input
+            #stepInput
+            class="mr-field-control mr-flow__input"
+            data-create-field="title"
+            [id]="inputId"
+            [placeholder]="text().roomNamePlaceholder"
+            [attr.aria-invalid]="stepErrors().length > 0 ? 'true' : null"
+            [attr.aria-describedby]="describedBy()"
+            [formField]="createForm.title"
+          />
+        }
+        @case ('invite') {
+          <input
+            #stepInput
+            class="mr-field-control mr-flow__input"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            data-create-field="invite"
+            [id]="inputId"
+            [placeholder]="text().inviteCodePlaceholder"
+            [attr.aria-invalid]="stepErrors().length > 0 ? 'true' : null"
+            [attr.aria-describedby]="describedBy()"
+            [formField]="createForm.invite"
+          />
+        }
+      }
+      @if (stepErrors().length > 0) {
+        <p class="mr-flow__field-error" role="alert" [id]="errorId">
+          @for (msg of stepErrors(); track $index) {
+            <span class="mr-flow__error">{{ msg }}</span>
+          }
+        </p>
+      }
+      <button mrButton variant="primary" type="submit" class="mr-flow__next" [busy]="busy()" [disabled]="busy()">
+        @if (lastStep()) {
+          {{ busy() ? text().creatingSubmit : text().createSubmit }}
+        } @else {
+          {{ text().stepContinue }}
+        }
+      </button>
+    </div>
 
-  <mr-field [label]="text().roomNameLabel">
-    <input
-      class="mr-field-control"
-      [placeholder]="text().roomNamePlaceholder"
-      [formField]="createForm.title"
-    />
-  </mr-field>
+    @if (submitError(); as msg) {
+      <p class="mr-flow__error" role="alert">{{ msg }}</p>
+    }
 
-  @if (inviteRequired()) {
-    <mr-field [label]="text().inviteCodeLabel">
+    <p class="mr-flow__hint" [id]="hintId">
+      @if (current() === 'title' && showLocalServiceNote()) {
+        <span mrRichText [text]="text().localRoomServiceNote">
+          <ng-template mrRichSlot="service">
+            <strong>{{ roomService() }}</strong>
+          </ng-template>
+        </span>
+      } @else {
+        {{ ask.hint }}
+      }
+    </p>
+
+    @if (stepIndex() > 0 || (current() === 'invite' && accountSignIn())) {
+      <div class="mr-flow__foot">
+        @if (stepIndex() > 0) {
+          <button
+            type="button"
+            class="mr-flow__link mr-focus-ring"
+            data-create-back
+            [disabled]="busy()"
+            (mousedown)="keepFocus($event)"
+            (click)="back()"
+          >
+            <svg mrIcon name="chevron-left" [size]="14"></svg>
+            <span>{{ text().stepBack }}</span>
+          </button>
+        }
+        @if (current() === 'invite' && accountSignIn()) {
+          <p class="mr-flow__recover">
+            <span>{{ text().stepInviteRecover }}</span>
+            <button
+              type="button"
+              class="mr-flow__link is-underlined mr-focus-ring"
+              data-create-sign-in
+              [disabled]="signingIn() || busy()"
+              (click)="signIn()"
+            >
+              {{ text().accountSignIn }}
+            </button>
+          </p>
+        }
+      </div>
+    }
+  </form>
+} @else {
+  <form class="mr-create-room mr-stack" (submit)="onSubmit($event)" novalidate>
+    @if (submitError(); as msg) {
+      <p class="mr-notice mr-notice--error" role="alert">{{ msg }}</p>
+    }
+
+    <mr-field [label]="text().yourNameLabel">
       <input
         class="mr-field-control"
-        autocomplete="off"
-        autocapitalize="characters"
-        spellcheck="false"
-        [placeholder]="text().inviteCodePlaceholder"
-        [formField]="createForm.invite"
+        autocomplete="name"
+        data-create-field="name"
+        [formField]="createForm.name"
       />
     </mr-field>
+
+    <mr-field [label]="text().roomNameLabel">
+      <input
+        class="mr-field-control"
+        data-create-field="title"
+        [placeholder]="text().roomNamePlaceholder"
+        [formField]="createForm.title"
+      />
+    </mr-field>
+
+    @if (inviteRequired()) {
+      <mr-field [label]="text().inviteCodeLabel">
+        <input
+          class="mr-field-control"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          data-create-field="invite"
+          [placeholder]="text().inviteCodePlaceholder"
+          [formField]="createForm.invite"
+        />
+      </mr-field>
+    }
+
+    <div class="mr-create-room__actions">
+      @if (surface() === 'dialog') {
+        <button mrButton variant="secondary" type="button" (mousedown)="keepFocus($event)" (click)="cancelled.emit()">
+          {{ common().actions.cancel }}
+        </button>
+      }
+      <button mrButton variant="primary" type="submit" [busy]="busy()" [disabled]="busy()">
+        {{ busy() ? text().creatingSubmit : text().createSubmit }}
+      </button>
+    </div>
+  </form>
+
+  @if (showLocalServiceNote()) {
+    <p class="mr-create-room__note mr-muted">
+      <span mrRichText [text]="text().localRoomServiceNote">
+        <ng-template mrRichSlot="service">
+          <strong>{{ roomService() }}</strong>
+        </ng-template>
+      </span>
+    </p>
   }
 
-  <div class="mr-create-room__actions">
-    @if (surface() === 'dialog') {
-      <button mrButton variant="secondary" type="button" (mousedown)="keepFocus($event)" (click)="cancelled.emit()">
-        {{ common().actions.cancel }}
-      </button>
-    }
-    <button mrButton variant="primary" type="submit" [busy]="busy()" [disabled]="busy()">
-      {{ busy() ? text().creatingSubmit : text().createSubmit }}
-    </button>
-  </div>
-</form>
-
-@if (showLocalServiceNote()) {
-  <p class="mr-create-room__note mr-muted">
-    <span mrRichText [text]="text().localRoomServiceNote">
-      <ng-template mrRichSlot="service">
-        <strong>{{ roomService() }}</strong>
-      </ng-template>
-    </span>
-  </p>
-}
-
-@if (inviteRequired()) {
-  <p class="mr-create-room__note mr-muted">{{ text().inviteBetaNote }}</p>
+  @if (inviteRequired()) {
+    <p class="mr-create-room__note mr-muted">{{ text().inviteBetaNote }}</p>
+  }
 }

@@ -301,6 +301,25 @@ describe('a stale owner after a takeover (fencing)', () => {
     }
   });
 
+  test('a browser that refuses Blobs in IndexedDB keeps the file as bytes, and reads it back', async () => {
+    // WebKit in an ephemeral session (Safari Private Browsing) aborts a write that holds a Blob.
+    const sha = 'c'.repeat(64), fileKey = `file:${local.id}:${roomId}:${sha}`;
+    fakeStorage.refuseBlobs = true;
+    try {
+      const { engine } = await room();
+      await engine.storeFile(sha, new Uint8Array([1, 2, 3]), 'text/plain');
+      expect(records.get(fileKey)).toBeInstanceOf(ArrayBuffer);
+      expect(records.get(`files:${local.id}:${roomId}`)).toEqual({ [sha]: { size: 3, type: 'text/plain' } });
+      expect([...(await engine.readFile(sha))]).toEqual([1, 2, 3]);
+      // Later files skip the Blob that would be refused.
+      const writes = fakeStorage.writes;
+      await engine.storeFile('d'.repeat(64), new Uint8Array([4]), 'text/plain');
+      expect(fakeStorage.writes).toBe(writes + 1);
+    } finally {
+      fakeStorage.refuseBlobs = false;
+    }
+  });
+
   test('a stale owner evicting files deletes nothing', async () => {
     const sha = 'b'.repeat(64), fileKey = `file:${local.id}:${roomId}:${sha}`, indexKey = `files:${local.id}:${roomId}`;
     const { stale } = await takeover();

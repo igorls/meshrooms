@@ -14,11 +14,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { tryLock } from './locks';
+import { PAUSE_GAP_MS, pauseExcess, stalledTransport, type PausedBetween } from './pause-clock';
 import { guardNetworkInterfaces, interfacesUnavailable, withoutMdnsCandidates } from './interfaces';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RTCPeerConnection, type RTCDataChannel } from 'werift';
 import { browserProtocol, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type MessageVisibility, type RoomStatus } from '../src/browser/protocol';
+import { PROMPT_HARNESSES, type PromptHarness } from '../src/browser/agent-prompt';
 import { COMPACT_AT, compactBoard, foldBoard, MAX_TASK_OPS, MAX_TIME, syncChunks, taskBody, validIssueLink, validTaskBody, capLiveTasks, mayAddTask, withinRevisionJump, type BoardSync, type TaskChange, type TaskPacket } from '../src/browser/board';
 import {
   FileTransfers, IMAGE_TYPES, LOW_WATER, MAX_ATTACHMENT_BYTES, displayKind, MAX_MESSAGE_ATTACHMENTS, attachmentRef, attachmentText, isFilePacket, isSha256, retainedFiles, shownText,
@@ -34,13 +36,27 @@ import {
   type ReactionBody, type ReactionEmoji, type ReactionPacket,
 } from '../src/browser/reactions';
 import { addRetractions, applyRetractions, isRetracted, mayRetract, opKey, retractedStub, retractionSyncChunks, validRetractBody, type RetractBody, type RetractPacket, type RetractionSync } from '../src/browser/retractions';
-import { assignmentWakes, authorWakes, claimHolder, claimRefusal, evaluateWake, heldByAnother, takenBy, mayAgentSpeak, mentionedIds, needsClaim, resolveMessageById, speakRefusal, wakes, type Claim, type Floor, type Task } from '../src/collab';
+import { assignmentWakes, authorWakes, claimHolder, claimRefusal, evaluateWake, heldByAnother, takenBy, mayAgentSpeak, mentionedIds, needsClaim, resolveMessageById, speakRefusal, wakes, type AgentLoopGuardPreset, type Claim, type Floor, type Task } from '../src/collab';
 import type { Message, Participant } from '../src/room';
 import { releaseIssueTask } from './github-issues';
 import { BRIDGE_VERSION, checkBridgeVersion, whileBusy, type BridgeVersions } from './agent-install';
 import { awaitingDelivery, MAX_STORED_MESSAGES, windowHistory } from '../src/browser/history';
 import { validateThreadFields } from '../src/browser/work-threads';
 import { isValidTopicTag } from '../src/browser/work-topics';
+import {
+  curatorSettingOf, eligibleCuratorIds, isAgentRole,
+  ROLE_LEASE_RENEW_RATIO, ROLE_LEASE_TTL_MS,
+  type AgentRole, type CuratorSetting, type RoleLease, type RoleOptIn,
+} from '../src/browser/roles';
+import {
+  applyCurationOps, buildLocalCurationOp, compactTopicCurationOps, curationLiveSets, curationRoomContextFrom,
+  foldTopicCuration, isCurationTargetKind, isTopicCurationPacket, MAX_CURATION_REASON_LEN,
+  MAX_MERGES_PER_MEMBER, memberMergeCount, parseTopicUndoKey, pruneTopicCurationOps, resolveEffectiveTopic,
+  TOPIC_MERGE_LIMIT_MESSAGE, topicCurationSyncChunks, validCurationTargetId, validTopicCurationOpBody,
+  verifyIncomingCurationOps,
+  type CurationTargetKind, type CurationUndoScope, type TopicCurationOpBody, type TopicCurationPacket,
+  type TopicCurationState, type TopicCurationSync,
+} from '../src/browser/topic-curation';
 import {
   buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
@@ -70,8 +86,14 @@ import {
   type AgentKeySecret, type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry,
   type RosterBody, type RosterEntry, type SignedRoster,
 } from '../src/browser/relay-crypto';
-import { RelayClient, type RelayClientOptions, type SendPacketOptions } from '../src/browser/relay-client';
+import { DEFAULT_HEARTBEAT_INTERVAL_MS, RelayClient, type RelayClientOptions, type SendPacketOptions } from '../src/browser/relay-client';
 import { RelayReplayGuard, type RelayReplayRecord } from '../src/browser/relay-replay';
+import {
+  MAX_ROSTER_HISTORY,
+  appendRosterHistory,
+  isSignedRosterShape,
+  type AuditRoomInput,
+} from '../src/browser/audit-trail';
 import { VFS_PROTOCOL_VERSION, VfsError } from '../src/browser/vfs/constants';
 import { utf8Bytes } from '../src/browser/vfs/envelope';
 import {
@@ -82,6 +104,27 @@ import {
 } from '../src/browser/vfs/wire';
 import { VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from '../src/browser/vfs/pacing';
 import { VfsUnauthorizedError, type VfsAcceptOpsResult, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from '../src/browser/vfs/engine';
+import {
+  CANVAS_PROTOCOL_VERSION,
+  CANVAS_SCHEMA_VERSION,
+  CanvasLiveRelayBudget,
+  assertCanvasRelaySafeOptions,
+  canvasPacketRelayLane,
+  extractSdpFingerprint,
+  isCanvasHavePacket,
+  isCanvasLiveHelloPacket,
+  isCanvasOpsPacket,
+  isCanvasPacketKind,
+  isCanvasRecordPacket,
+  isCanvasVolatilePacketKind,
+  signCanvasLiveHello,
+  verifyCanvasLiveHello,
+  type CanvasHavePacket,
+  type CanvasHandPacket,
+  type CanvasOpsPacket,
+  type CanvasRecordPacket,
+  type CanvasWirePacket,
+} from '../src/browser/canvas/index';
 import {
   VFS_DISABLED_MESSAGE,
   VFS_RPC_DEFAULT_TIMEOUT_MS,
@@ -105,19 +148,76 @@ import {
   type VfsQueryRpcInput,
   type VfsRpcReply,
 } from './vfs-rpc';
+import {
+  DEFAULT_CANVAS_ENABLED,
+  DEFAULT_VFS_ENABLED,
+  VFS_CONFIG_FILE,
+  parseCanvasEnv,
+  parseVfsEnv,
+  readVfsConfig,
+  type PersistedVfsConfig,
+} from './vfs-config';
 import { openBridgeVfsRuntime, type BridgeVfsRuntime, type OpenBridgeVfsRuntimeOptions } from './vfs-runtime';
 
-/** Single default toggle for Room VFS across CLI, runners, MCP, prompts, and confinement (enabled by default; disable via MESHROOMS_VFS=0 or --no-vfs). */
-export const DEFAULT_VFS_ENABLED = true;
-/** Durable per-room / per-agent-home VFS enable/disable config file (`{ "vfsEnabled": boolean }`). */
-export const VFS_CONFIG_FILE = 'vfs-config.json';
+export {
+  DEFAULT_CANVAS_ENABLED,
+  DEFAULT_VFS_ENABLED,
+  VFS_CONFIG_FILE,
+  parseCanvasEnv,
+  parseVfsEnv,
+  readVfsConfig,
+  type PersistedVfsConfig,
+};
 
-/** Parses explicit `MESHROOMS_VFS` env values (`1` -> true, `0/false/off/no` -> false, else undefined). */
-export function parseVfsEnv(env: Record<string, string | undefined> = process.env): boolean | undefined {
-  if (env.MESHROOMS_VFS === '1') return true;
-  const raw = env.MESHROOMS_VFS?.trim().toLowerCase();
-  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false;
-  return undefined;
+/**
+ * Reads Canvas status from a fresh `runner-alive.json` proof if a live runner published it.
+ * Returns `undefined` when no fresh live runner proof exists. When a fresh live proof exists:
+ * - `{ canvas: true }` -> `true`
+ * - `{ canvas: false }` or `{}` (older runner or Canvas disabled) -> `false` (PR #321 S1)
+ */
+export function readRunnerCanvasEnabled(roomDir: string | undefined, now = Date.now()): boolean | undefined {
+  if (!roomDir) return undefined;
+  const proof = readJson<{ pid?: unknown; at?: unknown; canvas?: unknown } | undefined>(
+    join(roomDir, RUNNER_ALIVE),
+    undefined,
+  );
+  if (!proof || typeof proof.at !== 'number') return undefined;
+  if (now - proof.at > RUNNER_STALE_MS) return undefined;
+  if (processGone(proof.pid)) return undefined;
+  return proof.canvas === true;
+}
+
+/**
+ * Resolves effective Multiplayer Canvas enablement with strict precedence (PR #321 S1/S2/S3):
+ * 1. Explicit flag/option (`--no-canvas` -> false, `--canvas` -> true)
+ * 2. Explicit env (`MESHROOMS_CANVAS`, unrecognised non-empty fails closed)
+ * 3. Live runner proof (`runner-alive.json` `canvas`, when `checkRunnerProof` is true)
+ * 4. Persisted room folder config (`<roomDir>/vfs-config.json` `canvasEnabled`)
+ * 5. Persisted agent/person home config (`<agentHome>/vfs-config.json` `canvasEnabled`)
+ * 6. `DEFAULT_CANVAS_ENABLED` (`true`)
+ */
+export function resolveCanvasEnabled(options: {
+  explicit?: boolean;
+  env?: Record<string, string | undefined>;
+  roomDir?: string;
+  agentHome?: string;
+  checkRunnerProof?: boolean;
+  log?: (message: string) => void;
+  now?: number;
+} = {}): boolean {
+  if (options.explicit !== undefined) return options.explicit;
+  const envVal = parseCanvasEnv(options.env ?? process.env, options.log);
+  if (envVal !== undefined) return envVal;
+  if (options.checkRunnerProof) {
+    const liveVal = readRunnerCanvasEnabled(options.roomDir, options.now);
+    if (liveVal !== undefined) return liveVal;
+  }
+  const roomCfg = readVfsConfig(options.roomDir);
+  if (roomCfg?.canvasEnabled !== undefined) return roomCfg.canvasEnabled;
+  const homeDir = options.agentHome ?? (options.roomDir ? dirname(dirname(options.roomDir)) : undefined);
+  const homeCfg = readVfsConfig(homeDir);
+  if (homeCfg?.canvasEnabled !== undefined) return homeCfg.canvasEnabled;
+  return DEFAULT_CANVAS_ENABLED;
 }
 
 /** Explicit operator off switch (`MESHROOMS_VFS=0|false|off|no`). */
@@ -125,18 +225,30 @@ export function isVfsDisabledByEnv(env: Record<string, string | undefined> = pro
   return parseVfsEnv(env) === false;
 }
 
-/** Reads persisted `{ vfsEnabled: boolean }` from a room folder or agent home folder (`vfs-config.json`). */
-export function readVfsConfig(dir: string | undefined): { vfsEnabled: boolean } | undefined {
-  if (!dir) return undefined;
-  const raw = readJson<{ vfsEnabled?: unknown } | undefined>(join(dir, VFS_CONFIG_FILE), undefined);
-  return typeof raw?.vfsEnabled === 'boolean' ? { vfsEnabled: raw.vfsEnabled } : undefined;
-}
-
-/** Persists `{ vfsEnabled: boolean }` durably (`0o600`, atomic rename) in a room folder or agent home folder. */
-export function writeVfsConfig(dir: string, vfsEnabled: boolean): void {
+/** Persists `{ vfsEnabled, canvasEnabled? }` durably (`0o600`, atomic rename) in a room folder or agent home folder, preserving any omitted field. */
+export function writeVfsConfig(dir: string, vfsEnabled: boolean, canvasEnabled?: boolean): void {
   if (!dir) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  replaceFile(join(dir, VFS_CONFIG_FILE), JSON.stringify({ vfsEnabled }));
+  const existing = readVfsConfig(dir);
+  const nextCanvas = canvasEnabled !== undefined ? canvasEnabled : existing?.canvasEnabled;
+  replaceFile(
+    join(dir, VFS_CONFIG_FILE),
+    JSON.stringify({ vfsEnabled, ...(nextCanvas !== undefined ? { canvasEnabled: nextCanvas } : {}) }),
+  );
+}
+
+/** Persists `{ vfsEnabled?, canvasEnabled }` durably (`0o600`, atomic rename) in a room folder or agent home folder (PR #321 S2). */
+export function writeCanvasConfig(dir: string, canvasEnabled: boolean): void {
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const existing = readVfsConfig(dir);
+  replaceFile(
+    join(dir, VFS_CONFIG_FILE),
+    JSON.stringify({
+      ...(existing?.vfsEnabled !== undefined ? { vfsEnabled: existing.vfsEnabled } : {}),
+      canvasEnabled,
+    }),
+  );
 }
 
 /**
@@ -201,11 +313,11 @@ export function resolveVfsEnabled(options: {
     if (liveVal !== undefined) return liveVal;
   }
   const roomCfg = readVfsConfig(options.roomDir);
-  if (roomCfg !== undefined) return roomCfg.vfsEnabled;
+  if (roomCfg?.vfsEnabled !== undefined) return roomCfg.vfsEnabled;
   if (readBindingExplicitVfsOptOut(options.roomDir)) return false;
   const homeDir = options.agentHome ?? (options.roomDir ? dirname(dirname(options.roomDir)) : undefined);
   const homeCfg = readVfsConfig(homeDir);
-  if (homeCfg !== undefined) return homeCfg.vfsEnabled;
+  if (homeCfg?.vfsEnabled !== undefined) return homeCfg.vfsEnabled;
   return DEFAULT_VFS_ENABLED;
 }
 
@@ -259,10 +371,62 @@ type MessageBody = {
 export const validMessageWork = (b: { id: string; threadId?: unknown; surface?: unknown; topicTag?: unknown }) =>
   validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface }) && (b.topicTag === undefined || isValidTopicTag(b.topicTag));
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
-type Packet = { body: MessageBody | ReceiptBody | ReactionBody | RetractBody; signature: string };
+type Packet = { body: MessageBody | ReceiptBody | ReactionBody | RetractBody | TopicCurationOpBody; signature: string };
 export type Stored = { packet: { body: MessageBody; signature: string }; targets: string[]; receipts: string[]; retracted?: true; receivedAt?: number; replicated?: true };
 /** `online` (a person device's folders only): the device polled the room service within its presence window. */
-type Members = { memberId?: string; ownerId?: string; title?: string; former?: { id: string; role?: 'human' | 'agent' }[]; members: BrowserMember[]; devices: { id: string; memberId: string; online?: boolean }[] };
+type Members = {
+  memberId?: string;
+  ownerId?: string;
+  title?: string;
+  verifiedMembers?: { id: string; role: 'human' | 'agent' }[];
+  former?: { id: string; role?: 'human' | 'agent' }[];
+  formerDevices?: { id: string; memberId: string; publicKey?: string; role?: 'human' | 'agent'; retiredAt?: number; revoked?: boolean }[];
+  members: BrowserMember[];
+  devices: { id: string; memberId: string; publicKey?: string; label?: string; online?: boolean; priorMembers?: { memberId: string; retiredAt?: number }[] }[];
+};
+
+function verifiedRosterMembers(roster?: SignedRoster): { id: string; role: 'human' | 'agent' }[] | undefined {
+  if (!roster) return undefined;
+  const roles = new Map<string, 'human' | 'agent'>();
+  for (const d of roster.body.devices) {
+    if (d.role === 'human') roles.set(d.memberId, 'human');
+    else if (!roles.has(d.memberId)) roles.set(d.memberId, 'agent');
+  }
+  return [...roles.entries()].map(([id, role]) => ({ id, role }));
+}
+
+function filteredFormerMembers(status: RoomStatus, roster?: SignedRoster): { id: string; role?: 'human' | 'agent' }[] {
+  const activeIds = roster ? new Set(roster.body.devices.map(d => d.memberId)) : undefined;
+  const removedDeviceIds = roster ? new Set(roster.body.removed.map(r => r.id)) : undefined;
+  const formerMap = new Map<string, { id: string; role?: 'human' | 'agent' }>();
+  for (const d of status.formerDevices || []) {
+    if (activeIds?.has(d.memberId)) continue;
+    if (removedDeviceIds && !removedDeviceIds.has(d.id)) continue;
+    const role = (d as { role?: 'human' | 'agent' }).role;
+    const prev = formerMap.get(d.memberId);
+    if (!prev) formerMap.set(d.memberId, { id: d.memberId, ...(role ? { role } : {}) });
+    else if (role === 'human') prev.role = 'human';
+    else if (!prev.role && role) prev.role = role;
+  }
+  return [...formerMap.values()];
+}
+
+function liveRoleLeaseOf(
+  rules: Pick<RoomRules, 'roleLeases' | 'roleLeaseLocalUntil' | 'serverClockOffsetMs'>,
+  role: AgentRole,
+  localNow: number,
+): RoleLease | undefined {
+  const lease = (rules.roleLeases ?? []).find(l => l.role === role);
+  if (!lease) return undefined;
+  const localUntil = rules.roleLeaseLocalUntil?.[role];
+  if (typeof localUntil === 'number' && Number.isFinite(localUntil)) {
+    return localUntil > localNow ? lease : undefined;
+  }
+  if (typeof rules.serverClockOffsetMs === 'number' && Number.isFinite(rules.serverClockOffsetMs)) {
+    return lease.until > localNow + rules.serverClockOffsetMs ? lease : undefined;
+  }
+  return lease.until > localNow ? lease : undefined;
+}
 /** A queued task change; `run` applies it to the board as it stands when signing, so the revision is current. */
 type TaskIntent = { type: 'task'; id: string; taskId: string; change: TaskChange; removed?: boolean };
 /** A queued reaction toggle; `run` signs it against the current folded chips and revision. */
@@ -271,6 +435,11 @@ type ReactionIntent = { type: 'reaction'; id: string; messageId: string; emoji: 
 type RetractIntent = { type: 'retract'; id: string; messageId: string };
 /** A queued claim of a message that went to every agent (or its release); `run` settles it with the room service. */
 type ClaimIntent = { type: 'claim'; id: string; messageId: string; release?: true };
+/** A queued non-destructive P2P topic curation op; `run` validates Curator lease (for agents), builds against current revision, signs, and shares. */
+export type TopicCurationIntent =
+  | { type: 'topic-assign'; id: string; targetKind: CurationTargetKind; targetId: string; topicTag: string | null; reason?: string }
+  | { type: 'topic-merge'; id: string; sourceTopic: string; targetTopic: string; reason?: string }
+  | { type: 'topic-undo'; id: string; scope: CurationUndoScope; key: string; reason?: string };
 /** A queued decision change; like tasks, `run` builds it against the decision as it stands when signing. */
 type DecisionIntent = { type: 'decision'; id: string; decisionId: string } & (
   | { action: 'open'; question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean | string[]; closesAt: number | null; replyTo?: string; topicTag?: string }
@@ -371,7 +540,20 @@ export function parseConnectLink(link: string) {
 }
 
 /** settings.json. `checkedAt`: when the runner last had them from the room service (this machine's clock). */
-export type RoomRules = { floor: Floor; agentAssignmentsWake?: boolean; historyForNewcomers?: boolean; repositories?: string[]; claims?: Claim[]; checkedAt?: number };
+export type RoomRules = {
+  floor: Floor;
+  agentLoopGuard?: AgentLoopGuardPreset;
+  agentAssignmentsWake?: boolean;
+  historyForNewcomers?: boolean;
+  repositories?: string[];
+  claims?: Claim[];
+  curator?: CuratorSetting;
+  roleLeases?: RoleLease[];
+  roleOptIns?: RoleOptIn[];
+  serverClockOffsetMs?: number;
+  roleLeaseLocalUntil?: Partial<Record<AgentRole, number>>;
+  checkedAt?: number;
+};
 
 /** Written by a person device's runner while it waits for admission: the request's state, and a companion's code. */
 export const ADMISSION_FILE = 'admission.json';
@@ -412,6 +594,8 @@ type MemoryRoomState = {
   compactedDecisionIds: string[];
   reactionOps: ReactionPacket[];
   retractOps: RetractPacket[];
+  topicCurationOps: TopicCurationPacket[];
+  rosterHistory: SignedRoster[];
   listenCursor?: ListenCursor;
   activity?: Activity;
 };
@@ -428,6 +612,8 @@ function emptyMemoryRoomState(): MemoryRoomState {
     compactedDecisionIds: [],
     reactionOps: [],
     retractOps: [],
+    topicCurationOps: [],
+    rosterHistory: [],
   };
 }
 
@@ -451,6 +637,12 @@ export class BrowserAgent {
   private identity?: Identity;
   private key?: CryptoKey;
   private encKey?: CryptoKey;
+  /**
+   * Lobby requests open a new connection until this time. A keep-alive socket that dies during a host pause stays
+   * in the pool and each reuse waits out the timeout, while a new connection succeeds at once. The window is long
+   * enough for that idle socket to be dropped before pooling resumes.
+   */
+  private freshLobbyUntil = 0;
   /** `mkdir: false` only reads the room folder as it is (`bindings` lists rooms without changing them). */
   constructor(dataDir: string, readonly origin: string, readonly roomId: string,
     options: { mkdir?: boolean; person?: { identityFile: string }; stateless?: AgentKeySecret; hostPin?: string } = {}) {
@@ -697,14 +889,32 @@ export class BrowserAgent {
       return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Buffer.from(signature, 'base64'), encode(value));
     } catch { return false; }
   }
+  /**
+   * Skip the keep-alive pool for lobby requests. Called when the host resumes and after a poll that times out, so the
+   * next one does not reuse a socket that died during the pause.
+   */
+  useFreshConnection(now = Date.now()) {
+    this.freshLobbyUntil = Math.max(this.freshLobbyUntil, now + LOBBY_FRESH_MS);
+  }
   /** A signed coordinator command. Retries of one logical action reuse its id. */
   async command(action: Command['action'] | 'agent-redeem', payload: Record<string, unknown> = {}, id: string = randomUUID(), timeoutMs = 10_000): Promise<any> {
     const identity = await this.ensureIdentity();
     // 'agent-redeem' joins the protocol with browser-room agents; older coordinators reject it with a clear error.
     const command = { protocol: browserProtocol, origin: this.origin, id, at: Date.now(), action, roomId: this.roomId, payload } as Command;
-    const response = await fetch(`${this.origin}/api/lobby`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
-      headers: { 'Content-Type': 'application/json', Origin: this.origin, 'X-Meshrooms-Protocol': '1' },
-      body: JSON.stringify({ command, publicKey: identity.publicKey, signature: await this.sign(command) }) });
+    // `keepalive: false` is Bun's switch for a new connection. Omitting it reuses the pool, which is what we want
+    // until a pause or a timeout says the pooled socket may be dead.
+    const fresh = Date.now() < this.freshLobbyUntil;
+    let response: Response;
+    try {
+      response = await fetch(`${this.origin}/api/lobby`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/json', Origin: this.origin, 'X-Meshrooms-Protocol': '1' },
+        body: JSON.stringify({ command, publicKey: identity.publicKey, signature: await this.sign(command) }),
+        ...(fresh ? { keepalive: false } : {}) });
+    } catch (error) {
+      // The attempt that timed out is the one that discovered the dead socket. The next one opens a new connection.
+      if (stalledTransport(error)) this.useFreshConnection();
+      throw error;
+    }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
@@ -733,6 +943,135 @@ export class BrowserAgent {
     const rules = this.settings(), claims = [...(rules.claims ?? []).filter(c => c.messageId !== messageId), ...(claim ? [claim] : [])];
     if (this.mem) { this.mem.settings = { ...rules, claims }; return; }
     try { if (existsSync(this.path('settings.json'))) writeJson(this.path('settings.json'), { ...rules, claims }); } catch { /* the next poll writes it */ }
+  }
+  noteRoleLease(role: AgentRole, lease: RoleLease | null, localNow = Date.now()) {
+    const rules = this.settings();
+    const roleLeases = [...(rules.roleLeases ?? []).filter(l => l.role !== role), ...(lease ? [lease] : [])];
+    const roleLeaseLocalUntil: Partial<Record<AgentRole, number>> = { ...(rules.roleLeaseLocalUntil ?? {}) };
+    if (lease) {
+      roleLeaseLocalUntil[role] = localNow + Math.max(5_000, Math.min(ROLE_LEASE_TTL_MS, lease.until - lease.at));
+    } else {
+      delete roleLeaseLocalUntil[role];
+    }
+    const next: RoomRules = { ...rules, ...(roleLeases.length ? { roleLeases } : {}) };
+    if (!roleLeases.length) delete next.roleLeases;
+    if (Object.keys(roleLeaseLocalUntil).length) next.roleLeaseLocalUntil = roleLeaseLocalUntil;
+    else delete next.roleLeaseLocalUntil;
+    if (this.mem) { this.mem.settings = next; return; }
+    try { if (existsSync(this.path('settings.json'))) writeJson(this.path('settings.json'), next); } catch { /* the next poll writes it */ }
+  }
+  noteRoleOptIn(optIn: RoleOptIn) {
+    const rules = this.settings();
+    const roleOptIns = [...(rules.roleOptIns ?? []).filter(o => !(o.role === optIn.role && o.memberId === optIn.memberId)), optIn];
+    const next: RoomRules = { ...rules, roleOptIns };
+    if (!optIn.optedIn && curatorSettingOf({ curator: rules.curator }).mode === 'auto') {
+      const remaining = (rules.roleLeases ?? []).filter(l => !(l.role === optIn.role && l.memberId === optIn.memberId));
+      if (remaining.length) next.roleLeases = remaining; else delete next.roleLeases;
+      if (next.roleLeaseLocalUntil && !remaining.some(l => l.role === optIn.role)) {
+        const nextLocal = { ...next.roleLeaseLocalUntil };
+        delete nextLocal[optIn.role];
+        if (Object.keys(nextLocal).length) next.roleLeaseLocalUntil = nextLocal; else delete next.roleLeaseLocalUntil;
+      }
+    }
+    if (this.mem) { this.mem.settings = next; return; }
+    try { if (existsSync(this.path('settings.json'))) writeJson(this.path('settings.json'), next); } catch { /* the next poll writes it */ }
+  }
+  /** Verified topic-curation operations this device holds. */
+  topicCurationOps(): TopicCurationPacket[] {
+    return this.mem ? this.mem.topicCurationOps : readJson<TopicCurationPacket[]>(this.path('topic-curation.json'), []);
+  }
+  /** Folded non-destructive P2P topic curation overlay against host-verified current + former member roles. */
+  topicCurationState(ops = this.topicCurationOps()): TopicCurationState {
+    const { ownerId, members, verifiedMembers, former } = this.members();
+    const ctx = verifiedMembers
+      ? { members: verifiedMembers, ...(former?.length ? { former } : {}) }
+      : curationRoomContextFrom(undefined, { ownerId, members, former });
+    return foldTopicCuration(ops.map(p => p.body), ctx);
+  }
+  /** Live agent roles currently held by this agent (clock-skew-safe against local lease expiry). */
+  activeRoles(now = Date.now()): AgentRole[] {
+    if (this.person) return [];
+    const memberId = this.members().memberId;
+    if (!memberId) return [];
+    const rules = this.settings();
+    const setting = curatorSettingOf({ curator: rules.curator });
+    if (setting.mode === 'off') return [];
+    const lease = liveRoleLeaseOf(rules, 'curator', now);
+    if (!lease || lease.memberId !== memberId) return [];
+    if (setting.mode === 'manual' && setting.memberId !== memberId) return [];
+    if (setting.mode === 'auto' && !(rules.roleOptIns ?? []).some(o => o.role === 'curator' && o.memberId === memberId && o.optedIn)) return [];
+    return ['curator'];
+  }
+  /** Structured role policy & active Curator status for `listen` and `role-status`. */
+  rolePolicySummary(now = Date.now()) {
+    const rules = this.settings();
+    const { memberId, members } = this.members();
+    const setting = curatorSettingOf({ curator: rules.curator });
+    const lease = liveRoleLeaseOf(rules, 'curator', now);
+    const nameOf = (id: string | undefined) => id ? (members.find(m => m.id === id)?.name ?? id) : undefined;
+    const optedIn = !!memberId && (rules.roleOptIns ?? []).some(o => o.role === 'curator' && o.memberId === memberId && o.optedIn);
+    const eligibleIds = eligibleCuratorIds(members, rules.roleOptIns, setting);
+    const activeRoles = this.activeRoles(now);
+    return {
+      activeRoles,
+      rolePolicy: {
+        curator: {
+          mode: setting.mode,
+          ...(setting.memberId ? { memberId: setting.memberId, pinnedName: nameOf(setting.memberId) } : {}),
+          vacant: setting.mode !== 'off' && !lease,
+          holderId: lease ? lease.memberId : null,
+          ...(lease ? {
+            holderName: nameOf(lease.memberId),
+            epoch: lease.epoch,
+            until: safeIso(lease.until),
+          } : {}),
+          optedIn,
+          eligibleIds,
+        },
+      },
+      optIns: (rules.roleOptIns ?? []).filter(o => o.role === 'curator').map(o => ({
+        ...o,
+        memberName: nameOf(o.memberId),
+        updatedByName: nameOf(o.updatedBy),
+      })),
+    };
+  }
+  /**
+   * Honest-agent steering check: returns a clear refusal message when an agent tries to curate topics
+   * without holding the live Curator lease; humans (`this.person`) are always permitted.
+   */
+  curatorRefusal(now = Date.now()): string | undefined {
+    if (this.person) return undefined;
+    const { memberId, members } = this.members();
+    if (!memberId) return 'This agent is not admitted to the browser room yet.';
+    const rules = this.settings();
+    const setting = curatorSettingOf({ curator: rules.curator });
+    if (setting.mode === 'off') {
+      return 'Curator role is turned off in room rules. Ask the host to enable Curator before curating topics.';
+    }
+    const lease = liveRoleLeaseOf(rules, 'curator', now);
+    if (lease && lease.memberId === memberId) {
+      if (setting.mode === 'manual' && setting.memberId !== memberId) {
+        const pinnedName = members.find(m => m.id === setting.memberId)?.name ?? setting.memberId;
+        return `Curator role is manually assigned to ${pinnedName}. Do not curate topics unless assigned the Curator lease.`;
+      }
+      if (setting.mode === 'auto' && !(rules.roleOptIns ?? []).some(o => o.role === 'curator' && o.memberId === memberId && o.optedIn)) {
+        return 'This agent is not opted in to the Curator role. Ask your operator to opt you in.';
+      }
+      return undefined;
+    }
+    if (lease) {
+      const holderName = members.find(m => m.id === lease.memberId)?.name ?? lease.memberId;
+      return `Curator role is currently held by ${holderName} (epoch ${lease.epoch}). Stay out of topic curation while another agent holds the lease.`;
+    }
+    if (setting.mode === 'manual' && setting.memberId !== memberId) {
+      const pinnedName = members.find(m => m.id === setting.memberId)?.name ?? setting.memberId;
+      return `Curator role is manually assigned to ${pinnedName} (currently vacant). Do not curate topics.`;
+    }
+    if (setting.mode === 'auto' && !(rules.roleOptIns ?? []).some(o => o.role === 'curator' && o.memberId === memberId && o.optedIn)) {
+      return 'Curator role is vacant, and this agent is not opted in to the Curator role. Ask your operator to opt you in.';
+    }
+    return 'Curator role is currently vacant (this agent does not hold the Curator lease yet). Wait for the runner to acquire the lease and retry.';
   }
   /** Verified task operations in arrival order, each with the board cursor at which it arrived. */
   taskOps(): StoredOp[] {
@@ -765,6 +1104,81 @@ export class BrowserAgent {
   reactionChips() { return foldReactions(this.reactionOps().map(p => p.body)); }
   /** Verified retractions, including those of messages this device doesn't hold (yet, or any more). */
   retractOps(): RetractPacket[] { return this.mem ? this.mem.retractOps : readJson(this.path('retractions.json'), []); }
+  /** Bounded local history of verified host-signed rosters (oldest -> newest, up to 64 snapshots). */
+  rosterHistory(): SignedRoster[] {
+    const raw = this.mem ? this.mem.rosterHistory : readJson<unknown[]>(this.path('roster-history.json'), []);
+    if (!Array.isArray(raw)) return [];
+    const byVersion = new Map<number, SignedRoster>();
+    for (const item of raw) {
+      if (isSignedRosterShape(item, this.roomId)) byVersion.set(item.body.version, item);
+    }
+    return [...byVersion.values()]
+      .sort((a, b) => a.body.version - b.body.version)
+      .slice(-MAX_ROSTER_HISTORY);
+  }
+  /**
+   * Records a newly verified SignedRoster snapshot into bounded local history (up to 64 versions).
+   * Uses `readJsonStrict` so an unreadable or corrupt `roster-history.json` throws instead of being
+   * silently replaced with a single-entry history.
+   */
+  recordVerifiedRoster(roster: SignedRoster): SignedRoster[] {
+    if (this.mem) {
+      const next = appendRosterHistory(this.rosterHistory(), roster, MAX_ROSTER_HISTORY);
+      this.mem.rosterHistory = next;
+      return next;
+    }
+    const filePath = this.path('roster-history.json');
+    const raw = readJsonStrict<unknown>(filePath, []);
+    if (!Array.isArray(raw)) {
+      throw new Error('Corrupt roster-history.json: expected a JSON array.');
+    }
+    const valid = raw.filter((item): item is SignedRoster => isSignedRosterShape(item, this.roomId));
+    const next = appendRosterHistory(valid, roster, MAX_ROSTER_HISTORY);
+    writeJson(filePath, next);
+    return next;
+  }
+  /** Assembles locally held signed room state into the Layer 1 `AuditRoomInput` shape. */
+  auditInput(opts?: {
+    selfDeviceId?: string;
+    vfsCommits?: AuditRoomInput['vfsCommits'];
+    vfsTreeOps?: AuditRoomInput['vfsTreeOps'];
+    vfsHistoryTruncated?: boolean;
+  }): AuditRoomInput {
+    const roster = this.members();
+    const rosters = this.rosterHistory();
+    return {
+      roomId: this.roomId,
+      ...(roster.title ? { roomTitle: roster.title } : {}),
+      ...(opts?.selfDeviceId ? { selfDeviceId: opts.selfDeviceId } : {}),
+      ...(roster.memberId ? { selfMemberId: roster.memberId } : {}),
+      ...(roster.ownerId ? { ownerId: roster.ownerId } : {}),
+      members: roster.members.map(m => ({
+        id: m.id,
+        name: m.name,
+        ...(m.role ? { role: m.role } : {}),
+        ...(m.operatorId ? { operatorId: m.operatorId } : {}),
+      })),
+      ...(roster.former?.length ? { formerMembers: roster.former } : {}),
+      devices: roster.devices.map(d => ({
+        id: d.id,
+        memberId: d.memberId,
+        ...(d.publicKey ? { publicKey: d.publicKey } : {}),
+        ...(d.label ? { label: d.label } : {}),
+        ...(d.priorMembers?.length ? { priorMembers: d.priorMembers } : {}),
+      })),
+      ...(roster.formerDevices?.length ? { formerDevices: roster.formerDevices } : {}),
+      rosterHistory: rosters,
+      ...(rosters.length ? { latestRoster: rosters.at(-1) } : {}),
+      taskOps: this.taskOps(),
+      decisionOps: this.decisionOps(),
+      topicCurationOps: this.topicCurationOps(),
+      retractOps: this.retractOps(),
+      messages: this.messages(),
+      ...(opts?.vfsCommits?.length ? { vfsCommits: opts.vfsCommits } : {}),
+      ...(opts?.vfsTreeOps?.length ? { vfsTreeOps: opts.vfsTreeOps } : {}),
+      ...(opts?.vfsHistoryTruncated ? { vfsHistoryTruncated: true } : {}),
+    };
+  }
   /** Where a plain `listen` continues from: the cursors the last `listen` returned. */
   listenCursor(): ListenCursor | undefined {
     const c = this.mem ? this.mem.listenCursor : readJson<Partial<ListenCursor> | undefined>(this.live(LISTEN_CURSOR), undefined);
@@ -886,7 +1300,7 @@ export class BrowserAgent {
     });
     const ops = this.taskOps();
     const settings = this.settings();
-    return { memberId, participants, messages, floor: settings.floor, agentAssignmentsWake: !!settings.agentAssignmentsWake, historyForNewcomers: !!settings.historyForNewcomers, claims: settings.claims ?? [], tasks: boardTasks(ops), boardRevision: this.boardCursor(ops) };
+    return { memberId, participants, messages, floor: settings.floor, ...(settings.agentLoopGuard ? { agentLoopGuard: settings.agentLoopGuard } : {}), agentAssignmentsWake: !!settings.agentAssignmentsWake, historyForNewcomers: !!settings.historyForNewcomers, claims: settings.claims ?? [], tasks: boardTasks(ops), boardRevision: this.boardCursor(ops) };
   }
 }
 
@@ -988,6 +1402,27 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
     if (!target || !needsClaim(view, target)) return 'it is not a message that went to every agent';
     return it.release || wakes(view, target, memberId) ? undefined : 'the message does not wake the agent';
   }
+  if (it.type === 'topic-assign' || it.type === 'topic-merge' || it.type === 'topic-undo') {
+    const refusal = agent.curatorRefusal();
+    if (refusal) return refusal;
+    if (it.reason !== undefined && (typeof it.reason !== 'string' || it.reason.length > MAX_CURATION_REASON_LEN)) {
+      return `its reason is longer than ${MAX_CURATION_REASON_LEN} characters`;
+    }
+    if (it.type === 'topic-assign') {
+      if (!isCurationTargetKind(it.targetKind)) return 'its target kind must be message, task, or decision';
+      if (!validCurationTargetId(it.targetKind, it.targetId)) return 'its target id is not valid';
+      if (it.topicTag !== null && !isValidTopicTag(it.topicTag)) return 'its topic is not valid';
+      return undefined;
+    }
+    if (it.type === 'topic-merge') {
+      if (!isValidTopicTag(it.sourceTopic) || !isValidTopicTag(it.targetTopic)) return 'its source or target topic is not valid';
+      if (it.sourceTopic === it.targetTopic || it.targetTopic.startsWith(`${it.sourceTopic}/`)) return 'cannot merge a topic into itself or a subtopic';
+      return undefined;
+    }
+    if (it.scope !== 'assign' && it.scope !== 'merge') return 'its undo scope must be assign or merge';
+    if (!parseTopicUndoKey(it.scope, it.key)) return 'its undo key is not valid';
+    return undefined;
+  }
   if (isVfsRpcOutboxItem(it)) {
     const parsed = parseVfsOutboxItem(it);
     if (!parsed.ok) return parsed.error;
@@ -1021,19 +1456,32 @@ export const RUNNER_ALIVE = 'runner-alive.json';
 /**
  * A runner whose loop has not come round for this long is stuck, however fresh its proof of life: a pass takes at most
  * about 24 s (an 11 s poll, a 12 s budget, a second's pause), so this is well past any pass. Whoever owns the runner then
- * stops it and starts a fresh one.
+ * stops it and starts a fresh one. Time the host was paused does not count: the runner refreshes `loopAt` when its
+ * ticker sees the wall clock jump, and a checker passes its own resume as `since`.
  */
 export const RUNNER_STUCK_MS = 60_000;
 /**
  * How long the runner's loop has not come round, by its proof of life, never counted from before `since` (a command that
- * just started or replaced it gives it its full time). Undefined when the proof doesn't say (a runner from before this
- * was recorded), which is never taken for a stuck runner.
+ * just started or replaced it, or a checker that just noticed the host resume, gives it its full time). Undefined when
+ * the proof doesn't say (a runner from before this was recorded), which is never taken for a stuck runner.
  */
-export function stuckFor(proof: unknown, now = Date.now(), since = 0): number | undefined {
-  const loopAt = (proof as { loopAt?: unknown } | undefined)?.loopAt;
-  return typeof loopAt === 'number' ? now - Math.max(loopAt, since) : undefined;
+export function stuckFor(proof: unknown, now = Date.now(), since = 0, pausedBetween?: PausedBetween): number | undefined {
+  const p = proof as { loopAt?: unknown; loopPausedAt?: unknown } | undefined;
+  if (typeof p?.loopAt !== 'number') return undefined;
+  // A `since` in the future (e.g. a wall clock stepped back after a forward jump) must never hide a stuck runner.
+  const floor = since <= now ? since : 0;
+  const start = Math.max(p.loopAt, floor);
+  const elapsed = Math.max(0, now - start);
+  // Spans ending on or before `loopPausedAt` were already excluded by the runner when it shifted `loopAt`,
+  // so only subtract checker-observed pauses after `loopPausedAt` (no double exclusion of the same freeze).
+  const accountedUntil = typeof p.loopPausedAt === 'number' && Number.isFinite(p.loopPausedAt) && p.loopPausedAt <= now
+    ? p.loopPausedAt
+    : 0;
+  const pauseFrom = Math.max(start, accountedUntil);
+  return Math.max(0, elapsed - (pausedBetween?.(pauseFrom, now) ?? 0));
 }
-export const runnerStuck = (proof: unknown, now = Date.now(), since = 0) => (stuckFor(proof, now, since) ?? 0) > RUNNER_STUCK_MS;
+export const runnerStuck = (proof: unknown, now = Date.now(), since = 0, pausedBetween?: PausedBetween) =>
+  (stuckFor(proof, now, since, pausedBetween) ?? 0) > RUNNER_STUCK_MS;
 /**
  * Since when, and why, the room service has not answered the runner, by its proof; undefined while it answers. `status`:
  * the HTTP status of the latest failure when the service did answer (a rejection, a rate limit, a server error); absent
@@ -1054,6 +1502,17 @@ export const ROOM_CLOSED_FILE = 'room-closed.json';
  * request that times out (10 s) plus some signalling, so this is well above that.
  */
 export const RUNNER_STALE_MS = 30_000;
+/**
+ * After a host pause or a timed-out poll, lobby requests use a new connection for this long (`keepalive: false`).
+ * One fresh request is not enough: the dead keep-alive socket stays in the pool, and the request after the fresh
+ * one would reuse it and time out again. The idle pool holds a socket for minutes; this outlasts that.
+ */
+export const LOBBY_FRESH_MS = 6 * 60_000;
+/**
+ * Cap for poll backoff after timed-out requests so an ~11 s attempt plus a 10 s pause stays inside the
+ * lobby's 25 s presence window and recovers quickly once the lobby answers again.
+ */
+export const STALL_POLL_BACKOFF_MAX_MS = 10_000;
 /** After this long without a new proof of life, a proof naming a process that no longer exists is not worth waiting out. */
 const RUNNER_GONE_MS = 5_000;
 const processGone = (pid: unknown) => {
@@ -1066,17 +1525,20 @@ const processGone = (pid: unknown) => {
  * RUNNER_STUCK_MS. A room service that doesn't answer is neither (see serviceSilence). Before its first proof, a runner
  * started just now gets RUNNER_STALE_MS from `since`.
  */
-export function runnerTrouble(agent: BrowserAgent, since: number, now = Date.now()): 'stopped' | 'stuck' | undefined {
+export function runnerTrouble(agent: BrowserAgent, since: number, now = Date.now(), pausedBetween?: PausedBetween): 'stopped' | 'stuck' | undefined {
   const proof = readJson<{ pid?: unknown; at?: unknown } | undefined>(join(agent.dir, RUNNER_ALIVE), undefined);
-  const at = typeof proof?.at === 'number' ? proof.at : 0, last = Math.max(at, since);
-  if (now - last > RUNNER_STALE_MS) return 'stopped';
+  const floor = since <= now ? since : 0;
+  const at = typeof proof?.at === 'number' ? proof.at : 0, last = Math.max(at, floor);
+  const staleAge = Math.max(0, now - last - (pausedBetween?.(last, now) ?? 0));
+  if (staleAge > RUNNER_STALE_MS) return 'stopped';
   // Only a proof from since onwards names the runner to check: an older one is the runner this one replaced, whose
   // process is gone by design while the new one starts up (bun, the version check) before its first proof.
-  if (at >= since && now - last > RUNNER_GONE_MS && processGone(proof?.pid)) return 'stopped';
-  return runnerStuck(proof, now, since) ? 'stuck' : undefined;
+  if (at >= floor && staleAge > RUNNER_GONE_MS && processGone(proof?.pid)) return 'stopped';
+  return runnerStuck(proof, now, floor, pausedBetween) ? 'stuck' : undefined;
 }
 /** Whether the runner a command waited on since `since` stopped, or its loop is stuck (see runnerTrouble). */
-export const runnerStopped = (agent: BrowserAgent, since: number, now = Date.now()) => runnerTrouble(agent, since, now) !== undefined;
+export const runnerStopped = (agent: BrowserAgent, since: number, now = Date.now(), pausedBetween?: PausedBetween) =>
+  runnerTrouble(agent, since, now, pausedBetween) !== undefined;
 /** Why the room is gone, once the runner has heard it from the room service. */
 export function roomClosed(agent: BrowserAgent): { at: number; reason: string } | undefined {
   const closed = readJson<{ at?: unknown; reason?: unknown } | undefined>(join(agent.dir, ROOM_CLOSED_FILE), undefined);
@@ -1096,6 +1558,32 @@ export async function applyPendingProfile(agent: BrowserAgent, log: (line: strin
     log(`could not report runtime settings (run profile again): ${message}`);
   }
   try { unlinkSync(path); } catch { /* Already gone. */ }
+}
+
+/** What a binding's harness is called in the room (the invite's labels); `exec` runs an unknown program, so none. */
+export function boundHarnessLabel(harness: string, codexDelivery?: string): string | undefined {
+  if (harness === 'codex') return codexDelivery === 'desktop' ? PROMPT_HARNESSES.codexApp : PROMPT_HARNESSES.codex;
+  return harness === 'exec' || harness === 'other' || !Object.prototype.hasOwnProperty.call(PROMPT_HARNESSES, harness)
+    ? undefined : PROMPT_HARNESSES[harness as PromptHarness] || undefined;
+}
+
+/**
+ * After a bind, says which harness the agent runs on, so its messages show it, unless the agent already reported one
+ * (its own word wins). Before admission it joins the pending profile. Never fails the binding.
+ */
+export async function reportBoundHarness(agent: BrowserAgent, harness: string): Promise<'reported' | 'queued' | 'kept' | 'failed'> {
+  try {
+    const memberId = agent.view().memberId;
+    if (!memberId) {
+      const path = join(agent.dir, PENDING_PROFILE), pending = readJson<AgentRuntimeProfile | null>(path, null) ?? {};
+      if (pending.harness) return 'kept';
+      writeFileSync(path, JSON.stringify({ ...pending, harness }), { mode: 0o600 });
+      return 'queued';
+    }
+    if (agent.members().members.find(member => member.id === memberId)?.harness) return 'kept';
+    await agent.command('profile', { harness });
+    return 'reported';
+  } catch { return 'failed'; }
 }
 
 /**
@@ -1318,6 +1806,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     vfs?: VfsRoomEngine;
     /** Whether this runner opens the Room VFS. Default: resolved via `resolveVfsEnabled` (`DEFAULT_VFS_ENABLED = true`; opt out with `MESHROOMS_VFS=0` or `--no-vfs`). */
     vfsEnabled?: boolean;
+    /** Whether this runner opens Multiplayer Canvas (`MESHROOMS_CANVAS=1`; refused if VFS is disabled). */
+    canvasEnabled?: boolean;
     /** Extra options forwarded to `openBridgeVfsRuntime` when `runBridge` owns the VFS runtime. */
     vfsOptions?: Partial<OpenBridgeVfsRuntimeOptions>;
     /** Optional factory override for `openBridgeVfsRuntime` (primarily for deterministic failure/shutdown tests). */
@@ -1338,9 +1828,58 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     shouldStop?: () => { reason: string; code: 4 | 6 | 8 } | undefined;
     /** How long a continuous "not admitted" answer is tolerated before the runner exits (default DENIED_EXIT_MS). */
     deniedExitMs?: number;
+    /** Optional override for Curator role lease renewal interval (defaults to `ROLE_LEASE_TTL_MS * ROLE_LEASE_RENEW_RATIO`). */
+    roleLeaseRenewMs?: number;
   } = {}) {
   const deadlines: PassDeadlines = { ...PASS_DEADLINES, ...options.deadlines }, pause = options.pause ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? (() => Date.now()), gatherMs = options.gatherMs ?? 1500;
+  const vfsEnabled = !agent.stateless && (
+    options.vfs !== undefined
+      ? options.vfsEnabled !== false
+      : resolveVfsEnabled({
+          explicit: options.vfsEnabled,
+          roomDir: agent.dir || undefined,
+          agentHome: agent.agentHome || undefined,
+        })
+  );
+  const explicitCanvas = options.canvasEnabled !== undefined ? options.canvasEnabled : parseCanvasEnv(process.env, log);
+  const canvasEnabled = !agent.stateless && (
+    vfsEnabled
+      ? resolveCanvasEnabled({
+          explicit: options.canvasEnabled,
+          roomDir: agent.dir || undefined,
+          agentHome: agent.agentHome || undefined,
+          log,
+        })
+      : explicitCanvas === true
+  );
+  if (canvasEnabled && !vfsEnabled) {
+    const refusal = 'MESHROOMS_CANVAS=1 requires Room VFS (MESHROOMS_VFS=1); refusing to start with VFS disabled.';
+    log(refusal);
+    throw Object.assign(new Error(refusal), { code: 'CANVAS_REQUIRES_VFS', status: 400 });
+  }
+  const canvasCapablePeers = new Set<string>();
+  const knownCanvasPeers = new Set<string>();
+  /** Per-session `(deviceId:session)` tracking for S10 DTLS deadlines so a lazy browser reload isn't dropped (PR #321 S4). */
+  const knownCanvasSessions = new Set<string>();
+  const canvasHelloSentToPeer = new WeakSet<Peer>();
+  /** Per-connection WebRTC DTLS hello verification state so relay capability never skips direct DTLS checks (R2-S5). */
+  const canvasVerifiedPeers = new WeakSet<Peer>();
+  const canvasHelloDeadlines = new WeakMap<Peer, number>();
+  /** Tracks `(rosterVersion:session)` for which one relay hello was sent, stopping repeat hellos to non-canvas peers (R2-S6). */
+  const canvasRelayHelloSentSession = new Map<string, string>();
+  /** Shared 12 frames/min relay live budget yielding to queued chat (`02` §5.1, R2-S6). */
+  const canvasRelayLiveBudget = new CanvasLiveRelayBudget(() => now());
+  let canvasLastRelayHandSentAt = 0;
+  /** Monotonic per-peer highest seen `hello.at` timestamp to ignore replayed stale relay hellos (R2-N3). */
+  const canvasPeerLastHelloAt = new Map<string, number>();
+  const canvasLastHaveSentAt = new Map<string, number>();
+  /** `peerId -> frontierHash` last known synchronized/idle at, avoiding redundant 15 s empty `canvas-have` loops (N6). */
+  const canvasPeerSettledHash = new Map<string, string>();
+  /** `peerId -> quotaStateKey` when an entire `canvas-ops` page rejected with `CANVAS_FULL`, pausing retries until quota changes (S4). */
+  const canvasPeerFullBackoff = new Map<string, string>();
+  const canvasServeInFlight = new Set<string>();
+  const CANVAS_HELLO_VERIFY_TIMEOUT_MS = 10_000;
   const gatherDeadlineMs = options.gatherDeadlineMs ?? GATHER_DEADLINE_MS;
   const makePc = options.createPeerConnection ?? newPeerConnection;
   // Where interfaces can't be listed (a sandbox denying getifaddrs), connect through the room's relay only instead of
@@ -1409,6 +1948,16 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const readDecisionCursor = (ops: StoredDecisionOp[]) => Math.max(readJsonStrict<{ seq: number }>(join(agent.dir, 'decisions-cursor.json'), { seq: 0 }).seq, ops.at(-1)?.seq ?? 0);
   const readReactionOps = () => readJsonStrict<ReactionPacket[]>(join(agent.dir, 'reactions.json'), []);
   const readRetractOps = () => readJsonStrict<RetractPacket[]>(join(agent.dir, 'retractions.json'), []);
+  const readTopicCurationOps = () => readJsonStrict<TopicCurationPacket[]>(join(agent.dir, 'topic-curation.json'), []).filter(p => isTopicCurationPacket(p, agent.roomId));
+  const roleLeaseRenewMs = Math.max(50, options.roleLeaseRenewMs ?? Math.floor(ROLE_LEASE_TTL_MS * ROLE_LEASE_RENEW_RATIO));
+  let heldCuratorLease: RoleLease | null = null;
+  let nextCuratorRenewAt = 0;
+  let nextCuratorAcquireAt = 0;
+  let curatorLeaseFailures = 0;
+  let serverClockOffsetMs: number | undefined = agent.settings().serverClockOffsetMs;
+  let curatorLeaseLocalUntil: number | undefined = agent.settings().roleLeaseLocalUntil?.curator;
+  let roleLeaseUnsupported = false;
+  let lastCuratorPolicyKey = '';
   const authorSeqFile = join(agent.dir, 'author-seq.json');
   const readAuthorSeq = () => (agent.stateless || !agent.dir) ? 0 : (readJson<{ seq?: number }>(authorSeqFile, {}).seq ?? 0);
   const saveAuthorSeq = (seq: number) => { if (agent.stateless || !agent.dir) return; if (seq > readAuthorSeq()) writeJson(authorSeqFile, { seq }); };
@@ -1421,15 +1970,6 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const historyInFlight = new Map<string, { sentAt: number; expectReply: boolean; timeouts: number }>();
   const relayHistorySynced = new Map<string, number>();
   const relayResync = new Map<string, Resync>();
-  const vfsEnabled = !agent.stateless && (
-    options.vfs !== undefined
-      ? options.vfsEnabled !== false
-      : resolveVfsEnabled({
-          explicit: options.vfsEnabled,
-          roomDir: agent.dir || undefined,
-          agentHome: agent.agentHome || undefined,
-        })
-  );
   const vfsOpenBackoffBaseMs = Math.max(10, options.vfsOpenBackoffBaseMs ?? 2_000);
   const VFS_OPEN_BACKOFF_MAX_MS = 60_000;
   const vfsCloseDeadlineMs = Math.max(20, options.vfsCloseDeadlineMs ?? 5_000);
@@ -1455,10 +1995,30 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   // pages enter catch-up mode; unsolicited `vfs-ops` pages always run strict live validation.
   const VFS_PENDING_HAVE_TTL_MS = 60_000;
   const VFS_REJECTED_RETRY_MS = 5_000;
+  const VFS_KEY_PROBE_BASE_MS = 10_000;
+  const VFS_KEY_PROBE_MAX_MS = 300_000;
+  const VFS_GRANT_CACHE_TTL_MS = 60_000;
+  const VFS_GRANT_CACHE_MAX = 64;
+  const isVfsControlPacket = (packet: VfsPacket): boolean =>
+    packet.kind === 'vfs-key-epoch'
+    || packet.kind === 'vfs-key-wrap'
+    || packet.kind === 'vfs-key-grant'
+    || packet.kind === 'vfs-have'
+    || packet.kind === 'vfs-ops';
+  const vfsControlPriority = (packet: VfsPacket): 0 | 1 | 2 =>
+    packet.kind === 'vfs-key-epoch' || packet.kind === 'vfs-key-wrap' || packet.kind === 'vfs-key-grant'
+      ? 0
+      : packet.kind === 'vfs-ops'
+        ? 1
+        : 2;
   const vfsPendingHavePeers = new Map<string, number>();
   // R2-B4: Track multi-page sync cycles that had any rejected/deferred record so `more: false` never stamps synced.
   const vfsSyncCycleIncomplete = new Set<string>();
+  const vfsRelayControlQueue: Array<{ packet: VfsPacket; targetIds?: readonly string[] }> = [];
   const vfsRelayQueue: Array<{ packet: VfsPacket; targetIds?: readonly string[] }> = [];
+  const vfsKeyProbeBackoff = new Map<string, { lastAt: number; attempts: number; confirmedAtEpoch?: number }>();
+  const vfsGrantCache = new Map<string, { packets: VfsPacket[]; at: number }>();
+  const vfsGrantErrorLoggedAt = new Map<string, number>();
   const VFS_RELAY_QUEUE_MAX = 128;
   const VFS_RELAY_RETRY_MS = 15_000;
   // M1: Bounded exponential retry deadlines for paused relay-only peers (30s -> 60s -> 120s + jitter).
@@ -1618,6 +2178,150 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     if (accepted.length) addReactionOps(accepted);
   };
+  const curationContext = () => curationRoomContextFrom(verifiedRoster, status ?? agent.members());
+  const currentCurationLiveTargets = () => {
+    if (agent.stateless || !agent.dir || syncedAt === undefined || historyInFlight.size > 0) return undefined;
+    return curationLiveSets({
+      messages: readMessages().map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+      tasks: foldBoard(readTaskOps().map(p => p.body)),
+      decisions: agent.decisions(readDecisionOps()),
+    }).liveTargets;
+  };
+  const storeTopicCurationOps = (incoming: TopicCurationPacket[], strictLocal = false) => {
+    if (!incoming.length) return;
+    const held = readTopicCurationOps();
+    const liveTargets = currentCurationLiveTargets();
+    const { next, changed, droppedIncomingMerge } = applyCurationOps(
+      held,
+      incoming,
+      curationContext(),
+      liveTargets ? { liveTargets } : undefined,
+    );
+    if (strictLocal && droppedIncomingMerge) {
+      throw Object.assign(new Error(TOPIC_MERGE_LIMIT_MESSAGE), { code: 'TOPIC_MERGE_LIMIT' });
+    }
+    if (changed) writeJson(join(agent.dir, 'topic-curation.json'), next);
+  };
+  const acceptTopicCuration = async (packets: unknown, fromRelay = false) => {
+    const held = readTopicCurationOps();
+    const accepted = await verifyIncomingCurationOps(
+      agent.roomId,
+      packets,
+      held,
+      (devId, at) => signerFor(devId, at, fromRelay),
+      (pub, body, sig) => agent.verify(pub, body, sig),
+    );
+    if (accepted.length) storeTopicCurationOps(accepted);
+  };
+  const pruneTopicCuration = () => {
+    if (agent.stateless || !agent.dir || syncedAt === undefined || historyInFlight.size > 0) return;
+    const held = readTopicCurationOps();
+    if (!held.length) return;
+    const { liveTargets, liveTopics } = curationLiveSets({
+      messages: readMessages().map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+      tasks: foldBoard(readTaskOps().map(p => p.body)),
+      decisions: agent.decisions(readDecisionOps()),
+    });
+    const next = compactTopicCurationOps(pruneTopicCurationOps(held, liveTargets, liveTopics), curationContext());
+    if (next.length !== held.length || next.some((p, i) => p.body.id !== held[i]?.body.id || p.body.memberId !== held[i]?.body.memberId)) {
+      writeJson(join(agent.dir, 'topic-curation.json'), next);
+    }
+  };
+  const syncCuratorLease = async (next: RoomStatus) => {
+    if (agent.person || !next.memberId || roleLeaseUnsupported) return;
+    const at = now();
+    const setting = curatorSettingOf(next.settings);
+    const optedIn = (next.roleOptIns ?? []).some(o => o.role === 'curator' && o.memberId === next.memberId && o.optedIn);
+    const eligible = (setting.mode === 'auto' && optedIn) || (setting.mode === 'manual' && setting.memberId === next.memberId);
+    const liveLease = liveRoleLeaseOf({
+      roleLeases: next.roleLeases,
+      ...(curatorLeaseLocalUntil !== undefined ? { roleLeaseLocalUntil: { curator: curatorLeaseLocalUntil } } : {}),
+      ...(serverClockOffsetMs !== undefined ? { serverClockOffsetMs } : {}),
+    }, 'curator', at);
+    const policyKey = `${setting.mode}:${setting.memberId ?? ''}:${optedIn ? 1 : 0}:${liveLease?.memberId ?? ''}:${liveLease?.epoch ?? 0}`;
+    if (policyKey !== lastCuratorPolicyKey) {
+      lastCuratorPolicyKey = policyKey;
+      nextCuratorAcquireAt = 0;
+      curatorLeaseFailures = 0;
+    }
+    const updateLocalLease = (lease: RoleLease | null, localUntil?: number) => {
+      const rest = (next.roleLeases ?? []).filter(l => l.role !== 'curator');
+      next.roleLeases = lease ? [...rest, lease] : (rest.length ? rest : undefined);
+      if (status === next) status.roleLeases = next.roleLeases;
+      curatorLeaseLocalUntil = lease ? localUntil : undefined;
+      if (rules) {
+        if (next.roleLeases?.length) rules.roleLeases = next.roleLeases; else delete rules.roleLeases;
+        const nextLocal: Partial<Record<AgentRole, number>> = { ...(rules.roleLeaseLocalUntil ?? {}) };
+        if (lease && localUntil !== undefined) nextLocal.curator = localUntil; else delete nextLocal.curator;
+        if (Object.keys(nextLocal).length) rules.roleLeaseLocalUntil = nextLocal; else delete rules.roleLeaseLocalUntil;
+        if (serverClockOffsetMs !== undefined) rules.serverClockOffsetMs = serverClockOffsetMs;
+        keep('settings.json', rules);
+      }
+    };
+    if (!eligible) {
+      const had = heldCuratorLease !== null || liveLease?.memberId === next.memberId;
+      heldCuratorLease = null;
+      nextCuratorRenewAt = 0;
+      curatorLeaseFailures = 0;
+      if (had) {
+        try {
+          await agent.command('role-lease', { role: 'curator', release: true }, randomUUID(), CLAIM_CALL_MS);
+        } catch { /* Server already lapses on opt-out/policy change; ignore best-effort release failure. */ }
+        if (liveLease?.memberId === next.memberId) updateLocalLease(null);
+      }
+      return;
+    }
+    if (liveLease && liveLease.memberId === next.memberId) {
+      heldCuratorLease = liveLease;
+      const localUntil = curatorLeaseLocalUntil ?? (serverClockOffsetMs !== undefined ? liveLease.until - serverClockOffsetMs : liveLease.until);
+      const renewThreshold = localUntil - Math.max(0, ROLE_LEASE_TTL_MS - roleLeaseRenewMs);
+      if (nextCuratorRenewAt === 0) nextCuratorRenewAt = Math.min(at + roleLeaseRenewMs, renewThreshold);
+      if (at < nextCuratorRenewAt) return;
+    } else if (liveLease) {
+      heldCuratorLease = null;
+      nextCuratorRenewAt = 0;
+      return;
+    } else {
+      heldCuratorLease = null;
+      nextCuratorRenewAt = 0;
+      if (at < nextCuratorAcquireAt) return;
+    }
+    try {
+      const answer = await agent.command('role-lease', { role: 'curator' }, randomUUID(), CLAIM_CALL_MS);
+      const lease = answer.roleLease ?? null;
+      const settledAt = now();
+      curatorLeaseFailures = 0;
+      if (lease && lease.memberId === next.memberId) {
+        heldCuratorLease = lease;
+        serverClockOffsetMs = (lease.until - ROLE_LEASE_TTL_MS) - settledAt;
+        const localUntil = settledAt + ROLE_LEASE_TTL_MS;
+        nextCuratorRenewAt = settledAt + roleLeaseRenewMs;
+        nextCuratorAcquireAt = 0;
+        updateLocalLease(lease, localUntil);
+      } else {
+        heldCuratorLease = null;
+        nextCuratorRenewAt = 0;
+        nextCuratorAcquireAt = settledAt + 5_000;
+        if (lease) {
+          const otherUntil = serverClockOffsetMs !== undefined
+            ? Math.max(settledAt + 5_000, lease.until - serverClockOffsetMs)
+            : settledAt + Math.max(5_000, Math.min(ROLE_LEASE_TTL_MS, lease.until - lease.at));
+          updateLocalLease(lease, otherUntil);
+        }
+      }
+    } catch (error: any) {
+      if (error?.status === 400 && /Unknown room action/i.test(error.message ?? '')) {
+        roleLeaseUnsupported = true;
+        return;
+      }
+      curatorLeaseFailures = Math.min(curatorLeaseFailures + 1, 6);
+      const retryAfter = typeof error?.retryAfterMs === 'number' && Number.isFinite(error.retryAfterMs) ? error.retryAfterMs : 0;
+      const backoffMs = Math.max(retryAfter, Math.min(30_000, 5_000 * 2 ** (curatorLeaseFailures - 1)));
+      const retryAt = now() + backoffMs;
+      nextCuratorAcquireAt = retryAt;
+      nextCuratorRenewAt = retryAt;
+    }
+  };
   /**
    * Files named by verified messages, cached in memory and invalidated on every `messages.json` write so incoming
    * `file-want` packets never re-read and re-parse the message log synchronously.
@@ -1661,7 +2365,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       && !hasLiveWebRtc(entry.id));
   };
   const scheduleVfsRelayDrain = (wireBytes: number, budgetLane: VfsRelayBudgetLane, recipientCount = 1) => {
-    if (vfsRelayTimer || !vfsRelayQueue.length) return;
+    if (vfsRelayTimer || (!vfsRelayControlQueue.length && !vfsRelayQueue.length)) return;
     const wait = vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane, { recipientCount });
     if (!Number.isFinite(wait)) return;
     const delay = Math.max(25, Math.min(30_000, Math.ceil(wait)));
@@ -1672,27 +2376,48 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   const drainVfsRelayQueue = () => {
     if (!relayClient || !verifiedRoster) return;
-    while (vfsRelayQueue.length > 0) {
-      const head = vfsRelayQueue[0]!;
+    while (vfsRelayControlQueue.length > 0 || vfsRelayQueue.length > 0) {
+      const queue = vfsRelayControlQueue.length > 0 ? vfsRelayControlQueue : vfsRelayQueue;
+      const head = queue[0]!;
       const recipients = relayRecipients(head.targetIds);
       if (!recipients.length) {
-        vfsRelayQueue.shift();
+        queue.shift();
         continue;
       }
       const lane = vfsPacketRelayLane(head.packet);
       const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
       const wireBytes = utf8Bytes(JSON.stringify(head.packet)).byteLength;
       if (!Number.isFinite(vfsRelayBudget.nextAvailableMs(wireBytes, now(), budgetLane, { recipientCount: recipients.length }))) {
-        vfsRelayQueue.shift();
+        queue.shift();
         continue;
       }
       if (sendVfsViaRelay(head.packet, head.targetIds, true)) {
-        vfsRelayQueue.shift();
+        queue.shift();
       } else {
         scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
         break;
       }
     }
+  };
+  const enqueueVfsControlPacket = (packet: VfsPacket, targetIds?: readonly string[]): boolean => {
+    const prio = vfsControlPriority(packet);
+    if (vfsRelayControlQueue.length >= VFS_RELAY_QUEUE_MAX) {
+      let evictIdx = vfsRelayControlQueue.findIndex(e => vfsControlPriority(e.packet) === 2);
+      if (evictIdx < 0 && prio <= 1) evictIdx = vfsRelayControlQueue.findIndex(e => vfsControlPriority(e.packet) === 1);
+      if (evictIdx < 0 && prio === 0) evictIdx = 0;
+      if (evictIdx < 0) return false;
+      vfsRelayControlQueue.splice(evictIdx, 1);
+    }
+    if (prio === 0) {
+      let insertAt = 0;
+      while (insertAt < vfsRelayControlQueue.length && vfsControlPriority(vfsRelayControlQueue[insertAt]!.packet) === 0) {
+        insertAt++;
+      }
+      vfsRelayControlQueue.splice(insertAt, 0, { packet, targetIds });
+    } else {
+      vfsRelayControlQueue.push({ packet, targetIds });
+    }
+    return true;
   };
   /** Sends a VFS packet over the E2E relay with `VfsRelayBudget` pacing and ZERO `hold`/`wake` flags. */
   const sendVfsViaRelay = (packet: VfsPacket, targetIds?: readonly string[], bypassQueue = false): boolean => {
@@ -1702,16 +2427,28 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const lane = vfsPacketRelayLane(packet);
     const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
     const wireBytes = utf8Bytes(JSON.stringify(packet)).byteLength;
-    if (!bypassQueue && vfsRelayQueue.length > 0) {
-      if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
-      vfsRelayQueue.push({ packet, targetIds });
+    const isControl = isVfsControlPacket(packet);
+    const blockedByHigherOrSame = isControl
+      ? vfsRelayControlQueue.length > 0
+      : (vfsRelayControlQueue.length > 0 || vfsRelayQueue.length > 0);
+    if (!bypassQueue && blockedByHigherOrSame) {
+      if (isControl) {
+        if (!enqueueVfsControlPacket(packet, targetIds)) return false;
+      } else {
+        if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
+        vfsRelayQueue.push({ packet, targetIds });
+      }
       scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
       return false;
     }
     if (!vfsRelayBudget.consume(wireBytes, now(), budgetLane, { recipientCount: recipients.length })) {
       if (!bypassQueue) {
-        if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
-        vfsRelayQueue.push({ packet, targetIds });
+        if (isControl) {
+          if (!enqueueVfsControlPacket(packet, targetIds)) return false;
+        } else {
+          if (vfsRelayQueue.length >= VFS_RELAY_QUEUE_MAX) vfsRelayQueue.shift();
+          vfsRelayQueue.push({ packet, targetIds });
+        }
         scheduleVfsRelayDrain(wireBytes, budgetLane, recipients.length);
       }
       return false;
@@ -1761,9 +2498,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (relayClient?.isConnected() && verifiedRoster?.body.devices.some(d => d.id === peerId)) {
       let acceptedAll = true;
       for (const packet of packets) {
-        const queuedBefore = vfsRelayQueue.length;
+        const isControl = isVfsControlPacket(packet);
+        const q = isControl ? vfsRelayControlQueue : vfsRelayQueue;
+        const queuedBefore = q.length;
         const sentNow = sendVfsViaRelay(packet, [peerId]);
-        if (!sentNow && vfsRelayQueue.length <= queuedBefore) acceptedAll = false;
+        const acceptedQueued = isControl
+          ? q.some(e => e.packet === packet)
+          : q.length > queuedBefore;
+        if (!sentNow && !acceptedQueued) acceptedAll = false;
       }
       return acceptedAll;
     }
@@ -1794,9 +2536,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const recipients = relayRecipients(targetIds);
       if (recipients.length > 0 && relayClient?.isConnected()) {
         relayAttempted = true;
-        const queuedBefore = vfsRelayQueue.length;
+        const isControl = isVfsControlPacket(packet);
+        const q = isControl ? vfsRelayControlQueue : vfsRelayQueue;
+        const queuedBefore = q.length;
         const sentNow = sendVfsViaRelay(packet, targetIds);
-        if (!sentNow && vfsRelayQueue.length <= queuedBefore) relayAllAccepted = false;
+        const acceptedQueued = isControl
+          ? q.some(e => e.packet === packet)
+          : q.length > queuedBefore;
+        if (!sentNow && !acceptedQueued) relayAllAccepted = false;
       }
     }
     if (relayAttempted && relayAllAccepted) deliveredAny = true;
@@ -1884,6 +2631,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // A deleted message's reactions go too, so they count toward nobody's cap here or on a device that joins later.
     const ops = readReactionOps(), kept = ops.filter(op => !retracted.has(op.body.messageId));
     if (kept.length !== ops.length) writeJson(join(agent.dir, 'reactions.json'), kept);
+    pruneTopicCuration();
   });
   // A runner that stopped between saving the log and the messages is finished here.
   if (!agent.stateless && agent.dir) {
@@ -1910,6 +2658,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const path = join(agent.dir, 'files', name);
       try { if (!keep.has(name) && !wanted.has(name) && Date.now() - statSync(path).mtimeMs > FILE_GRACE_MS) unlinkSync(path); } catch { /* Raced with another prune or a write. */ }
     }
+    try { pruneTopicCuration(); } catch (error) { log(`prune topic curation: ${error instanceof Error ? error.message : String(error)}`); }
   };
 
   const activity = activityAnnouncer(agent, () => [...peers.values()].map(p => p.channel));
@@ -1929,7 +2678,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * last answered. `failingSince`/`failure`: it hasn't since then, and why (see RUNNER_ALIVE).
    */
   const startedAt = Date.now();
-  let loopAt = startedAt, polledAt: number | undefined, failingSince: number | undefined, failure: string | undefined, failureStatus: number | undefined, upgradeRequired = false;
+  let loopAt = startedAt, loopPausedAt = 0, polledAt: number | undefined, failingSince: number | undefined, failure: string | undefined, failureStatus: number | undefined, upgradeRequired = false;
   /** Since when the room service has answered that this device is no longer in the room, after it was (see RUNNER_ALIVE). */
   let removedSince: number | undefined;
   /** Since when every answer has been 403 (not admitted / removed), and the last such line logged, so it is said once, not every second. */
@@ -1937,6 +2686,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const deniedExitMs = options.deniedExitMs ?? DENIED_EXIT_MS;
   /** After the relay refuses this device, no new relay connection is tried before this time. */
   let relayDeniedUntil = 0;
+  /** Last advertised relay URL refused by origin pinning, logged once per distinct value rather than once a minute. */
+  let refusedRelayUrl = '';
   /** True while intentionally sleeping between passes (e.g. 60 s HTTP 426 backoff) so `loopAt` does not look wedged. */
   let sleeping = false;
   /**
@@ -1947,7 +2698,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const prove = () => {
     if (agent.stateless || !agent.dir) return;
     try {
-      writeJson(join(agent.dir, RUNNER_ALIVE), { pid: process.pid, at: Date.now(), startedAt, loopAt, vfsEnabled, ...(vfsEnabled ? { vfs: true } : {}), ...(polledAt ? { polledAt } : {}),
+      writeJson(join(agent.dir, RUNNER_ALIVE), { pid: process.pid, at: Date.now(), startedAt, loopAt, ...(loopPausedAt ? { loopPausedAt } : {}), vfsEnabled, ...(vfsEnabled ? { vfs: true } : {}), canvas: vfsEnabled && canvasEnabled, ...(polledAt ? { polledAt } : {}),
         ...(failingSince ? { failingSince, failure, ...(failureStatus !== undefined ? { failureStatus } : {}) } : {}),
         ...(upgradeRequired ? { upgradeRequired: true } : {}), ...(syncedAt ? { syncedAt } : {}),
         ...(removedSince ? { removedSince } : {}),
@@ -1956,7 +2707,53 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     } catch { /* Written again next second. */ }
   };
   prove();
-  const ticking = setInterval(() => { if (sleeping) loopAt = Date.now(); prove(); activity.tick(); }, 1000);
+  /**
+   * In-flight pass steps, filled in once that map exists. A pause shifts their start so the freeze is not wedged time.
+   * The ticker is armed first: a long startup must still refresh the proof of life.
+   */
+  const steps: { map?: Map<string, { since: number; done: Promise<void> }> } = {};
+  let lastTickWall = Date.now();
+  let lastTickMono = performance.now();
+  let lastStallRelayReconnectAt = 0;
+  /**
+   * Detect a host pause / freeze and exclude ONLY the paused duration from both `loopAt` and in-flight step ages.
+   * Compares wall time against `performance.now()` (with the 60 s wall-clock backstop in `pauseExcess`) so local
+   * event-loop stalls under 60 s are not misclassified as host pauses while both VM freezes and laptop sleeps are caught.
+   * Called from both the 1 s ticker and the top of each pass before `wedged()`, so whichever overdue timer wakes first
+   * shifts in-flight steps before they are judged wedged.
+   */
+  const samplePause = (t: number, mono: number, fromTicker: boolean): number => {
+    const paused = pauseExcess(t - lastTickWall, 1_000, PAUSE_GAP_MS, mono - lastTickMono);
+    if (paused > 0) {
+      lastTickWall = t;
+      lastTickMono = mono;
+      // Shift, never reset: exclude the pause without forgiving real time the loop was already hung before it.
+      loopAt = Math.min(t, loopAt + paused);
+      loopPausedAt = Math.max(loopPausedAt, t);
+      const running = steps.map;
+      if (running) for (const entry of running.values()) entry.since += paused;
+      agent.useFreshConnection(t);
+      if (t >= relayDeniedUntil) {
+        lastStallRelayReconnectAt = t;
+        relayClient?.reconnect();
+      }
+      log(`host clock jumped ${Math.round(paused / 1000)} s; not counting it as stuck time`);
+      return paused;
+    }
+    if (t < lastTickWall && loopPausedAt > t) loopPausedAt = 0;
+    if (fromTicker || t < lastTickWall) {
+      lastTickWall = t;
+      lastTickMono = mono;
+    }
+    return 0;
+  };
+  const ticking = setInterval(() => {
+    const t = Date.now(), mono = performance.now();
+    samplePause(t, mono, true);
+    if (sleeping) { loopAt = t; loopPausedAt = 0; }
+    prove();
+    activity.tick();
+  }, 1000);
 
   const flush = () => {
     const messages = agent.messages();
@@ -1998,6 +2795,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       ...decisionChunks(agent.roomId, agent.decisionOps().map(({ body, signature }) => ({ body, signature }))),
       ...reactionSyncChunks(agent.roomId, agent.reactionOps()),
       ...retractionSyncChunks(agent.roomId, agent.retractOps()),
+      ...topicCurationSyncChunks(agent.roomId, agent.topicCurationOps()),
     ];
     if (!chunks.length) return;
     peer.resync.sent();
@@ -2339,6 +3137,54 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       await sendVfsHave(id, peers.get(id), undefined, true);
     }
   };
+  const isVfsPeerAuthorized = (peerId: string, fromRelay = false): boolean => {
+    if (verifiedRoster) {
+      if (verifiedRoster.body.removed.some(r => r.id === peerId && r.revoked)) return false;
+      return verifiedRoster.body.devices.some(d => d.id === peerId);
+    }
+    if (fromRelay) return false;
+    return !!status?.devices?.some(d => d.id === peerId);
+  };
+  const sendVfsKeyProbe = async (peerId: string): Promise<boolean> => {
+    if (!vfsEngine) return false;
+    const have = await vfsEngine.buildHave();
+    const active = peers.get(peerId);
+    const isWebRtc = !!(active?.queue && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
+    const sent = sendVfsPacketsToPeer(peerId, [have], active);
+    if (!sent) return false;
+    const sentAt = now();
+    vfsPendingHavePeers.set(peerId, sentAt);
+    if (!isWebRtc) relayVfsSynced.set(peerId, sentAt);
+    return true;
+  };
+  const requestVfsKeyGrant = (opts?: { resetBackoff?: boolean; maxTargets?: number }) => {
+    if (!vfsEngine || !vfsEngine.keyring) return;
+    if (opts?.resetBackoff) vfsKeyProbeBackoff.clear();
+    if (!verifiedRoster) return;
+    const activeEpoch = vfsEngine.keyring.activeEpoch;
+    const at = now();
+    const humans = verifiedRoster.body.devices
+      .filter(d => d.role === 'human' && d.id !== identity.id && canDeliverVfsToPeer(d.id))
+      .sort((a, b) => (a.id === verifiedRoster!.body.host ? -1 : b.id === verifiedRoster!.body.host ? 1 : 0));
+    const limit = opts?.maxTargets ?? humans.length;
+    let probed = 0;
+    for (const human of humans) {
+      if (probed >= limit) break;
+      const st = vfsKeyProbeBackoff.get(human.id);
+      if (st) {
+        if (activeEpoch >= 1 && st.confirmedAtEpoch !== undefined && st.confirmedAtEpoch >= activeEpoch) continue;
+        const waitMs = Math.min(VFS_KEY_PROBE_MAX_MS, VFS_KEY_PROBE_BASE_MS * (2 ** Math.min(5, Math.max(0, st.attempts - 1))));
+        if (at - st.lastAt < waitMs) continue;
+      }
+      vfsKeyProbeBackoff.set(human.id, {
+        lastAt: at,
+        attempts: (st?.attempts ?? 0) + 1,
+        ...(st?.confirmedAtEpoch !== undefined ? { confirmedAtEpoch: st.confirmedAtEpoch } : {}),
+      });
+      probed++;
+      void sendVfsKeyProbe(human.id).catch(() => {});
+    }
+  };
   const flushVfsSync = () => {
     drainVfsRelayQueue();
     if (!vfsEngine) return;
@@ -2356,22 +3202,21 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     for (const peerId of reachable) {
       const state = vfsSyncTracker.getPeerState(peerId);
       if (!state) continue;
-      if (state.paused || !Number.isFinite(state.nextRetryAt)) {
-        // M1: Never leave a reachable relay-only peer permanently stuck at `nextRetryAt = Infinity`.
-        if (!hasLiveWebRtc(peerId)) {
-          let retryAt = relayVfsPausedRetryAt.get(peerId);
-          if (retryAt === undefined) {
-            const count = relayVfsPauseCount.get(peerId) ?? 0;
-            retryAt = at + nextPausedRetryDelayMs(peerId, count);
-            relayVfsPausedRetryAt.set(peerId, retryAt);
-            relayVfsPauseCount.set(peerId, count + 1);
-          }
-          if (at >= retryAt) {
-            relayVfsPausedRetryAt.delete(peerId);
-            const savedCursor = state.cursor;
-            vfsSyncTracker.resetPeer(peerId);
-            void sendVfsHave(peerId, peers.get(peerId), savedCursor, false).catch(() => {});
-          }
+      const exhausted = state.paused || !Number.isFinite(state.nextRetryAt) || state.roundsUsed >= vfsSyncTracker.maxRounds;
+      if (exhausted) {
+        // M1: Never leave a reachable peer (WebRTC OR relay) permanently stuck paused or at maxRounds.
+        let retryAt = relayVfsPausedRetryAt.get(peerId);
+        if (retryAt === undefined) {
+          const count = relayVfsPauseCount.get(peerId) ?? 0;
+          retryAt = at + nextPausedRetryDelayMs(peerId, count);
+          relayVfsPausedRetryAt.set(peerId, retryAt);
+          relayVfsPauseCount.set(peerId, count + 1);
+        }
+        if (at >= retryAt) {
+          relayVfsPausedRetryAt.delete(peerId);
+          const savedCursor = state.cursor;
+          vfsSyncTracker.resetPeer(peerId);
+          void sendVfsHave(peerId, peers.get(peerId), savedCursor, false).catch(() => {});
         }
         continue;
       }
@@ -2379,10 +3224,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         void sendVfsHave(peerId, peers.get(peerId), state.cursor, false).catch(() => {});
       }
     }
+    if (vfsEngine.keyring) {
+      const highestObserved = typeof (vfsEngine as unknown as { highestObservedEpoch?: number }).highestObservedEpoch === 'number'
+        ? vfsEngine.highestObservedEpoch
+        : vfsEngine.keyring.activeEpoch;
+      if (vfsEngine.keyring.activeEpoch === 0 || vfsEngine.keyring.activeEpoch < highestObserved) {
+        requestVfsKeyGrant();
+      }
+    }
   };
   /** Answers an inbound `vfs-have` probe outside `transaction` with cost-based rate limiting (B1). */
-  const serveVfsHave = async (peerId: string, have: VfsHavePacket, peer?: Peer) => {
+  const serveVfsHave = async (peerId: string, have: VfsHavePacket, peer?: Peer, fromRelay = false) => {
     if (!vfsEngine) return;
+    if (!isVfsPeerAuthorized(peerId, fromRelay)) return;
     if (!vfsServeLimiter.admit(peerId, 1)) {
       if (vfsServeLimiter.report(peerId)) log(`over vfs-have quota: dropping vfs requests from ${peerId.slice(0, 8)}`);
       if (vfsServeLimiter.maySendRetryHint(peerId)) {
@@ -2400,41 +3254,101 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return;
     }
     const selfFrontier = await vfsEngine.getFrontierHash();
+    if (!vfsEngine || !isVfsPeerAuthorized(peerId, fromRelay)) return;
     const { matched } = vfsSyncTracker.recordRemoteHave(peerId, have.frontierHash, selfFrontier);
     if (matched) {
       relayVfsPausedRetryAt.delete(peerId);
       relayVfsPauseCount.delete(peerId);
     }
+    if (vfsEngine.keyring) {
+      if (have.latestEpoch > vfsEngine.keyring.activeEpoch) {
+        // Unsigned peer claim: bounded one-shot hint ONLY (never raises host-authenticated `highestObservedEpoch`).
+        requestVfsKeyGrant(vfsEngine.keyring.activeEpoch >= 1 ? { maxTargets: 1 } : undefined);
+      } else if (
+        vfsEngine.keyring.activeEpoch >= 1
+        && verifiedRoster?.body.devices.some(d => d.id === peerId && d.role === 'human')
+      ) {
+        const prev = vfsKeyProbeBackoff.get(peerId);
+        vfsKeyProbeBackoff.set(peerId, {
+          lastAt: prev?.lastAt ?? now(),
+          attempts: prev?.attempts ?? 0,
+          confirmedAtEpoch: vfsEngine.keyring.activeEpoch,
+        });
+      }
+    }
     const handleRes = await vfsEngine.handleHave(have);
+    if (!vfsEngine || !isVfsPeerAuthorized(peerId, fromRelay)) return;
     const { keyPackets, opsPages } = handleRes;
     const scannedRecords = (handleRes as { scannedRecords?: number }).scannedRecords ?? 0;
     const outbound: VfsPacket[] = [];
     let pendingGrantTarget: { deviceId: string; epoch: number; encVersion: number } | undefined;
-    // If an admitted human peer holds newer epochs whose original broadcast wrap excluded `peerId`
-    // (e.g. a newcomer admitted after Epoch 1 bootstrap), mint multi-packet delegated key grants on demand (H4/R2-M6).
-    if (agent.person && verifiedRoster && have.latestEpoch < vfsEngine.keyring.activeEpoch) {
+    let grantCostUnits = 0;
+    let grantedEpochs: Set<number> | undefined;
+    // If an admitted human peer holds newer epochs whose broadcast wraps do not cover `peerId`
+    // (newcomer admitted after bootstrap, upgraded encVersion, or human who received keys via grant),
+    // mint (or reuse cached) multi-packet delegated key grants on demand (H4/R2-M6).
+    const canMintGrants = agent.person || vfsEngine.selfRole === 'human';
+    const roster = verifiedRoster;
+    if (vfsEngine.keyring && canMintGrants && roster && have.latestEpoch < vfsEngine.keyring.activeEpoch) {
       const activeEpoch = vfsEngine.keyring.activeEpoch;
-      const hasActiveWrap = keyPackets.some(
-        p => p.kind === 'vfs-key-wrap'
-          && p.chunk.body.epoch === activeEpoch
-          && Object.prototype.hasOwnProperty.call(p.chunk.body.wraps, peerId),
-      );
-      if (!hasActiveWrap) {
-        const target = verifiedRoster.body.devices.find(d => d.id === peerId);
-        if (target) {
+      const missingEpochs = typeof vfsEngine.keyring.listEpochs === 'function'
+        ? vfsEngine.keyring.listEpochs().filter(e => e > have.latestEpoch)
+        : [activeEpoch];
+      const target = roster.body.devices.find(d => d.id === peerId);
+      const targetEncVersion = target?.encVersion ?? 1;
+      const coversAllWithBroadcastWrap = targetEncVersion === 1 && missingEpochs.every(ep =>
+        keyPackets.some(
+          p => p.kind === 'vfs-key-wrap'
+            && p.chunk.body.epoch === ep
+            && Object.prototype.hasOwnProperty.call(p.chunk.body.wraps, peerId),
+        ));
+      if (target && missingEpochs.length > 0 && !coversAllWithBroadcastWrap) {
+        const cacheKey = `${target.id}:${targetEncVersion}:${roster.body.version}:${missingEpochs.join(',')}`;
+        const atNow = now();
+        const cached = vfsGrantCache.get(cacheKey);
+        let grants: VfsPacket[] | undefined;
+        if (cached && atNow - cached.at < VFS_GRANT_CACHE_TTL_MS) {
+          grants = cached.packets;
+        } else {
           try {
-            const grants = await buildKeyGrantPackets(vfsEngine.keyring, { recipient: target, roster: verifiedRoster });
-            outbound.push(...grants);
-            if (grants.length > 0) {
-              pendingGrantTarget = { deviceId: target.id, epoch: activeEpoch, encVersion: target.encVersion ?? 1 };
+            const minted = await buildKeyGrantPackets(vfsEngine.keyring, {
+              recipient: target,
+              roster,
+              epochs: missingEpochs,
+            });
+            if (!vfsEngine || !isVfsPeerAuthorized(peerId, fromRelay)) return;
+            if (minted.length > 0) {
+              grants = minted;
+              if (vfsGrantCache.size >= VFS_GRANT_CACHE_MAX) {
+                vfsGrantCache.delete(vfsGrantCache.keys().next().value!);
+              }
+              vfsGrantCache.set(cacheKey, { packets: minted, at: now() });
             }
           } catch (error) {
-            log(`vfs key grant (${peerId.slice(0, 8)}): ${error instanceof Error ? error.message : String(error)}`);
+            const errAt = now();
+            const lastLogged = vfsGrantErrorLoggedAt.get(peerId) ?? -Infinity;
+            if (errAt - lastLogged >= 60_000) {
+              if (vfsGrantErrorLoggedAt.size >= 512) vfsGrantErrorLoggedAt.delete(vfsGrantErrorLoggedAt.keys().next().value!);
+              vfsGrantErrorLoggedAt.set(peerId, errAt);
+              log(`vfs key grant (${peerId.slice(0, 8)}): ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+        }
+        if (grants && grants.length > 0) {
+          outbound.push(...grants);
+          grantedEpochs = new Set(missingEpochs);
+          grantCostUnits = Math.min(16, grants.length * 2 + Math.ceil(missingEpochs.length / 4));
+          if (vfsEngine.keyring.needsKeyGrant(target.id, targetEncVersion, activeEpoch)) {
+            pendingGrantTarget = { deviceId: target.id, epoch: activeEpoch, encVersion: targetEncVersion };
           }
         }
       }
     }
-    outbound.push(...keyPackets);
+    for (const kp of keyPackets) {
+      const ep = kp.kind === 'vfs-key-epoch' ? kp.header.body.epoch : kp.chunk.body.epoch;
+      if (grantedEpochs?.has(ep)) continue;
+      outbound.push(kp);
+    }
     let servedRecords = 0;
     if (opsPages.length > 0) {
       outbound.push(opsPages[0]!);
@@ -2450,7 +3364,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       });
     }
     const responseBytes = outbound.reduce((sum, pkt) => sum + utf8Bytes(JSON.stringify(pkt)).byteLength, 0);
-    const extraCost = VfsServeCostLimiter.responseExtraCost(responseBytes, servedRecords, scannedRecords);
+    const extraCost = VfsServeCostLimiter.responseExtraCost(responseBytes, servedRecords, scannedRecords) + grantCostUnits;
     if (extraCost > 0) {
       vfsServeLimiter.charge(peerId, extraCost);
     }
@@ -2482,7 +3396,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (!vfsEngine) return true;
     if (isVfsHavePacket(packet, agent.roomId)) {
       if (packet.deviceId !== id) return false;
-      await serveVfsHave(id, packet, peer);
+      await serveVfsHave(id, packet, peer, fromRelay);
       return true;
     }
     if (isVfsOpsPacket(packet, agent.roomId)) {
@@ -2519,9 +3433,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (res.applied > 0 || res.buffered > 0) {
         vfsSyncTracker.notifyFrontierChanged(frontierHash);
       }
+      const unknownEpochRejected = res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN');
+      if (unknownEpochRejected) {
+        requestVfsKeyGrant(vfsEngine.keyring && vfsEngine.keyring.activeEpoch >= 1 ? { maxTargets: 1 } : undefined);
+      }
       // R2-B1: Unsolicited `vfs-ops` pages NEVER advance `vfsSyncTracker` (only solicited replies do).
       if (!solicited) {
-        if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
+        if (unknownEpochRejected && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
           await sendVfsHave(id, peer);
         }
         return true;
@@ -2542,7 +3460,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
       if (decision.action === 'continue') {
         await sendVfsHave(id, peer, decision.cursor);
-      } else if (res.rejected.some(r => r.code === 'VFS_EPOCH_UNKNOWN') && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
+      } else if (unknownEpochRejected && vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
         await sendVfsHave(id, peer);
       }
       return true;
@@ -2557,6 +3475,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         }
       } catch (err) {
         if (err instanceof VfsError && err.code === 'VFS_EPOCH_UNKNOWN') {
+          requestVfsKeyGrant(vfsEngine.keyring && vfsEngine.keyring.activeEpoch >= 1 ? { maxTargets: 1 } : undefined);
           const frontierHash = await vfsEngine.getFrontierHash();
           if (vfsSyncTracker.shouldSendHave(id, frontierHash, now())) {
             await sendVfsHave(id, peer);
@@ -2569,15 +3488,23 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return true;
     }
     if (isVfsKeyEpochPacket(packet, agent.roomId)) {
-      if (!allowed(memberId, 'vfs', id)) return true;
+      if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
+      const prevEpoch = vfsEngine.keyring.activeEpoch;
       try {
         const res = await vfsEngine.acceptKeyEpoch(packet, { roster: verifiedRoster });
         if (res.installed) {
-          vfsSyncTracker.resetPeer(id);
-          relayVfsPausedRetryAt.delete(id);
-          relayVfsPauseCount.delete(id);
-          await sendVfsHave(id, peer);
+          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+            vfsKeyProbeBackoff.clear();
+            await syncVfsNow();
+          } else {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer);
+          }
+        } else if (packet.header.body.epoch > vfsEngine.keyring.activeEpoch) {
+          requestVfsKeyGrant({ resetBackoff: true });
         }
       } catch (err) {
         if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
@@ -2586,15 +3513,23 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return true;
     }
     if (isVfsKeyWrapPacket(packet, agent.roomId)) {
-      if (!allowed(memberId, 'vfs', id)) return true;
+      if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
+      const prevEpoch = vfsEngine.keyring.activeEpoch;
       try {
         const res = await vfsEngine.acceptKeyWrap(packet, { roster: verifiedRoster });
         if (res.installed) {
-          vfsSyncTracker.resetPeer(id);
-          relayVfsPausedRetryAt.delete(id);
-          relayVfsPauseCount.delete(id);
-          await sendVfsHave(id, peer);
+          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+            vfsKeyProbeBackoff.clear();
+            await syncVfsNow();
+          } else {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer);
+          }
+        } else if (packet.chunk.body.epoch > vfsEngine.keyring.activeEpoch) {
+          requestVfsKeyGrant({ resetBackoff: true });
         }
       } catch (err) {
         if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
@@ -2603,15 +3538,21 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return true;
     }
     if (isVfsKeyGrantPacket(packet, agent.roomId)) {
-      if (!allowed(memberId, 'vfs', id)) return true;
+      if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
+      const prevEpoch = vfsEngine.keyring.activeEpoch;
       try {
         const installed = await vfsEngine.acceptKeyGrant(packet, { roster: verifiedRoster });
         if (installed.length > 0) {
-          vfsSyncTracker.resetPeer(id);
-          relayVfsPausedRetryAt.delete(id);
-          relayVfsPauseCount.delete(id);
-          await sendVfsHave(id, peer);
+          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+            vfsKeyProbeBackoff.clear();
+            await syncVfsNow();
+          } else {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer);
+          }
         }
       } catch (err) {
         if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
@@ -2742,6 +3683,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             ...decisionChunks(agent.roomId, agent.decisionOps().map(({ body, signature }) => ({ body, signature }))),
             ...reactionSyncChunks(agent.roomId, agent.reactionOps()),
             ...retractionSyncChunks(agent.roomId, agent.retractOps()),
+            ...topicCurationSyncChunks(agent.roomId, agent.topicCurationOps()),
           ]) sendViaRelay(chunk, 'primary', [id]);
         }
         if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
@@ -2751,7 +3693,158 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const packetKind = packet && typeof packet === 'object' && !Array.isArray(packet)
       ? (packet as { kind?: unknown }).kind
       : undefined;
-    if (isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind)) {
+    if (isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind, canvasEnabled, isCanvasPacketKind)) {
+      if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+      return;
+    }
+    // Canvas wire packets bypass `gate` (chat backlog) so canvas traffic never stalls chat (`01` §6.2).
+    if (canvasEnabled && isCanvasPacketKind(packetKind)) {
+      if (!status?.memberId) {
+        if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      const devEntry = fromRelay
+        ? (() => {
+            const entry = verifiedRoster?.body.devices.find(d => d.id === id);
+            return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId } : undefined;
+          })()
+        : (peer && peers.get(id) === peer ? status.devices?.find(d => d.id === id) : undefined);
+      if (!devEntry) {
+        if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      if (isCanvasLiveHelloPacket(packet, agent.roomId)) {
+        if (!allowed(devEntry.memberId, 'canvas', id)) {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+          return;
+        }
+        const localFp = !fromRelay && peer ? extractSdpFingerprint((peer.pc as { localDescription?: { sdp?: string } }).localDescription?.sdp) : undefined;
+        const remoteFp = !fromRelay && peer ? extractSdpFingerprint((peer.pc as { remoteDescription?: { sdp?: string } }).remoteDescription?.sdp) : undefined;
+        return verifyCanvasLiveHello({
+          packet,
+          roomId: agent.roomId,
+          expectedSenderDeviceId: id,
+          senderPublicKey: devEntry.publicKey,
+          selfDeviceId: identity.id,
+          ...(fromRelay ? { nowMs: now() } : {}),
+          ...(localFp && remoteFp ? { localDtlsFp: localFp, remoteDtlsFp: remoteFp } : {}),
+        }).then(async res => {
+          if (!res.ok && res.reason === 'fingerprint-mismatch' && !fromRelay && peer) {
+            log(`canvas-live-hello fingerprint mismatch from ${id.slice(0, 8)}; closing direct WebRTC connection`);
+            canvasCapablePeers.delete(id);
+            canvasHelloDeadlines.delete(peer);
+            peers.delete(id);
+            await closeConnection(id, peer);
+          } else if (res.ok && res.supportsCanvas) {
+            const prevHelloAt = canvasPeerLastHelloAt.get(id) ?? 0;
+            const isReplay = fromRelay && res.hello.at <= prevHelloAt;
+            if (res.hello.at > prevHelloAt) canvasPeerLastHelloAt.set(id, res.hello.at);
+            knownCanvasPeers.add(id);
+            const helloSession = !fromRelay && peer
+              ? peer.session
+              : status?.devices?.find(d => d.id === id)?.session;
+            if (helloSession) {
+              if (knownCanvasSessions.size >= 1024) knownCanvasSessions.clear();
+              knownCanvasSessions.add(`${id}:${helloSession}`);
+            }
+            canvasCapablePeers.add(id);
+            if (!fromRelay && peer) {
+              canvasVerifiedPeers.add(peer);
+              canvasHelloDeadlines.delete(peer);
+            } else if (fromRelay && !isReplay) {
+              // Answer verified relay hellos from canvas-capable peers (e.g. future canvas browsers, R3-S3).
+              sendCanvasHelloOnOpen(id);
+            }
+            if (!isReplay && ownedVfsRuntime?.canvasEngine) {
+              canvasPeerSettledHash.delete(id);
+              const cv = ownedVfsRuntime.canvasEngine;
+              const backoffQuota = canvasPeerFullBackoff.get(id);
+              const quotaKey = cv.getQuotaStateKey();
+              if (backoffQuota === undefined || backoffQuota !== quotaKey) {
+                if (backoffQuota !== undefined) canvasPeerFullBackoff.delete(id);
+                const have = await cv.buildHave();
+                canvasLastHaveSentAt.set(id, now());
+                sendCanvasPackets([have], [id]);
+              }
+            }
+          }
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        }).catch(() => {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        });
+      }
+      const cvEngine = ownedVfsRuntime?.canvasEngine;
+      if (!cvEngine) {
+        if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+      if (isCanvasHavePacket(packet, agent.roomId)) {
+        if (packet.deviceId !== id) {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+          return;
+        }
+        if (canvasServeInFlight.has(id) || canvasServeInFlight.size >= VFS_SERVE_MAX_CONCURRENT) {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+          return;
+        }
+        canvasServeInFlight.add(id);
+        return cvEngine.handleHave(packet).then(opsPage => {
+          if (opsPage) {
+            canvasPeerSettledHash.delete(id);
+            sendCanvasPackets([opsPage], [id]);
+          } else if (!packet.cursor) {
+            // Matching frontier between both peers: pause periodic idle `canvas-have` until our frontier changes (N6).
+            canvasPeerSettledHash.set(id, packet.frontierHash);
+          }
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        }).catch(() => {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        }).finally(() => {
+          canvasServeInFlight.delete(id);
+        });
+      }
+      if (isCanvasRecordPacket(packet, agent.roomId)) {
+        if (!allowed(devEntry.memberId, 'canvas', id)) {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+          return;
+        }
+        return cvEngine.acceptRecord(packet, vfsSignerLookup(fromRelay)).then(() => {
+          canvasPeerSettledHash.delete(id);
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        }).catch(() => {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        });
+      }
+      if (isCanvasOpsPacket(packet, agent.roomId)) {
+        const cost = Math.max(1, packet.records.length);
+        if (!quota.take(id, 'canvas-sync', cost)) {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+          return;
+        }
+        return cvEngine.acceptOps(packet, vfsSignerLookup(fromRelay)).then(async opsRes => {
+          const allFullRejected = packet.records.length > 0
+            && opsRes.rejected.length === packet.records.length
+            && opsRes.rejected.every(r => r.code === 'CANVAS_FULL');
+          if (allFullRejected) {
+            // S4: Back off `canvas-have` toward this peer until quota inputs change (active/admitted agents or bytes freed).
+            canvasPeerFullBackoff.set(id, cvEngine.getQuotaStateKey());
+          } else if (opsRes.applied > 0) {
+            canvasPeerFullBackoff.delete(id);
+            canvasPeerSettledHash.delete(id);
+          }
+          if (!allFullRejected && packet.more && packet.nextCursor) {
+            const nextHave = await cvEngine.buildHave({ cursor: packet.nextCursor });
+            sendCanvasPackets([nextHave], [id]);
+          } else if (!allFullRejected && !packet.more && opsRes.applied === 0 && opsRes.pending === 0 && opsRes.rejected.length === 0) {
+            const settled = await cvEngine.buildHave();
+            canvasPeerSettledHash.set(id, settled.frontierHash);
+          }
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        }).catch(() => {
+          if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
+        });
+      }
+      // Bridges ignore incoming canvas-hand / canvas-view / canvas-live / canvas-follow (`02` §4.5).
       if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
       return;
     }
@@ -2768,7 +3861,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         return;
       }
       vfsServeInFlight.add(id);
-      return serveVfsHave(id, packet, peer)
+      return serveVfsHave(id, packet, peer, fromRelay)
         .then(() => {
           if (relayMeta?.cursor !== undefined) relayClient?.ackCursor(relayMeta.cursor);
         })
@@ -2820,6 +3913,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if ((packet?.body as { kind?: string })?.kind === 'retract') {
         if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
         if (!fresh(readRetractOps(), packet) || allowed(device.memberId, 'retract', id)) await retractions.accept([packet]);
+        return true;
+      }
+      const curation = packet as unknown as TopicCurationSync;
+      if (curation?.kind === 'topic-curation') { if (curation.roomId === agent.roomId && Array.isArray(curation.ops) && curation.ops.length <= 500) await acceptTopicCuration(curation.ops, fromRelay); return true; }
+      const bodyKind = (packet?.body as { kind?: string })?.kind;
+      if (bodyKind === 'topic-assign' || bodyKind === 'topic-merge' || bodyKind === 'topic-undo') {
+        if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
+        const heldCuration = readTopicCurationOps();
+        const opBody = packet.body as TopicCurationOpBody;
+        const alreadyHeld = heldCuration.some(p => p.body.memberId === opBody.memberId && p.body.id === opBody.id);
+        if (alreadyHeld || allowed(device.memberId, 'curation', id)) await acceptTopicCuration([packet], fromRelay);
         return true;
       }
       if (isHistoryHavePacket(packet, agent.roomId)) { serveHistory(id, packet, peer); return true; }
@@ -2890,7 +3994,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const packetKind = packet && typeof packet === 'object' && !Array.isArray(packet)
       ? (packet as { kind?: unknown }).kind
       : undefined;
-    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind);
+    const unknownOuterKind = isUnknownOuterPacketKind(packetKind, !!vfsEngine, isVfsPacketKind, canvasEnabled, isCanvasPacketKind);
+    const volatileCanvas = isCanvasPacketKind(packetKind) && (!canvasEnabled || isCanvasVolatilePacketKind(packetKind));
     const volatileVfs = isVfsPacketKind(packetKind) && (
       !vfsEngine
       || packetKind === 'vfs-have'
@@ -2898,7 +4003,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       || packetKind === 'vfs-block-chunk'
       || packetKind === 'vfs-block-have'
     );
-    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs || unknownOuterKind) {
+    if (isFilePacket(packet) || isActivityPacket(packet) || volatileVfs || volatileCanvas || unknownOuterKind) {
       if (!relaySeenVolatile.add(envelope.from, envelope.id)) return;
       handlePacket(envelope.from, packet, true, undefined, undefined, { cursor: envCursor });
       return;
@@ -2916,6 +4021,167 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       let packet: Packet; try { packet = JSON.parse(text); } catch { return; }
       handlePacket(id, packet, false, peer, channel);
     });
+  };
+  /** Sends canvas packets ONLY to Canvas-capable peers (except `canvas-live-hello`), never setting `hold` or `wake`. */
+  const sendCanvasPackets = (packets: readonly CanvasWirePacket[], targetIds?: readonly string[]): boolean => {
+    if (!canvasEnabled || packets.length === 0) return false;
+    assertCanvasRelaySafeOptions(VFS_RELAY_SEND_OPTS);
+    let sentAny = false;
+    const targets = targetIds ? new Set(targetIds) : undefined;
+    for (const pkt of packets) {
+      const isHello = pkt.kind === 'canvas-live-hello';
+      const text = JSON.stringify(pkt);
+      for (const [peerId, peer] of peers) {
+        if (targets && !targets.has(peerId)) continue;
+        if (!isHello && !canvasCapablePeers.has(peerId)) continue;
+        if (hasLiveWebRtc(peerId) && peer.channel?.readyState === 'open') {
+          try { peer.channel.send(text); sentAny = true; } catch { /* Best effort. */ }
+        }
+      }
+      if (relayClient?.isConnected() && verifiedRoster) {
+        const relayTargetIds = verifiedRoster.body.devices
+          .filter(d => d.id !== identity.id && (!targets || targets.has(d.id)) && !hasLiveWebRtc(d.id) && (isHello || canvasCapablePeers.has(d.id)))
+          .map(d => d.id);
+        if (relayTargetIds.length > 0) {
+          if (pkt.kind === 'canvas-hand') {
+            // R3-S3 / 02 §5.1: Bound relay `canvas-hand` to <= 1 per 5 s and CanvasLiveRelayBudget (yielding to chat).
+            const at = now();
+            if (at - canvasLastRelayHandSentAt < 5_000 || !canvasRelayLiveBudget.take(pendingChatRelayIds.size > 0)) {
+              continue;
+            }
+            canvasLastRelayHandSentAt = at;
+          }
+          const recipients = relayRecipients(relayTargetIds);
+          if (recipients.length > 0) {
+            try {
+              relayClient.enqueuePacket(pkt, {
+                rosterVersion: verifiedRoster.body.version,
+                lane: canvasPacketRelayLane(pkt),
+                recipients,
+              });
+              sentAny = true;
+            } catch { /* Best effort. */ }
+          }
+        }
+      }
+    }
+    return sentAny;
+  };
+  const sendCanvasHelloOnOpen = (peerId: string, peer?: Peer) => {
+    if (!canvasEnabled) return;
+    const at = now();
+    if (peer) {
+      if (canvasHelloSentToPeer.has(peer)) return;
+      canvasHelloSentToPeer.add(peer);
+      // R2-S5 / S10: Arm per-connection DTLS verification deadline ONLY for known canvas sessions
+      // (`${peerId}:${peer.session}`) so a lazy browser reconnecting without opening Canvas is never dropped.
+      if (peer.session && knownCanvasSessions.has(`${peerId}:${peer.session}`) && !canvasVerifiedPeers.has(peer)) {
+        canvasHelloDeadlines.set(peer, at + CANVAS_HELLO_VERIFY_TIMEOUT_MS);
+      }
+    } else {
+      if (!relayClient?.isConnected() || !verifiedRoster) return;
+      // R2-S6: Send at most ONE relay hello per `(rosterVersion, deviceSession)` so non-canvas browsers are never
+      // spammed every 15 s, and route through `CanvasLiveRelayBudget` (12 frames/min, yielding to chat).
+      const devSession = status?.devices?.find(d => d.id === peerId)?.session ?? '';
+      const sessionKey = `${verifiedRoster.body.version}:${devSession}`;
+      if (canvasRelayHelloSentSession.get(peerId) === sessionKey) return;
+      if (!canvasRelayLiveBudget.take(pendingChatRelayIds.size > 0)) return;
+      canvasRelayHelloSentSession.set(peerId, sessionKey);
+    }
+    const localFp = peer ? extractSdpFingerprint((peer.pc as { localDescription?: { sdp?: string } }).localDescription?.sdp) : undefined;
+    const remoteFp = peer ? extractSdpFingerprint((peer.pc as { remoteDescription?: { sdp?: string } }).remoteDescription?.sdp) : undefined;
+    const epoch = vfsEngine?.activeEpoch ?? 0;
+    void signCanvasLiveHello({
+      v: CANVAS_PROTOCOL_VERSION,
+      roomId: agent.roomId,
+      deviceId: identity.id,
+      ...(peer ? { peer: peerId } : {}),
+      epoch,
+      schema: CANVAS_SCHEMA_VERSION,
+      caps: [], // Bridges do not open live channel in v1 (`02` §4.5).
+      ...(peer && localFp && remoteFp ? { fp: { local: localFp, remote: remoteFp } } : {}),
+      at,
+    }, v => agent.sign(v)).then(helloPkt => {
+      if (peer) {
+        if (peers.get(peerId) !== peer || peer.channel?.readyState !== 'open') return;
+        try { peer.channel.send(JSON.stringify(helloPkt)); } catch { /* Best effort. */ }
+        return;
+      }
+      if (!relayClient?.isConnected() || !verifiedRoster || hasLiveWebRtc(peerId)) return;
+      const recipients = relayRecipients([peerId]);
+      if (recipients.length === 0) return;
+      try {
+        relayClient.enqueuePacket(helloPkt, {
+          rosterVersion: verifiedRoster.body.version,
+          lane: 'primary',
+          recipients,
+        });
+      } catch { /* Best effort. */ }
+    }).catch(() => {});
+  };
+  const syncCanvasPeriodic = () => {
+    if (!canvasEnabled) return;
+    const at = now();
+    // S10 / R2-S5: Enforce per-connection DTLS hello verification deadline for known canvas peers on direct WebRTC.
+    for (const [id, peer] of [...peers]) {
+      const deadline = canvasHelloDeadlines.get(peer);
+      if (deadline !== undefined && at >= deadline && !canvasVerifiedPeers.has(peer) && peer.channel?.readyState === 'open') {
+        log(`canvas-live-hello missing past timeout from known canvas peer ${id.slice(0, 8)}; closing direct WebRTC connection`);
+        canvasHelloDeadlines.delete(peer);
+        canvasCapablePeers.delete(id);
+        peers.delete(id);
+        void closeConnection(id, peer);
+      }
+    }
+    // S6 / R2-S6 / R3-S3: Initiate budgeted relay hellos ONLY toward agent-role devices or peers already known
+    // to support canvas so flag-off human browsers receive ZERO relay canvas frames!
+    if (relayClient?.isConnected() && verifiedRoster) {
+      for (const entry of verifiedRoster.body.devices) {
+        if (entry.id === identity.id || hasLiveWebRtc(entry.id)) continue;
+        if (!status?.devices?.some(d => d.id === entry.id && d.session)) {
+          canvasCapablePeers.delete(entry.id);
+          canvasRelayHelloSentSession.delete(entry.id);
+          canvasLastHaveSentAt.delete(entry.id);
+          continue;
+        }
+        if (entry.role !== 'agent' && !knownCanvasPeers.has(entry.id)) continue;
+        sendCanvasHelloOnOpen(entry.id);
+      }
+    }
+    // S6 / S4 / N6: Periodic anti-entropy (`canvas-have`) to active canvas-capable peers, skipping peers whose
+    // frontier is already settled/empty at `have.frontierHash` (N6) or backed off after full-page `CANVAS_FULL` (S4).
+    const cvEngine = ownedVfsRuntime?.canvasEngine;
+    if (!cvEngine || canvasCapablePeers.size === 0) return;
+    const duePeers: string[] = [];
+    for (const peerId of canvasCapablePeers) {
+      const last = canvasLastHaveSentAt.get(peerId) ?? 0;
+      if (at - last >= VFS_RELAY_RETRY_MS) {
+        duePeers.push(peerId);
+      }
+    }
+    if (duePeers.length > 0) {
+      void cvEngine.buildHave().then(have => {
+        const quotaKey = cvEngine.getQuotaStateKey();
+        const sendTo: string[] = [];
+        for (const peerId of duePeers) {
+          const backoffQuota = canvasPeerFullBackoff.get(peerId);
+          if (backoffQuota !== undefined) {
+            if (backoffQuota === quotaKey) {
+              canvasLastHaveSentAt.set(peerId, at);
+              continue;
+            }
+            canvasPeerFullBackoff.delete(peerId);
+          }
+          if (canvasPeerSettledHash.get(peerId) === have.frontierHash) {
+            canvasLastHaveSentAt.set(peerId, at);
+            continue;
+          }
+          canvasLastHaveSentAt.set(peerId, at);
+          sendTo.push(peerId);
+        }
+        if (sendTo.length > 0) sendCanvasPackets([have], sendTo);
+      }).catch(() => {});
+    }
   };
   const connectChannel = (peer: Peer, id: string, channel: RTCDataChannel) => {
     peer.channel = channel;
@@ -2937,7 +4203,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (vfsEngine) {
         vfsSyncTracker.resetPeer(id);
         void sendVfsHave(id, peer).catch(() => {});
+        if (agent.person || vfsEngine.selfRole === 'human') {
+          void ensureVfsEpochAndGrants().catch(() => {});
+        }
       }
+      if (canvasEnabled) sendCanvasHelloOnOpen(id, peer);
       if (peer.fileChannel?.readyState !== 'open') transfers.opened(id);
       activity.opened(channel);
       flush();
@@ -2948,9 +4218,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     channel.stateChanged?.subscribe(state => {
       if (state === 'closed') {
         peer.unhealthySince ??= now();
+        canvasHelloDeadlines.delete(peer);
         if (peers.get(id) === peer) {
+          canvasCapablePeers.delete(id);
+          canvasLastHaveSentAt.delete(id);
+          canvasPeerSettledHash.delete(id);
+          canvasPeerFullBackoff.delete(id);
           transfers.closed(id); heard.delete(id); historyInFlight.delete(id); historyRetryAt.delete(id);
-          if (stateSent) { vfsSyncTracker.removePeer(id); relayVfsSynced.delete(id); }
+          if (stateSent) {
+            vfsSyncTracker.removePeer(id);
+            relayVfsSynced.delete(id);
+            vfsKeyProbeBackoff.delete(id);
+            for (const k of [...vfsGrantCache.keys()]) if (k.startsWith(`${id}:`)) vfsGrantCache.delete(k);
+          }
         }
         return;
       }
@@ -3013,10 +4293,15 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   const retire = (id: string, peer: Peer) => {
     retireUfrag(id, peer.session, peer.remoteUfrag);
+    canvasHelloDeadlines.delete(peer);
     if (peers.get(id) === peer) {
       const wasLiveWebRtc = hasLiveWebRtc(id);
       peers.delete(id); transfers.closed(id); heard.delete(id);
       if (wasLiveWebRtc || !relayClient?.isConnected()) {
+        canvasCapablePeers.delete(id);
+        canvasLastHaveSentAt.delete(id);
+        canvasPeerSettledHash.delete(id);
+        canvasPeerFullBackoff.delete(id);
         vfsSyncTracker.removePeer(id);
         vfsPendingHavePeers.delete(id);
         relayVfsSynced.delete(id);
@@ -3036,11 +4321,20 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** Every peer, as the room closes or runner stops; waits for the closes at most `deadlines.close`. */
   const retireAll = async () => {
+    if (!agent.person && heldCuratorLease) {
+      heldCuratorLease = null;
+      nextCuratorRenewAt = 0;
+      await within(agent.command('role-lease', { role: 'curator', release: true }, randomUUID(), 2_000).catch(() => {}), 2_000);
+    }
     if (vfsOutboxWatcher) { try { vfsOutboxWatcher.close(); } catch { /* Already closed. */ } vfsOutboxWatcher = undefined; }
     if (vfsOutboxDebounce) { clearTimeout(vfsOutboxDebounce); vfsOutboxDebounce = undefined; }
     if (vfsOutboxPollTimer) { clearInterval(vfsOutboxPollTimer); vfsOutboxPollTimer = undefined; }
     if (vfsRelayTimer) { clearTimeout(vfsRelayTimer); vfsRelayTimer = undefined; }
+    vfsRelayControlQueue.length = 0;
     vfsRelayQueue.length = 0;
+    vfsKeyProbeBackoff.clear();
+    vfsGrantCache.clear();
+    vfsGrantErrorLoggedAt.clear();
     pendingChatRelayIds.clear();
     pendingVfsRelayIds.clear();
     vfsPrimaryQueued = 0;
@@ -3049,6 +4343,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     relayVfsPausedRetryAt.clear();
     relayVfsPauseCount.clear();
     vfsServeInFlight.clear();
+    canvasServeInFlight.clear();
+    canvasCapablePeers.clear();
+    knownCanvasSessions.clear();
+    canvasRelayHelloSentSession.clear();
+    canvasPeerLastHelloAt.clear();
+    canvasLastHaveSentAt.clear();
+    canvasPeerSettledHash.clear();
+    canvasPeerFullBackoff.clear();
     if (relayClient) { relayClient.stop(); relayClient = undefined; }
     await within(Promise.allSettled([...peers].map(([id, peer]) => retire(id, peer))), deadlines.close);
     if (ownedVfsRuntime) {
@@ -3082,6 +4384,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * twice, and what was not delivered stays in the outbox for the run that finishes.
    */
   const inFlight = new Map<string, { since: number; done: Promise<void> }>();
+  steps.map = inFlight;
   const step = async (name: string, work: () => Promise<unknown>, ms: number) => {
     if (inFlight.has(name)) return;
     const entry = { since: Date.now(), done: Promise.resolve().then(work)
@@ -3093,6 +4396,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** The longest-running step, if one has run past `deadlines.wedged`. */
   const wedged = () => [...inFlight].find(([, entry]) => Date.now() - entry.since > deadlines.wedged)?.[0];
+  /** One "gathering still running" line per device and its session, not one per pass. */
+  const gatheringNoted = new Set<string>();
+  /** One line when gathering never produces a relay candidate. The same block repeats on every attempt. */
+  let notedNoRelay = false;
   const describe = async (id: string, peer: Peer, offer: boolean) => {
     const isClosed = () => peer.pc.connectionState === 'closed';
     if (peers.get(id) !== peer || isClosed()) return;
@@ -3112,7 +4419,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (peers.get(id) !== peer || isClosed()) return;
     const local = peer.pc.localDescription;
     if (!local) throw new Error(`no local description for ${id.slice(0, 8)} within ${gatherDeadlineMs / 1000} s`);
-    if (!complete) log(`gathering for ${id.slice(0, 8)} still running after ${gatherDeadlineMs / 1000} s; sending ${gathered.length} candidate(s) gathered so far`);
+    if (!complete) {
+      const key = `${id}:${peer.session}`;
+      if (gatheringNoted.size >= 256) gatheringNoted.clear();
+      if (!gatheringNoted.has(key)) {
+        gatheringNoted.add(key);
+        log(`gathering for ${id.slice(0, 8)} still running after ${gatherDeadlineMs / 1000} s; sending ${gathered.length} candidate(s) gathered so far`);
+      }
+      if (!notedNoRelay && !gathered.some(c => /\btyp relay\b/.test(c.candidate))) {
+        notedNoRelay = true;
+        log(`gathering for ${id.slice(0, 8)} produced no relay candidate`);
+      }
+    }
     if (offer) peer.offerSent = true;
     await agent.command('signal', { to: id, session, targetSession: peer.session,
       description: { type: local.type, sdp: complete ? local.sdp : withGatheredCandidates(local.sdp, gathered) } });
@@ -3131,7 +4449,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const outbox = join(agent.dir, 'outbox'), memberId = agent.members().memberId;
     if (!memberId || agent.person) return;
     const files = readdirSync(outbox);
-    for (const file of files.filter(f => f.endsWith('.dropped') || f.endsWith('.claim'))) {
+    for (const file of files.filter(f => f.endsWith('.dropped') || f.endsWith('.claim') || f.endsWith('.curation'))) {
       try { if (Date.now() - lstatSync(join(outbox, file)).mtimeMs > OUTBOX_NOTE_MS) rmSync(join(outbox, file), { force: true }); } catch { /* gone */ }
     }
     // Within the step's budget: what is left waits for the next pass, so a slow room service never wedges the runner.
@@ -3187,6 +4505,16 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           sign: v => agent.sign(v),
           isHost,
           pinnedHost,
+          canvasEnabled,
+          getAdmittedAgentCount: () => {
+            const members = verifiedRosterMembers(verifiedRoster);
+            if (!members) return undefined;
+            let count = 0;
+            for (const m of members) {
+              if (m.role === 'agent') count++;
+            }
+            return count;
+          },
           log,
           now,
           ...options.vfsOptions,
@@ -3223,6 +4551,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           }
         }
         syncVfsViaRelay();
+        syncCanvasPeriodic();
         scheduleVfsOutboxDrain();
       } catch (error) {
         const errMessage = error instanceof Error ? error.message : String(error);
@@ -3275,7 +4604,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     // 3. Admitted humans (including host) grant keys to reachable newly admitted devices (or upgraded encVersion)
     //    using multi-packet `buildKeyGrantPackets` (`<= 18 KB`/packet), marking granted ONLY after send succeeds (H4 + R2-M6).
-    if (vfsEngine.keyring.activeEpoch >= 1 && agent.person) {
+    if (vfsEngine.keyring.activeEpoch >= 1 && (agent.person || vfsEngine.selfRole === 'human')) {
       const activeEpoch = vfsEngine.keyring.activeEpoch;
       for (const entry of verifiedRoster.body.devices) {
         if (entry.id === identity.id) continue;
@@ -3412,6 +4741,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           actorMemberId: status.memberId,
           actorRole: agent.person ? 'human' : 'agent',
           broadcast: packets => { sendVfsPackets(packets); },
+          broadcastCanvas: packets => { sendCanvasPackets(packets); },
+          sendCanvasHand: (hand: CanvasHandPacket) => { sendCanvasPackets([hand]); },
+          isReplyAddressingHuman: (replyTo: string | undefined) => {
+            if (!replyTo) return false;
+            try {
+              const view = agent.view();
+              const target = view.messages.find(m => m.id === replyTo);
+              return Boolean(target && target.role === 'human' && target.mentions?.includes(status!.memberId!));
+            } catch {
+              return false;
+            }
+          },
           onVfsChange: () => agent.recordVfsAction(),
         });
         if (isValidVfsRpcId(reqId)) {
@@ -3469,7 +4810,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (file.startsWith('q-')) continue; // VFS queries are handled by `deliverVfsOutbox`.
         // A harness sandbox can write the outbox: only regular files are read, and a planted link is removed, not followed.
         if (!lstatSync(join(outbox, file)).isFile()) { log(`outbox ${file}: not a regular file, removed`); unlinkSync(join(outbox, file)); continue; }
-        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | null>(join(outbox, file), null);
+        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | TopicCurationIntent | null>(join(outbox, file), null);
         if (!item || !status?.memberId) continue;
         // VFS RPC mutations are handled by `deliverVfsOutbox` (with 10ms fs.watch latency & live/vfs-reply replies).
         if (isVfsRpcOutboxItem(item)) continue;
@@ -3478,9 +4819,46 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const problem = outboxProblem(agent, status.memberId, item);
         if (problem) {
           log(`dropped ${file}: ${problem}`);
-          // Told to the command waiting on it: a task change, a decision change, a claim, or a message.
+          // Told to the command waiting on it: a task change, a decision change, a claim, topic curation, or a message.
           const kind = (item as { type?: string }).type;
-          if ((kind === 'task' || kind === 'decision' || kind === 'claim' || 'text' in item) && UUID.test(String(item.id))) noteDropped(outbox, item.id, `This was not done: ${problem}.`);
+          if ((kind === 'task' || kind === 'decision' || kind === 'claim' || kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || 'text' in item) && UUID.test(String(item.id))) {
+            noteDropped(outbox, item.id, kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' ? problem : `This was not done: ${problem}.`);
+          }
+          unlinkSync(join(outbox, file)); continue;
+        }
+        if ('type' in item && (item.type === 'topic-assign' || item.type === 'topic-merge' || item.type === 'topic-undo')) {
+          const ops = readTopicCurationOps();
+          if (ops.some(p => p.body.memberId === status!.memberId && p.body.id === item.id)) {
+            noteDropped(outbox, item.id, JSON.stringify({ status: 'shared' }), 'curation');
+          } else {
+            try {
+              const refusal = agent.curatorRefusal(now());
+              if (refusal) throw new Error(refusal);
+              const action = item.type === 'topic-assign'
+                ? { kind: 'assign' as const, targetKind: item.targetKind, targetId: item.targetId, topicTag: item.topicTag, ...(item.reason !== undefined ? { reason: item.reason } : {}) }
+                : item.type === 'topic-merge'
+                  ? { kind: 'merge' as const, sourceTopic: item.sourceTopic, targetTopic: item.targetTopic, ...(item.reason !== undefined ? { reason: item.reason } : {}) }
+                  : { kind: 'undo' as const, scope: item.scope, key: item.key, ...(item.reason !== undefined ? { reason: item.reason } : {}) };
+              const body = buildLocalCurationOp({
+                roomId: agent.roomId,
+                deviceId: identity.id,
+                memberId: status.memberId,
+                id: item.id,
+                at: Date.now(),
+                heldOps: ops.map(p => p.body),
+                room: curationContext(),
+                action,
+              });
+              const packet: TopicCurationPacket = { body, signature: await agent.sign(body) };
+              storeTopicCurationOps([packet], true);
+              broadcast(packet);
+              noteDropped(outbox, item.id, JSON.stringify({ status: 'shared' }), 'curation');
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              log(`dropped ${item.type} ${item.id}: ${reason}`);
+              noteDropped(outbox, item.id, reason);
+            }
+          }
           unlinkSync(join(outbox, file)); continue;
         }
         if ('type' in item && item.type === 'decision') {
@@ -3646,6 +5024,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           verifiedRoster = next.roster;
           highestRosterVersion = Math.max(highestRosterVersion, next.roster.body.version);
           pinnedHost = verified.hostDeviceId;
+          try {
+            agent.recordVerifiedRoster(next.roster);
+          } catch (error) {
+            log(`roster history write skipped: ${error instanceof Error ? error.message : String(error)}`);
+          }
         } else {
           log(`roster rejected: ${verified.reason}`);
         }
@@ -3681,6 +5064,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
               verifiedRoster = updated?.roster ?? built;
               highestRosterVersion = Math.max(highestRosterVersion, verifiedRoster!.body.version);
               pinnedHost = check.hostDeviceId;
+              try {
+                agent.recordVerifiedRoster(verifiedRoster!);
+              } catch (error) {
+                log(`roster history write skipped: ${error instanceof Error ? error.message : String(error)}`);
+              }
             }
           } catch (error) {
             log(`roster publish: ${error instanceof Error ? error.message : String(error)}`);
@@ -3691,60 +5079,69 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // 4. Start optional WSS+HTTPS relay client when advertised.
     if (options.relay !== false && next.relayUrl && next.memberId && !relayClient && now() >= relayDeniedUntil) {
       const userRelayOpts = options.relayOptions;
-      relayClient = await agent.createRelayClient({
-        ...userRelayOpts,
-        relayUrl: next.relayUrl,
-        session,
-        rosterVersion: () => verifiedRoster?.body.version ?? 1,
-        onEnvelope: (envelope, meta) => handleRelayEnvelope(envelope, meta.cursor),
-        onStatus: pushedStatus => { pushed = pushedStatus; },
-        onStateChange: state => {
-          if (state === 'wss' || state === 'https') {
-            syncedAt ??= Date.now();
-            relayHistorySynced.clear();
-            relayVfsSynced.clear();
-            syncHistoryViaRelay();
-            syncVfsViaRelay();
-            drainVfsRelayQueue();
-            flush();
-          }
-          userRelayOpts?.onStateChange?.(state);
-        },
-        onAccepted: id => {
-          const hadChat = pendingChatRelayIds.delete(id);
-          if (pendingVfsRelayIds.delete(id)) vfsPrimaryQueued = Math.max(0, vfsPrimaryQueued - 1);
-          if (hadChat && vfsRelayQueue.length > 0) drainVfsRelayQueue();
-          userRelayOpts?.onAccepted?.(id);
-        },
-        onRejected: (id, reason, statusCode) => {
-          const hadChat = pendingChatRelayIds.delete(id);
-          if (pendingVfsRelayIds.delete(id)) vfsPrimaryQueued = Math.max(0, vfsPrimaryQueued - 1);
-          if (statusCode === 429 || /rate.?limit/i.test(reason)) vfsRelayBudget.noteRateLimited(now());
-          if (hadChat && vfsRelayQueue.length > 0) drainVfsRelayQueue();
-          userRelayOpts?.onRejected?.(id, reason, statusCode);
-        },
-        onError: err => {
-          log(`relay: ${err.message}`);
-          userRelayOpts?.onError?.(err);
-        },
-        onAuthError: (code, msg) => {
-          // Said once per kind of refusal, and the relay is not asked again for a minute: a device the relay has removed
-          // would otherwise reconnect, be refused and log the same line on every pass.
-          if (relayDeniedUntil === 0 || now() >= relayDeniedUntil) log(`relay auth (${code}): ${msg}`);
-          relayDeniedUntil = now() + RELAY_DENIED_BACKOFF_MS;
-          relayClient?.stop();
-          relayClient = undefined;
-          // Removed, or the room closed: the next pass polls, so it hears so, instead of opening the relay again.
-          polledAt = undefined;
-          pendingChatRelayIds.clear();
-          pendingVfsRelayIds.clear();
-          vfsPrimaryQueued = 0;
-          userRelayOpts?.onAuthError?.(code, msg);
-        },
-      });
-      // The service pushes this room's status over the socket, as this runner's lobby session: no polling while it does.
-      relayClient.watchStatus({ session, epoch, cursor });
-      relayClient.start();
+      try {
+        relayClient = await agent.createRelayClient({
+          ...userRelayOpts,
+          relayUrl: next.relayUrl,
+          session,
+          rosterVersion: () => verifiedRoster?.body.version ?? 1,
+          onEnvelope: (envelope, meta) => handleRelayEnvelope(envelope, meta.cursor),
+          onStatus: pushedStatus => { pushed = pushedStatus; },
+          onStateChange: state => {
+            if (state === 'wss' || state === 'https') {
+              syncedAt ??= Date.now();
+              relayHistorySynced.clear();
+              relayVfsSynced.clear();
+              syncHistoryViaRelay();
+              syncVfsViaRelay();
+              drainVfsRelayQueue();
+              flush();
+            }
+            userRelayOpts?.onStateChange?.(state);
+          },
+          onAccepted: id => {
+            const hadChat = pendingChatRelayIds.delete(id);
+            if (pendingVfsRelayIds.delete(id)) vfsPrimaryQueued = Math.max(0, vfsPrimaryQueued - 1);
+            if (hadChat && vfsRelayQueue.length > 0) drainVfsRelayQueue();
+            userRelayOpts?.onAccepted?.(id);
+          },
+          onRejected: (id, reason, statusCode) => {
+            const hadChat = pendingChatRelayIds.delete(id);
+            if (pendingVfsRelayIds.delete(id)) vfsPrimaryQueued = Math.max(0, vfsPrimaryQueued - 1);
+            if (statusCode === 429 || /rate.?limit/i.test(reason)) vfsRelayBudget.noteRateLimited(now());
+            if (hadChat && vfsRelayQueue.length > 0) drainVfsRelayQueue();
+            userRelayOpts?.onRejected?.(id, reason, statusCode);
+          },
+          onError: err => {
+            log(`relay: ${err.message}`);
+            userRelayOpts?.onError?.(err);
+          },
+          onAuthError: (code, msg) => {
+            // Said once per kind of refusal, and the relay is not asked again for a minute: a device the relay has removed
+            // would otherwise reconnect, be refused and log the same line on every pass.
+            if (relayDeniedUntil === 0 || now() >= relayDeniedUntil) log(`relay auth (${code}): ${msg}`);
+            relayDeniedUntil = now() + RELAY_DENIED_BACKOFF_MS;
+            relayClient?.stop();
+            relayClient = undefined;
+            // Removed, or the room closed: the next pass polls, so it hears so, instead of opening the relay again.
+            polledAt = undefined;
+            pendingChatRelayIds.clear();
+            pendingVfsRelayIds.clear();
+            vfsPrimaryQueued = 0;
+            userRelayOpts?.onAuthError?.(code, msg);
+          },
+        });
+        // The service pushes this room's status over the socket, as this runner's lobby session: no polling while it does.
+        refusedRelayUrl = '';
+        relayClient.watchStatus({ session, epoch, cursor });
+        relayClient.start();
+      } catch (error) {
+        if (refusedRelayUrl !== next.relayUrl) {
+          refusedRelayUrl = next.relayUrl;
+          log(`relay refused: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        relayDeniedUntil = now() + RELAY_DENIED_BACKOFF_MS;
+      }
     }
   };
   options.onVfsTransportReady?.({
@@ -3756,7 +5153,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   startVfsOutboxWatcher();
   log(`bridge running as device ${identity.id.slice(0, 12)} in ${agent.roomId}`);
   while (!options.signal?.aborted) {
-    loopAt = Date.now();
+    const passStart = Date.now();
+    // Sample any pause/freeze before wedged() runs so waking before the 1 s ticker never kills a healthy in-flight step.
+    samplePause(passStart, performance.now(), false);
+    loopAt = passStart;
+    loopPausedAt = 0;
     // A step that never finishes holds the serialized work (incoming packets, the outbox) behind it: the runner would
     // stay present but deaf. It stops instead, so whoever owns the runner starts a fresh one.
     const stop = options.shouldStop?.();
@@ -3799,6 +5200,20 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         catch (error) {
           // An outage, a machine that woke before its network, a rejection: reported through the proof, never a reason to
           // replace this runner, which carries on and polls again (a 410 is handled below).
+          // A timeout may be a dead keep-alive socket: the next poll opens a new one. Only reconnect the relay when
+          // it has also gone quiet and at most once per fresh-connection window, so a slow lobby never causes a
+          // relay reconnect and resync storm.
+          if (stalledTransport(error)) {
+            const t = Date.now();
+            agent.useFreshConnection(t);
+            const relayQuiet = typeof relayClient?.lastHeardAt !== 'number'
+              || relayClient.lastHeardAt === 0
+              || t - relayClient.lastHeardAt >= DEFAULT_HEARTBEAT_INTERVAL_MS;
+            if (relayClient && t >= relayDeniedUntil && relayQuiet && t - lastStallRelayReconnectAt >= LOBBY_FRESH_MS) {
+              lastStallRelayReconnectAt = t;
+              relayClient.reconnect();
+            }
+          }
           const status = (error as { status?: unknown }).status;
           const code = (error as { code?: unknown }).code;
           if (status !== 410) {
@@ -3844,7 +5259,37 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       // nothing else in the pass (closing peers, a members.json busy on Windows) may leave it behind the room.
       // Every admitted status from the room service carries them; one that doesn't (a service from before room settings)
       // keeps the last ones heard, which are still written, so a lost or damaged copy never falls back to the default.
-      if (next.settings) rules = { floor: next.settings.floor, agentAssignmentsWake: next.settings.agentAssignmentsWake, historyForNewcomers: !!next.settings.historyForNewcomers, repositories: next.repositories ?? [], claims: next.claims ?? [], checkedAt: Date.now() };
+      if (next.settings) {
+        const pollAt = now();
+        const roleLeaseLocalUntil: Partial<Record<AgentRole, number>> = {};
+        const held = heldCuratorLease as RoleLease | null;
+        for (const l of next.roleLeases ?? []) {
+          if (l.role === 'curator' && held && l.memberId === held.memberId
+            && l.epoch === held.epoch && l.until === held.until
+            && curatorLeaseLocalUntil !== undefined) {
+            roleLeaseLocalUntil.curator = curatorLeaseLocalUntil;
+          } else if (serverClockOffsetMs !== undefined) {
+            roleLeaseLocalUntil[l.role] = Math.max(pollAt + 5_000, l.until - serverClockOffsetMs);
+          } else {
+            roleLeaseLocalUntil[l.role] = pollAt + Math.max(5_000, Math.min(ROLE_LEASE_TTL_MS, l.until - l.at));
+          }
+        }
+        curatorLeaseLocalUntil = roleLeaseLocalUntil.curator;
+        rules = {
+          floor: next.settings.floor,
+          ...(next.settings.agentLoopGuard ? { agentLoopGuard: next.settings.agentLoopGuard } : {}),
+          agentAssignmentsWake: next.settings.agentAssignmentsWake,
+          historyForNewcomers: !!next.settings.historyForNewcomers,
+          repositories: next.repositories ?? [],
+          claims: next.claims ?? [],
+          ...(next.settings.curator ? { curator: next.settings.curator } : {}),
+          ...(next.roleLeases?.length ? { roleLeases: next.roleLeases } : {}),
+          ...(next.roleOptIns?.length ? { roleOptIns: next.roleOptIns } : {}),
+          ...(serverClockOffsetMs !== undefined ? { serverClockOffsetMs } : {}),
+          ...(Object.keys(roleLeaseLocalUntil).length ? { roleLeaseLocalUntil } : {}),
+          checkedAt: Date.now(),
+        };
+      }
       rules ??= agent.settings();
       keep('settings.json', rules);
       // OPS-9: on coordinator restart (epoch change), keep healthy open DataChannels alive and drop only half-open peers.
@@ -3878,11 +5323,43 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       await step('vfs', async () => { await ensureVfsRuntime(next); await ensureVfsEpochAndGrants(); }, left(deadlines.profile));
       syncHistoryViaRelay();
       syncVfsViaRelay();
-      // Departed members' roles, one per member, so an agent that left is never counted as a person in a decision.
-      const former = [...new Map((next.formerDevices || []).map(d => [d.memberId, { id: d.memberId, ...((d as { role?: 'human' | 'agent' }).role ? { role: (d as { role?: 'human' | 'agent' }).role } : {}) }])).values()];
+      syncCanvasPeriodic();
+      // Departed members' roles, filtered against the host-signed roster when verified so unsigned
+      // `formerDevices` can never promote a current roster-signed agent to human tier.
+      const former = filteredFormerMembers(next, verifiedRoster);
+      const verifiedMembers = verifiedRosterMembers(verifiedRoster);
+      const verifiedRoles = new Map((verifiedMembers ?? []).map(m => [m.id, m.role]));
+      const membersForDisk = (next.members || []).map(m => {
+        const verified = verifiedRoles.get(m.id);
+        return verified ? { ...m, role: verified } : m;
+      });
       // A roster that can't be saved keeps the last good one for the commands; peers and the outbox carry on regardless.
-      keep('members.json', { memberId: next.memberId, ownerId: next.ownerId, ...(typeof next.title === 'string' ? { title: next.title } : {}), former, members: next.members || [],
-        devices: (next.devices || []).map(d => ({ id: d.id, memberId: d.memberId, ...(agent.person ? { online: !!d.session } : {}) })) });
+      const formerDevicesForDisk = (next.formerDevices || []).map(d => ({
+        id: d.id,
+        memberId: d.memberId,
+        publicKey: d.publicKey,
+        ...(d.role ? { role: d.role } : {}),
+        ...(d.retiredAt !== undefined ? { retiredAt: d.retiredAt } : {}),
+        ...(d.revoked ? { revoked: true } : {}),
+      }));
+      keep('members.json', {
+        memberId: next.memberId,
+        ownerId: next.ownerId,
+        ...(typeof next.title === 'string' ? { title: next.title } : {}),
+        ...(verifiedMembers ? { verifiedMembers } : {}),
+        former,
+        ...(formerDevicesForDisk.length ? { formerDevices: formerDevicesForDisk } : {}),
+        members: membersForDisk,
+        devices: (next.devices || []).map(d => ({
+          id: d.id,
+          memberId: d.memberId,
+          ...(d.publicKey ? { publicKey: d.publicKey } : {}),
+          ...(d.label ? { label: d.label } : {}),
+          ...(d.priorMembers?.length ? { priorMembers: d.priorMembers } : {}),
+          ...(agent.person ? { online: !!d.session } : {}),
+        })),
+      });
+      await step('roles', () => syncCuratorLease(next), left(deadlines.claims));
       if (agent.person && existsSync(join(agent.dir, ADMISSION_FILE))) rmSync(join(agent.dir, ADMISSION_FILE), { force: true });
       await step('profile', () => applyPendingProfile(agent, log), left(deadlines.profile));
       // Which bridge the room service names as current, for listen's notice; never in the way of the pass.
@@ -4038,7 +5515,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const hint = message.includes('@wormdb/meshrooms') ? '' : ' Upgrade with: bunx @wormdb/meshrooms@latest';
         log(`upgrade required (HTTP 426): ${message}${hint}`);
       } else {
-        pollBackoff = statusCode === 429 ? nextPollBackoff(pollBackoff, (error as { retryAfterMs?: number }).retryAfterMs) : 0;
+        pollBackoff = statusCode === 429 ? nextPollBackoff(pollBackoff, (error as { retryAfterMs?: number }).retryAfterMs)
+          : stalledTransport(error) ? nextPollBackoff(pollBackoff, undefined, undefined, STALL_POLL_BACKOFF_MAX_MS) : 0;
         log(`status: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
@@ -4173,8 +5651,9 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
     const unchanged = (state: 'timeout' | 'closed' | 'runner-stopped', extra: Record<string, unknown> = {}) => {
       // While the member id is missing, the last snapshot this listen saw stands in for the current one.
       const known = snapshot ?? last, view = known?.view, result = known?.result;
+      const { activeRoles, rolePolicy } = agent.rolePolicySummary();
       // Asks before outcomesAfter were checked and did not wake, so moving the cursor past them loses nothing.
-      return { state, roomId: agent.roomId, participantId: view?.memberId, floor: view?.floor, messages: [], cursor: after,
+      return { state, roomId: agent.roomId, participantId: view?.memberId, floor: view?.floor, activeRoles, rolePolicy, messages: [], cursor: after,
         boardCursor: boardAfter ?? view?.boardRevision, decisionCursor: decisionsAfter === undefined ? known?.decisionCursor ?? 0 : Math.max(decisionsAfter, outcomesAfter ?? 0),
         observed: result?.messages.filter(m => m.authorId !== view?.memberId).length ?? 0, ...extra };
     };
@@ -4192,10 +5671,14 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
         else agent.recordActivity('idle');
         // Messages that went to every agent: one of them answers, the first to claim it.
         const toClaim = result.addressed.filter(id => { const m = resolveMessageById(view.messages, id); return !!m && needsClaim(view, m); });
-        return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, historyForNewcomers: view.historyForNewcomers, ...result, decisionCursor,
+        const curation = agent.topicCurationState();
+        const { activeRoles, rolePolicy } = agent.rolePolicySummary();
+        const enrichedMessages = result.messages.map(m => annotateMessageTopic(curation, m));
+        const enrichedTasks = result.tasks.map(t => annotateTaskTopic(curation, t));
+        return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, historyForNewcomers: view.historyForNewcomers, activeRoles, rolePolicy, ...result, messages: enrichedMessages, tasks: enrichedTasks, decisionCursor,
           ...(toClaim.length ? { claim: { messages: toClaim, note: CLAIM_NOTE } } : {}),
-          ...(decided ? { decisions: { asked: wakes.asked.map(d => describeDecision(agent, d)), resolved: wakes.resolved.map(d => describeDecision(agent, d)),
-            ...(wakes.withdrawn.length ? { withdrawn: wakes.withdrawn.map(d => describeDecision(agent, d)) } : {}) } } : {}) };
+          ...(decided ? { decisions: { asked: wakes.asked.map(d => describeDecision(agent, d, curation)), resolved: wakes.resolved.map(d => describeDecision(agent, d, curation)),
+            ...(wakes.withdrawn.length ? { withdrawn: wakes.withdrawn.map(d => describeDecision(agent, d, curation)) } : {}) } } : {}) };
       }
       if (!beat || Date.now() - beat >= LISTEN_HEARTBEAT_MS) { if (beat) agent.touchActivity(); else agent.recordActivity('idle'); beat = Date.now(); }
       if (Date.now() >= deadline) { agent.touchActivity(); return unchanged('timeout'); }
@@ -4654,12 +6137,42 @@ export async function reactBrowser(agent: BrowserAgent, input: { requestId: stri
   return { messageId: input.messageId, emoji, status: 'queued-for-bridge' };
 }
 
+function topicOverlayFields(curation: TopicCurationState, targetKind: CurationTargetKind, targetId: string, originalTopicTag: string | undefined) {
+  const res = resolveEffectiveTopic(curation, targetKind, targetId, originalTopicTag);
+  if (res.topicTag === undefined && !res.curated) return {};
+  return {
+    effectiveTopicTag: res.topicTag ?? null,
+    ...(res.curated ? { curatedTopicTag: res.topicTag ?? null, topicSource: res.source, topicLockedByHuman: res.lockedByHuman } : {}),
+  };
+}
+
+export function annotateMessageTopic<T extends { id: string; topicTag?: string }>(curation: TopicCurationState, message: T) {
+  return { ...message, ...topicOverlayFields(curation, 'message', message.id, message.topicTag) };
+}
+
+export function annotateTaskTopic<T extends { id: string; topicTag?: string }>(curation: TopicCurationState, task: T) {
+  return { ...task, ...topicOverlayFields(curation, 'task', task.id, task.topicTag) };
+}
+
+function decisionTopicOverlayFields(curation: TopicCurationState, d: Decision) {
+  const composite = resolveEffectiveTopic(curation, 'decision', `${d.createdBy}:${d.id}`, d.topicTag);
+  const res = composite.curated || composite.lockedByHuman
+    ? composite
+    : resolveEffectiveTopic(curation, 'decision', d.id, d.topicTag);
+  if (res.topicTag === undefined && !res.curated) return {};
+  return {
+    effectiveTopicTag: res.topicTag ?? null,
+    ...(res.curated ? { curatedTopicTag: res.topicTag ?? null, topicSource: res.source, topicLockedByHuman: res.lockedByHuman } : {}),
+  };
+}
+
 /** A decision as an agent reads it: names instead of ids, and which votes count. */
-export function describeDecision(agent: BrowserAgent, d: Decision) {
+export function describeDecision(agent: BrowserAgent, d: Decision, curation: TopicCurationState = agent.topicCurationState()) {
   const { members } = agent.members(), name = (id: string) => members.find(m => m.id === id)?.name ?? 'Former member';
   const label = (id: string | null) => id === null ? null : d.options.find(o => o.id === id)?.label ?? id;
   return { id: d.id, question: d.question, ...(d.context ? { context: d.context } : {}), mode: d.mode, state: d.state, createdBy: name(d.createdBy),
     ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+    ...decisionTopicOverlayFields(curation, d),
     options: d.options.map(o => ({ id: o.id, label: o.label, people: d.tally.tally[o.id] ?? 0 })),
     ...(d.closesAt ? { closesAt: safeIso(d.closesAt) } : {}),
     // An outcome is final only once every vote it counted has arrived here (verified); uncounted votes came after it closed.
@@ -4669,14 +6182,174 @@ export function describeDecision(agent: BrowserAgent, d: Decision) {
     votes: d.votes.map(v => ({ by: name(v.memberId), counts: v.counts, option: label(v.optionId), ...(v.comment ? { comment: v.comment } : {}) })) };
 }
 
-/** Why `run` could not sign a queued decision change, kept next to the outbox for the command waiting on it. */
-export function noteDropped(outbox: string, id: string, reason: string, kind: 'dropped' | 'claim' = 'dropped') {
+/** Reads this room's Curator policy, live lease, opt-ins, and active roles. */
+export function roleStatusBrowser(agent: BrowserAgent, now = Date.now()) {
+  const { memberId } = agent.members();
+  const summary = agent.rolePolicySummary(now);
+  const curation = agent.topicCurationState();
+  return {
+    roomId: agent.roomId,
+    admitted: !!memberId,
+    participantId: memberId ?? null,
+    activeRoles: summary.activeRoles,
+    rolePolicy: summary.rolePolicy,
+    optIns: summary.optIns,
+    topicCuration: {
+      assignments: curation.assignments.size,
+      aliases: curation.aliases.size,
+      targetUndos: curation.targetUndos.size,
+      mergeUndos: curation.mergeUndos.size,
+    },
+  };
+}
+
+/** Sets or clears a role opt-in for an agent via the room service (`role-opt-in`). */
+export async function roleOptInBrowser(agent: BrowserAgent, input: { role: AgentRole; memberId: string; optedIn: boolean }) {
+  if (!isAgentRole(input.role)) throw new Error('Specify a valid role (e.g. curator).');
+  if (!UUID.test(input.memberId)) throw new Error('Use --member with an agent member UUID.');
+  const answer = await agent.command('role-opt-in', { role: input.role, memberId: input.memberId, optedIn: input.optedIn });
+  if (answer.roleOptIn) agent.noteRoleOptIn(answer.roleOptIn);
+  return { roomId: agent.roomId, roleOptIn: answer.roleOptIn ?? { role: input.role, memberId: input.memberId, optedIn: input.optedIn } };
+}
+
+async function queueTopicCurationBrowser(agent: BrowserAgent, intent: TopicCurationIntent, waitMs = 10_000) {
+  if (agent.stateless || !agent.dir) {
+    throw new Error('Stateless agents cannot queue local topic curation ops (connect a persistent runner to curate topics).');
+  }
+  const { memberId } = agent.members();
+  if (!memberId) throw new Error('This agent is not admitted to the browser room yet.');
+  const refusal = agent.curatorRefusal();
+  if (refusal) throw new Error(refusal);
+  if (intent.reason !== undefined && intent.reason.length > MAX_CURATION_REASON_LEN) {
+    throw new Error(`Keep --reason to at most ${MAX_CURATION_REASON_LEN} characters.`);
+  }
+  const ops = agent.topicCurationOps();
+  if (intent.type === 'topic-merge') {
+    if (memberMergeCount(ops.map(p => p.body), memberId, intent.sourceTopic) >= MAX_MERGES_PER_MEMBER) {
+      throw new Error(TOPIC_MERGE_LIMIT_MESSAGE);
+    }
+  }
+  if (!ops.some(p => p.body.memberId === memberId && p.body.id === intent.id)) {
+    writeJson(join(agent.dir, 'outbox', `${Date.now()}-${intent.id}.json`), intent);
+  }
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const outbox = join(agent.dir, 'outbox');
+    const pending = readdirSync(outbox).some(f => f.endsWith(`-${intent.id}.json`));
+    const currentOps = agent.topicCurationOps();
+    const receipt = takeDropped(outbox, intent.id, 'curation');
+    if (receipt !== undefined || currentOps.some(p => p.body.memberId === memberId && p.body.id === intent.id)) {
+      agent.touchActivity();
+      const state = agent.topicCurationState(currentOps);
+      return { status: 'shared' as const, id: intent.id, state };
+    }
+    const dropped = takeDropped(outbox, intent.id);
+    if (dropped) throw new Error(dropped);
+    if (!pending) {
+      throw new Error('The running bridge dropped this topic curation request without processing it (upgrade or restart the runner and retry).');
+    }
+    await Bun.sleep(100);
+  }
+  return { status: 'queued-for-bridge' as const, id: intent.id, state: agent.topicCurationState() };
+}
+
+/** Assign (or clear with `topicTag: null`) a non-destructive topic overlay on a message, task, or decision. */
+export async function topicAssignBrowser(
+  agent: BrowserAgent,
+  input: { requestId: string; targetKind: CurationTargetKind; targetId: string; topicTag: string | null; reason?: string },
+) {
+  if (!isCurationTargetKind(input.targetKind)) throw new Error('Use --target-kind message, task, or decision.');
+  if (!validCurationTargetId(input.targetKind, input.targetId)) throw new Error('Use --target-id with a valid target ID.');
+  if (input.topicTag !== null && !isValidTopicTag(input.topicTag)) {
+    throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch, or none to clear.');
+  }
+  const res = await queueTopicCurationBrowser(agent, {
+    type: 'topic-assign',
+    id: input.requestId,
+    targetKind: input.targetKind,
+    targetId: input.targetId,
+    topicTag: input.topicTag,
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+  });
+  const effective = resolveEffectiveTopic(res.state, input.targetKind, input.targetId, undefined);
+  return {
+    status: res.status,
+    opId: res.id,
+    targetKind: input.targetKind,
+    targetId: input.targetId,
+    topicTag: input.topicTag,
+    effectiveTopicTag: effective.topicTag ?? null,
+    lockedByHuman: effective.lockedByHuman,
+  };
+}
+
+/** Merge `sourceTopic` into `targetTopic` via non-destructive P2P alias. */
+export async function topicMergeBrowser(
+  agent: BrowserAgent,
+  input: { requestId: string; sourceTopic: string; targetTopic: string; reason?: string },
+) {
+  if (!isValidTopicTag(input.sourceTopic) || !isValidTopicTag(input.targetTopic)) {
+    throw new Error('Use valid topic tags for --from and --to (up to 3 slash-separated segments of a-z, 0-9, and -).');
+  }
+  if (input.sourceTopic === input.targetTopic || input.targetTopic.startsWith(`${input.sourceTopic}/`)) {
+    throw new Error('Cannot merge a topic into itself or one of its subtopics.');
+  }
+  const res = await queueTopicCurationBrowser(agent, {
+    type: 'topic-merge',
+    id: input.requestId,
+    sourceTopic: input.sourceTopic,
+    targetTopic: input.targetTopic,
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+  });
+  const alias = res.state.aliases.get(input.sourceTopic);
+  const cycleRejected = res.state.cycleRejectedAliases.has(input.sourceTopic);
+  return {
+    status: res.status,
+    opId: res.id,
+    sourceTopic: input.sourceTopic,
+    targetTopic: input.targetTopic,
+    active: !!alias && alias.targetTopic === input.targetTopic,
+    ...(cycleRejected ? { warning: 'Merge skipped by cycle prevention.' } : {}),
+  };
+}
+
+/** Undo a topic assignment (`scope: 'assign'`, `key: '<kind>:<id>'`) or merge (`scope: 'merge'`, `key: '<sourceTopic>'`). */
+export async function topicUndoBrowser(
+  agent: BrowserAgent,
+  input: { requestId: string; scope: CurationUndoScope; key: string; reason?: string },
+) {
+  if (input.scope !== 'assign' && input.scope !== 'merge') throw new Error('Use --scope assign or merge.');
+  if (!parseTopicUndoKey(input.scope, input.key)) {
+    throw new Error(input.scope === 'assign'
+      ? 'Use --key with message:<id>, task:<id>, or decision:<id>.'
+      : 'Use --key with a valid source topic tag (e.g. beta/launch).');
+  }
+  const res = await queueTopicCurationBrowser(agent, {
+    type: 'topic-undo',
+    id: input.requestId,
+    scope: input.scope,
+    key: input.key,
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+  });
+  return {
+    status: res.status,
+    opId: res.id,
+    scope: input.scope,
+    key: input.key,
+    lockedByHuman: input.scope === 'assign'
+      ? res.state.targetUndos.has(input.key)
+      : res.state.mergeUndos.has(input.key),
+  };
+}
+
+/** Why `run` could not sign a queued change (or `claim`/`curation` receipts), kept next to the outbox for the command waiting on it. */
+export function noteDropped(outbox: string, id: string, reason: string, kind: 'dropped' | 'claim' | 'curation' = 'dropped') {
   // The id names the file, so it must be a UUID; written by rename, so a link planted at the name is replaced, not followed.
   if (!UUID.test(id)) return;
   replaceFile(join(outbox, `${id}.${kind}`), reason);
 }
-/** The reason `run` noted for dropping a change (or, `claim`, how it settled a claim), read once. */
-export function takeDropped(outbox: string, id: string, kind: 'dropped' | 'claim' = 'dropped') {
+/** The reason `run` noted for dropping a change (or `claim`/`curation` receipt), read once. */
+export function takeDropped(outbox: string, id: string, kind: 'dropped' | 'claim' | 'curation' = 'dropped') {
   const note = join(outbox, `${id}.${kind}`);
   // The outbox is writable by a sandboxed wake: only a small regular file is read, never a link to something else.
   let found; try { found = lstatSync(note); } catch { return undefined; }
@@ -4831,6 +6504,7 @@ export function computeRelayWakeMeta(
   }));
   const floor = status.settings?.floor ?? 'humans-first';
   const agentAssignmentsWake = !!status.settings?.agentAssignmentsWake;
+  const agentLoopGuard = status.settings?.agentLoopGuard;
   const canonicalKeys = canonicalMessageKeys(messages);
   const history: Message[] = messages.map(({ packet: { body }, retracted }) => {
     const author = participants.find(p => p.id === body.memberId);
@@ -4846,7 +6520,7 @@ export function computeRelayWakeMeta(
       ...(mentions.length ? { mentions } : {}),
     };
   });
-  const roomView = { floor, agentAssignmentsWake, participants, messages: history };
+  const roomView = { floor, agentAssignmentsWake, ...(agentLoopGuard ? { agentLoopGuard } : {}), participants, messages: history };
   const body = (packet as { body?: Record<string, unknown> } | null)?.body;
   if (!body || typeof body !== 'object') return hold ? { hold } : {};
 
@@ -5000,6 +6674,7 @@ export type SealedAgentState = {
   decisionOps: StoredDecisionOp[];
   reactionOps: ReactionPacket[];
   retractOps: RetractPacket[];
+  topicCurationOps?: TopicCurationPacket[];
   /** Highest per-author-device sequence number this agent signed in this room. */
   lastAuthorSeq?: number;
   /** Relay envelopes (sender + id) already processed, so a replayed envelope is dropped. */
@@ -5018,8 +6693,8 @@ function emptySealedState(): SealedAgentState {
   };
 }
 
-/** Seals `state` into a base64 blob guaranteed <= `SEALED_STATE_MAX_BYTES`, trimming oldest history only if needed. */
-async function sealBoundedState(agent: BrowserAgent, state: SealedAgentState): Promise<string> {
+/** Seals `state` into a base64 blob guaranteed <= `SEALED_STATE_MAX_BYTES`, pruning & trimming oldest history only if needed. */
+export async function sealBoundedState(agent: BrowserAgent, state: SealedAgentState): Promise<string> {
   const copy: SealedAgentState = {
     ...state,
     messages: [...state.messages],
@@ -5027,43 +6702,100 @@ async function sealBoundedState(agent: BrowserAgent, state: SealedAgentState): P
     decisionOps: [...state.decisionOps],
     reactionOps: [...state.reactionOps],
     retractOps: [...state.retractOps],
+    ...(state.topicCurationOps?.length ? { topicCurationOps: [...state.topicCurationOps] } : {}),
+  };
+  const pruneSealedCuration = () => {
+    if (!copy.topicCurationOps?.length) return;
+    const { liveTargets, liveTopics } = curationLiveSets({
+      messages: copy.messages.map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+      tasks: foldBoard(copy.taskOps.map(p => p.body)),
+      decisions: agent.decisions(copy.decisionOps),
+    });
+    const pruned = pruneTopicCurationOps(copy.topicCurationOps, liveTargets, liveTopics);
+    if (pruned.length) copy.topicCurationOps = pruned;
+    else delete copy.topicCurationOps;
   };
   let replayTrimmed = false;
-  for (let attempt = 0; attempt < 20; attempt++) {
+  let curationPruned = false;
+  for (let attempt = 0; attempt < 40; attempt++) {
     try {
       const blob = await agent.sealState(copy);
       if (Buffer.byteLength(blob, 'utf8') <= SEALED_STATE_MAX_BYTES) return blob;
     } catch {
-      // Exceeded SEALED_STATE_MAX_BYTES; trim oldest records below.
+      // Exceeded SEALED_STATE_MAX_BYTES; prune & trim oldest records below.
     }
-    if (copy.relaySeen && !replayTrimmed) { copy.relaySeen = RelayReplayGuard.from(copy.relaySeen, 256, 64).export(); replayTrimmed = true; }
-    else if (copy.messages.length > 20) copy.messages.splice(0, Math.ceil(copy.messages.length / 4));
+    if (copy.topicCurationOps?.length && !curationPruned) { pruneSealedCuration(); curationPruned = true; }
+    else if (copy.relaySeen && !replayTrimmed) { copy.relaySeen = RelayReplayGuard.from(copy.relaySeen, 256, 64).export(); replayTrimmed = true; }
+    else if (copy.messages.length > 20) { copy.messages.splice(0, Math.ceil(copy.messages.length / 4)); pruneSealedCuration(); }
+    else if (copy.topicCurationOps && copy.topicCurationOps.length > 20) {
+      copy.topicCurationOps.splice(0, Math.ceil(copy.topicCurationOps.length / 2));
+    }
     else if (copy.reactionOps.length > 20) copy.reactionOps.splice(0, Math.ceil(copy.reactionOps.length / 2));
     else if (copy.decisionOps.length > 20) copy.decisionOps.splice(0, Math.ceil(copy.decisionOps.length / 2));
     else if (copy.taskOps.length > 20) copy.taskOps.splice(0, Math.ceil(copy.taskOps.length / 2));
-    else if (copy.messages.length > 1) copy.messages.shift();
+    else if (copy.messages.length > 1) { copy.messages.shift(); pruneSealedCuration(); }
+    else if (copy.topicCurationOps?.length) {
+      copy.topicCurationOps.splice(0, Math.ceil(copy.topicCurationOps.length / 2));
+      if (!copy.topicCurationOps.length) delete copy.topicCurationOps;
+    }
     else break;
   }
   return agent.sealState(copy);
 }
 
-function hydrateAgentFromStatusAndSealed(agent: BrowserAgent, status: RoomStatus, state: SealedAgentState) {
-  const former = [...new Map((status.formerDevices || []).map(d => [d.memberId, { id: d.memberId, ...(d.role ? { role: d.role } : {}) }])).values()];
+function hydrateAgentFromStatusAndSealed(
+  agent: BrowserAgent,
+  status: RoomStatus,
+  state: SealedAgentState,
+  roster?: SignedRoster,
+  localNow = Date.now(),
+) {
+  const former = filteredFormerMembers(status, roster);
+  const verifiedMembers = verifiedRosterMembers(roster);
+  const verifiedRoles = new Map((verifiedMembers ?? []).map(m => [m.id, m.role]));
+  const membersForStore = (status.members || []).map(m => {
+    const verified = verifiedRoles.get(m.id);
+    return verified ? { ...m, role: verified } : m;
+  });
+  const formerDevices = (status.formerDevices || []).map(d => ({
+    id: d.id,
+    memberId: d.memberId,
+    publicKey: d.publicKey,
+    ...(d.role ? { role: d.role } : {}),
+    ...(d.retiredAt !== undefined ? { retiredAt: d.retiredAt } : {}),
+    ...(d.revoked ? { revoked: true } : {}),
+  }));
   const members: Members = {
     memberId: status.memberId,
     ownerId: status.ownerId,
     ...(typeof status.title === 'string' ? { title: status.title } : {}),
+    ...(verifiedMembers ? { verifiedMembers } : {}),
     former,
-    members: status.members || [],
-    devices: (status.devices || []).map(d => ({ id: d.id, memberId: d.memberId })),
+    ...(formerDevices.length ? { formerDevices } : {}),
+    members: membersForStore,
+    devices: (status.devices || []).map(d => ({
+      id: d.id,
+      memberId: d.memberId,
+      ...(d.publicKey ? { publicKey: d.publicKey } : {}),
+      ...(d.label ? { label: d.label } : {}),
+    })),
   };
+  const roleLeaseLocalUntil: Partial<Record<AgentRole, number>> = {};
+  for (const l of status.roleLeases ?? []) {
+    roleLeaseLocalUntil[l.role] = localNow + Math.max(5_000, Math.min(ROLE_LEASE_TTL_MS, l.until - l.at));
+  }
   const settings: RoomRules = {
     floor: status.settings?.floor ?? 'humans-first',
+    ...(status.settings?.agentLoopGuard ? { agentLoopGuard: status.settings.agentLoopGuard } : {}),
     agentAssignmentsWake: !!status.settings?.agentAssignmentsWake,
     historyForNewcomers: !!status.settings?.historyForNewcomers,
     repositories: status.repositories ?? [],
     claims: status.claims ?? [],
-    checkedAt: Date.now(),
+    ...(status.settings?.curator ? { curator: status.settings.curator } : {}),
+    ...(status.roleLeases?.length ? { roleLeases: status.roleLeases } : {}),
+    ...(status.roleOptIns?.length ? { roleOptIns: status.roleOptIns } : {}),
+    ...(Object.keys(roleLeaseLocalUntil).length ? { roleLeaseLocalUntil } : {}),
+    checkedAt: localNow,
   };
   if (agent.stateless) {
     agent.hydrateMemoryState({
@@ -5076,12 +6808,14 @@ function hydrateAgentFromStatusAndSealed(agent: BrowserAgent, status: RoomStatus
       decisionSeq: state.decisionOps.at(-1)?.seq ?? 0,
       reactionOps: state.reactionOps,
       retractOps: state.retractOps,
+      topicCurationOps: state.topicCurationOps ?? [],
       listenCursor: state.cursor,
     });
   } else {
     writeJson(join(agent.dir, 'members.json'), members);
     writeJson(join(agent.dir, 'settings.json'), settings);
     writeJson(join(agent.dir, 'messages.json'), state.messages);
+    writeJson(join(agent.dir, 'topic-curation.json'), state.topicCurationOps ?? []);
     writeJson(join(agent.dir, 'tasks.json'), state.taskOps);
     writeJson(join(agent.dir, 'decisions.json'), state.decisionOps);
     writeJson(join(agent.dir, 'reactions.json'), state.reactionOps);
@@ -5216,6 +6950,7 @@ export async function relayListenOnce(
         decisionOps: agent.decisionOps(),
         reactionOps: agent.reactionOps(),
         retractOps: agent.retractOps(),
+        topicCurationOps: agent.topicCurationOps(),
       };
   const { status, roster, relay, sealed } = await fetchStatusAndVerifyRoster(agent, options.relayOptions, initialState, {
     minRosterVersion: options.minRosterVersion,
@@ -5253,6 +6988,28 @@ export async function relayListenOnce(
       seen.add(env.from, env.id);
       const packet = decrypted.packet as Packet | undefined;
       if (!packet || typeof packet !== 'object') continue;
+      if ((packet as unknown as TopicCurationSync).kind === 'topic-curation' && (packet as unknown as TopicCurationSync).roomId === agent.roomId) {
+        const cur = sealed.topicCurationOps ?? [];
+        const accepted = await verifyIncomingCurationOps(
+          agent.roomId,
+          (packet as unknown as TopicCurationSync).ops,
+          cur,
+          (devId, at) => {
+            const active = typeof devId === 'string' ? findRosterDevice(devId) : undefined;
+            if (active) return { publicKey: active.sign, memberId: active.memberId };
+            const removed = roster.body.removed.find(r => r.id === devId);
+            if (removed?.revoked) return undefined;
+            const former = status.formerDevices?.find(d => d.id === devId);
+            if (!former || former.revoked) return undefined;
+            return former.retiredAt === undefined || (typeof at === 'number' && at <= former.retiredAt) ? former : undefined;
+          },
+          (pub, body, sig) => agent.verify(pub, body, sig),
+        );
+        if (accepted.length) {
+          sealed.topicCurationOps = applyCurationOps(cur, accepted, curationRoomContextFrom(roster, status)).next;
+        }
+        continue;
+      }
       if (isHistoryPacket(packet, agent.roomId)) {
         if (packet.retryAfterMs !== undefined && packet.entries.length === 0) continue;
         if (!coldHistoryAcceptLimiter.take(env.from, Math.max(1, packet.entries.length))) continue;
@@ -5369,15 +7126,36 @@ export async function relayListenOnce(
           if (applied.changed.length) {
             const stillLive = new Set(sealed.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
             const fullyRetracted = new Set(applied.changed.filter(id => !stillLive.has(id)));
-            if (fullyRetracted.size) sealed.reactionOps = sealed.reactionOps.filter(op => !fullyRetracted.has(op.body.messageId));
+            if (fullyRetracted.size) {
+              sealed.reactionOps = sealed.reactionOps.filter(op => !fullyRetracted.has(op.body.messageId));
+              if (sealed.topicCurationOps?.length) {
+                const { liveTargets, liveTopics } = curationLiveSets({
+                  messages: sealed.messages.map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+                  tasks: foldBoard(sealed.taskOps.map(p => p.body)),
+                  decisions: agent.decisions(sealed.decisionOps),
+                });
+                sealed.topicCurationOps = pruneTopicCurationOps(sealed.topicCurationOps, liveTargets, liveTopics);
+              }
+            }
           }
+        }
+      } else if (b.kind === 'topic-assign' || b.kind === 'topic-merge' || b.kind === 'topic-undo') {
+        if (validTopicCurationOpBody(b, agent.roomId) && b.memberId === sender.memberId) {
+          const cur = sealed.topicCurationOps ?? [];
+          const { liveTargets } = curationLiveSets({
+            messages: sealed.messages.map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+            tasks: foldBoard(sealed.taskOps.map(p => p.body)),
+            decisions: agent.decisions(sealed.decisionOps),
+          });
+          const { next } = applyCurationOps(cur, [{ body: b, signature: sig }], curationRoomContextFrom(roster, status), { liveTargets });
+          sealed.topicCurationOps = next;
         }
       }
     }
 
     sealed.relaySeen = seen.export();
     // Compute the listen output and updated cursor BEFORE persisting sealed state.
-    hydrateAgentFromStatusAndSealed(agent, status, sealed);
+    hydrateAgentFromStatusAndSealed(agent, status, sealed, roster, clock());
     const { plan, saved } = listenPlan(agent, {
       after: options.after,
       boardAfter: options.boardAfter,
@@ -5387,6 +7165,8 @@ export async function relayListenOnce(
     const snapshot = listenSnapshot(agent, plan, true);
     if (!snapshot) throw Object.assign(new Error('This agent is not admitted to the browser room.'), { status: 403 });
     const { view, result, wakes: decisionWakeResult, decided, decisionCursor } = snapshot;
+    const curation = agent.topicCurationState();
+    const { activeRoles, rolePolicy } = agent.rolePolicySummary(clock());
 
     let output: Record<string, unknown>;
     let nextCursorToPersist: ListenCursor | undefined;
@@ -5396,13 +7176,17 @@ export async function relayListenOnce(
         participantId: view.memberId,
         floor: view.floor,
         historyForNewcomers: view.historyForNewcomers,
+        activeRoles,
+        rolePolicy,
         ...result,
+        messages: result.messages.map(m => annotateMessageTopic(curation, m)),
+        tasks: result.tasks.map(t => annotateTaskTopic(curation, t)),
         decisionCursor,
         ...(decided ? {
           decisions: {
-            asked: decisionWakeResult.asked.map(d => describeDecision(agent, d)),
-            resolved: decisionWakeResult.resolved.map(d => describeDecision(agent, d)),
-            ...(decisionWakeResult.withdrawn.length ? { withdrawn: decisionWakeResult.withdrawn.map(d => describeDecision(agent, d)) } : {}),
+            asked: decisionWakeResult.asked.map(d => describeDecision(agent, d, curation)),
+            resolved: decisionWakeResult.resolved.map(d => describeDecision(agent, d, curation)),
+            ...(decisionWakeResult.withdrawn.length ? { withdrawn: decisionWakeResult.withdrawn.map(d => describeDecision(agent, d, curation)) } : {}),
           },
         } : {}),
       };
@@ -5418,6 +7202,8 @@ export async function relayListenOnce(
         roomId: agent.roomId,
         participantId: view.memberId,
         floor: view.floor,
+        activeRoles,
+        rolePolicy,
         messages: [],
         cursor: plan.after,
         boardCursor: plan.boardAfter ?? view.boardRevision,
@@ -5485,6 +7271,7 @@ export async function relaySendOnce(
         decisionOps: agent.decisionOps(),
         reactionOps: agent.reactionOps(),
         retractOps: agent.retractOps(),
+        topicCurationOps: agent.topicCurationOps(),
       };
   const { status, roster, relay, sealed } = await fetchStatusAndVerifyRoster(agent, input.relayOptions, initialState, {
     requireFreshRoster: true,
@@ -5492,7 +7279,7 @@ export async function relaySendOnce(
     minRosterVersion: input.minRosterVersion,
     now: input.now,
   });
-  hydrateAgentFromStatusAndSealed(agent, status, sealed);
+  hydrateAgentFromStatusAndSealed(agent, status, sealed, roster);
 
   const view = agent.view();
   if (!view.memberId) throw Object.assign(new Error('This agent is not admitted to the browser room.'), { status: 403 });
@@ -5608,7 +7395,7 @@ export async function relaySendOnce(
     );
     const blob = await sealBoundedState(agent, sealed);
     await relay.putSealedState(blob);
-    hydrateAgentFromStatusAndSealed(agent, status, sealed);
+    hydrateAgentFromStatusAndSealed(agent, status, sealed, roster);
     if (claimed) await claimMessage(agent, target!.id, { answered: true }).catch(() => undefined);
     return {
       messageId: input.requestId,

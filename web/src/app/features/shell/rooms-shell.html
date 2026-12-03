@@ -14,7 +14,9 @@
         aria-controls="browser-room-nav"
         [attr.aria-expanded]="!prefs.railCollapsed()"
         [attr.aria-label]="railCollapsed() ? text().shell.expandSidebar : text().shell.collapseSidebar"
-        [attr.title]="railCollapsed() ? text().shell.expandSidebar : text().shell.collapseSidebar"
+        [mrTooltip]="railCollapsed() ? text().shell.expandSidebar : text().shell.collapseSidebar"
+        [mrTooltipPlacement]="railCollapsed() ? 'end' : 'bottom'"
+        mrTooltipAria="none"
         (click)="toggleRail()"
       >
         <svg mrIcon [name]="railCollapsed() ? 'chevron-right' : 'menu'" [size]="18"></svg>
@@ -35,7 +37,7 @@
       (jumpRequested)="openJump()"
       (createRequested)="openCreate()"
     />
-    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" (createRequested)="openCreate()" />
+    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" [isLocal]="isLocal" (createRequested)="openCreate()" />
   } @else {
     <p class="mr-shell__intro">{{ text().shell.intro }}</p>
   }
@@ -53,7 +55,13 @@
         [isLocal]="isLocal"
         [collapsed]="railCollapsed()"
         (connectPhone)="connectPhone.emit()"
+        (settings)="openSettings()"
       />
+    } @else {
+      <button type="button" class="mr-shell__settings mr-focus-ring" aria-haspopup="dialog" data-settings (click)="openSettings()">
+        <svg mrIcon name="settings" [size]="16"></svg>
+        <span>{{ text().shell.preferences }}</span>
+      </button>
     }
     <p class="mr-shell__footer">{{ isLocal ? text().shell.footerCaptionLocal : text().shell.footerCaptionHosted }}</p>
   </div>

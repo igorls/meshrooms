@@ -12,7 +12,11 @@ test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', ()
     page,
     coordinator,
   }) => {
-    const guards = await attachGuards(page, coordinator.origin);
+    // The test room service publishes no desktop installers: the dialog asks for both manifests and shows none.
+    const guards = await attachGuards(page, coordinator.origin, {
+      allowStatuses: [/^404 \/desktop\/[a-z0-9_-]+\/latest\.json/],
+      allowConsoleErrors: [/Failed to load resource.*404/i],
+    });
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
     const details = new RoomDetailsPage(page);
@@ -25,6 +29,8 @@ test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', ()
       await room.openDetails();
       await details.tab('You').click();
       await details.root().locator('summary', { hasText: /Use the desktop app|Usar o aplicativo/i }).click();
+      // The disclosure leads to the one Desktop app dialog, which explains, installs and pairs.
+      await details.root().getByRole('button', { name: /^(?:Desktop app|Aplicativo)$/i }).click();
       const startBtn = pairing.desktopPairingRoot().getByRole('button', { name: /Use the desktop app|Usar aplicativo/i });
       await startBtn.click();
 

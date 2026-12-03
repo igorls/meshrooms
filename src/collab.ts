@@ -19,6 +19,19 @@ export const NEW_ROOM_FLOOR: Floor = 'people-and-agents';
 export const AGENT_CHAIN_LIMIT = 8;
 /** People and agents: agent-to-agent wakes in the whole room with no person speaking anywhere, before the room pauses. */
 export const AGENT_ROOM_LIMIT = 24;
+/** Extended loop-guard limits for autonomous work in people-and-agents rooms. */
+export const AGENT_EXTENDED_CHAIN_LIMIT = 25;
+export const AGENT_EXTENDED_ROOM_LIMIT = 100;
+
+export type AgentLoopGuardPreset = 'standard' | 'extended' | 'off';
+export const AGENT_LOOP_GUARD_PRESETS: readonly AgentLoopGuardPreset[] = ['standard', 'extended', 'off'];
+export const DEFAULT_AGENT_LOOP_GUARD: AgentLoopGuardPreset = 'standard';
+
+export function loopGuardLimits(preset: AgentLoopGuardPreset | undefined): { chainLimit: number; roomLimit: number } {
+  if (preset === 'off') return { chainLimit: Infinity, roomLimit: Infinity };
+  if (preset === 'extended') return { chainLimit: AGENT_EXTENDED_CHAIN_LIMIT, roomLimit: AGENT_EXTENDED_ROOM_LIMIT };
+  return { chainLimit: AGENT_CHAIN_LIMIT, roomLimit: AGENT_ROOM_LIMIT };
+}
 
 /**
  * An agent's hold on a person's message that went to every agent (see `needsClaim`), as the room service settles it: the
@@ -166,7 +179,7 @@ export function mentionSegments(text: string, participants: Pick<Participant, 'i
  * `agentAssignmentsWake`: a host setting in browser rooms that lets an agent's assignment wake another agent. Names, when
  * the view carries them, let people-and-agents rooms tell an agent's `@Name` from its `@agents`.
  */
-type RoomView = { floor?: Floor; messages: Message[]; participants: (Pick<Participant, 'id' | 'role' | 'operatorId' | 'wake'> & { name?: string })[]; tasks?: Task[]; agentAssignmentsWake?: boolean; claims?: Claim[] };
+type RoomView = { floor?: Floor; agentLoopGuard?: AgentLoopGuardPreset; messages: Message[]; participants: (Pick<Participant, 'id' | 'role' | 'operatorId' | 'wake'> & { name?: string })[]; tasks?: Task[]; agentAssignmentsWake?: boolean; claims?: Claim[] };
 
 /** Where a people-and-agents room's agent-to-agent conversations stand. */
 export type LoopGuard = {
@@ -177,7 +190,7 @@ export type LoopGuard = {
   chains: Map<string, { hops: number; paused: boolean }>;
 };
 type Chain = { root: string; complete: boolean };
-type GuardTrace = LoopGuard & { byId: Map<string, Message>; rootOf: Map<string, string>; incomplete: Set<string>; resolve: (id: string) => Chain; pausedBefore: Map<string, boolean>; participants: RoomView['participants']; count: number; lastId: string | undefined };
+type GuardTrace = LoopGuard & { byId: Map<string, Message>; rootOf: Map<string, string>; incomplete: Set<string>; resolve: (id: string) => Chain; pausedBefore: Map<string, boolean>; participants: RoomView['participants']; agentLoopGuard: AgentLoopGuardPreset; count: number; lastId: string | undefined };
 const guardTraces = new WeakMap<readonly Message[], GuardTrace>();
 
 /** The agents a message addresses one by one: a reply's author, and `@Name`s (never `@agents`). */
@@ -196,9 +209,11 @@ function namedAddressees(room: RoomView, message: Message, byId: Map<string, Mes
  * already paused before it, so every device that holds the same messages reaches the same answer.
  */
 function guardTrace(room: RoomView): GuardTrace {
+  const preset = room.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
   const cached = guardTraces.get(room.messages);
-  // A caller that adds to the same array gets a fresh trace: the cache also checks its length and last message.
-  if (cached && cached.participants === room.participants && cached.count === room.messages.length && cached.lastId === room.messages.at(-1)?.id) return cached;
+  // A caller that adds to the same array gets a fresh trace: the cache also checks its length, preset, and last message.
+  if (cached && cached.participants === room.participants && cached.agentLoopGuard === preset && cached.count === room.messages.length && cached.lastId === room.messages.at(-1)?.id) return cached;
+  const { chainLimit, roomLimit } = loopGuardLimits(preset);
   // Two devices can sign the same id: as `resolveMessageById` does, the canonical copy answers for it.
   const byId = new Map<string, Message>();
   for (const m of room.messages) { const held = byId.get(m.id); if (!held || (held.collidingCopy && !m.collidingCopy)) byId.set(m.id, m); }
@@ -230,7 +245,7 @@ function guardTrace(room: RoomView): GuardTrace {
     if (!complete) incomplete.add(root);
     rootOf.set(m.id, root);
     // A colliding copy still counts below, but the canonical copy's record stands.
-    if (byId.get(m.id) === m) pausedBefore.set(m.id, (hops.get(root) ?? 0) >= AGENT_CHAIN_LIMIT || roomHops >= AGENT_ROOM_LIMIT);
+    if (byId.get(m.id) === m) pausedBefore.set(m.id, (hops.get(root) ?? 0) >= chainLimit || roomHops >= roomLimit);
     // Only a person on the roster resets, by writing: their chain, and the room when they address an agent. A deleted
     // message of theirs resets nothing.
     if (roleOf(room, m.authorId) === 'human') {
@@ -243,8 +258,8 @@ function guardTrace(room: RoomView): GuardTrace {
     // or not, and one from a member no longer on the roster, who may have been an agent.
     hops.set(root, (hops.get(root) ?? 0) + 1); roomHops++;
   }
-  const chains = new Map([...hops].map(([root, n]) => [root, { hops: n, paused: n >= AGENT_CHAIN_LIMIT }]));
-  const trace = { roomHops, roomPaused: roomHops >= AGENT_ROOM_LIMIT, chains, byId, rootOf, incomplete, resolve, pausedBefore, participants: room.participants, count: room.messages.length, lastId: room.messages.at(-1)?.id };
+  const chains = new Map([...hops].map(([root, n]) => [root, { hops: n, paused: n >= chainLimit }]));
+  const trace = { roomHops, roomPaused: roomHops >= roomLimit, chains, byId, rootOf, incomplete, resolve, pausedBefore, participants: room.participants, agentLoopGuard: preset, count: room.messages.length, lastId: room.messages.at(-1)?.id };
   guardTraces.set(room.messages, trace);
   return trace;
 }
@@ -271,12 +286,15 @@ export function chainRoot(room: RoomView, messageId: string): string {
  * chain starts at a message this device doesn't hold, so it can't be counted.
  */
 function agentMessagePaused(room: RoomView, message: Message): boolean {
+  const preset = room.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
+  if (preset === 'off') return false;
+  const { chainLimit } = loopGuardLimits(preset);
   const trace = guardTrace(room);
   const recorded = trace.pausedBefore.get(message.id);
   if (recorded !== undefined) return recorded || trace.incomplete.has(trace.rootOf.get(message.id)!);
   // Not in the room yet (a message arriving now): judged as if appended.
   const { root, complete } = message.replyTo ? trace.resolve(message.replyTo) : { root: message.id, complete: true };
-  return !complete || trace.incomplete.has(root) || (trace.chains.get(root)?.hops ?? 0) >= AGENT_CHAIN_LIMIT || trace.roomPaused;
+  return !complete || trace.incomplete.has(root) || (trace.chains.get(root)?.hops ?? 0) >= chainLimit || trace.roomPaused;
 }
 
 /**

@@ -1,37 +1,86 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { IMAGE_TYPES } from '@domain/browser/files';
 import { formatBytes } from '@domain/browser/attachments-view';
 import { BlobUrls } from '../../platform/blob-urls';
+import { scheduleTimeout } from '../../platform/timers';
 import { DialogService } from '../dialog/dialog';
 import { Icon } from '../icon/icon';
 import { ImageViewerDialog } from '../image-viewer/image-viewer';
 import { AspectRatio } from './aspect-ratio';
 import type { AttachmentView } from './attachments.model';
+import { TransferProgress } from './transfer-progress';
 
-interface ResolvedImage {
+interface TransferStateInfo {
+  readonly isActive: boolean;
+  readonly progress: number | null;
+  readonly determinate: boolean;
+  readonly indeterminate: boolean;
+  readonly pct: number | null;
+  readonly offlineWaiting: boolean;
+  readonly damaged: boolean;
+}
+
+interface ResolvedImage extends TransferStateInfo {
   readonly item: AttachmentView;
   readonly url: string | null;
   readonly canRenderImage: boolean;
   readonly aspectRatio: string | null;
   readonly note: string;
   readonly ariaLabel: string;
+  readonly arrived: boolean;
 }
 
-interface ResolvedFile {
+interface ResolvedFile extends TransferStateInfo {
   readonly item: AttachmentView;
   readonly url: string | null;
   readonly meta: string;
+  readonly kind: string;
+  readonly arrived: boolean;
 }
 
-function fileKindLabel(type: string): string {
-  if (type === 'application/pdf') return 'PDF';
-  if (type === 'text/plain') return 'Text';
-  return 'File';
+const ARRIVAL_SETTLE_MS = 1400;
+
+/** Short uppercase file extension badge (up to 4 chars) matching direct-offer cards. */
+function fileExtBadge(name: string): string {
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1) : '';
+  return /^[\p{L}\p{N}]{1,4}$/u.test(ext) ? ext.toUpperCase() : '';
+}
+
+function resolveTransferState(item: AttachmentView): TransferStateInfo {
+  const isActive = item.status === 'fetching' || (item.status === 'waiting' && item.active === true);
+  const totalBytes = item.totalBytes ?? item.ref.size;
+  const rawProgress =
+    item.progress ??
+    (item.receivedBytes !== undefined && totalBytes > 0 ? item.receivedBytes / totalBytes : undefined);
+  const progress =
+    isActive && rawProgress !== undefined && Number.isFinite(rawProgress) && rawProgress > 0
+      ? Math.min(1, rawProgress)
+      : null;
+  const determinate = item.status === 'fetching' && progress !== null && progress > 0;
+  const indeterminate = isActive && !determinate;
+  const pct = determinate ? Math.min(100, Math.round(progress * 100)) : null;
+  const offlineWaiting = (item.status === 'waiting' && !isActive) || item.status === 'unavailable';
+  const damaged = item.status === 'damaged';
+  return { isActive, progress, determinate, indeterminate, pct, offlineWaiting, damaged };
 }
 
 @Component({
   selector: 'mr-attachments',
-  imports: [Icon, AspectRatio],
+  imports: [NgTemplateOutlet, Icon, AspectRatio, TransferProgress],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './attachments.html',
   styleUrl: './attachments.css',
   host: {
@@ -41,6 +90,7 @@ function fileKindLabel(type: string): string {
 export class Attachments {
   private readonly blobUrls = inject(BlobUrls);
   private readonly dialogs = inject(DialogService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly items = input.required<readonly AttachmentView[]>();
   readonly author = input<string>('');
@@ -54,9 +104,13 @@ export class Attachments {
   readonly fetch = output<AttachmentView>();
 
   private readonly acquiredUrls = signal<ReadonlyMap<string, string>>(new Map());
+  private readonly arrivedIds = signal<ReadonlySet<string>>(new Set());
+  private readonly seenFetchingIds = new Set<string>();
+  private readonly arrivalTimers = new Map<string, () => void>();
 
   protected readonly images = computed<readonly ResolvedImage[]>(() => {
     const urlMap = this.acquiredUrls();
+    const arrivedSet = this.arrivedIds();
     const fromAuthor = this.author();
     return this.items()
       .filter(item => {
@@ -72,15 +126,23 @@ export class Attachments {
             ? `${String(item.ref.width)} / ${String(item.ref.height)}`
             : null;
         const note = item.note ?? formatBytes(item.ref.size);
-        const ariaLabel = fromAuthor
-          ? `${item.ref.name} · ${fromAuthor}`
-          : item.ref.name;
-        return { item, url, canRenderImage, aspectRatio, note, ariaLabel };
+        const ariaLabel = fromAuthor ? `${item.ref.name} · ${fromAuthor}` : item.ref.name;
+        return {
+          item,
+          url,
+          canRenderImage,
+          aspectRatio,
+          note,
+          ariaLabel,
+          arrived: arrivedSet.has(item.ref.id),
+          ...resolveTransferState(item),
+        };
       });
   });
 
   protected readonly files = computed<readonly ResolvedFile[]>(() => {
     const urlMap = this.acquiredUrls();
+    const arrivedSet = this.arrivedIds();
     return this.items()
       .filter(item => {
         if (item.displayKind) return item.displayKind !== 'image';
@@ -89,9 +151,15 @@ export class Attachments {
       .map(item => {
         const key = `att:${item.ref.sha256}`;
         const url = item.status === 'ready' ? (item.url ?? urlMap.get(key) ?? null) : null;
-        const meta =
-          item.note ?? `${fileKindLabel(item.ref.type)} · ${formatBytes(item.ref.size)}`;
-        return { item, url, meta };
+        const meta = item.note ?? formatBytes(item.ref.size);
+        return {
+          item,
+          url,
+          meta,
+          kind: fileExtBadge(item.ref.name),
+          arrived: arrivedSet.has(item.ref.id),
+          ...resolveTransferState(item),
+        };
       });
   });
 
@@ -99,10 +167,77 @@ export class Attachments {
   protected readonly imageGridClass = computed(() => {
     const n = this.images().length;
     const layout = n >= 5 ? 'many' : String(n);
-    return `mr-attachments__images mr-attachments__images--count-${layout}`;
+    return `a-grid a-grid--${layout}`;
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      for (const cancel of this.arrivalTimers.values()) cancel();
+      this.arrivalTimers.clear();
+    });
+
+    // Track items that transition from active fetching/waiting to ready in this component instance
+    // so only live completions play the arrival settle micro-animation (never initial history mount).
+    effect(() => {
+      const items = this.items();
+      untracked(() => {
+        const presentIds = new Set(items.map(i => i.ref.id));
+        for (const id of this.seenFetchingIds) {
+          if (!presentIds.has(id)) this.seenFetchingIds.delete(id);
+        }
+        for (const [id, cancel] of this.arrivalTimers) {
+          if (!presentIds.has(id)) {
+            cancel();
+            this.arrivalTimers.delete(id);
+          }
+        }
+
+        let changed = false;
+        const nextArrived = new Set(this.arrivedIds());
+        for (const id of [...nextArrived]) {
+          if (!presentIds.has(id)) {
+            nextArrived.delete(id);
+            changed = true;
+          }
+        }
+
+        for (const item of items) {
+          const id = item.ref.id;
+          const isFetching =
+            item.status === 'fetching' || (item.status === 'waiting' && item.active === true);
+          if (isFetching) {
+            this.seenFetchingIds.add(id);
+            this.arrivalTimers.get(id)?.();
+            this.arrivalTimers.delete(id);
+            if (nextArrived.delete(id)) changed = true;
+          } else if (item.status === 'ready' && this.seenFetchingIds.has(id)) {
+            this.seenFetchingIds.delete(id);
+            if (!nextArrived.has(id)) {
+              nextArrived.add(id);
+              changed = true;
+            }
+            this.arrivalTimers.get(id)?.();
+            this.arrivalTimers.set(
+              id,
+              scheduleTimeout(() => {
+                this.arrivalTimers.delete(id);
+                this.arrivedIds.update(curr => {
+                  if (!curr.has(id)) return curr;
+                  const updated = new Set(curr);
+                  updated.delete(id);
+                  return updated;
+                });
+              }, ARRIVAL_SETTLE_MS),
+            );
+          }
+        }
+
+        if (changed) {
+          this.arrivedIds.set(nextArrived);
+        }
+      });
+    });
+
     effect(onCleanup => {
       const nextMap = new Map<string, string>();
       const acquiredKeys: string[] = [];

@@ -162,8 +162,12 @@ const MAX_PENDING_WRAP_CHUNKS_PER_HEADER = 64;
 const MAX_CHANGE_FEED_EVENTS = 256;
 /** Max newly revoked devices packed into a single rotated epoch header (R2-B5). */
 const VFS_ROTATION_CUTOFF_BATCH_MAX = 64;
-/** Safety headroom below `VFS_KEY_PACKET_MAX_BYTES` when estimating multi-epoch revocation batches. */
-const VFS_ROTATION_PACKET_HEADROOM_BYTES = 512;
+/**
+ * Headroom below `VFS_KEY_PACKET_MAX_BYTES` when sizing a rotated epoch header. A newcomer's key grant
+ * carries the whole header plus the grant's own envelope, wrapped key and signature (about 640 B for
+ * one epoch), and a single epoch can't be split across grants, so the header must leave room for that.
+ */
+const VFS_ROTATION_PACKET_HEADROOM_BYTES = 1_536;
 const PLACEHOLDER_SIG_88 = 'A'.repeat(88);
 const PLACEHOLDER_EPK_88 = 'B'.repeat(88);
 const PLACEHOLDER_HEX_64 = '0'.repeat(64);
@@ -433,6 +437,28 @@ export type VfsAcceptRecordResult = {
   objKind: VfsRecordObjKind;
   nodeId: string;
   equivocationDetected?: boolean;
+};
+
+export type VfsRevisionAttribution = {
+  /** Exact current document revision (`doc.frontierRev()`). */
+  rev: string;
+  /** Baseline revision passed in `sinceRev`, if any. */
+  sinceRev?: string;
+  /**
+   * True iff `sinceRev` (when provided) resolved to an ancestor frontier of `rev` and every
+   * applied op in `causalCone(rev) \ causalCone(sinceRev)` was present in the local op log.
+   * Callers MUST fail closed when `complete === false`.
+   */
+  complete: boolean;
+  /**
+   * Deduplicated signed `memberId`s of every op contributing to `rev` since `sinceRev`
+   * (ordered newest-applied first, never sorted by writer-chosen `at` or `lamport`).
+   */
+  authorMemberIds: string[];
+  /** True iff a signed `doc` commit record exists covering `rev`. */
+  hasCommitForRev: boolean;
+  /** Informational timestamp (`updatedAt`) for UI display only — never used for approval. */
+  latestAt?: number;
 };
 
 export type VfsAcceptOpsResult = {
@@ -939,6 +965,8 @@ export function buildUnifiedDiff(
 // VfsRoomEngine
 // ---------------------------------------------------------------------------
 
+export type VfsEpochState = 'ready' | 'waiting-for-host' | 'waiting-for-key-grant';
+
 export class VfsRoomEngine {
   readonly roomId: string;
   readonly store: VfsRoomStore;
@@ -949,6 +977,10 @@ export class VfsRoomEngine {
   readonly keyring: VfsKeyring;
 
   private readonly deviceSealKey: Uint8Array;
+  /** Exposes the derived device-local seal key for sibling room engines (Canvas) without duplicating key derivation. */
+  getDeviceSealKey(): Uint8Array {
+    return this.deviceSealKey;
+  }
   private readonly signFn: SignFn;
   private readonly nowFn: () => number;
   private readonly maxAppliedOpsPerDoc: number;
@@ -987,6 +1019,10 @@ export class VfsRoomEngine {
   /** Monotonic generation counter preventing stale async `getFrontierHash()` cache overwrites (R2-M2). */
   private frontierGeneration = 0;
   private cachedFrontierHash: string | null = null;
+  private attributionCache = new WeakMap<
+    DocRecord,
+    { rev: string; commitCount: number; entries: Map<string, VfsRevisionAttribution> }
+  >();
   private lastFlushedLiveResults: VfsWriteResult[] = [];
 
   /** Bounded in-memory buffer for out-of-order ops arriving before their `create` TreeOp (zero orphan KV; R2-B4). */
@@ -997,6 +1033,30 @@ export class VfsRoomEngine {
   private epochBundles = new Map<number, PersistedEpochBundle>();
   private pendingKeyHeaders = new Map<string, VfsKeyEpochHeader>();
   private pendingWrapChunks = new Map<string, VfsKeyWrapChunk[]>();
+  private highestObservedEpochValue = 0;
+
+  /** Highest epoch observed from verified epoch headers or authorized peers (`>= keyring.activeEpoch`). */
+  get highestObservedEpoch(): number {
+    return Math.max(this.keyring.activeEpoch, this.highestObservedEpochValue);
+  }
+
+  /**
+   * Diagnostic epoch readiness state for `vfs-list` and UI/bridge callers:
+   * - `'ready'`: `keyring.activeEpoch >= 1`
+   * - `'waiting-for-key-grant'`: `activeEpoch === 0`, but an authorized peer/header advertised `epoch >= 1`
+   * - `'waiting-for-host'`: `activeEpoch === 0` and no room epoch has been observed yet
+   */
+  get epochState(): VfsEpochState {
+    if (this.keyring.activeEpoch >= 1) return 'ready';
+    return this.highestObservedEpochValue >= 1 ? 'waiting-for-key-grant' : 'waiting-for-host';
+  }
+
+  /** Records an authorized observation of an existing room epoch (e.g. verified header, peer `vfs-have`, or `VFS_EPOCH_UNKNOWN`). */
+  noteObservedEpoch(epoch: number): void {
+    if (typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > this.highestObservedEpochValue) {
+      this.highestObservedEpochValue = epoch;
+    }
+  }
 
   private receipts = new Map<string, PersistedReceipt>();
   private receiptKeysByActor = new Map<string, string[]>();
@@ -1004,6 +1064,10 @@ export class VfsRoomEngine {
   private changeCursor = 0;
   private changeEvents: VfsChangeEvent[] = [];
   private changeListeners = new Set<(event: VfsChangeEvent) => void>();
+
+  /** Optional canvas-family revocation cutoff hooks registered by `CanvasRoomEngine` (R3-B1). */
+  private canvasCutoffProvider?: (revokedDeviceIds: readonly string[]) => Promise<Record<string, VfsRevocationCutoff>>;
+  private canvasCutoffReconciler?: (cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>) => Promise<void>;
 
   private constructor(params: {
     roomId: string;
@@ -2728,11 +2792,12 @@ export class VfsRoomEngine {
     return out;
   }
 
-  /** Estimates wire size of a `vfs-key-epoch` packet carrying `revocationCutoffs` for R2-B5 batching. */
+  /** Estimates wire size of a `vfs-key-epoch` packet carrying VFS and optional canvas revocation cutoffs (R2-B5, R3-B1). */
   private estimateKeyEpochWireBytes(
     epoch: number,
     rosterVersion: number,
-    revocationCutoffs: Readonly<Record<string, VfsRevocationCutoff>>,
+    revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>,
+    canvasRevocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>,
   ): number {
     const body = {
       kind: 'vfs-key-epoch',
@@ -2745,7 +2810,8 @@ export class VfsRoomEngine {
       at: this.nowFn(),
       epk: PLACEHOLDER_EPK_88,
       keyCommit: PLACEHOLDER_HEX_64,
-      revocationCutoffs,
+      ...(revocationCutoffs && Object.keys(revocationCutoffs).length > 0 ? { revocationCutoffs } : {}),
+      ...(canvasRevocationCutoffs && Object.keys(canvasRevocationCutoffs).length > 0 ? { canvasRevocationCutoffs } : {}),
     };
     return utf8Bytes(
       JSON.stringify({
@@ -2757,37 +2823,74 @@ export class VfsRoomEngine {
     ).byteLength;
   }
 
-  /** Partitions newly revoked cutoffs into bounded batches (`<= 64` entries & `<= 18 KB` each; R2-B5). */
+  /** Partitions newly revoked VFS + optional canvas cutoffs into bounded batches (`<= 64` entries & `<= 18 KB` each; R2-B5, R3-B1). */
   private partitionRevocationCutoffBatches(
     cutoffs: Readonly<Record<string, VfsRevocationCutoff>>,
+    canvasCutoffs: Readonly<Record<string, VfsRevocationCutoff>>,
     startEpoch: number,
     rosterVersion: number,
-  ): Array<Record<string, VfsRevocationCutoff>> {
-    const entries = Object.entries(cutoffs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    if (entries.length === 0) return [];
+  ): Array<{
+    revocationCutoffs?: Record<string, VfsRevocationCutoff>;
+    canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>;
+  }> {
+    const devIds = [...new Set([...Object.keys(cutoffs), ...Object.keys(canvasCutoffs)])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (devIds.length === 0) return [];
     const maxBytes = VFS_KEY_PACKET_MAX_BYTES - VFS_ROTATION_PACKET_HEADROOM_BYTES;
-    const batches: Array<Record<string, VfsRevocationCutoff>> = [];
-    let current: Record<string, VfsRevocationCutoff> = {};
+    const batches: Array<{
+      revocationCutoffs?: Record<string, VfsRevocationCutoff>;
+      canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>;
+    }> = [];
+    let currentVfs: Record<string, VfsRevocationCutoff> = {};
+    let currentCanvas: Record<string, VfsRevocationCutoff> = {};
     let currentCount = 0;
 
-    for (const [devId, cutoff] of entries) {
-      const tentative = { ...current, [devId]: cutoff };
+    const flush = () => {
+      if (currentCount === 0) return;
+      batches.push({
+        ...(Object.keys(currentVfs).length > 0 ? { revocationCutoffs: currentVfs } : {}),
+        ...(Object.keys(currentCanvas).length > 0 ? { canvasRevocationCutoffs: currentCanvas } : {}),
+      });
+      currentVfs = {};
+      currentCanvas = {};
+      currentCount = 0;
+    };
+
+    for (const devId of devIds) {
+      const vfsC = cutoffs[devId];
+      const cvC = canvasCutoffs[devId];
+      const tentativeVfs = vfsC ? { ...currentVfs, [devId]: vfsC } : currentVfs;
+      const tentativeCanvas = cvC ? { ...currentCanvas, [devId]: cvC } : currentCanvas;
       const nextCount = currentCount + 1;
-      const estimated = this.estimateKeyEpochWireBytes(startEpoch + batches.length, rosterVersion, tentative);
+      const estimated = this.estimateKeyEpochWireBytes(
+        startEpoch + batches.length,
+        rosterVersion,
+        tentativeVfs,
+        tentativeCanvas,
+      );
       if (nextCount <= VFS_ROTATION_CUTOFF_BATCH_MAX && estimated <= maxBytes) {
-        current = tentative;
+        currentVfs = tentativeVfs;
+        currentCanvas = tentativeCanvas;
         currentCount = nextCount;
         continue;
       }
-      if (currentCount > 0) {
-        batches.push(current);
+      flush();
+      // If a single device's VFS + canvas exact-CID cutoffs together exceed maxBytes, emit VFS and canvas in sequential epochs.
+      const singleCombined = this.estimateKeyEpochWireBytes(
+        startEpoch + batches.length,
+        rosterVersion,
+        vfsC ? { [devId]: vfsC } : undefined,
+        cvC ? { [devId]: cvC } : undefined,
+      );
+      if (vfsC && cvC && singleCombined > maxBytes) {
+        batches.push({ revocationCutoffs: { [devId]: vfsC } });
+        batches.push({ canvasRevocationCutoffs: { [devId]: cvC } });
+      } else {
+        if (vfsC) currentVfs = { [devId]: vfsC };
+        if (cvC) currentCanvas = { [devId]: cvC };
+        currentCount = 1;
       }
-      current = { [devId]: cutoff };
-      currentCount = 1;
     }
-    if (currentCount > 0) {
-      batches.push(current);
-    }
+    flush();
     return batches;
   }
 
@@ -2845,7 +2948,10 @@ export class VfsRoomEngine {
    */
   async rotateEpoch(
     roster: SignedRoster,
-    opts?: { revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>> },
+    opts?: {
+      revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+      canvasRevocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+    },
   ): Promise<{
     epoch: number;
     record: VfsEpochRecord;
@@ -2860,26 +2966,46 @@ export class VfsRoomEngine {
         )
         .map(r => r.id);
       const autoCutoffs = await this.computeRevocationCutoffs(newlyRevokedIds);
+      const autoCanvasCutoffs = this.canvasCutoffProvider && newlyRevokedIds.length > 0
+        ? await this.canvasCutoffProvider(newlyRevokedIds)
+        : {};
       const mergedCutoffs: Record<string, VfsRevocationCutoff> = {
         ...autoCutoffs,
         ...(opts?.revocationCutoffs ?? {}),
       };
+      const mergedCanvasCutoffs: Record<string, VfsRevocationCutoff> = {
+        ...autoCanvasCutoffs,
+        ...(opts?.canvasRevocationCutoffs ?? {}),
+      };
 
       const startEpoch = this.keyring.activeEpoch + 1;
-      const batches = this.partitionRevocationCutoffBatches(mergedCutoffs, startEpoch, roster.body.version);
-      const rotationSteps: Array<Record<string, VfsRevocationCutoff> | undefined> =
-        batches.length > 0 ? batches : [undefined];
+      const batches = this.partitionRevocationCutoffBatches(
+        mergedCutoffs,
+        mergedCanvasCutoffs,
+        startEpoch,
+        roster.body.version,
+      );
+      const rotationSteps: Array<{
+        revocationCutoffs?: Record<string, VfsRevocationCutoff>;
+        canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>;
+      } | undefined> = batches.length > 0 ? batches : [undefined];
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
       const packets: Array<VfsKeyEpochPacket | VfsKeyWrapPacket> = [];
       const newCutoffsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
+      const newCanvasCutoffsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
       let lastMinted: Awaited<ReturnType<VfsKeyring['rotateEpoch']>> | undefined;
 
       for (const batch of rotationSteps) {
         const prevEpoch = this.keyring.activeEpoch;
         const minted = await this.keyring.rotateEpoch(
           roster,
-          batch ? { revocationCutoffs: batch } : undefined,
+          batch
+            ? {
+                ...(batch.revocationCutoffs ? { revocationCutoffs: batch.revocationCutoffs } : {}),
+                ...(batch.canvasRevocationCutoffs ? { canvasRevocationCutoffs: batch.canvasRevocationCutoffs } : {}),
+              }
+            : undefined,
         );
         const prevRec = this.keyring.getRecord(prevEpoch);
         if (prevRec) {
@@ -2897,11 +3023,22 @@ export class VfsRoomEngine {
             }
           }
         }
+        if (minted.header.body.canvasRevocationCutoffs) {
+          for (const [devId, cutoff] of Object.entries(minted.header.body.canvasRevocationCutoffs)) {
+            if (!newCanvasCutoffsForReconcile[devId]) {
+              newCanvasCutoffsForReconcile[devId] = { ...cutoff, epoch: minted.record.epoch };
+            }
+          }
+        }
         lastMinted = minted;
       }
 
       const finalMinted = lastMinted!;
-      const allMarkedRevoked = [...newlyRevokedIds, ...Object.keys(opts?.revocationCutoffs ?? {})];
+      const allMarkedRevoked = [
+        ...newlyRevokedIds,
+        ...Object.keys(opts?.revocationCutoffs ?? {}),
+        ...Object.keys(opts?.canvasRevocationCutoffs ?? {}),
+      ];
       if (allMarkedRevoked.length > 0) this.keyring.markRevokedRotated(allMarkedRevoked);
       for (const dev of roster.body.devices) {
         this.keyring.markDeviceGranted(dev.id, finalMinted.record.epoch, dev.encVersion);
@@ -2920,6 +3057,9 @@ export class VfsRoomEngine {
 
       if (Object.keys(newCutoffsForReconcile).length > 0) {
         await this.reconcileRevocationCutoffs(newCutoffsForReconcile);
+      }
+      if (Object.keys(newCanvasCutoffsForReconcile).length > 0 && this.canvasCutoffReconciler) {
+        await this.canvasCutoffReconciler(newCanvasCutoffsForReconcile);
       }
 
       this.emitChange({
@@ -2955,8 +3095,12 @@ export class VfsRoomEngine {
     this.pendingWrapChunks.delete(headerHash);
     this.epochBundles.set(record.epoch, { header, wrapChunks: [...chunks] });
     const headerCutoffs = header.body.revocationCutoffs;
+    const headerCanvasCutoffs = header.body.canvasRevocationCutoffs;
     if (headerCutoffs) {
       this.keyring.markRevokedRotated(Object.keys(headerCutoffs));
+    }
+    if (headerCanvasCutoffs) {
+      this.keyring.markRevokedRotated(Object.keys(headerCanvasCutoffs));
     }
 
     const sealed = await sealEpochRecordForStorage(this.roomId, record, this.deviceSealKey);
@@ -2981,6 +3125,16 @@ export class VfsRoomEngine {
         if (effective) recordsForReconcile[devId] = effective;
       }
       await this.reconcileRevocationCutoffs(recordsForReconcile);
+    }
+    if (headerCanvasCutoffs && Object.keys(headerCanvasCutoffs).length > 0 && this.canvasCutoffReconciler) {
+      const canvasRecordsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
+      for (const devId of Object.keys(headerCanvasCutoffs)) {
+        const effective = this.keyring.getCanvasRevocationCutoff(devId);
+        if (effective) canvasRecordsForReconcile[devId] = effective;
+      }
+      if (Object.keys(canvasRecordsForReconcile).length > 0) {
+        await this.canvasCutoffReconciler(canvasRecordsForReconcile);
+      }
     }
 
     this.emitChange({
@@ -3014,6 +3168,7 @@ export class VfsRoomEngine {
         pinnedHost: this.keyring.hostPin,
         trustedPriorHosts: ctx.trustedPriorHosts,
       });
+      this.noteObservedEpoch(header.body.epoch);
 
       // Idempotent if we already hold this exact epoch header.
       const existing = this.keyring.getRecord(header.body.epoch);
@@ -3076,6 +3231,7 @@ export class VfsRoomEngine {
       }
 
       const { headerHash, epoch } = chunk.body;
+      this.noteObservedEpoch(epoch);
       const existing = this.keyring.getRecord(epoch);
       if (existing && existing.headerHash === headerHash) {
         // Cache additional verified wrap chunks so this peer can serve them if needed, and return idempotently.
@@ -3155,7 +3311,7 @@ export class VfsRoomEngine {
     });
   }
 
-  /** Marks `deviceId` (at `encVersion`) as granted through `epoch` and persists durably AFTER send (R2-M6). */
+  /** Marks `deviceId` (at `encVersion`) as granted through `epoch` and persists durably AFTER send (R2-M6; idempotent no-op when already recorded). */
   async confirmKeyGrantSent(
     deviceId: string,
     encVersion: number,
@@ -3163,6 +3319,7 @@ export class VfsRoomEngine {
   ): Promise<void> {
     if (epoch < 1) return;
     await this.serializeWrite(async () => {
+      if (!this.keyring.needsKeyGrant(deviceId, encVersion, epoch)) return;
       this.keyring.markDeviceGranted(deviceId, epoch, encVersion);
       await this.persistKeyringMeta();
     });
@@ -3191,6 +3348,7 @@ export class VfsRoomEngine {
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
       const cutoffsToReconcile: Record<string, VfsRevocationCutoffRecord> = {};
+      const canvasCutoffsToReconcile: Record<string, VfsRevocationCutoffRecord> = {};
       for (const rec of installed) {
         const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey);
         kvEntries.push({ key: sealed.kvKey, value: sealed.bytes });
@@ -3200,6 +3358,14 @@ export class VfsRoomEngine {
           for (const devId of Object.keys(headerCutoffs)) {
             const effective = this.keyring.getRevocationCutoff(devId);
             if (effective) cutoffsToReconcile[devId] = effective;
+          }
+        }
+        const headerCanvasCutoffs = rec.header.body.canvasRevocationCutoffs;
+        if (headerCanvasCutoffs) {
+          this.keyring.markRevokedRotated(Object.keys(headerCanvasCutoffs));
+          for (const devId of Object.keys(headerCanvasCutoffs)) {
+            const effective = this.keyring.getCanvasRevocationCutoff(devId);
+            if (effective) canvasCutoffsToReconcile[devId] = effective;
           }
         }
       }
@@ -3216,6 +3382,9 @@ export class VfsRoomEngine {
 
       if (Object.keys(cutoffsToReconcile).length > 0) {
         await this.reconcileRevocationCutoffs(cutoffsToReconcile);
+      }
+      if (Object.keys(canvasCutoffsToReconcile).length > 0 && this.canvasCutoffReconciler) {
+        await this.canvasCutoffReconciler(canvasCutoffsToReconcile);
       }
 
       if (installed.length > 0) {
@@ -3418,6 +3587,201 @@ export class VfsRoomEngine {
         ...(c.revertsCommit !== undefined ? { revertsCommit: c.revertsCommit } : {}),
         ...(warnings.length > 0 ? { concurrentEditsDuringRevert: warnings } : {}),
       };
+    });
+  }
+
+  /**
+   * Attributes signed op signers (`op.memberId`) contributing to the document's current
+   * revision (`doc.frontierRev()`), optionally bounded strictly to ops causally after
+   * `opts.sinceRev`. Walks the applied op DAG rather than unchecked commit metadata or
+   * writer-chosen Lamport/wall clocks, failing closed (`complete: false`) if `sinceRev`
+   * cannot be cryptographically resolved as an ancestor or if intervening ops were
+   * compacted away. Results are cached read-only per `(rev, commitCount, sinceRev)`.
+   */
+  attributeRevision(nodeIdOrPath: string, opts?: { sinceRev?: string }): VfsRevisionAttribution {
+    const docRec = this.resolveDoc(nodeIdOrPath, true);
+    const currentFrontier = docRec.doc.frontier();
+    const currentRev = docRec.doc.frontierRev();
+    const commitCount = docRec.commits.size;
+    const cacheKey = opts?.sinceRev ?? '';
+
+    let docCache = this.attributionCache.get(docRec);
+    if (docCache && docCache.rev === currentRev && docCache.commitCount === commitCount) {
+      const hit = docCache.entries.get(cacheKey);
+      if (hit) return { ...hit, authorMemberIds: [...hit.authorMemberIds] };
+    } else {
+      docCache = { rev: currentRev, commitCount, entries: new Map() };
+      this.attributionCache.set(docRec, docCache);
+    }
+
+    const remember = (result: VfsRevisionAttribution): VfsRevisionAttribution => {
+      if (docCache.entries.size >= 8) {
+        const oldestKey = docCache.entries.keys().next().value;
+        if (oldestKey !== undefined) docCache.entries.delete(oldestKey);
+      }
+      docCache.entries.set(cacheKey, result);
+      return { ...result, authorMemberIds: [...result.authorMemberIds] };
+    };
+
+    const hasCommitForRev = [...docRec.commits.values()].some(
+      c => c.scope === 'doc' && c.docRev === currentRev && computeFrontierRev(c.docFrontier) === currentRev,
+    );
+
+    const applied = docRec.doc.getAppliedOps();
+    const appliedByHash = new Map(applied.map(rec => [rec.opHash, rec]));
+
+    const resolveLocalReceivedAt = (opHash: string | undefined): number | undefined => {
+      if (!opHash) return undefined;
+      const cid = this.cidByDocOpHash.get(opHash);
+      if (!cid) return undefined;
+      const idx = this.recordsByCid.get(cid);
+      return idx && idx.receivedAt > 0 ? idx.receivedAt : undefined;
+    };
+
+    // Derive informational `latestAt` strictly from this replica's local `receivedAt` of the
+    // newest locally applied op (never writer-supplied `at` clocks).
+    let newestOverallOpHash: string | undefined;
+    let newestOverallOrder = -1;
+    for (const rec of applied) {
+      if (rec.order > newestOverallOrder) {
+        newestOverallOrder = rec.order;
+        newestOverallOpHash = rec.opHash;
+      }
+    }
+    const latestAt = resolveLocalReceivedAt(newestOverallOpHash);
+
+    if (opts?.sinceRev !== undefined && opts.sinceRev === currentRev) {
+      return remember({
+        rev: currentRev,
+        sinceRev: opts.sinceRev,
+        complete: true,
+        authorMemberIds: [],
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      });
+    }
+
+    const collectAuthors = (hashes: Iterable<string>): { authorMemberIds: string[]; complete: boolean } => {
+      let complete = true;
+      const found: Array<{ memberId: string; order: number }> = [];
+      for (const h of hashes) {
+        const rec = appliedByHash.get(h);
+        if (!rec) {
+          complete = false;
+          continue;
+        }
+        found.push({ memberId: rec.op.memberId, order: rec.order });
+      }
+      found.sort((a, b) => b.order - a.order);
+      const seen = new Set<string>();
+      const authorMemberIds: string[] = [];
+      for (const item of found) {
+        if (!item.memberId || seen.has(item.memberId)) continue;
+        seen.add(item.memberId);
+        authorMemberIds.push(item.memberId);
+      }
+      return { authorMemberIds, complete };
+    };
+
+    const currentCone = docRec.doc.causalCone(currentFrontier);
+
+    if (opts?.sinceRev === undefined) {
+      if (currentFrontier.length === 0) {
+        return remember({
+          rev: currentRev,
+          complete: true,
+          authorMemberIds: docRec.createdBy ? [docRec.createdBy] : [],
+          hasCommitForRev,
+          ...(latestAt !== undefined ? { latestAt } : {}),
+        });
+      }
+      const { authorMemberIds, complete } = collectAuthors(currentCone);
+      return remember({
+        rev: currentRev,
+        complete,
+        authorMemberIds,
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      });
+    }
+
+    // Resolve `sinceRev` strictly from the trusted local frontier map, or from a commit whose
+    // `docFrontier` cryptographically hashes to `sinceRev` AND whose hashes are all locally applied.
+    // Never trust unchecked writer-supplied `(docRev, docFrontier)` pairs.
+    let sinceFrontier: string[] | null = null;
+    if (opts.sinceRev === '' || opts.sinceRev === 'empty') {
+      sinceFrontier = [];
+    } else {
+      const localResolved = docRec.doc.resolveFrontier(opts.sinceRev);
+      if (localResolved !== null) {
+        sinceFrontier = localResolved;
+      } else {
+        for (const c of docRec.commits.values()) {
+          if (
+            c.scope === 'doc' &&
+            c.docRev === opts.sinceRev &&
+            computeFrontierRev(c.docFrontier) === opts.sinceRev &&
+            c.docFrontier.every(h => appliedByHash.has(h))
+          ) {
+            sinceFrontier = [...c.docFrontier];
+            break;
+          }
+        }
+      }
+    }
+
+    if (sinceFrontier === null) {
+      const { authorMemberIds } = collectAuthors(currentCone);
+      return remember({
+        rev: currentRev,
+        sinceRev: opts.sinceRev,
+        complete: false,
+        authorMemberIds,
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      });
+    }
+
+    const sinceIsAncestor = sinceFrontier.every(h => currentCone.has(h));
+    if (!sinceIsAncestor) {
+      const { authorMemberIds } = collectAuthors(currentCone);
+      return remember({
+        rev: currentRev,
+        sinceRev: opts.sinceRev,
+        complete: false,
+        authorMemberIds,
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      });
+    }
+
+    let sinceCone: Set<string>;
+    try {
+      sinceCone = docRec.doc.causalCone(sinceFrontier);
+    } catch {
+      const { authorMemberIds } = collectAuthors(currentCone);
+      return remember({
+        rev: currentRev,
+        sinceRev: opts.sinceRev,
+        complete: false,
+        authorMemberIds,
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      });
+    }
+
+    const deltaHashes: string[] = [];
+    for (const h of currentCone) {
+      if (!sinceCone.has(h)) deltaHashes.push(h);
+    }
+    const { authorMemberIds, complete } = collectAuthors(deltaHashes);
+    return remember({
+      rev: currentRev,
+      sinceRev: opts.sinceRev,
+      complete,
+      authorMemberIds,
+      hasCommitForRev,
+      ...(latestAt !== undefined ? { latestAt } : {}),
     });
   }
 
@@ -5874,6 +6238,191 @@ export class VfsRoomEngine {
     });
   }
 
+  /** Read-only active key epoch (`0` before Epoch 1 bootstrap; `01` §6.1). */
+  get activeEpoch(): number {
+    return this.keyring.activeEpoch;
+  }
+
+  /**
+   * Derives a non-extractable AES-256-GCM live-lane session key and 12-byte nonce base
+   * directly from `RK_epoch` without exposing raw room key bytes (`01` §6.1, `02` §2.3).
+   */
+  async deriveCanvasLiveKey(params: {
+    canvasId: string;
+    epoch: number;
+    deviceId: string;
+    session: Uint8Array;
+    usage: 'encrypt' | 'decrypt';
+  }): Promise<{
+    key: CryptoKey;
+    nonceBase: Uint8Array<ArrayBuffer>;
+    keyId: number;
+    tag: Uint8Array<ArrayBuffer>;
+    tagU32: number;
+    epoch: number;
+    roomId: string;
+    canvasId: string;
+    deviceId: string;
+  }> {
+    if (params.session.byteLength !== 16) {
+      throw new VfsError('VFS_INVALID_KEY', 'Canvas live session nonce must be 16 bytes.');
+    }
+    const rk = this.keyring.getKey(params.epoch);
+    if (!rk) {
+      throw new VfsError('VFS_EPOCH_UNKNOWN', `Room key for epoch ${params.epoch} is not available.`);
+    }
+    const rkCopy = new Uint8Array(new ArrayBuffer(rk.byteLength));
+    rkCopy.set(rk);
+    const sessionCopy = new Uint8Array(new ArrayBuffer(16));
+    sessionCopy.set(params.session);
+    try {
+      const hkdfKey = await crypto.subtle.importKey('raw', rkCopy, 'HKDF', false, ['deriveBits']);
+      const info = utf8Bytes(
+        `meshrooms-canvas-live-v1|${this.roomId}|${params.epoch}|${params.deviceId}|${params.canvasId}`,
+      );
+      const material = new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-256', salt: sessionCopy, info },
+          hkdfKey,
+          (32 + 12) * 8,
+        ),
+      );
+      const rawAes = new Uint8Array(new ArrayBuffer(32));
+      rawAes.set(material.subarray(0, 32));
+      const nonceBase = new Uint8Array(new ArrayBuffer(12));
+      nonceBase.set(material.subarray(32, 44));
+      const key = await crypto.subtle.importKey(
+        'raw',
+        rawAes,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        [params.usage],
+      );
+      rawAes.fill(0);
+      material.fill(0);
+
+      const hmacKey = await crypto.subtle.importKey('raw', rkCopy, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const mac = new Uint8Array(
+        await crypto.subtle.sign('HMAC', hmacKey, utf8Bytes(`meshrooms-canvas-live-keyid-v1|${this.roomId}|${params.epoch}`)),
+      );
+      const keyId = ((mac[0]! << 8) | mac[1]!) >>> 0;
+
+      const tagDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', sessionCopy));
+      const tag = new Uint8Array(new ArrayBuffer(4));
+      tag.set(tagDigest.subarray(0, 4));
+      const tagU32 = (((tag[0]! << 24) | (tag[1]! << 16) | (tag[2]! << 8) | tag[3]!) >>> 0);
+
+      return {
+        key,
+        nonceBase,
+        keyId,
+        tag,
+        tagU32,
+        epoch: params.epoch,
+        roomId: this.roomId,
+        canvasId: params.canvasId,
+        deviceId: params.deviceId,
+      };
+    } finally {
+      rkCopy.fill(0);
+    }
+  }
+
+  /** Returns true if the keyring holds a room key for `epoch` (without exposing raw key bytes, `01` §6.1). */
+  hasRoomKey(epoch: number): boolean {
+    return this.keyring.getKey(epoch) !== undefined;
+  }
+
+  /** Returns the effective revocation cutoff record for `deviceId`, if any (`01` §6.2). */
+  getRevocationCutoff(deviceId: string): VfsRevocationCutoffRecord | undefined {
+    return this.keyring.getRevocationCutoff(deviceId);
+  }
+
+  /** Returns the effective canvas-family revocation cutoff record for `deviceId`, if any (R3-B1). */
+  getCanvasRevocationCutoff(deviceId: string): VfsRevocationCutoffRecord | undefined {
+    return this.keyring.getCanvasRevocationCutoff(deviceId);
+  }
+
+  /** Returns all cumulative canvas-family revocation cutoffs across held epochs (R3-B1). */
+  getAllCanvasRevocationCutoffs(): Record<string, VfsRevocationCutoffRecord> {
+    return this.keyring.getAllCanvasRevocationCutoffs();
+  }
+
+  /** Registers canvas-family cutoff provider/reconciler hooks owned by `CanvasRoomEngine` (R3-B1). */
+  registerCanvasRevocationHooks(
+    hooks: {
+      computeCutoffs: (revokedDeviceIds: readonly string[]) => Promise<Record<string, VfsRevocationCutoff>>;
+      reconcileCutoffs: (cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>) => Promise<void>;
+    } | null,
+  ): void {
+    this.canvasCutoffProvider = hooks?.computeCutoffs;
+    this.canvasCutoffReconciler = hooks?.reconcileCutoffs;
+  }
+
+  /**
+   * Seals a canvas record (`0x07`) or snapshot manifest (`0x08`) using the room key for `epoch`
+   * without ever exposing raw key bytes outside `VfsRoomEngine` (`01` §6.1, N2).
+   */
+  async sealCanvasEnvelope(params: {
+    epoch: number;
+    objKind: typeof VfsObjKind.CanvasRecord | typeof VfsObjKind.CanvasSnapshot;
+    plaintext: Uint8Array;
+    bindingKey: string;
+  }): Promise<{ bytes: Uint8Array<ArrayBuffer>; cid: string; opHash?: string }> {
+    if (params.objKind !== VfsObjKind.CanvasRecord && params.objKind !== VfsObjKind.CanvasSnapshot) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid canvas objKind for sealCanvasEnvelope: ${String(params.objKind)}.`);
+    }
+    const rk = this.keyring.getKey(params.epoch);
+    if (!rk) {
+      throw new VfsError('VFS_EPOCH_UNKNOWN', `Room key for epoch ${params.epoch} is unavailable.`);
+    }
+    return sealVfsEnvelope({
+      roomId: this.roomId,
+      epoch: params.epoch,
+      objKind: params.objKind,
+      key: rk,
+      plaintext: params.plaintext,
+      bindingKey: params.bindingKey,
+    });
+  }
+
+  /**
+   * Opens a canvas record (`0x07`) or snapshot manifest (`0x08`) using the room key for `epoch`
+   * without ever exposing raw key bytes outside `VfsRoomEngine` (`01` §6.1, N2).
+   */
+  async openCanvasEnvelope(params: {
+    epoch: number;
+    objKind: typeof VfsObjKind.CanvasRecord | typeof VfsObjKind.CanvasSnapshot;
+    bytes: Uint8Array;
+    bindingKey: string;
+    expectedCid?: string;
+    maxPlaintextBytes?: number;
+  }): Promise<{ plaintext: Uint8Array<ArrayBuffer>; cid: string; opHash?: string; epoch: number }> {
+    if (params.objKind !== VfsObjKind.CanvasRecord && params.objKind !== VfsObjKind.CanvasSnapshot) {
+      throw new VfsError('VFS_INVALID_ENVELOPE', `Invalid canvas objKind for openCanvasEnvelope: ${String(params.objKind)}.`);
+    }
+    const rk = this.keyring.getKey(params.epoch);
+    if (!rk) {
+      throw new VfsError('VFS_EPOCH_UNKNOWN', `Room key for epoch ${params.epoch} is unavailable.`);
+    }
+    const opened = await openVfsEnvelope({
+      bytes: params.bytes,
+      roomId: this.roomId,
+      key: rk,
+      bindingKey: params.bindingKey,
+      expectedObjKind: params.objKind,
+      expectedEpoch: params.epoch,
+      expectedCid: params.expectedCid,
+      maxPlaintextBytes: params.maxPlaintextBytes,
+    });
+    return {
+      plaintext: opened.plaintext,
+      cid: opened.cid,
+      opHash: opened.opHash,
+      epoch: opened.header.epoch,
+    };
+  }
+
   /** Flushes underlying store durability checkpoint (e.g. `wormdb_checkpoint_sync`). */
   async checkpoint(): Promise<void> {
     await this.serializeWrite(() => this.store.checkpoint());
@@ -5884,6 +6433,8 @@ export class VfsRoomEngine {
     await this.serializeWrite(async () => {
       await this.editCoalescer.close();
       this.changeListeners.clear();
+      this.canvasCutoffProvider = undefined;
+      this.canvasCutoffReconciler = undefined;
       await this.store.close();
     });
   }

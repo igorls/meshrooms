@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
 import {
   DECISION_WINDOW_MS,
   MESSAGE_WINDOW_MS,
@@ -23,12 +23,29 @@ export interface AttentionMessageItem {
   readonly memberId: string;
   readonly how: 'mention' | 'reply' | 'needs-human';
   readonly threadId?: string;
+  readonly at?: number;
 }
+
+export interface AttentionRoleVacantItem {
+  readonly role: 'curator';
+  readonly mode?: 'auto' | 'manual';
+  readonly pinnedMemberId?: string;
+  readonly epoch: number;
+  readonly sinceAt: number;
+}
+
+export const roleVacantMark = (
+  role: string,
+  epoch: number,
+  mode: 'auto' | 'manual' = 'auto',
+  pinnedMemberId = ''
+): string => `role-vacant:${role}:${mode}:${pinnedMemberId}:${String(epoch)}`;
 
 export interface AttentionState {
   readonly messages: readonly AttentionMessageItem[];
   readonly decisions: readonly Decision[];
   readonly tasks: readonly Task[];
+  readonly roles?: readonly AttentionRoleVacantItem[];
 }
 
 @Injectable()
@@ -46,6 +63,7 @@ export class AttentionStore {
   private readonly _seen = signal<ReadonlySet<string>>(
     this.roomId ? this.prefs.loadAttentionSeen(this.roomId) : new Set()
   );
+  private readonly _persistedCuratorEpoch = signal<number>(this.readCuratorEpoch(this.roomId));
 
   readonly candidates = this._candidates.asReadonly();
   readonly seen = this._seen.asReadonly();
@@ -61,6 +79,7 @@ export class AttentionStore {
     const messages: AttentionMessageItem[] = [];
     const decisions: Decision[] = [];
     const tasks: Task[] = [];
+    const roles: AttentionRoleVacantItem[] = [];
 
     for (const item of items) {
       if (item.kind === 'message') {
@@ -69,6 +88,7 @@ export class AttentionStore {
             id: item.id,
             memberId: item.memberId,
             how: item.how,
+            at: item.at,
             ...(item.threadId ? { threadId: item.threadId } : {}),
           });
         }
@@ -84,7 +104,7 @@ export class AttentionStore {
         ) {
           decisions.push(d);
         }
-      } else {
+      } else if (item.kind === 'task') {
         const t = item.task;
         if (
           memberId &&
@@ -100,18 +120,30 @@ export class AttentionStore {
             tasks.push(t);
           }
         }
+      } else {
+        const effectiveEpoch = Math.max(item.epoch, this._persistedCuratorEpoch());
+        const mark = roleVacantMark(item.role, effectiveEpoch, item.mode, item.pinnedMemberId ?? '');
+        if (!seen.has(mark)) {
+          roles.push({
+            role: item.role,
+            mode: item.mode,
+            ...(item.pinnedMemberId ? { pinnedMemberId: item.pinnedMemberId } : {}),
+            epoch: effectiveEpoch,
+            sinceAt: item.sinceAt,
+          });
+        }
       }
     }
 
     decisions.sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || a.createdAt - b.createdAt);
     tasks.sort((a, b) => Date.parse(handedInOf(a).at) - Date.parse(handedInOf(b).at));
 
-    return { messages, decisions, tasks };
+    return { messages, decisions, tasks, roles };
   });
 
   readonly count = computed(() => {
     const a = this.attention();
-    return a.messages.length + a.decisions.length + a.tasks.length;
+    return a.messages.length + a.decisions.length + a.tasks.length + (a.roles?.length ?? 0);
   });
 
   constructor() {
@@ -120,12 +152,35 @@ export class AttentionStore {
         applyEvents: events => { this.applyEvents(events); },
       })
     );
+    effect(() => {
+      const leases = this.roomStore.roleLeases();
+      const curator = leases.find(l => l.role === 'curator');
+      if (curator) {
+        this.recordCuratorEpoch(curator.epoch);
+      }
+    });
   }
 
   setRoomId(roomId: string): void {
     if (this.roomId === roomId) return;
     this.roomId = roomId;
     this._seen.set(this.prefs.loadAttentionSeen(roomId));
+    this._persistedCuratorEpoch.set(this.readCuratorEpoch(roomId));
+  }
+
+  private readCuratorEpoch(roomId: string): number {
+    if (!roomId) return 0;
+    const stored = this.prefs.readLocalPref(`curator-epoch:${roomId}`);
+    return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0 ? stored : 0;
+  }
+
+  private recordCuratorEpoch(epoch: number): void {
+    if (epoch > this._persistedCuratorEpoch()) {
+      this._persistedCuratorEpoch.set(epoch);
+      if (this.roomId) {
+        this.prefs.writeLocalPref(`curator-epoch:${this.roomId}`, epoch);
+      }
+    }
   }
 
   applyEvents(events: readonly DataEvent[]): void {
@@ -139,6 +194,11 @@ export class AttentionStore {
   apply(rev: number, items: readonly AttentionCandidate[]): void {
     if (rev <= this.rev) return;
     this.rev = rev;
+    for (const item of items) {
+      if (item.kind === 'role-vacant') {
+        this.recordCuratorEpoch(item.epoch);
+      }
+    }
     this._candidates.set(items);
   }
 
@@ -154,6 +214,7 @@ export class AttentionStore {
       ...a.messages.map(m => messageMark(m.id)),
       ...a.decisions.map(decisionMark),
       ...a.tasks.map(taskMark),
+      ...(a.roles ?? []).map(r => roleVacantMark(r.role, r.epoch, r.mode, r.pinnedMemberId ?? '')),
     ]);
   }
 }

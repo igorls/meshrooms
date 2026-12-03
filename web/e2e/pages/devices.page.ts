@@ -14,9 +14,6 @@ export class DevicesPageObject {
   readonly sessionPane: Locator;
   readonly promptTextarea: Locator;
   readonly sendPromptButton: Locator;
-  readonly localSection: Locator;
-  readonly localHarnessCombobox: Locator;
-  readonly agentAppCards: Locator;
 
   constructor(private readonly page: Page) {
     this.main = page.locator('mr-devices-page');
@@ -32,9 +29,6 @@ export class DevicesPageObject {
     this.sessionPane = this.main.locator('mr-session-pane');
     this.promptTextarea = this.sessionPane.locator('textarea');
     this.sendPromptButton = this.sessionPane.getByRole('button', { name: /^(Send prompt|Enviar comando)$/ });
-    this.localSection = this.main.locator('.mr-devices-page__local');
-    this.localHarnessCombobox = this.localSection.getByRole('combobox', { name: /^(Local harness|Harness local)$/ });
-    this.agentAppCards = this.localSection.locator('mr-agent-app-card');
   }
 
   async goto(origin: string, query?: { machine?: string; session?: string }): Promise<void> {
@@ -53,11 +47,6 @@ export class DevicesPageObject {
 
   async selectFilter(optionName: string): Promise<void> {
     await this.filterCombobox.click();
-    await this.page.getByRole('option', { name: optionName }).click();
-  }
-
-  async selectLocalHarness(optionName: string): Promise<void> {
-    await this.localHarnessCombobox.click();
     await this.page.getByRole('option', { name: optionName }).click();
   }
 

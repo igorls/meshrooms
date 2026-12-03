@@ -18,6 +18,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { importEncPrivateJwk, type SignFn } from '../src/browser/relay-crypto.ts';
 import {
+  CanvasError,
+  CanvasRoomEngine,
+  createCanvasEngineFromVfs,
+  type CanvasColorPreset,
+  type CanvasHandPacket,
+  type CanvasObjectType,
+  type CanvasRecordPacket,
+  type CanvasShapeKind,
+  type CanvasTextSize,
+} from '../src/browser/canvas/index.ts';
+import {
   VFS_KEY_PREFIX,
   VFS_MAX_RECEIPTS_PER_ACTOR,
   VfsError,
@@ -50,6 +61,7 @@ import {
 } from '../src/browser/vfs/store.ts';
 import type { VfsRecordPacket } from '../src/browser/vfs/wire.ts';
 import { defaultOptions } from './daemon.ts';
+import { DEFAULT_CANVAS_ENABLED, parseCanvasEnv, readVfsConfig } from './vfs-config.ts';
 import { BunFileVfsStore } from './persistence/vfs-bunfile.ts';
 import { WormDbFfiVfsStore } from './persistence/vfs-wormdb.ts';
 import {
@@ -62,6 +74,8 @@ import {
   VFS_RPC_MAX_HISTORY_LIMIT,
   VFS_RPC_MAX_READ_LIMIT,
   VFS_RPC_UUID_RE,
+  canvasDisabledReply,
+  isCanvasRpcOp,
   parseVfsOutboxItem,
   type VfsChangesReplyData,
   type VfsDeleteReplyData,
@@ -121,6 +135,14 @@ export type OpenBridgeVfsRuntimeOptions = {
   log?: (message: string) => void;
   /** Debounce window (ms) for coalescing sealed change-feed KV writes (default 250 ms; flushed in close() and cursor reads). */
   changeFeedDebounceMs?: number;
+  /** Enables Multiplayer Canvas (ON by default when Room VFS & signing key are present; disable via `canvasEnabled: false` or `MESHROOMS_CANVAS=0`). */
+  canvasEnabled?: boolean;
+  /**
+   * Optional callback returning the count of active admitted `role === 'agent'` members
+   * from the room's host-signed verified roster so `CanvasRoomEngine` divides the 50%
+   * combined agent pool cleanly across `1/N` admitted agents (PR #318 follow-up).
+   */
+  getAdmittedAgentCount?: () => number | undefined;
   now?: () => number;
 };
 
@@ -130,9 +152,9 @@ export type BridgeVfsFloorCheck =
 
 export type BridgeVfsRpcContext = {
   /**
-   * Floor authorization check for mutations (`vfs-write`, `vfs-patch`, `vfs-revert`, `vfs-delete`).
-   * Checked BEFORE invoking `VfsRoomEngine`; rejected with `403 VFS_FLOOR_BLOCKED` when false.
-   * Read-only queries (`vfs-list`, `vfs-read`, `vfs-history`, `vfs-diff`, `vfs-changes`) ignore this.
+   * Floor authorization check for mutations (`vfs-write`, `vfs-patch`, `vfs-revert`, `vfs-delete`, `canvas-*`).
+   * Checked BEFORE invoking `VfsRoomEngine` / `CanvasRoomEngine`; rejected with `403 VFS_FLOOR_BLOCKED` when false.
+   * Read-only queries ignore this.
    */
   canWrite: BridgeVfsFloorCheck;
   /** Optional refusal reason used when `canWrite` is `false` (or returns `{ allowed: false }`). */
@@ -143,12 +165,19 @@ export type BridgeVfsRpcContext = {
   actorRole?: VfsActorRole;
   /** Broadcasts outbound encrypted `VfsRecordPacket`s to WebRTC peers and E2E relay. */
   broadcast: (packets: readonly VfsRecordPacket[]) => void | Promise<void>;
+  /** Broadcasts outbound encrypted `CanvasRecordPacket`s to Canvas-capable peers (never wakes chat). */
+  broadcastCanvas?: (packets: readonly CanvasRecordPacket[]) => void | Promise<void>;
+  /** Sends a `canvas-hand` packet BEFORE signing and broadcasting a canvas call's ops (`02` §4.5). */
+  sendCanvasHand?: (hand: CanvasHandPacket) => void | Promise<void>;
+  /** True when `replyTo` references an addressing human message (unlocks 200-object agent call cap, `03` §9.4). */
+  isReplyAddressingHuman?: (replyTo: string | undefined) => boolean;
   /** Optional hook invoked after a non-replayed mutation succeeds. */
   onVfsChange?: (op: VfsMutationOp, nodeId: string) => void;
 };
 
 export type BridgeVfsRuntime = {
   readonly engine: VfsRoomEngine;
+  readonly canvasEngine?: CanvasRoomEngine;
   readonly store: VfsStore;
   readonly roomStore: VfsRoomStore;
   readonly storeKind: VfsStoreKind;
@@ -697,79 +726,84 @@ function buildBoundedUnifiedDiff(
 
 /** Deterministic SHA-256 fingerprint over the logical operation, target, and payload (F2). */
 async function computeMutationFingerprint(req: VfsMutationRpc): Promise<string> {
-  const givenKind = 'targetKind' in req ? req.targetKind : undefined;
+  if (isCanvasRpcOp(req.op)) {
+    const { createdAt: _c, expiresAt: _e, type: _t, ...rest } = req as Record<string, unknown>;
+    return sha256Hex(utf8Bytes(JSON.stringify(rest)));
+  }
+  const vfsReq = req as Exclude<VfsMutationRpc, { op: `canvas-${string}` }>;
+  const givenKind = 'targetKind' in vfsReq ? vfsReq.targetKind : undefined;
   const targetKind = givenKind ?? 'path';
-  let normalizedTarget = req.nodeIdOrPath;
-  if (targetKind === 'nodeId' || (givenKind === undefined && VFS_RPC_UUID_RE.test(req.nodeIdOrPath.toLowerCase()))) {
-    normalizedTarget = req.nodeIdOrPath.toLowerCase();
+  let normalizedTarget = vfsReq.nodeIdOrPath;
+  if (targetKind === 'nodeId' || (givenKind === undefined && VFS_RPC_UUID_RE.test(vfsReq.nodeIdOrPath.toLowerCase()))) {
+    normalizedTarget = vfsReq.nodeIdOrPath.toLowerCase();
   } else {
     try {
-      normalizedTarget = foldVfsPath(normalizeVfsPath(req.nodeIdOrPath));
+      normalizedTarget = foldVfsPath(normalizeVfsPath(vfsReq.nodeIdOrPath));
     } catch {
-      normalizedTarget = req.nodeIdOrPath;
+      normalizedTarget = vfsReq.nodeIdOrPath;
     }
   }
 
   let payload: Record<string, unknown>;
-  switch (req.op) {
+  switch (vfsReq.op) {
     case 'vfs-write':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        baseRev: req.baseRev ?? null,
-        createOnly: req.createOnly === true,
-        contentSha256: await sha256Hex(utf8Bytes(req.content)),
-        summary: req.summary ?? null,
+        baseRev: vfsReq.baseRev ?? null,
+        createOnly: vfsReq.createOnly === true,
+        contentSha256: await sha256Hex(utf8Bytes(vfsReq.content)),
+        summary: vfsReq.summary ?? null,
       };
       break;
     case 'vfs-patch':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        baseRev: req.baseRev,
-        edits: req.edits,
-        summary: req.summary ?? null,
+        baseRev: vfsReq.baseRev,
+        edits: vfsReq.edits,
+        summary: vfsReq.summary ?? null,
       };
       break;
     case 'vfs-revert':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        toRev: req.toRev,
-        baseRev: req.baseRev,
-        summary: req.summary ?? null,
+        toRev: vfsReq.toRev,
+        baseRev: vfsReq.baseRev,
+        summary: vfsReq.summary ?? null,
       };
       break;
     case 'vfs-delete':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        baseRev: req.baseRev,
-        summary: req.summary ?? null,
+        baseRev: vfsReq.baseRev,
+        summary: vfsReq.summary ?? null,
       };
       break;
     case 'vfs-upsert':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        baseRev: req.baseRev ?? null,
-        createOnly: req.createOnly === true,
-        contentSha256: await sha256Hex(utf8Bytes(req.content)),
-        summary: req.summary ?? null,
+        baseRev: vfsReq.baseRev ?? null,
+        createOnly: vfsReq.createOnly === true,
+        contentSha256: await sha256Hex(utf8Bytes(vfsReq.content)),
+        summary: vfsReq.summary ?? null,
       };
       break;
     case 'vfs-remove':
     case 'vfs-restore':
       payload = {
-        op: req.op,
+        op: vfsReq.op,
         targetKind,
         target: normalizedTarget,
-        summary: req.summary ?? null,
+        summary: vfsReq.summary ?? null,
       };
       break;
   }
@@ -922,6 +956,18 @@ export function mapVfsRpcError(
     };
   }
 
+  if (err instanceof CanvasError) {
+    return {
+      ok: false,
+      id,
+      ...(op ? { op } : {}),
+      status: err.status,
+      code: err.code,
+      error: err.message,
+      ...(err.details ? { details: err.details } : {}),
+    };
+  }
+
   return {
     ok: false,
     id,
@@ -976,6 +1022,49 @@ export async function openBridgeVfsRuntime(
     await roomStore.close().catch(() => {});
     await store.close().catch(() => {});
     throw err;
+  }
+
+  let canvasEngine: CanvasRoomEngine | undefined;
+  const resolveDefaultCanvas = () => {
+    const envVal = parseCanvasEnv(process.env, options.log);
+    if (envVal !== undefined) return envVal;
+    const roomCfg = readVfsConfig(options.roomDir);
+    if (roomCfg?.canvasEnabled !== undefined) return roomCfg.canvasEnabled;
+    const homeDir = options.roomDir ? path.resolve(options.roomDir, '..', '..') : undefined;
+    const homeCfg = readVfsConfig(homeDir);
+    if (homeCfg?.canvasEnabled !== undefined) return homeCfg.canvasEnabled;
+    return DEFAULT_CANVAS_ENABLED;
+  };
+  const openCanvas = options.canvasEnabled !== undefined
+    ? options.canvasEnabled
+    : (resolveDefaultCanvas() && Boolean(options.sign || signKey));
+  if (openCanvas) {
+    const canvasSignFn: SignFn = options.sign
+      ?? (async (value: unknown) => {
+        if (!signKey) throw new VfsError('VFS_INVALID_KEY', 'Canvas requires sign or selfSignKey.');
+        const priv = isCryptoKeyPair(signKey) ? signKey.privateKey : signKey;
+        const { canonicalJson, bytesToBase64 } = await import('../src/browser/relay-crypto.ts');
+        const sig = await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          priv,
+          utf8Bytes(canonicalJson(value)),
+        );
+        return bytesToBase64(new Uint8Array(sig));
+      });
+    try {
+      canvasEngine = await createCanvasEngineFromVfs({
+        vfsEngine: engine,
+        store: roomStore,
+        sign: canvasSignFn,
+        deviceSealKey,
+        ...(options.getAdmittedAgentCount ? { getAdmittedAgentCount: options.getAdmittedAgentCount } : {}),
+        now: nowFn,
+      });
+    } catch (err) {
+      await engine.close().catch(() => {});
+      await store.close().catch(() => {});
+      throw err;
+    }
   }
 
   const sealDeviceRecord = async (kvKey: string, payload: unknown): Promise<Uint8Array<ArrayBuffer>> => {
@@ -1237,11 +1326,15 @@ export async function openBridgeVfsRuntime(
                 || foldedRaw.startsWith(dirBound);
             });
           }
+          const activeEpoch = engine.keyring.activeEpoch;
+          const highestObservedEpoch = engine.highestObservedEpoch;
           const data: VfsListReplyData = {
             roomId: options.roomId,
             vfsCursor: persistentCursor,
             docs,
-            activeEpoch: engine.keyring.activeEpoch,
+            activeEpoch,
+            epochState: engine.epochState,
+            ...(highestObservedEpoch > activeEpoch ? { highestObservedEpoch } : {}),
           };
           return { ok: true, id: req.id, op: req.op, status: 200, data };
         }
@@ -1785,6 +1878,220 @@ export async function openBridgeVfsRuntime(
           }
           return { ok: true, id: req.id, op: req.op, status: 200, data };
         }
+
+        // --- Multiplayer Canvas RPC operations (gated behind MESHROOMS_CANVAS=1) ---
+        case 'canvas-list': {
+          if (!canvasEngine) return canvasDisabledReply(req.id, req.op);
+          const page = canvasEngine.listCanvasesPage({
+            includeArchived: req.includeArchived,
+            limit: req.limit,
+            cursor: req.cursor,
+          });
+          return {
+            ok: true,
+            id: req.id,
+            op: req.op,
+            status: 200,
+            data: {
+              roomId: options.roomId,
+              untrusted: true,
+              canvases: page.canvases,
+              total: page.total,
+              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            },
+          };
+        }
+
+        case 'canvas-read': {
+          if (!canvasEngine) return canvasDisabledReply(req.id, req.op);
+          if (ctx.sendCanvasHand) {
+            await Promise.resolve(ctx.sendCanvasHand({
+              kind: 'canvas-hand',
+              roomId: options.roomId,
+              at: nowFn(),
+              canvasId: req.canvasId,
+              gesture: req.id,
+              intent: 'reading',
+              ...(req.frameId ? { focus: [req.frameId] } : {}),
+            })).catch(() => {});
+          }
+          const data = await canvasEngine.readCanvas({
+            canvasId: req.canvasId,
+            frameId: req.frameId,
+            nearObjectId: req.nearObjectId,
+            kind: req.kind as CanvasObjectType | undefined,
+            limit: req.limit,
+            cursor: req.cursor,
+            summary: req.summary,
+          });
+          return { ok: true, id: req.id, op: req.op, status: 200, data };
+        }
+
+        case 'canvas-history': {
+          if (!canvasEngine) return canvasDisabledReply(req.id, req.op);
+          const entries = await canvasEngine.history({
+            canvasId: req.canvasId,
+            limit: req.limit,
+            before: req.before,
+          });
+          return {
+            ok: true,
+            id: req.id,
+            op: req.op,
+            status: 200,
+            data: { roomId: options.roomId, canvasId: req.canvasId, untrusted: true, entries },
+          };
+        }
+
+        case 'canvas-create':
+        case 'canvas-add':
+        case 'canvas-update':
+        case 'canvas-connect':
+        case 'canvas-group':
+        case 'canvas-layout':
+        case 'canvas-annotate':
+        case 'canvas-delete': {
+          if (!canvasEngine) return canvasDisabledReply(req.id, req.op);
+          const addressedByHuman = ctx.isReplyAddressingHuman?.(req.replyTo) ?? false;
+
+          let result;
+          switch (req.op) {
+            case 'canvas-create':
+              result = await canvasEngine.createCanvas({
+                canvasId: req.canvasId,
+                title: req.title,
+                requestId: req.id,
+              });
+              break;
+            case 'canvas-add':
+              result = await canvasEngine.addObject({
+                canvasId: req.canvasId,
+                kind: req.kind as CanvasObjectType,
+                text: req.text,
+                title: req.title,
+                ref: req.ref,
+                shape: req.shape as CanvasShapeKind | undefined,
+                color: req.color as CanvasColorPreset | undefined,
+                textSize: req.textSize as CanvasTextSize | undefined,
+                inFrame: req.inFrame,
+                near: req.near,
+                side: req.side,
+                at: req.at,
+                w: req.w,
+                h: req.h,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-update':
+              result = await canvasEngine.updateObject({
+                canvasId: req.canvasId,
+                objectId: req.objectId,
+                baseRev: req.baseRev,
+                text: req.text,
+                title: req.title,
+                color: req.color as CanvasColorPreset | undefined,
+                textSize: req.textSize as CanvasTextSize | undefined,
+                moveTo: req.moveTo,
+                at: req.at,
+                w: req.w,
+                h: req.h,
+                locked: req.locked,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-connect':
+              result = await canvasEngine.connectObjects({
+                canvasId: req.canvasId,
+                fromId: req.fromId,
+                toId: req.toId,
+                label: req.label,
+                route: req.route,
+                heads: req.heads,
+                color: req.color as CanvasColorPreset | undefined,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-group':
+              result = await canvasEngine.groupObjects({
+                canvasId: req.canvasId,
+                objectIds: req.objectIds,
+                frameTitle: req.frameTitle,
+                asGroup: req.asGroup,
+                color: req.color as CanvasColorPreset | undefined,
+                addressedByHuman,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-layout':
+              result = await canvasEngine.layoutObjects({
+                canvasId: req.canvasId,
+                frameId: req.frameId,
+                objectIds: req.objectIds,
+                algorithm: req.algorithm,
+                direction: req.direction,
+                addressedByHuman,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-annotate':
+              result = await canvasEngine.annotateObject({
+                canvasId: req.canvasId,
+                objectId: req.objectId,
+                text: req.text,
+                color: req.color as CanvasColorPreset | undefined,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+            case 'canvas-delete':
+              result = await canvasEngine.deleteObjects({
+                canvasId: req.canvasId,
+                objectIds: req.objectIds,
+                requestId: req.id,
+                dryRun: req.dryRun,
+              });
+              break;
+          }
+
+          // Emit `canvas-hand` AFTER engine validation succeeds and BEFORE broadcasting the call's ops (`02` §4.5, N4).
+          if (!result.dryRun && result.outbound.length > 0 && ctx.sendCanvasHand) {
+            const intent =
+              req.op === 'canvas-add' || req.op === 'canvas-annotate' ? 'placing'
+                : req.op === 'canvas-connect' ? 'connecting'
+                : req.op === 'canvas-layout' || req.op === 'canvas-group' ? 'arranging'
+                : 'editing';
+            const focus =
+              req.op === 'canvas-update' || req.op === 'canvas-annotate' ? [req.objectId]
+                : req.op === 'canvas-connect' ? [req.fromId, req.toId]
+                : req.op === 'canvas-group' || req.op === 'canvas-delete' ? req.objectIds.slice(0, 8)
+                : req.op === 'canvas-layout' && req.frameId ? [req.frameId]
+                : result.createdIds.length > 0 ? result.createdIds.slice(0, 8)
+                : undefined;
+            await Promise.resolve(ctx.sendCanvasHand({
+              kind: 'canvas-hand',
+              roomId: options.roomId,
+              at: nowFn(),
+              canvasId: result.canvasId,
+              gesture: req.id,
+              intent,
+              ...(focus ? { focus } : {}),
+            })).catch(() => {});
+          }
+
+          if (result.outbound.length > 0 && ctx.broadcastCanvas) {
+            await ctx.broadcastCanvas(result.outbound);
+          }
+          const { outbound: _out, commit: _commit, ...data } = result;
+          if (!result.dryRun && mutationFingerprint) {
+            await saveRuntimeReceipt(actorMemberId, req.id, req.op, mutationFingerprint, data);
+          }
+          return { ok: true, id: req.id, op: req.op, status: 200, data };
+        }
       }
     } catch (err) {
       return mapVfsRpcError(req.id, req.op, err);
@@ -1805,6 +2112,7 @@ export async function openBridgeVfsRuntime(
 
   return {
     engine,
+    ...(canvasEngine ? { canvasEngine } : {}),
     store,
     roomStore,
     storeKind,

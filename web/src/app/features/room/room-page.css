@@ -47,12 +47,13 @@
 }
 
 .mr-room-workspace__conversation {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-block-size: 0;
   min-inline-size: 0;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .mr-room-workspace.is-panel-covering > .mr-room-workspace__conversation {
@@ -68,7 +69,7 @@
 /* Below the side-by-side width every panel covers the conversation the same way and takes all of its room, however
    narrow its content. Room details, a floating sheet on its own, joins the page's flow here like the others. */
 .mr-room-workspace.is-panel-covering
-  > :is(mr-documents-panel, mr-decision-list, mr-side-pane, .mr-room-workspace__panel-slot):not(
+  > :is(mr-documents-panel, mr-canvas-panel, mr-decision-list, mr-side-pane, .mr-room-workspace__panel-slot):not(
     [hidden],
     :has(> aside[hidden])
   ) {
@@ -88,7 +89,7 @@
    person set with the handle, within the board's bounds. Switching between them leaves the conversation where it is. */
 @media (min-width: 1151px) {
   .mr-room-workspace
-    > :is(mr-task-board, mr-decision-list, mr-documents-panel, mr-side-pane, .mr-room-workspace__panel-slot):not(
+    > :is(mr-task-board, mr-decision-list, mr-documents-panel, mr-canvas-panel, mr-side-pane, .mr-room-workspace__panel-slot):not(
       [hidden],
       :has(> aside[hidden])
     ) {
@@ -96,6 +97,15 @@
     inline-size: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px)));
     --panel-width: 100%;
     --details-width: 100%;
+  }
+
+  .mr-room-workspace:has(> mr-canvas-panel.is-maximized) > .mr-room-workspace__conversation {
+    display: none;
+  }
+
+  .mr-room-workspace > mr-canvas-panel.is-maximized:not([hidden], :has(> aside[hidden])) {
+    flex: 1 1 auto;
+    inline-size: auto;
   }
 }
 

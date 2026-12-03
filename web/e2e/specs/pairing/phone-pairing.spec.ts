@@ -30,6 +30,8 @@ test.describe('Phone pairing QR, typed code & landing @F31 @F32 @mobile', () => 
       expect(offerCode.replace('-', '')).toHaveLength(10);
 
       const mobile = await people.create('Phone');
+      // Connecting a phone with a code is offered on a phone: a touch screen, or a window as narrow as one.
+      await mobile.page.setViewportSize({ width: 390, height: 844 });
       await mobile.page.goto(`${coordinator.origin}/rooms`);
       await new PhonePairingPageObject(mobile.page).codeEntryRoot().locator('summary').click();
       await new PhonePairingPageObject(mobile.page).submitTypedCode(offerCode);

@@ -8,6 +8,7 @@ import { MenuEntry } from '../../../ui/menu/menu-entry';
 import { MenuOpener } from '../../../ui/menu/menu-opener';
 import { MenuPanel } from '../../../ui/menu/menu-panel';
 import { Popover } from '../../../ui/popover/popover';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type RoomMenuAction =
   | 'find'
@@ -17,6 +18,7 @@ export type RoomMenuAction =
   | 'decisions'
   | 'tasks'
   | 'documents'
+  | 'canvas'
   | 'details'
   | 'mesh'
   | 'desktop'
@@ -24,7 +26,7 @@ export type RoomMenuAction =
 
 @Component({
   selector: 'mr-room-actions-menu',
-  imports: [Popover, Button, Icon, MenuOpener, MenuPanel, MenuEntry],
+  imports: [Popover, Button, Icon, MenuOpener, MenuPanel, MenuEntry, Tooltip],
   templateUrl: './room-actions-menu.html',
   styleUrl: './room-actions-menu.css',
 })
@@ -51,6 +53,8 @@ export class RoomActionsMenu {
   /** Whether the room's shared documents are offered here (the data plane runs them). */
   readonly documentsAvailable = input<boolean>(false);
   readonly documentsOpen = input<boolean>(false);
+  readonly canvasAvailable = input<boolean>(false);
+  readonly canvasOpen = input<boolean>(false);
   readonly detailsOpen = input<boolean>(false);
 
   readonly actionPicked = output<RoomMenuAction>();
@@ -73,6 +77,7 @@ export class RoomActionsMenu {
       action === 'decisions' ||
       action === 'tasks' ||
       action === 'documents' ||
+      action === 'canvas' ||
       action === 'details' ||
       action === 'mesh' ||
       action === 'desktop' ||

@@ -1,17 +1,23 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { MAX_TIME, issueLabel } from '@domain/browser/board';
-import type { TaskEventSummary, ThreadSummaryView } from '../../../data-plane/protocol.model';
+import type { BrowserMember } from '@domain/browser/protocol';
+import type { TaskEventSummary, ThreadSummaryView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
+import { Button } from '../../../ui/button/button';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicStore } from '../../../state/room/topic-store';
 import { TopicBadge } from '../topics/topics';
 import { ThreadPill } from './thread-pill';
 
-type TaskLineInput = TaskEventSummary & { readonly threadSummary?: ThreadSummaryView; readonly topicTag?: string };
+type TaskLineInput = TaskEventSummary & {
+  readonly threadSummary?: ThreadSummaryView;
+  readonly topicTag?: string;
+  readonly topicCurated?: TopicCuratedView;
+};
 
 @Component({
   selector: 'mr-task-line',
-  imports: [ThreadPill, TimeAgo, TopicBadge],
+  imports: [Button, ThreadPill, TimeAgo, TopicBadge],
   templateUrl: './task-line.html',
   styleUrl: './task-line.css',
 })
@@ -28,9 +34,52 @@ export class TaskLineRow {
 
   readonly row = input.required<TaskLineInput>();
   readonly viewerId = input<string | undefined>(undefined);
+  readonly members = input<readonly BrowserMember[]>([]);
+  readonly admitted = input<boolean>(true);
+  readonly busy = input<boolean>(false);
+  readonly undoPending = input<boolean>(false);
 
   readonly openTask = output<string>();
   readonly openThread = output<string>();
+  readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
+
+  protected readonly viewerIsHuman = computed(() => {
+    const vId = this.viewerId();
+    if (!vId) return false;
+    const viewer = this.members().find(m => m.id === vId);
+    return viewer ? (viewer.role ?? 'human') === 'human' : false;
+  });
+
+  protected readonly canUndoTopic = computed(() =>
+    Boolean(this.row().topicCurated && this.admitted() && this.viewerIsHuman())
+  );
+
+  protected readonly undoTopicTitle = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    if (curated?.scope === 'merge') {
+      return curated.byName
+        ? this.copy.format(rows.topicUndoMergeTitle, { curator: curated.byName })
+        : rows.topicUndoMergeTitleFallback;
+    }
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoTitle, { curator: curated.byName })
+      : rows.topicUndoTitleFallback;
+  });
+
+  protected readonly undoTopicAria = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoAria, { curator: curated.byName })
+      : rows.topicUndoAriaFallback;
+  });
+
+  protected onUndoTopic(): void {
+    if (this.busy() || this.undoPending()) return;
+    const curated = this.row().topicCurated;
+    if (curated) this.undoTopic.emit({ scope: curated.scope, key: curated.key });
+  }
 
   protected readonly clampedAt = computed(() => Math.min(this.row().at, MAX_TIME));
 

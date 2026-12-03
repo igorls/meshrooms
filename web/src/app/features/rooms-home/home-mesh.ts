@@ -13,6 +13,9 @@ export interface MeshRoomRef {
 /** What the map says besides the rooms: reading them, or unable to reach them. */
 export type HomeMeshState = 'idle' | 'busy' | 'lost';
 
+/** The gate on the way to the room being created: the beta invite, asked for or turned down. */
+export type HomeMeshGate = 'none' | 'shut' | 'refused';
+
 interface Slot {
   /** Degrees from the hub, clockwise from pointing right. */
   readonly angle: number;
@@ -75,7 +78,8 @@ function place(slot: Slot): { x: number; y: number } {
  * The person's rooms as a small map: they are the round seat, each room a rounded square in its rail tone, linked to them.
  * A room with unread messages sends a signal along its link, a room that needs them rings in amber, and the room under the
  * pointer in the list lights up. While a room is being created its seat waits, dashed, and takes the letters of the name
- * as they are typed. A room's seat opens the room on a click. The list below says every fact in words and holds the same
+ * as they are typed and the colour the room will keep; a gate stands on its link while the invite is asked for, and the
+ * link goes solid and carries a signal while the room is made. A room's seat opens the room on a click. The list below says every fact in words and holds the same
  * links for the keyboard and for assistive tech, so the map is hidden from both.
  */
 @Component({
@@ -99,6 +103,11 @@ export class HomeMesh {
   /** Whether a room is being created: its seat is drawn while there is a free place for it. */
   readonly seat = input<boolean>(false);
   readonly seatTitle = input<string>('');
+  /** The rail tone the room will keep, which its seat takes once it has a name. */
+  readonly seatTone = input<number | null>(null);
+  readonly gate = input<HomeMeshGate>('none');
+  /** The room is being made: its link goes solid and carries a signal out to the seat. */
+  readonly creating = input<boolean>(false);
   readonly state = input<HomeMeshState>('idle');
 
   protected readonly hub = HUB;
@@ -160,7 +169,7 @@ export class HomeMesh {
         key: 'seat',
         kind: 'seat',
         text: title ? roomMonogram(title) : '',
-        tone: null,
+        tone: title ? this.seatTone() : null,
         ...place(slot),
         angle: slot.angle,
         reach: slot.reach,

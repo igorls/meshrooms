@@ -1,0 +1,23 @@
+@for (item of renderedOptions(); track item.option.id) {
+  <li
+    ngOption
+    class="mr-popover-option mr-task-mention-list__item"
+    [class.is-active]="item.active"
+    [id]="item.id"
+    [value]="item.option.id"
+    [label]="item.option.title"
+    [attr.aria-selected]="item.active"
+    (mousedown)="onPick($event, item.option)"
+  >
+    <span
+      class="mr-task-mention-list__stage"
+      [attr.data-stage]="item.option.status"
+    >
+      {{ item.option.statusLabel }}
+    </span>
+    <strong class="mr-task-mention-list__title mr-truncate" dir="auto">
+      {{ item.option.title }}
+    </strong>
+    <code class="mr-task-mention-list__id mr-muted">{{ item.option.shortId }}</code>
+  </li>
+}

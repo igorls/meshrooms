@@ -13,6 +13,7 @@ import {
 const P = 'meshrooms' + ':';
 
 export const CONTROL_DB_NAME = 'meshrooms-control-v1';
+export const CANVAS_LOCAL_DB_NAME = 'meshrooms-canvas-local-v1';
 
 export const STORAGE_KEYS = {
   locale: LOCALE_KEY,
@@ -28,6 +29,7 @@ export const STORAGE_KEYS = {
   timelineZoom: TIMELINE_ZOOM_KEY,
   announced: ANNOUNCED_KEY,
   localSession: `${P}local-session`,
+  accountPending: `${P}account-pending`,
 } as const;
 
 export const STORAGE_PREFIXES = {

@@ -1,9 +1,7 @@
 {
   "page": {
-    "eyebrow": "Controle remoto",
     "title": "Dispositivos",
     "subtitle": "Conecte seus navegadores e máquinas para enviar comandos a qualquer sessão de agente em um só lugar.",
-    "localSubtitle": "Gerencie integrações de agentes locais, veja sessões recentes e revise entregas no desktop neste computador.",
     "enrolButton": "Controlar uma máquina",
     "refreshButton": "Atualizar",
     "filterLabel": "Filtrar máquinas",
@@ -19,7 +17,7 @@
   },
   "offers": {
     "title": "Máquinas aguardando controle",
-    "subtitle": "Estas máquinas pareadas estão online e oferecendo controle remoto.",
+    "subtitle": "Esta máquina está online e oferecendo controle remoto.",
     "controlAction": "Controlar esta máquina",
     "deviceIdLabel": "ID da máquina"
   },
@@ -31,6 +29,27 @@
       "many": "{n} máquinas vinculadas",
       "other": "{n} máquinas vinculadas"
     },
+    "state": {
+      "ready": "Pronta",
+      "checking": "Verificando…"
+    },
+    "openMachine": "Abrir",
+    "finishSetup": "Concluir configuração",
+    "backToList": "Todas as máquinas",
+    "details": "Detalhes",
+    "platformLabel": "Sistema",
+    "setup": {
+      "title": "Conclua a configuração de {name}",
+      "linked": "Vinculada a este navegador",
+      "online": "Coloque-a online",
+      "approve": "Aprove este navegador",
+      "remote": "Ative o controle remoto"
+    },
+    "firstRun": {
+      "open": "Abra o aplicativo Meshrooms no computador que deseja controlar.",
+      "link": "Crie um link de controle aqui e abra-o naquele computador.",
+      "compare": "Compare as cinco palavras nas duas telas e confirme."
+    },
     "emptyTitle": "Nenhuma máquina vinculada ainda",
     "emptyBody": "Vincule uma máquina com o aplicativo Meshrooms para ver seus harnesses e enviar comandos remotamente às suas sessões.",
     "emptyFilteredTitle": "Nenhuma máquina corresponde ao filtro",
@@ -40,7 +59,6 @@
     "lastSeenPrefix": "Visto por último",
     "trusted": "Confiável",
     "untrusted": "Aprovação necessária na máquina",
-    "policyOn": "Controle remoto ativado",
     "policyOff": "Controle remoto desativado",
     "refreshMachine": "Atualizar máquina",
     "revokeMachine": "Revogar acesso",
@@ -48,7 +66,6 @@
     "revokeConfirmMessage": "Este navegador desvinculará {name} e removerá as chaves salvas. Você poderá vinculá-la novamente depois.",
     "revokeConfirmAction": "Revogar",
     "harnessLabel": "Harness",
-    "harnessPlaceholder": "Escolha um harness",
     "harnessDetected": "Detectado",
     "harnessMissing": "Não detectado",
     "harnessAllowed": "Permitido remotamente",
@@ -128,8 +145,7 @@
     "cancelEnrolmentButton": "Cancelar vínculo"
   },
   "localMachine": {
-    "eyebrow": "Neste computador",
-    "title": "Harnesses e sessões locais",
+    "title": "Aplicativos de agente",
     "subtitle": "As preferências de aplicativos valem para novos vínculos de sala; vínculos existentes mantêm o modo gravado.",
     "checkAppsButton": "Verificar aplicativos",
     "checkingAppsButton": "Verificando…",

@@ -71,6 +71,11 @@
   color: var(--color-text-subtle);
 }
 
+.mr-task-card__topic {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
 .mr-task-card__working {
   display: inline-flex;
   align-items: center;

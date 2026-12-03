@@ -10,7 +10,7 @@
           type="button"
           class="mr-conversation__find-btn"
           [attr.aria-expanded]="findOpen()"
-          [attr.title]="text().find.openTitle"
+          [mrTooltip]="text().find.openTitle"
           (click)="openFind()"
         >
           <svg mrIcon name="search" [size]="15"></svg>

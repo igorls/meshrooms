@@ -4,9 +4,11 @@ import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { BrowserLobby, LobbyError } from './lobby';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../../src/browser/artifact-frame';
 import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, type SignedCommand } from '../../src/browser/protocol';
 import { RELAY_SEND_MAX_BODY_BYTES, RELAY_STATE_MAX_BODY_BYTES, type RelayService } from './relay';
 import type { ControlService } from './control';
+import type { AccountService } from './account';
 import type { ServiceSocketData } from './sockets';
 
 const explainer = fileURLToPath(new URL('./agent-join.md', import.meta.url));
@@ -49,7 +51,7 @@ export function wideKey(key: string): string | undefined {
  * staying under the site-wide Nginx ceiling (behind the proxy, 3,600/min * 5 = 18,000/min = 300 r/s vs 400 r/s).
  */
 const WIDE_API = 5, WIDE_CREATE = 4;
-const ACTIONS = new Set(['creation-status', 'create', 'request', 'cancel', 'status', 'decide', 'link', 'pair-offer', 'pair-redeem', 'pair-cancel', 'remove', 'signal', 'agent-invite', 'agent-redeem', 'settings', 'profile', 'rename', 'repositories', 'claim', 'transfer-host', 'roster-publish', 'close']);
+const ACTIONS = new Set(['creation-status', 'create', 'request', 'cancel', 'status', 'decide', 'link', 'pair-offer', 'pair-redeem', 'pair-cancel', 'remove', 'signal', 'agent-invite', 'agent-redeem', 'settings', 'profile', 'rename', 'repositories', 'claim', 'role-opt-in', 'role-lease', 'transfer-host', 'roster-publish', 'audit-list', 'close']);
 /** Route shape for logs: room and member ids are replaced, so a log line never names a room. */
 const route = (path: string) => path.replace(/[a-f0-9-]{36}/g, ':id').slice(0, 120);
 
@@ -57,6 +59,7 @@ const route = (path: string) => path.replace(/[a-f0-9-]{36}/g, ':id').slice(0, 1
 const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Enter a valid name\./, 'invalid-name'],
   [/^"agents" is reserved/, 'reserved-name'],
+  [/^That name is reserved\./, 'reserved-name'],
   [/^Someone in this room already uses that name\./, 'name-taken'],
   [/^This request has expired or is invalid\./, 'invalid-request'],
   [/^Unexpected command action\./, 'unexpected-action'],
@@ -85,7 +88,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^The waiting room is full/, 'waiting-room-full'],
   [/^Too many requests from your network are waiting/, 'waiting-room-address-limit'],
   [/^Join this room from your existing device first\./, 'join-required'],
-  [/^Only people (?:can confirm devices|in this room can connect agents|in this room can pin repositories|can pair a new device)/, 'human-required'],
+  [/^Only people (?:can confirm devices|in this room can connect agents|in this room can pin repositories|in this room can view the audit log|can pair a new device)/, 'human-required'],
   [/^Only a person can host a room/, 'human-required'],
   [/^Too many wrong device codes\./, 'too-many-link-failures'],
   [/^(?:Link with a device code|Preview or revoke a pairing secret)/, 'invalid-link-request'],
@@ -138,6 +141,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Invalid relay session\./, 'invalid-relay-session'],
   [/^Provide between 1 and \d+ envelopes\./, 'invalid-envelope-batch'],
   [/^Invalid (?:ackCursor|after cursor|waitSeconds)\./, 'invalid-poll-params'],
+  [/^Invalid audit query parameters\./, 'invalid-audit-query'],
   [/^Wake connector is not enabled/, 'wake-disabled'],
   [/^Provide both webhook url and bearer key/, 'invalid-wake-registration'],
   [/^Sealed state must be a valid base64/, 'invalid-sealed-state'],
@@ -149,6 +153,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
 const STATUS_ERROR_CODES: Record<number, string> = {
   400: 'bad-request',
   401: 'unauthorized',
+  402: 'payment-required',
   403: 'forbidden',
   404: 'not-found',
   405: 'method-not-allowed',
@@ -172,7 +177,11 @@ export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: numb
   /** Directory of hashed assets retained from previous releases for deploy-skew fallback (`MESHROOMS_ASSET_FALLBACK_DIR`). */
   assetFallbackDir?: string;
   /** Remote control's endpoint (`/api/control/v1`, control.ts); without it the path answers 404. */
-  control?: ControlService };
+  control?: ControlService;
+  /** Signing in with the BentoKit Account (`/api/account`, account.ts); without it the paths answer 404. */
+  account?: AccountService;
+  /** Paid plans (billing.ts): health says whether they are on, and enforced. */
+  billing?: { readonly enforced: boolean } };
 /**
  * `origins`: the service's origin, then any other addresses of it (MESHROOMS_BROWSER_ALIASES). Each request is
  * answered as the origin its Host names, and a browser or bridge there must send that same Origin.
@@ -316,8 +325,9 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
       // whatever the outcome, so a refused invite counts and invite codes can't be guessed in parallel. A malformed or
       // unsigned one (400, 401) never reaches the count, so anyone at a shared address can't use up the others' creates
       // with requests that cost nothing to make; those are bounded by the request quota alone. One refused later as
-      // invalid (400), turned away by a full service (429) or failed on (5xx) gets its count back.
-      if (held && (status === 400 || status === 401 || status === 429 || status >= 500)) releaseCreate(held);
+      // invalid (400), refused by its account's plan (402: its creator may upgrade and try again at once), turned away by
+      // a full service (429) or failed on (5xx) gets its count back.
+      if (held && (status === 400 || status === 401 || status === 402 || status === 429 || status >= 500)) releaseCreate(held);
       // Status polls arrive every 1.5 s per device; only their failures are worth a line. A closed room (410) isn't a
       // failure: tabs and bridges from before its closing keep polling it until they are reloaded.
       if (action !== 'status' || (status !== 200 && status !== 410)) log({ event: 'lobby', request: requestId, action, status, ms: Math.round((performance.now() - started) * 10) / 10 });
@@ -332,7 +342,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     const requestId = crypto.randomUUID().slice(0, 8);
     const origin = served.get(request.headers.get('host') || url.host);
     if (!origin) return jsonError('Unexpected host.', 403, 'unexpected-host');
-    if (request.headers.get('origin') && request.headers.get('origin') !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
+    const requestOrigin = request.headers.get('origin');
+    if (requestOrigin !== null && requestOrigin !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
     // Nginx must overwrite this header. Direct clients can never choose their quota key.
     let address = remoteAddress;
     if (options.trustLoopbackProxy && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) {
@@ -345,6 +356,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         currentAgentVersion: CURRENT_AGENT_VERSION, protocolVersion: PROTOCOL_VERSION, minProtocolVersion: lobby.minProtocolVersion ?? MIN_PROTOCOL_VERSION,
         ...(options.relay && { relayEnabled: true }),
         ...(options.control && { controlEnabled: true }),
+        ...(options.account && { accountSignIn: true }),
+        ...(options.billing && { billing: options.billing.enforced ? 'enforced' : 'shown' }),
         ...(options.backupFresh && { backupFresh: options.backupFresh() }) };
       try { return json({ ok: lobby.healthy(), ...body }); }
       catch (error) { failure(error, 503, requestId, url.pathname); return json({ ok: false, ...body }, 503); }
@@ -356,7 +369,11 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !upgrade) {
           return jsonError('WebSocket upgrade required.', 426, 'upgrade-required');
         }
-        const upgraded = upgrade(request, options.relay.createSocketData(addressKey(address)));
+        const fetchSite = request.headers.get('sec-fetch-site');
+        if (fetchSite !== null && fetchSite !== 'same-origin') {
+          return jsonError('Unexpected origin.', 403, 'unexpected-origin');
+        }
+        const upgraded = upgrade(request, options.relay.createSocketData(addressKey(address), origin));
         if (!upgraded) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }
@@ -365,6 +382,10 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (!options.control) return jsonError('Not found.', 404, 'not-found');
         if (!chargeApi(addressKey(address))) return busy();
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !upgrade) return jsonError('WebSocket upgrade required.', 426, 'upgrade-required');
+        const fetchSite = request.headers.get('sec-fetch-site');
+        if (fetchSite !== null && fetchSite !== 'same-origin') {
+          return jsonError('Unexpected origin.', 403, 'unexpected-origin');
+        }
         if (!upgrade(request, options.control.createSocketData(addressKey(address), origin))) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }
@@ -382,6 +403,12 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         const result = await options.relay.handleHttp(url.pathname, parsed.value as SignedCommand, request.signal);
         return json(result);
       }
+      if (url.pathname === '/api/account' || url.pathname.startsWith('/api/account/')) {
+        if (!options.account) return jsonError('Not found.', 404, 'not-found');
+        if (!chargeApi(addressKey(address))) return busy();
+        const answer = await options.account.handle(request, url, origin, addressKey(address));
+        return 'location' in answer ? new Response(null, { status: 303, headers: { ...headers, Location: answer.location } }) : json(answer.body, answer.status);
+      }
       if (url.pathname.startsWith('/api/lobby')) {
         if (!chargeApi(addressKey(address))) return busy();
         if (request.method === 'GET' && /^\/api\/lobby\/rooms\/[a-f0-9-]{36}$/.test(url.pathname)) return json(lobby.publicRoom(url.pathname.split('/').at(-1)!));
@@ -398,6 +425,10 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         return await command(request, address, requestId, origin);
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError('Method not allowed.', 405, 'method-not-allowed');
+      // Dedicated sandboxed host shell for live HTML artifacts: carries its own HTTP CSP so iframes never inherit the main app's script-src 'self'.
+      if (url.pathname === ARTIFACT_FRAME_PATH) {
+        return new Response(request.method === 'HEAD' ? null : ARTIFACT_FRAME_HTML, { headers: ARTIFACT_FRAME_HEADERS });
+      }
       // The agent bridge is built from the same commit at deploy, next to the browser assets.
       const bundle = /^\/agent\/meshrooms-agent\.js(\.sha256)?$/.exec(url.pathname);
       if (bundle) {

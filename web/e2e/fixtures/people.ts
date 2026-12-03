@@ -15,7 +15,9 @@ export class PeopleFactory {
   constructor(
     private readonly browser: Browser,
     private readonly locale: string,
-    private readonly timezoneId: string
+    private readonly timezoneId: string,
+    /** Runs on each person's first page, before the test uses it (see requirePeerConnections). */
+    private readonly onPage?: (page: Page) => Promise<void>
   ) {}
 
   async create(name: string): Promise<PersonSession> {
@@ -28,6 +30,7 @@ export class PeopleFactory {
       extraHTTPHeaders: { 'X-Real-IP': ip },
     });
     const page = await context.newPage();
+    await this.onPage?.(page);
     const session: PersonSession = {
       name,
       context,

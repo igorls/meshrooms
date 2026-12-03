@@ -19,7 +19,7 @@ import {
   VFS_WIRE_SLICE_BYTES,
   VfsError,
   VfsObjKind,
-  isDeterministicVfsObjKind,
+  isVfsDocLogObjKind,
 } from './constants';
 import { parseVfsEnvelopeHeader, sha256Hex, utf8Bytes } from './envelope';
 import {
@@ -352,7 +352,7 @@ export function isVfsRecordPacket(value: unknown, roomId?: string): value is Vfs
   if (
     typeof value.objKind !== 'number'
     || !Number.isInteger(value.objKind)
-    || !isDeterministicVfsObjKind(value.objKind as VfsRecordObjKind)
+    || !isVfsDocLogObjKind(value.objKind as VfsRecordObjKind)
   ) {
     return false;
   }

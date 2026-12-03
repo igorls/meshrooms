@@ -15,6 +15,7 @@ import { formatTaskThreadId } from '@domain/browser/work-threads';
 import type { TaskEvent } from '@domain/browser/board';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
+import type { CurationUndoScope } from '@domain/browser/topic-curation';
 import { TASK_STATUSES, type Task, type TaskStatus } from '@domain/collab';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
@@ -26,6 +27,7 @@ import {
   type SegmentedToggleOption,
 } from '../../../ui/segmented-toggle/segmented-toggle';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 import { IssueChip } from '../board/board';
 import { PaneCopy, describeTaskHistory, toMemberView } from '../side-pane/shared/shared';
 import { TopicStore } from '../../../state/room/topic-store';
@@ -61,6 +63,7 @@ interface HistoryRowView {
     Notice,
     SegmentedToggle,
     TimeAgo,
+    Tooltip,
     WorkGlyph,
     WorkThread,
     TopicPicker,
@@ -85,11 +88,48 @@ export class TaskDetail {
   readonly pendingStatus = input<TaskStatus | null>(null);
   readonly statusError = input<string | null>(null);
   readonly avatarUrls = input<Readonly<Record<string, string>>>({});
+  readonly undoPending = input<boolean>(false);
 
   readonly selectWork = output<WorkRef>();
   readonly statusRequested = output<TaskStatusRequest>();
   readonly topicRequested = output<TaskTopicRequest>();
+  readonly undoTopic = output<{ readonly scope: CurationUndoScope; readonly key: string }>();
   readonly showOnBoard = output<string>();
+
+  protected readonly effectiveTopicTag = computed(() => {
+    const task = this.task();
+    return this.topics ? this.topics.effectiveTopic('task', task.id, task.topicTag) : task.topicTag;
+  });
+
+  protected readonly topicCurated = computed(() => this.topics?.curatedOf('task', this.task().id));
+
+  protected readonly canUndoTopic = computed(() => {
+    if (this.disabled() || !this.topicCurated()) return false;
+    const id = this.viewerId();
+    if (!id) return false;
+    return this.members().find(m => m.id === id)?.role !== 'agent';
+  });
+
+  protected readonly undoTopicTitle = computed(() => {
+    const info = this.topicCurated();
+    const tw = this.t().thisWork;
+    if (info?.scope === 'merge') {
+      return info.byName
+        ? this.paneCopy.format(tw.topicUndoMergeTitle, { curator: info.byName })
+        : tw.topicUndoMergeTitleFallback;
+    }
+    return info?.byName
+      ? this.paneCopy.format(tw.topicUndoTitle, { curator: info.byName })
+      : tw.topicUndoTitleFallback;
+  });
+
+  protected readonly undoTopicAria = computed(() => {
+    const info = this.topicCurated();
+    const tw = this.t().thisWork;
+    return info?.byName
+      ? this.paneCopy.format(tw.topicUndoAria, { curator: info.byName })
+      : tw.topicUndoAriaFallback;
+  });
 
   protected readonly toggleStatus = linkedSignal<
     { readonly status: TaskStatus; readonly pending: TaskStatus | null; readonly error: string | null },
@@ -199,6 +239,12 @@ export class TaskDetail {
     if (decision) {
       this.selectWork.emit({ kind: 'decision', key: decision.key });
     }
+  }
+
+  protected onUndoTopic(): void {
+    const info = this.topicCurated();
+    if (!info || !this.canUndoTopic() || this.undoPending()) return;
+    this.undoTopic.emit({ scope: info.scope, key: info.key });
   }
 
   private personInfo(memberId: string): { readonly name: string; readonly avatar: MemberView } {

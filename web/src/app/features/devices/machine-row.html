@@ -1,0 +1,23 @@
+@let copy = t();
+@let m = machine();
+<button type="button" class="mr-machine-row" [class]="'is-' + state()" (click)="opened.emit()">
+  <span class="mr-machine-row__glyph" aria-hidden="true">{{ initial() }}</span>
+  <span class="mr-machine-row__body">
+    <strong class="mr-machine-row__name" [class.is-morph]="morph()">
+      <bdi dir="auto">{{ name() }}</bdi>
+    </strong>
+    <span class="mr-machine-row__phrase">
+      <span class="mr-machine-row__state">{{ phrase() }}</span>
+      @if (state() === 'offline' && m.lastSeen) {
+        <span class="mr-machine-row__seen">
+          {{ copy.machines.lastSeenPrefix }}
+          <time mrTimeAgo [at]="m.lastSeen"></time>
+        </span>
+      }
+    </span>
+  </span>
+  <span class="mr-machine-row__action" [class.is-due]="needsSetup()">
+    <span>{{ needsSetup() ? copy.machines.finishSetup : copy.machines.openMachine }}</span>
+    <svg mrIcon name="chevron-right" [size]="14" [stroke]="2.2" />
+  </span>
+</button>

@@ -1,4 +1,6 @@
-<div class="mr-composer">
+<!-- On a phone the open decision form takes the composer's place: the message box and a reply in progress are kept,
+     with their draft, but out of sight until the form closes. -->
+<div class="mr-composer" [class.is-form-only]="deciding() && layout.compact()">
   <ng-content select="[above]" />
 
   @if (deciding()) {
@@ -39,6 +41,9 @@
     [viewerId]="memberId()"
     [mentionLabels]="mentionLabels()"
     [mentionListLabel]="text().composer.mentionListLabel"
+    [tasks]="tasks()"
+    [taskStatusLabels]="text().rows.taskStatusLabels"
+    [taskListLabel]="text().composer.taskListLabel"
     [inputLabel]="inputLabel()"
     [placeholder]="placeholder()"
     [sendLabel]="sendInFlight() ? text().composer.sending : text().composer.send"
@@ -85,7 +90,7 @@
           size="compact"
           type="button"
           class="mr-composer__tool-btn"
-          [title]="text().composer.attachTitle"
+          [mrTooltip]="text().composer.attachTitle"
           [disabled]="signInRequired()"
           (click)="openFilePicker()"
         >
@@ -101,7 +106,7 @@
             type="button"
             class="mr-composer__tool-btn"
             data-composer-direct
-            [title]="text().direct.sendDirectlyTitle"
+            [mrTooltip]="text().direct.sendDirectlyTitle"
             [disabled]="signInRequired()"
             (click)="openDirectPicker()"
           >
@@ -117,7 +122,7 @@
           type="button"
           class="mr-composer__tool-btn"
           [attr.aria-expanded]="deciding()"
-          [title]="text().composer.decideTitle"
+          [mrTooltip]="text().composer.decideTitle"
           [disabled]="signInRequired()"
           (click)="toggleDecide()"
         >

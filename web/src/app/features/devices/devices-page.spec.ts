@@ -2,9 +2,8 @@ import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, RouterOutlet, provideRouter, withComponentInputBinding } from '@angular/router';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
-import type { AgentAppListing, CodexDelivery } from '@domain/browser/agent-app-listing';
 import type { ControlPeer, ControlState } from '@domain/browser/control-client';
-import type { HarnessId, HarnessScan, LocalAgent, SessionListing } from './devices.model';
+import type { HarnessId, SessionListing } from './devices.model';
 import enCommon from '../../../i18n/en/common.json';
 import ptBrCommon from '../../../i18n/pt-BR/common.json';
 import enDevices from '../../../i18n/en/devices.json';
@@ -203,58 +202,14 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     }
   });
 
-  async function setup(options: {
-    isLocal?: boolean;
-    fakeStore?: ReturnType<typeof createFakeDevicesStore>;
-    agentApps?: AgentAppListing;
-    harnesses?: readonly HarnessScan[];
-    localAgents?: readonly LocalAgent[];
-    localSessions?: Readonly<Partial<Record<HarnessId, SessionListing>>>;
-  } = {}) {
+  async function setup(options: { fakeStore?: ReturnType<typeof createFakeDevicesStore> } = {}) {
     const fakeStore = options.fakeStore ?? createFakeDevicesStore();
-    const configuredCalls: Array<{ harness: HarnessId; enabled: boolean; codexDelivery?: CodexDelivery }> = [];
-    const resolvedCalls: Array<{ id: string; action: 'received' | 'retry' }> = [];
-    const localSessionCalls: HarnessId[] = [];
 
     const fakePlane: Partial<DataPlane> = {
-      isLocal: options.isLocal ?? false,
+      isLocal: false,
       label: 'Test plane',
       health: async () => ({}),
-      control: options.isLocal ? undefined : ({} as DataPlane['control']),
-      localAgents: options.isLocal
-        ? {
-            list: async () => ({ agents: [...(options.localAgents ?? [])], approvalsWaiting: 0 }),
-            harnesses: async () => options.harnesses ?? [],
-            sessions: async harness => {
-              localSessionCalls.push(harness);
-              return (
-                options.localSessions?.[harness] ?? {
-                  harness,
-                  sessionsAvailable: true,
-                  truncated: false,
-                  sessions: [],
-                }
-              );
-            },
-            create: async () => ({}) as never,
-            remove: async () => undefined,
-            putIntoRoom: async () => ({ state: 'connected' }),
-            bind: async () => ({ state: 'bound' }),
-            unbind: async () => ({ wakes: 'off' }),
-          }
-        : undefined,
-      agentApps: options.isLocal
-        ? {
-            apps: async () => options.agentApps ?? { apps: [], deliveries: [] },
-            deliveries: async () => options.agentApps?.deliveries ?? [],
-            configureApp: async (harness, pref) => {
-              configuredCalls.push({ harness, ...pref });
-            },
-            resolveDelivery: async (id, action) => {
-              resolvedCalls.push({ id, action });
-            },
-          }
-        : undefined,
+      control: {} as DataPlane['control'],
     };
 
     TestBed.configureTestingModule({
@@ -284,10 +239,10 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     await i18n.ensureNamespaces(['common', 'devices']);
     const router = TestBed.inject(Router);
     const fixture = TestBed.createComponent(RouterHost);
-    return { fixture, router, i18n, fakeStore, configuredCalls, resolvedCalls, localSessionCalls };
+    return { fixture, router, i18n, fakeStore };
   }
 
-  it('renders linked machines, offers, deep-linked session pane, prompt/cancel, and pt-BR switching', async () => {
+  it('walks list, machine and session screens, prompts and cancels, shows setup steps, and revokes', async () => {
     const now = Date.now() - 120_000;
     const fake = createFakeDevicesStore({
       machines: [
@@ -374,20 +329,42 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     });
 
     const { fixture, router, i18n } = await setup({ fakeStore: fake });
-    await router.navigate(['/devices'], {
-      queryParams: { machine: 'dev-1', session: 'sess-1' },
-    });
-    await fixture.whenStable();
-
     const hostEl = fixture.nativeElement as HTMLElement;
+
+    // The list: one line per machine, and nothing of what is inside them
+    await router.navigate(['/devices']);
+    await fixture.whenStable();
     expect(hostEl.querySelector('select')).toBeNull();
+    expect(hostEl.querySelector('h1')?.textContent).toContain('Devices');
     expect(hostEl.textContent).toContain('Studio Mac');
+    expect(hostEl.textContent).toContain('Ready');
     expect(hostEl.textContent).toContain('Build Box');
+    expect(hostEl.textContent).toContain('Offline');
     expect(hostEl.textContent).toContain('offer-999');
     expect(hostEl.textContent).toContain('Control this machine');
-    expect(hostEl.textContent).toContain('Approval required on machine');
+    expect(hostEl.textContent).not.toContain('Refactor auth flow');
+
+    // Opening a machine moves to its own screen, by the address
+    const studioRow = Array.from(hostEl.querySelectorAll<HTMLButtonElement>('mr-machine-row button')).find(b =>
+      b.textContent?.includes('Studio Mac')
+    );
+    studioRow?.click();
+    await fixture.whenStable();
+    expect(router.url).toContain('machine=dev-1');
+    expect(hostEl.querySelector('h1')?.textContent).toContain('Studio Mac');
     expect(hostEl.textContent).toContain('Refactor auth flow');
     expect(hostEl.textContent).toContain('/srv/work/auth');
+    expect(hostEl.textContent).not.toContain('Build Box');
+    expect(hostEl.textContent).not.toContain('Check failing specs');
+
+    // Opening a session moves to the session's screen
+    const sessionRow = Array.from(hostEl.querySelectorAll<HTMLButtonElement>('mr-device-card li button')).find(b =>
+      b.textContent?.includes('Refactor auth flow')
+    );
+    sessionRow?.click();
+    await fixture.whenStable();
+    expect(router.url).toContain('session=sess-1');
+    expect(hostEl.querySelector('h1')?.textContent).toContain('Refactor auth flow');
     expect(hostEl.textContent).toContain('Check failing specs');
     expect(fake.calls.loadSessionTurns).toContainEqual({
       machineDevice: 'dev-1',
@@ -424,9 +401,17 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     // Switch to pt-BR
     await i18n.setLang('pt-BR');
     await fixture.whenStable();
+    expect(hostEl.textContent).toContain('Enviar comando');
+    await router.navigate(['/devices']);
+    await fixture.whenStable();
     expect(hostEl.textContent).toContain('Dispositivos');
     expect(hostEl.textContent).toContain('Máquinas vinculadas');
-    expect(hostEl.textContent).toContain('Enviar comando');
+
+    // A machine that is not ready shows its setup steps instead of sessions
+    await router.navigate(['/devices'], { queryParams: { machine: 'dev-2' } });
+    await fixture.whenStable();
+    expect(hostEl.querySelector('mr-machine-setup')).toBeTruthy();
+    expect(hostEl.querySelector('[role="radiogroup"]')).toBeNull();
 
     // Revoke via DialogService.confirm
     const dialogs = TestBed.inject(DialogService);
@@ -434,132 +419,13 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     const revokeBtns = Array.from(hostEl.querySelectorAll('button')).filter(b =>
       b.textContent?.includes('Revogar acesso')
     );
-    (revokeBtns[1] as HTMLButtonElement).click();
+    expect(revokeBtns.length).toBe(1);
+    (revokeBtns[0] as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(confirmSpy).toHaveBeenCalled();
     expect(fake.calls.removeMachine).toContain('dev-2');
-  });
-
-  it('folds local agent apps, delivery recovery, and local session list when DATA_PLANE.isLocal is true', async () => {
-    const nowIso = new Date().toISOString();
-    const { fixture, router, configuredCalls, resolvedCalls } = await setup({
-      isLocal: true,
-      harnesses: [
-        { harness: 'claude', label: 'Claude Code', detected: true, version: '2.1.0', sessionsAvailable: true },
-        { harness: 'codex', label: 'Codex', detected: true, version: '0.9.0', sessionsAvailable: true },
-      ],
-      localAgents: [
-        {
-          id: 'ag-1',
-          name: 'Architect',
-          harness: 'claude',
-          label: 'Claude Code',
-          model: null,
-          custom: false,
-          createdAt: nowIso,
-          rooms: [
-            {
-              roomId: 'room-abc',
-              title: 'Release Room',
-              memberId: 'mem-1',
-              state: 'connected',
-              runner: 'alive',
-              binding: { wakes: 'on', session: 'local-sess-1' },
-            },
-          ],
-        },
-      ],
-      localSessions: {
-        claude: {
-          harness: 'claude',
-          sessionsAvailable: true,
-          truncated: false,
-          sessions: [
-            {
-              id: 'local-sess-1',
-              title: 'Ship devices page',
-              folder: '/repo/meshrooms',
-              lastActiveAt: nowIso,
-            },
-          ],
-        },
-      },
-      agentApps: {
-        apps: [
-          {
-            id: 'codex',
-            label: 'Codex',
-            description: 'Existing desktop chat integration',
-            delivery: 'Existing desktop chat',
-            setup: 'Open Codex',
-            enabled: true,
-            codexDelivery: 'desktop',
-            desktop: { available: true, protocol: 1 },
-          },
-          {
-            id: 'claude',
-            label: 'Claude Code',
-            description: 'Claude CLI integration',
-            delivery: 'Bound session wake',
-            setup: 'Install Claude Code',
-            enabled: true,
-            scan: { harness: 'claude', label: 'Claude Code', detected: true, version: '2.1.0', sessionsAvailable: true },
-          },
-        ],
-        deliveries: [
-          {
-            roomId: 'room-abc',
-            title: 'Release Room',
-            roomUrl: '/r/00000000-0000-0000-0000-000000000001',
-            id: 'deliv-1',
-            threadId: 'thread-77',
-            state: 'uncertain',
-            reason: 'Desktop connection closed before ack',
-            createdAt: Date.now() - 30_000,
-            acceptedAt: null,
-            turnId: null,
-            enabled: true,
-            resolvedBy: null,
-          },
-        ],
-      },
-    });
-
-    await router.navigate(['/devices']);
+    // The machine is gone, so its screen gives way to the list
     await fixture.whenStable();
-    await vi.waitFor(() => {
-      TestBed.tick();
-      expect(fixture.nativeElement.textContent).toContain('Ship devices page');
-    });
-
-    const hostEl = fixture.nativeElement as HTMLElement;
-    expect(hostEl.querySelector('select')).toBeNull();
-    expect(hostEl.textContent).toContain('Local harnesses & sessions');
-    expect(hostEl.textContent).toContain('Ship devices page');
-    expect(hostEl.textContent).toContain('Release Room');
-    expect(hostEl.textContent).toContain('Check these deliveries');
-    expect(hostEl.textContent).toContain('Desktop available');
-
-    // Toggle Claude Code enabled checkbox
-    const claudeCheckbox = hostEl.querySelector(
-      'article[aria-labelledby="mr-app-claude"] input[type="checkbox"]'
-    ) as HTMLInputElement;
-    claudeCheckbox.click();
-    await fixture.whenStable();
-    expect(configuredCalls).toContainEqual({ harness: 'claude', enabled: false });
-
-    // Resolve uncertain delivery with inline confirm
-    const markBtn = Array.from(hostEl.querySelectorAll('button')).find(
-      b => b.textContent?.trim() === 'Mark received'
-    ) as HTMLButtonElement;
-    markBtn.click();
-    await fixture.whenStable();
-
-    const confirmBtn = Array.from(hostEl.querySelectorAll('button')).find(
-      b => b.textContent?.trim() === 'Confirm received'
-    ) as HTMLButtonElement;
-    confirmBtn.click();
-    await fixture.whenStable();
-    expect(resolvedCalls).toEqual([{ id: 'deliv-1', action: 'received' }]);
+    expect(router.url).not.toContain('machine=dev-2');
   });
 });

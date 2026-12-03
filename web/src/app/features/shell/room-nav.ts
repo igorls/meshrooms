@@ -1,10 +1,12 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, computed, inject, input, output, type TemplateRef } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { TranslationService } from '@angular-translation-service/core';
 import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../platform/i18n/copy';
 import { DraftStore } from '../../state/prefs/draft-store';
 import { Icon } from '../../ui/icon/icon';
+import { Tooltip } from '../../ui/tooltip/tooltip';
 import { RoomBadges } from './room-badges';
 import { roomMonogram, roomTone } from './room-monogram';
 
@@ -26,8 +28,11 @@ export interface NavRoomEntry {
   readonly draft: boolean;
   /** The second line: join requests and mentions for rooms that need you, else unread. Null keeps quiet rooms on one line. */
   readonly status: string | null;
-  /** Tooltip while the rail is collapsed (the label is visually hidden then). */
-  readonly hint: string | null;
+  /**
+   * The row's tooltip: what its numbers mean, under the room's name. A collapsed rail shows the name for every room,
+   * its label being hidden then. Null for a quiet room in the wide rail.
+   */
+  readonly tip: string | null;
 }
 
 /** Whether a room needs the person: someone mentioned them, or someone waits for the host to let them in. */
@@ -37,7 +42,7 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
 
 @Component({
   selector: 'mr-room-nav',
-  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges],
+  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges, Tooltip],
   templateUrl: './room-nav.html',
   styleUrl: './room-nav.css',
   host: {
@@ -49,7 +54,13 @@ export class RoomNav {
   private readonly copy = inject(Copy);
   private readonly drafts = inject(DraftStore);
 
+  constructor() {
+    void inject(TranslationService).ensureNamespaces(['inbox']);
+  }
+
   protected readonly text = this.copy.select('common');
+  /** What the rail's numbers mean, in sentences: copy that arrives with the shell, not with the first load. */
+  protected readonly tips = this.copy.select('inbox');
   protected readonly fullPageRooms =
     (globalThis as { MR_FULL_PAGE_ROOMS?: boolean }).MR_FULL_PAGE_ROOMS === true;
 
@@ -58,11 +69,17 @@ export class RoomNav {
   readonly deviceId = input<string>('');
   readonly counts = input<Readonly<Record<string, UnreadCount>>>({});
   readonly collapsed = input<boolean>(false);
+  /** The desktop app's page: its entry below the rooms is this computer's agent apps, not machines to control. */
+  readonly isLocal = input<boolean>(false);
   /** The quick switcher's shortcut as shown (⌘K or Ctrl+K), and as `aria-keyshortcuts` names it. */
   readonly shortcutLabel = input<string>('');
   readonly shortcutKeys = input<string>('');
   /** Drawn under the open room's row while the rail is wide: that room's own part of the rail. */
   readonly roomRail = input<TemplateRef<unknown> | null>(null);
+
+  protected readonly toolsLabel = computed(() =>
+    this.isLocal() ? this.text().nav.agentApps : this.text().nav.devices
+  );
 
   readonly jumpRequested = output();
   /** Create a room was pressed: the shell opens its dialog. */
@@ -96,7 +113,7 @@ export class RoomNav {
         attention: needsAttention(count),
         draft,
         status: parts.length > 0 ? parts.join(' \u00b7 ') : null,
-        hint: collapsed ? this.collapsedHint(room.title, count) : null,
+        tip: this.rowTip(room.title, count, collapsed),
       };
     });
   });
@@ -112,11 +129,17 @@ export class RoomNav {
     this.createRequested.emit();
   }
 
-  private collapsedHint(title: string, count: UnreadCount | undefined): string {
-    const t = this.text().shell;
-    const parts: string[] = [];
-    if (count && count.unread > 0) parts.push(this.copy.plural(t.unreadCount, count.unread));
-    if (count?.waiting && count.waiting.length > 0) parts.push(this.copy.plural(t.waitingCount, count.waiting.length));
-    return parts.length > 0 ? `${title} \u00b7 ${parts.join(', ')}` : title;
+  /** Whole sentences, so the badge's number and the status line are spelled out: "87 unread messages. 3 of them\u2026". */
+  private rowTip(title: string, count: UnreadCount | undefined, collapsed: boolean): string | null {
+    const tips = this.tips();
+    const unread = count?.unread ?? 0;
+    const mentions = count?.mentions ?? 0;
+    const waiting = count?.waiting?.length ?? 0;
+    const sentences: string[] = [];
+    if (unread > 0) sentences.push(this.copy.plural(tips.unreadTip, unread));
+    if (mentions > 0) sentences.push(this.copy.plural(tips.forYouTip, mentions));
+    if (waiting > 0) sentences.push(this.copy.plural(tips.joinRequestTip, waiting));
+    if (sentences.length === 0) return collapsed ? title : null;
+    return `${title}\n${sentences.join(' ')}`;
   }
 }

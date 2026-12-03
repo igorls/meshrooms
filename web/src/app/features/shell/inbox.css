@@ -1,0 +1,88 @@
+:host {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.mr-inbox__btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--control-height-compact);
+  block-size: var(--control-height-compact);
+  padding: 0;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    border-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-inbox__btn:hover,
+.mr-inbox__btn.is-open {
+  background: var(--color-surface-soft);
+  border-color: var(--color-border-popover);
+  color: var(--color-text);
+}
+
+.mr-inbox__btn.has-items {
+  color: var(--color-text);
+}
+
+:host(.mr-inbox--rail) .mr-inbox__btn {
+  border-color: var(--color-rail-active);
+  background: transparent;
+  color: var(--color-rail-secondary);
+}
+
+:host(.mr-inbox--rail) .mr-inbox__btn:hover,
+:host(.mr-inbox--rail) .mr-inbox__btn.is-open {
+  background: var(--color-rail-active);
+  color: var(--color-rail-text);
+}
+
+:host(.mr-inbox--rail) .mr-inbox__btn.has-items {
+  color: var(--color-rail-text);
+}
+
+@media (pointer: coarse) {
+  .mr-inbox__btn {
+    inline-size: var(--control-height);
+    block-size: var(--control-height);
+  }
+}
+
+/* The count sits on the shoulder of the bell, ringed in the colour behind it so it reads as a separate thing. */
+.mr-inbox__badge {
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: var(--space-6);
+  text-align: center;
+}
+
+.mr-inbox__badge {
+  position: absolute;
+  inset-block-start: calc(var(--space-2) * -1);
+  inset-inline-end: calc(var(--space-2) * -1);
+  min-inline-size: var(--space-6);
+  padding-inline: var(--space-1);
+  box-shadow: 0 0 0 2px var(--color-surface);
+  pointer-events: none;
+}
+
+:host(.mr-inbox--rail) .mr-inbox__badge {
+  box-shadow: 0 0 0 2px var(--color-rail);
+}
+
+@media (forced-colors: active) {
+  .mr-inbox__btn,
+  .mr-inbox__badge {
+    border: 1px solid CanvasText;
+  }
+}

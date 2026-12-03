@@ -4,6 +4,7 @@ import {
   ElementRef,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
   output,
@@ -25,6 +26,7 @@ import type { MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
 import { DialogService, type DialogRef } from '../../ui/dialog/dialog';
 import { Icon } from '../../ui/icon/icon';
+import { Tooltip } from '../../ui/tooltip/tooltip';
 import { Wordmark } from '../../ui/wordmark/wordmark';
 import { BannerStack } from './banner-stack';
 import { MobileRoomsBar } from './mobile-rooms-bar';
@@ -40,6 +42,7 @@ import { SelfCard } from './self-card';
     RouterLink,
     Button,
     Icon,
+    Tooltip,
     Wordmark,
     BannerStack,
     MobileRoomsBar,
@@ -106,6 +109,7 @@ export class RoomsShell {
   private jumpRef: DialogRef<string | undefined> | null = null;
   /** The create-a-room dialog while it is open, or on its way (its form and copy load on the first press). */
   private createRef: DialogRef<string | undefined> | 'loading' | null = null;
+  private settingsRef: DialogRef | 'loading' | null = null;
 
   /**
    * The room list stays in the rail whenever there are rooms to list, not only once a room opened: a room that fails to
@@ -179,6 +183,14 @@ export class RoomsShell {
   });
 
   constructor() {
+    effect(() => {
+      if (!this.joined()) return;
+      const win = this.doc.defaultView;
+      if (win && (win.scrollX !== 0 || win.scrollY !== 0)) {
+        win.scrollTo(0, 0);
+      }
+    });
+
     afterNextRender(() => {
       const detach = this.viewport.attach(this.hostEl.nativeElement);
       this.destroyRef.onDestroy(detach);
@@ -244,6 +256,25 @@ export class RoomsShell {
       },
       (err: unknown) => {
         this.createRef = null;
+        this.loadFailure.fromChunk(err);
+      }
+    );
+  }
+
+  /** Settings, from the foot of the rail: language and appearance and, on the hosted site, the desktop app and the account. */
+  protected openSettings(): void {
+    if (this.settingsRef) return;
+    this.settingsRef = 'loading';
+    void Promise.all([this.i18n.ensureNamespaces(['home', 'pairing']), import('../settings/settings-dialog')]).then(
+      ([, { openSettingsDialog }]) => {
+        const ref = openSettingsDialog(this.dialogs);
+        this.settingsRef = ref;
+        void ref.afterClosed().then(() => {
+          if (this.settingsRef === ref) this.settingsRef = null;
+        });
+      },
+      (err: unknown) => {
+        this.settingsRef = null;
         this.loadFailure.fromChunk(err);
       }
     );

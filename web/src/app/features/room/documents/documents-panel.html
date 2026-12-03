@@ -38,9 +38,10 @@
       @if (creating()) {
         <form class="mr-documents__new" (submit)="create($event)">
           <div class="mr-documents__new-row">
-            <span class="mr-documents__tile mr-documents__tile--new" aria-hidden="true">
-              @if (newKind(); as kind) {
-                <span class="mr-documents__kind">{{ kind }}</span>
+            @let np = newParts();
+            <span class="mr-documents__tile mr-documents__tile--new" [attr.data-tone]="np.tone" aria-hidden="true">
+              @if (np.kind) {
+                <span class="mr-documents__kind">{{ np.kind }}</span>
               } @else {
                 <svg mrIcon name="file" [size]="16"></svg>
               }
@@ -60,7 +61,7 @@
             </mr-field>
           </div>
           <div class="mr-documents__actions">
-            <button mrButton variant="primary" size="compact" type="submit" [disabled]="!newName().trim()">
+            <button mrButton variant="primary" size="compact" type="submit" [disabled]="!canCreate()">
               {{ d.create }}
             </button>
             <button mrButton variant="text" size="compact" type="button" (click)="creating.set(false)">
@@ -84,62 +85,296 @@
           <mr-documents-empty [heading]="d.emptyTitle" [body]="d.emptyBody" />
         }
       } @else {
-        <ul class="mr-documents__list">
-          @for (doc of rows(); track doc.nodeId) {
-            @let p = parts(doc.path);
-            <li
-              class="mr-documents__item"
-              [class.is-deleted]="doc.deleted"
-              [class.is-fresh]="fresh().has(doc.nodeId)"
-              (animationend)="onRowAnimationEnd($event, doc.nodeId)"
-            >
+        <div class="nav">
+          <div class="search">
+            <svg mrIcon name="search" [size]="15" class="search-ico"></svg>
+            <input
+              type="search"
+              class="search-in mr-focus-ring"
+              dir="auto"
+              autocomplete="off"
+              spellcheck="false"
+              data-documents-search
+              [value]="searchQuery()"
+              [placeholder]="d.nav.searchPlaceholder"
+              [attr.aria-label]="d.nav.searchLabel"
+              (input)="onSearchInput($event)"
+              (keydown.escape)="onSearchEscape($event)"
+            />
+            @if (searchQuery().length > 0) {
               <button
                 type="button"
-                class="mr-documents__row mr-focus-ring-inset"
-                data-documents-row
-                [attr.data-node]="doc.nodeId"
-                [attr.title]="doc.path"
-                [disabled]="doc.deleted"
-                (click)="openDoc(doc.nodeId)"
+                class="search-clr mr-focus-ring"
+                data-documents-search-clear
+                [attr.aria-label]="d.nav.clearSearch"
+                (click)="clearSearch()"
               >
-                <span class="mr-documents__tile" aria-hidden="true">
-                  @if (p.kind) {
-                    <span class="mr-documents__kind">{{ p.kind }}</span>
-                  } @else {
-                    <svg mrIcon name="file" [size]="16"></svg>
-                  }
-                </span>
-                <span class="mr-documents__text">
-                  <strong class="mr-documents__name" dir="auto">{{ p.name }}</strong>
-                  <span class="mr-documents__meta">
-                    @if (doc.deleted) {
-                      <span class="mr-pill mr-documents__deleted">{{ d.deletedBadge }}</span>
-                    }
-                    @if (p.folder) {
-                      <span class="mr-documents__folder" dir="auto">{{ p.folder }}</span>
-                      <span aria-hidden="true">·</span>
-                    }
-                    <mr-avatar [member]="memberOf(doc.updatedBy)" size="xs" />
-                    <span class="mr-truncate">{{ nameOf(doc.updatedBy) }}</span>
-                    <span aria-hidden="true">·</span>
-                    <time mrTimeAgo [at]="doc.updatedAt"></time>
-                  </span>
-                </span>
-                @if (!doc.deleted) {
-                  <svg mrIcon name="chevron-right" [size]="16" class="mr-documents__go"></svg>
-                }
+                <svg mrIcon name="close" [size]="14"></svg>
               </button>
-              @if (doc.deleted) {
-                <span class="mr-documents__side">
-                  <button mrButton variant="text" size="compact" type="button" (click)="restore(doc.nodeId)">
-                    {{ d.restore }}
-                  </button>
-                </span>
-              }
-            </li>
+            }
+          </div>
+
+          @if (!isSearching()) {
+            <mr-segmented-toggle
+              class="mode"
+              data-documents-view-mode
+              [options]="viewModeOptions()"
+              [value]="viewMode()"
+              (valueChange)="setViewMode($event)"
+              [ariaLabel]="d.nav.viewToolbar"
+              [groupLabel]="d.nav.viewGroup"
+              [compact]="true"
+            />
           }
-        </ul>
+        </div>
+
+        @if (isSearching()) {
+          @if (searchMatches().length === 0) {
+            <div class="empty-box" role="status" data-documents-search-empty>
+              <p class="empty-h">{{ searchEmptyTitle() }}</p>
+              <p class="empty-p mr-muted">{{ d.nav.searchEmptyBody }}</p>
+              <button mrButton variant="secondary" size="compact" type="button" (click)="clearSearch()">
+                {{ d.nav.clearSearch }}
+              </button>
+            </div>
+          } @else {
+            <ul class="mr-documents__list" data-documents-search-results>
+              @for (doc of searchMatches(); track doc.nodeId) {
+                <ng-container
+                  [ngTemplateOutlet]="docRow"
+                  [ngTemplateOutletContext]="{ $implicit: doc, showFolder: true, highlightQuery: true, visualDepth: 0, compact: false }"
+                />
+              }
+            </ul>
+          }
+        } @else if (viewMode() === 'folders') {
+          @if (breadcrumbs().length > 0) {
+            <nav class="crumbs-bar" [attr.aria-label]="d.nav.breadcrumbsLabel" data-documents-breadcrumbs>
+              <ol class="crumbs">
+                <li class="crumb-li">
+                  <button
+                    type="button"
+                    class="crumb mr-focus-ring"
+                    data-documents-crumb=""
+                    (click)="focusFolder(null)"
+                  >
+                    {{ d.back }}
+                  </button>
+                </li>
+                @for (crumb of breadcrumbs(); track crumb.path; let last = $last) {
+                  <li class="crumb-li">
+                    <span class="crumb-sep" aria-hidden="true">/</span>
+                    @if (last) {
+                      <span
+                        class="crumb-cur mr-focus-ring"
+                        tabindex="-1"
+                        data-documents-crumb-current
+                        aria-current="location"
+                        dir="auto"
+                        [attr.title]="crumb.path"
+                      >
+                        {{ crumb.label }}
+                      </span>
+                    } @else {
+                      <button
+                        type="button"
+                        class="crumb mr-focus-ring"
+                        dir="auto"
+                        [attr.data-documents-crumb]="crumb.path"
+                        [attr.title]="crumb.path"
+                        (click)="focusFolder(crumb.path)"
+                      >
+                        {{ crumb.label }}
+                      </button>
+                    }
+                  </li>
+                }
+              </ol>
+            </nav>
+          }
+
+          @if (displayTreeEmpty()) {
+            <div class="empty-box" role="status" data-documents-folder-empty>
+              <p class="empty-h">{{ d.nav.folderEmptyTitle }}</p>
+              <p class="empty-p mr-muted">{{ d.nav.folderEmptyBody }}</p>
+              <button mrButton variant="secondary" size="compact" type="button" (click)="focusFolder(null)">
+                {{ d.back }}
+              </button>
+            </div>
+          } @else {
+            <ul class="mr-documents__list" data-documents-tree>
+              <ng-container
+                [ngTemplateOutlet]="treeLevel"
+                [ngTemplateOutletContext]="{ folders: displayTree().folders, files: displayTree().files, fileVisualDepth: 0 }"
+              />
+            </ul>
+          }
+        } @else {
+          <ul class="mr-documents__list" data-documents-recent>
+            @for (doc of rows(); track doc.nodeId) {
+              <ng-container
+                [ngTemplateOutlet]="docRow"
+                [ngTemplateOutletContext]="{ $implicit: doc, showFolder: true, highlightQuery: false, visualDepth: 0, compact: false }"
+              />
+            }
+          </ul>
+        }
       }
     </div>
   }
 </aside>
+
+<ng-template #treeLevel let-folders="folders" let-files="files" let-fileVisualDepth="fileVisualDepth">
+  @for (folder of folders; track folder.path) {
+    @let expanded = isFolderExpanded(folder.path);
+    <li class="fld-li">
+      <div class="fld-bar" [attr.data-visual-depth]="folder.visualDepth">
+        <button
+          type="button"
+          class="fld-row mr-focus-ring-inset"
+          data-documents-folder
+          [attr.data-folder]="folder.path"
+          [attr.aria-expanded]="expanded"
+          [attr.aria-controls]="expanded ? folder.groupId : null"
+          [attr.title]="folder.path"
+          (click)="toggleFolder(folder.path)"
+        >
+          <svg
+            mrIcon
+            [name]="expanded ? 'chevron-down' : 'chevron-right'"
+            [size]="14"
+            class="fld-chev"
+          ></svg>
+          <svg
+            class="fld-ico"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+          <span class="fld-name" dir="auto">{{ folder.label }}</span>
+          <span class="mr-pill fld-cnt" [attr.aria-label]="folderCountLabel(folder.fileCount)">
+            {{ folder.fileCount }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="fld-go mr-focus-ring"
+          data-documents-focus-folder
+          [attr.data-folder]="folder.path"
+          [attr.aria-label]="focusFolderLabel(folder.path)"
+          [attr.title]="focusFolderLabel(folder.path)"
+          (click)="focusFolder(folder.path)"
+        >
+          <svg mrIcon name="chevron-right" [size]="14"></svg>
+        </button>
+      </div>
+      @if (expanded) {
+        <ul class="sublist" [attr.id]="folder.groupId">
+          <ng-container
+            [ngTemplateOutlet]="treeLevel"
+            [ngTemplateOutletContext]="{ folders: folder.folders, files: folder.files, fileVisualDepth: folder.childVisualDepth }"
+          />
+        </ul>
+      }
+    </li>
+  }
+  @for (doc of files; track doc.nodeId) {
+    <ng-container
+      [ngTemplateOutlet]="docRow"
+      [ngTemplateOutletContext]="{ $implicit: doc, showFolder: false, highlightQuery: false, visualDepth: fileVisualDepth, compact: true }"
+    />
+  }
+</ng-template>
+
+<ng-template #docRow let-doc let-showFolder="showFolder" let-highlightQuery="highlightQuery" let-visualDepth="visualDepth" let-compact="compact">
+  @let p = parts(doc.path);
+  @let hl = highlightQuery ? pathHighlight(doc.path) : null;
+  <li
+    class="mr-documents__item"
+    [class.is-compact]="compact"
+    [class.is-deleted]="doc.deleted"
+    [class.is-fresh]="fresh().has(doc.nodeId)"
+    [attr.data-visual-depth]="visualDepth"
+    (animationend)="onRowAnimationEnd($event, doc.nodeId)"
+  >
+    <button
+      type="button"
+      class="mr-documents__row mr-focus-ring-inset"
+      data-documents-row
+      [attr.data-node]="doc.nodeId"
+      [attr.title]="doc.path"
+      [disabled]="doc.deleted"
+      (click)="openDoc(doc.nodeId)"
+    >
+      <span class="mr-documents__tile" [attr.data-tone]="p.tone" aria-hidden="true">
+        @if (p.kind) {
+          <span class="mr-documents__kind">{{ p.kind }}</span>
+        } @else {
+          <svg mrIcon name="file" [size]="16"></svg>
+        }
+      </span>
+      <span class="mr-documents__text">
+        <strong class="mr-documents__name" dir="auto">
+          @if (hl) {
+            @for (seg of hl.name; track $index) {
+              @if (seg.match) {
+                <mark class="match">{{ seg.text }}</mark>
+              } @else {
+                {{ seg.text }}
+              }
+            }
+          } @else {
+            {{ p.name }}
+          }
+        </strong>
+        <span class="mr-documents__meta">
+          @if (doc.deleted) {
+            <span class="mr-pill">{{ d.deletedBadge }}</span>
+          }
+          @if (p.folder) {
+            @if (showFolder) {
+              <span class="mr-documents__folder" dir="auto">
+                @if (hl) {
+                  @for (seg of hl.folder; track $index) {
+                    @if (seg.match) {
+                      <mark class="match">{{ seg.text }}</mark>
+                    } @else {
+                      {{ seg.text }}
+                    }
+                  }
+                } @else {
+                  {{ p.folder }}
+                }
+              </span>
+              <span aria-hidden="true">·</span>
+            } @else {
+              <span class="sr-only">{{ p.folder }}</span>
+            }
+          }
+          <mr-avatar [member]="memberOf(doc.updatedBy)" size="xs" />
+          <span class="mr-truncate">{{ nameOf(doc.updatedBy) }}</span>
+          <span aria-hidden="true">·</span>
+          <time mrTimeAgo [at]="doc.updatedAt"></time>
+        </span>
+      </span>
+      @if (!doc.deleted) {
+        <svg mrIcon name="chevron-right" [size]="16" class="mr-documents__go"></svg>
+      }
+    </button>
+    @if (doc.deleted) {
+      <span class="mr-documents__side">
+        <button mrButton variant="text" size="compact" type="button" (click)="restore(doc.nodeId)">
+          {{ d.restore }}
+        </button>
+      </span>
+    }
+  </li>
+</ng-template>

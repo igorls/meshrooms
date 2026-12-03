@@ -51,6 +51,20 @@
   mask-image: linear-gradient(90deg, transparent 12%, var(--color-rail) 64%);
 }
 
+/* The bell rides the corner of the masthead; on a phone the rooms bar carries it instead. */
+.mr-home__inbox {
+  position: absolute;
+  z-index: var(--z-raised);
+  inset-block-start: var(--space-5);
+  inset-inline-end: var(--space-5);
+}
+
+@media (max-width: 760px) {
+  .mr-home__inbox {
+    display: none;
+  }
+}
+
 .mr-home__intro {
   display: grid;
   gap: var(--space-2);
@@ -71,6 +85,83 @@
   color: var(--color-invite-sub);
   line-height: 1.6;
   text-wrap: pretty;
+}
+
+/* Before there is a room, the steps to one stand where the subtitle does. */
+.mr-home__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-block-start: var(--space-2);
+  color: var(--color-invite-tab-desc);
+  font-size: var(--text-label);
+  font-weight: 600;
+  list-style: none;
+}
+
+.mr-home__step,
+.mr-home__step-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--target-min);
+}
+
+/* A hairline joins each step to the one before it. */
+.mr-home__step + .mr-home__step::before {
+  content: '';
+  inline-size: var(--space-5);
+  block-size: 1px;
+  background: color-mix(in srgb, var(--color-rail-secondary) 45%, transparent);
+}
+
+.mr-home__step.is-current {
+  color: var(--color-rail-text);
+}
+
+.mr-home__step.is-done {
+  color: var(--color-invite-tab-text);
+}
+
+.mr-home__step-button {
+  border-radius: var(--radius-label);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color var(--dur-quick) var(--ease-out);
+}
+
+.mr-home__step-button:hover:not(:disabled) {
+  color: var(--color-rail-text);
+}
+
+.mr-home__step-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.mr-home__step-mark {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border: 1px solid var(--color-invite-track-line);
+  border-radius: var(--radius-round);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.mr-home__step.is-current .mr-home__step-mark {
+  border-color: var(--color-invite-you-bg);
+  background: var(--color-invite-you-bg);
+  color: var(--color-rail);
+}
+
+.mr-home__step.is-done .mr-home__step-mark {
+  border-color: var(--color-invite-tone-person);
+  color: var(--color-invite-tone-person);
 }
 
 .mr-home__mesh {
@@ -212,7 +303,7 @@
   border-block-start: 1px solid var(--color-border);
 }
 
-/* With no rooms yet the form is the page. */
+/* With no rooms yet, the question of the step in hand is the page. */
 .mr-home__panel {
   padding-block: var(--space-7);
   padding-inline: var(--space-7);
@@ -223,32 +314,60 @@
   animation-delay: var(--dur-quick);
 }
 
-.mr-home__section {
-  margin-block-start: var(--space-3);
-  padding-block-start: var(--space-7);
-  border-block-start: 1px solid var(--color-border);
-}
-
-.mr-home__section-heading {
-  font-size: var(--text-title);
-  line-height: 1.5;
-  margin-block-end: var(--space-3);
-}
-
-.mr-home__section .mr-home__actions {
-  margin-block-start: var(--space-5);
-}
-
-.mr-home__prefs {
+/* The desktop app, offered once there is a room to bring into it: one quiet row, which can be closed for good. */
+.mr-home__nudge {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-4);
-  margin-block-start: var(--space-6);
-  padding-block-start: var(--space-6);
-  border-block-start: 1px solid var(--color-border);
+  align-items: center;
+  gap: var(--space-5);
+  margin-block-start: var(--space-3);
+  padding-block: var(--space-4);
+  padding-inline: var(--space-6) var(--space-3);
+  border-radius: var(--radius-surface);
+  background: var(--color-accent-soft);
+  font-size: var(--text-meta);
+  line-height: 1.5;
   animation: mr-home-rise var(--dur-arrival) var(--ease-arrive) backwards;
   animation-delay: var(--dur-glide);
+}
+
+.mr-home__nudge-icon {
+  flex-shrink: 0;
+  color: var(--color-accent-ink);
+}
+
+.mr-home__nudge-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  color: var(--color-text-subtle);
+  text-wrap: pretty;
+}
+
+.mr-home__nudge > button {
+  flex-shrink: 0;
+}
+
+/* Settings live at the foot of the rail; a phone has no rail. */
+.mr-home__foot {
+  display: none;
+  justify-content: center;
+  margin-block-start: var(--space-6);
+}
+
+@media (max-width: 760px) {
+  .mr-home__foot {
+    display: flex;
+  }
+}
+
+/* "Connect this phone" is for a phone: it shows on a touch screen, or a window as narrow as one. */
+.mr-home > mr-phone-code-entry {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .mr-home > mr-phone-code-entry {
+    display: block;
+  }
 }
 
 @keyframes mr-home-rise {
@@ -289,8 +408,12 @@
 }
 
 @media (pointer: coarse) {
-  .mr-home__desktop {
+  .mr-home__nudge {
     display: none;
+  }
+
+  .mr-home > mr-phone-code-entry {
+    display: block;
   }
 
   /* "Scan its code with this phone's camera" only makes sense on a phone. */
@@ -302,11 +425,12 @@
 @media (prefers-reduced-motion: reduce) {
   .mr-home__create,
   .mr-home__panel,
-  .mr-home__prefs {
+  .mr-home__nudge {
     animation: none;
   }
 
   .mr-home__mast,
+  .mr-home__step-button,
   .mr-home__create,
   .mr-home__create-seat,
   .mr-home__create-seat > svg,
@@ -332,5 +456,16 @@
 
   .mr-home__subtitle {
     color: CanvasText;
+  }
+
+  .mr-home__step.is-current .mr-home__step-mark {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .mr-home__step + .mr-home__step::before {
+    background: CanvasText;
   }
 }

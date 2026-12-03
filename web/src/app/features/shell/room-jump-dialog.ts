@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { Copy } from '../../platform/i18n/copy';
+import { scrollIntoNearestContainer } from '../../platform/scroll-into-container';
 import { DIALOG_DATA, DIALOG_REF, DialogService, type DialogRef } from '../../ui/dialog/dialog';
 import { Icon } from '../../ui/icon/icon';
 import { matchesRoomQuery } from './room-monogram';
@@ -87,7 +88,7 @@ export class RoomJumpDialog {
         const id = this.activeId();
         if (!id) return;
         const option = this.host.nativeElement.querySelector<HTMLElement>(`[id="${id}"]`);
-        option?.scrollIntoView({ block: 'nearest' });
+        if (option) scrollIntoNearestContainer(option);
       },
     });
   }

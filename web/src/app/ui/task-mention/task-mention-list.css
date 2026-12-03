@@ -1,0 +1,55 @@
+:host {
+  position: absolute;
+  inset-inline-start: var(--space-5);
+  inset-block-end: calc(100% + var(--space-2));
+  z-index: var(--z-popover);
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2);
+  min-inline-size: 280px;
+  max-inline-size: calc(100% - var(--space-8));
+  --popover-max-block: 240px;
+  transform-origin: 0 100%;
+}
+
+.mr-task-mention-list__stage {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-block: 1px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-label);
+  background: var(--color-surface-soft);
+  color: var(--color-text-secondary);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mr-task-mention-list__stage[data-stage='doing'] {
+  background: var(--color-working-soft);
+  color: var(--color-working-ink);
+}
+
+.mr-task-mention-list__stage[data-stage='review'] {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-task-mention-list__stage[data-stage='done'] {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.mr-task-mention-list__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-weight: 650;
+}
+
+.mr-task-mention-list__id {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  font-family: var(--font-mono-ui);
+  font-size: var(--text-micro);
+}

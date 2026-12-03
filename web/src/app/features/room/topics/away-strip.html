@@ -35,7 +35,8 @@
           size="compact"
           type="button"
           [attr.aria-label]="a.dismiss"
-          [attr.title]="a.dismiss"
+          [mrTooltip]="a.dismiss"
+          mrTooltipAria="none"
           (click)="store.dismissAway()"
         >
           <svg mrIcon name="close" [size]="15" [stroke]="1.8" />

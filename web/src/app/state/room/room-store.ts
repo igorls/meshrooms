@@ -9,6 +9,7 @@ import type {
   RoomSettings,
 } from '@domain/browser/protocol';
 import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import type { RoleLease, RoleOptIn } from '@domain/browser/roles';
 import type { Claim } from '@domain/collab';
 import { DataBridge } from '../../data-plane/data-bridge';
 import type { DataEvent, NetworkState, StatusParts } from '../../data-plane/protocol.model';
@@ -38,6 +39,8 @@ export class RoomStore {
   private readonly _historyForNewcomers = signal(false);
   private readonly _repositories = signal<readonly string[]>([]);
   private readonly _claims = signal<readonly Claim[]>([]);
+  private readonly _roleLeases = signal<readonly RoleLease[]>([]);
+  private readonly _roleOptIns = signal<readonly RoleOptIn[]>([]);
   private readonly _agentInvites = signal<readonly AgentInvite[]>([]);
   private readonly _expiresAt = signal<number | undefined>(undefined);
   private readonly _relayUrl = signal<string | undefined>(undefined);
@@ -69,6 +72,8 @@ export class RoomStore {
   readonly historyForNewcomers = this._historyForNewcomers.asReadonly();
   readonly repositories = this._repositories.asReadonly();
   readonly claims = this._claims.asReadonly();
+  readonly roleLeases = this._roleLeases.asReadonly();
+  readonly roleOptIns = this._roleOptIns.asReadonly();
   readonly agentInvites = this._agentInvites.asReadonly();
   readonly expiresAt = this._expiresAt.asReadonly();
   readonly relayUrl = this._relayUrl.asReadonly();
@@ -167,6 +172,8 @@ export class RoomStore {
     }
     if ('repositories' in parts && parts.repositories !== undefined) this._repositories.set(parts.repositories);
     if ('claims' in parts && parts.claims !== undefined) this._claims.set(parts.claims);
+    if ('roleLeases' in parts && parts.roleLeases !== undefined) this._roleLeases.set(parts.roleLeases);
+    if ('roleOptIns' in parts && parts.roleOptIns !== undefined) this._roleOptIns.set(parts.roleOptIns);
     if ('agentInvites' in parts && parts.agentInvites !== undefined) this._agentInvites.set(parts.agentInvites);
     if ('expiresAt' in parts) this._expiresAt.set(parts.expiresAt);
     if ('relayUrl' in parts) this._relayUrl.set(parts.relayUrl);

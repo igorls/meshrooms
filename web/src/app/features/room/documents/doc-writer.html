@@ -25,47 +25,45 @@
 
 <div class="mr-doc-writer" [attr.data-view]="view" [class.is-wide]="wide()" [class.is-dirty]="dirty()">
   <div class="mr-doc-writer__tools">
-    @if (markdown()) {
-      <mr-segmented-toggle
-        class="mr-doc-writer__modes"
-        data-documents-modes
-        [options]="modeOptions()"
-        [value]="view"
-        (valueChange)="setMode($event)"
-        [ariaLabel]="w.view"
-        [groupLabel]="w.view"
-        [compact]="true"
-        [glider]="true"
-      />
-      @if (view !== 'preview') {
-        <div
-          role="toolbar"
-          aria-orientation="horizontal"
-          class="mr-doc-writer__format"
-          [attr.aria-label]="w.formatting"
-        >
-          @for (group of tools; track $index) {
-            <span class="mr-doc-writer__group">
-              @for (tool of group; track tool.command) {
-                <button
-                  type="button"
-                  class="mr-doc-writer__tool mr-focus-ring"
-                  [attr.data-format]="tool.command"
-                  [attr.tabindex]="toolStop() === tool.command ? 0 : -1"
-                  [attr.aria-label]="label(tool)"
-                  [attr.aria-keyshortcuts]="tool.key ? 'Control+' + tool.key : null"
-                  [attr.title]="title(tool)"
-                  (mousedown)="$event.preventDefault()"
-                  (keydown)="onToolKeydown($event)"
-                  (click)="run(tool.command)"
-                >
-                  <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: tool.command }" />
-                </button>
-              }
-            </span>
-          }
-        </div>
-      }
+    <mr-segmented-toggle
+      class="mr-doc-writer__modes"
+      data-documents-modes
+      [options]="modeOptions()"
+      [value]="view"
+      (valueChange)="setMode($event)"
+      [ariaLabel]="w.view"
+      [groupLabel]="w.view"
+      [compact]="true"
+      [glider]="true"
+    />
+    @if (markdown() && view !== 'view') {
+      <div
+        role="toolbar"
+        aria-orientation="horizontal"
+        class="mr-doc-writer__format"
+        [attr.aria-label]="w.formatting"
+      >
+        @for (group of tools; track $index) {
+          <span class="mr-doc-writer__group">
+            @for (tool of group; track tool.command) {
+              <button
+                type="button"
+                class="mr-doc-writer__tool mr-focus-ring"
+                [attr.data-format]="tool.command"
+                [attr.tabindex]="toolStop() === tool.command ? 0 : -1"
+                [attr.aria-label]="label(tool)"
+                [attr.aria-keyshortcuts]="tool.key ? 'Control+' + tool.key : null"
+                [mrTooltip]="title(tool)"
+                (mousedown)="$event.preventDefault()"
+                (keydown)="onToolKeydown($event)"
+                (click)="run(tool.command)"
+              >
+                <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: tool.command }" />
+              </button>
+            }
+          </span>
+        }
+      </div>
     }
     @if (canWiden()) {
       <button
@@ -76,7 +74,8 @@
         class="mr-doc-writer__widen"
         data-documents-widen
         [attr.aria-label]="wide() ? w.collapse : w.expand"
-        [attr.title]="wide() ? w.collapse : w.expand"
+        [mrTooltip]="wide() ? w.collapse : w.expand"
+        mrTooltipAria="none"
         (click)="widen.emit()"
       >
         <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: wide() ? 'collapse' : 'expand' }" />
@@ -91,8 +90,8 @@
       dir="auto"
       spellcheck="false"
       data-documents-text
-      [hidden]="view === 'preview'"
-      [attr.aria-label]="format(t().documents.editorLabel, { path: path() })"
+      [hidden]="view === 'view'"
+      [attr.aria-label]="formatText(t().documents.editorLabel, { path: path() })"
       [value]="text()"
       (input)="onInput($event)"
       (keydown)="onKeydown($event)"
@@ -102,27 +101,26 @@
       (scroll)="follow('text')"
     ></textarea>
 
-    @if (view !== 'write') {
+    @if (view !== 'edit') {
       <div
         #preview
         class="mr-doc-writer__preview"
         role="region"
         tabindex="0"
         data-documents-preview
-        [attr.aria-label]="format(w.previewLabel, { path: path() })"
+        [attr.aria-label]="formatText(w.previewLabel, { path: path() })"
         (scroll)="follow('preview')"
       >
-        @if (empty()) {
-          <p class="mr-doc-writer__empty">{{ w.previewEmpty }}</p>
-        } @else {
-          <div
-            mrMarkdown
-            class="mr-doc-writer__page"
-            [blocks]="blocks()"
-            [tableLabel]="w.table"
-            [taskLabels]="{ done: w.taskDone, open: w.taskOpen }"
-          ></div>
-        }
+        <mr-document-viewer
+          [text]="viewedText()"
+          [path]="path()"
+          [format]="format()"
+          [wide]="wide() && view === 'view'"
+          [hasHtmlViewer]="hasHtmlViewer()"
+          [(htmlMode)]="htmlMode"
+        >
+          <ng-content select="[mrHtmlViewer]" ngProjectAs="[mrHtmlViewer]" />
+        </mr-document-viewer>
       </div>
     }
   </div>
@@ -131,9 +129,9 @@
     @for (part of stats(); track $index) {
       <span>{{ part }}</span>
     }
-    @if (view !== 'preview') {
+    @if (view !== 'view') {
       <span>{{ position() }}</span>
     }
-    <span class="mr-doc-writer__lang">{{ markdown() ? w.markdown : w.plain }}</span>
+    <span class="mr-doc-writer__lang">{{ formatLabel() }}</span>
   </p>
 </div>

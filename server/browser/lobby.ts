@@ -1,19 +1,22 @@
 import type { Database } from 'bun:sqlite';
-import { CLAIM_TTL_MS, FLOORS, NEW_ROOM_FLOOR, type Claim, type Floor } from '../../src/collab';
+import { AGENT_LOOP_GUARD_PRESETS, CLAIM_TTL_MS, DEFAULT_AGENT_LOOP_GUARD, FLOORS, NEW_ROOM_FLOOR, type AgentLoopGuardPreset, type Claim, type Floor } from '../../src/collab';
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, deviceId, foldDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
+import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
 import { importEncPublicKey, verifyEncBinding, verifyRoster } from '../../src/browser/relay-crypto';
 import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage } from '../../src/browser/pairing';
+import { MAX_ROOM_AUDIT_ENTRIES, type RoomAuditAction, type RoomAuditEntry, type RoomAuditListResult, type RoomAuditMeta } from '../../src/browser/room-audit-chain';
 import { admitBetaDevice, betaDevices, betaPerson, betaRevoked, consumeInvite, inviteMessages } from './invites';
-import { deleteRetiredDevice, getRetiredDevice, getRoomRoster, listRetiredDevices, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, saveRoom, saveRoomRoster, upsertRetiredDevice, type ClosedReason } from './store';
+import { KEEP_ACTIVE_MS, type RoomBilling } from './billing';
+import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, computeCommandHashSync, deleteRetiredDevice, getRetiredDevice, getRoomRoster, listRetiredDevices, listRoomAuditEntries, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, activityKept, keepRoomsActive, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, roomUsed, saveRoom, saveRoomRoster, upsertRetiredDevice, type ClosedReason } from './store';
 
 /** Only a hash of an agent link's token is kept; the link itself is shown once to the person who made it. */
 type StoredInvite = { tokenHash: string; operatorId: string; name: string; expiresAt: number };
 /** Cooldown (`until` timestamp) or permanent block (`until: null`) recorded when the host declines a join request. */
 type BlockedDevice = { deviceId: string; until: number | null };
-type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; claims?: Claim[] };
+type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
 /** How long a declined device waits before asking to join the same room again. */
 export const DECLINE_COOLDOWN_MS = 5 * 60_000;
 /** Maximum decline cooldown / block entries retained per room. */
@@ -53,21 +56,29 @@ function label(v: unknown, max = 80): string {
   if (!cleaned || cleaned.length > max) return fail(400, 'Enter a valid name.');
   return cleaned;
 }
-/** A member name. `agents` is reserved: `@agents` addresses every agent (AGENTS_MENTION in src/collab.ts). */
+/** A member name. `agents` and UI viewer pronouns (`you`, `você`, etc., including homoglyph variants) are reserved. */
 function memberName(v: unknown, max = 80): string {
   const name = label(v, max);
-  if (foldDisplayName(name) === 'agents') fail(400, '"agents" is reserved: @agents addresses every agent. Choose another name.');
+  if (foldDisplayName(name) === 'agents' || confusableSkeleton(name) === 'agents') {
+    fail(400, '"agents" is reserved: @agents addresses every agent. Choose another name.');
+  }
+  if (isReservedDisplayName(name)) {
+    fail(400, 'That name is reserved. Choose another name.', 'reserved-name');
+  }
   return name;
 }
 /** Members from before agents existed have no role and are people. */
 function isPerson(room: Room, memberId: string) { return room.members.some(m => m.id === memberId && (m.role ?? 'human') === 'human'); }
 /** Active members currently holding at least one device in the room. */
 function activeMembers(room: Room) { return room.members.filter(m => room.devices.some(d => d.memberId === m.id)); }
-/** Mentions and approval views resolve by name, so active members and open agent invites keep NFKC+case-folded unique names. */
+/** Mentions and approval views resolve by name, so active members and open agent invites keep NFKC+confusable-folded unique names. */
 function nameAvailable(room: Room, name: string, pending: StoredInvite[] = [], except?: string) {
   const target = foldDisplayName(name);
+  const skeleton = confusableSkeleton(name);
   const taken = [...activeMembers(room).filter(m => m.id !== except).map(m => m.name), ...pending.map(i => i.name)];
-  if (taken.some(n => foldDisplayName(n) === target)) fail(409, 'Someone in this room already uses that name. Choose a different name.');
+  if (taken.some(n => foldDisplayName(n) === target || confusableSkeleton(n) === skeleton)) {
+    fail(409, 'Someone in this room already uses that name. Choose a different name.');
+  }
 }
 /** New rooms store their settings; rooms created before hosts approved guests' agents by default keep it off. */
 const LEGACY_SETTINGS: Partial<RoomSettings> = { guestAgentApproval: false };
@@ -76,13 +87,15 @@ const LEGACY_SETTINGS: Partial<RoomSettings> = { guestAgentApproval: false };
  * for CLAIM_KEEP_MS, so an agent that comes late still learns who answered.
  */
 const liveClaims = (room: Room, now: number) => (room.claims ?? []).filter(k => k.answered ? now - k.at < CLAIM_KEEP_MS : k.until > now && room.members.some(m => m.id === k.memberId) && room.devices.some(d => d.memberId === k.memberId));
+const liveRoleOptIns = (room: Room): RoleOptIn[] => (room.roleOptIns ?? []).filter(o => room.members.some(m => m.id === o.memberId && m.role === 'agent') && room.devices.some(d => d.memberId === o.memberId));
 const settingsOf = (room: Room): RoomSettings => ({ ...DEFAULT_ROOM_SETTINGS, ...LEGACY_SETTINGS, ...room.settings });
 /**
  * `maxRooms` caps rooms service-wide (default 256). `invites: 'required'` gates room creation behind operator invite codes.
  * `idleDays` is how long a room lives without an admitted device opening it (default 30).
  */
 export type LobbyOptions = { origin: string; /** Agents one person may operate in one room (default AGENTS_PER_OPERATOR). */ agentsPerOperator?: number; /** Other origins of this service, accepted like `origin`. */ aliases?: string[]; now?: () => number; stunUrls?: string[]; turnUrls?: string[]; turnSecret?: string;
-  relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number };
+  relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number;
+  /** Rolling per-room cap on Layer 2 metadata audit log entries (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`). */ maxAuditEntriesPerRoom?: number };
 /**
  * Connection offers wait in memory for up to 30 seconds. One queue holds at most 32 of 16,000 characters, but there
  * is a queue per device of every room: 256 full rooms could queue about 2 GB, far past the service's memory limit.
@@ -119,6 +132,8 @@ export class BrowserLobby {
   private db: Database;
   private now: () => number;
   private presence = new Map<string, { session: string; at: number }>();
+  /** Devices that have polled `status` (`roomId:deviceId`); once seen polling, stale presence lapses their role leases immediately. */
+  private everPolled = new Set<string>();
   private signals = new Map<string, (Signal & { at: number })[]>();
   /** The SDP characters queued in `signals`, and the most the service holds at once (see MAX_SIGNAL_CHARS). */
   private signalChars = 0;
@@ -139,6 +154,8 @@ export class BrowserLobby {
   private pendingForget = new Set<string>();
   /** Devices removed by the transaction in progress; cleared from presence/signals only if that transaction commits. */
   private pendingDropDevices: { roomId: string; deviceIds: Set<string> }[] = [];
+  /** Audit entries recorded by the transaction in progress; delivered to listeners only if that transaction commits. */
+  private pendingAuditEntries: RoomAuditEntry[] = [];
   /** Last time global in-memory maps (presence, linkFailures, signals) were swept on a status poll. */
   private lastMemoryPrune: number;
   /** Last time expired rows were pruned from `receipts`, and any prune performed by the transaction in progress. */
@@ -150,9 +167,16 @@ export class BrowserLobby {
   private roomClosedListeners = new Set<(roomId: string) => void>();
   /** Fired after anything in a room that its devices' status would show changed (`deviceId`: only that device's). */
   private roomChangedListeners = new Set<(roomId: string, deviceId?: string) => void>();
+  /** Subscribers notified synchronously after a Layer 2 room audit entry commits. */
+  private auditEntryListeners = new Set<(entry: RoomAuditEntry) => void>();
   /** The origins a signed command may name: the service's own, and its aliases. */
   private readonly origins: Set<string>;
+  /** Paid plans (billing.ts), when the service bills through BentoKit: see useBilling. */
+  private billing?: RoomBilling;
   constructor(path: string, private options: LobbyOptions) {
+    if (options.maxAuditEntriesPerRoom !== undefined && (!Number.isSafeInteger(options.maxAuditEntriesPerRoom) || options.maxAuditEntriesPerRoom < 1)) {
+      throw new Error(`Invalid maxAuditEntriesPerRoom: ${options.maxAuditEntriesPerRoom}`);
+    }
     this.origins = new Set([options.origin, ...(options.aliases ?? [])]);
     this.now = options.now || Date.now;
     this.lastMemoryPrune = this.now();
@@ -163,10 +187,16 @@ export class BrowserLobby {
     this.resume();
   }
   close() { try { this.heartbeat(); } finally { this.db.close(); } }
+  /**
+   * Bills rooms through BentoKit (billing.ts): new rooms record who owns them, statuses show their plan, and a plan that
+   * keeps rooms keeps them from idle removal. Only with `billing.enforced` do its limits gate creation and admission.
+   */
+  useBilling(billing: RoomBilling) { this.billing = billing; }
   get inviteRequired() { return this.options.invites === 'required'; }
   get minProtocolVersion() { return this.options.minProtocolVersion ?? MIN_PROTOCOL_VERSION; }
   get relayEnabled() { return this.options.relayEnabled !== false; }
   get agentsPerOperator() { return this.options.agentsPerOperator ?? AGENTS_PER_OPERATOR; }
+  get maxAuditEntriesPerRoom() { return this.options.maxAuditEntriesPerRoom ?? MAX_ROOM_AUDIT_ENTRIES; }
   get relayUrl() { return this.relayUrlFor(this.options.origin); }
   /**
    * The relay a device reaching the service through `origin` is told about: at that origin. A configured relay URL at one
@@ -213,6 +243,45 @@ export class BrowserLobby {
     this.roomClosedListeners.add(listener);
     return () => { this.roomClosedListeners.delete(listener); };
   }
+  /** Registers a hook fired immediately after a Layer 2 metadata audit entry commits. Returns an unsubscribe function. */
+  onAuditEntry(listener: (entry: RoomAuditEntry) => void): () => void {
+    this.auditEntryListeners.add(listener);
+    return () => { this.auditEntryListeners.delete(listener); };
+  }
+  private emitAuditEntries(entries: RoomAuditEntry[]) {
+    for (const entry of entries) {
+      for (const listener of this.auditEntryListeners) {
+        try { listener(entry); } catch { /* listener errors must not break lobby */ }
+      }
+    }
+  }
+  private recordAudit(
+    roomId: string,
+    action: RoomAuditAction,
+    actorMemberId: string | null,
+    actorDeviceId: string,
+    meta: RoomAuditMeta,
+    cmdHash: string,
+    targets: { targetMemberId?: string; targetDeviceId?: string } = {},
+    at = this.now(),
+  ): RoomAuditEntry {
+    const entry = appendRoomAuditEntry(
+      this.db,
+      {
+        roomId,
+        at,
+        action,
+        actorMemberId,
+        actorDeviceId,
+        ...targets,
+        meta,
+        cmdHash,
+      },
+      this.maxAuditEntriesPerRoom,
+    );
+    this.pendingAuditEntries.push(entry);
+    return entry;
+  }
   /**
    * Verifies a SignedCommand's envelope (protocol, origin, uuid ids, ±60s clock window, expected action(s), ECDSA
    * signature) without opening an IMMEDIATE write lock or writing a receipt row. Used by RelayService for WSS auth
@@ -255,6 +324,21 @@ export class BrowserLobby {
   admittedDeviceIds(roomId: string): Set<string> {
     const rows = this.db.query('SELECT device_id FROM room_devices WHERE room_id = ? AND retired = 0').all(roomId) as { device_id: string }[];
     return new Set(rows.map(r => r.device_id));
+  }
+  /** Returns true when `deviceId` is an admitted agent device in `roomId`. */
+  isAgentDevice(roomId: string, id: string): boolean {
+    const row = this.db.query('SELECT is_human FROM room_devices WHERE room_id = ? AND device_id = ? AND retired = 0').get(roomId, id) as { is_human: number } | null;
+    return !!row && row.is_human === 0;
+  }
+  /** Clears any legacy `wakeable` flags persisted on non-agent devices and returns the pruned `(roomId, deviceId)` pairs. */
+  pruneNonAgentWakeable(): { roomId: string; deviceId: string }[] {
+    const rows = this.db.query(
+      'SELECT room_id AS roomId, device_id AS deviceId FROM room_devices WHERE wakeable = 1 AND is_human = 1 AND retired = 0',
+    ).all() as { roomId: string; deviceId: string }[];
+    for (const row of rows) {
+      try { this.setDeviceWakeable(row.roomId, row.deviceId, false); } catch { /* room or device removed concurrently */ }
+    }
+    return rows;
   }
   /** Returns true when `deviceId` is an admitted device in `roomId` with `wakeable: true`. */
   isWakeableDevice(roomId: string, id: string): boolean {
@@ -391,6 +475,7 @@ export class BrowserLobby {
     const at = this.now(), last = this.pending.get(roomId) ?? this.active.get(roomId);
     if (last !== undefined && at - last < this.activityInterval()) return last;
     this.db.query('INSERT OR REPLACE INTO room_activity (id, at) VALUES (?,?)').run(roomId, at);
+    roomUsed(this.db, roomId);
     this.pending.set(roomId, at);
     return at;
   }
@@ -405,7 +490,8 @@ export class BrowserLobby {
     if (cached !== undefined && at - cached < interval) return cached;
     if (cached === undefined) {
       const row = this.db.query('SELECT at FROM room_activity WHERE id=?').get(roomId) as { at: number } | null;
-      if (row && at - row.at < interval) {
+      // An activity the sweep moved up for a plan (keepRoomsActive) is no use of the room's: this one is written over it.
+      if (row && at - row.at < interval && !activityKept(this.db, roomId)) {
         this.active.set(roomId, row.at);
         this.liveRooms.add(roomId);
         return row.at;
@@ -414,6 +500,7 @@ export class BrowserLobby {
     const written = this.db.transaction(() => {
       if (!this.db.query('SELECT 1 FROM rooms WHERE id=?').get(roomId)) return undefined;
       this.db.query('INSERT OR REPLACE INTO room_activity (id, at) VALUES (?,?)').run(roomId, at);
+      roomUsed(this.db, roomId);
       return at;
     }).immediate();
     if (written === undefined) return this.roomUnavailable(roomId);
@@ -426,6 +513,7 @@ export class BrowserLobby {
     this.active.delete(roomId); this.pending.delete(roomId);
     const prefix = `${roomId}:`;
     for (const key of this.presence.keys()) if (key.startsWith(prefix)) this.presence.delete(key);
+    for (const key of this.everPolled) if (key.startsWith(prefix)) this.everPolled.delete(key);
     for (const key of this.requestAddresses.keys()) if (key.startsWith(prefix)) this.requestAddresses.delete(key);
     for (const [key, queue] of this.signals) {
       if (!key.startsWith(prefix)) continue;
@@ -442,6 +530,7 @@ export class BrowserLobby {
     for (const deviceId of deviceIds) {
       const key = `${prefix}${deviceId}`;
       this.presence.delete(key);
+      this.everPolled.delete(key);
       const queue = this.signals.get(key);
       if (queue) {
         for (const s of queue) this.signalChars -= s.description.sdp?.length ?? 0;
@@ -467,21 +556,77 @@ export class BrowserLobby {
       }
     }
   }
+  /**
+   * Rooms no admitted device opened within the idle period (`idle`). With billing on, enforced or not, a room's owner
+   * decides: a plan that keeps rooms keeps it (`kept`, with how old its activity is), and a lapsed one counts from when
+   * it ended (billing.ts, idleDeadline).
+   */
+  private idleRooms(now: number): { idle: { id: string }[]; kept: { id: string; at: number }[] } {
+    const billing = this.billing;
+    if (!billing) return { idle: this.db.query('SELECT id FROM room_activity WHERE at < ?').all(now - this.idleMs) as { id: string }[], kept: [] };
+    const idle: { id: string }[] = [], kept: { id: string; at: number }[] = [];
+    for (const row of this.db.query('SELECT id, at FROM room_activity').all() as { id: string; at: number }[]) {
+      const deadline = billing.idleDeadline(this.db, row.id, row.at, now, this.idleMs);
+      if (deadline === undefined) kept.push(row);
+      else if (deadline < now) idle.push(row);
+    }
+    return { idle, kept };
+  }
   /** Retires idle rooms inside an active write transaction, deferring in-memory cleanup until commit. */
   private retireIdleRooms(): number {
-    const cutoff = this.now() - this.idleMs;
-    const idle = this.db.query('SELECT id FROM room_activity WHERE at < ?').all(cutoff) as { id: string }[];
+    const now = this.now();
+    const { idle } = this.idleRooms(now);
     let removed = 0;
-    for (const { id } of idle) if (retireRoom(this.db, id, 'expired', this.now())) { this.pendingForget.add(id); removed++; }
+    for (const { id } of idle) {
+      if (!this.db.query('SELECT 1 FROM rooms WHERE id=?').get(id)) continue;
+      if (this.auditEntryListeners.size > 0) {
+        this.pendingAuditEntries.push(buildTerminalRoomAuditEvent(this.db, {
+          roomId: id,
+          at: now,
+          action: 'room.expire',
+          actorMemberId: null,
+          actorDeviceId: 'system',
+          meta: { reason: 'expired' },
+          cmdHash: '',
+        }));
+      }
+      if (retireRoom(this.db, id, 'expired', now)) { this.pendingForget.add(id); removed++; }
+    }
     return removed;
   }
   /** Removes rooms no admitted device opened within the idle period. Returns how many were removed. */
   sweep(): number {
     this.heartbeat();
-    const cutoff = this.now() - this.idleMs;
-    const idle = this.db.query('SELECT id FROM room_activity WHERE at < ?').all(cutoff) as { id: string }[];
+    const now = this.now();
+    const { idle, kept } = this.idleRooms(now);
+    // Rooms a plan keeps look recently used to whatever reads their activity next: a previous release after a rollback,
+    // or this one with billing off. Each then gives them a whole idle period, as a lapse would. Their real last use is kept.
+    const stale = kept.filter(room => room.at < now - KEEP_ACTIVE_MS).map(room => room.id);
+    if (stale.length) this.db.transaction(() => keepRoomsActive(this.db, stale, now)).immediate();
     let removed = 0;
-    for (const { id } of idle) if (retireRoom(this.db, id, 'expired', this.now())) { this.forget(id); removed++; }
+    for (const { id } of idle) {
+      let expiredEntry: RoomAuditEntry | undefined;
+      const retired = this.db.transaction(() => {
+        if (!this.db.query('SELECT 1 FROM rooms WHERE id=?').get(id)) return false;
+        if (this.auditEntryListeners.size > 0) {
+          expiredEntry = buildTerminalRoomAuditEvent(this.db, {
+            roomId: id,
+            at: now,
+            action: 'room.expire',
+            actorMemberId: null,
+            actorDeviceId: 'system',
+            meta: { reason: 'expired' },
+            cmdHash: '',
+          });
+        }
+        return retireRoom(this.db, id, 'expired', now);
+      }).immediate();
+      if (retired) {
+        if (expiredEntry) this.emitAuditEntries([expiredEntry]);
+        this.forget(id);
+        removed++;
+      }
+    }
     this.db.query('DELETE FROM room_activity WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_activity.id)').run();
     return removed;
   }
@@ -541,18 +686,41 @@ export class BrowserLobby {
     }
     return { enc, encVersion, encSig };
   }
-  async execute(input: SignedCommand, address?: string, admit?: () => void): Promise<RoomStatus | ({ roomId: string; token?: string } & CommandAnswer)> {
+  /** Returns hash-chained metadata audit entries for an admitted human member of `roomId`. */
+  private auditList(roomId: string, deviceId: string, payload: Record<string, unknown>): RoomAuditListResult {
+    const room = this.load(roomId);
+    const actor = room.devices.find(d => d.id === deviceId);
+    if (!actor) fail(403, 'Room admission is required.');
+    if (!isPerson(room, actor.memberId)) fail(403, 'Only people in this room can view the audit log.');
+    const { afterSeq, limit } = payload;
+    if (afterSeq !== undefined && (typeof afterSeq !== 'number' || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
+      fail(400, 'Invalid audit query parameters.');
+    }
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit) || !Number.isInteger(limit))) {
+      fail(400, 'Invalid audit query parameters.');
+    }
+    this.touchStatus(room.id, this.now());
+    return listRoomAuditEntries(this.db, room.id, {
+      afterSeq,
+      limit,
+      viewer: { isHost: actor.memberId === room.ownerId, memberId: actor.memberId },
+    });
+  }
+  async execute(input: SignedCommand, address?: string, admit?: () => void): Promise<RoomStatus | RoomAuditListResult | ({ roomId: string; token?: string } & CommandAnswer)> {
     const c = input?.command;
     if (!c || c.protocol !== browserProtocol || !this.origins.has(c.origin) || !uuid(c.id) || !uuid(c.roomId) || !Number.isSafeInteger(c.at) || Math.abs(this.now() - c.at) > 60_000 || !c.payload || typeof c.payload !== 'object' || Array.isArray(c.payload)) fail(400, 'This request has expired or is invalid. Try again.');
-    // Remote control's id names no room, and no room may take it.
-    if (c.roomId === CONTROL_ROOM_ID) fail(400, 'This request has expired or is invalid. Try again.');
+    // Remote control's id and the account endpoint's name no room, and no room may take them.
+    if (c.roomId === CONTROL_ROOM_ID || c.roomId === ACCOUNT_ROOM_ID) fail(400, 'This request has expired or is invalid. Try again.');
     if (typeof input.publicKey !== 'string' || typeof input.signature !== 'string' || !await verify(input.publicKey, c, input.signature)) fail(401, 'This device could not be authenticated.');
     const id = await deviceId(input.publicKey);
     admit?.();
     // Read-only commands run outside any BEGIN IMMEDIATE write lock so routine status polls never block writers or each other.
     if (c.action === 'creation-status') return { roomId: c.roomId, admitted: !this.inviteRequired || !!betaPerson(this.db, id) };
     if (c.action === 'status') return this.snapshot(this.load(c.roomId), id, c.payload, c.origin);
+    if (c.action === 'audit-list') return this.auditList(c.roomId, id, c.payload);
     if (c.action === 'pair-offer' || c.action === 'pair-redeem' || c.action === 'pair-cancel') return this.pairOffer(c, id, address);
+    // A room's creation or an admission checks its owner's plan: a statement the service doesn't hold is fetched first.
+    if (this.billing?.enforced && (c.action === 'create' || c.action === 'decide' || c.action === 'link')) await this.billing.prepare(c.action, c.roomId, id);
     // Async cryptographic validation of optional device `enc` keys or `roster-publish` runs before the synchronous IMMEDIATE transaction.
     let prevalidatedEnc: { enc: string; encVersion: number; encSig: string } | undefined;
     if (c.action === 'create' || c.action === 'request' || c.action === 'agent-redeem' || c.action === 'profile') {
@@ -582,6 +750,7 @@ export class BrowserLobby {
       for (const room of this.pendingForget) this.forget(room);
       for (const { roomId, deviceIds } of this.pendingDropDevices) this.dropDevices(roomId, deviceIds);
       if (this.pendingReceiptPrune !== undefined) this.lastReceiptPrune = this.pendingReceiptPrune;
+      if (this.pendingAuditEntries.length) this.emitAuditEntries(this.pendingAuditEntries);
       // A signal is news for its recipient only; anything else may be news for everyone in the room.
       if (c.action === 'signal') this.changed(c.roomId, typeof c.payload.to === 'string' ? c.payload.to : undefined);
       else this.changed(c.roomId);
@@ -590,6 +759,7 @@ export class BrowserLobby {
       this.pending.clear();
       this.pendingForget.clear();
       this.pendingDropDevices = [];
+      this.pendingAuditEntries = [];
       this.pendingReceiptPrune = undefined;
     }
   }
@@ -603,6 +773,8 @@ export class BrowserLobby {
   ): RoomStatus | ({ roomId: string; token?: string } & CommandAnswer) {
     return this.db.transaction(() => {
       const serialized = fingerprint(c);
+      let cachedCmdHash: string | undefined;
+      const cmdHash = () => (cachedCmdHash ??= computeCommandHashSync(input));
       /** What an action adds to its answer (and to its receipt, so a retry gets the same). */
       const answer: CommandAnswer = {};
       const previous = this.db.query('SELECT body,result FROM receipts WHERE device=? AND id=?').get(id, c.id) as { body: string; result: string } | null;
@@ -629,6 +801,10 @@ export class BrowserLobby {
           members: [{ id: memberId, name: memberName(c.payload.name), joinedAt: createdAt }],
           devices: [{ id, publicKey: input.publicKey, label: label(c.payload.label), memberId, admittedAt: createdAt, ...prevalidatedEnc }], requests: [],
           settings: { guestAgentApproval: DEFAULT_ROOM_SETTINGS.guestAgentApproval, floor: NEW_ROOM_FLOOR } };
+        // The account its creator's person is signed in with owns the room (the creator person is the device's own until
+        // an invite admits it, under itself). Checked before an invite is used, so a refusal never spends one.
+        const refusal = this.billing?.createRoom(this.db, { id: room.id, memberId, device: id }, person ?? id, createdAt);
+        if (refusal) fail(refusal.status, refusal.message, refusal.code);
         // Last, so nothing above can fail after a use was taken; the transaction rolls it back if anything below does.
         let ownerPerson = person;
         if (this.inviteRequired && !ownerPerson) {
@@ -641,6 +817,21 @@ export class BrowserLobby {
         if (ownerPerson) room.ownerPerson = ownerPerson;
         saveRoom(this.db, room, true);
         this.touch(room.id);
+        const effective = settingsOf(room);
+        this.recordAudit(
+          room.id,
+          'room.create',
+          memberId,
+          id,
+          {
+            floor: effective.floor,
+            guestAgentApproval: effective.guestAgentApproval,
+            historyForNewcomers: effective.historyForNewcomers,
+          },
+          cmdHash(),
+          {},
+          createdAt,
+        );
       } else {
         const room = this.load(c.roomId);
         const actor = room.devices.find(d => d.id === id);
@@ -659,9 +850,14 @@ export class BrowserLobby {
           }
           if (r.kind === 'agent' && (!r.operatorId || !isPerson(room, r.operatorId))) fail(409, 'This agent’s operator is no longer in the room.');
           if (!r.linkedMemberId) nameAvailable(room, r.name, activeInvites());
+          // The owner's plan: people per room and per account, and devices per person. Agents never count.
+          const refusal = this.billing?.admission(this.db, room, r, this.now());
+          if (refusal) fail(refusal.status, refusal.message, refusal.code);
           const memberId = r.linkedMemberId || crypto.randomUUID();
           const admittedAt = this.now();
           if (!r.linkedMemberId) room.members.push(r.kind === 'agent' ? { id: memberId, name: r.name, role: 'agent', operatorId: r.operatorId, joinedAt: admittedAt } : { id: memberId, name: r.name, role: 'human', joinedAt: admittedAt });
+          // A new person is the device they joined with, for counting the people across an account's rooms.
+          if (!r.linkedMemberId && r.kind !== 'agent') this.billing?.memberJoined(this.db, room.id, memberId, r.device.id);
           // Preserve a voluntarily departed person device's prior memberId (never a revoked one) so earlier signed messages stay verifiable after rejoining.
           const retired = r.kind === 'person' && !r.linkedMemberId ? getRetiredDevice(this.db, room.id, r.device.id) : undefined;
           const priorMembers = retired && !retired.revoked && retired.memberId !== memberId
@@ -676,6 +872,7 @@ export class BrowserLobby {
             if (person) this.admitCreator(r.device.id, person);
           }
           r.state = 'admitted'; delete r.code; delete r.pairing;
+          return { memberId, admittedAt };
         };
         switch (c.action) {
           case 'request': {
@@ -714,6 +911,10 @@ export class BrowserLobby {
               this.requestAddresses.set(`${room.id}:${c.id}`, address);
               this.liveRooms.add(room.id);
             }
+            // Unadmitted `request` (and `cancel`) commands deliberately do NOT write durable rows to `room_audit_log`:
+            // otherwise an outsider or removed member holding the room link could flood knocks to evict real room history
+            // and inflate backups. Host/member decisions (`member.admit`, `member.decline`, `member.block`, `device.link`)
+            // record the requester's targetDeviceId once acted upon.
             room.requests.push({ id: c.id, name, kind, state: 'pending', expiresAt: now + 600_000,
               device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc },
               ...(kind === 'companion' ? typeof pairing === 'string' ? { pairing } : { code: randomBytes(8).toString('hex') } : {}) });
@@ -774,6 +975,7 @@ export class BrowserLobby {
             }
             r = r!;
             if (r.linkedMemberId && r.linkedMemberId !== actor.memberId) fail(409, 'That device is already linked.');
+            const alreadyLinkedToSelf = r.linkedMemberId === actor.memberId;
             r.linkedMemberId = actor.memberId;
             // A pairing secret links once: the request now belongs to this person, whatever the host decides.
             delete r.pairing;
@@ -784,6 +986,18 @@ export class BrowserLobby {
             if (isHost || (!settingsOf(room).hostApprovesDevices && !removedBefore && isPerson(room, actor.memberId) && r.kind === 'companion' && r.linkedMemberId === actor.memberId)) admit(r);
             // Whether the device is in now, or waits for the host: the browser that paired says which.
             answer.admitted = r.state === 'admitted';
+            // Skip no-op re-links of an already-linked waiting companion request so repeated calls cannot rotate audit history.
+            if (r.state === 'admitted' || !alreadyLinkedToSelf) {
+              this.recordAudit(
+                room.id,
+                'device.link',
+                actor.memberId,
+                id,
+                { method: pairing !== undefined ? 'pairing' : 'code', admitted: r.state === 'admitted' },
+                cmdHash(),
+                { targetMemberId: actor.memberId, targetDeviceId: r.device.id },
+              );
+            }
             break;
           }
           case 'agent-invite': {
@@ -793,13 +1007,30 @@ export class BrowserLobby {
             // Replacing the operator's own unused invite for the same name lets them regenerate a lost link or switch
             // agent apps without keeping the name (or an invite slot) locked for 15 minutes; the old token is invalidated.
             const folded = foldDisplayName(name);
+            const replacedExisting = invites.some(i => i.operatorId === actor.memberId && foldDisplayName(i.name) === folded);
             const remaining = invites.filter(i => !(i.operatorId === actor.memberId && foldDisplayName(i.name) === folded));
             nameAvailable(room, name, remaining);
             if (remaining.filter(i => i.operatorId === actor.memberId).length >= INVITES_PER_PERSON) fail(429, 'You already have four unused agent links. Use one or wait for them to expire.');
             if (room.members.filter(m => m.role === 'agent' && m.operatorId === actor.memberId).length >= this.agentsPerOperator) fail(429, `You already have ${this.agentsPerOperator} agents in this room.`);
             const token = randomBytes(32).toString('base64url');
-            room.invites = [...remaining, { tokenHash: tokenHash(token), operatorId: actor.memberId, name, expiresAt: this.now() + INVITE_TTL }];
+            const mintedAt = this.now();
+            const expiresAt = mintedAt + INVITE_TTL;
+            room.invites = [...remaining, { tokenHash: tokenHash(token), operatorId: actor.memberId, name, expiresAt }];
             saveRoom(this.db, room, false);
+            // Skip duplicate audit rows when regenerating an already-open unused link for the same agent name so one
+            // member cannot fill the room's rolling audit cap with hidden mint rows.
+            if (!replacedExisting) {
+              this.recordAudit(
+                room.id,
+                'invite.agent_mint',
+                actor.memberId,
+                id,
+                { expiresAt },
+                cmdHash(),
+                {},
+                mintedAt,
+              );
+            }
             // Deliberately no receipt: the token is returned once and never retained. A retry creates a new link.
             return { roomId: room.id, token };
           }
@@ -823,7 +1054,18 @@ export class BrowserLobby {
             if (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId) {
               // The link was used, but the host decides whether a guest's agent enters.
               if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
-              room.requests.push({ id: c.id, name: invite.name, kind: 'agent', state: 'pending', expiresAt: this.now() + 600_000, device, operatorId: invite.operatorId });
+              const redeemedAt = this.now();
+              room.requests.push({ id: c.id, name: invite.name, kind: 'agent', state: 'pending', expiresAt: redeemedAt + 600_000, device, operatorId: invite.operatorId });
+              this.recordAudit(
+                room.id,
+                'invite.agent_redeem',
+                null,
+                id,
+                { operatorId: invite.operatorId, admitted: false },
+                cmdHash(),
+                { targetDeviceId: id },
+                redeemedAt,
+              );
               break;
             }
             const memberId = crypto.randomUUID();
@@ -832,6 +1074,16 @@ export class BrowserLobby {
             room.devices.push({ ...device, memberId, admittedAt });
             deleteRetiredDevice(this.db, room.id, id);
             devicesChanged = true;
+            this.recordAudit(
+              room.id,
+              'invite.agent_redeem',
+              memberId,
+              id,
+              { operatorId: invite.operatorId, admitted: true },
+              cmdHash(),
+              { targetMemberId: memberId, targetDeviceId: id },
+              admittedAt,
+            );
             break;
           }
           case 'cancel': {
@@ -850,7 +1102,21 @@ export class BrowserLobby {
             const isDecline = admitFlag === false || (admitFlag === undefined && decision === 'decline');
             if (isAdmit) {
               if (block) fail(400, 'Choose admit or decline.');
-              admit(r);
+              const admitted = admit(r);
+              this.recordAudit(
+                room.id,
+                'member.admit',
+                actor!.memberId,
+                id,
+                {
+                  kind: r.kind,
+                  role: r.kind === 'agent' ? 'agent' : 'human',
+                  ...(r.operatorId ? { operatorId: r.operatorId } : {}),
+                },
+                cmdHash(),
+                { targetMemberId: admitted.memberId, targetDeviceId: r.device.id },
+                admitted.admittedAt,
+              );
             } else if (isDecline) {
               r.state = 'declined'; delete r.code; delete r.pairing;
               const now = this.now();
@@ -863,6 +1129,18 @@ export class BrowserLobby {
               } else {
                 room.blocked = active;
               }
+              this.recordAudit(
+                room.id,
+                block ? 'member.block' : 'member.decline',
+                actor!.memberId,
+                id,
+                block
+                  ? { kind: r.kind, reason: 'blocked' }
+                  : { kind: r.kind, reason: 'declined', cooldownMs: DECLINE_COOLDOWN_MS },
+                cmdHash(),
+                { targetDeviceId: r.device.id },
+                now,
+              );
             } else {
               fail(400, 'Choose admit or decline.');
             }
@@ -887,7 +1165,9 @@ export class BrowserLobby {
               const removed: BrowserDevice[] = [...targetDevices];
               room.devices = room.devices.filter(d => d.memberId !== member.id);
               const present = (memberId: string) => room.devices.some(d => d.memberId === memberId);
+              let cascadedAgentCount = 0;
               for (const agent of room.members.filter(m => m.role === 'agent' && m.operatorId && !present(m.operatorId))) {
+                cascadedAgentCount++;
                 removed.push(...room.devices.filter(d => d.memberId === agent.id));
                 room.devices = room.devices.filter(d => d.memberId !== agent.id);
               }
@@ -905,6 +1185,22 @@ export class BrowserLobby {
                   ...(role ? { role } : {}), retiredAt, ...(revoked ? { revoked: true as const } : {}),
                 });
               }
+              this.recordAudit(
+                room.id,
+                'member.remove',
+                actor.memberId,
+                id,
+                {
+                  role: roles.get(member.id) ?? 'human',
+                  selfLeave: isSelf,
+                  revoked: removed.some(d => d.id !== actor.id),
+                  removedDeviceCount: removed.length,
+                  ...(cascadedAgentCount > 0 ? { cascadedAgentCount } : {}),
+                },
+                cmdHash(),
+                { targetMemberId: member.id },
+                retiredAt,
+              );
               devicesChanged = true;
               break;
             }
@@ -915,7 +1211,18 @@ export class BrowserLobby {
               // its owner removes it, and would otherwise stay trusted for whatever it backdates (see signerOf).
               const operator = !!actor && room.members.some(m => m.role === 'agent' && m.id === departed.memberId && m.operatorId === actor.memberId);
               if (!actor || (!isHost && actor.memberId !== departed.memberId && !operator)) fail(403, 'You cannot remove this device.');
-              revokeRetiredDevice(this.db, room.id, departed.id);
+              if (!departed.revoked) {
+                revokeRetiredDevice(this.db, room.id, departed.id);
+                this.recordAudit(
+                  room.id,
+                  'device.remove',
+                  actor.memberId,
+                  id,
+                  { role: departed.role ?? 'human', revoked: true, postDeparture: true },
+                  cmdHash(),
+                  { targetMemberId: departed.memberId, targetDeviceId: departed.id },
+                );
+              }
               break;
             }
             const target = room.devices.find(d => d.id === targetDeviceId) || fail(404, 'Device not found.');
@@ -927,7 +1234,9 @@ export class BrowserLobby {
             room.devices = room.devices.filter(d => d.id !== target.id);
             // Agents leave with their operator: an agent never stays in a room its operator has left.
             const present = (memberId: string) => room.devices.some(d => d.memberId === memberId);
+            let cascadedAgentCount = 0;
             for (const agent of room.members.filter(m => m.role === 'agent' && m.operatorId && !present(m.operatorId))) {
+              cascadedAgentCount++;
               removed.push(...room.devices.filter(d => d.memberId === agent.id));
               room.devices = room.devices.filter(d => d.memberId !== agent.id);
             }
@@ -947,6 +1256,23 @@ export class BrowserLobby {
                 ...(role ? { role } : {}), retiredAt, ...(revoked ? { revoked: true as const } : {}),
               });
             }
+            this.recordAudit(
+              room.id,
+              'device.remove',
+              actor.memberId,
+              id,
+              {
+                role: roles.get(target.memberId) ?? 'human',
+                selfLeave: actor.id === target.id,
+                revoked,
+                memberRemoved: !present(target.memberId),
+                removedDeviceCount: removed.length,
+                ...(cascadedAgentCount > 0 ? { cascadedAgentCount } : {}),
+              },
+              cmdHash(),
+              { targetMemberId: target.memberId, targetDeviceId: target.id },
+              retiredAt,
+            );
             devicesChanged = true;
             break;
           }
@@ -1061,17 +1387,183 @@ export class BrowserLobby {
             if (!room.claims?.length) delete room.claims;
             break;
           }
+          case 'role-opt-in': {
+            if (!actor) fail(403, 'Room admission is required.');
+            const { role, memberId, optedIn } = c.payload;
+            if (!isAgentRole(role) || !isStrictUuid(memberId) || typeof optedIn !== 'boolean') {
+              fail(400, 'Specify a valid role, agent, and opt-in value.');
+            }
+            const member = room.members.find(m => m.id === memberId && m.role === 'agent');
+            if (!member || !room.devices.some(d => d.memberId === member.id)) fail(404, 'That agent is not in this room.');
+            const isOperator = member.operatorId === actor.memberId;
+            const isSelf = actor.memberId === member.id;
+            if (optedIn ? !isOperator : (!isOperator && !isHost && !isSelf)) {
+              fail(403, optedIn
+                ? 'Only the agent’s operator can opt this agent in.'
+                : 'Only the agent’s operator, the host, or the agent itself can opt it out.');
+            }
+            const now = this.now();
+            const currentOptIns = liveRoleOptIns(room);
+            const prevOptedIn = currentOptIns.find(o => o.role === role && o.memberId === memberId)?.optedIn ?? false;
+            const next: RoleOptIn = { role, memberId, optedIn, updatedBy: actor.memberId, at: now };
+            const rest = currentOptIns.filter(o => !(o.role === role && o.memberId === memberId));
+            room.roleOptIns = [...rest, next];
+            const leases = this.liveRoleLeases(room, now);
+            if (leases.length) room.roleLeases = leases; else delete room.roleLeases;
+            answer.roleOptIn = next;
+            if (prevOptedIn !== optedIn) {
+              this.recordAudit(
+                room.id,
+                'role.opt_in',
+                actor.memberId,
+                id,
+                { role, optedIn },
+                cmdHash(),
+                { targetMemberId: member.id },
+                now,
+              );
+            }
+            break;
+          }
+          case 'role-lease': {
+            if (!actor || room.members.find(m => m.id === actor.memberId)?.role !== 'agent') {
+              fail(403, 'Only agents in this room hold role leases.');
+            }
+            const { role, release } = c.payload;
+            if (!isAgentRole(role) || (release !== undefined && release !== true)) {
+              fail(400, 'Specify a valid role.');
+            }
+            const now = this.now();
+            const leases = this.liveRoleLeases(room, now);
+            const held = leases.find(l => l.role === role);
+            if (release) {
+              if (held && held.memberId !== actor.memberId) {
+                answer.roleLease = held;
+              } else {
+                const rest = leases.filter(l => l !== held);
+                if (rest.length) room.roleLeases = rest; else delete room.roleLeases;
+                answer.roleLease = null;
+                if (held) {
+                  this.recordAudit(
+                    room.id,
+                    'role.lease.release',
+                    actor.memberId,
+                    id,
+                    { role, epoch: held.epoch },
+                    cmdHash(),
+                    { targetMemberId: actor.memberId },
+                    now,
+                  );
+                }
+              }
+              break;
+            }
+            const curator = curatorSettingOf(settingsOf(room));
+            if (role !== 'curator' || curator.mode === 'off') fail(409, 'This role is turned off in room rules.');
+            if (curator.mode === 'manual' && curator.memberId !== actor.memberId) {
+              fail(403, 'This role is manually assigned to another agent.');
+            }
+            if (curator.mode === 'auto' && !liveRoleOptIns(room).some(o => o.role === role && o.memberId === actor.memberId && o.optedIn)) {
+              fail(403, 'This agent is not opted in to this role.');
+            }
+            if (held && held.memberId !== actor.memberId) {
+              if (leases.length) room.roleLeases = leases; else delete room.roleLeases;
+              answer.roleLease = held;
+            } else if (held) {
+              const renewed: RoleLease = { role, memberId: actor.memberId, epoch: held.epoch, at: held.at, until: now + ROLE_LEASE_TTL_MS };
+              room.roleLeases = [...leases.filter(l => l !== held), renewed];
+              const seen = this.presence.get(`${room.id}:${id}`);
+              if (seen) seen.at = now; else this.everPolled.delete(`${room.id}:${id}`);
+              answer.roleLease = renewed;
+            } else {
+              const epoch = (room.roleEpochs?.[role] ?? 0) + 1;
+              room.roleEpochs = { ...room.roleEpochs, [role]: epoch };
+              const granted: RoleLease = { role, memberId: actor.memberId, epoch, at: now, until: now + ROLE_LEASE_TTL_MS };
+              room.roleLeases = [...leases, granted];
+              const seen = this.presence.get(`${room.id}:${id}`);
+              if (seen) seen.at = now; else this.everPolled.delete(`${room.id}:${id}`);
+              answer.roleLease = granted;
+              this.recordAudit(
+                room.id,
+                'role.lease.grant',
+                actor.memberId,
+                id,
+                { role, epoch },
+                cmdHash(),
+                { targetMemberId: actor.memberId },
+                now,
+              );
+            }
+            break;
+          }
           case 'settings': {
             if (!isHost) fail(403, 'Only the host can change room settings.');
+            const prevEffective = settingsOf(room);
+            const prevCurator = curatorSettingOf(prevEffective);
             const next: Partial<RoomSettings> = { ...room.settings };
             if (c.payload.floor !== undefined) { if (!FLOORS.includes(c.payload.floor as Floor)) fail(400, 'Choose who wakes agents.'); next.floor = c.payload.floor as RoomSettings['floor']; }
+            if (c.payload.agentLoopGuard !== undefined) {
+              if (!AGENT_LOOP_GUARD_PRESETS.includes(c.payload.agentLoopGuard as AgentLoopGuardPreset)) {
+                fail(400, 'Choose an agent message limit.');
+              }
+              next.agentLoopGuard = c.payload.agentLoopGuard as AgentLoopGuardPreset;
+            }
             for (const key of ['agentAssignmentsWake', 'guestAgentApproval', 'hostApprovesDevices', 'historyForNewcomers'] as const) {
               if (c.payload[key] === undefined) continue;
               if (typeof c.payload[key] !== 'boolean') fail(400, 'Choose on or off.');
               next[key] = c.payload[key] as boolean;
             }
+            if (c.payload.curator !== undefined) {
+              if (!validCuratorSetting(c.payload.curator)) fail(400, 'Choose a valid Curator mode.');
+              if (c.payload.curator.mode === 'manual') {
+                const pinned = c.payload.curator.memberId!;
+                if (!room.members.some(m => m.id === pinned && m.role === 'agent') || !room.devices.some(d => d.memberId === pinned)) {
+                  fail(404, 'Choose an agent in this room.');
+                }
+                next.curator = { mode: 'manual', memberId: pinned };
+              } else {
+                next.curator = { mode: c.payload.curator.mode };
+              }
+            }
             if (next.historyForNewcomers) room.historyEverEnabled = true;
             room.settings = next;
+            const now = this.now();
+            const leases = this.liveRoleLeases(room, now);
+            if (leases.length) room.roleLeases = leases; else delete room.roleLeases;
+            const effective = settingsOf(room);
+            const curator = curatorSettingOf(effective);
+            const prevGuard = prevEffective.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
+            const nextGuard = effective.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
+            const settingsChanged =
+              prevEffective.floor !== effective.floor
+              || prevGuard !== nextGuard
+              || prevEffective.agentAssignmentsWake !== effective.agentAssignmentsWake
+              || prevEffective.guestAgentApproval !== effective.guestAgentApproval
+              || prevEffective.hostApprovesDevices !== effective.hostApprovesDevices
+              || prevEffective.historyForNewcomers !== effective.historyForNewcomers
+              || prevCurator.mode !== curator.mode
+              || prevCurator.memberId !== curator.memberId;
+            if (settingsChanged) {
+              this.recordAudit(
+                room.id,
+                'settings.update',
+                actor!.memberId,
+                id,
+                {
+                  floor: effective.floor,
+                  ...(nextGuard !== DEFAULT_AGENT_LOOP_GUARD || prevGuard !== DEFAULT_AGENT_LOOP_GUARD ? { agentLoopGuard: nextGuard } : {}),
+                  agentAssignmentsWake: effective.agentAssignmentsWake,
+                  guestAgentApproval: effective.guestAgentApproval,
+                  hostApprovesDevices: effective.hostApprovesDevices,
+                  historyForNewcomers: effective.historyForNewcomers,
+                  curatorMode: curator.mode,
+                  ...(curator.memberId ? { curatorMemberId: curator.memberId } : {}),
+                },
+                cmdHash(),
+                {},
+                now,
+              );
+            }
             break;
           }
           case 'signal': {
@@ -1127,9 +1619,19 @@ export class BrowserLobby {
             const target = room.members.find(m => m.id === targetId);
             if (!target || !room.devices.some(d => d.memberId === targetId)) fail(404, 'That person is not in this room.');
             if ((target.role ?? 'human') !== 'human') fail(400, 'Only a person can host a room, not an agent.');
+            const previousHostMemberId = room.ownerId;
             room.ownerId = target.id;
             const newOwnerPerson = room.devices.filter(d => d.memberId === target.id).map(d => betaPerson(this.db, d.id)).find(Boolean);
             if (newOwnerPerson) room.ownerPerson = newOwnerPerson; else delete room.ownerPerson;
+            this.recordAudit(
+              room.id,
+              'host.transfer',
+              actor!.memberId,
+              id,
+              { previousHostMemberId },
+              cmdHash(),
+              { targetMemberId: target.id },
+            );
             devicesChanged = true;
             break;
           }
@@ -1150,13 +1652,41 @@ export class BrowserLobby {
                 fail(403, 'Only the host can publish the initial room roster.');
               }
             }
-            saveRoomRoster(this.db, room.id, roster.body.version, roster, this.now());
+            const publishedAt = this.now();
+            saveRoomRoster(this.db, room.id, roster.body.version, roster, publishedAt);
+            this.recordAudit(
+              room.id,
+              'roster.publish',
+              actor.memberId,
+              id,
+              {
+                version: roster.body.version,
+                hostDeviceId: roster.body.host,
+                deviceCount: roster.body.devices.length,
+                removedCount: roster.body.removed.length,
+              },
+              cmdHash(),
+              {},
+              publishedAt,
+            );
             break;
           }
           case 'close': {
-            // The room, its admission records and pictures are deleted; members' browsers keep their own copies.
+            // The room, its admission records, metadata audit log, and pictures are deleted; members' browsers keep their own copies.
             if (!isHost) fail(403, 'Only the host can delete this room.');
-            retireRoom(this.db, room.id, 'closed', this.now());
+            const closedAt = this.now();
+            if (this.auditEntryListeners.size > 0) {
+              this.pendingAuditEntries.push(buildTerminalRoomAuditEvent(this.db, {
+                roomId: room.id,
+                at: closedAt,
+                action: 'room.close',
+                actorMemberId: actor!.memberId,
+                actorDeviceId: id,
+                meta: { reason: 'closed' },
+                cmdHash: cmdHash(),
+              }));
+            }
+            retireRoom(this.db, room.id, 'closed', closedAt);
             this.pendingForget.add(room.id);
             break;
           }
@@ -1248,6 +1778,37 @@ export class BrowserLobby {
     for (const [key, value] of this.linkFailures) if (now - value.since > LINK_FAILURE_WINDOW) this.linkFailures.delete(key);
     this.pruneSignals(now);
   }
+  /**
+   * Role leases that still hold on the server clock: unexpired, matching current policy/opt-in,
+   * belonging to a current agent with at least one admitted device, and (if that agent has polled
+   * `status`) at least one live presence window so disconnects fail over without waiting out TTL.
+   */
+  private liveRoleLeases(room: Room, now: number): RoleLease[] {
+    const curator = curatorSettingOf(settingsOf(room));
+    const optIns = liveRoleOptIns(room);
+    return (room.roleLeases ?? []).filter(l => {
+      if (l.until <= now) return false;
+      if (!room.members.some(m => m.id === l.memberId && m.role === 'agent')) return false;
+      const memberDevices = room.devices.filter(d => d.memberId === l.memberId);
+      if (!memberDevices.length) return false;
+      if (l.role === 'curator') {
+        if (curator.mode === 'off') return false;
+        if (curator.mode === 'manual' && curator.memberId !== l.memberId) return false;
+        if (curator.mode === 'auto' && !optIns.some(o => o.role === 'curator' && o.memberId === l.memberId && o.optedIn)) return false;
+      } else {
+        return false;
+      }
+      const polled = memberDevices.some(d => this.everPolled.has(`${room.id}:${d.id}`));
+      if (polled) {
+        const anyOnline = memberDevices.some(d => {
+          const p = this.presence.get(`${room.id}:${d.id}`);
+          return !!p && p.at > now - PRESENCE_MS;
+        });
+        if (!anyOnline) return false;
+      }
+      return true;
+    });
+  }
   private snapshot(room: Room, id: string, payload: Record<string, unknown>, origin = this.options.origin): RoomStatus {
     const now = this.now();
     this.pruneMemory(now);
@@ -1266,9 +1827,13 @@ export class BrowserLobby {
       return result;
     }
     if (!uuid(payload.session)) fail(400, 'Invalid browser session.');
-    result.expiresAt = this.touchStatus(room.id, now) + this.idleMs;
+    const lastActive = this.touchStatus(room.id, now);
+    // A room its owner's plan keeps has no removal date.
+    const expiresAt = this.billing ? this.billing.idleDeadline(this.db, room.id, lastActive, now, this.idleMs) : lastActive + this.idleMs;
+    if (expiresAt !== undefined) result.expiresAt = expiresAt;
     const seen = this.presence.get(`${room.id}:${id}`);
     this.presence.set(`${room.id}:${id}`, { session: payload.session, at: now });
+    this.everPolled.add(`${room.id}:${id}`);
     // A device that came online, or came back with a new session: the others can connect to it now.
     if (!seen || seen.session !== payload.session || seen.at <= now - PRESENCE_MS) this.changed(room.id);
     result.memberId = actor.memberId; result.ownerId = room.ownerId;
@@ -1291,6 +1856,10 @@ export class BrowserLobby {
     if (room.repositories?.length) result.repositories = room.repositories;
     const claims = liveClaims(room, now);
     if (claims.length) result.claims = claims;
+    const roleLeases = this.liveRoleLeases(room, now);
+    if (roleLeases.length) result.roleLeases = roleLeases;
+    const roleOptIns = liveRoleOptIns(room);
+    if (roleOptIns.length) result.roleOptIns = roleOptIns;
     const invites = (room.invites || []).filter(i => i.operatorId === actor.memberId && i.expiresAt > now);
     if (invites.length) result.agentInvites = invites.map(({ name, expiresAt }) => ({ name, expiresAt }));
     const key = `${room.id}:${id}`;
@@ -1313,6 +1882,7 @@ export class BrowserLobby {
     } else {
       result.signals = [];
     }
+    if (this.billing) result.plan = this.billing.status(this.db, room, id, now);
     result.iceServers = this.iceServers(room);
     if (this.relayEnabled) {
       result.relayUrl = this.relayUrlFor(origin);

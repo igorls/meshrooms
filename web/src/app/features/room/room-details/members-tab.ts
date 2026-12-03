@@ -1,6 +1,7 @@
 import { Component, ElementRef, computed, inject, input, output, signal, viewChild, viewChildren } from '@angular/core';
 import { deriveActivity, type AgentActivity } from '@domain/browser/activity';
 import { cleanDisplayName, type BrowserMember } from '@domain/browser/protocol';
+import { activeRoleLease } from '@domain/browser/roles';
 import { sortRoomMembers } from '@domain/browser/work-stream';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
 import { Clock } from '../../../platform/clock';
@@ -84,6 +85,18 @@ export class MembersTab {
     (this.roomStore?.agentInvites() ?? []).map(i => i.name)
   );
 
+  protected readonly activeCuratorId = computed(
+    () => activeRoleLease(this.roomStore?.roleLeases(), 'curator', this.now())?.memberId ?? null
+  );
+
+  protected readonly curatorOptInIds = computed<ReadonlySet<string>>(() => {
+    const out = new Set<string>();
+    for (const opt of this.roomStore?.roleOptIns() ?? []) {
+      if (opt.role === 'curator' && opt.optedIn) out.add(opt.memberId);
+    }
+    return out;
+  });
+
   protected readonly activitiesMap = computed<ReadonlyMap<string, AgentActivity>>(() => {
     const records = this.presenceStore?.activity() ?? {};
     const connectedSet = new Set(this.presenceStore?.connected() ?? []);
@@ -155,6 +168,35 @@ export class MembersTab {
 
   protected renameErrorFor(memberId: string): string | null {
     return this.renameErrorByMember()[memberId] ?? null;
+  }
+
+  protected isCurator(memberId: string): boolean {
+    return this.activeCuratorId() === memberId;
+  }
+
+  protected isCuratorOptedIn(memberId: string): boolean {
+    return this.curatorOptInIds().has(memberId);
+  }
+
+  protected async onToggleCuratorOptIn(ev: {
+    readonly member: BrowserMember;
+    readonly optedIn: boolean;
+  }): Promise<void> {
+    const { member, optedIn } = ev;
+    await this.runAction(async () => {
+      await this.plane.session(this.roomId(), {
+        kind: 'roleOptIn',
+        role: 'curator',
+        memberId: member.id,
+        optedIn,
+      });
+      const rm = this.t().roomDetails.members;
+      this.emitNotice(
+        this.paneCopy.format(optedIn ? rm.curatorOptedInNotice : rm.curatorOptedOutNotice, {
+          name: member.name,
+        })
+      );
+    });
   }
 
   protected async onTransferHost(member: BrowserMember): Promise<void> {

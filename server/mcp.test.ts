@@ -19,22 +19,24 @@ const recorder = () => { const calls: string[][] = []; return { calls, call: asy
 
 describe('MCP server — the tool list', () => {
   test('exposes exactly the wake subcommands, and nothing else', async () => {
-    // When VFS is explicitly disabled: exposes the 13 base room wake tools (VFS omitted).
+    // When VFS is explicitly disabled: exposes the 17 base room wake tools (VFS omitted).
     const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: false, call: recorder().call });
     expect(baseOut.result.tools.map((t: { name: string }) => t.name)).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
+      'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
     ]);
 
-    // Default (VFS enabled by default): exposes all 21 room wake subcommands (base + 8 VFS tools).
+    // Default (VFS enabled by default): exposes all 25 room wake subcommands (base + 8 VFS tools).
     const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
     const names = out.result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
+      'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
       'vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete',
     ]);
     // The commands that must never be reachable from a room: they are operator-only, and exposing
     // them would let room text reconfigure or stop the agent.
-    for (const forbidden of ['connect', 'watch', 'watch-stop', 'stop', 'profile', 'avatar', 'rooms', 'run', 'mcp', 'listen-loop']) {
+    for (const forbidden of ['connect', 'watch', 'watch-stop', 'stop', 'profile', 'avatar', 'rooms', 'run', 'mcp', 'listen-loop', 'role-opt-in']) {
       expect(names).not.toContain(forbidden);
     }
   });

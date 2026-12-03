@@ -17,10 +17,11 @@ import { TimelineStore } from '../../../state/room/timeline-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { IdFactory } from '../../../ui/id-factory';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-find-bar',
-  imports: [Button, Icon],
+  imports: [Button, Icon, Tooltip],
   templateUrl: './find-bar.html',
   styleUrl: './find-bar.css',
   host: {

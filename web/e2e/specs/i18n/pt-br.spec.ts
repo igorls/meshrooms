@@ -63,11 +63,16 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
       await expect(home.heading()).toHaveText('Criar uma sala');
       expect(await page.evaluate(() => localStorage.getItem('meshrooms:locale'))).toBeNull();
-      await expect(page.getByLabel('Seu nome', { exact: true })).toBeVisible();
-      await expect(page.getByLabel('Nome da sala', { exact: true })).toBeVisible();
-      await expect(home.createButton()).toHaveText('Criar sala');
+      await expect(page.getByLabel('Qual é o seu nome?', { exact: true })).toBeVisible();
+      await expect(home.createButton()).toHaveText('Continuar');
       await home.createButton().click();
       await expect(page.getByText('Digite seu nome', { exact: true })).toBeVisible();
+      await audit(page, 'Home (name)', leaks);
+      await home.nameInput().fill(HOST);
+      await home.nameInput().press('Enter');
+      await expect(page.getByLabel('Dê um nome à sala', { exact: true })).toBeVisible();
+      await expect(home.createButton()).toHaveText('Criar sala');
+      await home.createButton().click();
       await expect(page.getByText('Digite o nome da sala', { exact: true })).toBeVisible();
       await audit(page, 'Home (validation)', leaks);
       await expectAccessible(page);
@@ -173,7 +178,7 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
 
       // Locale and theme pickers (mr-select) in the self card.
       await shell.preferencesButton().click();
-      await expect(page.locator('.mr-self-card__popover')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog')).toBeVisible();
       await audit(page, 'Preferences', leaks);
       await shell.themeCombobox().click();
       await expect(page.getByRole('option', { name: 'Sistema', exact: true })).toBeVisible();
@@ -184,7 +189,8 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       await expect(page.getByRole('option', { name: 'Padrão do navegador', exact: true })).toBeVisible();
       await expect(page.getByRole('option', { name: 'Português (Brasil)', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
-      await page.keyboard.press('Escape');
+      await page.locator('mr-settings-dialog').getByRole('button', { name: 'Fechar' }).click();
+      await expect(page.locator('mr-settings-dialog')).toBeHidden();
       // Looking is not choosing: nothing was written.
       expect(await page.evaluate(() => [localStorage.getItem('meshrooms:locale'), localStorage.getItem('meshrooms:theme')])).toEqual([null, null]);
 

@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import type { Task } from '@domain/collab';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
@@ -216,5 +217,145 @@ describe('Room composer', () => {
       mode: 'choice',
       options: ['WebSocket', 'SSE'],
     });
+  });
+
+  it('opens # task autocomplete ordered by stage, inserts task:<shortId> or full UUID on collision, and ignores #123 / code spans / active @mention', async () => {
+    const roomStore = TestBed.inject(RoomStore);
+    roomStore.setRoomId('room-tasks');
+    roomStore.applyStatus(1, {
+      title: 'Task Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-1',
+      ownerId: 'm-1',
+      deviceId: 'd-self',
+      requests: [],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human' },
+        { id: 'a-1', name: 'Grok', role: 'agent', operatorId: 'm-1' },
+      ],
+      devices: [],
+      formerDevices: [],
+      renames: [],
+      settings: DEFAULT_ROOM_SETTINGS,
+      historyForNewcomers: false,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+      expiresAt: undefined,
+      relayUrl: undefined,
+    });
+
+    const baseTask = {
+      notes: '',
+      createdBy: 'm-1',
+      updatedBy: 'm-1',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      revision: 1,
+    };
+    const tasks: readonly Task[] = [
+      { ...baseTask, id: '1111aaaa-0000-4000-8000-000000000001', title: 'Shipped cleanup', status: 'done' },
+      { ...baseTask, id: '2222bbbb-0000-4000-8000-000000000002', title: 'Write docs', status: 'todo' },
+      { ...baseTask, id: '4e73cb6e-0000-4000-8000-000000000003', title: 'Composer mentions', status: 'doing' },
+      { ...baseTask, id: '3333cccc-0000-4000-8000-000000000004', title: 'Audit chips', status: 'review' },
+    ];
+
+    const fixture = TestBed.createComponent(Composer);
+    fixture.componentRef.setInput('roomId', 'room-tasks');
+    fixture.componentRef.setInput('title', 'Task Room');
+    fixture.componentRef.setInput('tasks', tasks);
+    await fixture.whenStable();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const textarea = el.querySelector('textarea') as HTMLTextAreaElement;
+
+    // Typing # opens task picker ordered doing -> review -> todo -> done.
+    textarea.focus();
+    textarea.value = 'Check #';
+    textarea.setSelectionRange(7, 7);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+
+    const list = el.querySelector('ul[mrTaskMentionList]');
+    expect(list).toBeTruthy();
+    expect(textarea.getAttribute('aria-expanded')).toBe('true');
+    expect(textarea.getAttribute('aria-controls')).toBe(list?.getAttribute('id'));
+
+    const titles = Array.from(el.querySelectorAll('.mr-task-mention-list__title')).map(n =>
+      n.textContent?.trim()
+    );
+    expect(titles).toEqual(['Composer mentions', 'Audit chips', 'Write docs', 'Shipped cleanup']);
+
+    // ArrowDown moves to "Audit chips", Enter inserts task:3333cccc without submitting.
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await fixture.whenStable();
+    expect(textarea.getAttribute('aria-activedescendant')).toContain('-option-1');
+
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await fixture.whenStable();
+    expect(textarea.value).toBe('Check task:3333cccc ');
+    expect(sentCalls.length).toBe(0);
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeNull();
+
+    // Tab selection filters by ID prefix and inserts task:4e73cb6e .
+    textarea.value = '#4e73';
+    textarea.setSelectionRange(5, 5);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(el.querySelectorAll('ul[mrTaskMentionList] li').length).toBe(1);
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    await fixture.whenStable();
+    expect(textarea.value).toBe('task:4e73cb6e ');
+
+    // Unmatched #123 keeps picker closed and Enter sends the message normally.
+    textarea.value = 'See PR #123';
+    textarea.setSelectionRange(11, 11);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeNull();
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await fixture.whenStable();
+    expect(sentCalls.at(-1)).toMatchObject({ kind: 'send', text: 'See PR #123' });
+
+    // Inside backtick code span does NOT open picker.
+    textarea.value = '`#comp';
+    textarea.setSelectionRange(6, 6);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeNull();
+
+    // Active @mention suppresses # task picker.
+    textarea.value = '#comp @Gr';
+    textarea.setSelectionRange(9, 9);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(el.querySelector('ul[mrMentionList]')).toBeTruthy();
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeNull();
+
+    // Escape closes task picker without cancelling an active reply draft.
+    fixture.componentInstance.setReplyTarget('msg-1');
+    textarea.value = '#comp';
+    textarea.setSelectionRange(5, 5);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeTruthy();
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await fixture.whenStable();
+    expect(el.querySelector('ul[mrTaskMentionList]')).toBeNull();
+    expect(fixture.componentInstance.replyToId()).toBe('msg-1');
+
+    // Colliding 8-char prefixes insert the full UUID.
+    fixture.componentRef.setInput('tasks', [
+      { ...baseTask, id: '4e73cb6e-aaaa-4000-8000-000000000001', title: 'Alpha collide', status: 'doing' },
+      { ...baseTask, id: '4e73cb6e-bbbb-4000-8000-000000000002', title: 'Beta collide', status: 'doing' },
+    ]);
+    await fixture.whenStable();
+    textarea.value = '#alpha';
+    textarea.setSelectionRange(6, 6);
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await fixture.whenStable();
+    expect(textarea.value).toBe('task:4e73cb6e-aaaa-4000-8000-000000000001 ');
   });
 });

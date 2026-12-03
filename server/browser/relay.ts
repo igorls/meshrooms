@@ -43,6 +43,9 @@ export const RELAY_STATE_MAX_BODY_BYTES = 300 * 1024;
 /** Bounded ciphertext inbox limits per Section 6.2. */
 export const INBOX_MAX_FRAMES_PER_DEVICE = 500;
 export const INBOX_MAX_BYTES_PER_DEVICE = 8 * 1024 * 1024;
+/** Fair per-sender share inside each recipient's inbox so one noisy sender cannot evict other senders' frames. */
+export const INBOX_MAX_FRAMES_PER_SENDER = 125;
+export const INBOX_MAX_BYTES_PER_SENDER = 2 * 1024 * 1024;
 export const INBOX_MAX_BYTES_PER_ROOM = 32 * 1024 * 1024;
 export const INBOX_TTL_MS = 72 * 3_600_000;
 /** Maximum envelopes accepted in a single HTTPS `/send` batch (sized for ~25-member room fanout). */
@@ -120,6 +123,8 @@ export type RelayServiceOptions = {
   fileLaneBudgetBytes?: number;
   inboxMaxFrames?: number;
   inboxMaxBytes?: number;
+  inboxMaxFramesPerSender?: number;
+  inboxMaxBytesPerSender?: number;
   inboxMaxRoomBytes?: number;
   inboxTtlMs?: number;
   httpsSessionTtlMs?: number;
@@ -160,6 +165,8 @@ export class RelayService {
   private fileLaneBudgetBytes: number;
   private inboxMaxFrames: number;
   private inboxMaxBytes: number;
+  private inboxMaxFramesPerSender: number;
+  private inboxMaxBytesPerSender: number;
   private inboxMaxRoomBytes: number;
   private inboxTtlMs: number;
   private httpsSessionTtlMs: number;
@@ -171,7 +178,7 @@ export class RelayService {
   private openSockets = new Set<ServerWebSocket<RelaySocketData>>();
   /** Active HTTPS fallback sessions keyed by `${roomId}:${deviceId}`. */
   private httpsSessions = new Map<string, HttpsSessionState>();
-  /** Room-scoped 10-minute frame id dedup cache (`${roomId}:${envelope.id}` -> timestamp). */
+  /** Room- and sender-scoped 10-minute frame id dedup cache (`${roomId}:${senderId}:${envelope.id}` -> timestamp). */
   private seenFrames = new Map<string, number>();
   /** Per-device sliding 1-minute outer rate limit windows (`${roomId}:${deviceId}` -> entries). */
   private rateWindows = new Map<string, RateEntry[]>();
@@ -195,6 +202,8 @@ export class RelayService {
     this.fileLaneBudgetBytes = options.fileLaneBudgetBytes ?? RELAY_FILE_LANE_INFLIGHT_BYTES;
     this.inboxMaxFrames = options.inboxMaxFrames ?? INBOX_MAX_FRAMES_PER_DEVICE;
     this.inboxMaxBytes = options.inboxMaxBytes ?? INBOX_MAX_BYTES_PER_DEVICE;
+    this.inboxMaxFramesPerSender = Math.min(this.inboxMaxFrames, options.inboxMaxFramesPerSender ?? INBOX_MAX_FRAMES_PER_SENDER);
+    this.inboxMaxBytesPerSender = Math.min(this.inboxMaxBytes, options.inboxMaxBytesPerSender ?? INBOX_MAX_BYTES_PER_SENDER);
     this.inboxMaxRoomBytes = options.inboxMaxRoomBytes ?? INBOX_MAX_BYTES_PER_ROOM;
     this.inboxTtlMs = options.inboxTtlMs ?? INBOX_TTL_MS;
     this.httpsSessionTtlMs = options.httpsSessionTtlMs ?? DEFAULT_HTTPS_SESSION_TTL_MS;
@@ -213,7 +222,8 @@ export class RelayService {
         bytes INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
-        UNIQUE(room_id, recipient_id, frame_id)
+        addressed INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(room_id, recipient_id, sender_id, frame_id)
       );
       CREATE INDEX IF NOT EXISTS relay_inbox_recipient ON relay_inbox(room_id, recipient_id, cursor);
       CREATE INDEX IF NOT EXISTS relay_inbox_room ON relay_inbox(room_id, cursor);
@@ -229,9 +239,58 @@ export class RelayService {
       );
     `);
 
-    // Older databases predate `addressed`: frames already stored count as unaddressed, so they are evicted first.
+    // Older databases predate `addressed` or scoped dedupe only by (room_id, recipient_id, frame_id) without sender_id.
     const columns = this.db.query('PRAGMA table_info(relay_inbox)').all() as { name: string }[];
     if (!columns.some(c => c.name === 'addressed')) this.db.exec('ALTER TABLE relay_inbox ADD COLUMN addressed INTEGER NOT NULL DEFAULT 0');
+    const schemaRow = this.db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'relay_inbox'").get() as { sql: string } | null;
+    if (schemaRow && !/UNIQUE\s*\(\s*room_id\s*,\s*recipient_id\s*,\s*sender_id\s*,\s*frame_id\s*\)/i.test(schemaRow.sql)) {
+      this.db.transaction(() => {
+        // Carry AUTOINCREMENT sequence across the rebuild even when higher-cursor rows were already acked/deleted,
+        // so connected clients resuming with `after = ackedCursor` never miss or delete new frames.
+        const hasSeqTable = !!this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").get();
+        const oldSeq = hasSeqTable
+          ? ((this.db.query("SELECT seq FROM sqlite_sequence WHERE name = 'relay_inbox'").get() as { seq: number } | null)?.seq ?? 0)
+          : 0;
+        const maxCursor = (this.db.query('SELECT COALESCE(MAX(cursor), 0) AS m FROM relay_inbox').get() as { m: number }).m;
+        const nextSeq = Math.max(oldSeq, maxCursor);
+        this.db.exec(`
+          CREATE TABLE relay_inbox_migrated (
+            cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id TEXT NOT NULL,
+            recipient_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL,
+            frame_id TEXT NOT NULL,
+            envelope_json TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            addressed INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(room_id, recipient_id, sender_id, frame_id)
+          );
+          INSERT INTO relay_inbox_migrated (cursor, room_id, recipient_id, sender_id, frame_id, envelope_json, bytes, created_at, expires_at, addressed)
+          SELECT cursor, room_id, recipient_id, sender_id, frame_id, envelope_json, bytes, created_at, expires_at, addressed FROM relay_inbox;
+          DROP TABLE relay_inbox;
+          ALTER TABLE relay_inbox_migrated RENAME TO relay_inbox;
+          CREATE INDEX IF NOT EXISTS relay_inbox_recipient ON relay_inbox(room_id, recipient_id, cursor);
+          CREATE INDEX IF NOT EXISTS relay_inbox_room ON relay_inbox(room_id, cursor);
+          CREATE INDEX IF NOT EXISTS relay_inbox_expires ON relay_inbox(expires_at);
+        `);
+        if (nextSeq > 0) {
+          const existingSeq = this.db.query("SELECT seq FROM sqlite_sequence WHERE name = 'relay_inbox'").get() as { seq: number } | null;
+          if (existingSeq) {
+            this.db.query("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'relay_inbox'").run(nextSeq);
+          } else {
+            this.db.query("INSERT INTO sqlite_sequence (name, seq) VALUES ('relay_inbox', ?)").run(nextSeq);
+          }
+        }
+      }).immediate();
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS relay_inbox_sender ON relay_inbox(room_id, recipient_id, sender_id, addressed, cursor)');
+
+    // Clear any pre-existing wakeable flags or webhook rows belonging to non-agent devices.
+    for (const { roomId, deviceId } of this.lobby.pruneNonAgentWakeable()) {
+      this.wakeConnector?.unregister(roomId, deviceId);
+    }
 
     this.unsubRemoved = this.lobby.onDeviceRemoved((roomId, deviceId) => this.handleDeviceRemoved(roomId, deviceId));
     this.unsubClosed = this.lobby.onRoomClosed(roomId => this.handleRoomClosed(roomId));
@@ -239,9 +298,10 @@ export class RelayService {
   }
 
   /** Creates initial per-connection state passed to `server.upgrade(request, { data })`. */
-  createSocketData(remoteKey: string): RelaySocketData {
+  createSocketData(remoteKey: string, origin?: string): RelaySocketData {
     return {
       remoteKey,
+      ...(origin ? { origin } : {}),
       nonce: randomBytes(32).toString('hex'),
       nonceUsed: false,
       openedAt: this.now(),
@@ -443,6 +503,10 @@ export class RelayService {
     try {
       const verified = await this.lobby.verifySignedCommand(signed, 'relay-open');
       const { command, deviceId } = verified;
+      // Signed for this service, by the origin the socket came through: a challenge answered for another address cannot be used here.
+      if (ws.data.origin && command.origin !== ws.data.origin) {
+        throw new LobbyError(400, 'This request has expired or is invalid. Try again.');
+      }
       const roomId = command.roomId;
       const nonce = command.payload.nonce;
       if (typeof nonce !== 'string' || !timingSafeStringEqual(nonce, ws.data.nonce)) {
@@ -565,7 +629,7 @@ export class RelayService {
     // "already accepted", not "out of order", and must not treat it as a sequencing bug.
     const now = this.now();
     this.pruneDedup(now);
-    const dedupKey = `${roomId}:${envelope.id}`;
+    const dedupKey = `${roomId}:${deviceId}:${envelope.id}`;
     const seenAt = this.seenFrames.get(dedupKey);
     if (seenAt !== undefined && now - seenAt < this.dedupWindowMs) {
       return { ok: false, id: envelope.id, reason: 'duplicate' };
@@ -582,7 +646,8 @@ export class RelayService {
     sessionState.lastSeq = envelope.seq;
     this.seenFrames.set(dedupKey, now);
 
-    const senderWakeable = this.lobby.isWakeableDevice(roomId, deviceId);
+    // Only admitted wakeable agents qualify for sender-side offline inbox hold (so human devices cannot self-promote).
+    const senderWakeable = this.lobby.isWakeableDevice(roomId, deviceId) && this.lobby.isAgentDevice(roomId, deviceId);
     const wakeTargets = envelope.wake ? new Set(envelope.wake) : undefined;
 
     for (const recipientId of recipients) {
@@ -611,20 +676,29 @@ export class RelayService {
       return;
     }
 
+    const recipientWakeable = this.lobby.isWakeableDevice(roomId, recipientId) && this.lobby.isAgentDevice(roomId, recipientId);
+    const shouldHold = envelope.hold === true && (recipientWakeable || senderWakeable);
+
     // 2. Waiting HTTPS long-poll -> immediate delivery.
+    // For held frames eligible for the bounded inbox, persist FIRST so a dropped response or client crash before
+    // `ackCursor` never loses the frame; non-held frames stay strictly ephemeral (zero disk writes).
     const httpsSession = this.httpsSessions.get(key);
     if (httpsSession?.waiter) {
       const waiter = httpsSession.waiter;
       this.clearWaiter(httpsSession);
+      if (shouldHold) {
+        const stored = this.storeInInbox(roomId, recipientId, senderId, envelope.id, envelopeJson, frameBytes, shouldWake);
+        const cursor = stored.cursor > 0 ? stored.cursor : Math.max(waiter.after, this.getMaxInboxCursor(roomId, recipientId));
+        waiter.resolve({ frames: [{ cursor, envelope }], cursor });
+        return;
+      }
       const cursor = Math.max(waiter.after, this.getMaxInboxCursor(roomId, recipientId));
       waiter.resolve({ frames: [{ cursor, envelope }], cursor });
       return;
     }
 
-    const recipientWakeable = this.lobby.isWakeableDevice(roomId, recipientId);
-
-    // 3. Non-wakeable client actively on HTTPS fallback (between two long-polls) -> ephemeral in-memory queue only.
-    if (!recipientWakeable && httpsSession && this.now() - httpsSession.lastActivityAt <= this.httpsSessionTtlMs) {
+    // 3. Non-held frame for a client actively on HTTPS fallback (between two long-polls) -> ephemeral in-memory queue only.
+    if (!shouldHold && !recipientWakeable && httpsSession && this.now() - httpsSession.lastActivityAt <= this.httpsSessionTtlMs) {
       if (envelope.lane === 'primary') {
         if (httpsSession.primaryQueue.length < 256) httpsSession.primaryQueue.push({ envelope, bytes: frameBytes });
       } else if (httpsSession.fileQueuedBytes + frameBytes <= this.fileLaneBudgetBytes) {
@@ -634,12 +708,12 @@ export class RelayService {
       return;
     }
 
-    // 4. Offline recipient: bounded ciphertext inbox ONLY when hold === true AND (recipient or sender is wakeable).
+    // 4. Offline recipient (or held frame between HTTPS polls): bounded ciphertext inbox ONLY when hold === true AND (recipient or wakeable-agent sender is wakeable).
     // `shouldWake` is the sender's own verdict, made under the room's wake rules, that this frame addresses the
     // recipient (a mention, a reply, an assignment, a decision asking it). The relay never sees plaintext, so that
     // flag is the only way it can tell addressed frames from the rest of the room's traffic.
     let pendingCount = 0, addressedCount = 0;
-    if (envelope.hold === true && (recipientWakeable || senderWakeable)) {
+    if (shouldHold) {
       const stored = this.storeInInbox(roomId, recipientId, senderId, envelope.id, envelopeJson, frameBytes, shouldWake);
       pendingCount = stored.pendingCount;
       addressedCount = stored.addressedCount;
@@ -690,8 +764,8 @@ export class RelayService {
     return this.db.transaction(() => {
       this.db.query('DELETE FROM relay_inbox WHERE expires_at <= ?').run(now);
       const existing = this.db.query(
-        'SELECT cursor FROM relay_inbox WHERE room_id = ? AND recipient_id = ? AND frame_id = ?',
-      ).get(roomId, recipientId, frameId) as { cursor: number } | null;
+        'SELECT cursor FROM relay_inbox WHERE room_id = ? AND recipient_id = ? AND sender_id = ? AND frame_id = ?',
+      ).get(roomId, recipientId, senderId, frameId) as { cursor: number } | null;
       const counts = () => this.db.query(
         'SELECT COUNT(*) AS n, COALESCE(SUM(addressed), 0) AS a FROM relay_inbox WHERE room_id = ? AND recipient_id = ?',
       ).get(roomId, recipientId) as { n: number; a: number };
@@ -700,31 +774,76 @@ export class RelayService {
         return { cursor: existing.cursor, pendingCount: now.n, addressedCount: now.a };
       }
 
-      // Enforce per-device caps (max 500 frames, max 8 MB): oldest evicted first.
+      if (bytes > this.inboxMaxBytes || bytes > this.inboxMaxRoomBytes || this.inboxMaxFrames <= 0) {
+        const current = counts();
+        return { cursor: 0, pendingCount: current.n, addressedCount: current.a };
+      }
+
+      // Enforce per-device caps (max 500 frames, max 8 MB):
+      // - When the inbox has room, a single sender (e.g. a 1:1 room) can use the full 500-frame / 8 MB capacity.
+      // - Once at capacity, a sender already at/above its fair share (125 frames / 2 MB) evicts its own oldest frame
+      //   first; otherwise eviction always targets the heaviest sender first (by count or bytes) and evicts unaddressed
+      //   frames before addressed ones within that sender, so a spammer setting `wake` cannot displace quiet senders.
       let stats = this.db.query(
         'SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS total FROM relay_inbox WHERE room_id = ? AND recipient_id = ?',
       ).get(roomId, recipientId) as { n: number; total: number };
+      let senderStats = this.db.query(
+        'SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS total FROM relay_inbox WHERE room_id = ? AND recipient_id = ? AND sender_id = ?',
+      ).get(roomId, recipientId, senderId) as { n: number; total: number };
       while (stats.n >= this.inboxMaxFrames || stats.total + bytes > this.inboxMaxBytes) {
-        // Oldest unaddressed frame first: room chatter makes room for what is addressed to this device, never the reverse.
-        const oldest = this.db.query(
-          'SELECT cursor, bytes FROM relay_inbox WHERE room_id = ? AND recipient_id = ? ORDER BY addressed ASC, cursor ASC LIMIT 1',
-        ).get(roomId, recipientId) as { cursor: number; bytes: number } | null;
-        if (!oldest) break;
-        this.db.query('DELETE FROM relay_inbox WHERE cursor = ?').run(oldest.cursor);
-        stats = { n: stats.n - 1, total: stats.total - oldest.bytes };
+        let victim: { cursor: number; bytes: number; sender_id: string } | null = null;
+        if (senderStats.n > 0 && (senderStats.n >= this.inboxMaxFramesPerSender || senderStats.total + bytes > this.inboxMaxBytesPerSender)) {
+          victim = this.db.query(
+            'SELECT cursor, bytes, sender_id FROM relay_inbox WHERE room_id = ? AND recipient_id = ? AND sender_id = ? ORDER BY addressed ASC, cursor ASC LIMIT 1',
+          ).get(roomId, recipientId, senderId) as { cursor: number; bytes: number; sender_id: string } | null;
+        }
+        if (!victim) {
+          const byBytes = stats.total + bytes > this.inboxMaxBytes ? 1 : 0;
+          victim = this.db.query(`
+            SELECT r.cursor, r.bytes, r.sender_id
+            FROM relay_inbox r
+            JOIN (
+              SELECT sender_id, COUNT(*) AS cnt, SUM(bytes) AS total_bytes
+              FROM relay_inbox
+              WHERE room_id = ? AND recipient_id = ?
+              GROUP BY sender_id
+            ) s ON s.sender_id = r.sender_id
+            WHERE r.room_id = ? AND r.recipient_id = ?
+            ORDER BY CASE WHEN ? = 1 THEN s.total_bytes ELSE s.cnt END DESC,
+                     r.addressed ASC,
+                     r.cursor ASC
+            LIMIT 1
+          `).get(roomId, recipientId, roomId, recipientId, byBytes) as { cursor: number; bytes: number; sender_id: string } | null;
+        }
+        if (!victim) break;
+        this.db.query('DELETE FROM relay_inbox WHERE cursor = ?').run(victim.cursor);
+        stats = { n: stats.n - 1, total: stats.total - victim.bytes };
+        if (victim.sender_id === senderId) {
+          senderStats = { n: senderStats.n - 1, total: senderStats.total - victim.bytes };
+        }
       }
 
-      // Enforce per-room cap (max 32 MB): oldest evicted first.
+      // Enforce per-room cap (max 32 MB): heaviest sender by room bytes first, then unaddressed before addressed within that sender.
       let roomTotal = (this.db.query(
         'SELECT COALESCE(SUM(bytes), 0) AS total FROM relay_inbox WHERE room_id = ?',
       ).get(roomId) as { total: number }).total;
       while (roomTotal + bytes > this.inboxMaxRoomBytes) {
-        const oldest = this.db.query(
-          'SELECT cursor, bytes FROM relay_inbox WHERE room_id = ? ORDER BY addressed ASC, cursor ASC LIMIT 1',
-        ).get(roomId) as { cursor: number; bytes: number } | null;
-        if (!oldest) break;
-        this.db.query('DELETE FROM relay_inbox WHERE cursor = ?').run(oldest.cursor);
-        roomTotal -= oldest.bytes;
+        const victim = this.db.query(`
+          SELECT r.cursor, r.bytes
+          FROM relay_inbox r
+          JOIN (
+            SELECT sender_id, SUM(bytes) AS total_bytes
+            FROM relay_inbox
+            WHERE room_id = ?
+            GROUP BY sender_id
+          ) s ON s.sender_id = r.sender_id
+          WHERE r.room_id = ?
+          ORDER BY s.total_bytes DESC, r.addressed ASC, r.cursor ASC
+          LIMIT 1
+        `).get(roomId, roomId) as { cursor: number; bytes: number } | null;
+        if (!victim) break;
+        this.db.query('DELETE FROM relay_inbox WHERE cursor = ?').run(victim.cursor);
+        roomTotal -= victim.bytes;
       }
 
       const info = this.db.query(
@@ -893,6 +1012,7 @@ export class RelayService {
     const { command, deviceId } = await this.lobby.verifySignedCommand(input, 'relay-poll');
     const roomId = command.roomId;
     this.lobby.assertAdmittedDevice(roomId, deviceId);
+    this.consumeCommandId(deviceId, command.id);
     const { session, after: rawAfter, waitSeconds: rawWait, ackCursor } = command.payload;
     if (!isValidSessionId(session)) throw new LobbyError(400, 'Invalid relay session.');
     if (ackCursor !== undefined) {
@@ -968,6 +1088,9 @@ export class RelayService {
       this.logOp('http-wake-register', 200, { wakeable: 0 });
       return { inboxId: null, wakeable: false };
     }
+    if (!this.lobby.isAgentDevice(roomId, deviceId)) {
+      throw new LobbyError(403, 'Only agents can register a wake endpoint.', 'agent-required');
+    }
     if (typeof url !== 'string' || typeof key !== 'string') {
       throw new LobbyError(400, 'Provide both webhook url and bearer key, or url: null to unregister.');
     }
@@ -1036,6 +1159,10 @@ export class RelayService {
       this.httpsSessions.delete(key);
     }
     this.rateWindows.delete(key);
+    const senderPrefix = `${roomId}:${deviceId}:`;
+    for (const seenKey of this.seenFrames.keys()) {
+      if (seenKey.startsWith(senderPrefix)) this.seenFrames.delete(seenKey);
+    }
     this.db.query('DELETE FROM relay_inbox WHERE room_id = ? AND recipient_id = ?').run(roomId, deviceId);
     this.db.query('DELETE FROM relay_sealed_state WHERE room_id = ? AND device_id = ?').run(roomId, deviceId);
     this.wakeConnector?.unregister(roomId, deviceId);

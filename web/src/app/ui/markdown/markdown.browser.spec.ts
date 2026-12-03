@@ -434,4 +434,40 @@ describe('div[mrMarkdown] (M2 all 15 render cases)', () => {
     expect(el.querySelector('mark.mr-find-mark')).toBeNull();
     expect(el.textContent).toBe('Alpha clear test');
   });
+
+  it('17. computes explicit host dir (ltr/rtl, never auto) so RTL lists, quotes, and tables align cleanly without quadratic layout cost', async () => {
+    const { render } = await setup();
+
+    const arabic = [
+      'مرحبا بالعالم',
+      '',
+      '- عنصر أول',
+      '- عنصر ثاني',
+      '',
+      '> اقتباس عربي',
+      '',
+      '| الاسم | العدد |',
+      '| --- | --- |',
+      '| علي | 3 |',
+    ].join('\n');
+
+    const el = await render(arabic);
+    expect(el.getAttribute('dir')).toBe('rtl');
+    expect(el.querySelector('[dir="auto"]')).toBeNull();
+    expect(getComputedStyle(el.querySelector('ul')!).direction).toBe('rtl');
+    expect(getComputedStyle(el.querySelector('blockquote')!).direction).toBe('rtl');
+    expect(getComputedStyle(el.querySelector('table')!).direction).toBe('rtl');
+
+    await render('[docs](https://example.com) هذا رابط عربي');
+    expect(el.getAttribute('dir')).toBe('ltr');
+
+    await render('مرحبا [docs](https://example.com) رابط');
+    expect(el.getAttribute('dir')).toBe('rtl');
+
+    // Heavy inline bold spans stay linear (no O(n²) dir="auto" recalculation).
+    const started = performance.now();
+    await render('a ' + '**b** '.repeat(3_300));
+    expect(el.querySelectorAll('strong').length).toBe(3_300);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
 });

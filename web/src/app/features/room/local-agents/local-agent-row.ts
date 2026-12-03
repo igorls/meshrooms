@@ -8,6 +8,7 @@ import {
   input,
   output,
 } from '@angular/core';
+import { scrollIntoNearestContainer } from '../../../platform/scroll-into-container';
 import { Button } from '../../../ui/button/button';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { LocalCopy } from './local-copy';
@@ -111,7 +112,7 @@ export class LocalAgentRow {
     effect(() => {
       if (!this.focused()) return;
       const el = this.hostEl.nativeElement;
-      el.scrollIntoView({ block: 'nearest' });
+      scrollIntoNearestContainer(el);
       el.focus({ preventScroll: true });
     });
   }

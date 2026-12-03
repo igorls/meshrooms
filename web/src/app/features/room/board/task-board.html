@@ -68,6 +68,18 @@
         [wrap]="true"
         (valueChange)="onSegmentedFilterChange($event)"
       />
+      @if (topicOptions().length > 0) {
+        <div class="mr-task-board__topic-filter">
+          <mr-select
+            size="compact"
+            [options]="topicOptions()"
+            [value]="topicSelectValue()"
+            [ariaLabel]="b.filterTopicLabel"
+            [placeholder]="b.filterTopicAll"
+            (valueChange)="onTopicFilterChange($event)"
+          />
+        </div>
+      }
       @if (useAgentSelect()) {
         <div class="mr-task-board__agent-filter">
           <mr-select
@@ -138,6 +150,7 @@
                     [avatarUrls]="avatarUrls()"
                     (taskUpdated)="onTaskUpdated($event)"
                     (taskRemoved)="onTaskRemoved($event)"
+                    (topicChanged)="onTopicChanged($event)"
                   ></li>
                 }
               </ul>

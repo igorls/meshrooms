@@ -2,9 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { MAX_LIVE_TASKS_PER_MEMBER, MAX_REVISION_JUMP, capLiveTasks, foldBoard, mayAddTask, taskBody, withinRevisionJump, type TaskPacket } from './board';
 import {
   QUOTA_BURST,
+  QUOTA_MAX_WAIT_MS,
   QUOTA_QUIET_MS,
   QuotaDrops,
   ReceiveQuota,
+  VFS_KEY_QUOTA_BURST,
+  VFS_QUOTA_BURST,
   VFS_SERVE_BURST_UNITS,
   VfsServeCostLimiter,
 } from './quota';
@@ -54,6 +57,30 @@ describe('recovering state dropped over quota', () => {
     expect(drops.due()).toEqual([]);
     drops.drop('a'); now += QUOTA_QUIET_MS;
     expect(drops.due()).toEqual(['a']);
+  });
+
+  test('a sustained drop trickle still fires catch-up once QUOTA_MAX_WAIT_MS elapses', () => {
+    let now = 0; const drops = new QuotaDrops(() => now);
+    drops.drop('trickle');
+    // Dropping every 2.5s (< QUOTA_QUIET_MS = 5s) never hits the quiet window,
+    // but hits QUOTA_MAX_WAIT_MS (15s) cleanly.
+    for (let step = 1; step <= 5; step++) {
+      now += 2_500;
+      expect(drops.due()).toEqual([]);
+      drops.drop('trickle');
+    }
+    now += 2_500; // t = 15,000 === QUOTA_MAX_WAIT_MS
+    expect(now).toBe(QUOTA_MAX_WAIT_MS);
+    expect(drops.due()).toEqual(['trickle']);
+    expect(drops.due()).toEqual([]);
+  });
+
+  test('vfs-key receive quota is isolated from vfs record bursts', () => {
+    let now = 0; const quota = new ReceiveQuota(() => now);
+    for (let i = 0; i < VFS_QUOTA_BURST; i++) expect(quota.take(alice, 'vfs')).toBe(true);
+    expect(quota.take(alice, 'vfs')).toBe(false);
+    for (let i = 0; i < VFS_KEY_QUOTA_BURST; i++) expect(quota.take(alice, 'vfs-key')).toBe(true);
+    expect(quota.take(alice, 'vfs-key')).toBe(false);
   });
 });
 

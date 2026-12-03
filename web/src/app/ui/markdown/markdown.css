@@ -208,6 +208,87 @@ a.md-ref:hover {
   color: var(--color-text-muted);
 }
 
+button.md-task-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: min(100%, 34ch);
+  vertical-align: bottom;
+  padding-block: 0;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+  font-size: var(--text-label);
+  font-weight: 600;
+  line-height: 1.6;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    border-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+button.md-task-ref:hover {
+  border-color: var(--color-accent-line);
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.md-task-ref__dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: var(--radius-round);
+  background: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+button.md-task-ref[data-stage='doing'] .md-task-ref__dot {
+  background: var(--color-working);
+}
+
+button.md-task-ref[data-stage='review'] .md-task-ref__dot {
+  background: var(--color-accent);
+}
+
+button.md-task-ref[data-stage='done'] .md-task-ref__dot {
+  background: var(--color-online);
+}
+
+.md-task-ref__title {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-task-ref__stage {
+  flex-shrink: 0;
+  font-size: var(--text-micro);
+  font-weight: 650;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+button.md-task-ref[data-stage='doing'] .md-task-ref__stage {
+  color: var(--color-working-ink);
+}
+
+button.md-task-ref[data-stage='review'] .md-task-ref__stage {
+  color: var(--color-accent-ink);
+}
+
+button.md-task-ref[data-stage='done'] .md-task-ref__stage {
+  color: var(--color-success-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.md-task-ref {
+    transition: none;
+  }
+}
+
 .mr-find-mark {
   background: var(--color-find-mark-bg);
   color: var(--color-find-mark-text);

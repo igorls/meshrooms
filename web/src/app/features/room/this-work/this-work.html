@@ -36,9 +36,11 @@
           [pendingStatus]="pendingStatus()"
           [statusError]="statusError()"
           [avatarUrls]="avatarUrls()"
+          [undoPending]="currentUndoPending()"
           (selectWork)="onSelectWork($event)"
           (statusRequested)="onStatusRequested($event)"
           (topicRequested)="onTopicRequested($event)"
+          (undoTopic)="onUndoTopic($event, 'task')"
           (showOnBoard)="onShowOnBoard($event)"
         />
       } @else {
@@ -52,9 +54,11 @@
           [participants]="[]"
           [now]="now()"
           [busy]="decisionBusy()"
+          [disabled]="effectiveDisabled()"
           [error]="decisionError()"
           [avatarUrls]="avatarUrls()"
           [extraTaskCreated]="extraTaskCreated()"
+          [undoPending]="currentUndoPending()"
           (voted)="onDecisionVote(current.decision, $event)"
           (optionAdded)="onDecisionOptionAdded(current.decision, $event)"
           (closed)="onDecisionClosed(current.decision)"
@@ -62,6 +66,7 @@
           (toTask)="onDecisionToTask(current.decision)"
           (selectWork)="onSelectWork($event)"
           (showInConversation)="showInConversation.emit($event)"
+          (undoTopic)="onUndoTopic($event, 'decision')"
         />
       }
     </div>

@@ -1,0 +1,121 @@
+{
+  // Meshrooms dev tasks. Labels carry a "🕸️ Meshrooms" prefix and the servers use Meshrooms' own ports
+  // (dev desktop :4316, built browser rooms :4320), so nothing clashes with bentokit's tasks
+  // (:4200/:4222/:4223/:5173/:48100) or palacemind's (🏰 PalaceMind, :5391) when the repos are open together.
+  // Room data stays under .local/ (gitignored), never in a real machine's room history.
+  // The UI is the Angular app in web/; the old React Vite tasks (:4317/:4321) are gone with it.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "🕸️ Meshrooms: Dev Desktop",
+      "detail": "Ctrl+Shift+B. This checkout's daemon as a dev desktop app on http://127.0.0.1:4316/rooms, paired with production rooms (data in .local/dev-desktop). Serves dist/: rebuild and reload.",
+      "type": "shell",
+      "command": "bun .vscode/dev-desktop.ts daemon",
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "meshrooms-dev-desktop",
+        "pattern": { "regexp": "^__never_matches__$" },
+        "background": { "activeOnStart": true, "beginsPattern": "^Dev daemon:", "endsPattern": "^Dev daemon:" }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "close": false },
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "🕸️ Meshrooms: Dev Desktop — Open",
+      "detail": "Opens the dev desktop page in your browser with a fresh one-time ticket.",
+      "type": "shell",
+      "command": "bun .vscode/dev-desktop.ts open",
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Dev Desktop — Pair",
+      "detail": "Pairs the dev desktop with your browser: copy its meshrooms://pair link (right-click, Copy link address) first.",
+      "type": "shell",
+      "command": "bun .vscode/dev-desktop.ts pair",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true }
+    },
+    {
+      "label": "🕸️ Meshrooms: Build UI (en)",
+      "detail": "Rebuilds dist/ with English only (fastest); reload the dev desktop page after.",
+      "type": "shell",
+      "command": "bun run build",
+      "options": { "env": { "MESHROOMS_LOCALES": "en" } },
+      "problemMatcher": "$tsc",
+      "presentation": { "reveal": "silent", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Browser Rooms",
+      "detail": "Builds the UI, then serves hosted browser rooms on http://127.0.0.1:4320/rooms (data in .local/browser-rooms).",
+      "type": "shell",
+      "command": "bun run browser",
+      "options": { "env": { "MESHROOMS_BROWSER_DATA": "${workspaceFolder}/.local/browser-rooms" } },
+      "dependsOn": "🕸️ Meshrooms: Build",
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "meshrooms-browser",
+        "pattern": { "regexp": "^__never_matches__$" },
+        "background": { "activeOnStart": true, "beginsPattern": "^\\$ bun run", "endsPattern": "^Browser rooms: " }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "close": false }
+    },
+    {
+      "label": "🕸️ Meshrooms: Desktop Dev (Tauri)",
+      "detail": "Builds the agent bridge, then runs the Tauri desktop shell (needs Rust/cargo).",
+      "type": "shell",
+      "command": "bun run desktop:dev",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "close": false }
+    },
+    {
+      "label": "🕸️ Meshrooms: Build",
+      "detail": "Type-check, then build the Angular UI (all locales) into dist/.",
+      "type": "shell",
+      "command": "bun run build",
+      "problemMatcher": "$tsc",
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Build Agent",
+      "detail": "Build the agent bundle into dist/agent.",
+      "type": "shell",
+      "command": "bun run build:agent",
+      "problemMatcher": [],
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Check",
+      "detail": "tsc --noEmit.",
+      "type": "shell",
+      "command": "bun run check",
+      "problemMatcher": "$tsc",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Test (source)",
+      "detail": "Source test suite (no native WormDB library needed).",
+      "type": "shell",
+      "command": "bun run test:source",
+      "problemMatcher": [],
+      "group": { "kind": "test", "isDefault": true },
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "🕸️ Meshrooms: Pre-PR Checks",
+      "detail": "The CONTRIBUTING.md sequence: check, test:source, build, build:agent.",
+      "dependsOn": [
+        "🕸️ Meshrooms: Check",
+        "🕸️ Meshrooms: Test (source)",
+        "🕸️ Meshrooms: Build",
+        "🕸️ Meshrooms: Build Agent"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "group": "test"
+    }
+  ]
+}

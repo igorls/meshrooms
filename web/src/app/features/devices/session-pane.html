@@ -1,82 +1,84 @@
 @let copy = t();
-<aside class="mr-card mr-stack mr-session-pane" [attr.aria-label]="copy.sessionPane.eyebrow">
-  <header class="mr-stack-tight">
-    <span class="mr-eyebrow">{{ copy.sessionPane.eyebrow }}</span>
-    @if (context(); as ctx) {
-      <h3 class="mr-session-pane__title">
-        <bdi dir="auto">{{ ctx.session?.title || copy.machines.untitledSession }}</bdi>
-      </h3>
-    }
-  </header>
-
+<aside class="mr-session" [class.is-open]="!!context()" [attr.aria-label]="copy.sessionPane.eyebrow">
   @if (context(); as ctx) {
-    <dl mrFacts>
-      <div>
-        <dt>{{ copy.sessionPane.machineLabel }}</dt>
-        <dd><bdi dir="auto">{{ ctx.machineName }}</bdi></dd>
-      </div>
-      <div>
-        <dt>{{ copy.sessionPane.harnessLabel }}</dt>
-        <dd>{{ ctx.harnessLabel }}</dd>
-      </div>
-      <div>
-        <dt>{{ copy.sessionPane.folderLabel }}</dt>
-        <dd>
-          <code class="mr-code mr-code--fingerprint" dir="auto">
-            {{ ctx.session?.folder || copy.machines.folderUnknown }}
-          </code>
-        </dd>
-      </div>
-      @if (ctx.roomsServed.length > 0) {
+    <header class="mr-session__head">
+      <h1 class="mr-session__title">
+        <bdi dir="auto">{{ ctx.session?.title || copy.machines.untitledSession }}</bdi>
+      </h1>
+      <dl class="mr-session__facts">
         <div>
-          <dt>{{ copy.sessionPane.roomsLabel }}</dt>
-          <dd class="mr-cluster">
-            @for (rm of ctx.roomsServed; track rm.roomId) {
-              <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
-            }
+          <dt>{{ copy.sessionPane.machineLabel }}</dt>
+          <dd>
+            <span mrStatusDot [state]="ctx.online ? 'idle' : 'offline'"></span>
+            <bdi dir="auto">{{ ctx.machineName }}</bdi>
           </dd>
         </div>
-      }
-    </dl>
+        <div>
+          <dt>{{ copy.sessionPane.harnessLabel }}</dt>
+          <dd>{{ ctx.harnessLabel }}</dd>
+        </div>
+        <div class="mr-session__fact-wide">
+          <dt>{{ copy.sessionPane.folderLabel }}</dt>
+          <dd>
+            <code class="mr-code mr-code--fingerprint" dir="auto">
+              {{ ctx.session?.folder || copy.machines.folderUnknown }}
+            </code>
+          </dd>
+        </div>
+        @if (ctx.roomsServed.length > 0) {
+          <div class="mr-session__fact-wide">
+            <dt>{{ copy.sessionPane.roomsLabel }}</dt>
+            <dd class="mr-cluster">
+              @for (rm of ctx.roomsServed; track rm.roomId) {
+                <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
+              }
+            </dd>
+          </div>
+        }
+      </dl>
+    </header>
 
     @if (blockingNotice(); as reason) {
-      <div mrNotice tone="warn" live="status">
+      <div class="mr-session__notice" mrNotice tone="warn" live="status">
         <span>{{ reason }}</span>
       </div>
     }
 
-    <section class="mr-stack-tight" [attr.aria-label]="copy.sessionPane.historyHeading">
-      <h4 class="mr-eyebrow">{{ copy.sessionPane.historyHeading }}</h4>
-      <div class="mr-session-pane__turns mr-scroll-y">
+    <section class="mr-session__history" [attr.aria-label]="copy.sessionPane.historyHeading">
+      <h2 class="mr-session__history-title">{{ copy.sessionPane.historyHeading }}</h2>
+      <div class="mr-session__thread mr-scroll-y" #thread>
         @for (turn of ctx.turns; track turn.turnId) {
-          <article class="mr-session-pane__turn mr-stack-tight">
-            <div class="mr-section-header">
-              <div class="mr-cluster">
-                @switch (turn.status) {
-                  @case ('running') {
-                    <span class="mr-pill mr-pill--running">
-                      <span mrSpinner></span>
-                      <span>{{ copy.sessionPane.status.running }}</span>
-                    </span>
-                  }
-                  @case ('done') {
-                    <span class="mr-pill mr-pill--done">{{ copy.sessionPane.status.done }}</span>
-                  }
-                  @case ('failed') {
-                    <span class="mr-pill mr-pill--failed">{{ copy.sessionPane.status.failed }}</span>
-                  }
-                }
-                @if (turn.truncated) {
-                  <span class="mr-pill mr-pill--warn">{{ copy.sessionPane.status.truncated }}</span>
-                }
-              </div>
+          <article class="mr-session__turn" [class]="'is-' + turn.status">
+            <p class="mr-session__prompt" dir="auto">{{ turn.prompt }}</p>
+            <div class="mr-session__turn-meta">
               <time class="mr-muted" mrTimeAgo [at]="turn.at"></time>
+              @switch (turn.status) {
+                @case ('running') {
+                  <span class="mr-session__status is-running">
+                    <span class="mr-session__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span>{{ copy.sessionPane.status.running }}</span>
+                  </span>
+                }
+                @case ('done') {
+                  <span class="mr-session__status is-done">
+                    <svg mrIcon name="check" [size]="12" [stroke]="2.6" />
+                    <span>{{ copy.sessionPane.status.done }}</span>
+                  </span>
+                }
+                @case ('failed') {
+                  <span class="mr-session__status is-failed">
+                    <svg mrIcon name="alert" [size]="12" [stroke]="2.2" />
+                    <span>{{ copy.sessionPane.status.failed }}</span>
+                  </span>
+                }
+              }
+              @if (turn.truncated) {
+                <span class="mr-session__status is-truncated">{{ copy.sessionPane.status.truncated }}</span>
+              }
             </div>
 
-            <p class="mr-session-pane__prompt" dir="auto">{{ turn.prompt }}</p>
-
             @if (turn.status === 'running') {
-              <div class="mr-row">
+              <div class="mr-session__working">
                 <button
                   mrButton
                   type="button"
@@ -90,30 +92,30 @@
                 </button>
               </div>
             } @else if (turn.status === 'done' && turn.reply) {
-              <div class="mr-session-pane__reply mr-stack-tight">
-                <span class="mr-eyebrow">{{ copy.sessionPane.replyLabel }}</span>
-                <p class="mr-session-pane__reply-text" dir="auto">{{ turn.reply }}</p>
+              <div class="mr-session__reply">
+                <span class="mr-session__reply-label">{{ copy.sessionPane.replyLabel }}</span>
+                <p class="mr-session__reply-text" dir="auto">{{ turn.reply }}</p>
               </div>
             } @else if (turn.status === 'failed') {
-              <div mrNotice tone="error" live="status">
+              <div class="mr-session__failure" mrNotice tone="error" live="status">
                 <span>{{ turnErrorLabel(turn) }}</span>
               </div>
             }
           </article>
         } @empty {
-          <p class="mr-muted">{{ copy.sessionPane.historyEmpty }}</p>
+          <p class="mr-session__quiet">{{ copy.sessionPane.historyEmpty }}</p>
         }
       </div>
     </section>
 
-    <form class="mr-stack-tight" (submit)="$event.preventDefault(); submit()">
+    <form class="mr-session__composer" (submit)="$event.preventDefault(); submit()">
       <mr-field
         [label]="copy.sessionPane.promptLabel"
         [hint]="copy.sessionPane.promptHint"
         [errorText]="promptError()"
       >
         <textarea
-          class="mr-field-control mr-session-pane__textarea"
+          class="mr-field-control mr-session__textarea"
           rows="3"
           dir="auto"
           [value]="draft()"
@@ -123,22 +125,20 @@
           (keydown)="onKeyDown($event)"
         ></textarea>
       </mr-field>
-      <div class="mr-session-pane__composer-actions">
-        <button
-          mrButton
-          type="submit"
-          variant="primary"
-          [busy]="sending()"
-          [disabled]="!canSend()"
-        >
-          {{ sending() ? copy.sessionPane.sendingButton : copy.sessionPane.sendButton }}
+      <div class="mr-session__composer-actions">
+        <button mrButton type="submit" variant="primary" [busy]="sending()" [disabled]="!canSend()">
+          <svg mrIcon name="send" [size]="15" />
+          <span>{{ sending() ? copy.sessionPane.sendingButton : copy.sessionPane.sendButton }}</span>
         </button>
       </div>
     </form>
   } @else {
-    <mr-empty-state icon="info">
-      <span title>{{ copy.sessionPane.emptyTitle }}</span>
-      <span>{{ copy.sessionPane.emptyBody }}</span>
-    </mr-empty-state>
+    <div class="mr-session__blank">
+      <span class="mr-session__blank-seat" aria-hidden="true">
+        <svg mrIcon name="terminal" [size]="20" [stroke]="2" />
+      </span>
+      <strong class="mr-session__blank-title">{{ copy.sessionPane.emptyTitle }}</strong>
+      <p class="mr-session__blank-body">{{ copy.sessionPane.emptyBody }}</p>
+    </div>
   }
 </aside>

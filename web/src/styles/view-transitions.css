@@ -27,6 +27,24 @@
   animation: mr-view-rise-in var(--dur-quick) var(--ease-out) both;
 }
 
+/* Devices: a machine's name, then a session's title, travel from their rows to the next screen's heading and back. */
+::view-transition-group(mr-device-machine),
+::view-transition-group(mr-device-session) {
+  animation-duration: var(--dur-glide);
+  animation-timing-function: var(--ease-arrive);
+}
+
+::view-transition-old(mr-device-machine),
+::view-transition-new(mr-device-machine),
+::view-transition-old(mr-device-session),
+::view-transition-new(mr-device-session) {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: none;
+  object-position: 0 0;
+  animation-duration: var(--dur-base);
+}
+
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),

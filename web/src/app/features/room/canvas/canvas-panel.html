@@ -1,0 +1,462 @@
+@let c = t();
+<aside
+  id="browser-canvas"
+  class="mr-canvas-panel"
+  [class.is-maximized]="maximized()"
+  [attr.aria-label]="c.panelHeading"
+  [hidden]="!isOpen()"
+>
+  <header class="mr-canvas-panel__header">
+    <div class="mr-canvas-panel__header-start">
+      @if (!layout.paneBeside()) {
+        <button mrButton variant="text" size="compact" type="button" (click)="closePanel()">
+          <svg mrIcon name="chevron-left" [size]="16" />
+          <span>{{ c.backToConversation }}</span>
+        </button>
+      }
+
+      @if (renaming()) {
+        <form class="mr-canvas-panel__rename" (submit)="submitRename($event)">
+          <input
+            class="mr-field-control mr-canvas-panel__rename-input"
+            type="text"
+            autocomplete="off"
+            [attr.aria-label]="c.renameLabel"
+            [value]="renameDraft()"
+            (input)="onRenameInput($event)"
+          />
+          <button mrButton variant="primary" size="compact" type="submit">{{ c.save }}</button>
+          <button mrButton variant="text" size="compact" type="button" (click)="renaming.set(false)">
+            {{ c.cancel }}
+          </button>
+        </form>
+      } @else if (confirmingArchive()) {
+        <div class="mr-canvas-panel__rename" tabindex="-1" (keydown.escape)="$event.stopPropagation(); cancelArchive()">
+          @if (store.activeCanvas()?.title; as activeTitle) {
+            <span class="mr-canvas-panel__confirm-name mr-truncate">{{ activeTitle }}</span>
+          }
+          <button mrButton variant="danger" size="compact" type="button" (click)="confirmArchive()">
+            {{ c.archiveCanvas }}
+          </button>
+          <button #archiveCancelBtn mrButton variant="text" size="compact" type="button" (click)="cancelArchive()">
+            {{ c.cancel }}
+          </button>
+        </div>
+      } @else {
+        <mr-select
+          size="compact"
+          [ariaLabel]="c.canvasSelectLabel"
+          [options]="canvasOptions()"
+          [value]="store.activeCanvasId()"
+          (valueChange)="onSelectCanvas($event)"
+        />
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="c.newCanvas"
+          [attr.title]="c.newCanvas"
+          [disabled]="!store.canEdit() || store.atCanvasLimit()"
+          (click)="createNewCanvas()"
+        >
+          <svg mrIcon name="plus" [size]="15" />
+        </button>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="c.renameCanvas"
+          [attr.title]="c.renameCanvas"
+          [disabled]="!store.canEdit() || !store.activeCanvasId()"
+          (click)="startRename()"
+        >
+          <svg mrIcon name="edit" [size]="15" />
+        </button>
+        <button
+          #archiveBtn
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="c.archiveCanvas"
+          [attr.title]="c.archiveCanvas"
+          [disabled]="!store.canEdit() || !store.activeCanvasId()"
+          (click)="startArchive()"
+        >
+          <svg mrIcon name="trash" [size]="15" />
+        </button>
+      }
+    </div>
+
+    <div class="mr-canvas-panel__header-end">
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-label]="c.undo"
+        [attr.title]="c.undo"
+        [disabled]="!store.canUndo()"
+        (click)="store.undo()"
+      >
+        <svg mrIcon name="reply" [size]="15" />
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-label]="c.redo"
+        [attr.title]="c.redo"
+        [disabled]="!store.canRedo()"
+        (click)="store.redo()"
+      >
+        <svg mrIcon name="chevron-right" [size]="15" />
+      </button>
+
+      <mr-segmented-toggle
+        [options]="viewOptions()"
+        [value]="store.viewMode()"
+        [ariaLabel]="c.viewModeLabel"
+        [groupLabel]="c.viewModeLabel"
+        [compact]="true"
+        (valueChange)="onViewModeChange($event)"
+      />
+
+      @if (layout.paneBeside()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="maximized() ? c.restoreSize : c.maximize"
+          [attr.title]="maximized() ? c.restoreSize : c.maximize"
+          (click)="toggleMaximize()"
+        >
+          <svg mrIcon name="fold" [size]="15" />
+        </button>
+      }
+
+      <button
+        mrButton
+        variant="close"
+        size="compact"
+        type="button"
+        [attr.aria-label]="c.closePanel"
+        (click)="closePanel()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+  </header>
+
+  @if (store.error(); as err) {
+    <p mrNotice tone="error" live="alert" class="mr-canvas-panel__error">{{ err }}</p>
+  } @else if (statusNotice(); as msg) {
+    <p mrNotice tone="info" live="status" class="mr-canvas-panel__error">{{ msg }}</p>
+  }
+
+  @if (store.viewMode() === 'outline') {
+    <mr-canvas-outline
+      (goToObject)="onGoToObject($event)"
+      (editObject)="onEditFromOutline($event)"
+      (openCardRef)="onOpenCardRef($event)"
+    />
+  } @else {
+    <div
+      #stageEl
+      class="mr-canvas-stage"
+      tabindex="0"
+      role="application"
+      [attr.aria-label]="c.surfaceLabel"
+      [attr.data-tool]="store.tool()"
+    >
+      <canvas #sceneCanvas class="mr-canvas-layer mr-canvas-layer--scene"></canvas>
+      <canvas #overlayCanvas class="mr-canvas-layer mr-canvas-layer--overlay"></canvas>
+
+      @if (store.objects().length === 0) {
+        <div class="mr-canvas-empty">
+          <p class="mr-canvas-empty__body mr-muted">{{ c.empty.body }}</p>
+          <div class="mr-canvas-empty__actions">
+            @if (store.canvases().length === 0) {
+              <button
+                mrButton
+                variant="secondary"
+                size="compact"
+                type="button"
+                [disabled]="!store.canEdit()"
+                (click)="createNewCanvas()"
+              >
+                <svg mrIcon name="plus" [size]="14" />
+                <span>{{ c.empty.createCanvas }}</span>
+              </button>
+            }
+            <button
+              mrButton
+              variant="primary"
+              size="compact"
+              type="button"
+              [disabled]="!store.canEdit()"
+              (click)="addNoteAtCenter()"
+            >
+              <svg mrIcon name="plus" [size]="14" />
+              <span>{{ c.empty.addNote }}</span>
+            </button>
+            <button
+              mrButton
+              variant="secondary"
+              size="compact"
+              type="button"
+              [disabled]="!store.canEdit()"
+              (click)="togglePicker()"
+            >
+              {{ c.empty.addFromRoom }}
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (store.editingId()) {
+        <textarea
+          #editorEl
+          class="mr-canvas-editor"
+          [attr.aria-label]="c.editor.label"
+          [placeholder]="c.editor.placeholder"
+          [value]="editorDraft()"
+          (compositionstart)="onEditorCompositionStart()"
+          (compositionend)="onEditorCompositionEnd($event)"
+          (input)="onEditorInput($event)"
+          (keydown)="onEditorKeydown($event)"
+          (blur)="commitInlineEditor()"
+        ></textarea>
+      }
+
+      <div class="mr-canvas-toolbar" role="toolbar" [attr.aria-label]="c.toolbarLabel">
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'select'"
+          [attr.title]="c.tools.select"
+          [attr.aria-label]="c.tools.select"
+          (click)="pickTool('select')"
+        >
+          <svg mrIcon name="play" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'hand'"
+          [attr.title]="c.tools.hand"
+          [attr.aria-label]="c.tools.hand"
+          (click)="pickTool('hand')"
+        >
+          <svg mrIcon name="menu" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'note'"
+          [attr.title]="c.tools.note"
+          [attr.aria-label]="c.tools.note"
+          (click)="pickTool('note')"
+        >
+          <svg mrIcon name="file" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'text'"
+          [attr.title]="c.tools.text"
+          [attr.aria-label]="c.tools.text"
+          (click)="pickTool('text')"
+        >
+          <svg mrIcon name="edit" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'shape'"
+          [attr.title]="c.tools.shape"
+          [attr.aria-label]="c.tools.shape"
+          (click)="pickTool('shape')"
+        >
+          <svg mrIcon name="stop" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'frame'"
+          [attr.title]="c.tools.frame"
+          [attr.aria-label]="c.tools.frame"
+          (click)="pickTool('frame')"
+        >
+          <svg mrIcon name="hash" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="store.tool() === 'connector'"
+          [attr.title]="c.tools.connector"
+          [attr.aria-label]="c.tools.connector"
+          (click)="pickTool('connector')"
+        >
+          <svg mrIcon name="link" [size]="15" />
+        </button>
+        <button
+          type="button"
+          class="mr-canvas-tool mr-focus-ring"
+          [attr.aria-pressed]="pickerOpen()"
+          [attr.title]="c.tools.card"
+          [attr.aria-label]="c.tools.card"
+          (click)="togglePicker()"
+        >
+          <svg mrIcon name="plus" [size]="15" />
+        </button>
+      </div>
+
+      @if (store.tool() === 'shape') {
+        <div class="mr-canvas-shape-strip" role="group" [attr.aria-label]="c.tools.shape">
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [attr.aria-pressed]="store.shapeKind() === 'rect'"
+            (click)="pickShape('rect')"
+          >
+            {{ c.tools.shapeRect }}
+          </button>
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [attr.aria-pressed]="store.shapeKind() === 'ellipse'"
+            (click)="pickShape('ellipse')"
+          >
+            {{ c.tools.shapeEllipse }}
+          </button>
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [attr.aria-pressed]="store.shapeKind() === 'diamond'"
+            (click)="pickShape('diamond')"
+          >
+            {{ c.tools.shapeDiamond }}
+          </button>
+        </div>
+      }
+
+      @if (store.selectedObjects().length > 0 && !store.editingId()) {
+        <div class="mr-canvas-float-top">
+          <mr-canvas-inspector
+            [selected]="store.selectedObjects()"
+            (colorPicked)="onColorPicked($event)"
+            (textSizePicked)="onTextSizePicked($event)"
+            (bringToFront)="store.bringToFront()"
+            (sendToBack)="store.sendToBack()"
+            (toggleLock)="store.toggleLockSelected()"
+            (connectRequested)="openConnectMenu($event)"
+            (deleteRequested)="store.deleteSelected()"
+            (openCardRef)="onOpenCardRef($event)"
+          />
+        </div>
+      }
+
+      @if (connectMenuFromId()) {
+        <div #connectPopEl class="mr-canvas-connect-pop" tabindex="-1" (keydown.escape)="$event.stopPropagation(); cancelConnectMenu()">
+          <mr-select
+            size="compact"
+            [ariaLabel]="c.outline.connectTargetLabel"
+            [options]="connectTargetOptions()"
+            [(value)]="connectMenuTargetId"
+          />
+          <button
+            mrButton
+            variant="primary"
+            size="compact"
+            type="button"
+            [disabled]="!connectMenuTargetId()"
+            (click)="confirmConnectMenu()"
+          >
+            {{ c.outline.connectConfirm }}
+          </button>
+          <button mrButton variant="text" size="compact" type="button" (click)="cancelConnectMenu()">
+            {{ c.cancel }}
+          </button>
+        </div>
+      }
+
+      @if (store.moveMode()) {
+        <div class="mr-canvas-move-pill" role="status">
+          <span>{{ moveBanner() }}</span>
+          <button mrButton variant="primary" size="compact" type="button" (click)="store.commitMoveMode()">
+            {{ c.save }}
+          </button>
+          <button mrButton variant="text" size="compact" type="button" (click)="store.cancelMoveMode()">
+            {{ c.cancel }}
+          </button>
+        </div>
+      }
+
+      @if (pickerOpen()) {
+        <div class="mr-canvas-picker-host">
+          <mr-canvas-card-picker (picked)="onRoomCardPicked($event)" (closed)="onPickerClosed()" />
+        </div>
+      }
+
+      <div class="mr-canvas-zoom" role="group" [attr.aria-label]="c.zoom.controlsLabel">
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="c.zoom.out"
+          [attr.title]="c.zoom.out"
+          (click)="zoomOut()"
+        >
+          <svg mrIcon name="zoom-out" [size]="15" />
+        </button>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-tabular"
+          [attr.aria-label]="c.zoom.reset"
+          [attr.title]="c.zoom.reset"
+          (click)="zoomReset()"
+        >
+          <span #zoomLabelEl>{{ zoomPct() }}%</span>
+        </button>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="c.zoom.in"
+          [attr.title]="c.zoom.in"
+          (click)="zoomIn()"
+        >
+          <svg mrIcon name="zoom-in" [size]="15" />
+        </button>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.title]="c.zoom.fit"
+          (click)="zoomFit()"
+        >
+          {{ c.zoom.fit }}
+        </button>
+      </div>
+    </div>
+  }
+
+  <p class="sr-only" role="status" aria-live="polite">{{ store.announcement() }}</p>
+</aside>

@@ -18,6 +18,7 @@ import {
   type TaskChange,
 } from '@domain/browser/board';
 import type { BrowserMember } from '@domain/browser/protocol';
+import { topicMatchesFilter } from '@domain/browser/work-topics';
 import {
   TASK_STATUSES,
   groupTasks,
@@ -30,6 +31,7 @@ import { WIDE_BOARD_PX } from '../../../platform/breakpoints';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { BoardStore } from '../../../state/room/board-store';
 import { RoomStore } from '../../../state/room/room-store';
+import { TopicStore } from '../../../state/room/topic-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
@@ -40,7 +42,8 @@ import {
 import { Select } from '../../../ui/select/select';
 import type { SelectOption } from '../../../ui/select/select.model';
 import { PaneCopy } from '../side-pane/shared/shared';
-import { TaskCard, type TaskUpdateEvent } from './task-card';
+import { topicLabel } from '../topics/topics';
+import { TaskCard, type TaskTopicEvent, type TaskUpdateEvent } from './task-card';
 
 const DONE_PREVIEW = 10;
 const SEGMENTED_AGENT_LIMIT = 6;
@@ -74,6 +77,8 @@ export class TaskBoard {
   private readonly prefs = inject(PrefsStore, { optional: true });
   private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly roomStore = inject(RoomStore, { optional: true });
+  /** The room's shown topic, shared with the conversation; absent outside a room page, as in tests. */
+  private readonly topics = inject(TopicStore, { optional: true });
 
   protected readonly t = this.paneCopy.text;
   protected readonly common = this.paneCopy.common;
@@ -107,6 +112,52 @@ export class TaskBoard {
   protected readonly effectiveTasks = computed<readonly Task[]>(
     () => this.tasks() ?? this.boardStore?.tasks() ?? []
   );
+
+  /** The topic the room shows, the conversation and the board alike; `null` shows every topic. */
+  protected readonly activeTopic = computed(() => this.topics?.activeTopic() ?? null);
+
+  /**
+   * The tasks in the shown topic, with the topics inside it. A task opened from elsewhere stays on the board even when it
+   * is in another topic, so showing it never changes what the conversation shows.
+   */
+  protected readonly topicTasks = computed<readonly Task[]>(() => {
+    const list = this.effectiveTasks();
+    const topic = this.activeTopic();
+    if (topic === null) return list;
+    const keep = this.highlight();
+    const moved = this.movedHere();
+    return list.filter(t => t.id === keep || moved.has(t.id) || topicMatchesFilter(this.topicOf(t), topic));
+  });
+
+  /**
+   * Tasks moved to another topic from their card while this topic is shown. They stay where they are, with their new
+   * topic on them, so the card someone is editing doesn't vanish under them; showing another topic lets them go.
+   */
+  private readonly movedHere = signal<ReadonlySet<string>>(new Set());
+
+  /** Each topic that holds tasks, with its open ones counted (its inner topics' included), in the room's topic order. */
+  protected readonly topicOptions = computed<readonly SelectOption[]>(() => {
+    const topics = this.topics;
+    if (!topics) return [];
+    const list = this.effectiveTasks();
+    const active = this.activeTopic();
+    const tags = list.map(t => this.topicOf(t));
+    const options: SelectOption[] = [];
+    for (const node of topics.flat()) {
+      let open = 0;
+      let any = false;
+      for (let i = 0; i < list.length; i++) {
+        if (!topicMatchesFilter(tags[i], node.path)) continue;
+        any = true;
+        if (list[i].status !== 'done') open++;
+      }
+      if (any || node.path === active) options.push({ value: node.path, label: `${topicLabel(node.path)} (${String(open)})` });
+    }
+    if (options.length === 0) return [];
+    return [{ value: '', label: this.t().board.filterTopicAll }, ...options];
+  });
+
+  protected readonly topicSelectValue = computed(() => this.activeTopic() ?? '');
 
   protected readonly effectiveMembers = computed<readonly BrowserMember[]>(
     () => this.members() ?? this.roomStore?.members() ?? []
@@ -148,7 +199,7 @@ export class TaskBoard {
   });
 
   protected readonly agentFilters = computed<readonly { readonly key: TaskFilter; readonly name: string; readonly count: number }[]>(() => {
-    const list = this.effectiveTasks();
+    const list = this.topicTasks();
     return this.effectiveMembers()
       .filter(m => m.role === 'agent' && list.some(t => t.assigneeId === m.id))
       .map(m => ({
@@ -171,7 +222,7 @@ export class TaskBoard {
 
   protected readonly segmentedFilterOptions = computed<readonly SegmentedToggleOption<TaskFilter>[]>(() => {
     const b = this.t().board;
-    const list = this.effectiveTasks();
+    const list = this.topicTasks();
     const viewer = this.effectiveViewerId();
     const openMatching = (key: TaskFilter) =>
       list.filter(t => t.status !== 'done' && matchesTaskFilter(t, key, viewer)).length;
@@ -234,14 +285,17 @@ export class TaskBoard {
     const issue = this.pastedIssue() ?? this.titleIssue();
     if (issue) return this.paneCopy.format(b.hintLinksIssue, { issue: issueLabel(issue) });
     if (this.titleTooLong()) return b.hintTooLong;
+    const topic = this.activeTopic();
+    if (topic !== null && this.titleDraft().trim()) return this.paneCopy.format(b.hintTopic, { topic: topicLabel(topic) });
     return '';
   });
 
   protected readonly columns = computed<readonly ColumnView[]>(() => {
     const b = this.t().board;
     const statuses = this.t().thisWork.statuses;
-    const list = this.effectiveTasks();
+    const list = this.topicTasks();
     const active = this.activeFilter();
+    const filtered = active !== 'all' || this.activeTopic() !== null;
     const groups = groupTasks([...list], active, this.effectiveViewerId());
     const wide = this.isWide();
     const doneExpanded = this.doneOpen();
@@ -267,12 +321,19 @@ export class TaskBoard {
         items: shown,
         folded,
         canExpandAll: isDone && items.length > DONE_PREVIEW,
-        emptyText: active === 'all' ? emptyMap[status] : b.emptyFiltered,
+        emptyText: filtered ? b.emptyFiltered : emptyMap[status],
       };
     });
   });
 
   constructor() {
+    effect(() => {
+      this.activeTopic();
+      untracked(() => {
+        if (this.movedHere().size > 0) this.movedHere.set(new Set());
+      });
+    });
+
     afterNextRender(() => {
       const el = this.hostEl.nativeElement;
       const win = el.ownerDocument.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
@@ -313,6 +374,10 @@ export class TaskBoard {
     this.filter.set(next);
   }
 
+  protected onTopicFilterChange(next: string | null): void {
+    this.topics?.setActiveTopic(next || null);
+  }
+
   protected onAgentSelectChange(next: string | null): void {
     if (!next) {
       this.filter.set('all');
@@ -334,9 +399,13 @@ export class TaskBoard {
 
     const pasted = this.pastedIssue();
     const assignee = this.assigneeDraft() || null;
-    const change: TaskChange = pasted
-      ? { title: issueLabel(pasted), issue: pasted, assigneeId: assignee }
-      : { title: raw, assigneeId: assignee };
+    // Like a message from the composer, a new task goes in the topic the room shows.
+    const topic = this.activeTopic();
+    const change: TaskChange = {
+      ...(pasted ? { title: issueLabel(pasted), issue: pasted } : { title: raw }),
+      assigneeId: assignee,
+      ...(topic !== null ? { topicTag: topic } : {}),
+    };
 
     this.boardError.set(null);
     this.busy.set(true);
@@ -367,6 +436,40 @@ export class TaskBoard {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /**
+   * A topic picked on a card, the way This work sets one: the task's own tag changes, and where a curator moved the task,
+   * the room's topic record moves with it so the pick is what the room shows.
+   */
+  protected async onTopicChanged(ev: TaskTopicEvent): Promise<void> {
+    if ((this.topicOf(ev.task) ?? null) === ev.topicTag) return;
+    const curated = this.topics?.hasOverlay('task', ev.task.id) ?? false;
+    if (this.activeTopic() !== null) {
+      this.movedHere.update(ids => new Set(ids).add(ev.task.id));
+    }
+    this.boardError.set(null);
+    this.busy.set(true);
+    try {
+      if ((ev.task.topicTag ?? null) !== ev.topicTag) {
+        const change: TaskChange = { topicTag: ev.topicTag };
+        this.taskUpdated.emit({ task: ev.task, change });
+        if (this.autoPersist() && this.boardStore) {
+          await this.boardStore.changeTask(change, ev.task);
+        }
+      }
+      if (curated && this.topics) {
+        await this.topics.assignTopic('task', ev.task.id, ev.topicTag);
+      }
+    } catch (err) {
+      this.boardError.set(this.paneCopy.errorMessage(err, this.t().thisWork.topicFailed));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  private topicOf(task: Task): string | undefined {
+    return this.topics ? this.topics.effectiveTopic('task', task.id, task.topicTag) : task.topicTag;
   }
 
   protected async onTaskRemoved(task: Task): Promise<void> {

@@ -23,8 +23,13 @@
             <mr-task-line
               [row]="r"
               [viewerId]="viewerId()"
+              [members]="members()"
+              [admitted]="admitted()"
+              [busy]="busy()"
+              [undoPending]="isUndoPending(r.topicCurated)"
               (openTask)="onOpenTask($event)"
               (openThread)="openThreadRequested.emit($event)"
+              (undoTopic)="onUndoTopic($event)"
             />
           }
         }
@@ -43,8 +48,11 @@
               [issueRepository]="issueRepository()"
               [highlighted]="highlightKey() === r.key"
               [highlightQuery]="findQuery()"
+              [admitted]="admitted()"
+              [undoPending]="isUndoPending(r.topicCurated)"
               (taskCreated)="onOpenTask($event)"
               (openThread)="openThreadRequested.emit($event)"
+              (undoTopic)="onUndoTopic($event)"
             />
           }
         }
@@ -88,7 +96,16 @@
         @case ('message') {
           @if (folded(r)) {
             @defer (on immediate) {
-              <mr-agent-line [row]="r" [viewerId]="viewerId()" (expand)="unfold($event)" />
+              <mr-agent-line
+                [row]="r"
+                [viewerId]="viewerId()"
+                [members]="members()"
+                [admitted]="admitted()"
+                [busy]="busy()"
+                [undoPending]="isUndoPending(r.topicCurated)"
+                (expand)="unfold($event)"
+                (undoTopic)="onUndoTopic($event)"
+              />
             }
           } @else if (r.surface === 'outcome' && !r.retracted) {
             @defer (on immediate) {
@@ -107,7 +124,9 @@
                 [connectedCount]="connectedCount()"
                 [files]="files()"
                 [evicted]="evictedShas()"
+                [tasks]="tasks()"
                 (openThread)="openThreadRequested.emit($event)"
+                (openTask)="onOpenTask($event)"
                 (react)="onReact($event)"
                 (fetchFile)="onFetchFile($event)"
               />
@@ -129,12 +148,16 @@
               [connectedCount]="connectedCount()"
               [files]="files()"
               [evicted]="evictedShas()"
+              [tasks]="tasks()"
+              [undoPending]="isUndoPending(r.topicCurated)"
               (reply)="onReply($event)"
               (react)="onReact($event)"
               (retract)="onRetract($event)"
               (jumpToMessage)="onOpenMessage($event)"
               (fetchFile)="onFetchFile($event)"
               (openThread)="openThreadRequested.emit($event)"
+              (openTask)="onOpenTask($event)"
+              (undoTopic)="onUndoTopic($event)"
               (interactionChange)="onRowInteraction(r.key, $event)"
             ></article>
           }

@@ -14,12 +14,14 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { parseMarkdown } from '@domain/markdown';
 import { Frames } from '../../../platform/frames';
 import { Button } from '../../../ui/button/button';
-import { Markdown } from '../../../ui/markdown/markdown';
 import { SegmentedToggle, type SegmentedToggleOption } from '../../../ui/segmented-toggle/segmented-toggle';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 import { PaneCopy } from '../side-pane/shared/shared';
+import { splitCodeLines } from './document-formats';
+import { DocumentViewer, type HtmlDisplayMode } from './document-viewer';
+import { docPathParts, type DocFormat } from './documents-path';
 import {
   caretPosition,
   continueBlock,
@@ -30,7 +32,7 @@ import {
   type TextEdit,
 } from './markdown-commands';
 
-export type WriterMode = 'write' | 'split' | 'preview';
+export type WriterMode = 'view' | 'split' | 'edit';
 
 export interface Caret {
   readonly start: number;
@@ -77,14 +79,13 @@ const SHORTCUTS: Partial<Record<string, MdCommand>> = { b: 'bold', i: 'italic', 
 const READING_PACE = 220;
 
 /**
- * Where a document's text is written. Markdown gets a toolbar and shortcuts that edit the text the way typing would
- * (so Undo takes them back), lists that carry on when Enter is pressed, and a preview drawn by the room's own renderer:
- * beside the text, or instead of it. Any other document is plain text. The text is the editor's: this only shows it
- * and reports each change.
+ * The document sheet: View / Edit segmented toggle (plus Split when wide for Markdown), rich format viewer,
+ * formatting toolbar & shortcuts for Markdown editing, and status footer. Preserves unsaved draft and textarea
+ * undo stack seamlessly when toggling between View and Edit.
  */
 @Component({
   selector: 'mr-doc-writer',
-  imports: [Button, Markdown, SegmentedToggle, NgTemplateOutlet],
+  imports: [Button, DocumentViewer, SegmentedToggle, NgTemplateOutlet, Tooltip],
   templateUrl: './doc-writer.html',
   styleUrl: './doc-writer.css',
   host: { '(keydown)': 'onHostKeydown($event)' },
@@ -98,7 +99,7 @@ export class DocWriter {
 
   readonly text = input.required<string>();
   readonly path = input.required<string>();
-  readonly markdown = input(false);
+  readonly format = input<DocFormat>('text');
   readonly dirty = input(false);
   /** Open over the room, with room for the text and its preview side by side. */
   readonly wide = input(false);
@@ -106,7 +107,10 @@ export class DocWriter {
   readonly canWiden = input(false);
   /** Where the caret goes when this opens: the editor keeps it while switching between the panel and wide. */
   readonly caret = input<Caret | null>(null);
-  readonly mode = model<WriterMode>('write');
+  readonly mode = model<WriterMode>('view');
+  /** Whether the host projects an interactive `[mrHtmlViewer]` slot into the HTML viewer. */
+  readonly hasHtmlViewer = input(false);
+  readonly htmlMode = model<HtmlDisplayMode>('preview');
 
   readonly edited = output<string>();
   readonly saveRequested = output();
@@ -122,37 +126,73 @@ export class DocWriter {
   protected readonly glyphs: Record<string, { readonly paths: readonly string[]; readonly mirrored?: boolean }> = GLYPHS;
   protected readonly mod = /Mac|iPhone|iPad/.test(inject(DOCUMENT).defaultView?.navigator.platform ?? '') ? '⌘' : 'Ctrl+';
 
-  /** Split needs the width: in the panel it reads as Write. */
+  protected readonly markdown = computed(() => this.format() === 'markdown');
+
+  /** Split needs both wide mode and Markdown: in the panel it reads as Edit. */
   protected readonly shown = computed<WriterMode>(() => {
-    if (!this.markdown()) return 'write';
     const mode = this.mode();
-    return mode === 'split' && !this.wide() ? 'write' : mode;
+    return mode === 'split' && (!this.wide() || !this.markdown()) ? 'edit' : mode;
   });
 
   protected readonly modeOptions = computed<readonly SegmentedToggleOption<WriterMode>[]>(() => {
     const w = this.t().documents.writer;
-    const options: SegmentedToggleOption<WriterMode>[] = [{ value: 'write', label: w.write }];
-    if (this.wide()) options.push({ value: 'split', label: w.split });
-    options.push({ value: 'preview', label: w.preview });
+    const options: SegmentedToggleOption<WriterMode>[] = [{ value: 'view', label: w.viewMode }];
+    if (this.wide() && this.markdown()) options.push({ value: 'split', label: w.split });
+    options.push({ value: 'edit', label: w.edit });
     return options;
   });
 
-  /** The text the preview shows: it follows typing a frame behind, so keys pressed together redraw it once. */
-  private readonly previewText = signal<string | null>(null);
-  protected readonly blocks = computed(() => parseMarkdown(this.previewText() ?? ''));
-  protected readonly empty = computed(() => !(this.previewText() ?? '').trim());
+  /** In Split view, follow typing a frame behind so rapid keystrokes redraw once; View mode renders immediately. */
+  private readonly splitPreviewText = signal<string | null>(null);
+  protected readonly viewedText = computed(() =>
+    this.shown() === 'split' ? (this.splitPreviewText() ?? this.text()) : this.text()
+  );
 
   private readonly at = signal<Caret>({ start: 0, end: 0 });
   protected readonly words = computed(() => wordCount(this.text()));
   protected readonly stats = computed(() => {
-    const w = this.t().documents.writer, words = this.words();
-    const parts = [this.paneCopy.plural(w.words, words)];
-    if (this.markdown() && words > 0) parts.push(this.paneCopy.plural(w.minutes, Math.max(1, Math.round(words / READING_PACE))));
-    return parts;
+    const w = this.t().documents.writer;
+    const v = this.t().documents.viewer;
+    const fmt = this.format();
+    if (fmt === 'markdown' || fmt === 'text') {
+      const words = this.words();
+      const parts = [this.paneCopy.plural(w.words, words)];
+      if (fmt === 'markdown' && words > 0) {
+        parts.push(this.paneCopy.plural(w.minutes, Math.max(1, Math.round(words / READING_PACE))));
+      }
+      return parts;
+    }
+    return [this.paneCopy.plural(v.lines, splitCodeLines(this.text()).length)];
   });
+
   protected readonly position = computed(() => {
     const { line, column } = caretPosition(this.text(), this.at().end);
     return this.paneCopy.format(this.t().documents.writer.position, { line, column });
+  });
+
+  protected readonly formatLabel = computed(() => {
+    const f = this.t().documents.writer.formats;
+    const fmt = this.format();
+    switch (fmt) {
+      case 'markdown':
+        return f.markdown;
+      case 'html':
+        return f.html;
+      case 'json':
+        return f.json;
+      case 'csv':
+        return f.csv;
+      case 'tsv':
+        return f.tsv;
+      case 'svg':
+        return f.svg;
+      case 'code': {
+        const ext = docPathParts(this.path()).kind;
+        return ext || f.code;
+      }
+      default:
+        return f.text;
+    }
   });
 
   /** Which side scrolled last, while the other follows it: its own scroll event is not sent back. */
@@ -161,13 +201,13 @@ export class DocWriter {
   constructor() {
     effect(onCleanup => {
       const text = this.text();
-      if (this.shown() === 'write') return;
-      if (untracked(this.previewText) === null) {
-        this.previewText.set(text);
+      if (this.shown() !== 'split') return;
+      if (untracked(this.splitPreviewText) === null) {
+        this.splitPreviewText.set(text);
         return;
       }
       onCleanup(this.frames.next(() => {
-        this.previewText.set(text);
+        this.splitPreviewText.set(text);
       }));
     });
     afterNextRender(() => {
@@ -177,18 +217,21 @@ export class DocWriter {
       field.setSelectionRange(caret.start, caret.end);
       this.at.set(caret);
       // Opened again in a new place (the panel, or wide): focus stays with the text, or with the way back.
-      if (this.shown() !== 'preview') field.focus({ preventScroll: false });
+      if (this.shown() !== 'view') field.focus({ preventScroll: false });
       else this.host.nativeElement.querySelector<HTMLElement>('[data-documents-widen]')?.focus();
     });
   }
 
-  /** Puts the person in the text (after opening a document, or leaving the preview). */
+  /** Puts focus into the active surface: the editor field in Edit/Split, or the preview region in View. */
   focus(): void {
-    if (this.shown() === 'preview') return;
+    if (this.shown() === 'view') {
+      this.previewEl()?.nativeElement.focus({ preventScroll: true });
+      return;
+    }
     this.field().nativeElement.focus({ preventScroll: true });
   }
 
-  protected format(template: string, params: Record<string, string | number>): string {
+  protected formatText(template: string, params: Record<string, string | number>): string {
     return this.paneCopy.format(template, params);
   }
 
@@ -219,7 +262,7 @@ export class DocWriter {
 
   protected setMode(mode: WriterMode): void {
     this.mode.set(mode);
-    if (mode !== 'preview') afterNextRender(() => { this.focus(); }, { injector: this.injector });
+    if (mode !== 'view') afterNextRender(() => { this.focus(); }, { injector: this.injector });
   }
 
   protected run(command: MdCommand): void {

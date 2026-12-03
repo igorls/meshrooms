@@ -10,16 +10,17 @@ test.describe('M0a locale resolution & switching @i18n-only', () => {
       await page.goto(`${srv.origin}/rooms`);
 
       await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-      await expect(page.getByRole('button', { name: 'Criar sala' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Continuar' })).toBeVisible();
 
       const storedOnBoot = await page.evaluate(() => localStorage.getItem('meshrooms:locale'));
       expect(storedOnBoot).toBeNull();
 
-      // Switch to English via custom mr-select
+      // Language is in Settings. Switch to English via custom mr-select
+      await page.locator('[data-settings]:visible').click();
       await page.getByRole('combobox', { name: 'Idioma' }).click();
       await page.getByRole('option', { name: 'English' }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-      await expect(page.getByRole('button', { name: 'Create room' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Continue' })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('meshrooms:locale'))).toBe('en');
 
       // Switch back to Browser default -> clears storage

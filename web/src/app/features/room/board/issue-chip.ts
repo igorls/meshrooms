@@ -2,10 +2,11 @@ import { Component, computed, inject, input } from '@angular/core';
 import { issueLabel } from '@domain/browser/board';
 import { Icon } from '../../../ui/icon/icon';
 import { PaneCopy } from '../side-pane/shared/shared';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-issue-chip',
-  imports: [Icon],
+  imports: [Icon, Tooltip],
   templateUrl: './issue-chip.html',
   styleUrl: './issue-chip.css',
 })

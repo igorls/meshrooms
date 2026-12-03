@@ -160,6 +160,7 @@
           "builder": "@angular/build:unit-test",
           "options": {
             "tsConfig": "tsconfig.spec.json",
+            "runnerConfig": "vitest-browser.config.mts",
             "browsers": [
               "chromiumHeadless"
             ],

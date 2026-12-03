@@ -25,7 +25,8 @@
       class="mr-topic-add__submit mr-focus-ring"
       [disabled]="!normalized()"
       [attr.aria-label]="t.addSubmit"
-      [attr.title]="t.addSubmit"
+      [mrTooltip]="t.addSubmit"
+      mrTooltipAria="none"
       (mousedown)="$event.preventDefault()"
     >
       <svg mrIcon name="check" [size]="14" />

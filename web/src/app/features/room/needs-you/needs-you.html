@@ -28,7 +28,8 @@
         type="button"
         class="mr-needs-you__clear"
         [attr.aria-label]="t().clearAll"
-        [attr.title]="t().clearAll"
+        [mrTooltip]="t().clearAll"
+        mrTooltipAria="none"
         (click)="onClearAll()"
       >
         <svg mrIcon name="close" [size]="16" [stroke]="1.8"></svg>

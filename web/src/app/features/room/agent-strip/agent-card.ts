@@ -4,10 +4,11 @@ import { Button } from '../../../ui/button/button';
 import { StatusDot } from '../../../ui/status-dot/status-dot';
 import { AgentStripCopy } from './agent-strip-copy';
 import type { AgentCardView } from './agent-strip.model';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-agent-card',
-  imports: [Avatar, Button, StatusDot],
+  imports: [Avatar, Button, StatusDot, Tooltip],
   templateUrl: './agent-card.html',
   styleUrl: './agent-card.css',
   host: {

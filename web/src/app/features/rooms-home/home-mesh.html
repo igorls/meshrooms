@@ -5,6 +5,7 @@
       [class]="'is-' + node.kind"
       [class.is-hot]="node.hot"
       [class.needs-you]="node.attention"
+      [class.is-live]="node.kind === 'seat' && creating()"
       [attr.data-tone]="node.tone"
       mrMeshLink
       [reach]="node.reach"
@@ -14,15 +15,21 @@
       @if (node.unread) {
         <i class="mr-home-mesh__signal"></i>
       }
+      @if (node.kind === 'seat') {
+        @if (creating()) {
+          <i class="mr-home-mesh__send"></i>
+        } @else if (gate() !== 'none') {
+          <i class="mr-home-mesh__gate" [class.is-refused]="gate() === 'refused'">
+            <svg mrIcon name="shield" [size]="10" [stroke]="2.2" />
+          </i>
+        }
+      }
     </span>
   }
 
-  <span class="mr-home-mesh__seat is-you">
-    @if (youInitial(); as initial) {
-      {{ initial }}
-    } @else {
-      <svg mrIcon name="devices" [size]="20" [stroke]="1.9" />
-    }
+  <span class="mr-home-mesh__seat is-you" [class.is-named]="youInitial()">
+    <span class="mr-home-mesh__face is-plus"><svg mrIcon name="devices" [size]="20" [stroke]="1.9" /></span>
+    <span class="mr-home-mesh__face is-letters">{{ youInitial() }}</span>
   </span>
 
   @for (node of nodes(); track node.key) {
@@ -43,9 +50,11 @@
       >{{ node.text }}</a>
     } @else {
       <span
-        class="mr-home-mesh__seat"
+        class="mr-home-mesh__seat mr-room-tone"
         [class]="'is-' + node.kind"
         [class.is-named]="node.kind === 'seat' && node.text"
+        [class.is-live]="node.kind === 'seat' && creating()"
+        [attr.data-tone]="node.tone"
         mrMeshSeat
         [x]="node.x"
         [y]="node.y"

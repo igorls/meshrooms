@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '../../fixtures/test';
+import { expect, test, requirePeerConnections } from '../../fixtures/test';
 import { AGENT_ROOM_LIMIT } from '@domain/collab';
 import { ScriptedAgent } from '../../fixtures/agent';
 import { attachGuards } from '../../fixtures/guards';
@@ -73,6 +73,7 @@ test.describe('M2 agent pause banner (#162) & human mention unpause @F13 @F20 @m
     coordinator,
   }) => {
     test.setTimeout(180_000);
+    await requirePeerConnections(page);
     const guards = await attachGuards(page, coordinator.origin);
     const scripted = await createRoomWithAgent(coordinator.origin, 'Pause Floor');
     const agent = new ScriptedAgent('mr-pause-agent-');

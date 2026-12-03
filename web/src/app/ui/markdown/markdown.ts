@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, input } from '@angular/core';
-import { mentionSegments } from '@domain/collab';
+import { Component, computed, input, output } from '@angular/core';
+import { mentionSegments, type TaskStatus } from '@domain/collab';
 import { repoRef, safeHref, type Block, type Inline, type RepoRef, type TableAlign } from '@domain/markdown';
 import type { Participant } from '@domain/room';
 import { Icon } from '../icon/icon';
@@ -11,6 +11,58 @@ export interface HighlightSpan {
   readonly marked: boolean;
 }
 
+export interface MarkdownTaskRef {
+  readonly id: string;
+  readonly title: string;
+  readonly status: TaskStatus;
+}
+
+export type MarkdownTaskStatusLabels = Readonly<Record<TaskStatus, string>>;
+
+const DEFAULT_TASK_STATUS_LABELS: MarkdownTaskStatusLabels = {
+  todo: 'To do',
+  doing: 'In progress',
+  review: 'In review',
+  done: 'Done',
+};
+
+const TASK_REF_RE =
+  /(?<![\p{L}\p{N}_/:-])task:([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)(?![\p{L}\p{N}_-])/giu;
+
+interface TaskRenderContext {
+  readonly byId: ReadonlyMap<string, MarkdownTaskRef>;
+  readonly byPrefix: ReadonlyMap<string, MarkdownTaskRef | null>;
+  readonly statusLabels: MarkdownTaskStatusLabels;
+}
+
+function buildTaskContext(
+  tasks: readonly MarkdownTaskRef[],
+  statusLabels: MarkdownTaskStatusLabels
+): TaskRenderContext | null {
+  if (tasks.length === 0) return null;
+  const byId = new Map<string, MarkdownTaskRef>();
+  const byPrefix = new Map<string, MarkdownTaskRef | null>();
+  for (const task of tasks) {
+    const idLower = task.id.toLowerCase();
+    byId.set(idLower, task);
+    if (idLower.length >= 8) {
+      const prefix = idLower.slice(0, 8);
+      byPrefix.set(prefix, byPrefix.has(prefix) ? null : task);
+    }
+  }
+  return { byId, byPrefix, statusLabels };
+}
+
+function resolveTaskRef(ctx: TaskRenderContext, ref: string): MarkdownTaskRef | undefined {
+  const lower = ref.toLowerCase();
+  const exact = ctx.byId.get(lower);
+  if (exact) return exact;
+  if (lower.length === 8) {
+    return ctx.byPrefix.get(lower) ?? undefined;
+  }
+  return undefined;
+}
+
 export type RenderInline =
   | { readonly type: 'text'; readonly plain: string }
   | { readonly type: 'mark'; readonly plain: ''; readonly text: string }
@@ -19,6 +71,15 @@ export type RenderInline =
       readonly plain: '';
       readonly text: string;
       readonly you: boolean;
+      readonly spans?: readonly HighlightSpan[];
+    }
+  | {
+      readonly type: 'task-ref';
+      readonly plain: '';
+      readonly taskId: string;
+      readonly title: string;
+      readonly status: TaskStatus;
+      readonly statusLabel: string;
       readonly spans?: readonly HighlightSpan[];
     }
   | { readonly type: 'strong' | 'em'; readonly plain: ''; readonly children: readonly RenderInline[] }
@@ -144,16 +205,60 @@ function pushHighlightedText(out: RenderInline[], text: string, highlight: RegEx
   }
 }
 
+function pushSplitTaskRefs(
+  out: RenderInline[],
+  text: string,
+  taskCtx: TaskRenderContext | null,
+  highlight: RegExp | null
+): void {
+  if (!text) return;
+  if (!taskCtx || !/task:/i.test(text)) {
+    pushHighlightedText(out, text, highlight);
+    return;
+  }
+  TASK_REF_RE.lastIndex = 0;
+  let cursor = 0;
+  let match = TASK_REF_RE.exec(text);
+  while (match) {
+    const start = match.index;
+    const hit = match[0];
+    const ref = match[1];
+    const task = resolveTaskRef(taskCtx, ref);
+    if (task) {
+      if (start > cursor) {
+        pushHighlightedText(out, text.slice(cursor, start), highlight);
+      }
+      const statusLabel = taskCtx.statusLabels[task.status];
+      const spans = splitWithPattern(task.title, highlight);
+      out.push({
+        type: 'task-ref',
+        plain: '',
+        taskId: task.id,
+        title: task.title,
+        status: task.status,
+        statusLabel,
+        ...(spans ? { spans } : {}),
+      });
+      cursor = start + hit.length;
+    }
+    match = TASK_REF_RE.exec(text);
+  }
+  if (cursor < text.length) {
+    pushHighlightedText(out, text.slice(cursor), highlight);
+  }
+}
+
 function pushSplitMentions(
   out: RenderInline[],
   text: string,
   participants: readonly Pick<Participant, 'id' | 'name' | 'role'>[],
   viewerLower: string | undefined,
+  taskCtx: TaskRenderContext | null,
   highlight: RegExp | null
 ): void {
   if (!text) return;
   if (!text.includes('@') || participants.length === 0) {
-    pushHighlightedText(out, text, highlight);
+    pushSplitTaskRefs(out, text, taskCtx, highlight);
     return;
   }
   for (const seg of mentionSegments(text, participants as Participant[])) {
@@ -167,7 +272,7 @@ function pushSplitMentions(
         ...(spans ? { spans } : {}),
       });
     } else {
-      pushHighlightedText(out, seg.text, highlight);
+      pushSplitTaskRefs(out, seg.text, taskCtx, highlight);
     }
   }
 }
@@ -202,20 +307,21 @@ function toRenderInline(
   nodes: readonly Inline[],
   participants: readonly Pick<Participant, 'id' | 'name' | 'role'>[],
   viewerLower: string | undefined,
+  taskCtx: TaskRenderContext | null,
   highlight: RegExp | null
 ): RenderInline[] {
   const out: RenderInline[] = [];
   for (const node of nodes) {
     switch (node.type) {
       case 'text':
-        pushSplitMentions(out, node.text, participants, viewerLower, highlight);
+        pushSplitMentions(out, node.text, participants, viewerLower, taskCtx, highlight);
         break;
       case 'strong':
       case 'em':
         out.push({
           type: node.type,
           plain: '',
-          children: toRenderInline(node.children, participants, viewerLower, highlight),
+          children: toRenderInline(node.children, participants, viewerLower, taskCtx, highlight),
         });
         break;
       case 'code': {
@@ -229,13 +335,14 @@ function toRenderInline(
       case 'link': {
         const href = safeHref(node.href);
         if (!href) {
-          for (const child of toRenderInline(node.children, participants, viewerLower, highlight)) {
+          for (const child of toRenderInline(node.children, participants, viewerLower, taskCtx, highlight)) {
             out.push(child);
           }
           break;
         }
         const ref = repoRef(href);
-        const children = toRenderInline(node.children, participants, viewerLower, highlight);
+        // Never nest interactive task-ref buttons inside an <a> element.
+        const children = toRenderInline(node.children, participants, viewerLower, null, highlight);
         if (!ref) {
           out.push({ type: 'link', plain: '', href, children });
           break;
@@ -267,17 +374,18 @@ function toRenderBlocks(
   blocks: readonly Block[],
   participants: readonly Pick<Participant, 'id' | 'name' | 'role'>[],
   viewerLower: string | undefined,
+  taskCtx: TaskRenderContext | null,
   highlight: RegExp | null
 ): RenderBlock[] {
   return blocks.map((block): RenderBlock => {
     switch (block.type) {
       case 'paragraph':
-        return { type: 'paragraph', children: toRenderInline(block.children, participants, viewerLower, highlight) };
+        return { type: 'paragraph', children: toRenderInline(block.children, participants, viewerLower, taskCtx, highlight) };
       case 'heading':
         return {
           type: 'heading',
           level: block.level,
-          children: toRenderInline(block.children, participants, viewerLower, highlight),
+          children: toRenderInline(block.children, participants, viewerLower, taskCtx, highlight),
         };
       case 'code': {
         const spans = splitWithPattern(block.text, highlight);
@@ -291,7 +399,7 @@ function toRenderBlocks(
       case 'quote':
         return {
           type: 'quote',
-          children: toRenderBlocks(block.children, participants, viewerLower, highlight),
+          children: toRenderBlocks(block.children, participants, viewerLower, taskCtx, highlight),
         };
       case 'rule':
         return { type: 'rule' };
@@ -305,14 +413,14 @@ function toRenderBlocks(
             if (first?.type === 'paragraph') {
               const task = taskOf(first.children);
               return {
-                leadInline: toRenderInline(task?.children ?? first.children, participants, viewerLower, highlight),
-                restBlocks: toRenderBlocks(item.slice(1), participants, viewerLower, highlight),
+                leadInline: toRenderInline(task?.children ?? first.children, participants, viewerLower, taskCtx, highlight),
+                restBlocks: toRenderBlocks(item.slice(1), participants, viewerLower, taskCtx, highlight),
                 ...(task ? { task: task.state } : {}),
               };
             }
             return {
               leadInline: null,
-              restBlocks: toRenderBlocks(item, participants, viewerLower, highlight),
+              restBlocks: toRenderBlocks(item, participants, viewerLower, taskCtx, highlight),
             };
           }),
         };
@@ -320,18 +428,103 @@ function toRenderBlocks(
         const colCount = block.header.length;
         const header: RenderTableCell[] = block.header.map((cell, at) => ({
           alignClass: alignClassOf(block.align[at]),
-          nodes: toRenderInline(cell, participants, viewerLower, highlight),
+          nodes: toRenderInline(cell, participants, viewerLower, taskCtx, highlight),
         }));
         const rows: RenderTableCell[][] = block.rows.map(row =>
           Array.from({ length: colCount }, (_, at) => ({
             alignClass: alignClassOf(block.align[at]),
-            nodes: row[at] ? toRenderInline(row[at], participants, viewerLower, highlight) : [],
+            nodes: row[at] ? toRenderInline(row[at], participants, viewerLower, taskCtx, highlight) : [],
           }))
         );
         return { type: 'table', header, rows };
       }
     }
   });
+}
+
+const FIRST_STRONG_RE = /[\p{L}\u200E\u200F]/u;
+const STRONG_RTL_RE =
+  /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\u200F]/u;
+
+function detectTextDirection(text: string): 'ltr' | 'rtl' | null {
+  const match = FIRST_STRONG_RE.exec(text);
+  if (!match) return null;
+  return STRONG_RTL_RE.test(match[0]) ? 'rtl' : 'ltr';
+}
+
+function detectInlineDirection(nodes: readonly RenderInline[]): 'ltr' | 'rtl' | null {
+  for (const node of nodes) {
+    let dir: 'ltr' | 'rtl' | null = null;
+    switch (node.type) {
+      case 'text':
+        dir = detectTextDirection(node.plain);
+        break;
+      case 'mark':
+      case 'mention':
+      case 'code':
+        dir = detectTextDirection(node.text);
+        break;
+      case 'task-ref':
+        dir = detectTextDirection(node.statusLabel);
+        break;
+      case 'strong':
+      case 'em':
+        dir = detectInlineDirection(node.children);
+        break;
+      case 'link':
+        dir = node.bareLabel ? detectTextDirection(node.bareLabel) : detectInlineDirection(node.children);
+        break;
+      case 'br':
+        break;
+    }
+    if (dir) return dir;
+  }
+  return null;
+}
+
+function detectBlocksDirection(blocks: readonly RenderBlock[]): 'ltr' | 'rtl' | null {
+  for (const block of blocks) {
+    let dir: 'ltr' | 'rtl' | null = null;
+    switch (block.type) {
+      case 'paragraph':
+      case 'heading':
+        dir = detectInlineDirection(block.children);
+        break;
+      case 'code':
+        dir = (block.lang ? detectTextDirection(block.lang) : null) ?? detectTextDirection(block.text);
+        break;
+      case 'quote':
+        dir = detectBlocksDirection(block.children);
+        break;
+      case 'list':
+        for (const item of block.items) {
+          dir =
+            (item.leadInline ? detectInlineDirection(item.leadInline) : null) ??
+            detectBlocksDirection(item.restBlocks);
+          if (dir) break;
+        }
+        break;
+      case 'table':
+        for (const cell of block.header) {
+          dir = detectInlineDirection(cell.nodes);
+          if (dir) break;
+        }
+        if (!dir) {
+          for (const row of block.rows) {
+            for (const cell of row) {
+              dir = detectInlineDirection(cell.nodes);
+              if (dir) break;
+            }
+            if (dir) break;
+          }
+        }
+        break;
+      case 'rule':
+        break;
+    }
+    if (dir) return dir;
+  }
+  return null;
 }
 
 @Component({
@@ -341,17 +534,21 @@ function toRenderBlocks(
   styleUrl: './markdown.css',
   host: {
     class: 'mr-markdown',
-    dir: 'auto',
+    '[attr.dir]': 'textDir()',
   },
 })
 export class Markdown {
   readonly blocks = input.required<readonly Block[]>();
   readonly participants = input<readonly Pick<Participant, 'id' | 'name' | 'role'>[]>([]);
   readonly viewerId = input<string | undefined>(undefined);
+  readonly tasks = input<readonly MarkdownTaskRef[]>([]);
+  readonly taskStatusLabels = input<MarkdownTaskStatusLabels>(DEFAULT_TASK_STATUS_LABELS);
   readonly tableLabel = input<string>('Table');
   /** What a checklist item's box says to a screen reader. */
   readonly taskLabels = input<{ readonly done: string; readonly open: string }>({ done: 'Done', open: 'To do' });
   readonly highlightQuery = input<string>('');
+
+  readonly openTask = output<string>();
 
   protected readonly renderedBlocks = computed<readonly RenderBlock[]>(() => {
     const people = this.participants();
@@ -359,7 +556,17 @@ export class Markdown {
     const viewerLower = viewer
       ? people.find(p => p.id === viewer)?.name.toLowerCase()
       : undefined;
+    const taskCtx = buildTaskContext(this.tasks(), this.taskStatusLabels());
     const highlight = buildHighlightPattern(this.highlightQuery());
-    return toRenderBlocks(this.blocks(), people, viewerLower, highlight);
+    return toRenderBlocks(this.blocks(), people, viewerLower, taskCtx, highlight);
   });
+
+  /**
+   * Explicit base direction computed once in O(n) from the first strong character instead of `dir="auto"`,
+   * avoiding Chromium's O(n²) directionality recalculations during large incremental DOM insertions while
+   * keeping lists, blockquotes, and tables aligned with the message's direction.
+   */
+  protected readonly textDir = computed<'ltr' | 'rtl'>(
+    () => detectBlocksDirection(this.renderedBlocks()) ?? 'ltr'
+  );
 }

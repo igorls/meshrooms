@@ -1,0 +1,385 @@
+@let w = t().documents.writer;
+@let v = t().documents.viewer;
+@let fmt = format();
+
+<ng-template #codeView>
+  <div class="mr-doc-viewer__bar">
+    <span class="mr-doc-viewer__meta mr-tabular">
+      @if (parts().kind; as ext) {
+        <span class="mr-doc-viewer__badge">{{ ext }}</span>
+      }
+      <span>{{ lineSummary() }}</span>
+    </span>
+    <div class="mr-doc-viewer__actions">
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        data-viewer-wrap
+        [class.is-active]="wrapLines()"
+        [attr.aria-pressed]="wrapLines()"
+        (click)="toggleWrap()"
+      >
+        {{ v.wrap }}
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        data-viewer-copy
+        (click)="copyContent()"
+      >
+        <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+        <span>{{ isCopied() ? v.copied : v.copy }}</span>
+      </button>
+    </div>
+  </div>
+  @if (isEmpty()) {
+    <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
+  } @else {
+    <div class="mr-doc-viewer__code" [class.is-wrapped]="wrapLines()" tabindex="-1" data-viewer-code>
+      <ol class="mr-doc-viewer__lines">
+        @for (line of visibleCodeLines(); track $index) {
+          <li class="mr-doc-viewer__line">
+            <span class="mr-doc-viewer__ln mr-tabular" aria-hidden="true">{{ $index + 1 }}</span>
+            <span class="mr-doc-viewer__src">{{ line }}</span>
+          </li>
+        }
+      </ol>
+    </div>
+    @if (remainingLines() > 0) {
+      <div class="mr-doc-viewer__table-foot">
+        <span class="mr-doc-viewer__meta mr-tabular">
+          {{ formatText(v.showingLines, { shown: visibleCodeLines().length, total: codeLines().length }) }}
+        </span>
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          data-viewer-show-all-lines
+          (click)="expandLines()"
+        >
+          {{ showMoreLinesLabel() }}
+        </button>
+      </div>
+    }
+  }
+</ng-template>
+
+<div class="mr-doc-viewer" [class.is-wide]="wide()" [attr.data-viewer-format]="fmt" data-documents-viewer>
+  @switch (fmt) {
+    @case ('markdown') {
+      <div class="mr-doc-viewer__markdown-wrap" tabindex="-1" data-viewer-markdown>
+        @if (isEmpty()) {
+          <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
+        } @else {
+          @let md = markdownSlice();
+          <div
+            mrMarkdown
+            class="mr-doc-viewer__markdown"
+            [blocks]="md.blocks"
+            [tableLabel]="w.table"
+            [taskLabels]="{ done: w.taskDone, open: w.taskOpen }"
+          ></div>
+        }
+      </div>
+      @if (remainingMdUnits() > 0) {
+        @let md = markdownSlice();
+        <div class="mr-doc-viewer__table-foot">
+          <span class="mr-doc-viewer__meta mr-tabular">
+            {{ formatText(v.showingBlocks, { shown: md.shownUnits, total: md.totalUnits }) }}
+          </span>
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            data-viewer-show-all-sections
+            (click)="expandSections()"
+          >
+            {{ showMoreBlocksLabel() }}
+          </button>
+        </div>
+      }
+    }
+
+    @case ('json') {
+      @if (isEmpty()) {
+        <div class="mr-doc-viewer__markdown-wrap">
+          <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
+        </div>
+      } @else if (jsonView(); as json) {
+        @if (json.ok && !json.prettyCapped) {
+          <div class="mr-doc-viewer__bar">
+            <span class="mr-doc-viewer__meta mr-tabular">
+              <span class="mr-doc-viewer__badge">{{ w.formats.json }}</span>
+              <span>{{ pluralText(v.lines, json.lineCount) }}</span>
+            </span>
+            <div class="mr-doc-viewer__actions">
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                data-viewer-copy
+                (click)="copyContent()"
+              >
+                <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+                <span>{{ isCopied() ? v.copied : v.copy }}</span>
+              </button>
+            </div>
+          </div>
+          <pre
+            class="mr-doc-viewer__json"
+            data-viewer-json
+          ><code>@for (tok of json.tokens; track $index) {@if (tok.kind === 'punct') {{{ tok.text }}} @else {<span [class]="'mr-json-' + tok.kind">{{ tok.text }}</span>}}</code></pre>
+        } @else if (json.ok) {
+          <div class="mr-doc-viewer__notice-wrap">
+            <p mrNotice tone="info" [live]="null" data-viewer-json-capped>
+              {{ v.jsonTooDeepOrLarge }}
+            </p>
+          </div>
+          <ng-container [ngTemplateOutlet]="codeView" />
+        } @else {
+          <div class="mr-doc-viewer__notice-wrap">
+            <p mrNotice tone="error" live="alert" data-viewer-json-error>
+              {{ formatText(v.jsonInvalid, { error: formatJsonError(json.errorCode, json.position, json.token) }) }}
+            </p>
+          </div>
+          <ng-container [ngTemplateOutlet]="codeView" />
+        }
+      }
+    }
+
+    @case ('csv') {
+      <ng-container [ngTemplateOutlet]="tableView" />
+    }
+
+    @case ('tsv') {
+      <ng-container [ngTemplateOutlet]="tableView" />
+    }
+
+    @case ('svg') {
+      <div class="mr-doc-viewer__bar">
+        <mr-segmented-toggle
+          data-viewer-svg-mode
+          [options]="svgModeOptions()"
+          [(value)]="svgMode"
+          [ariaLabel]="v.svgModeLabel"
+          [groupLabel]="v.svgModeLabel"
+          [compact]="true"
+          [glider]="true"
+        />
+        <div class="mr-doc-viewer__actions">
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            data-viewer-copy
+            (click)="copyContent()"
+          >
+            <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+            <span>{{ isCopied() ? v.copied : v.copy }}</span>
+          </button>
+        </div>
+      </div>
+      @if (svgMode() === 'source') {
+        <ng-container [ngTemplateOutlet]="codeView" />
+      } @else if (isEmpty()) {
+        <div class="mr-doc-viewer__markdown-wrap">
+          <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
+        </div>
+      } @else if (!svgValid() || svgLoadError()) {
+        <div class="mr-doc-viewer__notice-wrap">
+          <p mrNotice tone="warn" [live]="null" data-viewer-svg-error>{{ v.svgInvalid }}</p>
+        </div>
+      } @else if (svgSrcUrl(); as srcUrl) {
+        <div class="mr-doc-viewer__svg-stage" data-viewer-svg-stage>
+          <img
+            class="mr-doc-viewer__svg-img"
+            data-viewer-svg-img
+            [src]="srcUrl"
+            [alt]="formatText(v.svgAlt, { path: path() })"
+            (error)="onSvgError()"
+          />
+        </div>
+      }
+    }
+
+    @case ('html') {
+      <div class="mr-doc-viewer__html" data-viewer-html>
+        @if (hasHtmlViewer()) {
+          <div class="mr-doc-viewer__bar">
+            <mr-segmented-toggle
+              data-viewer-html-mode
+              [options]="htmlModeOptions()"
+              [value]="htmlMode()"
+              (valueChange)="htmlMode.set($event)"
+              [ariaLabel]="v.htmlModeLabel"
+              [groupLabel]="v.htmlModeLabel"
+              [compact]="true"
+              [glider]="true"
+            />
+            <div class="mr-doc-viewer__actions">
+              <button
+                mrButton
+                variant="text"
+                size="compact"
+                type="button"
+                data-viewer-copy
+                (click)="copyContent()"
+              >
+                <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+                <span>{{ isCopied() ? v.copied : v.copy }}</span>
+              </button>
+            </div>
+          </div>
+        }
+        @if (hasHtmlViewer() && htmlMode() === 'source') {
+          <ng-container [ngTemplateOutlet]="codeView" />
+        } @else {
+          <ng-content select="[mrHtmlViewer]">
+            <div class="mr-doc-viewer__notice-wrap">
+              <p mrNotice tone="info" [live]="null" data-viewer-html-note>{{ v.htmlSourceNotice }}</p>
+            </div>
+            <ng-container [ngTemplateOutlet]="codeView" />
+          </ng-content>
+        }
+      </div>
+    }
+
+    @default {
+      <ng-container [ngTemplateOutlet]="codeView" />
+    }
+  }
+</div>
+
+<ng-template #tableView>
+  @if (delimited(); as tbl) {
+    @let colCount = visibleColCount();
+    <div class="mr-doc-viewer__bar">
+      <span class="mr-doc-viewer__meta mr-tabular" data-viewer-table-summary>
+        {{ tableSummary() }}
+      </span>
+      <div class="mr-doc-viewer__actions">
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          data-viewer-copy
+          (click)="copyContent()"
+        >
+          <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+          <span>{{ isCopied() ? v.copied : v.copy }}</span>
+        </button>
+      </div>
+    </div>
+    @if (tbl.headers.length === 0) {
+      <div class="mr-doc-viewer__markdown-wrap">
+        <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
+      </div>
+    } @else {
+      <div class="mr-doc-viewer__table-wrap" tabindex="-1" data-viewer-table>
+        <table class="mr-doc-viewer__table">
+          <thead>
+            <tr>
+              @for (colIdx of visibleColIndices(); track colIdx) {
+                @let head = tbl.headers[colIdx] ?? '';
+                <th scope="col" [attr.aria-sort]="ariaSort(colIdx)">
+                  <button
+                    type="button"
+                    class="mr-doc-viewer__sort mr-focus-ring-inset"
+                    [attr.data-sort-col]="colIdx"
+                    [attr.aria-label]="head.trim() ? null : formatText(v.columnNumber, { n: colIdx + 1 })"
+                    (click)="toggleSort(colIdx)"
+                  >
+                    <span class="mr-doc-viewer__sort-label">{{ head }}</span>
+                    @if (sortDirection(colIdx) === 'asc') {
+                      <svg mrIcon name="arrow-up" [size]="12" class="mr-doc-viewer__sort-icon"></svg>
+                    } @else if (sortDirection(colIdx) === 'desc') {
+                      <svg mrIcon name="arrow-down" [size]="12" class="mr-doc-viewer__sort-icon"></svg>
+                    }
+                  </button>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of visibleRows(); track $index) {
+              <tr>
+                @for (cell of rowCells(row, colCount); track $index) {
+                  <td>{{ cell }}</td>
+                }
+                @if (row.length < colCount) {
+                  @let missing = colCount - row.length;
+                  @if (missing <= 1000) {
+                    <td [attr.colspan]="missing"></td>
+                  } @else {
+                    @for (span of fillerSpans(missing); track $index) {
+                      <td [attr.colspan]="span"></td>
+                    }
+                  }
+                }
+              </tr>
+            } @empty {
+              <tr>
+                @let emptySpans = fillerSpans(colCount);
+                <td class="mr-doc-viewer__table-empty" [attr.colspan]="emptySpans[0] ?? 1">
+                  {{ v.tableEmpty }}
+                </td>
+                @for (span of emptySpans.slice(1); track $index) {
+                  <td [attr.colspan]="span"></td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      @if (remainingRows() > 0 || remainingCols() > 0) {
+        <div class="mr-doc-viewer__table-foot">
+          @if (remainingRows() > 0) {
+            <span class="mr-doc-viewer__meta mr-tabular">
+              {{ formatText(v.showingRows, { shown: visibleRows().length, total: sortedRows().length }) }}
+            </span>
+          }
+          @if (remainingCols() > 0) {
+            <span class="mr-doc-viewer__meta mr-tabular">
+              {{ formatText(v.showingCols, { shown: colCount, total: tbl.columnCount }) }}
+            </span>
+          }
+          <div class="mr-doc-viewer__actions">
+            @if (remainingRows() > 0) {
+              <button
+                mrButton
+                variant="secondary"
+                size="compact"
+                type="button"
+                data-viewer-show-all
+                (click)="expandRows()"
+              >
+                {{ showMoreRowsLabel() }}
+              </button>
+            }
+            @if (remainingCols() > 0) {
+              <button
+                mrButton
+                variant="secondary"
+                size="compact"
+                type="button"
+                data-viewer-show-all-cols
+                (click)="expandCols()"
+              >
+                {{ showMoreColsLabel() }}
+              </button>
+            }
+          </div>
+        </div>
+      }
+    }
+  }
+</ng-template>

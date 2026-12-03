@@ -31,7 +31,7 @@
   @if (doc) {
     @let p = parts();
     <header class="mr-document-editor__head" [class.is-deleted]="doc.deleted">
-      <span class="mr-document-editor__tile" aria-hidden="true">
+      <span class="mr-document-editor__tile" [attr.data-tone]="p.tone" aria-hidden="true">
         @if (p.kind) {
           <span class="mr-document-editor__kind">{{ p.kind }}</span>
         } @else {
@@ -72,17 +72,42 @@
       <mr-doc-writer
         [text]="draft()"
         [path]="doc.path"
-        [markdown]="markdown()"
+        [format]="docKind()"
         [dirty]="dirty()"
         [wide]="wide()"
         [canWiden]="canWiden()"
         [caret]="caret"
         [(mode)]="mode"
+        [hasHtmlViewer]="docKind() === 'html'"
+        [(htmlMode)]="htmlMode"
         (edited)="onEdited($event)"
         (caretChange)="caret = $event"
         (saveRequested)="saveShortcut()"
         (widen)="setWide(!wide())"
-      />
+      >
+        <div mrHtmlViewer class="mr-document-editor__html-slot" data-documents-html-slot>
+          @if (docKind() === 'html' && mode() !== 'edit' && htmlMode() === 'preview') {
+            @defer (on immediate) {
+              <mr-html-artifact-frame
+                [html]="draft()"
+                [documentPath]="doc.path"
+                [revision]="artifactRevision()"
+                [selfMemberId]="effectiveSelfMemberId()"
+                [authorNameOf]="nameOf()"
+                [authorInfoOf]="artifactAuthorInfoOf()"
+                [preservedApproval]="approvedArtifact()"
+                [vfs]="vfs()"
+                [roomId]="roomId()"
+                [(expanded)]="artifactExpanded"
+                (approvalChange)="onArtifactApprovalChange($event)"
+                (escapeRequested)="onArtifactEscape()"
+              />
+            } @placeholder {
+              <p class="mr-document-editor__hint mr-muted" role="status">{{ d.loading }}</p>
+            }
+          }
+        </div>
+      </mr-doc-writer>
 
       <div class="mr-document-editor__bar">
         <span class="mr-document-editor__state" role="status">
@@ -232,7 +257,7 @@
     class="mr-document-editor__sheet"
     data-documents-sheet
     [attr.aria-label]="doc?.path ?? null"
-    (cancel)="$event.preventDefault(); setWide(false)"
+    (cancel)="$event.preventDefault(); artifactExpanded() ? artifactExpanded.set(false) : setWide(false)"
   >
     <ng-container [ngTemplateOutlet]="page" />
   </dialog>

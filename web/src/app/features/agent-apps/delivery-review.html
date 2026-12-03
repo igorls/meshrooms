@@ -1,0 +1,91 @@
+@let copy = t();
+@if (part() === 'review' && uncertain().length > 0) {
+  <section class="mr-delivery-review__group" aria-labelledby="mr-delivery-review-heading">
+    <div mrNotice tone="recovery" live="status">
+      <div class="mr-stack-tight">
+        <strong id="mr-delivery-review-heading">{{ copy.localMachine.reviewHeading }}</strong>
+        <span>{{ copy.localMachine.reviewDescription }}</span>
+      </div>
+    </div>
+
+    <ul class="mr-delivery-review__list">
+      @for (d of uncertain(); track d.id) {
+        @let active = pending();
+        <li class="mr-delivery-review__item mr-stack-tight">
+          <div class="mr-section-header">
+            <strong><bdi dir="auto">{{ d.title || copy.localMachine.fallbackDeliveryTitle }}</bdi></strong>
+            @if (d.createdAt !== null) {
+              <time class="mr-muted" mrTimeAgo [at]="d.createdAt"></time>
+            } @else {
+              <span class="mr-muted">{{ copy.localMachine.timeUnavailable }}</span>
+            }
+          </div>
+          <div class="mr-cluster">
+            <code class="mr-code mr-code--fingerprint">{{ d.id }}</code>
+            <span class="mr-pill">{{ copy.localMachine.threadIdLabel }}: {{ d.threadId }}</span>
+          </div>
+          @if (active && active.id === d.id) {
+            <mr-inline-confirm
+              [message]="active.action === 'retry' ? copy.localMachine.confirmRetryWarning : copy.localMachine.confirmReceivedWarning"
+              [confirmLabel]="active.action === 'retry' ? copy.localMachine.confirmRetryButton : copy.localMachine.confirmReceivedButton"
+              [busy]="busy()"
+              [tone]="active.action === 'retry' ? 'danger' : 'default'"
+              (confirmed)="confirmPrompt()"
+              (cancelled)="cancelPrompt()"
+            />
+          } @else {
+            <div class="mr-cluster">
+              <button
+                mrButton
+                type="button"
+                variant="secondary"
+                size="compact"
+                [disabled]="busy()"
+                (click)="promptFor(d.id, 'received')"
+              >
+                {{ copy.localMachine.markReceivedButton }}
+              </button>
+              <button
+                mrButton
+                type="button"
+                variant="quiet"
+                size="compact"
+                [disabled]="busy()"
+                (click)="promptFor(d.id, 'retry')"
+              >
+                {{ copy.localMachine.retryDeliveryButton }}
+              </button>
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  </section>
+}
+
+@if (part() === 'rooms' && deliveries().length > 0) {
+  <section class="mr-delivery-review__group" aria-labelledby="mr-room-delivery-heading">
+    <header class="mr-stack-tight">
+      <h3 class="mr-delivery-review__title" id="mr-room-delivery-heading">{{ copy.localMachine.roomDeliveryHeading }}</h3>
+      <p class="mr-muted">{{ copy.localMachine.roomDeliveryNote }}</p>
+    </header>
+    <ul class="mr-delivery-review__list">
+      @for (d of deliveries(); track d.roomId) {
+        @let href = safeRoomHref(d.roomUrl);
+        <li class="mr-delivery-review__row">
+          <div class="mr-stack-tight">
+            @if (href) {
+              <a [href]="href"><bdi dir="auto">{{ d.title || fallbackRoomTitle(d.roomId) }}</bdi></a>
+            } @else {
+              <strong><bdi dir="auto">{{ d.title || fallbackRoomTitle(d.roomId) }}</bdi></strong>
+            }
+            @if (d.reason) {
+              <span class="mr-muted" dir="auto">{{ d.reason }}</span>
+            }
+          </div>
+          <span class="mr-pill">{{ stateLabel(d) }}</span>
+        </li>
+      }
+    </ul>
+  </section>
+}

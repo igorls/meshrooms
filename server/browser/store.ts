@@ -1,7 +1,23 @@
 import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
 import { chmodSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FormerDevice } from '../../src/browser/protocol';
+import {
+  canonicalAuditJson,
+  MAX_ROOM_AUDIT_ENTRIES,
+  ROOM_AUDIT_DEFAULT_LIMIT,
+  ROOM_AUDIT_GENESIS_PREV_HASH,
+  ROOM_AUDIT_MAX_LIMIT,
+  ROOM_AUDIT_MIN_LIMIT,
+  roomAuditHashPayload,
+  type RoomAuditAction,
+  type RoomAuditEntry,
+  type RoomAuditEntryInput,
+  type RoomAuditListResult,
+  type RoomAuditMeta,
+  type RoomAuditRedactedLink,
+} from '../../src/browser/room-audit-chain';
 
 /** Where the coordinator and the operator commands find admission data. */
 export const dataDirectory = (env: Record<string, string | undefined> = process.env) => resolve(env.MESHROOMS_BROWSER_DATA || '.local/browser-rooms');
@@ -110,6 +126,308 @@ export function getRoomRoster<T = unknown>(db: Database, roomId: string): T | nu
 export function saveRoomRoster(db: Database, roomId: string, version: number, roster: unknown, updatedAt: number) {
   db.query('INSERT OR REPLACE INTO room_rosters (room_id, version, body, updated_at) VALUES (?,?,?,?)')
     .run(roomId, version, JSON.stringify(roster), updatedAt);
+}
+
+/** Synchronous SHA-256 of canonicalized SignedCommand for use inside SQLite write transactions. */
+export function computeCommandHashSync(signedCommand: unknown): string {
+  return createHash('sha256').update(canonicalAuditJson(signedCommand), 'utf8').digest('hex');
+}
+
+/** Synchronous SHA-256 of the domain-separated room audit entry payload, byte-identical to WebCrypto `computeRoomAuditEntryHash`. */
+export function computeRoomAuditEntryHashSync(entry: RoomAuditEntryInput, prevHash: string): string {
+  return createHash('sha256').update(roomAuditHashPayload(entry, prevHash), 'utf8').digest('hex');
+}
+
+type RoomAuditRow = {
+  seq: number;
+  room_id: string;
+  at: number;
+  action: string;
+  actor_member_id: string | null;
+  actor_device_id: string;
+  target_member_id: string | null;
+  target_device_id: string | null;
+  meta_json: string;
+  cmd_hash: string;
+  prev_hash: string;
+  entry_hash: string;
+};
+
+type RoomAuditAnchorRow = {
+  anchor_seq: number;
+  anchor_hash: string;
+  head_seq: number;
+  head_hash: string;
+};
+
+function toRoomAuditEntry(row: RoomAuditRow): RoomAuditEntry {
+  return {
+    seq: row.seq,
+    roomId: row.room_id,
+    at: row.at,
+    action: row.action as RoomAuditAction,
+    actorMemberId: row.actor_member_id,
+    actorDeviceId: row.actor_device_id,
+    ...(row.target_member_id !== null ? { targetMemberId: row.target_member_id } : {}),
+    ...(row.target_device_id !== null ? { targetDeviceId: row.target_device_id } : {}),
+    meta: JSON.parse(row.meta_json) as RoomAuditMeta,
+    cmdHash: row.cmd_hash,
+    prevHash: row.prev_hash,
+    entryHash: row.entry_hash,
+  };
+}
+
+/**
+ * Actions that can be hidden from non-host members (bridged via hash-only `redactedLinks`).
+ * Every persisted row of these actions MUST carry a real 64-hex `cmdHash` over a client-signed
+ * command so `redactedLinks` hashes cannot be brute-forced against a small candidate set.
+ */
+const HIDEABLE_AUDIT_ACTIONS: ReadonlySet<RoomAuditAction> = new Set([
+  'member.request',
+  'member.decline',
+  'member.block',
+  'invite.agent_mint',
+  'invite.agent_redeem',
+  'device.link',
+]);
+const HEX_64_RE = /^[a-f0-9]{64}$/;
+
+/**
+ * Appends one hash-chained metadata-only audit entry for a room and enforces the per-room rolling cap
+ * (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`), advancing `(anchor_seq, anchor_hash)` before deleting
+ * oldest pruned rows so the remaining chain stays cryptographically verifiable.
+ *
+ * Call inside the same `BEGIN IMMEDIATE` transaction as the room mutation for atomicity.
+ */
+export function appendRoomAuditEntry(
+  db: Database,
+  input: Omit<RoomAuditEntryInput, 'seq'>,
+  maxEntries: number = MAX_ROOM_AUDIT_ENTRIES,
+): RoomAuditEntry {
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+    throw new Error(`Invalid maxEntries (${maxEntries}); must be a positive integer.`);
+  }
+  if (HIDEABLE_AUDIT_ACTIONS.has(input.action) && !HEX_64_RE.test(input.cmdHash)) {
+    throw new Error(`Hideable room audit action '${input.action}' requires a 64-hex cmdHash.`);
+  }
+  const existing = db.query(
+    'SELECT anchor_seq, anchor_hash, head_seq, head_hash FROM room_audit_anchors WHERE room_id = ?',
+  ).get(input.roomId) as RoomAuditAnchorRow | null;
+
+  let anchorSeq = existing?.anchor_seq ?? 0;
+  let anchorHash = existing?.anchor_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH;
+  let headSeq = existing?.head_seq ?? 0;
+  let headHash = existing?.head_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH;
+
+  if (!existing) {
+    const tail = db.query(
+      'SELECT seq, entry_hash FROM room_audit_log WHERE room_id = ? ORDER BY seq DESC LIMIT 1',
+    ).get(input.roomId) as { seq: number; entry_hash: string } | null;
+    if (tail) {
+      headSeq = tail.seq;
+      headHash = tail.entry_hash;
+    }
+  }
+
+  const seq = headSeq + 1;
+  const prevHash = headHash;
+  const metaJson = canonicalAuditJson(input.meta);
+  const canonicalMeta = JSON.parse(metaJson) as RoomAuditMeta;
+  const entryInput: RoomAuditEntryInput = {
+    seq,
+    roomId: input.roomId,
+    at: input.at,
+    action: input.action,
+    actorMemberId: input.actorMemberId ?? null,
+    actorDeviceId: input.actorDeviceId,
+    ...(input.targetMemberId !== undefined ? { targetMemberId: input.targetMemberId } : {}),
+    ...(input.targetDeviceId !== undefined ? { targetDeviceId: input.targetDeviceId } : {}),
+    meta: canonicalMeta,
+    cmdHash: input.cmdHash,
+  };
+  const entryHash = computeRoomAuditEntryHashSync(entryInput, prevHash);
+
+  db.query(
+    `INSERT INTO room_audit_log (
+      room_id, seq, at, action, actor_member_id, actor_device_id,
+      target_member_id, target_device_id, meta_json, cmd_hash, prev_hash, entry_hash
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    entryInput.roomId,
+    entryInput.seq,
+    entryInput.at,
+    entryInput.action,
+    entryInput.actorMemberId,
+    entryInput.actorDeviceId,
+    entryInput.targetMemberId ?? null,
+    entryInput.targetDeviceId ?? null,
+    metaJson,
+    entryInput.cmdHash,
+    prevHash,
+    entryHash,
+  );
+
+  // Enforce rolling per-room cap while advancing (anchor_seq, anchor_hash) to the newest pruned row.
+  const cutoffSeq = seq - maxEntries;
+  if (cutoffSeq > anchorSeq) {
+    const pivot = db.query(
+      'SELECT seq, entry_hash FROM room_audit_log WHERE room_id = ? AND seq <= ? ORDER BY seq DESC LIMIT 1',
+    ).get(input.roomId, cutoffSeq) as { seq: number; entry_hash: string } | null;
+    if (pivot) {
+      anchorSeq = pivot.seq;
+      anchorHash = pivot.entry_hash;
+      db.query('DELETE FROM room_audit_log WHERE room_id = ? AND seq <= ?').run(input.roomId, anchorSeq);
+    }
+  }
+
+  db.query(
+    'INSERT OR REPLACE INTO room_audit_anchors (room_id, anchor_seq, anchor_hash, head_seq, head_hash) VALUES (?,?,?,?,?)',
+  ).run(input.roomId, anchorSeq, anchorHash, seq, entryHash);
+
+  return { ...entryInput, prevHash, entryHash };
+}
+
+/**
+ * Builds a chained terminal lifecycle event (`room.close` / `room.expire`) against the room's current
+ * head without writing rows that `retireRoom()` would immediately delete in the same transaction.
+ */
+export function buildTerminalRoomAuditEvent(
+  db: Database,
+  input: Omit<RoomAuditEntryInput, 'seq'>,
+): RoomAuditEntry {
+  const existing = db.query(
+    'SELECT head_seq, head_hash FROM room_audit_anchors WHERE room_id = ?',
+  ).get(input.roomId) as { head_seq: number; head_hash: string } | null;
+
+  let headSeq = existing?.head_seq ?? 0;
+  let headHash = existing?.head_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH;
+  if (!existing) {
+    const tail = db.query(
+      'SELECT seq, entry_hash FROM room_audit_log WHERE room_id = ? ORDER BY seq DESC LIMIT 1',
+    ).get(input.roomId) as { seq: number; entry_hash: string } | null;
+    if (tail) {
+      headSeq = tail.seq;
+      headHash = tail.entry_hash;
+    }
+  }
+
+  const seq = headSeq + 1;
+  const prevHash = headHash;
+  const canonicalMeta = JSON.parse(canonicalAuditJson(input.meta)) as RoomAuditMeta;
+  const entryInput: RoomAuditEntryInput = {
+    seq,
+    roomId: input.roomId,
+    at: input.at,
+    action: input.action,
+    actorMemberId: input.actorMemberId ?? null,
+    actorDeviceId: input.actorDeviceId,
+    ...(input.targetMemberId !== undefined ? { targetMemberId: input.targetMemberId } : {}),
+    ...(input.targetDeviceId !== undefined ? { targetDeviceId: input.targetDeviceId } : {}),
+    meta: canonicalMeta,
+    cmdHash: input.cmdHash,
+  };
+  const entryHash = computeRoomAuditEntryHashSync(entryInput, prevHash);
+  return { ...entryInput, prevHash, entryHash };
+}
+
+/**
+ * Lists hash-chained metadata audit entries for `roomId` with `seq > afterSeq`, clamped to `1..200`.
+ *
+ * Visibility enforcement (server-side, never delegated to the client):
+ * - Host (`viewer.isHost === true`, or omitted for internal callers): full contiguous room chain.
+ * - Non-host admitted human (`viewer.isHost === false`): waiting-room rows (`member.request`,
+ *   `member.decline`, `member.block`) are excluded; `invite.agent_mint`, pending unapproved
+ *   `invite.agent_redeem`, and pending unapproved `device.link` (`admitted: false`) rows are
+ *   returned only for the calling member's own invites/devices. Hash-only `redactedLinks`
+ *   (`{ seq, prevHash, entryHash }`) bridge omitted rows between `afterSeq` and the last returned
+ *   entry so members can still verify full chain continuity and catch un-rechained deletions.
+ */
+export function listRoomAuditEntries(
+  db: Database,
+  roomId: string,
+  options: { afterSeq?: number; limit?: number; viewer?: { isHost: boolean; memberId: string } } = {},
+): RoomAuditListResult {
+  const afterSeq = options.afterSeq ?? 0;
+  const rawLimit = options.limit ?? ROOM_AUDIT_DEFAULT_LIMIT;
+  const limit = Math.max(ROOM_AUDIT_MIN_LIMIT, Math.min(ROOM_AUDIT_MAX_LIMIT, Math.trunc(rawLimit)));
+  const isHost = options.viewer?.isHost ?? true;
+
+  const anchor = db.query(
+    'SELECT anchor_seq, anchor_hash, head_seq, head_hash FROM room_audit_anchors WHERE room_id = ?',
+  ).get(roomId) as RoomAuditAnchorRow | null;
+
+  if (isHost) {
+    const rows = db.query(
+      `SELECT seq, room_id, at, action, actor_member_id, actor_device_id,
+              target_member_id, target_device_id, meta_json, cmd_hash, prev_hash, entry_hash
+       FROM room_audit_log
+       WHERE room_id = ? AND seq > ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+    ).all(roomId, afterSeq, limit) as RoomAuditRow[];
+
+    return {
+      roomId,
+      visibility: 'host',
+      entries: rows.map(toRoomAuditEntry),
+      headSeq: anchor?.head_seq ?? 0,
+      headHash: anchor?.head_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH,
+      anchorSeq: anchor?.anchor_seq ?? 0,
+      anchorHash: anchor?.anchor_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH,
+    };
+  }
+
+  const memberId = options.viewer!.memberId;
+  const visibilityFilter = `
+    action NOT IN ('member.request', 'member.decline', 'member.block')
+    AND (action != 'invite.agent_mint' OR actor_member_id = ?)
+    AND (action != 'invite.agent_redeem' OR actor_member_id IS NOT NULL OR json_extract(meta_json, '$.operatorId') = ?)
+    AND (action != 'device.link' OR json_extract(meta_json, '$.admitted') = 1 OR actor_member_id = ?)
+  `;
+
+  const visibleHead = db.query(
+    `SELECT seq, entry_hash
+     FROM room_audit_log
+     WHERE room_id = ? AND (${visibilityFilter})
+     ORDER BY seq DESC
+     LIMIT 1`,
+  ).get(roomId, memberId, memberId, memberId) as { seq: number; entry_hash: string } | null;
+
+  const entries: RoomAuditEntry[] = [];
+  const redactedLinks: RoomAuditRedactedLink[] = [];
+
+  // Count both visible entries and hash-only redactedLinks toward `limit` so a single page never
+  // exceeds `limit` items (<= 200), and never expose hidden tail rows past `visibleHead.seq`.
+  if (visibleHead && afterSeq < visibleHead.seq) {
+    const pageRows = db.query(
+      `SELECT seq, room_id, at, action, actor_member_id, actor_device_id,
+              target_member_id, target_device_id, meta_json, cmd_hash, prev_hash, entry_hash,
+              (${visibilityFilter}) AS is_visible
+       FROM room_audit_log
+       WHERE room_id = ? AND seq > ? AND seq <= ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+    ).all(memberId, memberId, memberId, roomId, afterSeq, visibleHead.seq, limit) as (RoomAuditRow & { is_visible: number })[];
+
+    for (const row of pageRows) {
+      if (row.is_visible) {
+        entries.push(toRoomAuditEntry(row));
+      } else {
+        redactedLinks.push({ seq: row.seq, prevHash: row.prev_hash, entryHash: row.entry_hash });
+      }
+    }
+  }
+
+  return {
+    roomId,
+    visibility: 'member',
+    entries,
+    redactedLinks,
+    headSeq: visibleHead?.seq ?? 0,
+    headHash: visibleHead?.entry_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH,
+    anchorSeq: anchor?.anchor_seq ?? 0,
+    anchorHash: anchor?.anchor_hash ?? ROOM_AUDIT_GENESIS_PREV_HASH,
+  };
 }
 
 function syncRoomDevices(
@@ -291,6 +609,194 @@ function migrateToV3(db: Database) {
 }
 
 /**
+ * Additive schema extension on v3: creates `room_audit_log` and `room_audit_anchors` without bumping
+ * `PRAGMA user_version` past 3, so `deploy-browser-remote.sh` automatic rollback to a previous v3
+ * release stays 100% compatible with zero downtime and no manual backup restore.
+ */
+function ensureRoomAuditTables(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS room_audit_log (
+    room_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor_member_id TEXT,
+    actor_device_id TEXT NOT NULL,
+    target_member_id TEXT,
+    target_device_id TEXT,
+    meta_json TEXT NOT NULL,
+    cmd_hash TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    entry_hash TEXT NOT NULL,
+    PRIMARY KEY (room_id, seq)
+  );
+  CREATE TABLE IF NOT EXISTS room_audit_anchors (
+    room_id TEXT PRIMARY KEY,
+    anchor_seq INTEGER NOT NULL DEFAULT 0,
+    anchor_hash TEXT NOT NULL DEFAULT '',
+    head_seq INTEGER NOT NULL DEFAULT 0,
+    head_hash TEXT NOT NULL DEFAULT ''
+  );`);
+}
+
+function hasRoomAuditTables(db: Database): boolean {
+  const rows = db.query(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('room_audit_log', 'room_audit_anchors')",
+  ).all() as { name: string }[];
+  return rows.length === 2;
+}
+
+/**
+ * If a previous v3 release retired a room while rolled back (before it knew about `room_audit_log`),
+ * sweep any orphaned audit rows for rooms no longer in `rooms`. Performs zero writes when clean.
+ */
+function sweepOrphanRoomAuditRows(db: Database) {
+  const hasOrphanLog = !!db.query(
+    'SELECT 1 FROM room_audit_log WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_audit_log.room_id) LIMIT 1',
+  ).get();
+  const hasOrphanAnchor = !!db.query(
+    'SELECT 1 FROM room_audit_anchors WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_audit_anchors.room_id) LIMIT 1',
+  ).get();
+  if (!hasOrphanLog && !hasOrphanAnchor) return;
+  db.transaction(() => {
+    if (hasOrphanLog) {
+      db.query('DELETE FROM room_audit_log WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_audit_log.room_id)').run();
+    }
+    if (hasOrphanAnchor) {
+      db.query('DELETE FROM room_audit_anchors WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_audit_anchors.room_id)').run();
+    }
+  }).immediate();
+}
+
+/**
+ * Paid plans' tables (billing.ts), additive on schema v3 like the audit log: created with `CREATE TABLE IF NOT EXISTS` and
+ * no `PRAGMA user_version` bump, so a previous v3 release still opens the database and simply ignores them.
+ * - `room_owners`: the person who created each room and, while a paid plan takes it, the account that owns it. A room
+ *   with no account is adoptable by `claim_account`, the account that let it go, or, when no account ever let it go, by
+ *   the account its creator links. `used_at` keeps a room's last real use while the service holds its activity fresh
+ *   for a plan that keeps it (keepRoomsActive), so the operator's listing stays true. `released_at` is when a room was
+ *   first let go since it was last used: its idle days count from then, however often it is let go again.
+ * - `billing_statements`: the latest verified entitlement statement per account, with its `version`, so a restart
+ *   never takes an older one back. `idle_floor` is when free idle counting may start for the account's rooms (ms).
+ * - `billing_people`: the device each human member was admitted with (or created the room with). It is who the member
+ *   is when the people across an account's rooms are counted, and it never changes with the member's later devices.
+ */
+export function ensureBillingTables(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS room_owners (
+    room_id TEXT PRIMARY KEY,
+    person TEXT NOT NULL,
+    account TEXT,
+    since INTEGER NOT NULL,
+    used_at INTEGER,
+    released_at INTEGER,
+    claim_account TEXT
+  );
+  CREATE INDEX IF NOT EXISTS room_owners_account ON room_owners(account);
+  CREATE INDEX IF NOT EXISTS room_owners_claim ON room_owners(claim_account);
+  CREATE INDEX IF NOT EXISTS room_owners_person ON room_owners(person);
+  CREATE TABLE IF NOT EXISTS billing_statements (
+    account TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    plan TEXT NOT NULL,
+    status TEXT NOT NULL,
+    limits TEXT NOT NULL,
+    period_end INTEGER,
+    grace_until INTEGER,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    refresh_after INTEGER NOT NULL,
+    idle_floor INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS billing_statements_refresh ON billing_statements(refresh_after);
+  CREATE TABLE IF NOT EXISTS billing_people (
+    room_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    PRIMARY KEY (room_id, member_id)
+  );
+  CREATE INDEX IF NOT EXISTS billing_people_device ON billing_people(device_id);`);
+}
+
+export const BILLING_TABLES = ['room_owners', 'billing_statements', 'billing_people'] as const;
+export function hasBillingTables(db: Database): boolean {
+  const rows = db.query(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${BILLING_TABLES.map(() => '?').join(',')})`,
+  ).all(...BILLING_TABLES) as { name: string }[];
+  return rows.length === BILLING_TABLES.length;
+}
+
+/** Columns added to `room_owners` after its first version; a database from that version gains them (reads only when it has them). */
+export function ensureBillingColumns(db: Database) {
+  const columns = new Set((db.query('PRAGMA table_info(room_owners)').all() as { name: string }[]).map(c => c.name));
+  const missing = [['used_at', 'INTEGER'], ['released_at', 'INTEGER'], ['claim_account', 'TEXT']].filter(([name]) => !columns.has(name));
+  if (!missing.length) return;
+  db.transaction(() => {
+    for (const [name, type] of missing) db.exec(`ALTER TABLE room_owners ADD COLUMN ${name} ${type}`);
+    db.exec('CREATE INDEX IF NOT EXISTS room_owners_claim ON room_owners(claim_account)');
+  }).immediate();
+}
+
+/** Billing rows of rooms a previous release removed (it doesn't know these tables). Performs zero writes when clean. */
+function sweepOrphanBillingRows(db: Database) {
+  const orphanOwner = !!db.query('SELECT 1 FROM room_owners WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_owners.room_id) LIMIT 1').get();
+  const orphanPerson = !!db.query('SELECT 1 FROM billing_people WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = billing_people.room_id) LIMIT 1').get();
+  if (!orphanOwner && !orphanPerson) return;
+  db.transaction(() => {
+    db.query('DELETE FROM room_owners WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_owners.room_id)').run();
+    db.query('DELETE FROM billing_people WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = billing_people.room_id)').run();
+  }).immediate();
+}
+
+/**
+ * Moves rooms' activity up to `now`, keeping their last real use in `room_owners.used_at`. For rooms a plan keeps from
+ * idle removal: any release, or this one with billing off, then sees them as recently used and gives them a whole idle
+ * period. Also used when a room stops being owned, so its idle days count from then. Call inside a write transaction.
+ */
+export function keepRoomsActive(db: Database, roomIds: Iterable<string>, now: number) {
+  const remember = db.query('UPDATE room_owners SET used_at = COALESCE(used_at, (SELECT at FROM room_activity WHERE id = ?)) WHERE room_id = ?');
+  const bump = db.query('UPDATE room_activity SET at = ? WHERE id = ? AND at < ?');
+  for (const id of roomIds) { remember.run(id, id); bump.run(now, id, now); }
+}
+
+/** A room was really used (room_activity written by its devices): its activity is its own again, and a later release starts afresh. */
+export function roomUsed(db: Database, roomId: string) {
+  db.query('UPDATE room_owners SET used_at = NULL, released_at = NULL WHERE room_id = ? AND (used_at IS NOT NULL OR released_at IS NOT NULL)').run(roomId);
+}
+
+/**
+ * Rooms stop being kept by a plan (a downgrade's extras, a swap, a deleted account, a transfer to no one): their idle
+ * days count from now. Only the first time since each was last used: a room let go again without being opened keeps
+ * the deadline it had, so letting rooms go and taking them back never keeps them alive.
+ */
+export function letRoomsGo(db: Database, roomIds: Iterable<string>, now: number) {
+  const first = db.query('SELECT 1 FROM room_owners WHERE room_id = ? AND released_at IS NULL');
+  const mark = db.query('UPDATE room_owners SET released_at = ? WHERE room_id = ?');
+  for (const id of roomIds) {
+    if (!first.get(id)) continue;
+    keepRoomsActive(db, [id], now);
+    mark.run(now, id);
+  }
+}
+
+/** Whether a room's activity is one keepRoomsActive moved up, not a real use (so a real use must be written over it). */
+export function activityKept(db: Database, roomId: string): boolean {
+  return !!db.query('SELECT 1 FROM room_owners WHERE room_id = ? AND used_at IS NOT NULL').get(roomId);
+}
+
+/**
+ * A deleted account (`account-purged`): its rooms are owned by nobody from now (their idle days count from now, not
+ * from their last use), and its statement goes. The creator person stays, so the person's next account can adopt them.
+ */
+export function releaseAccount(db: Database, account: string, now: number) {
+  const rooms = (db.query('SELECT room_id FROM room_owners WHERE account = ?').all(account) as { room_id: string }[]).map(row => row.room_id);
+  letRoomsGo(db, rooms, now);
+  db.query('UPDATE room_owners SET account = NULL, since = ? WHERE account = ?').run(now, account);
+  // Rooms it let go earlier fall back to their creator person too.
+  db.query('UPDATE room_owners SET claim_account = NULL WHERE claim_account = ?').run(account);
+  db.query('DELETE FROM billing_statements WHERE account = ?').run(account);
+}
+
+/**
  * Copies the admission database to `<path>.pre-v<target>-from-v<current>.bak` (owner-only) before a schema migration. An
  * existing backup is never overwritten, so the copy taken from the original schema survives repeated starts. A failed backup stops
  * the migration: starting without a way back is the worse outcome.
@@ -321,15 +827,24 @@ export function openAdmission(path: string, now = Date.now(), options: { backup?
     throw new Error(`Admission database schema version ${version} is newer than this server supports (max ${CURRENT_SCHEMA_VERSION}); refusing to open to avoid downgrade.`);
   }
   if (version < CURRENT_SCHEMA_VERSION) {
-    // The v3 migration is one-way: a server that only knows v2 refuses a v3 database. Before upgrading a database that
+    // Schema migrations are one-way: an older server refuses a newer user_version. Before upgrading a database that
     // already holds rooms, keep a consistent copy (taken through this connection, so it includes the WAL) next to it.
     if (version >= 1 && options.backup !== false && path !== ':memory:') backupBeforeMigration(db, path, version);
     db.transaction(() => {
       if (version < 1) migrateToV1(db, now);
       if (version < 2) migrateToV2(db);
       if (version < 3) migrateToV3(db);
+      ensureRoomAuditTables(db);
     }).immediate();
+  } else if (!hasRoomAuditTables(db)) {
+    db.transaction(() => {
+      ensureRoomAuditTables(db);
+    }).immediate();
+  } else {
+    sweepOrphanRoomAuditRows(db);
   }
+  if (!hasBillingTables(db)) db.transaction(() => ensureBillingTables(db)).immediate();
+  else { ensureBillingColumns(db); sweepOrphanBillingRows(db); }
   return db;
 }
 
@@ -341,33 +856,54 @@ export function retireRoom(db: Database, id: string, reason: ClosedReason, now =
     db.query('DELETE FROM room_devices WHERE room_id=?').run(id);
     db.query('DELETE FROM retired_devices WHERE room_id=?').run(id);
     db.query('DELETE FROM room_rosters WHERE room_id=?').run(id);
+    db.query('DELETE FROM room_audit_log WHERE room_id=?').run(id);
+    db.query('DELETE FROM room_audit_anchors WHERE room_id=?').run(id);
     db.query('DELETE FROM avatars WHERE room=?').run(id);
     db.query('DELETE FROM room_activity WHERE id=?').run(id);
+    db.query('DELETE FROM room_owners WHERE room_id=?').run(id);
+    db.query('DELETE FROM billing_people WHERE room_id=?').run(id);
     db.query('INSERT OR REPLACE INTO closed_rooms (id, reason, at) VALUES (?,?,?)').run(id, reason, now);
     return true;
   }).immediate();
 }
 
-export type RoomSummary = { id: string; title: string; members: number; devices: number; lastActiveAt: number | null };
-type RoomSummaryRow = { id: string; title: string | null; member_count: number | null; device_count: number | null; body: string | null; at: number | null };
+/**
+ * `lastActiveAt` is the room's last real use. `keptByPlan`: its owner's paid plan keeps it from idle removal now.
+ * `idleSince`, when the service moved the room's activity up (keepRoomsActive), is where its idle period counts from.
+ */
+export type RoomSummary = { id: string; title: string; members: number; devices: number; lastActiveAt: number | null; idleSince?: number; keptByPlan?: true };
+type RoomSummaryRow = { id: string; title: string | null; member_count: number | null; device_count: number | null; body: string | null; at: number | null; idle_at?: number | null; kept?: number | null };
 function toRoomSummary(row: RoomSummaryRow): RoomSummary {
+  const kept = { ...(row.idle_at != null && row.idle_at !== row.at ? { idleSince: row.idle_at } : {}), ...(row.kept ? { keptByPlan: true as const } : {}) };
   if (row.body !== null) {
     const room = JSON.parse(row.body) as { title?: string; members?: unknown[]; devices?: unknown[] };
-    return { id: row.id, title: room.title ?? '', members: room.members?.length ?? 0, devices: room.devices?.length ?? 0, lastActiveAt: row.at };
+    return { id: row.id, title: room.title ?? '', members: room.members?.length ?? 0, devices: room.devices?.length ?? 0, lastActiveAt: row.at, ...kept };
   }
-  return { id: row.id, title: row.title ?? '', members: row.member_count ?? 0, devices: row.device_count ?? 0, lastActiveAt: row.at };
+  return { id: row.id, title: row.title ?? '', members: row.member_count ?? 0, devices: row.device_count ?? 0, lastActiveAt: row.at, ...kept };
 }
+/**
+ * A room's last use: its activity, or the real use kept aside while a plan keeps the room active (keepRoomsActive). A
+ * database a previous release opened may lack the billing tables until this release opens it.
+ */
+const lastUse = (db: Database, now: number) => hasBillingTables(db) ? {
+  // Kept: an owner whose valid statement keeps rooms from idle removal (billing.ts, exemptUntil).
+  at: `COALESCE(o.used_at, a.at) AS at, a.at AS idle_at, (o.account IS NOT NULL AND s.account IS NOT NULL AND json_extract(s.limits, '$.room_idle_days') IS NULL
+    AND s.expires_at > ${Math.floor(now)} AND NOT (s.status = 'past_due' AND s.grace_until IS NOT NULL AND s.grace_until <= ${Math.floor(now)})) AS kept`,
+  join: 'LEFT JOIN room_owners o ON o.room_id = r.id LEFT JOIN billing_statements s ON s.account = o.account',
+} : { at: 'a.at', join: '' };
 /** Rooms for the operator: no member names, keys or requests. Reads indexed columns without parsing room JSON. */
-export function listRooms(db: Database): RoomSummary[] {
+export function listRooms(db: Database, now = Date.now()): RoomSummary[] {
+  const use = lastUse(db, now);
   const rows = db.query(
-    'SELECT r.id, r.title, r.member_count, r.device_count, CASE WHEN r.meta_version >= ? THEN NULL ELSE r.body END AS body, a.at FROM rooms r LEFT JOIN room_activity a ON a.id = r.id ORDER BY a.at'
+    `SELECT r.id, r.title, r.member_count, r.device_count, CASE WHEN r.meta_version >= ? THEN NULL ELSE r.body END AS body, ${use.at} FROM rooms r LEFT JOIN room_activity a ON a.id = r.id ${use.join} ORDER BY at`
   ).all(ROOM_META_VERSION) as RoomSummaryRow[];
   return rows.map(toRoomSummary);
 }
 /** Single-room summary lookup for operator commands without scanning every room. */
-export function getRoomSummary(db: Database, id: string): RoomSummary | null {
+export function getRoomSummary(db: Database, id: string, now = Date.now()): RoomSummary | null {
+  const use = lastUse(db, now);
   const row = db.query(
-    'SELECT r.id, r.title, r.member_count, r.device_count, CASE WHEN r.meta_version >= ? THEN NULL ELSE r.body END AS body, a.at FROM rooms r LEFT JOIN room_activity a ON a.id = r.id WHERE r.id = ?'
+    `SELECT r.id, r.title, r.member_count, r.device_count, CASE WHEN r.meta_version >= ? THEN NULL ELSE r.body END AS body, ${use.at} FROM rooms r LEFT JOIN room_activity a ON a.id = r.id ${use.join} WHERE r.id = ?`
   ).get(ROOM_META_VERSION, id) as RoomSummaryRow | null;
   return row ? toRoomSummary(row) : null;
 }

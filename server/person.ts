@@ -21,11 +21,18 @@ import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { castVote, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
 import { isReactionEmoji } from '../src/browser/reactions';
 import { isRetracted } from '../src/browser/retractions';
-import { countUnread } from '../src/browser/unread';
+import { countUnread, mentionable } from '../src/browser/unread';
+import { digestOf, type DigestItem } from '../src/browser/attention';
+import { digestMessages } from '../src/browser/attention-digest';
 import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
 import { PUBLIC_ROOM_SERVICE, sameRoomService } from '../src/browser/protocol';
 import { validateThreadFields } from '../src/browser/work-threads';
 import { isValidTopicTag } from '../src/browser/work-topics';
+import {
+  isCurationTargetKind, MAX_CURATION_REASON_LEN, MAX_MERGES_PER_MEMBER, memberMergeCount, parseTopicUndoKey,
+  TOPIC_MERGE_LIMIT_MESSAGE, validCurationTargetId,
+  type CurationTargetKind, type CurationUndoScope,
+} from '../src/browser/topic-curation';
 
 /** Files in the person's folder. */
 export const PERSON_IDENTITY = 'identity.json', PERSON_ROOMS = 'rooms.json';
@@ -595,9 +602,17 @@ export function roomSummary(room: PersonRoom, agent: BrowserAgent, now = Date.no
   const waiting = status?.ownerId === memberId ? (status?.requests ?? []).filter(r => r.state === 'pending').map(r => ({ id: r.id, name: r.name, kind: r.kind })) : [];
   let latest = 0;
   for (const m of messages) if (Number.isFinite(m.packet.body.at)) latest = Math.max(latest, m.packet.body.at);
+  // What may need the person here (src/browser/attention.ts), for the page's bell and room list. A damaged record
+  // costs the room its list, never the whole answer.
+  let needs: DigestItem[] | undefined;
+  if (memberId) try {
+    needs = digestOf({ memberId, participants: mentionable(members), messages: digestMessages(messages), reactions: agent.reactionChips(),
+      decisions: agent.decisions(), tasks: foldBoard(agent.taskOps().map(p => p.body)) }, now).items;
+  } catch { needs = undefined; }
   return { roomId: room.roomId, origin: room.origin, kind: room.kind, title: title ?? null, ...state,
     connected: typeof proof?.at === 'number' && now - proof.at < 15_000,
     unread: counted.unread, mentions: counted.mentions, ...(waiting.length ? { waiting } : {}),
+    ...(memberId && needs ? { memberId, needs } : {}),
     lastMessageAt: messages.length ? safeIso(latest) : null,
     members: roomMembers(agent) };
 }
@@ -811,6 +826,55 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
   return { decisionId: intent.decisionId as string, status: await signed(agent, id, done) };
 }
 
+/** A topic curation change from the person's desktop page (`assign`, `merge`, or `undo`). */
+export async function queueTopicCuration(agent: BrowserAgent, input: Record<string, unknown>) {
+  const memberId = admittedIn(agent), id = requestIdOf(input.requestId), action = input.action;
+  const reason = input.reason === undefined ? undefined : typeof input.reason === 'string' ? input.reason : undefined;
+  if (input.reason !== undefined && (reason === undefined || reason.length > MAX_CURATION_REASON_LEN)) {
+    throw httpError(400, `Keep reason to at most ${MAX_CURATION_REASON_LEN} characters.`);
+  }
+  const done = () => agent.topicCurationOps().some(p => p.body.memberId === memberId && p.body.id === id);
+  if (action === 'assign') {
+    if (!isCurationTargetKind(input.targetKind) || !validCurationTargetId(input.targetKind, input.targetId)) {
+      throw httpError(400, 'Specify a valid curation target.');
+    }
+    const topicTag = input.topicTag === null ? null : typeof input.topicTag === 'string' && isValidTopicTag(input.topicTag) ? input.topicTag : undefined;
+    if (topicTag === undefined) throw httpError(400, 'Invalid topic tag.');
+    if (!done()) {
+      enqueue(agent, id, { type: 'topic-assign', id, targetKind: input.targetKind as CurationTargetKind, targetId: input.targetId, topicTag, ...(reason !== undefined ? { reason } : {}) });
+    }
+    return { opId: id, status: await signed(agent, id, done) };
+  }
+  if (action === 'merge') {
+    const sourceTopic = input.sourceTopic, targetTopic = input.targetTopic;
+    if (!isValidTopicTag(sourceTopic) || !isValidTopicTag(targetTopic) || sourceTopic === targetTopic || targetTopic.startsWith(`${sourceTopic}/`)) {
+      throw httpError(400, 'Invalid topic tag.');
+    }
+    if (!done()) {
+      if (memberMergeCount(agent.topicCurationOps().map(p => p.body), memberId, sourceTopic) >= MAX_MERGES_PER_MEMBER) {
+        throw httpError(409, TOPIC_MERGE_LIMIT_MESSAGE);
+      }
+      enqueue(agent, id, { type: 'topic-merge', id, sourceTopic, targetTopic, ...(reason !== undefined ? { reason } : {}) });
+    }
+    return { opId: id, status: await signed(agent, id, done) };
+  }
+  if (action === 'undo') {
+    const scope = input.scope as CurationUndoScope;
+    const key = typeof input.key === 'string' ? input.key : '';
+    if ((scope !== 'assign' && scope !== 'merge') || !parseTopicUndoKey(scope, key)) {
+      throw httpError(400, 'Specify a valid undo scope and key.');
+    }
+    if (!done()) {
+      if (scope === 'merge' && memberMergeCount(agent.topicCurationOps().map(p => p.body), memberId, key) >= MAX_MERGES_PER_MEMBER) {
+        throw httpError(409, TOPIC_MERGE_LIMIT_MESSAGE);
+      }
+      enqueue(agent, id, { type: 'topic-undo', id, scope, key, ...(reason !== undefined ? { reason } : {}) });
+    }
+    return { opId: id, status: await signed(agent, id, done) };
+  }
+  throw httpError(400, 'Specify action: assign, merge, or undo.');
+}
+
 /** A file of the room the page asked for: the runner fetches it from a device that has it, verified by its hash. */
 export function wantFile(agent: BrowserAgent, sha: unknown) {
   if (!isSha256(sha) || !agent.attachment(sha)) throw httpError(404, 'No message in this room has that file.');
@@ -841,7 +905,7 @@ export function roomView(room: PersonRoom, agent: BrowserAgent, options: { limit
     if (held) rmSync(join(agent.dir, 'wants', ref.sha256), { force: true });
     files[ref.sha256] = { held, ...(!held && transfers[ref.sha256] ? { transfer: transfers[ref.sha256] } : {}) };
   }
-  const { memberId, title } = agent.members();
+  const { memberId, title, verifiedMembers, former } = agent.members();
   return { roomId: room.roomId, origin: room.origin, title: title ?? null, ...roomState(agent), memberId: memberId ?? null,
     status: personRoomStatus(agent) ?? null,
     messages: page.map(({ packet: { body }, targets, receipts, retracted, receivedAt, replicated }) => ({
@@ -854,6 +918,9 @@ export function roomView(room: PersonRoom, agent: BrowserAgent, options: { limit
     deleted: all.slice(0, start).filter(isRetracted).map(m => m.packet.body.id),
     taskOps: agent.taskOps().map(p => p.body), decisionOps: agent.decisionOps().map(p => p.body), reactions: agent.reactionChips(),
     retractOps: agent.retractOps().map(p => p.body),
+    topicCurationOps: agent.topicCurationOps().map(p => p.body),
+    ...(verifiedMembers ? { topicCurationMembers: verifiedMembers } : {}),
+    ...(former?.length ? { topicCurationFormer: former } : {}),
     files, read: readUpTo(agent, room.joinedAt) };
 }
 

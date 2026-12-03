@@ -25,6 +25,7 @@ import {
   formatTimeLeft,
   toMemberView,
 } from '../side-pane/shared/shared';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export interface DecisionVoteEvent {
   readonly optionId: string | null;
@@ -63,7 +64,7 @@ interface ReasonView {
 
 @Component({
   selector: 'article[mrDecisionCard]',
-  imports: [Avatar, Button, DecisionShare, Disclosure, Markdown],
+  imports: [Avatar, Button, DecisionShare, Disclosure, Markdown, Tooltip],
   templateUrl: './decision-card.html',
   styleUrl: './decision-card.css',
   host: {

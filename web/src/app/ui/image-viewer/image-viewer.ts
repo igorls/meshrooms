@@ -13,6 +13,7 @@ import { Copy } from '../../platform/i18n/copy';
 import { Button } from '../button/button';
 import { DIALOG_DATA, DIALOG_REF, type DialogRef } from '../dialog/dialog.model';
 import { Icon } from '../icon/icon';
+import { Tooltip } from '../tooltip/tooltip';
 
 export interface ImageViewerItem {
   readonly url: string;
@@ -37,7 +38,7 @@ export interface ImageViewerData extends ImageViewerItem {
 
 @Component({
   selector: 'mr-image-viewer',
-  imports: [Button, Icon],
+  imports: [Button, Icon, Tooltip],
   templateUrl: './image-viewer.html',
   styleUrl: './image-viewer.css',
   host: {

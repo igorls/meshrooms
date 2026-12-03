@@ -69,6 +69,14 @@ export class Timeline<Row = unknown> {
   private readonly instantFollow = signal(false);
   private instantFollowFrame: number | null = null;
 
+  /**
+   * Whether the view has been placed for the rows it shows: at the end, or where the room was left. A fresh timeline
+   * starts at the top for a frame, and from there it would read as reaching the top, asking for older history. That
+   * request trims the newest rows from the window, so the room would open hundreds of messages back.
+   */
+  private readonly positioned = signal(false);
+  private positionFrame: number | null = null;
+
   private activeSnapshotKey: string | null = null;
   private hadRows = false;
   private lastNearTopSignature = '';
@@ -179,12 +187,7 @@ export class Timeline<Row = unknown> {
       if (scrollerEl.clientWidth > 0) {
         this.widthBucket.set(widthBucketOf(scrollerEl.clientWidth));
       }
-      const saved = this.snapshots.get(this.snapshotKey());
-      if (!saved || saved.atEnd) {
-        this.v.scrollToEnd({ behavior: 'auto' });
-      } else if (saved.offset !== null) {
-        this.v.scrollToOffset(saved.offset, { behavior: 'auto' });
-      }
+      this.place();
 
       const win = scrollerEl.ownerDocument.defaultView as
         | (Window & { ResizeObserver?: typeof ResizeObserver })
@@ -227,6 +230,7 @@ export class Timeline<Row = unknown> {
         this.saveSnapshotFor(this.activeSnapshotKey);
         this.lastNearTopSignature = '';
         this.hadRows = false;
+        this.unplace();
         this.focusedIndex.set(null);
         this.pinnedJumpIndex.set(null);
       }
@@ -238,19 +242,22 @@ export class Timeline<Row = unknown> {
       const count = this.rows().length;
       if (count === 0) {
         this.hadRows = false;
+        untracked(() => {
+          this.unplace();
+        });
         return;
       }
       if (!this.hadRows) {
         this.hadRows = true;
-        const saved = untracked(() => this.snapshots.get(this.snapshotKey()));
-        if (!saved || saved.atEnd) {
-          afterNextRender(
-            () => {
-              this.v.scrollToEnd({ behavior: 'auto' });
-            },
-            { injector: this.injector }
-          );
-        }
+        untracked(() => {
+          this.unplace();
+        });
+        afterNextRender(
+          () => {
+            this.place();
+          },
+          { injector: this.injector }
+        );
       }
     });
 
@@ -266,7 +273,7 @@ export class Timeline<Row = unknown> {
         this.visibleRange.emit({ startIndex: range.startIndex, endIndex: range.endIndex });
       }
 
-      if (rows.length > 0 && range.startIndex < NEAR_TOP_THRESHOLD_INDEX) {
+      if (this.positioned() && rows.length > 0 && range.startIndex < NEAR_TOP_THRESHOLD_INDEX) {
         const firstKey = this.keyOf()(rows[0]);
         const sig = `${this.snapshotKey()}:${firstKey}:${String(rows.length)}`;
         if (sig !== this.lastNearTopSignature) {
@@ -283,19 +290,27 @@ export class Timeline<Row = unknown> {
     });
   }
 
+  /**
+   * Scrolls to the row with `key`. A row outside the window is loaded first (a new window around it), and its rows
+   * reach this timeline only on the next render: then the key is looked up again there.
+   */
   jumpTo(key: string, align: 'start' | 'center' | 'end' | 'auto' = 'center'): boolean {
-    const rows = this.rows();
-    const keyOf = this.keyOf();
-    const idx = rows.findIndex(r => keyOf(r) === key);
-    if (idx < 0) return false;
-    this.pinnedJumpIndex.set(idx);
+    const indexOf = () => {
+      const keyOf = this.keyOf();
+      return this.rows().findIndex(r => keyOf(r) === key);
+    };
+    const idx = indexOf();
+    if (idx >= 0) this.pinnedJumpIndex.set(idx);
     afterNextRender(
       () => {
-        this.v.scrollToIndex(idx, { align, behavior: 'auto' });
+        const target = idx >= 0 ? idx : indexOf();
+        if (target < 0) return;
+        if (target !== idx) this.pinnedJumpIndex.set(target);
+        this.v.scrollToIndex(target, { align, behavior: 'auto' });
       },
       { injector: this.injector }
     );
-    return true;
+    return idx >= 0;
   }
 
   scrollToEnd(behavior: ScrollBehavior = 'auto'): void {
@@ -366,6 +381,33 @@ export class Timeline<Row = unknown> {
     if (!targetRow) {
       this.focusedIndex.set(null);
     }
+  }
+
+  /** Places the view where the room belongs (its end, or where it was left), then lets near-top paging run. */
+  private place(): void {
+    const saved = this.snapshots.get(this.snapshotKey());
+    if (!saved || saved.atEnd) {
+      this.v.scrollToEnd({ behavior: 'auto' });
+    } else if (saved.offset !== null) {
+      this.v.scrollToOffset(saved.offset, { behavior: 'auto' });
+    }
+    const win = this.scroller().nativeElement.ownerDocument.defaultView;
+    if (this.positionFrame !== null) win?.cancelAnimationFrame(this.positionFrame);
+    // One frame on, the virtualizer's range follows the new offset; the top is only "reached" from there.
+    this.positionFrame =
+      win?.requestAnimationFrame(() => {
+        this.positionFrame = null;
+        if (!this.destroyed) this.positioned.set(true);
+      }) ?? null;
+    if (this.positionFrame === null) this.positioned.set(true);
+  }
+
+  private unplace(): void {
+    if (this.positionFrame !== null) {
+      this.scroller().nativeElement.ownerDocument.defaultView?.cancelAnimationFrame(this.positionFrame);
+      this.positionFrame = null;
+    }
+    this.positioned.set(false);
   }
 
   private saveSnapshotFor(roomKey: string): void {

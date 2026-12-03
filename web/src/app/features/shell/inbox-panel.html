@@ -1,0 +1,116 @@
+@let t = text();
+<section
+  #panel
+  class="mr-inbox__panel mr-popover-surface"
+  role="dialog"
+  tabindex="-1"
+  [attr.aria-label]="label()"
+  (keydown)="onKeydown($event)"
+>
+  <header class="mr-inbox__head">
+    <h2 class="mr-inbox__title">{{ title() }}</h2>
+    @if (total() > 0) {
+      <span class="mr-inbox__total mr-tabular" aria-hidden="true">{{ badge() }}</span>
+    }
+  </header>
+
+  @for (room of groups(); track room.id) {
+    <section class="mr-inbox__room" [attr.aria-labelledby]="'mr-inbox-room-' + room.id">
+      <header class="mr-inbox__room-head">
+        <span class="mr-inbox__mono mr-room-tone" [attr.data-tone]="room.tone" aria-hidden="true">{{
+          room.mono
+        }}</span>
+        <h3 class="mr-inbox__room-title" [id]="'mr-inbox-room-' + room.id" dir="auto">
+          {{ room.title }}
+        </h3>
+        @if (room.current) {
+          <span class="mr-inbox__here">{{ t.thisRoom }}</span>
+        }
+        @if (room.current || room.marks.length > 0) {
+          <button
+            type="button"
+            class="mr-inbox__clear mr-focus-ring"
+            [mrTooltip]="t.clearTitle"
+            (click)="clear(room)"
+          >
+            {{ t.clear }}
+          </button>
+        }
+      </header>
+
+      @for (section of room.sections; track section.topic) {
+        @if (section.topic) {
+          <h4 class="mr-inbox__topic" dir="auto">{{ section.topic }}</h4>
+        }
+        <ul class="mr-inbox__items">
+          @for (item of section.items; track item.key) {
+            <li>
+              @if (item.run) {
+                <button
+                  type="button"
+                  class="mr-inbox__item mr-focus-ring-inset"
+                  [attr.data-kind]="item.kind"
+                  data-inbox-item
+                  (click)="activate(item, room.id)"
+                >
+                  <ng-container
+                    [ngTemplateOutlet]="row"
+                    [ngTemplateOutletContext]="{ $implicit: item }"
+                  />
+                </button>
+              } @else if (fullPageRooms) {
+                <a
+                  class="mr-inbox__item mr-focus-ring-inset"
+                  [attr.data-kind]="item.kind"
+                  data-inbox-item
+                  [href]="'/r/' + room.id"
+                >
+                  <ng-container
+                    [ngTemplateOutlet]="row"
+                    [ngTemplateOutletContext]="{ $implicit: item }"
+                  />
+                </a>
+              } @else {
+                <a
+                  class="mr-inbox__item mr-focus-ring-inset"
+                  [attr.data-kind]="item.kind"
+                  data-inbox-item
+                  [routerLink]="['/r', room.id]"
+                  (click)="activate(item, room.id)"
+                >
+                  <ng-container
+                    [ngTemplateOutlet]="row"
+                    [ngTemplateOutletContext]="{ $implicit: item }"
+                  />
+                </a>
+              }
+            </li>
+          }
+        </ul>
+      }
+    </section>
+  } @empty {
+    <div class="mr-inbox__empty">
+      <svg mrIcon name="check" [size]="22" [stroke]="2" class="mr-inbox__empty-icon"></svg>
+      <p class="mr-inbox__empty-title">{{ t.empty }}</p>
+      <p class="mr-inbox__empty-body">{{ t.emptyBody }}</p>
+    </div>
+  }
+</section>
+
+<ng-template #row let-item>
+  <span class="mr-inbox__icon" aria-hidden="true">
+    <svg mrIcon [name]="item.icon" [size]="15" [stroke]="1.9"></svg>
+  </span>
+  <span class="mr-inbox__text">
+    <span class="mr-inbox__line">
+      <span class="mr-inbox__what" dir="auto">{{ item.title }}</span>
+      @if (item.time) {
+        <span class="mr-inbox__time mr-tabular">{{ item.time }}</span>
+      }
+    </span>
+    @if (item.detail) {
+      <span class="mr-inbox__detail" dir="auto">{{ item.detail }}</span>
+    }
+  </span>
+</ng-template>

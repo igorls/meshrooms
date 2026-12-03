@@ -1,0 +1,72 @@
+@let p = t().picker;
+<section class="mr-canvas-picker" [attr.aria-label]="p.heading">
+  <header class="mr-canvas-picker__head">
+    <h3 class="mr-canvas-picker__title">{{ p.heading }}</h3>
+    <button
+      mrButton
+      variant="close"
+      size="compact"
+      type="button"
+      [attr.aria-label]="p.close"
+      (click)="closed.emit()"
+    >
+      <svg mrIcon name="close" [size]="16" />
+    </button>
+  </header>
+
+  <input
+    #searchInput
+    class="mr-canvas-picker__search mr-field-control"
+    type="search"
+    autocomplete="off"
+    [attr.aria-label]="p.searchLabel"
+    [placeholder]="p.searchPlaceholder"
+    [value]="query()"
+    (input)="onQuery($event)"
+  />
+
+  <div class="mr-canvas-picker__list mr-scroll-y">
+    @if (!hasAny()) {
+      <p class="mr-canvas-picker__empty mr-muted">{{ p.empty }}</p>
+    } @else {
+      @if (tasks().length > 0) {
+        <h4 class="mr-canvas-picker__group">{{ p.tasks }}</h4>
+        @for (task of tasks(); track task.id) {
+          <button
+            type="button"
+            class="mr-canvas-picker__row mr-focus-ring-inset"
+            (click)="pick('task', task.id, task.title)"
+          >
+            <span class="mr-truncate">{{ task.title }}</span>
+          </button>
+        }
+      }
+
+      @if (decisions().length > 0) {
+        <h4 class="mr-canvas-picker__group">{{ p.decisions }}</h4>
+        @for (dec of decisions(); track dec.key) {
+          <button
+            type="button"
+            class="mr-canvas-picker__row mr-focus-ring-inset"
+            (click)="pick('decision', dec.key, dec.question)"
+          >
+            <span class="mr-truncate">{{ dec.question }}</span>
+          </button>
+        }
+      }
+
+      @if (documents().length > 0) {
+        <h4 class="mr-canvas-picker__group">{{ p.documents }}</h4>
+        @for (doc of documents(); track doc.nodeId) {
+          <button
+            type="button"
+            class="mr-canvas-picker__row mr-focus-ring-inset"
+            (click)="pick('document', doc.nodeId, doc.path)"
+          >
+            <span class="mr-truncate">{{ doc.path }}</span>
+          </button>
+        }
+      }
+    }
+  </div>
+</section>

@@ -14,7 +14,7 @@
           size="compact"
           type="button"
           class="mr-agent-card__link"
-          [attr.title]="t().activity.openTaskTitle"
+          [mrTooltip]="t().activity.openTaskTitle"
           (click)="openTask.emit(card().taskId!)"
         >
           “{{ card().taskTitle }}”
@@ -27,7 +27,7 @@
           size="compact"
           type="button"
           class="mr-agent-card__link"
-          [attr.title]="t().activity.showMessageTitle"
+          [mrTooltip]="t().activity.showMessageTitle"
           (click)="openMessage.emit(card().replyMessageId!)"
         >
           {{ card().replyAuthorsText }}

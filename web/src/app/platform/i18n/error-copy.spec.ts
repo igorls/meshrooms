@@ -29,6 +29,7 @@ const LOBBY_ERROR_CODES = [
   'invalid-envelope-batch', 'invalid-poll-params', 'wake-disabled',
   'invalid-wake-registration', 'invalid-sealed-state', 'sealed-state-too-large',
   'device-removed', 'create-rate-limit',
+  'account-login-expired', 'account-login-other-device', 'account-login-refused', 'account-other-linked', 'account-linked-elsewhere', 'account-revoked', 'account-device-limit', 'account-unreachable', 'account-invalid-token',
 ] as const;
 
 const STATUS_ERROR_CODES = [

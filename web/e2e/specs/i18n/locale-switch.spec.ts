@@ -20,10 +20,7 @@ test.describe('M1 i18n locale switching @i18n-only @F1', () => {
     await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
     await expect(home.heading()).toHaveText('Criar uma sala');
 
-    await home.nameInput().fill('Maria');
-    await home.titleInput().fill('Projeto Alfa');
-    await home.createButton().click();
-    await page.waitForURL(/\/r\/[a-f0-9-]{36}$/);
+    await home.createRoom('Maria', 'Projeto Alfa');
 
     await expect(room.title()).toHaveText('Projeto Alfa');
     await expect(shell.selfCard()).toContainText('Anfitrião da sala');

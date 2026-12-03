@@ -1,7 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { idleDays } from './config';
-import { admissionPath, dataDirectory, getRoomSummary, listRooms, openAdmission, retireRoom } from './store';
+import { idleDeadlineOf } from './billing';
+import { admissionPath, dataDirectory, getRoomSummary, hasBillingTables, listRooms, openAdmission, retireRoom } from './store';
 
 /**
  * Operator room tools. Safe while the service runs: it reads rooms from SQLite for every request and keeps no room cache,
@@ -14,12 +15,17 @@ const usage = `Usage (run as the service account, with MESHROOMS_BROWSER_DATA se
 export function roomsCli(args: string[], db: Database, options: { idleDays: number; print?: (line: string) => void; now?: number }) {
   const print = options.print ?? console.log, [command, id] = args;
   if (command === 'list') {
-    const rooms = listRooms(db);
+    const now = options.now ?? Date.now(), idleMs = options.idleDays * 86_400_000, plans = hasBillingTables(db);
+    const rooms = listRooms(db, now);
     if (!rooms.length) { print('No rooms.'); return; }
     print(['id', 'title', 'members', 'devices', 'last active', 'expires'].join('\t'));
     for (const r of rooms) {
       const active = r.lastActiveAt === null ? 'unknown' : new Date(r.lastActiveAt).toISOString();
-      const expires = r.lastActiveAt === null ? 'unknown' : new Date(r.lastActiveAt + options.idleDays * 86_400_000).toISOString();
+      // The sweep's own rule: a room a paid plan keeps has no removal date, and a plan's idle days are its own
+      // (billing.ts, idleDeadlineOf; docs/flows/bentokit-billing.md).
+      const from = r.idleSince ?? r.lastActiveAt;
+      const deadline = from === null ? null : plans ? idleDeadlineOf(db, r.id, from, now, idleMs) : from + idleMs;
+      const expires = deadline === null ? 'unknown' : deadline === undefined ? 'kept by plan' : new Date(deadline).toISOString();
       print([r.id, JSON.stringify(r.title), r.members, r.devices, active, expires].join('\t'));
     }
     return;

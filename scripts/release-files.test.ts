@@ -11,9 +11,8 @@ test('the coordinator release carries its import closure and runtime assets only
   expect(files).toContain('server/browser/http.ts');
   expect(files).toContain('server/browser/agent-join.md');
   expect(files).toContain('server/browser/admin-main.ts');
-  expect(files).toContain('server/browser/admin/index.html');
-  expect(files).toContain('server/browser/admin/admin.js');
-  expect(files).toContain('server/browser/admin/admin.css');
+  // The admin service is an API only: beta access is managed in the BentoKit control plane.
+  expect(files.some(file => file.startsWith('server/browser/admin/'))).toBe(false);
   expect(files).toContain('src/browser/protocol.ts');
   expect(files).toContain('server/instance.ts');
   // Type-only imports are erased at runtime and must not widen the package.

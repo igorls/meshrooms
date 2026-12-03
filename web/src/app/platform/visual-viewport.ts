@@ -22,8 +22,11 @@ export class VisualViewport {
 
     const apply = () => {
       rafId = undefined;
-      const height = `${String(Math.round(vv.height))}px`;
-      const offset = `${String(Math.round(vv.offsetTop))}px`;
+      const maxHeight = win.innerHeight > 0 ? Math.floor(win.innerHeight) : Number.POSITIVE_INFINITY;
+      const clampedHeight = Math.max(0, Math.min(Math.floor(vv.height), maxHeight));
+      const clampedOffset = Math.max(0, Math.min(Math.floor(vv.offsetTop), Math.max(0, maxHeight - clampedHeight)));
+      const height = `${String(clampedHeight)}px`;
+      const offset = `${String(clampedOffset)}px`;
       if (height !== lastHeight) {
         lastHeight = height;
         host.style.setProperty('--vvh', height);

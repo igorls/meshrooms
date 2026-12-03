@@ -1,4 +1,5 @@
 import { BrowserAgent, describeDecision, listenPlan, listenSnapshot, peekWork, type ListenCursor } from './browser-agent';
+import { createPauseGrace, type PausedBetween } from './pause-clock';
 import { DesktopError } from './codex-desktop';
 import { desktopDeliveryStep, readDesktopDelivery, saveDesktopDelivery, sendDesktopDelivery, type DeliveryDeps, type DeliveryStatus, type DesktopDelivery } from './desktop-delivery';
 import { LIVE_NOTES, replyKey, replyRequestId, wakeLedger, type SessionClaim, type SessionWait, type WatchConfig, type WatchState } from './agent-watch';
@@ -6,7 +7,7 @@ import type { LiveGate, LiveHold } from './agent-live';
 import { join } from 'node:path';
 
 export type DesktopWatchDeps = {
-  now(): number; sleep(ms: number): Promise<unknown>; ready(): boolean; current(): boolean; ensureRunner(): Promise<unknown>;
+  now(): number; sleep(ms: number): Promise<unknown>; ready(): boolean; current(): boolean; ensureRunner(pauseSince?: number, pausedBetween?: PausedBetween): Promise<unknown>;
   readState(): WatchState; writeState(state: WatchState): void; log(message: string): void;
   claim(): SessionClaim | SessionWait | undefined; withdraw(): void;
   /** Live listener lease gate: skips desktop delivery while an interactive session owns the mailbox. */
@@ -27,12 +28,28 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
   let lastStatus = '', runnerAt = -Infinity, retryAt = 0;
   agent.recordActivity('idle');
   if (agent.activity()?.note?.startsWith(DESKTOP_NOTE_PREFIX)) agent.noteActivity('');
-  const heartbeat = setInterval(() => { state.aliveAt = deps.now(); state.lastCheck = deps.now(); save(); agent.touchActivity(); }, 5_000);
+  const pauses = createPauseGrace();
+  const sleep = async (ms: number) => {
+    const before = deps.now(), beforeMono = performance.now();
+    await deps.sleep(ms);
+    const now = deps.now(), monoElapsed = performance.now() - beforeMono;
+    const jumped = pauses.note(now - before, ms, now, monoElapsed);
+    if (jumped) deps.log(`host clock jumped ${Math.round(jumped / 1000)} s; not treating the runner as stuck for that time`);
+  };
+  let beatWall = deps.now(), beatMono = performance.now();
+  const heartbeat = setInterval(() => {
+    const now = deps.now(), nowMono = performance.now();
+    // Compare wall vs monotonic delta so synchronous process lookups (e.g. PowerShell CIM on Windows) are not read as a host pause.
+    const jumped = pauses.note(now - beatWall, 5_000, now, nowMono - beatMono);
+    if (jumped) deps.log(`host clock jumped ${Math.round(jumped / 1000)} s; not treating the runner as stuck for that time`);
+    beatWall = now; beatMono = nowMono;
+    state.aliveAt = now; state.lastCheck = now; save(); agent.touchActivity();
+  }, 5_000);
   try {
     while (deps.current()) {
       const now = deps.now();
-      if (now - runnerAt >= 60_000) { runnerAt = now; try { await deps.ensureRunner(); } catch { deps.log('The room connection is waiting to reconnect.'); } }
-      if (!deps.ready()) { await deps.sleep(1_000); continue; }
+      if (now - runnerAt >= 60_000) { runnerAt = now; try { await deps.ensureRunner(pauses.since(0, now), pauses.pausedBetween); } catch { deps.log('The room connection is waiting to reconnect.'); } }
+      if (!deps.ready()) { await sleep(1_000); continue; }
       let saved: DesktopDelivery | undefined;
       try { saved = readDesktopDelivery(agent.dir); } catch (error) {
         if (!state.halted || state.halted.generation !== config.generation) {
@@ -42,7 +59,7 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
           agent.noteActivity(`${DESKTOP_NOTE_PREFIX}room delivery needs attention in Agent apps`);
           save();
         }
-        deps.withdraw(); await deps.sleep(1_000); continue;
+        deps.withdraw(); await sleep(1_000); continue;
       }
       if (saved?.state === 'accepted' && cursor() === saved.before) agent.saveListenCursor(saved.cursor, saved.before);
       if (state.desktop?.state === 'uncertain' && saved && saved.id === state.desktop.id) {
@@ -56,9 +73,9 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
         }
       }
       if (state.halted && state.halted.generation === config.generation) {
-        deps.withdraw(); await deps.sleep(1_000); continue;
+        deps.withdraw(); await sleep(1_000); continue;
       }
-      if (now < retryAt) { await deps.sleep(1_000); continue; }
+      if (now < retryAt) { await sleep(1_000); continue; }
       // The agent's own session listening live owns the mailbox: never deliver into desktop beside it.
       if (deps.live) {
         const gate = deps.live.check(), hold: LiveHold = gate.hold === 'headless' ? 'none' : gate.hold;
@@ -72,7 +89,7 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
         if (liveNote) {
           const current = agent.activity()?.note;
           if (!current || current.startsWith(DESKTOP_NOTE_PREFIX)) agent.noteActivity(liveNote);
-          deps.withdraw(); await deps.sleep(1_000); continue;
+          deps.withdraw(); await sleep(1_000); continue;
         }
         if (Object.values(LIVE_NOTES).includes(agent.activity()?.note ?? '')) agent.noteActivity('');
         if (gate.reoffer !== undefined) {
@@ -82,19 +99,19 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
       }
       if ((!saved || saved.state === 'accepted') && !peekWork(agent).work) {
         if (state.desktop?.state === 'blocked' || state.desktop?.state === 'pending') { state.halted = undefined; state.desktop = { state: 'waiting', at: now }; save(); }
-        deps.withdraw(); await deps.sleep(1_000); continue;
+        deps.withdraw(); await sleep(1_000); continue;
       }
       state.wakes = state.wakes.filter(at => at > now - 3_600_000);
       if (state.wakes.length >= config.maxWakesPerHour || budget.recent(now) >= config.maxAgentWakesPerHour) {
-        state.capped = true; save(); await deps.sleep(1_000); continue;
+        state.capped = true; save(); await sleep(1_000); continue;
       }
       state.capped = false;
       const claim = deps.claim();
-      if (!claim || 'wait' in claim) { await deps.sleep(1_000); continue; }
+      if (!claim || 'wait' in claim) { await sleep(1_000); continue; }
       if (deps.live) {
         let began = false;
         try { began = deps.live.begin(); } finally { if (!began) claim.release(); }
-        if (!began) { deps.withdraw(); await deps.sleep(1_000); continue; }
+        if (!began) { deps.withdraw(); await sleep(1_000); continue; }
       }
       let status: DeliveryStatus;
       try {
@@ -135,7 +152,7 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
       if (changed !== lastStatus) { if (status.state !== 'waiting') deps.log(`desktop delivery ${status.state}${status.id ? ` (${status.id})` : ''}${status.reason ? `: ${status.reason}` : ''}`); lastStatus = changed; }
       state.aliveAt = deps.now(); save();
       retryAt = deps.now() + (['pending', 'blocked', 'uncertain'].includes(status.state) ? 5_000 : 0);
-      await deps.sleep(1_000);
+      await sleep(1_000);
     }
   } finally { clearInterval(heartbeat); deps.withdraw(); }
 }

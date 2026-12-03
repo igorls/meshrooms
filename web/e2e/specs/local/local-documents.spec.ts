@@ -67,6 +67,8 @@ test.describe('Room documents in the desktop app @documents @F34', () => {
       await openPanel(guest.page);
       await expect(row(guest.page, 'notes/plan.md')).toBeVisible({ timeout: 90_000 });
       await row(guest.page, 'notes/plan.md').click();
+      await expect(guest.page.locator('[data-documents-preview]')).toContainText('From the desktop', { timeout: 30_000 });
+      await guest.page.locator('[data-documents-modes] button', { hasText: 'Edit' }).click();
       await expect(editor(guest.page)).toHaveValue('# Plan\n\nFrom the desktop\n', { timeout: 30_000 });
 
       // The guest's edit reaches the open document on the desktop page, live.
@@ -90,7 +92,7 @@ test.describe('Room documents in the desktop app @documents @F34', () => {
       await guest.page.locator('[data-documents-back]').click();
       await expect(row(guest.page, 'notes/plan.md')).toHaveCount(0, { timeout: 60_000 });
       await page.locator('mr-document-editor').getByRole('button', { name: RESTORE, exact: true }).click();
-      await expect(editor(page)).toHaveValue('# Plan\n\nFrom the desktop\n', { timeout: 20_000 });
+      await expect(page.locator('[data-documents-preview]')).toContainText('From the desktop', { timeout: 20_000 });
       await expect(row(guest.page, 'notes/plan.md')).toBeVisible({ timeout: 60_000 });
     } finally {
       await daemon.stop();

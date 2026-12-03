@@ -22,15 +22,32 @@
     (toTask)="toTask.emit()"
   ></article>
 
-  @if (item.topicTag; as tag) {
+  @if (effectiveTopicTag() || canUndoTopic()) {
     <p class="mr-decision-detail__topic">
       <span>{{ tw.facts.topic }}</span>
-      <mr-topic-badge
-        [path]="tag"
-        [active]="topics?.activeTopic() === tag"
-        [interactive]="!!topics"
-        (pick)="topics?.toggleTopic($event)"
-      />
+      @if (effectiveTopicTag(); as tag) {
+        <mr-topic-badge
+          [path]="tag"
+          [active]="topics?.activeTopic() === tag"
+          [interactive]="!!topics"
+          (pick)="topics?.toggleTopic($event)"
+        />
+      }
+      @if (canUndoTopic()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          class="mr-decision-detail__topic-undo"
+          [disabled]="undoPending()"
+          [mrTooltip]="undoTopicTitle()"
+          [attr.aria-label]="undoTopicAria()"
+          (click)="onUndoTopic()"
+        >
+          {{ tw.topicUndo }}
+        </button>
+      }
     </p>
   }
 

@@ -178,3 +178,32 @@ test('Decision D7: all coordinator HTTP JSON error responses carry a stable mach
   const broken = browserHandler({ ...lobby, inviteRequired: false, execute: async () => { throw new Error('boom'); } } as unknown as BrowserLobby, origin, dist, { log: () => {} });
   await assertError(await broken(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(badCreate) })), 500, 'internal-error');
 });
+
+test('GET and HEAD /artifact-frame serve the dedicated sandboxed HTML artifact host shell with independent HTTP CSP', async () => {
+  const { dist } = makeDist();
+  const lobby = new BrowserLobby(':memory:', { origin });
+  cleanups.push(() => lobby.close());
+  const handle = browserHandler(lobby, origin, dist, { log: () => {} });
+
+  const res = await handle(new Request(`${origin}/artifact-frame`));
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+  expect(res.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  const csp = res.headers.get('content-security-policy')!;
+  expect(csp).toContain('sandbox allow-scripts');
+  expect(csp).not.toContain('allow-same-origin');
+  expect(csp).toContain("script-src 'unsafe-inline'");
+  expect(csp).toContain("style-src 'unsafe-inline'");
+  expect(csp).toContain("connect-src 'none'");
+  expect(csp).toContain("frame-ancestors 'self'");
+  const html = await res.text();
+  expect(html).toContain('host-ready');
+  expect(html).toContain('document.write');
+
+  const head = await handle(new Request(`${origin}/artifact-frame`, { method: 'HEAD' }));
+  expect(head.status).toBe(200);
+  expect(head.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+  expect(head.headers.get('content-security-policy')).toBe(csp);
+  expect(await head.text()).toBe('');
+});

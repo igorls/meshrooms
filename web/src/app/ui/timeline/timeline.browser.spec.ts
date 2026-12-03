@@ -237,6 +237,54 @@ describe('mr-timeline (M2 virtualized transcript)', () => {
     expect(Math.abs(scroller.scrollTop - scrollTopBefore)).toBeLessThan(3);
   });
 
+  it('opening a long room lands at the end without asking for older history, also when coming back to it', async () => {
+    // Each room switch mounts a fresh timeline, whose virtualizer starts at the top before it is placed at the end.
+    for (const visit of ['first open', 'coming back']) {
+      const fixture = TestBed.createComponent(TimelineHost);
+      const host = fixture.componentInstance;
+      host.seed(300, 'a');
+      await fixture.whenStable();
+      await settleLayout(300);
+      const scroller = fixture.nativeElement.querySelector('section[role="log"]') as HTMLElement;
+
+      // Being placed at the end is not reaching the top: that request would trim the newest rows from the window.
+      expect(host.nearTopHits(), visit).toBe(0);
+      expect(scroller.scrollTop + scroller.clientHeight, visit).toBeGreaterThan(scroller.scrollHeight - 4);
+
+      if (visit === 'coming back') {
+        // Scrolling to the top still asks for older history.
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event('scroll'));
+        await fixture.whenStable();
+        await settleLayout();
+        expect(host.nearTopHits()).toBeGreaterThan(0);
+      }
+      fixture.destroy();
+    }
+  });
+
+  it('jumps to a row that arrives with the next window, as a jump outside the window loads one around it', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    const host = fixture.componentInstance;
+    host.seed(300, 'a');
+    await fixture.whenStable();
+    await settleLayout(300);
+    const timeline = fixture.debugElement.children[0].children[0].componentInstance as Timeline<string>;
+
+    // The window around the target replaces the rows; the jump is asked for before they render.
+    host.seed(300, 'b');
+    timeline.jumpTo('b-5', 'center');
+    await fixture.whenStable();
+    await settleLayout(300);
+
+    const scroller = fixture.nativeElement.querySelector('section[role="log"]') as HTMLElement;
+    const row = fixture.nativeElement.querySelector('[data-key="b-5"]') as HTMLElement | null;
+    expect(row).toBeTruthy();
+    const box = row!.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+    expect(box.bottom).toBeGreaterThan(view.top);
+    expect(box.top).toBeLessThan(view.bottom);
+  });
+
   it('pins focused row via rangeExtractor and records 40px width-bucket measurements', async () => {
     const fixture = TestBed.createComponent(TimelineHost);
     fixture.componentInstance.seed(150);

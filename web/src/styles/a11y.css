@@ -11,6 +11,13 @@
   border-width: 0;
 }
 
+/* CDK's AriaDescriber appends this container directly to <body> without a block-start offset; pin it to the origin so it
+   never sits below the shell and stretches the page. */
+.cdk-describedby-message-container {
+  inset-block-start: 0;
+  inset-inline-start: 0;
+}
+
 .skip-link {
   position: fixed;
   inset-block-start: var(--space-3);

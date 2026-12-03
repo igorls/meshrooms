@@ -47,7 +47,7 @@ test.describe('The document editor @documents @mobile', () => {
     await page.keyboard.press('Control+s');
     await expect(panel).toContainText('Saved', { timeout: 15_000 });
 
-    await page.locator('[data-documents-modes] button', { hasText: 'Preview' }).click();
+    await page.locator('[data-documents-modes] button', { hasText: 'View' }).click();
     const preview = page.locator('[data-documents-preview]');
     await expect(preview.locator('.md-heading[data-level="1"]')).toHaveText('Plan');
     await expect(preview.getByRole('img', { name: 'To do' })).toHaveCount(2);

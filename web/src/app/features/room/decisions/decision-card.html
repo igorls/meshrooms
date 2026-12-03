@@ -29,7 +29,7 @@
         class="mr-decision-card__vote mr-focus-ring"
         [disabled]="!isOpen() || busy() || !viewerId()"
         [attr.aria-pressed]="option.chosen"
-        [attr.title]="option.tooltip"
+        [mrTooltip]="option.tooltip"
         (click)="castVote(option)"
       >
         <span class="mr-decision-card__label">{{ option.label }}</span>
@@ -41,7 +41,7 @@
       @if (option.voters.length > 0) {
         <span class="mr-decision-card__voters">
           @for (voter of option.voters; track voter.memberId) {
-            <span class="mr-decision-card__voter" [attr.title]="voter.title">
+            <span class="mr-decision-card__voter" [mrTooltip]="voter.title">
               <mr-avatar [member]="voter.avatar" size="xs" />
             </span>
           }

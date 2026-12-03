@@ -54,6 +54,19 @@ frozen during the beta and must stay bound to loopback if built from source.
   unless explicitly widened. Codex wakes run under its sandbox with network, web
   search, and MCP disabled and secrets unreadable. Autonomous wakes can still read
   allowed workspace files and quote them; enable watchers only in rooms you trust.
+- **Stateless cloud agents and `MESHROOMS_AGENT_KEY`:** `export-identity` is an
+  operator-only command (refused during wakes). Its one-time loopback export page
+  serves an inert confirmation form on `GET` and reveals the secret once on a
+  same-origin `POST` with a CSRF token so link previews, prefetches, and cross-site
+  browser pages cannot read or consume it; the CLI also checks for a TTY and avoids
+  stdout as a lightweight guard against piped tool capture (this is a heuristic and
+  does not stop a harness running inside a PTY or a same-user process that already
+  holds the URL — use `--out <file>` when running without a standard TTY). In
+  stateless cloud agent runtimes where `MESHROOMS_AGENT_KEY` is injected into the
+  process environment, any model or tool with access to that environment or shell can
+  read the key (there is no separate out-of-process signer). Always use a dedicated,
+  least-privilege room agent identity — never a human identity — and remove the device
+  via the room host if the environment is ever exposed.
 
 ### Desktop shell and local daemon (`desktop/`)
 

@@ -4,7 +4,8 @@
       @if (img.canRenderImage && img.url) {
         <button
           type="button"
-          class="mr-attachments__image"
+          class="a-card a-img mr-attachments__image is-zoom"
+          [class.is-arrived]="img.arrived"
           [mrAspectRatio]="img.aspectRatio"
           [attr.aria-label]="img.ariaLabel"
           (click)="onOpenImage(img)"
@@ -17,68 +18,134 @@
             loading="lazy"
             decoding="async"
           />
-          <span class="mr-attachments__zoom" aria-hidden="true">
+          <span class="a-zoom" aria-hidden="true">
             <svg mrIcon name="zoom-in" [size]="16" />
           </span>
         </button>
       } @else if (img.item.status === 'on-demand') {
         <button
           type="button"
-          class="mr-attachments__image mr-attachments__image--waiting"
+          class="a-card a-img a-wait a-dash mr-attachments__image mr-attachments__image--waiting"
           [mrAspectRatio]="img.aspectRatio"
           [attr.aria-label]="img.ariaLabel"
           (click)="onFetch(img.item)"
         >
-          <span class="mr-attachments__waiting-copy">
-            <strong>{{ img.item.ref.name }}</strong>
-            <small>{{ img.note }}</small>
+          <span class="a-copy">
+            <strong dir="auto">{{ img.item.ref.name }}</strong>
+            <small class="mr-tabular">{{ img.note }}</small>
           </span>
         </button>
       } @else {
         <div
-          class="mr-attachments__image mr-attachments__image--waiting"
-          role="img"
+          class="a-card a-img a-wait a-dash mr-attachments__image mr-attachments__image--waiting"
+          [class.is-fetching]="img.isActive"
+          [class.is-determinate]="img.determinate"
+          [class.is-indeterminate]="img.indeterminate"
+          [class.is-waiting-offline]="img.offlineWaiting"
+          [class.is-damaged]="img.damaged"
+          [mrTransferProgress]="img.progress"
+          [attr.role]="img.isActive ? 'progressbar' : 'img'"
           [mrAspectRatio]="img.aspectRatio"
           [attr.aria-label]="img.ariaLabel"
+          [attr.aria-valuemin]="img.isActive ? 0 : null"
+          [attr.aria-valuemax]="img.isActive ? 100 : null"
+          [attr.aria-valuenow]="img.pct"
+          [attr.aria-valuetext]="img.isActive ? img.note : null"
+          [attr.aria-busy]="img.isActive ? 'true' : null"
         >
-          <span class="mr-attachments__waiting-copy">
-            <strong>{{ img.item.ref.name }}</strong>
-            <small>{{ img.note }}</small>
+          @if (img.isActive) {
+            <span class="a-shim" aria-hidden="true"></span>
+          }
+          <span class="a-copy">
+            <strong dir="auto">{{ img.item.ref.name }}</strong>
+            <small class="mr-tabular">{{ img.note }}</small>
           </span>
+          @if (img.isActive) {
+            <span class="a-track" aria-hidden="true">
+              <span class="a-bar" [class.a-bar--ind]="img.indeterminate"></span>
+            </span>
+          }
         </div>
       }
     }
   </div>
 }
 
+<ng-template #fileBody let-f>
+  <span class="a-tile" aria-hidden="true">
+    @if (f.isActive) {
+      <svg class="a-ring" viewBox="0 0 36 36">
+        <circle class="a-ring-bg" cx="18" cy="18" r="16" />
+        <circle class="a-ring-fg" cx="18" cy="18" r="16" transform="rotate(-90 18 18)" />
+      </svg>
+    }
+    @if (f.kind) {
+      <span class="a-kind">{{ f.kind }}</span>
+    } @else {
+      <svg mrIcon name="file" [size]="17" />
+    }
+  </span>
+
+  <span class="a-copy">
+    <strong dir="auto">{{ f.item.ref.name }}</strong>
+    <small class="mr-tabular">{{ f.meta }}</small>
+  </span>
+
+  @if (!f.isActive) {
+    <span class="a-trail" aria-hidden="true">
+      @if (f.url) {
+        @if (f.arrived) {
+          <svg class="a-chk" mrIcon name="check" [size]="15" />
+        } @else {
+          <svg mrIcon name="download" [size]="15" />
+        }
+      } @else if (f.item.status === 'on-demand') {
+        <svg mrIcon name="download" [size]="15" />
+      } @else if (f.damaged) {
+        <svg mrIcon name="alert" [size]="15" />
+      } @else {
+        <svg mrIcon name="clock" [size]="15" />
+      }
+    </span>
+  }
+</ng-template>
+
 @for (f of files(); track f.item.ref.id) {
   @if (f.url) {
-    <a class="mr-attachments__file" [href]="f.url" [attr.download]="f.item.ref.name">
-      <svg mrIcon name="file" [size]="18" />
-      <span class="mr-attachments__file-meta">
-        <strong>{{ f.item.ref.name }}</strong>
-        <small>{{ f.meta }}</small>
-      </span>
+    <a
+      class="a-card a-file a-act mr-attachments__file is-ready"
+      [class.is-arrived]="f.arrived"
+      [href]="f.url"
+      [attr.download]="f.item.ref.name"
+    >
+      <ng-container [ngTemplateOutlet]="fileBody" [ngTemplateOutletContext]="{ $implicit: f }" />
     </a>
   } @else if (f.item.status === 'on-demand') {
     <button
       type="button"
-      class="mr-attachments__file"
+      class="a-card a-file a-act mr-attachments__file is-ondemand"
       (click)="onFetch(f.item)"
     >
-      <svg mrIcon name="file" [size]="18" />
-      <span class="mr-attachments__file-meta">
-        <strong>{{ f.item.ref.name }}</strong>
-        <small>{{ f.meta }}</small>
-      </span>
+      <ng-container [ngTemplateOutlet]="fileBody" [ngTemplateOutletContext]="{ $implicit: f }" />
     </button>
   } @else {
-    <span class="mr-attachments__file mr-attachments__file--waiting">
-      <svg mrIcon name="file" [size]="18" />
-      <span class="mr-attachments__file-meta">
-        <strong>{{ f.item.ref.name }}</strong>
-        <small>{{ f.meta }}</small>
-      </span>
-    </span>
+    <div
+      class="a-card a-file a-dash mr-attachments__file mr-attachments__file--waiting"
+      [class.is-fetching]="f.isActive"
+      [class.is-determinate]="f.determinate"
+      [class.is-indeterminate]="f.indeterminate"
+      [class.is-waiting-offline]="f.offlineWaiting"
+      [class.is-damaged]="f.damaged"
+      [mrTransferProgress]="f.progress"
+      [attr.role]="f.isActive ? 'progressbar' : null"
+      [attr.aria-label]="f.isActive ? f.item.ref.name : null"
+      [attr.aria-valuemin]="f.isActive ? 0 : null"
+      [attr.aria-valuemax]="f.isActive ? 100 : null"
+      [attr.aria-valuenow]="f.pct"
+      [attr.aria-valuetext]="f.isActive ? f.meta : null"
+      [attr.aria-busy]="f.isActive ? 'true' : null"
+    >
+      <ng-container [ngTemplateOutlet]="fileBody" [ngTemplateOutletContext]="{ $implicit: f }" />
+    </div>
   }
 }

@@ -16,6 +16,8 @@ export const fakeStorage = {
   failWith: undefined as string | undefined,
   /** When true, failWith bubbles via tx.onerror(event.target.error) while tx.error stays null on error and abort. */
   failOnRequestOnly: false,
+  /** When true, a read-write transaction that puts a Blob aborts with UnknownError, as WebKit does in an ephemeral session. */
+  refuseBlobs: false,
   db: undefined as FakeDatabase | undefined,
 };
 
@@ -30,6 +32,7 @@ class FakeTransaction {
   oncomplete?: () => void; onabort?: () => void; onerror?: (event: { target: { error: DOMException | null } }) => void;
   error: DOMException | null = null;
   private aborted = false;
+  private blobRefused = false;
   private changes: (() => void)[] = [];
   /** Gets not answered yet: as in IndexedDB, the transaction stays open for what their callbacks do. */
   private pending = 0;
@@ -43,7 +46,10 @@ class FakeTransaction {
   }
   objectStore() {
     return {
-      put: (value: unknown, key: string) => { this.changes.push(() => fakeStorage.records.set(key, value)); },
+      put: (value: unknown, key: string) => {
+        if (fakeStorage.refuseBlobs && value instanceof Blob) this.blobRefused = true;
+        this.changes.push(() => fakeStorage.records.set(key, value));
+      },
       delete: (key: string) => { this.changes.push(() => fakeStorage.records.delete(key)); },
       get: (key: string) => {
         const request = new FakeRequest<unknown>();
@@ -57,6 +63,13 @@ class FakeTransaction {
   private finish() {
     if (this.pending) { setTimeout(() => this.finish(), 0); return; }
     try {
+      if (this.mode === 'readwrite' && this.blobRefused) {
+        const err = new DOMException('Error preparing Blob/File data to be stored in object store', 'UnknownError');
+        this.error = null;
+        this.onerror?.({ target: { error: err } });
+        this.error = err;
+        this.onabort?.(); return;
+      }
       if (this.mode === 'readwrite' && (fakeStorage.failWith || this.aborted)) {
         const err = new DOMException('The transaction was aborted.', fakeStorage.failWith ?? 'AbortError');
         if (fakeStorage.failWith) {

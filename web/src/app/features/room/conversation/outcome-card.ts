@@ -1,8 +1,8 @@
 import { Component, Signal, computed, effect, inject, input, linkedSignal, output, signal } from '@angular/core';
-import { IMAGE_TYPES, displayKind } from '@domain/browser/files';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
 import { shortThreadLabel } from '@domain/browser/work-threads';
+import type { Task } from '@domain/collab';
 import type { Participant } from '@domain/room';
 import type {
   FilesDelta,
@@ -13,6 +13,7 @@ import { Copy } from '../../../platform/i18n/copy';
 import { ThreadStore } from '../../../state/room/thread-store';
 import { Attachments } from '../../../ui/attachments/attachments';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
+import { buildAttachmentViews } from './attachment-views';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
@@ -98,8 +99,10 @@ export class OutcomeCard {
   readonly connectedCount = input<number>(0);
   readonly files = input<FilesDelta['files']>({});
   readonly evicted = input<ReadonlySet<string>>(new Set());
+  readonly tasks = input<readonly Task[]>([]);
 
   readonly openThread = output<string>();
+  readonly openTask = output<string>();
   readonly react = output<{ readonly messageId: string; readonly emoji: ReactionEmoji }>();
   readonly fetchFile = output<string>();
 
@@ -201,65 +204,14 @@ export class OutcomeCard {
 
   protected readonly attachmentItems = computed<readonly AttachmentView[]>(() => {
     const r = this.row();
-    if (r.attachments.length === 0) return [];
-    const fileMap = this.files();
-    const evictedSet = this.evicted();
-    const connected = this.connectedCount();
-    const copy = this.text().rows;
-
-    return r.attachments.map(ref => {
-      const view = Object.hasOwn(fileMap, ref.sha256) ? fileMap[ref.sha256] : undefined;
-      const isImg = IMAGE_TYPES.includes(ref.type);
-      if (view?.url) {
-        return {
-          ref,
-          status: 'ready',
-          displayKind: displayKind(ref, view.type),
-          url: view.url,
-        };
-      }
-      const transfer = view?.transfer;
-      if (transfer?.state === 'fetching') {
-        const pct = transfer.size > 0 ? Math.floor((transfer.received * 100) / transfer.size) : 0;
-        return {
-          ref,
-          status: 'fetching',
-          displayKind: isImg ? 'image' : 'file',
-          note:
-            transfer.received > 0
-              ? this.copy.format(copy.attachmentReceiving, { pct })
-              : copy.attachmentFetching,
-        };
-      }
-      if (transfer?.state === 'damaged') {
-        return {
-          ref,
-          status: 'damaged',
-          displayKind: isImg ? 'image' : 'file',
-          note: copy.attachmentDamaged,
-        };
-      }
-      if (transfer?.state === 'waiting') {
-        return {
-          ref,
-          status: 'waiting',
-          displayKind: isImg ? 'image' : 'file',
-          note: connected > 0 ? copy.attachmentFetching : copy.attachmentWaitingOffline,
-        };
-      }
-      if (evictedSet.has(ref.sha256)) {
-        return {
-          ref,
-          status: 'unavailable',
-          displayKind: isImg ? 'image' : 'file',
-          note: r.receipts.isLocal ? copy.attachmentEvictedLocal : copy.attachmentEvictedBrowser,
-        };
-      }
-      return {
-        ref,
-        status: 'on-demand',
-        displayKind: isImg ? 'image' : 'file',
-      };
+    return buildAttachmentViews({
+      attachments: r.attachments,
+      files: this.files(),
+      evicted: this.evicted(),
+      connectedCount: this.connectedCount(),
+      isLocal: r.receipts.isLocal,
+      copy: this.text().rows,
+      format: (template, params) => this.copy.format(template, params),
     });
   });
 

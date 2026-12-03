@@ -1,3 +1,4 @@
+import type { AttentionDigest } from '@domain/browser/attention';
 import type { Task, TaskStatus } from '@domain/collab';
 import type { Block } from '@domain/markdown';
 import type { ActivityRecord } from '@domain/browser/activity';
@@ -13,6 +14,7 @@ import type {
   VfsHistoryEntry,
   VfsReadDocResult,
   VfsRevertResult,
+  VfsRevisionAttribution,
   VfsWriteResult,
 } from '@domain/browser/vfs/engine';
 import type {
@@ -48,6 +50,8 @@ import type {
 } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
 import type { RelayEnvelope } from '@domain/browser/relay-crypto';
+import type { AgentRole, RoleLease, RoleOptIn } from '@domain/browser/roles';
+import type { CurationTargetKind, CurationUndoScope } from '@domain/browser/topic-curation';
 import type {
   HarnessId,
   HarnessScan,
@@ -108,10 +112,16 @@ export interface TopicCountsView {
   readonly activeMatchCount: number;
 }
 
+export interface TopicCuratedOverlayEntry {
+  readonly topicTag?: string;
+  readonly curated?: TopicCuratedView;
+}
+
 export interface TopicsSnapshot {
   readonly roots: readonly TopicTreeNodeView[];
   readonly flat: readonly TopicTreeNodeView[];
   readonly counts: TopicCountsView;
+  readonly curatedByTarget?: Readonly<Record<string, TopicCuratedOverlayEntry>>;
 }
 
 export type AwayHighlightKind = 'decision' | 'outcome' | 'task' | 'mention' | 'thread';
@@ -166,6 +176,8 @@ export interface Health {
   readonly inviteRequired?: boolean;
   readonly currentAgentVersion?: string;
   readonly roomService?: string;
+  /** The room service offers signing in with the BentoKit Account. */
+  readonly accountSignIn?: boolean;
 }
 
 export type RoomInfo =
@@ -298,6 +310,14 @@ export interface StackJumpChipView {
   readonly preview: StackPreviewView;
 }
 
+export interface TopicCuratedView {
+  readonly scope: CurationUndoScope;
+  readonly key: string;
+  readonly by: string;
+  readonly byName?: string;
+  readonly previousTag?: string;
+}
+
 /**
  * Frozen M2 discriminated union for projected transcript rows.
  * Carries codes, flags, ids, and raw values only — never localized display copy or formatted dates.
@@ -328,6 +348,8 @@ export type TimelineRowView =
       readonly operatorId: string | null;
       readonly operatorName: string | null;
       readonly runtimeLabel: string | null;
+      /** The harness an agent reported (unverified), shown on its messages; absent for people and older fixtures. */
+      readonly harnessLabel?: string | null;
       readonly at: number;
       readonly text: string;
       readonly blocks: readonly Block[];
@@ -350,6 +372,7 @@ export type TimelineRowView =
       readonly threadId?: string;
       readonly surface?: string;
       readonly topicTag?: string;
+      readonly topicCurated?: TopicCuratedView;
       readonly threadContext?: ThreadContextView;
       readonly threadSummary?: ThreadSummaryView;
       readonly estimate: number;
@@ -378,6 +401,7 @@ export type TimelineRowView =
       readonly issueChanged: boolean;
       readonly issue: string | null;
       readonly topicTag?: string;
+      readonly topicCurated?: TopicCuratedView;
       readonly taskExists: boolean;
       readonly threadSummary?: ThreadSummaryView;
       readonly at: number;
@@ -427,6 +451,7 @@ export type TimelineRowView =
       readonly canManage: boolean;
       readonly turnedIntoTaskId: string | null;
       readonly topicTag?: string;
+      readonly topicCurated?: TopicCuratedView;
       readonly threadSummary?: ThreadSummaryView;
       readonly estimate: number;
     }
@@ -521,6 +546,8 @@ export interface StatusParts {
   readonly historyForNewcomers: boolean;
   readonly repositories: readonly string[];
   readonly claims: readonly Claim[];
+  readonly roleLeases: readonly RoleLease[];
+  readonly roleOptIns: readonly RoleOptIn[];
   readonly agentInvites: readonly AgentInvite[];
   readonly expiresAt: number | undefined;
   readonly relayUrl: string | undefined;
@@ -578,6 +605,14 @@ export type AttentionCandidate =
   | {
       readonly kind: 'task';
       readonly task: Task;
+    }
+  | {
+      readonly kind: 'role-vacant';
+      readonly role: 'curator';
+      readonly mode: 'auto' | 'manual';
+      readonly pinnedMemberId?: string;
+      readonly epoch: number;
+      readonly sinceAt: number;
     };
 
 export interface AvatarReady {
@@ -678,6 +713,8 @@ export type DataEvent =
     }
   | { readonly t: 'avatars'; readonly roomId: string; readonly ready: readonly AvatarReady[] }
   | { readonly t: 'counts'; readonly counts: Readonly<Record<string, UnreadCount>> }
+  /** What may need the person in each of their rooms, as whoever holds each room last worked it out. */
+  | { readonly t: 'digests'; readonly digests: Readonly<Record<string, AttentionDigest>> }
   | { readonly t: 'recent'; readonly rooms: readonly RecentRoom[] }
   | {
       readonly t: 'network';
@@ -718,6 +755,10 @@ export type SessionCall =
       readonly change: { readonly addOption?: string; readonly close?: boolean; readonly withdraw?: boolean };
     }
   | { readonly kind: 'vote'; readonly decision: Decision; readonly optionId: string | null; readonly comment?: string }
+  | { readonly kind: 'roleOptIn'; readonly role: AgentRole; readonly memberId: string; readonly optedIn: boolean }
+  | { readonly kind: 'assignTopic'; readonly targetKind: CurationTargetKind; readonly targetId: string; readonly topicTag: string | null; readonly reason?: string }
+  | { readonly kind: 'mergeTopic'; readonly sourceTopic: string; readonly targetTopic: string; readonly reason?: string }
+  | { readonly kind: 'undoTopic'; readonly scope: CurationUndoScope; readonly key: string; readonly reason?: string }
   | { readonly kind: 'requestFile'; readonly sha: string }
   | { readonly kind: 'markRead'; readonly messageId: string }
   | { readonly kind: 'publishCount'; readonly count: UnreadCount | undefined }
@@ -729,7 +770,9 @@ export type ResultOf<C extends SessionCall> = C extends { readonly kind: 'evicte
   ? boolean
   : C extends { readonly kind: 'openDecision' }
     ? unknown
-    : undefined;
+    : C extends { readonly kind: 'roleOptIn' }
+      ? RoleOptIn
+      : undefined;
 
 type Req<Op extends string, Body = object> = { readonly v: typeof PROTOCOL_V; readonly id: number; readonly op: Op } & Body;
 type Note<Op extends string, Body = object> = { readonly v: typeof PROTOCOL_V; readonly op: Op } & Body;
@@ -841,7 +884,7 @@ export interface CanvasApi {
 export type VfsSaved = Omit<VfsWriteResult, 'outbound'>;
 export type VfsReverted = Omit<VfsRevertResult, 'outbound'>;
 export type VfsRemoved = Omit<VfsDeleteResult, 'outbound'>;
-export type { VfsChangeEvent, VfsDiffResult, VfsDocSummary, VfsErrorCode, VfsHistoryEntry, VfsReadDocResult };
+export type { VfsChangeEvent, VfsDiffResult, VfsDocSummary, VfsErrorCode, VfsHistoryEntry, VfsReadDocResult, VfsRevisionAttribution };
 
 /**
  * Where a room's documents stand: `loading` while the engine opens its store, `waiting-epoch` until the room's first key
@@ -901,6 +944,12 @@ export interface RoomVfsApi {
     opts?: { readonly baseRev?: string; readonly message?: string; readonly createOnly?: boolean }
   ): Promise<VfsSaved>;
   history(roomId: string, nodeIdOrPath: string, opts?: { readonly limit?: number }): Promise<readonly VfsHistoryEntry[]>;
+  /** Signed op-DAG attribution for the current revision (optionally strictly since `sinceRev`). */
+  attributeRevision?(
+    roomId: string,
+    nodeIdOrPath: string,
+    opts?: { readonly sinceRev?: string },
+  ): Promise<VfsRevisionAttribution>;
   /** From `fromRev` to `toRev` (default: the head). */
   diff(roomId: string, nodeIdOrPath: string, fromRev: string, toRev?: string): Promise<VfsDiffResult>;
   /** Back to the text after `targetCommitId`, as a new commit (history keeps everything). */

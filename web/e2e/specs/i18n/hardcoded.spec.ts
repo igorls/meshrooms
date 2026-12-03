@@ -291,7 +291,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       // SelfCard preferences
       await shell.preferencesButton().click();
-      await expect(page.locator('.mr-self-card__popover')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog')).toBeVisible();
       allLeaks.push(...(await collectPseudoLeaks(page, 'SelfCard')));
       await page.keyboard.press('Escape');
 
@@ -431,7 +431,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await decisions.closeButton().click();
 
       await shell.preferencesButton().click();
-      await expect(page.locator('.mr-self-card__popover')).toBeVisible();
+      await expect(page.locator('mr-settings-dialog')).toBeVisible();
       leaks.push(...(await collectPtBrEnglishLeaks(page, 'SelfCard')));
       await page.keyboard.press('Escape');
 

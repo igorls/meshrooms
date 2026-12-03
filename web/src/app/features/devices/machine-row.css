@@ -1,0 +1,166 @@
+:host {
+  display: block;
+}
+
+/* One line per machine: who, where it stands, what to do. */
+.mr-machine-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-5);
+  inline-size: 100%;
+  min-block-size: 64px;
+  padding-block: var(--space-4);
+  padding-inline: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  color: var(--color-text);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-quick) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out),
+    transform var(--dur-quick) var(--ease-out);
+}
+
+.mr-machine-row:hover {
+  border-color: var(--color-border-control);
+  box-shadow: var(--shadow-tab);
+}
+
+.mr-machine-row:active {
+  transform: scale(0.995);
+}
+
+/* The same rounded square the machine wears in the mesh above. */
+.mr-machine-row__glyph {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-avatar-md);
+  background: var(--color-surface-soft);
+  color: var(--color-text-muted);
+  font-size: var(--text-title);
+  font-weight: 750;
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    border-color var(--dur-overlay) var(--ease-out),
+    color var(--dur-overlay) var(--ease-out);
+}
+
+.mr-machine-row:not(.is-offline) .mr-machine-row__glyph {
+  border-color: var(--color-agent-line);
+  background: var(--color-agent-soft);
+  color: var(--color-agent);
+}
+
+.mr-machine-row__glyph::after {
+  content: '';
+  position: absolute;
+  inset-block-end: -3px;
+  inset-inline-end: -3px;
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: var(--radius-round);
+  background: var(--color-offline);
+  box-shadow: 0 0 0 2px var(--color-surface);
+  transition: background-color var(--dur-overlay) var(--ease-out);
+}
+
+.mr-machine-row:not(.is-offline) .mr-machine-row__glyph::after {
+  background: var(--color-online);
+}
+
+.mr-machine-row__body {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.mr-machine-row__name {
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Only the row that was opened (or is being returned to) holds the name. */
+.mr-machine-row__name.is-morph {
+  view-transition-name: mr-device-machine;
+}
+
+.mr-machine-row__phrase {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+.mr-machine-row__state {
+  font-weight: 650;
+}
+
+.mr-machine-row.is-ready .mr-machine-row__state {
+  color: var(--color-success-text);
+}
+
+.mr-machine-row.is-needsApproval .mr-machine-row__state,
+.mr-machine-row.is-remoteOff .mr-machine-row__state {
+  color: var(--color-warn-text);
+}
+
+.mr-machine-row__action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-accent-ink);
+  font-size: var(--text-label);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.mr-machine-row__action svg {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.mr-machine-row:hover .mr-machine-row__action svg {
+  transform: translateX(var(--shift-1));
+}
+
+.mr-machine-row__action.is-due {
+  padding-block: var(--space-1);
+  padding-inline: var(--space-4) var(--space-3);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+}
+
+@media (max-width: 760px) {
+  .mr-machine-row {
+    gap: var(--space-4);
+    padding-inline: var(--space-5);
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-machine-row__action.is-due {
+    border-color: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-machine-row,
+  .mr-machine-row__action svg {
+    transition: none;
+  }
+}

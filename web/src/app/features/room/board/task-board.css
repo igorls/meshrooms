@@ -1,4 +1,7 @@
+/* Positioned and clipped so visually hidden labels inside long task lists (such as issue chips) stay inside the board
+   instead of resolving against the page and stretching it past the viewport. */
 :host {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -6,6 +9,7 @@
   min-block-size: 0;
   background: var(--color-surface-soft);
   border-inline-start: 0;
+  overflow: clip;
 }
 
 :host([hidden]) {
@@ -13,6 +17,7 @@
 }
 
 .mr-task-board__aside {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
@@ -25,7 +30,7 @@
 }
 
 :host(.is-wide) .mr-task-board__aside {
-  overflow: hidden;
+  overflow: clip;
 }
 
 .mr-task-board__header {
@@ -117,6 +122,12 @@
   min-inline-size: 160px;
 }
 
+/* Topic paths run longer than agent names ("room-ui › product (3)"), so the topic select starts a little wider. */
+.mr-task-board__topic-filter {
+  min-inline-size: 180px;
+  max-inline-size: 100%;
+}
+
 .mr-task-board__columns {
   display: flex;
   flex-direction: column;
@@ -153,6 +164,7 @@
 }
 
 .mr-task-board__list {
+  position: relative;
   flex: 1 1 auto;
   min-block-size: 0;
 }

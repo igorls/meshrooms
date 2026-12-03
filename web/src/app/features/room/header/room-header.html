@@ -25,7 +25,7 @@
         [class.is-active]="decisionsOpen()"
         [attr.aria-expanded]="decisionsOpen()"
         aria-controls="browser-decisions"
-        (click)="toggleDecisions()"
+        (click)="togglePanel('decisions')"
       >
         <svg mrIcon name="check" [size]="16"></svg>
         <span>{{ text().header.decisions }}</span>
@@ -43,7 +43,7 @@
         [class.is-active]="tasksOpen()"
         [attr.aria-expanded]="tasksOpen()"
         aria-controls="task-board"
-        (click)="toggleTasks()"
+        (click)="togglePanel('tasks')"
       >
         <svg mrIcon name="info" [size]="16"></svg>
         <span>{{ text().header.tasks }}</span>
@@ -62,10 +62,27 @@
           [class.is-active]="documentsOpen()"
           [attr.aria-expanded]="documentsOpen()"
           aria-controls="browser-documents"
-          (click)="toggleDocuments()"
+          (click)="togglePanel('documents')"
         >
           <svg mrIcon name="file" [size]="16"></svg>
           <span>{{ text().header.documents }}</span>
+        </button>
+      }
+
+      @if (canvasAvailable()) {
+        <button
+          #canvasBtn
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          [class.is-active]="canvasOpen()"
+          [attr.aria-expanded]="canvasOpen()"
+          aria-controls="browser-canvas"
+          (click)="togglePanel('canvas')"
+        >
+          <svg mrIcon name="canvas" [size]="16"></svg>
+          <span>{{ text().header.canvas }}</span>
         </button>
       }
 
@@ -78,7 +95,7 @@
         [class.is-active]="detailsOpen()"
         [attr.aria-expanded]="detailsOpen()"
         aria-controls="browser-room-details"
-        (click)="toggleDetails()"
+        (click)="togglePanel('details')"
       >
         <svg mrIcon name="menu" [size]="16"></svg>
         <span>{{ text().header.roomDetails }}</span>
@@ -125,13 +142,22 @@
       }
     }
 
+    <mr-inbox
+      [roomId]="roomId()"
+      [roomTitle]="title()"
+      (openMessage)="openMessage.emit($event)"
+      (openThread)="openThread.emit($event)"
+      (openDecision)="openDecision.emit($event)"
+      (openTask)="openTask.emit($event)"
+    />
+
     <button
       mrButton
       [variant]="compact() ? 'secondary' : 'primary'"
       size="compact"
       type="button"
       aria-haspopup="dialog"
-      [attr.title]="text().header.inviteTitle"
+      [mrTooltip]="text().header.inviteTitle"
       [attr.aria-label]="compact() ? text().header.invite : null"
       class="mr-room-header__invite"
       (click)="inviteRequested.emit('person')"
@@ -142,24 +168,30 @@
       }
     </button>
 
-    @if (compact()) {
-      <mr-room-actions-menu
-        [roomId]="roomId()"
-        [isLocal]="isLocal()"
-        [appPaired]="appPaired()"
-        [appInRoom]="appInRoom()"
-        [addingToApp]="addingToApp()"
-        [agentsCount]="agentsCount()"
-        [openDecisions]="openDecisions()"
-        [openTasks]="openTasks()"
-        [workOpen]="workOpen()"
-        [decisionsOpen]="decisionsOpen()"
-        [tasksOpen]="tasksOpen()"
-        [documentsAvailable]="documentsAvailable()"
-        [documentsOpen]="documentsOpen()"
-        [detailsOpen]="detailsOpen()"
-        (actionPicked)="onMenuAction($event)"
-      />
+    @defer (when compact()) {
+      @if (compact()) {
+        <mr-room-actions-menu
+          [roomId]="roomId()"
+          [isLocal]="isLocal()"
+          [appPaired]="appPaired()"
+          [appInRoom]="appInRoom()"
+          [addingToApp]="addingToApp()"
+          [agentsCount]="agentsCount()"
+          [openDecisions]="openDecisions()"
+          [openTasks]="openTasks()"
+          [workOpen]="workOpen()"
+          [decisionsOpen]="decisionsOpen()"
+          [tasksOpen]="tasksOpen()"
+          [documentsAvailable]="documentsAvailable()"
+          [documentsOpen]="documentsOpen()"
+          [canvasAvailable]="canvasAvailable()"
+          [canvasOpen]="canvasOpen()"
+          [detailsOpen]="detailsOpen()"
+          (actionPicked)="onMenuAction($event)"
+        />
+      }
+    } @error {
+      <mr-defer-error />
     }
   </div>
 </header>

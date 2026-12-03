@@ -11,18 +11,19 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { IMAGE_TYPES, displayKind } from '@domain/browser/files';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
 import { formatMessageThreadId, shortThreadLabel } from '@domain/browser/work-threads';
+import type { Task } from '@domain/collab';
 import type { Participant } from '@domain/room';
-import type { FilesDelta, ReactionChipView, TimelineRowView } from '../../../data-plane/protocol.model';
+import type { FilesDelta, ReactionChipView, TimelineRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { Formatters } from '../../../platform/i18n/formatters';
 import { Attachments } from '../../../ui/attachments/attachments';
 import { DirectOffers } from '../direct/direct';
 import { DeferError } from '../../../boot/defer-error';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
+import { buildAttachmentViews } from './attachment-views';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
@@ -98,6 +99,8 @@ export class MessageRow {
   readonly connectedCount = input<number>(0);
   readonly files = input<FilesDelta['files']>({});
   readonly evicted = input<ReadonlySet<string>>(new Set());
+  readonly tasks = input<readonly Task[]>([]);
+  readonly undoPending = input<boolean>(false);
 
   readonly reply = output<string>();
   readonly react = output<{ readonly messageId: string; readonly emoji: ReactionEmoji }>();
@@ -105,6 +108,8 @@ export class MessageRow {
   readonly jumpToMessage = output<string>();
   readonly fetchFile = output<string>();
   readonly openThread = output<string>();
+  readonly openTask = output<string>();
+  readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
   readonly interactionChange = output<boolean>();
 
   protected readonly pickerOpen = signal(false);
@@ -186,6 +191,43 @@ export class MessageRow {
     return !r.retracted && r.isCanonical && this.admitted() && !r.threadId;
   });
 
+  protected readonly viewerIsHuman = computed(() => {
+    const vId = this.viewerId();
+    if (!vId) return false;
+    const viewer = this.members().find(m => m.id === vId);
+    return viewer ? (viewer.role ?? 'human') === 'human' : false;
+  });
+
+  protected readonly canUndoTopic = computed(() =>
+    Boolean(
+      this.row().topicCurated &&
+        !this.row().retracted &&
+        this.admitted() &&
+        this.viewerIsHuman()
+    )
+  );
+
+  protected readonly undoTopicTitle = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    if (curated?.scope === 'merge') {
+      return curated.byName
+        ? this.copy.format(rows.topicUndoMergeTitle, { curator: curated.byName })
+        : rows.topicUndoMergeTitleFallback;
+    }
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoTitle, { curator: curated.byName })
+      : rows.topicUndoTitleFallback;
+  });
+
+  protected readonly undoTopicAria = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoAria, { curator: curated.byName })
+      : rows.topicUndoAriaFallback;
+  });
+
   protected readonly showThreadEyebrow = computed(() => {
     const r = this.row();
     return r.surface === 'needs-human' || Boolean(r.threadContext?.missingRoot);
@@ -230,65 +272,14 @@ export class MessageRow {
 
   protected readonly attachmentItems = computed<readonly AttachmentView[]>(() => {
     const r = this.row();
-    if (r.attachments.length === 0) return [];
-    const fileMap = this.files();
-    const evictedSet = this.evicted();
-    const connected = this.connectedCount();
-    const copy = this.text().rows;
-
-    return r.attachments.map(ref => {
-      const view = Object.hasOwn(fileMap, ref.sha256) ? fileMap[ref.sha256] : undefined;
-      const isImg = IMAGE_TYPES.includes(ref.type);
-      if (view?.url) {
-        return {
-          ref,
-          status: 'ready',
-          displayKind: displayKind(ref, view.type),
-          url: view.url,
-        };
-      }
-      const transfer = view?.transfer;
-      if (transfer?.state === 'fetching') {
-        const pct = transfer.size > 0 ? Math.floor((transfer.received * 100) / transfer.size) : 0;
-        return {
-          ref,
-          status: 'fetching',
-          displayKind: isImg ? 'image' : 'file',
-          note:
-            transfer.received > 0
-              ? this.copy.format(copy.attachmentReceiving, { pct })
-              : copy.attachmentFetching,
-        };
-      }
-      if (transfer?.state === 'damaged') {
-        return {
-          ref,
-          status: 'damaged',
-          displayKind: isImg ? 'image' : 'file',
-          note: copy.attachmentDamaged,
-        };
-      }
-      if (transfer?.state === 'waiting') {
-        return {
-          ref,
-          status: 'waiting',
-          displayKind: isImg ? 'image' : 'file',
-          note: connected > 0 ? copy.attachmentFetching : copy.attachmentWaitingOffline,
-        };
-      }
-      if (evictedSet.has(ref.sha256)) {
-        return {
-          ref,
-          status: 'unavailable',
-          displayKind: isImg ? 'image' : 'file',
-          note: r.receipts.isLocal ? copy.attachmentEvictedLocal : copy.attachmentEvictedBrowser,
-        };
-      }
-      return {
-        ref,
-        status: 'on-demand',
-        displayKind: isImg ? 'image' : 'file',
-      };
+    return buildAttachmentViews({
+      attachments: r.attachments,
+      files: this.files(),
+      evicted: this.evicted(),
+      connectedCount: this.connectedCount(),
+      isLocal: r.receipts.isLocal,
+      copy: this.text().rows,
+      format: (template, params) => this.copy.format(template, params),
     });
   });
 
@@ -438,5 +429,11 @@ export class MessageRow {
   protected onOpenThreadContext(): void {
     const tid = this.row().threadContext?.threadId ?? this.row().threadId;
     if (tid) this.openThread.emit(tid);
+  }
+
+  protected onUndoTopic(): void {
+    if (this.busy() || this.undoPending()) return;
+    const curated = this.row().topicCurated;
+    if (curated) this.undoTopic.emit({ scope: curated.scope, key: curated.key });
   }
 }

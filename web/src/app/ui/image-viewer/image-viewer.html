@@ -69,7 +69,8 @@
         type="button"
         class="mr-image-viewer__step mr-image-viewer__step--prev"
         [attr.aria-label]="previousLabel()"
-        [attr.title]="previousLabel()"
+        [mrTooltip]="previousLabel()"
+        mrTooltipAria="none"
         (click)="step(-1)"
       >
         <svg mrIcon name="chevron-left" [size]="20" class="mr-image-viewer__step-icon" />
@@ -78,7 +79,8 @@
         type="button"
         class="mr-image-viewer__step mr-image-viewer__step--next"
         [attr.aria-label]="nextLabel()"
-        [attr.title]="nextLabel()"
+        [mrTooltip]="nextLabel()"
+        mrTooltipAria="none"
         (click)="step(1)"
       >
         <svg mrIcon name="chevron-right" [size]="20" class="mr-image-viewer__step-icon" />

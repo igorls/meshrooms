@@ -2,7 +2,14 @@ import { computed } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
-import type { FindMatch, PageRequest, PageResult, TimelineRowView, TimelineView } from '../../data-plane/protocol.model';
+import type {
+  FindMatch,
+  MessageRowView,
+  PageRequest,
+  PageResult,
+  TimelineRowView,
+  TimelineView,
+} from '../../data-plane/protocol.model';
 import { Visibility } from '../../platform/visibility';
 import { ROOM_ID } from './room-context';
 import { TimelineStore } from './timeline-store';
@@ -248,5 +255,34 @@ describe('TimelineStore', () => {
     store.clearFind();
     expect(store.findQuery()).toBe('');
     expect(store.findMatches()).toEqual([]);
+  });
+
+  it('deletes keys patched to undefined (e.g. undone topicTag and topicCurated)', () => {
+    const { store } = createStoreTestHarness();
+    const base = msgRow('k-curated', 'Curated message') as MessageRowView;
+    const curatedRow: MessageRowView = {
+      ...base,
+      topicTag: 'auth/oauth',
+      topicCurated: { scope: 'assign', key: 'message:k-curated', by: 'm-agent', byName: 'Scout' },
+    };
+    store.apply({
+      rev: 1,
+      ops: [{ op: 'reset', rows: [curatedRow] }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+    const before = store.row('k-curated')();
+    expect(before.kind === 'message' && before.topicTag).toBe('auth/oauth');
+    expect(before.kind === 'message' && before.topicCurated?.scope).toBe('assign');
+
+    store.apply({
+      rev: 2,
+      ops: [{ op: 'patch', key: 'k-curated', fields: { topicTag: undefined, topicCurated: undefined } }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+    const after = store.row('k-curated')();
+    expect(after.kind === 'message' && after.topicTag).toBeUndefined();
+    expect(after.kind === 'message' && after.topicCurated).toBeUndefined();
+    expect('topicTag' in after).toBe(false);
+    expect('topicCurated' in after).toBe(false);
   });
 });

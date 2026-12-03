@@ -1,0 +1,213 @@
+import { TestBed } from '@angular/core/testing';
+import { provideTranslation, TranslationService } from '@angular-translation-service/core';
+import type { AgentAppListing, CodexDelivery } from '@domain/browser/agent-app-listing';
+import enCommon from '../../../i18n/en/common.json';
+import enDevices from '../../../i18n/en/devices.json';
+import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
+import { AgentAppsPage } from './agent-apps-page';
+import type { HarnessId, HarnessScan, LocalAgent, SessionListing } from './agent-apps.model';
+
+interface LocalFixture {
+  readonly harnesses?: readonly HarnessScan[];
+  readonly localAgents?: readonly LocalAgent[];
+  readonly localSessions?: Readonly<Partial<Record<HarnessId, SessionListing>>>;
+  readonly agentApps?: AgentAppListing;
+}
+
+describe('AgentAppsPage', () => {
+  async function setup(options: LocalFixture) {
+    const configuredCalls: Array<{ harness: HarnessId; enabled: boolean; codexDelivery?: CodexDelivery }> = [];
+    const resolvedCalls: Array<{ id: string; action: 'received' | 'retry' }> = [];
+    const sessionCalls: HarnessId[] = [];
+
+    const fakePlane: Partial<DataPlane> = {
+      isLocal: true,
+      label: 'Test plane',
+      health: async () => ({}),
+      localAgents: {
+        list: async () => ({ agents: [...(options.localAgents ?? [])], approvalsWaiting: 0 }),
+        harnesses: async () => [...(options.harnesses ?? [])],
+        sessions: async harness => {
+          sessionCalls.push(harness);
+          return (
+            options.localSessions?.[harness] ?? {
+              harness,
+              sessionsAvailable: true,
+              truncated: false,
+              sessions: [],
+            }
+          );
+        },
+        create: async () => ({}) as never,
+        remove: async () => undefined,
+        putIntoRoom: async () => ({ state: 'connected' }),
+        bind: async () => ({ state: 'bound' }),
+        unbind: async () => ({ wakes: 'off' }),
+      },
+      agentApps: {
+        apps: async () => options.agentApps ?? { apps: [], deliveries: [] },
+        deliveries: async () => options.agentApps?.deliveries ?? [],
+        configureApp: async (harness, pref) => {
+          configuredCalls.push({ harness, ...pref });
+        },
+        resolveDelivery: async (id, action) => {
+          resolvedCalls.push({ id, action });
+        },
+      },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        provideTranslation({
+          defaultLang: 'en',
+          supportedLangs: ['en'],
+          coreNamespaces: ['common'],
+          loader: async (_lang, ns) =>
+            (ns === 'devices' ? enDevices : enCommon) as unknown as Record<string, unknown>,
+          detectLanguage: false,
+        }),
+        { provide: DATA_PLANE, useValue: fakePlane },
+      ],
+    });
+
+    await TestBed.inject(TranslationService).ensureNamespaces(['common', 'devices']);
+    const fixture = TestBed.createComponent(AgentAppsPage);
+    return { fixture, configuredCalls, resolvedCalls, sessionCalls };
+  }
+
+  it('lists the agent apps, keeps each app\'s sessions folded until asked, and resolves a delivery', async () => {
+    const nowIso = new Date().toISOString();
+    const { fixture, configuredCalls, resolvedCalls, sessionCalls } = await setup({
+      harnesses: [
+        { harness: 'claude', label: 'Claude Code', detected: true, version: '2.1.0', sessionsAvailable: true },
+        { harness: 'codex', label: 'Codex', detected: true, version: '0.9.0', sessionsAvailable: true },
+      ],
+      localAgents: [
+        {
+          id: 'ag-1',
+          name: 'Architect',
+          harness: 'claude',
+          label: 'Claude Code',
+          model: null,
+          custom: false,
+          createdAt: nowIso,
+          rooms: [
+            {
+              roomId: 'room-abc',
+              title: 'Release Room',
+              memberId: 'mem-1',
+              state: 'connected',
+              runner: 'alive',
+              binding: { wakes: 'on', session: 'local-sess-1' },
+            },
+          ],
+        },
+      ],
+      localSessions: {
+        claude: {
+          harness: 'claude',
+          sessionsAvailable: true,
+          truncated: false,
+          sessions: [
+            {
+              id: 'local-sess-1',
+              title: 'Ship devices page',
+              folder: '/repo/meshrooms',
+              lastActiveAt: nowIso,
+            },
+          ],
+        },
+      },
+      agentApps: {
+        apps: [
+          {
+            id: 'codex',
+            label: 'Codex',
+            description: 'Existing desktop chat integration',
+            delivery: 'Existing desktop chat',
+            setup: 'Open Codex',
+            enabled: true,
+            codexDelivery: 'desktop',
+            desktop: { available: true, protocol: 1 },
+          },
+          {
+            id: 'claude',
+            label: 'Claude Code',
+            description: 'Claude CLI integration',
+            delivery: 'Bound session wake',
+            setup: 'Install Claude Code',
+            enabled: true,
+            scan: { harness: 'claude', label: 'Claude Code', detected: true, version: '2.1.0', sessionsAvailable: true },
+          },
+        ],
+        deliveries: [
+          {
+            roomId: 'room-abc',
+            title: 'Release Room',
+            roomUrl: '/r/00000000-0000-0000-0000-000000000001',
+            id: 'deliv-1',
+            threadId: 'thread-77',
+            state: 'uncertain',
+            reason: 'Desktop connection closed before ack',
+            createdAt: Date.now() - 30_000,
+            acceptedAt: null,
+            turnId: null,
+            enabled: true,
+            resolvedBy: null,
+          },
+        ],
+      },
+    });
+
+    await fixture.whenStable();
+    const hostEl = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => {
+      TestBed.tick();
+      expect(hostEl.textContent).toContain('Desktop available');
+    });
+
+    expect(hostEl.querySelector('select')).toBeNull();
+    expect(hostEl.querySelector('h1')?.textContent).toContain('Agent apps');
+    expect(hostEl.textContent).toContain('Check these deliveries');
+
+    // The delivery that needs a decision comes before the apps
+    const review = hostEl.querySelector('#mr-delivery-review-heading') as HTMLElement;
+    const firstApp = hostEl.querySelector('mr-agent-app-card') as HTMLElement;
+    expect(review.compareDocumentPosition(firstApp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Sessions are not read until an app's sessions fold is opened
+    expect(sessionCalls).toEqual([]);
+    expect(hostEl.textContent).not.toContain('Ship devices page');
+    const claude = hostEl.querySelector('article[aria-labelledby="mr-app-claude"]') as HTMLElement;
+    const folds = Array.from(claude.querySelectorAll('details'));
+    const sessionsFold = folds.find(d => d.querySelector('summary')?.textContent?.trim() === 'Sessions on this computer');
+    expect(sessionsFold).toBeTruthy();
+    (sessionsFold as HTMLDetailsElement).open = true;
+    await vi.waitFor(() => {
+      TestBed.tick();
+      expect(hostEl.textContent).toContain('Ship devices page');
+    });
+    expect(sessionCalls).toEqual(['claude']);
+    expect(hostEl.textContent).toContain('Release Room');
+
+    // Toggle Claude Code enabled checkbox
+    const claudeCheckbox = claude.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    claudeCheckbox.click();
+    await fixture.whenStable();
+    expect(configuredCalls).toContainEqual({ harness: 'claude', enabled: false });
+
+    // Resolve uncertain delivery with inline confirm
+    const markBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Mark received'
+    ) as HTMLButtonElement;
+    markBtn.click();
+    await fixture.whenStable();
+
+    const confirmBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Confirm received'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+    await fixture.whenStable();
+    expect(resolvedCalls).toEqual([{ id: 'deliv-1', action: 'received' }]);
+  });
+});

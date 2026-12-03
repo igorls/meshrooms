@@ -15,7 +15,7 @@ import { decisionTaskTitle, type Decision, type DecisionOption, type Vote } from
 import type { BrowserMember } from '@domain/browser/protocol';
 import { parseMarkdown } from '@domain/markdown';
 import type { Participant } from '@domain/room';
-import type { TimelineRowView } from '../../../data-plane/protocol.model';
+import type { TimelineRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Clock } from '../../../platform/clock';
 import { Copy } from '../../../platform/i18n/copy';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
@@ -116,9 +116,12 @@ export class DecisionRow {
   readonly highlighted = input<boolean>(false);
   readonly highlightQuery = input<string>('');
   readonly idBase = input<string>('decision');
+  readonly admitted = input<boolean>(true);
+  readonly undoPending = input<boolean>(false);
 
   readonly taskCreated = output<string>();
   readonly openThread = output<string>();
+  readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
 
   protected readonly panel = signal<'none' | 'reason' | 'option'>('none');
   protected readonly commentDraft = signal('');
@@ -143,6 +146,40 @@ export class DecisionRow {
     const vId = this.viewerId();
     return vId ? this.memberMap().get(vId)?.role === 'agent' : false;
   });
+
+  protected readonly canUndoTopic = computed(() => {
+    const vId = this.viewerId();
+    if (!vId || !this.admitted() || !this.row().topicCurated) return false;
+    const viewer = this.memberMap().get(vId);
+    return viewer ? (viewer.role ?? 'human') === 'human' : false;
+  });
+
+  protected readonly undoTopicTitle = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    if (curated?.scope === 'merge') {
+      return curated.byName
+        ? this.copy.format(rows.topicUndoMergeTitle, { curator: curated.byName })
+        : rows.topicUndoMergeTitleFallback;
+    }
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoTitle, { curator: curated.byName })
+      : rows.topicUndoTitleFallback;
+  });
+
+  protected readonly undoTopicAria = computed(() => {
+    const curated = this.row().topicCurated;
+    const rows = this.text().rows;
+    return curated?.byName
+      ? this.copy.format(rows.topicUndoAria, { curator: curated.byName })
+      : rows.topicUndoAriaFallback;
+  });
+
+  protected onUndoTopic(): void {
+    if (this.busy() || this.undoPending()) return;
+    const curated = this.row().topicCurated;
+    if (curated) this.undoTopic.emit({ scope: curated.scope, key: curated.key });
+  }
 
   protected readonly domId = computed(() => `${this.idBase()}-${this.row().decisionKey}`);
 

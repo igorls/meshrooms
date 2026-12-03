@@ -20,10 +20,12 @@ export class ZoomSwitch {
 
   readonly value = model.required<TimelineZoom>();
   readonly compact = input<boolean>(false);
+  /** "Outcomes" / "All" at the full size, where the strip is too tight for the long labels. */
+  readonly shortLabels = input<boolean>(false);
 
   protected readonly options = computed<readonly SegmentedToggleOption<TimelineZoom>[]>(() => {
     const z = this.t().zoom;
-    const isCompact = this.compact();
+    const isCompact = this.compact() || this.shortLabels();
     return [
       { value: 'focused', label: isCompact ? z.focusedCompact : z.focusedFull },
       { value: 'full', label: isCompact ? z.fullCompact : z.fullFull },

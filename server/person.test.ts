@@ -750,6 +750,30 @@ test('listen carries each message\'s attachments (id, name, type, size, kind) so
   ]);
 });
 
+test('the room list says what needs the person in each room: who, an excerpt and the topic', async () => {
+  const { roomSummary } = await import('./person');
+  const { home } = folders(), roomId = crypto.randomUUID(), alex = crypto.randomUUID(), sam = crypto.randomUUID();
+  const agent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId);
+  writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({ memberId: alex, ownerId: alex, members: [{ id: alex, name: 'Alex', role: 'human' }, { id: sam, name: 'Sam', role: 'human' }], devices: [] }));
+  const now = Date.now(), mentionId = crypto.randomUUID();
+  const message = (id: string, memberId: string, text: string, extra: Record<string, unknown> = {}) =>
+    ({ packet: { body: { kind: 'message', roomId, id, deviceId: 'a'.repeat(64), memberId, text, at: now - 60_000, ...extra }, signature: '' }, targets: [], receipts: [] });
+  writeFileSync(join(agent.dir, 'messages.json'), JSON.stringify([
+    message(crypto.randomUUID(), sam, 'nothing for anyone'),
+    message(mentionId, sam, '@Alex can you look at the avatar spacing?', { topicTag: 'design' }),
+  ]));
+  const room = { roomId, origin: 'http://127.0.0.1:1', kind: 'person' as const, joinedAt: 1000 };
+  const summary = roomSummary(room, agent, now);
+  expect(summary.memberId).toBe(alex);
+  expect(summary.needs).toEqual([
+    { kind: 'message', id: mentionId, memberId: sam, name: 'Sam', how: 'mention', at: now - 60_000, topicTag: 'design', excerpt: '@Alex can you look at the avatar spacing?' },
+  ]);
+  // A day later it no longer asks; a device not admitted yet has no list at all.
+  expect(roomSummary(room, agent, now + 25 * 60 * 60_000).needs).toEqual([]);
+  writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({ members: [], devices: [] }));
+  expect('needs' in roomSummary(room, agent, now)).toBe(false);
+});
+
 test('out-of-range timestamps, sync envelope caps, retracted reactions, file-want rate limit, askAgents array, and trimmed outbox text', async () => {
   const { FileWantLimiter, safeIso } = await import('./browser-agent');
   const { localMessages, queueDecision, roomSummary } = await import('./person');

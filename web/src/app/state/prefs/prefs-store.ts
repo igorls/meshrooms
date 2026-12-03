@@ -1,6 +1,6 @@
 import { Service, signal } from '@angular/core';
 import type { PromptHarness } from '@domain/browser/agent-prompt';
-import { loadSeen, markSeen } from '@domain/browser/attention';
+import { loadSeen, markSeen, onSeenChanged } from '@domain/browser/attention';
 import { desktopSync, pairedHere, type DesktopSync } from '@domain/browser/desktop-join';
 import { saveBoardWidth, savedBoardWidth } from '@domain/browser/panel';
 import {
@@ -30,6 +30,7 @@ export class PrefsStore {
   private readonly _paired = signal<boolean>(pairedHere());
   private readonly _desktopSync = signal<DesktopSync | undefined>(desktopSync());
   private readonly _announced = signal<ReadonlySet<string>>(readAnnouncedRequests());
+  private readonly _attentionSeenRev = signal(0);
   private readonly _hostJoinNotifications = signal<boolean>(
     this.readLocalPref(HOST_JOIN_NOTIFICATIONS_KEY) === true
   );
@@ -45,6 +46,16 @@ export class PrefsStore {
   readonly announced = this._announced.asReadonly();
   /** Opt-in browser-wide alerts for incoming join requests in hosted rooms. */
   readonly hostJoinNotifications = this._hostJoinNotifications.asReadonly();
+  /** Moves whenever a seen mark is set, here or in another tab: what reads `loadAttentionSeen` reads it again. */
+  readonly attentionSeenRev = this._attentionSeenRev.asReadonly();
+
+  constructor() {
+    if (typeof addEventListener === 'function') {
+      onSeenChanged(() => {
+        this._attentionSeenRev.update(rev => rev + 1);
+      });
+    }
+  }
 
   setRailCollapsed(collapsed: boolean): void {
     this._railCollapsed.set(collapsed);
@@ -121,6 +132,8 @@ export class PrefsStore {
   }
 
   saveAttentionSeen(roomId: string, current: ReadonlySet<string>, marks: readonly string[]): ReadonlySet<string> {
-    return markSeen(roomId, current, [...marks]);
+    const next = markSeen(roomId, current, [...marks]);
+    this._attentionSeenRev.update(rev => rev + 1);
+    return next;
   }
 }

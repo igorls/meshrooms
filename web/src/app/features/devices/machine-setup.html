@@ -1,0 +1,27 @@
+<section class="mr-machine-setup" [attr.aria-label]="title()">
+  <h2 class="mr-machine-setup__section-title">{{ title() }}</h2>
+  <ol class="mr-machine-setup__steps">
+    @for (step of steps(); track $index) {
+      <li class="mr-machine-setup__step" [class]="'is-' + step.status">
+        <span class="mr-machine-setup__step-dot" aria-hidden="true">
+          @if (step.status === 'done') {
+            <svg mrIcon name="check" [size]="12" [stroke]="2.6" />
+          } @else {
+            {{ $index + 1 }}
+          }
+        </span>
+        <div class="mr-machine-setup__step-body">
+          <strong class="mr-machine-setup__step-label">{{ step.label }}</strong>
+          @if (step.note) {
+            <p class="mr-machine-setup__step-note">{{ step.note }}</p>
+          }
+        </div>
+      </li>
+    }
+  </ol>
+  <div class="mr-machine-setup__actions">
+    <button mrButton type="button" variant="secondary" size="compact" [disabled]="busy()" (click)="recheck.emit()">
+      {{ recheckLabel() }}
+    </button>
+  </div>
+</section>

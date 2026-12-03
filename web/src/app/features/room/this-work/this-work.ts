@@ -17,6 +17,7 @@ import {
   workList,
   type WorkRef,
 } from '@domain/browser/work-pane';
+import type { CurationUndoScope } from '@domain/browser/topic-curation';
 import type { TaskStatus } from '@domain/collab';
 import { Clock } from '../../../platform/clock';
 import { LayoutState } from '../../../platform/layout-state';
@@ -26,6 +27,7 @@ import { BoardStore } from '../../../state/room/board-store';
 import { DecisionsStore } from '../../../state/room/decisions-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { ThreadStore } from '../../../state/room/thread-store';
+import { TopicStore } from '../../../state/room/topic-store';
 import { Skeleton } from '../../../ui/skeleton/skeleton';
 import type { DecisionVoteEvent } from '../decisions/decisions';
 import { PaneCopy } from '../side-pane/shared/shared';
@@ -73,6 +75,7 @@ export class ThisWork {
   private readonly decisionsStore = inject(DecisionsStore, { optional: true });
   private readonly attentionStore = inject(AttentionStore, { optional: true });
   private readonly threadStore = inject(ThreadStore, { optional: true });
+  private readonly topicStore = inject(TopicStore, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly t = this.paneCopy.text;
@@ -168,9 +171,20 @@ export class ThisWork {
   protected readonly decisionBusy = signal(false);
   protected readonly decisionError = signal<string | null>(null);
   private readonly createdTaskDecisionKeys = signal<ReadonlySet<string>>(new Set());
+  private readonly pendingUndoKeys = signal<ReadonlySet<string>>(new Set());
 
   private previousResolvedKey: string | undefined;
   private leavingViaBack = false;
+
+  protected readonly currentUndoPending = computed(() => {
+    const item = this.resolved();
+    if (!item || !this.topicStore) return false;
+    const info =
+      item.kind === 'task'
+        ? this.topicStore.curatedOf('task', item.task.id)
+        : this.topicStore.curatedOf('decision', item.decision.key);
+    return info ? this.pendingUndoKeys().has(`${info.scope}:${info.key}`) : false;
+  });
 
   protected readonly extraTaskCreated = computed(() => {
     const item = this.resolved();
@@ -242,12 +256,52 @@ export class ThisWork {
   }
 
   protected async onTopicRequested(req: TaskTopicRequest): Promise<void> {
-    if (!this.boardStore || (req.task.topicTag ?? null) === req.topicTag) return;
+    if (!this.boardStore) return;
+    const effective = this.topicStore
+      ? this.topicStore.effectiveTopic('task', req.task.id, req.task.topicTag)
+      : req.task.topicTag;
+    if ((effective ?? null) === req.topicTag) return;
+    const hasOverlay = this.topicStore?.hasOverlay('task', req.task.id) ?? false;
     this.statusError.set(null);
     try {
-      await this.boardStore.changeTask({ topicTag: req.topicTag }, req.task);
+      if ((req.task.topicTag ?? null) !== req.topicTag) {
+        await this.boardStore.changeTask({ topicTag: req.topicTag }, req.task);
+      }
+      if (hasOverlay && this.topicStore) {
+        await this.topicStore.assignTopic('task', req.task.id, req.topicTag);
+      }
     } catch (error) {
       this.statusError.set(this.paneCopy.errorMessage(error, this.t().thisWork.topicFailed));
+    }
+  }
+
+  protected async onUndoTopic(
+    req: { readonly scope: CurationUndoScope; readonly key: string },
+    target: 'task' | 'decision'
+  ): Promise<void> {
+    if (!this.topicStore) return;
+    const token = `${req.scope}:${req.key}`;
+    if (this.pendingUndoKeys().has(token)) return;
+    this.pendingUndoKeys.update(set => {
+      const next = new Set(set);
+      next.add(token);
+      return next;
+    });
+    if (target === 'task') this.statusError.set(null);
+    else this.decisionError.set(null);
+    try {
+      await this.topicStore.undoTopic(req.scope, req.key);
+    } catch (error) {
+      const message = this.paneCopy.errorMessage(error, this.t().thisWork.topicFailed);
+      if (target === 'task') this.statusError.set(message);
+      else this.decisionError.set(message);
+    } finally {
+      this.pendingUndoKeys.update(set => {
+        if (!set.has(token)) return set;
+        const next = new Set(set);
+        next.delete(token);
+        return next;
+      });
     }
   }
 

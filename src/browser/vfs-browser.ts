@@ -20,6 +20,7 @@ import type {
   VfsHistoryEntry,
   VfsReadDocResult,
   VfsRevertResult,
+  VfsRevisionAttribution,
   VfsRoomEngine,
   VfsWriteResult,
 } from './vfs/engine';
@@ -50,6 +51,7 @@ export interface RoomSessionVfs {
     opts?: { readonly createOnly?: boolean; readonly baseRev?: string; readonly message?: string },
   ): Promise<VfsSaved>;
   history(nodeIdOrPath: string, opts?: { readonly limit?: number }): Promise<readonly VfsHistoryEntry[]>;
+  attributeRevision?(nodeIdOrPath: string, opts?: { readonly sinceRev?: string }): Promise<VfsRevisionAttribution>;
   diff(nodeIdOrPath: string, fromRev: string, toRev?: string): Promise<VfsDiffResult>;
   revert(
     nodeIdOrPath: string,
@@ -98,6 +100,13 @@ export type BrowserVfsSessionOptions = {
   now?: () => number;
 };
 
+export interface BrowserVfsRuntime {
+  readonly engine: VfsRoomEngine;
+  readonly roomStore: VfsRoomStore;
+  readonly deviceSealKey: Uint8Array;
+  readonly sign: SignFn;
+}
+
 export interface BrowserVfsController extends RoomSessionVfs {
   /** Records admitted room parameters without eagerly opening IndexedDB (lazy activation). */
   setAdmittedParams(params: BrowserVfsOpenParams): void;
@@ -106,7 +115,12 @@ export interface BrowserVfsController extends RoomSessionVfs {
   /** Opens the VFS store + `VfsRoomEngine` with backoff & permanent-failure guards. */
   ensureOpen(params: BrowserVfsOpenParams): Promise<void>;
   /** Attaches an already-opened `VfsRoomEngine` directly (primarily for deterministic tests). */
-  attachOpenedEngine(engine: VfsRoomEngine, owned?: { store?: VfsStore; roomStore?: VfsRoomStore }): void;
+  attachOpenedEngine(
+    engine: VfsRoomEngine,
+    owned?: { store?: VfsStore; roomStore?: VfsRoomStore; deviceSealKey?: Uint8Array; sign?: SignFn },
+  ): void;
+  /** Exposes the opened VFS runtime so lazy family engines (e.g. Canvas) share the same room store & keyring. */
+  getRuntime(): BrowserVfsRuntime | undefined;
   /** Closes the engine and releases IndexedDB handles cleanly. */
   close(): Promise<void>;
 }
@@ -181,6 +195,8 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
   let engine: VfsRoomEngine | undefined;
   let ownedStore: VfsStore | undefined;
   let ownedRoomStore: VfsRoomStore | undefined;
+  let ownedDeviceSealKey: Uint8Array | undefined;
+  let ownedSign: SignFn | undefined;
   let unsubEngine: (() => void) | undefined;
   let openPromise: Promise<void> | undefined;
   let admittedParams: BrowserVfsOpenParams | undefined;
@@ -236,12 +252,14 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
 
   const wireEngine = (
     nextEngine: VfsRoomEngine,
-    owned?: { store?: VfsStore; roomStore?: VfsRoomStore },
+    owned?: { store?: VfsStore; roomStore?: VfsRoomStore; deviceSealKey?: Uint8Array; sign?: SignFn },
   ): void => {
     unsubEngine?.();
     engine = nextEngine;
     ownedStore = owned?.store;
     ownedRoomStore = owned?.roomStore;
+    ownedDeviceSealKey = owned?.deviceSealKey;
+    ownedSign = owned?.sign;
     openFailures = 0;
     nextOpenAttemptAt = 0;
     unsubEngine = nextEngine.onChange(event => {
@@ -399,6 +417,8 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
         wireEngine(openedEngine, {
           store: params.store ? undefined : store,
           roomStore,
+          deviceSealKey: openedEngine.getDeviceSealKey(),
+          sign: id.signFn,
         });
       } catch (err) {
         await closeResources(openedEngine, roomStore, params.store ? undefined : store);
@@ -485,6 +505,16 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
       wireEngine(nextEngine, owned);
     },
 
+    getRuntime(): BrowserVfsRuntime | undefined {
+      if (closed || !engine || !ownedRoomStore || !ownedDeviceSealKey || !ownedSign) return undefined;
+      return {
+        engine,
+        roomStore: ownedRoomStore,
+        deviceSealKey: ownedDeviceSealKey,
+        sign: ownedSign,
+      };
+    },
+
     ensureOpen(params: BrowserVfsOpenParams): Promise<void> {
       return ensureOpenImpl(params, 'user');
     },
@@ -529,6 +559,15 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
       await ensureReadyForCall();
       const active = requireEngine();
       return active.history(nodeIdOrPath, opts ? { limit: opts.limit } : undefined);
+    },
+
+    async attributeRevision(
+      nodeIdOrPath: string,
+      opts?: { readonly sinceRev?: string },
+    ): Promise<VfsRevisionAttribution> {
+      await ensureReadyForCall();
+      const active = requireEngine();
+      return active.attributeRevision(nodeIdOrPath, opts ? { sinceRev: opts.sinceRev } : undefined);
     },
 
     async diff(nodeIdOrPath: string, fromRev: string, toRev = 'head'): Promise<VfsDiffResult> {
@@ -608,6 +647,8 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
       engine = undefined;
       ownedRoomStore = undefined;
       ownedStore = undefined;
+      ownedDeviceSealKey = undefined;
+      ownedSign = undefined;
       currentState = { status: 'unavailable', epoch: 0 };
       lastEmittedState = currentState;
       if (pendingOpen) {

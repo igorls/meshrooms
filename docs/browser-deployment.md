@@ -17,7 +17,8 @@ the static site's connect-src 'none' must not be inherited by these routes.
   coordinator refuses to start. Optional: MESHROOMS_INVITES (defaults to
   `required` for HTTPS), MESHROOMS_MAX_ROOMS (256), MESHROOMS_ROOM_IDLE_DAYS (30).
   Production also sets `MESHROOMS_BACKUP_MAX_AGE_HOURS=26`, so health reports
-  `backupFresh` (see Backups).
+  `backupFresh` (see Backups). Paid plans add `MESHROOMS_BILLING_ISSUER`,
+  `MESHROOMS_BILLING_TOKEN` and `MESHROOMS_BILLING_ENFORCE` (see Paid plans).
 - /var/lib/meshrooms-browser: admission SQLite and OS lock, mode 0700,
   owned by the unprivileged meshrooms service account. No chat history is stored.
 - /etc/meshrooms/turnserver.conf: rendered deploy/turnserver.conf.example,
@@ -117,9 +118,9 @@ rooms. The public service answers at `meshrooms.wormdb.dev` and `meshrooms.ai`.
   each is checked like the main one.
   - A request is answered as the origin its `Host` names. It must carry that same `Origin`, and a signed command must
     name it.
-  - Each device is told about the relay at the address it uses. A `MESHROOMS_RELAY_URL` at one of the service's own
-    addresses follows the device the same way. One at a host of its own is given as configured, and that host must
-    take requests from every address.
+  - Each device is told about the relay at the address it uses. `MESHROOMS_RELAY_URL` must point at
+    `MESHROOMS_BROWSER_ORIGIN` or one of `MESHROOMS_BROWSER_ALIASES` (clients pin the advertised relay URL to the room
+    service origin, so a separate relay host is refused at startup).
 - **Bridges and the app:** `PUBLIC_ROOM_SERVICES` in `src/browser/protocol.ts` lists the public addresses, and the
   desktop app keeps the same list (`desktop/src-tauri/src/join.rs`; a test checks they match). A person app paired
   through one address joins, pairs and cancels rooms linked through another, through the address it already uses.
@@ -233,9 +234,11 @@ Turn it on in /etc/meshrooms/browser.env, then restart:
 | `MESHROOMS_RELAY_ENABLED=1` | to enable | Any other value except `0` or empty is refused at start. |
 | `MESHROOMS_RELAY_SECRET` | with the flag | At least 32 characters, **stable across restarts**. Derives the key that encrypts stored wake registrations. The process refuses to start without it; there is no random fallback. Rotating it orphans existing registrations (agents re-register). |
 | `MESHROOMS_WAKE_ALLOWLIST` | to use wake webhooks | Comma-separated host names (no wildcards or schemes), e.g. `api.anthropic.com`. Empty means every wake destination is refused. |
-| `MESHROOMS_RELAY_URL` | optional | `wss://` URL advertised to clients; defaults to the origin. |
+| `MESHROOMS_RELAY_URL` | optional | `wss://` URL advertised to clients; defaults to the origin and must match `MESHROOMS_BROWSER_ORIGIN` or `MESHROOMS_BROWSER_ALIASES`. |
 
 The relay nginx locations in deploy/nginx/meshrooms.conf are harmless while the flag is off (the app answers 404).
+
+**Relay security boundaries.** The bounded ciphertext inbox allows a single sender in an uncontested room to use the full `500`-frame / `8 MB` device cap, and under contention enforces fair per-sender eviction (self-evicting above `125` frames / `2 MB` per sender and otherwise evicting from the heaviest sender first — unaddressed before addressed within that sender — at both the device and `32 MB` room caps). Relay dedupe and inbox uniqueness are scoped by `(room, sender, envelope id)`, wake registration and wakeable delivery are restricted to admitted agent devices (pre-existing non-agent wake flags are pruned on startup and ignored on delivery), held frames persist before resolving waiting HTTPS long-polls, `/poll` rejects replayed command IDs, clients pin advertised `relayUrl` values to the room service origin (supporting both `meshrooms.ai` and `meshrooms.wormdb.dev`), and WSS upgrades enforce `Origin` / `Sec-Fetch-Site` and challenge-origin checks. For stateless cloud agents using `MESHROOMS_AGENT_KEY`, note that the key is readable by any model or tool that can inspect the cloud runtime's environment; use a dedicated room agent identity and revoke it from the room if exposed.
 
 Remote control's endpoint (`/api/control/v1`, docs/flows/remote-control.md) comes on with the relay: it carries the
 same envelopes and keeps nothing on disk, so it needs no setting of its own. Health then reports `controlEnabled`. Its
@@ -252,6 +255,16 @@ leaves every copy within the same time. `deploy-browser.sh` also takes its own v
 one too. Rolling back to a pre-relay build means stopping the service, restoring a backup over `admission.sqlite` (and
 removing its `-wal`/`-shm`), and starting the old release; anything created after the migration is lost.
 
+**Room audit log tables (additive on schema v3).** The metadata-only room audit log (`room_audit_log` and
+`room_audit_anchors`) is created additively (`CREATE TABLE IF NOT EXISTS`) without bumping `PRAGMA user_version` past 3.
+Existing v3 databases upgrade cleanly on startup with no downtime, and `deploy-browser-remote.sh`'s automatic rollback
+(`restore()`) back to a previous v3 release opens `admission.sqlite` without restoring a backup and keeps live room
+state intact, with two caveats:
+- Changes made while the older v3 release runs are not recorded in `room_audit_log` (and no gap marker is written).
+- Audit rows for any room closed or expired while running a rolled-back v3 release that does not know about
+  `room_audit_log` remain on disk (and in that night's backup) until a build with audit support restarts and sweeps
+  orphaned rows for rooms no longer in `rooms`.
+
 **Protocol notes.** Every relay envelope carries the sender's ECDSA signature over all other fields; receivers verify it
 against the sender's key in the host-signed roster, so `from` cannot be forged by the relay or another member. The
 `roster` version inside an envelope is sender-chosen metadata and never raises a receiver's roster floor: only verified
@@ -259,6 +272,43 @@ host-signed rosters do (agent sealed state keeps it as `verifiedRosterVersion`; 
 is not trusted for its old floor). Receivers remember processed envelope ids per sender (bounded, persisted) and drop
 repeats; the relay reports a repeated id as `duplicate`. This is a breaking wire change relative to the unreleased
 format in #140: sender and receivers must run the same build.
+
+## Paid plans (BentoKit billing, opt-in)
+
+Plans are billed through BentoKit's billing service and enforced by the room service
+([flow](flows/bentokit-billing.md)). Billing needs sign-in with the BentoKit Account (`MESHROOMS_ACCOUNT_ISSUER`): the
+service refuses to start with one and not the other.
+
+| Setting | Needed | Notes |
+| --- | --- | --- |
+| `MESHROOMS_BILLING_ISSUER` | to turn billing on | Billing's origin, like `https://billing.example.com` (http only on loopback). It must not be the identity service's origin: each signs with keys of its own. |
+| `MESHROOMS_BILLING_TOKEN` | with the issuer | This product's read token at billing (16 to 512 characters, no spaces). A secret: keep it in `browser.env` only. Billing keeps two tokens at once, so a new one can replace this one without downtime. |
+| `MESHROOMS_BILLING_ENFORCE` | to enforce | `1` enforces the plans' limits on room creation and admission. **Off by default** (`0` or unset): nothing is refused, while ownership is still recorded, plans are fetched and shown, and a paid plan still keeps its rooms from idle removal (so switching enforcement off never loses a paid room). Any other value is refused at start. |
+
+- **Network:** the room service calls billing's read API and its JWKS (`/.well-known/jwks.json`) over HTTPS, so
+  billing's origin must be reachable from the host. Billing's change notices arrive at `/api/account/events`, which
+  Nginx already proxies for sign-in: no new location is needed.
+- **At billing:** register the product's receiver as `<origin>/api/account/events`, and its return URLs (the rooms
+  pages) for checkout and the portal.
+- **Health** reports `"billing": "enforced"` or `"shown"` while billing is set. The start line says the same.
+- **Storage:** `room_owners`, `billing_statements` and `billing_people` are created in the admission database,
+  additively, like the room audit log: `CREATE TABLE IF NOT EXISTS`, with no `PRAGMA user_version` bump past 3. The
+  backup log counts their rows.
+  - A start with billing set gives every room that has none its creator person, so rooms from before billing can be
+    adopted by their creator's paid plan.
+  - `deploy-browser-remote.sh`'s automatic rollback to the previous v3 release opens the database without a restore;
+    that release ignores the three tables. Rooms it creates meanwhile get their creator person, and rows for rooms it
+    removes are swept, at the next start of a build with billing.
+- **Rollback and paid rooms:** the previous release, and this one with billing unset, know nothing of plans. They
+  remove a room once its activity is older than `MESHROOMS_ROOM_IDLE_DAYS`.
+  - The hourly sweep keeps the activity of rooms a paid plan keeps no more than a day old, so either one gives a paid
+    room at least that idle period minus a day.
+  - Before a rollback or a switch-off meant to last longer than that, raise `MESHROOMS_ROOM_IDLE_DAYS` in `browser.env`.
+  - The operator's room listing (`rooms.ts`) shows a kept room's real last use, not the moved-up activity, and "kept by
+    plan" where a removal date would be.
+- **Operator commands** (run like the others, below): `billing.ts owner <room-id>`,
+  `billing.ts transfer-owner <room-id> <account-id|none>` (the explicit ownership transfer; a host transfer never
+  moves ownership), and `billing.ts statement <account-id>`.
 
 ## State and recovery
 
@@ -396,40 +446,49 @@ References: [Bun installation](https://bun.sh/docs/installation),
 
 ## Private administration on the Tailnet
 
-`server/browser/admin-main.ts` is a separate service, bound only to `127.0.0.1:4330`.
-It is never mounted by the public coordinator and must never be added to the public
-Nginx configuration. Publish it with **Tailscale Serve**, not Funnel. Serve provides
-Tailnet-only HTTPS; the panel also requires a separate random admin credential.
-Tagged devices can use that credential without relying on user identity headers.
-Local services on the host are trusted; do not expose the loopback backend through
-another proxy. Tailscale ACLs should restrict the chosen HTTPS port to operators.
+Beta access (invitation codes, admitted people, room metadata) is managed in the BentoKit
+control plane's operator console. `server/browser/admin-main.ts` is the private API behind
+it: a separate service, bound only to `127.0.0.1:4330`, never mounted by the public
+coordinator, and never added to the public Nginx configuration. Publish it with
+**Tailscale Serve**, not Funnel, and let the Tailscale ACLs reach that HTTPS port only from
+the control plane's node. Local services on the host are trusted; don't expose the loopback
+backend through another proxy. It has no page and no sign-in of its own.
 
 Install `deploy/systemd/meshrooms-admin.service` as root after the release is on
-`/opt/meshrooms/current`. Make `/etc/meshrooms/admin.env` root:meshrooms mode 0640,
-with `MESHROOMS_BROWSER_DATA=/var/lib/meshrooms-browser`,
-`MESHROOMS_ADMIN_ORIGIN=https://<host>.<tailnet>.ts.net:8443`,
-`MESHROOMS_ADMIN_PORT=4330` and `MESHROOMS_ADMIN_PASSWORD_HASH=<sha256>`.
-Generate a fresh 32-byte random credential (`openssl rand -hex 32`) and store it in
-an operator password manager; hash its exact bytes with SHA-256 (no trailing newline).
-Only its hash belongs in the environment file. Do not log or commit the credential.
+`/opt/meshrooms/current`. Make `/etc/meshrooms/admin.env` root:meshrooms mode 0640, with:
+- `MESHROOMS_BROWSER_DATA=/var/lib/meshrooms-browser`;
+- `MESHROOMS_ADMIN_ORIGIN=https://<host>.<tailnet>.ts.net:8443`;
+- `MESHROOMS_ADMIN_PORT=4330`;
+- `MESHROOMS_ADMIN_API_TOKEN_SHA256`.
+
+The last one holds the SHA-256 (hex) of each token the control plane may use,
+comma-separated, at most two, so a token can be replaced without downtime. The service
+refuses to start without one, or with a value that isn't 64 hex characters. Generate each
+token as 32 random bytes on the control plane's side, and hash its exact bytes (no trailing
+newline). Only the hash belongs here. A `MESHROOMS_ADMIN_PASSWORD_HASH` left over from the
+retired panel is ignored and can be deleted.
+
+- **What a token reaches:** only `GET /api/state`, `POST /api/invites`,
+  `POST /api/invites/{id}/revoke` and `POST /api/people/revoke`. Everything else answers 404.
+- **What gets refused:** a request with an `Origin`, a `Sec-Fetch-*` header or a cookie,
+  since the control plane is a server and never sends them. Failed tokens are rate-limited.
+- **The audit log** records each change by invitation or person ID with `via: "api"` and the
+  operator named in `X-Operator`, which is a name only and grants nothing. Codes and tokens
+  never appear in it.
+- **Codes** appear only in the successful mint response, and later listings can't recover
+  them. Revoking an invite prevents future redemptions. Revoking a person removes beta
+  room-creation access from all their linked devices, while existing rooms stay until
+  they're closed or retired.
 
 After `systemctl daemon-reload` and `systemctl enable --now meshrooms-admin`, run
-`tailscale serve --bg --https=8443 http://127.0.0.1:4330` on the host. Inspect existing
-Serve configuration first so another service is not replaced. Verify `tailscale
-serve status --json` has no Funnel exposure, `ss -ltnp` shows the backend only on
-loopback, unauthenticated `/api/state` answers 401, and the public site does not
-expose the panel or its API. Test sign-in, mint, copy and revoke from an authorized
-Tailnet device. A credential rotation requires restarting the admin service; its
-in-memory sessions then expire. Deploys automatically restart `meshrooms-admin` when
-it is active (and rollback restarts it too), and its static UI assets are preloaded
-into memory at startup.
+`tailscale serve --bg --https=8443 http://127.0.0.1:4330` on the host. Inspect the existing
+Serve configuration first, so another service isn't replaced. Then verify:
+- `tailscale serve status --json` shows no Funnel exposure;
+- `ss -ltnp` shows the backend only on loopback;
+- a call without a token answers 401;
+- the public site doesn't expose the API.
 
-The panel shows invitation usage, admitted people (with per-person revocation across
-all linked devices), and room metadata. Codes appear only in the successful mint
-response; subsequent listings cannot recover them. Mint and revoke actions are logged
-by invitation or person ID, without codes or passwords. Revoking an invite prevents
-future redemptions; revoking a person removes beta room-creation access for all of
-their linked devices while leaving existing rooms until closed or retired. Sign-in is
-rate-limited, sessions last eight hours, and mutations require an exact Origin plus a
-constant-time checked per-session CSRF token. Cookies are Secure, HttpOnly and
-SameSite=Strict, and responses carry `Strict-Transport-Security`.
+Then check the console page from the control plane. A token rotation means adding the new
+hash, restarting the admin service, switching the control plane to the new token, and
+removing the old hash. Deploys automatically restart `meshrooms-admin` when it's active, and
+rollback restarts it too.

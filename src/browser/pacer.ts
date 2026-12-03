@@ -24,18 +24,25 @@ export const HANDLED_CORE_OUTER_KINDS = new Set<string>([
   'files', 'file-want', 'file-chunk', 'file-done', 'file-missing',
   'activity',
   SYNC_REQUEST,
-  'board', 'decisions', 'reactions', 'retractions',
+  'board', 'decisions', 'reactions', 'retractions', 'topic-curation',
   'history-have', 'history',
 ]);
 
 /**
  * True when an incoming packet's outer `kind` is a string this build does not handle (such as a future feature's
- * wire packet or a VFS packet when VFS is disabled), so callers drop it before `IncomingGate` and acknowledge its
- * relay cursor. Signed-body packets carry no outer `kind` and return false.
+ * wire packet, a VFS packet when VFS is disabled, or a canvas packet when canvas is disabled), so callers drop
+ * it before `IncomingGate` and acknowledge its relay cursor. Signed-body packets carry no outer `kind` and return false.
  */
-export function isUnknownOuterPacketKind(kind: unknown, vfsActive: boolean, isVfsKind: (k: unknown) => boolean): kind is string {
+export function isUnknownOuterPacketKind(
+  kind: unknown,
+  vfsActive: boolean,
+  isVfsKind: (k: unknown) => boolean,
+  canvasActive = false,
+  isCanvasKind?: (k: unknown) => boolean,
+): kind is string {
   if (typeof kind !== 'string') return false;
   if (isVfsKind(kind)) return !vfsActive;
+  if (isCanvasKind && isCanvasKind(kind)) return !canvasActive;
   return !HANDLED_CORE_OUTER_KINDS.has(kind);
 }
 /** A peer gets a full resend at most this often, however often it asks. */
@@ -105,6 +112,59 @@ export class IncomingGate {
 export const PRIMARY_CHANNEL_LABEL = 'meshrooms-browser-v1';
 /** Dedicated bulk file-transfer channel label; upgraded peers isolate file chunks here. */
 export const FILE_CHANNEL_LABEL = 'files';
+/** Pre-negotiated unordered, zero-retransmit Canvas live-lane channel (`02` §4.2). */
+export const CANVAS_LIVE_CHANNEL_LABEL = 'meshrooms-canvas-live-v1';
+export const CANVAS_LIVE_CHANNEL_ID = 1001;
+
+/** Canonical Canvas outer packet kinds (single source of truth shared by `peers.ts` and `canvas/wire.ts`, N3). */
+export const CANVAS_OPS_PACKET_KINDS = [
+  'canvas-record',
+  'canvas-have',
+  'canvas-ops',
+  'canvas-block-want',
+  'canvas-block-chunk',
+  'canvas-block-have',
+] as const;
+
+export const CANVAS_LIVE_PACKET_KINDS = [
+  'canvas-live-hello',
+  'canvas-capable',
+  'canvas-view',
+  'canvas-follow',
+  'canvas-hand',
+  'canvas-live',
+] as const;
+
+export const CANVAS_PACKET_KINDS = [
+  ...CANVAS_OPS_PACKET_KINDS,
+  ...CANVAS_LIVE_PACKET_KINDS,
+] as const;
+
+export type CanvasOpsPacketKind = (typeof CANVAS_OPS_PACKET_KINDS)[number];
+export type CanvasLivePacketKind = (typeof CANVAS_LIVE_PACKET_KINDS)[number];
+export type CanvasPacketKind = (typeof CANVAS_PACKET_KINDS)[number];
+
+const CANVAS_PACKET_KIND_SET = new Set<string>(CANVAS_PACKET_KINDS);
+const CANVAS_LIVE_PACKET_KIND_SET = new Set<string>(CANVAS_LIVE_PACKET_KINDS);
+
+export function isCanvasPacketKind(kind: unknown): kind is CanvasPacketKind {
+  return typeof kind === 'string' && CANVAS_PACKET_KIND_SET.has(kind);
+}
+
+/**
+ * Canvas packet kinds that MUST take the volatile relay path (`relaySeenVolatile`), skipping the
+ * persisted 256-per-sender replay store (`relay-seen:`) so live/sync traffic never evicts chat IDs (`02` §5.1).
+ */
+export function isCanvasVolatilePacketKind(kind: unknown): boolean {
+  if (typeof kind !== 'string') return false;
+  return (
+    CANVAS_LIVE_PACKET_KIND_SET.has(kind)
+    || kind === 'canvas-have'
+    || kind === 'canvas-block-want'
+    || kind === 'canvas-block-chunk'
+    || kind === 'canvas-block-have'
+  );
+}
 /** Initial handshake deadline before a peer that never reached healthy state is torn down. */
 export const CONNECT_TIMEOUT_MS = 20_000;
 /** Recovery grace once an established peer drops to disconnected, or ICE connects without an open channel (SYNC-5). */

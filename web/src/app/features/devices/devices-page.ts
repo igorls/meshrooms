@@ -1,6 +1,5 @@
 import { Component, OnInit, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import type { CodexDelivery } from '@domain/browser/agent-app-listing';
 import { errorCodeOf } from '@domain/browser/errors';
 import { LoadFailure } from '../../boot/load-failure';
 import { TabTitle } from '../../boot/tab-title';
@@ -14,39 +13,33 @@ import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
 import { Select } from '../../ui/select/select';
 import type { SelectOption } from '../../ui/select/select.model';
-import { StatusDot } from '../../ui/status-dot/status-dot';
-import { TimeAgo } from '../../ui/time-ago/time-ago';
-import { AgentAppCard } from './agent-app-card';
-import { DeliveryReview } from './delivery-review';
+import { Steps, type StepItem } from '../../ui/steps/steps';
 import { DeviceCard } from './device-card';
 import { DevicesCopy } from './devices-copy';
+import { DevicesMesh, type MeshConnection, type MeshMachine } from './devices-mesh';
 import {
   buildRoomsBySessionMap,
   type DeviceCardView,
   type EnrolDialogData,
   type HarnessId,
-  type HarnessSession,
   type MachineFilter,
   type SelectedSessionTarget,
   type SessionPaneContext,
-  type SessionRoomLink,
 } from './devices.model';
 import { EnrolDialog } from './enrol-dialog';
+import { MachineRow } from './machine-row';
 import { SessionPane } from './session-pane';
 
 const REMOTE_HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'hermes', 'agy'];
-const LOCAL_HARNESS_OPTIONS: readonly { readonly value: HarnessId; readonly label: string }[] = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'hermes', label: 'Hermes' },
-  { value: 'agy', label: 'Antigravity' },
-];
 
-interface LocalSessionRow {
-  readonly session: HarnessSession;
-  readonly activeAtMs: number | null;
-  readonly rooms: readonly SessionRoomLink[];
-}
+/**
+ * The page is one screen at a time, read from the address: the list of machines, one machine, or one of its sessions.
+ * A machine the address names but this browser has not linked falls back to the list.
+ */
+type DevicesView =
+  | { readonly level: 'list' }
+  | { readonly level: 'machine'; readonly card: DeviceCardView }
+  | { readonly level: 'session'; readonly card: DeviceCardView };
 
 function lookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -55,17 +48,16 @@ function lookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefined
 @Component({
   selector: 'mr-devices-page',
   imports: [
-    AgentAppCard,
     Button,
-    DeliveryReview,
     DeviceCard,
+    DevicesMesh,
     EmptyState,
     Icon,
+    MachineRow,
     Notice,
     Select,
     SessionPane,
-    StatusDot,
-    TimeAgo,
+    Steps,
   ],
   providers: [DevicesCopy],
   templateUrl: './devices-page.html',
@@ -85,7 +77,6 @@ export class DevicesPage implements OnInit {
   readonly machine = input<string | null>(null);
   readonly session = input<string | null>(null);
 
-  protected readonly isLocal = this.plane.isLocal;
   protected readonly t = this.devicesCopy.text;
   protected readonly common = this.devicesCopy.common;
 
@@ -95,11 +86,14 @@ export class DevicesPage implements OnInit {
   protected readonly sendingPrompt = signal(false);
   protected readonly cancellingTurnId = signal<string | null>(null);
   protected readonly pageError = signal<string | null>(null);
-
-  protected readonly localHarness = signal<HarnessId>('claude');
-  protected readonly localNotice = signal<string | null>(null);
-  protected readonly localProblem = signal<string | null>(null);
-  protected readonly localBusy = signal(false);
+  /** The machine under the pointer (or holding focus) in the list: its line in the mesh answers. */
+  protected readonly hoveredMachine = signal<string | null>(null);
+  /**
+   * The machine and the session last opened. Their rows hold the view transition's names, so a name travels from its
+   * row to the next screen's heading, and back to the same row on the way out.
+   */
+  protected readonly morphMachine = signal<string | null>(null);
+  protected readonly morphKey = signal<string | null>(null);
 
   private readonly probedMachines = new Set<string>();
   private readonly loadedTurnsKeys = new Set<string>();
@@ -111,13 +105,8 @@ export class DevicesPage implements OnInit {
   protected readonly offers = this.devicesStore.offers;
   protected readonly busy = this.devicesStore.busy;
 
-  protected readonly localAppsAvailable = computed(() => !!this.plane.agentApps);
-  protected readonly localAppsListing = this.localAgentsStore.apps;
-  protected readonly localHarnesses = this.localAgentsStore.harnesses;
-  protected readonly localAgents = this.localAgentsStore.agents;
-
   protected readonly roomsBySession = computed(() =>
-    buildRoomsBySessionMap(this.localAgents())
+    buildRoomsBySessionMap(this.localAgentsStore.agents())
   );
 
   protected readonly unlinkedOffers = computed(() => {
@@ -147,16 +136,32 @@ export class DevicesPage implements OnInit {
     }
   });
 
-  protected readonly connectionDotState = computed(() => {
-    if (!this.supported()) return 'offline' as const;
-    switch (this.connectionState()) {
-      case 'ready':
-        return 'online' as const;
-      case 'connecting':
-        return 'working' as const;
-      case 'closed':
-        return 'offline' as const;
+  protected readonly meshConnection = computed<MeshConnection>(() => {
+    if (!this.supported()) return 'closed';
+    return this.connectionState();
+  });
+
+  /** Machines with a remote turn still running, by device. */
+  private readonly workingMachines = computed(() => {
+    const working = new Set<string>();
+    for (const list of Object.values(this.devicesStore.turns())) {
+      for (const turn of list) {
+        if (turn.status === 'running') working.add(turn.machineDevice);
+      }
     }
+    return working;
+  });
+
+  protected readonly meshMachines = computed<readonly MeshMachine[]>(() => {
+    const selected = this.selectedTarget()?.machineDevice;
+    const working = this.workingMachines();
+    return this.allMachineCards().map(card => ({
+      id: card.record.device,
+      name: card.record.name || card.record.device,
+      online: card.online,
+      selected: card.record.device === selected,
+      working: working.has(card.record.device),
+    }));
   });
 
   protected readonly allMachineCards = computed<readonly DeviceCardView[]>(() => {
@@ -199,9 +204,16 @@ export class DevicesPage implements OnInit {
     this.devicesCopy.plural(this.t().machines.count, this.machines().length)
   );
 
-  protected readonly selectedSessionKey = computed(() => {
-    const target = this.selectedTarget();
-    return target ? `${target.machineDevice}:${target.harness}:${target.sessionId}` : null;
+  protected readonly view = computed<DevicesView>(() => {
+    const machineId = this.machine();
+    const card = machineId ? this.allMachineCards().find(c => c.record.device === machineId) : undefined;
+    if (!card) return { level: 'list' };
+    return this.session() ? { level: 'session', card } : { level: 'machine', card };
+  });
+
+  protected readonly firstRunSteps = computed<readonly StepItem[]>(() => {
+    const steps = this.t().machines.firstRun;
+    return [steps.open, steps.link, steps.compare].map(label => ({ status: 'todo', label }));
   });
 
   protected readonly sessionPaneContext = computed<SessionPaneContext | null>(() => {
@@ -214,10 +226,7 @@ export class DevicesPage implements OnInit {
     const listing = lookup(sessionsMap, `${target.machineDevice}:${target.harness}`);
     const session = listing?.sessions.find(s => s.id === target.sessionId);
     const harnessInfo = card.hello?.harnesses.find(h => h.harness === target.harness);
-    const harnessLabel =
-      harnessInfo?.label ??
-      LOCAL_HARNESS_OPTIONS.find(h => h.value === target.harness)?.label ??
-      target.harness;
+    const harnessLabel = harnessInfo?.label ?? target.harness;
 
     const turnKey = `${target.machineDevice}:${target.harness}:${target.sessionId}`;
     const turns = this.devicesStore.turns()[turnKey] ?? [];
@@ -240,54 +249,6 @@ export class DevicesPage implements OnInit {
     };
   });
 
-  protected readonly localHarnessOptions = computed<readonly SelectOption<HarnessId>[]>(() => {
-    const scanned = this.localHarnesses();
-    if (scanned.length > 0) {
-      return scanned
-        .filter(s => s.harness !== 'exec')
-        .map(s => ({ value: s.harness, label: s.label }));
-    }
-    return LOCAL_HARNESS_OPTIONS.map(h => ({ value: h.value, label: h.label }));
-  });
-
-  protected readonly localSessionListing = computed(
-    () => this.localAgentsStore.sessions()[this.localHarness()] ?? null
-  );
-
-  protected readonly localSessionRows = computed<readonly LocalSessionRow[]>(() => {
-    const listing = this.localSessionListing();
-    if (!listing) return [];
-    const harness = this.localHarness();
-    const roomMap = this.roomsBySession();
-    return listing.sessions.map(session => {
-      const parsedMs = session.lastActiveAt ? Date.parse(session.lastActiveAt) : Number.NaN;
-      return {
-        session,
-        activeAtMs: Number.isFinite(parsedMs) ? parsedMs : null,
-        rooms: roomMap.get(`${harness}:${session.id}`) ?? [],
-      };
-    });
-  });
-
-  protected readonly localStats = computed(() => {
-    const listing = this.localAppsListing();
-    const apps = listing?.apps ?? [];
-    const deliveries = listing?.deliveries ?? [];
-    const availableCount = apps.filter(a =>
-      a.id === 'codex' && a.codexDelivery === 'desktop'
-        ? !!a.desktop?.available
-        : !!a.scan?.detected && a.id !== 'exec'
-    ).length;
-    const enabledCount = apps.filter(a => a.enabled).length;
-    const uncertainCount = deliveries.filter(d => d.state === 'uncertain').length;
-    const stats = this.t().localMachine.stats;
-    return {
-      available: this.devicesCopy.plural(stats.available, availableCount),
-      enabled: this.devicesCopy.plural(stats.enabled, enabledCount),
-      deliveries: this.devicesCopy.plural(stats.deliveriesToReview, uncertainCount),
-    };
-  });
-
   constructor() {
     effect(() => {
       const title = this.t().page.title;
@@ -299,7 +260,12 @@ export class DevicesPage implements OnInit {
     effect(() => {
       const machineId = this.machine();
       const sessionId = this.session();
-      if (!machineId || !sessionId) return;
+      if (!machineId || !sessionId) {
+        untracked(() => {
+          this.selectedTarget.set(null);
+        });
+        return;
+      }
 
       const sessionsMap = this.devicesStore.sessions();
       const hellos = this.devicesStore.hellos();
@@ -370,9 +336,6 @@ export class DevicesPage implements OnInit {
     if (this.supported()) {
       void this.initControl();
     }
-    if (this.isLocal) {
-      void this.initLocal();
-    }
   }
 
   protected reloadPage(): void {
@@ -413,9 +376,6 @@ export class DevicesPage implements OnInit {
         }
       }
     }
-    if (this.isLocal) {
-      await this.initLocal();
-    }
   }
 
   protected async refreshMachineData(machineDevice: string): Promise<void> {
@@ -454,32 +414,36 @@ export class DevicesPage implements OnInit {
     }
   }
 
+  protected openMachine(machineDevice: string): void {
+    this.morphMachine.set(machineDevice);
+    this.go({ machine: machineDevice, session: null });
+  }
+
+  protected backToList(): void {
+    this.go({ machine: null, session: null });
+  }
+
+  protected backToMachine(): void {
+    this.go({ session: null });
+  }
+
   protected async onOpenSession(event: {
     readonly machineDevice: string;
     readonly harness: HarnessId;
     readonly sessionId: string;
   }): Promise<void> {
+    const turnKey = `${event.machineDevice}:${event.harness}:${event.sessionId}`;
+    this.morphMachine.set(event.machineDevice);
+    this.morphKey.set(turnKey);
     this.selectedTarget.set({
       kind: 'remote',
       machineDevice: event.machineDevice,
       harness: event.harness,
       sessionId: event.sessionId,
     });
-    const turnKey = `${event.machineDevice}:${event.harness}:${event.sessionId}`;
+    this.go({ machine: event.machineDevice, session: event.sessionId });
     this.loadedTurnsKeys.add(turnKey);
     await this.devicesStore.loadSessionTurns(event.machineDevice, event.harness, event.sessionId);
-
-    if (this.router && this.route) {
-      void this.router.navigate([], {
-        relativeTo: this.route,
-        queryParams: {
-          machine: event.machineDevice,
-          session: event.sessionId,
-        },
-        queryParamsHandling: 'merge',
-        replaceUrl: true,
-      });
-    }
   }
 
   protected async onRevokeMachine(deviceId: string): Promise<void> {
@@ -495,9 +459,7 @@ export class DevicesPage implements OnInit {
     });
     if (!ok) return;
     await this.devicesStore.removeMachine(deviceId);
-    if (this.selectedTarget()?.machineDevice === deviceId) {
-      this.selectedTarget.set(null);
-    }
+    if (this.machine() === deviceId) this.backToList();
   }
 
   protected async onSendPrompt(text: string): Promise<void> {
@@ -532,73 +494,14 @@ export class DevicesPage implements OnInit {
     }
   }
 
-  protected async onLocalHarnessChange(harness: HarnessId | null): Promise<void> {
-    if (!harness) return;
-    this.localHarness.set(harness);
-    await this.localAgentsStore.loadSessions(harness);
-  }
-
-  protected async refreshLocalApps(): Promise<void> {
-    this.localBusy.set(true);
-    this.localProblem.set(null);
-    try {
-      await Promise.all([
-        this.localAgentsStore.refresh(true),
-        this.localAgentsStore.refreshHarnesses(),
-        this.localAgentsStore.refreshApps(),
-        this.localAgentsStore.loadSessions(this.localHarness()),
-      ]);
-      const storeErr = this.localAgentsStore.error();
-      if (storeErr) {
-        this.localProblem.set(this.resolveError(storeErr, this.t().localMachine.appsUnavailable));
-      }
-    } finally {
-      this.localBusy.set(false);
-    }
-  }
-
-  protected async onConfigureApp(event: {
-    readonly id: HarnessId;
-    readonly enabled: boolean;
-    readonly codexDelivery?: CodexDelivery;
-  }): Promise<void> {
-    this.localBusy.set(true);
-    this.localNotice.set(null);
-    this.localProblem.set(null);
-    try {
-      await this.localAgentsStore.configureApp(event.id, {
-        enabled: event.enabled,
-        ...(event.codexDelivery !== undefined ? { codexDelivery: event.codexDelivery } : {}),
-      });
-      const storeErr = this.localAgentsStore.error();
-      if (storeErr) {
-        this.localProblem.set(this.resolveError(storeErr, this.t().localMachine.appsUnavailable));
-      } else {
-        this.localNotice.set(this.t().localMachine.savedNotice);
-      }
-    } finally {
-      this.localBusy.set(false);
-    }
-  }
-
-  protected async onResolveDelivery(event: {
-    readonly id: string;
-    readonly action: 'received' | 'retry';
-  }): Promise<void> {
-    this.localBusy.set(true);
-    this.localNotice.set(null);
-    this.localProblem.set(null);
-    try {
-      await this.localAgentsStore.resolveDelivery(event.id, event.action);
-      const storeErr = this.localAgentsStore.error();
-      if (storeErr) {
-        this.localProblem.set(this.resolveError(storeErr, this.t().localMachine.appsUnavailable));
-      } else {
-        this.localNotice.set(this.t().localMachine.deliveryResolvedNotice);
-      }
-    } finally {
-      this.localBusy.set(false);
-    }
+  /** Moves between the page's screens by the address, so Back and a shared link both land where they should. */
+  private go(queryParams: { readonly machine?: string | null; readonly session?: string | null }): void {
+    if (!this.router || !this.route) return;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams,
+      queryParamsHandling: 'merge',
+    });
   }
 
   private async initControl(): Promise<void> {
@@ -621,23 +524,6 @@ export class DevicesPage implements OnInit {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${location.host}/api/control/v1`;
     await this.devicesStore.connect(wsUrl, location.origin);
-  }
-
-  private async initLocal(): Promise<void> {
-    await Promise.all([
-      this.localAgentsStore.refresh(true),
-      this.localAgentsStore.refreshHarnesses(),
-      this.localAgentsStore.refreshApps(),
-    ]);
-    const storeErr = this.localAgentsStore.error();
-    if (storeErr) {
-      this.localProblem.set(this.resolveError(storeErr, this.t().localMachine.appsUnavailable));
-    }
-    const detected = this.localHarnesses().find(h => h.detected && h.harness !== 'exec');
-    if (detected) {
-      this.localHarness.set(detected.harness);
-    }
-    await this.localAgentsStore.loadSessions(this.localHarness());
   }
 
   private pickHarnessForMachine(

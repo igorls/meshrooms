@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 import { formatBytes, uploadName } from '@domain/browser/attachments-view';
 import type { DecisionDraft } from '@domain/browser/decisions';
+import type { Task } from '@domain/collab';
 import {
   IMAGE_TYPES,
   MAX_ATTACHMENT_BYTES,
@@ -50,6 +51,7 @@ import { ConnectionLine } from './connection-line';
 import { DecisionForm } from './decision-form';
 import { ReplyDraft } from './reply-draft';
 import { VisibilityNote } from './visibility-note';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export { ComposeMenu } from './compose-menu';
 export { ConnectionLine } from './connection-line';
@@ -91,6 +93,7 @@ interface DirectPick {
     VisibilityNote,
     ConnectionLine,
     TopicPicker,
+    Tooltip,
   ],
   templateUrl: './composer.html',
   styleUrl: './composer.css',
@@ -133,6 +136,7 @@ export class Composer {
   readonly connectionProblem = input<boolean>(false);
   readonly droppedFiles = input<{ readonly seq: number; readonly files: readonly File[] } | null>(null);
   readonly mentionRequest = input<{ readonly seq: number; readonly name: string } | null>(null);
+  readonly tasks = input<readonly Task[]>([]);
 
   readonly replyToId = model<string | null>(null);
   readonly sent = output();

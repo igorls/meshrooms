@@ -1,0 +1,129 @@
+import { TestBed } from '@angular/core/testing';
+import { provideTranslation } from '@angular-translation-service/core';
+import type { AttentionDigest } from '@domain/browser/attention';
+import { BOOT_NAMESPACES } from '../../../i18n/catalog.generated';
+import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
+import { loadCatalog } from '../../platform/i18n/catalog-loader';
+import { RoomsStore } from './rooms-store';
+
+const ROOM_A = '11111111-1111-4111-8111-111111111111';
+const ROOM_B = '22222222-2222-4222-8222-222222222222';
+const ROOM_C = '33333333-3333-4333-8333-333333333333';
+/** Seen marks are stored per room: the test that sets them has a room of its own each run. */
+const ROOM_SEEN = crypto.randomUUID();
+
+function createStubPlane(): DataPlane {
+  return {
+    isLocal: false,
+    label: 'Meshrooms',
+    start: async () => ({ deviceId: 'dev-1', recent: [], name: 'Ada' }),
+    health: async () => ({}),
+    roomInfo: async () => ({ title: 'Room' }),
+    roomOrigin: () => 'http://localhost',
+    open: async () => undefined,
+    close: async () => undefined,
+    leave: () => undefined,
+    forget: async () => [],
+    setView: () => undefined,
+    page: async () => ({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
+    command: async () => ({}),
+    session: async () => undefined as never,
+    avatars: { acquire: () => '', release: () => undefined },
+    livePort: async () => new MessageChannel().port1,
+    setVisibility: () => undefined,
+    events: () => () => undefined,
+  };
+}
+
+const providers = () => [
+  provideTranslation({
+    defaultLang: 'en',
+    supportedLangs: ['en'],
+    coreNamespaces: [...BOOT_NAMESPACES],
+    loader: loadCatalog,
+    detectLanguage: false,
+  }),
+  { provide: DATA_PLANE, useValue: createStubPlane() },
+];
+
+describe('RoomsStore: what needs the person in rooms they are not in', () => {
+  const now = Date.now();
+  const digest: AttentionDigest = {
+    memberId: 'me',
+    items: [
+      {
+        kind: 'message',
+        id: 'm-1',
+        memberId: 'sam',
+        name: 'Sam',
+        how: 'mention',
+        at: now - 60_000,
+      },
+      {
+        kind: 'message',
+        id: 'm-old',
+        memberId: 'sam',
+        name: 'Sam',
+        how: 'reply',
+        at: now - 25 * 60 * 60_000,
+      },
+      {
+        kind: 'task',
+        id: 't-1',
+        title: 'Notes',
+        mark: 'task:t-1@2',
+        memberId: 'sam',
+        name: 'Sam',
+        at: now - 60_000,
+      },
+    ],
+  };
+  let store: RoomsStore;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: providers() });
+    store = TestBed.inject(RoomsStore);
+  });
+
+  it("a room's badge takes its digest's number, inside the windows; rooms without a digest keep their count", () => {
+    store.applyCounts({
+      [ROOM_A]: { unread: 9, mentions: 4 },
+      [ROOM_B]: { unread: 3, mentions: 1 },
+    });
+    expect(store.counts()).toEqual({
+      [ROOM_A]: { unread: 9, mentions: 4 },
+      [ROOM_B]: { unread: 3, mentions: 1 },
+    });
+
+    store.applyEvents([{ t: 'digests', digests: { [ROOM_A]: digest, [ROOM_C]: digest } }]);
+    expect(
+      store
+        .needs()
+        [ROOM_A].map((i) => (i.kind === 'task' ? i.id : i.kind === 'message' ? i.id : i.key)),
+    ).toEqual(['m-1', 't-1']);
+    expect(store.counts()).toEqual({
+      [ROOM_A]: { unread: 9, mentions: 2 },
+      [ROOM_B]: { unread: 3, mentions: 1 },
+      // Something needs the person in a room with nothing unread: it still has a badge to group by.
+      [ROOM_C]: { unread: 0, mentions: 2 },
+    });
+    expect(store.otherMentions()).toBe(5);
+  });
+
+  it('marking seen takes a thing off every surface at once, and survives a new store', () => {
+    store.applyCounts({ [ROOM_SEEN]: { unread: 9, mentions: 4 } });
+    store.applyDigests({ [ROOM_SEEN]: digest });
+    store.markSeen(ROOM_SEEN, ['message:m-1']);
+    expect(store.counts()[ROOM_SEEN].mentions).toBe(1);
+    store.markSeen(ROOM_SEEN, []);
+    store.markSeen(ROOM_SEEN, ['task:t-1@2']);
+    expect(store.counts()[ROOM_SEEN]).toEqual({ unread: 9, mentions: 0 });
+    expect(store.needs()[ROOM_SEEN]).toEqual([]);
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: providers() });
+    const again = TestBed.inject(RoomsStore);
+    again.applyDigests({ [ROOM_SEEN]: digest });
+    expect(again.needs()[ROOM_SEEN]).toEqual([]);
+  });
+});

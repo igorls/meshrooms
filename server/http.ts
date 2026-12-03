@@ -4,6 +4,7 @@ import { LocalNode, NodeError, type Principal } from './node';
 import { NodeAccess } from './access';
 import type { StartupManager } from './startup';
 import type { PeerBridge } from './peer-bridge';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../src/browser/artifact-frame';
 import { MAX_ATTACHMENT_BYTES } from './attachments';
 
 type HttpOptions = { node: LocalNode; origins: string[]; distDir: string; dataDir: string; access: NodeAccess;
@@ -184,6 +185,9 @@ export function createHandler({ node, origins, distDir, dataDir, access, startup
         throw new NodeError(404, 'Unknown local endpoint.');
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') throw new NodeError(405, 'Use GET for the web UI.');
+      if (url.pathname === ARTIFACT_FRAME_PATH) {
+        return new Response(request.method === 'HEAD' ? null : ARTIFACT_FRAME_HTML, { headers: ARTIFACT_FRAME_HEADERS });
+      }
       let filePath: string;
       if (url.pathname === '/' || url.pathname === '/prototype/room') filePath = resolve(distDir, 'index.html');
       else if (url.pathname.startsWith('/assets/')) {
@@ -197,7 +201,7 @@ export function createHandler({ node, origins, distDir, dataDir, access, startup
       if (relativeReal.startsWith('..') || isAbsolute(relativeReal)) throw new NodeError(404, 'Asset not found.');
       return new Response(request.method === 'HEAD' ? null : file, { headers: {
         'Content-Type': file.type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'",
       } });
     } catch (error) {
       if (error instanceof NodeError) return json({ message: error.message }, error.status);

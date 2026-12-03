@@ -17,6 +17,7 @@ import { TopicStore } from '../../../state/room/topic-store';
 import { Icon } from '../../../ui/icon/icon';
 import { Popover } from '../../../ui/popover/popover';
 import { topicLabel, topicSegments } from './topic-path';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 interface PickerOption {
   readonly id: string;
@@ -35,7 +36,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'mr-topic-picker',
-  imports: [CdkOverlayOrigin, Popover, Icon],
+  imports: [CdkOverlayOrigin, Popover, Icon, Tooltip],
   templateUrl: './topic-picker.html',
   styleUrl: './topic-picker.css',
 })

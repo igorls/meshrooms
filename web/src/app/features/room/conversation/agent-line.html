@@ -6,6 +6,24 @@
       <span class="mr-agent-line__for mr-muted"><bdi>{{ forOperator() }}</bdi></span>
     }
     <span class="mr-agent-line__snippet" dir="auto">{{ snippet() }}</span>
+    @if (shownTopic(); as tag) {
+      <mr-topic-badge class="mr-agent-line__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
+    }
+    @if (canUndoTopic()) {
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        class="mr-agent-line__topic-undo"
+        [disabled]="busy() || undoPending()"
+        [attr.title]="undoTopicTitle()"
+        [attr.aria-label]="undoTopicAria()"
+        (click)="onUndoTopic()"
+      >
+        {{ text().rows.topicUndo }}
+      </button>
+    }
   </p>
   <time mrTimeAgo [at]="row().at" format="clock" class="mr-agent-line__time mr-muted mr-tabular"></time>
   <button

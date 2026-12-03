@@ -35,6 +35,11 @@ export class ShellPage {
     return this.roomNav().getByRole('link', { name: /^(Devices|Dispositivos)$/ });
   }
 
+  /** The desktop app's entry in the same place: this computer's agent apps. */
+  agentAppsLink(): Locator {
+    return this.roomNav().getByRole('link', { name: /^(Agent apps|Aplicativos de agente)$/ });
+  }
+
   mobileDevicesLink(): Locator {
     return this.mobileRoomsBar().getByRole('link', { name: /^(Devices|Dispositivos)$/ });
   }
@@ -52,8 +57,13 @@ export class ShellPage {
     return this.page.locator('mr-self-card');
   }
 
+  /** Settings, at the foot of the rail: on the self card, or on their own before there is one. */
   preferencesButton(): Locator {
-    return this.selfCard().locator('button[aria-haspopup="dialog"]').last();
+    return this.rail().locator('[data-settings]');
+  }
+
+  settingsDialog(): Locator {
+    return this.page.locator('mr-settings-dialog');
   }
 
   localeCombobox(): Locator {

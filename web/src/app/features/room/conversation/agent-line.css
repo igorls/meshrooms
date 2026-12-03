@@ -47,6 +47,16 @@
   color: var(--color-text-muted);
 }
 
+.mr-agent-line__topic,
+.mr-agent-line__topic-undo {
+  flex-shrink: 0;
+}
+
+.mr-agent-line__topic-undo {
+  font-size: var(--text-micro);
+  color: var(--color-text-muted);
+}
+
 .mr-agent-line__time {
   font-size: var(--text-meta);
 }

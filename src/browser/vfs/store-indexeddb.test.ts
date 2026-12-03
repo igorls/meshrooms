@@ -722,6 +722,22 @@ describe('IndexedDbVfsStore dedicated resilience, fencing, corruption & private 
     }
   });
 
+  test('openBrowserVfsStore opens without waiting for a persist() answer that needs the person (Firefox prompts)', async () => {
+    const fakeIdb = new FakeIDBFactory();
+    const result = await openBrowserVfsStore({
+      idb: fakeIdb.asFactory(),
+      keyRange: fakeKeyRange,
+      storageManager: { persist: () => new Promise<boolean>(() => {}) },
+    });
+
+    expect(result.persistent).toBe(true);
+    if (result.persistent) {
+      expect(result.persistedGrant).toBeUndefined();
+      expect(result.store).toBeInstanceOf(IndexedDbVfsStore);
+      await result.store.close();
+    }
+  });
+
   test('openBrowserVfsStore falls back explicitly to MemoryVfsStore on Safari Private SecurityError / InvalidStateError / unavailable IDB', async () => {
     // 1. Safari Private Browsing SecurityError
     const secIdb = new FakeIDBFactory();

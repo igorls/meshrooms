@@ -1,73 +1,337 @@
 :host {
-  display: block;
+  display: grid;
+  min-block-size: 0;
+  max-block-size: inherit;
 }
 
-.mr-session-pane__title {
-  font-size: var(--text-title);
+/* The session a machine row opened: who it is, what was said to it, and where you say the next thing. */
+.mr-session {
+  display: flex;
+  flex-direction: column;
+  max-block-size: inherit;
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+}
+
+.mr-session__head {
+  display: grid;
+  gap: var(--space-4);
+  padding-block: var(--space-6) var(--space-5);
+  padding-inline: var(--space-7);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.mr-session__title {
+  font-size: var(--text-heading);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  /* Where the session row's title lands. */
+  view-transition-name: mr-device-session;
+}
+
+
+
+.mr-session__facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-6);
+}
+
+.mr-session__facts > div {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.mr-session__fact-wide {
+  grid-column: 1 / -1;
+}
+
+.mr-session__facts dt {
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+}
+
+.mr-session__facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-size: var(--text-label);
+  font-weight: 650;
+}
+
+.mr-session__notice {
+  margin-block-start: var(--space-5);
+  margin-inline: var(--space-7);
+}
+
+.mr-session__history {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.mr-session__history-title {
+  padding-block: var(--space-5) var(--space-2);
+  padding-inline: var(--space-7);
+  color: var(--color-text-subtle);
+  font-size: var(--text-meta);
   font-weight: 700;
 }
 
-.mr-session-pane__turns {
+.mr-session__thread {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  max-block-size: 360px;
+  flex: 1 1 auto;
+  gap: var(--space-7);
+  min-block-size: 96px;
+  padding-block: var(--space-3) var(--space-6);
+  padding-inline: var(--space-7);
+  scrollbar-color: var(--color-scrollbar-thumb) transparent;
+  scrollbar-width: thin;
 }
 
-.mr-session-pane__turn {
+.mr-session__quiet {
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+/* One turn: what you sent, on your side; what came back, on the machine's. */
+.mr-session__turn {
+  display: grid;
+  gap: var(--space-2);
+  animation: mr-session-arrive var(--dur-arrival) var(--ease-arrive) backwards;
+}
+
+.mr-session__prompt {
+  justify-self: end;
+  max-inline-size: 88%;
   padding-block: var(--space-3);
-  padding-inline: var(--space-4);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-}
-
-.mr-session-pane__prompt {
-  font-weight: 600;
+  padding-inline: var(--space-5);
+  border-radius: var(--radius-surface);
+  border-end-end-radius: var(--radius-label);
+  background: var(--color-accent-tint);
+  color: var(--color-text);
+  font-size: var(--text-ui);
+  font-weight: 550;
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.mr-session-pane__reply {
-  padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--color-border);
+.mr-session__turn-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-meta);
 }
 
-.mr-session-pane__reply-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.mr-session__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 700;
 }
 
-.mr-session-pane__textarea {
-  resize: vertical;
-  min-block-size: 84px;
+.mr-session__status.is-running {
+  gap: var(--space-2);
+  color: var(--color-working-ink);
 }
 
-.mr-session-pane__composer-actions {
+.mr-session__status.is-done {
+  color: var(--color-success-text);
+}
+
+.mr-session__status.is-failed {
+  color: var(--color-error-text);
+}
+
+.mr-session__status.is-truncated {
+  padding-inline: var(--space-3);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+}
+
+/* The machine is working: three beats, in the working amber. */
+.mr-session__dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.mr-session__dots i {
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: var(--radius-round);
+  background: var(--color-working);
+  animation: mr-session-beat calc(var(--dur-highlight) / 2) ease-in-out calc(var(--k, 0) * 160ms) infinite;
+}
+
+.mr-session__dots i:nth-child(2) {
+  --k: 1;
+}
+
+.mr-session__dots i:nth-child(3) {
+  --k: 2;
+}
+
+.mr-session__working {
   display: flex;
   justify-content: flex-end;
 }
 
-.mr-pill--running {
-  background: var(--color-working-soft);
-  color: var(--color-working-ink);
-  border-color: var(--color-warn-border);
+.mr-session__reply,
+.mr-session__failure {
+  justify-self: start;
+  max-inline-size: 92%;
+  margin-block-start: var(--space-2);
+  animation: mr-session-answer var(--dur-arrival) var(--ease-arrive) backwards;
 }
 
-.mr-pill--done {
-  background: var(--color-success-bg);
-  color: var(--color-success-text);
-  border-color: var(--color-agent-line);
+.mr-session__reply {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-3) var(--space-4);
+  padding-inline: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  border-end-start-radius: var(--radius-label);
+  background: var(--color-surface-2);
 }
 
-.mr-pill--failed {
-  background: var(--color-error-bg);
-  color: var(--color-error-text);
-  border-color: var(--color-error-text);
+.mr-session__reply-label {
+  color: var(--color-text-subtle);
+  font-size: var(--text-meta);
+  font-weight: 700;
 }
 
-.mr-pill--warn {
-  background: var(--color-warn-bg);
-  color: var(--color-warn-text);
-  border-color: var(--color-warn-border);
+.mr-session__reply-text {
+  font-size: var(--text-ui);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mr-session__composer {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-5) var(--space-6);
+  padding-inline: var(--space-7);
+  border-block-start: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+}
+
+.mr-session__textarea {
+  resize: vertical;
+  min-block-size: 84px;
+  max-block-size: 32dvh;
+  line-height: 1.5;
+  caret-color: var(--color-accent);
+}
+
+.mr-session__composer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Nothing open yet: an empty seat, the way the mesh draws one. */
+.mr-session__blank {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-9);
+  padding-inline: var(--space-8);
+  background: radial-gradient(circle at 1px 1px, var(--color-tint-hover) 1px, transparent 1.6px) 0 0 / 16px 16px;
+  text-align: center;
+}
+
+.mr-session__blank-seat {
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-block-end: var(--space-3);
+  border: 1.5px dashed var(--color-border-field);
+  border-radius: var(--radius-avatar-lg);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+}
+
+.mr-session__blank-title {
+  font-size: var(--text-title);
+  font-weight: 700;
+}
+
+.mr-session__blank-body {
+  max-inline-size: 36ch;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+@keyframes mr-session-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(var(--shift-2));
+  }
+}
+
+@keyframes mr-session-answer {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(var(--shift-1)) scale(0.98);
+  }
+}
+
+@keyframes mr-session-beat {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-session__thread {
+    max-block-size: 56dvh;
+  }
+
+  .mr-session__head,
+  .mr-session__thread,
+  .mr-session__composer,
+  .mr-session__history-title {
+    padding-inline: var(--space-6);
+  }
+
+  .mr-session__notice {
+    margin-inline: var(--space-6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-session__turn,
+  .mr-session__reply,
+  .mr-session__failure,
+  .mr-session__dots i {
+    animation: none;
+  }
 }

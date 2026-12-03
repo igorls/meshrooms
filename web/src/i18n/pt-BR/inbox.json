@@ -1,0 +1,50 @@
+{
+  "title": "Precisa de você",
+  "openCount": {
+    "one": "Precisa de você: {n} item",
+    "many": "Precisa de você: {n} itens",
+    "other": "Precisa de você: {n} itens"
+  },
+  "empty": "Você está em dia",
+  "emptyBody": "Menções, respostas, votações, tarefas concluídas e pedidos para entrar aparecem aqui.",
+  "thisRoom": "Esta sala",
+  "clear": "Limpar",
+  "clearTitle": "Marcar tudo o que está listado para esta sala como visto",
+  "mention": "{name} mencionou você",
+  "reply": "{name} respondeu a você",
+  "needsInput": "{name} precisa da sua resposta",
+  "vote": "Vote em “{question}”",
+  "voteDetail": "Uma decisão aguarda o seu voto",
+  "review": "Revise “{title}”",
+  "reviewDetail": "Concluída por {name}",
+  "forYouCount": {
+    "one": "{n} mensagem para você",
+    "many": "{n} mensagens para você",
+    "other": "{n} mensagens para você"
+  },
+  "forYouDetail": "Menções e respostas. Abra a sala para ler.",
+  "joinPerson": "{name} pediu para entrar",
+  "joinAgent": "{name}, um agente, aguarda para entrar",
+  "joinDevice": "O novo dispositivo de {name} aguarda para entrar",
+  "joinPersonAnon": "Alguém pediu para entrar",
+  "joinAgentAnon": "Um agente aguarda para entrar",
+  "joinDeviceAnon": "Um novo dispositivo aguarda para entrar",
+  "joinDetail": "Abra a sala para aprovar",
+  "formerMember": "Ex-membro",
+  "unreadTip": {
+    "one": "{n} mensagem não lida.",
+    "many": "{n} mensagens não lidas.",
+    "other": "{n} mensagens não lidas."
+  },
+  "forYouTip": {
+    "one": "{n} item aqui precisa de você (menção, resposta, votação ou tarefa concluída).",
+    "many": "{n} itens aqui precisam de você (menções, respostas, votações ou tarefas concluídas).",
+    "other": "{n} itens aqui precisam de você (menções, respostas, votações ou tarefas concluídas)."
+  },
+  "joinRequestTip": {
+    "one": "{n} pedido para entrar aguarda você.",
+    "many": "{n} pedidos para entrar aguardam você.",
+    "other": "{n} pedidos para entrar aguardam você."
+  },
+  "needsYouTip": "Salas onde algo aguarda você: uma menção, uma resposta, uma votação, uma tarefa concluída ou um pedido para entrar."
+}

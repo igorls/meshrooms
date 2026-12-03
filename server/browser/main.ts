@@ -9,6 +9,8 @@ import { acquireInstance } from '../instance';
 import { WakeConnector } from './wake-connector';
 import { RELAY_STATE_MAX_BODY_BYTES, RelayService } from './relay';
 import { ControlService } from './control';
+import { AccountService } from './account';
+import { BillingService, REFRESH_INTERVAL_MS } from './billing';
 import { serviceWebsocket, type ServiceSocketData } from './sockets';
 
 const config = browserConfig();
@@ -50,6 +52,13 @@ if (config.relayEnabled) {
   });
   control = new ControlService({ lobby, log: line => console.log(line) });
 }
+const logEvent = (event: Record<string, string | number | undefined>) => console.log(JSON.stringify({ time: new Date().toISOString(), ...event }));
+// Paid plans need sign-in (config.ts refuses one without the other). Room ownership and statements live in the
+// admission database too. Their limits are enforced only with MESHROOMS_BILLING_ENFORCE=1.
+const billing = config.billing && config.account ? new BillingService(admissionPath(config.dataDir), config.billing, config.account, { log: logEvent }) : undefined;
+// Sign-in keeps its links in the admission database, so its backups carry them.
+const account = config.account ? new AccountService(admissionPath(config.dataDir), config.account, { log: logEvent, billing }) : undefined;
+if (billing) lobby.useBilling(billing);
 const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve(process.env.MESHROOMS_BROWSER_DIST_DIR || 'dist'), {
   trustLoopbackProxy: config.trustLoopbackProxy,
   apiLimit: config.apiLimit,
@@ -57,6 +66,8 @@ const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve
   backupFresh: config.backupMaxAgeHours ? backupFreshness(config.dataDir, config.backupMaxAgeHours) : undefined,
   relay,
   control,
+  account,
+  billing,
 });
 /** Idle rooms are removed at start and then hourly. */
 const sweep = () => {
@@ -65,6 +76,12 @@ const sweep = () => {
 };
 sweep();
 const sweeping = setInterval(sweep, 3_600_000);
+/** Statements are refetched at their `refresh_after`, for the accounts that own rooms. */
+const refreshStatements = () => {
+  billing?.refreshDue().catch(error => logEvent({ event: 'error', status: 500, route: 'billing-refresh', message: (error as Error).message }));
+};
+refreshStatements();
+const refreshing = billing ? setInterval(refreshStatements, REFRESH_INTERVAL_MS) : undefined;
 const serve = {
   hostname: '127.0.0.1',
   port: config.port,
@@ -78,12 +95,15 @@ const serve = {
 const server = relay
   ? Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: RELAY_STATE_MAX_BODY_BYTES, websocket: serviceWebsocket(relay, control) })
   : Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: 24_000, websocket: { message() {} } });
-console.log(`Browser rooms: ${config.origin}/rooms (listening on loopback port ${server.port}; relay ${config.relayEnabled ? config.relayUrl : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days)`);
+console.log(`Browser rooms: ${config.origin}/rooms (listening on loopback port ${server.port}; relay ${config.relayEnabled ? config.relayUrl : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     clearInterval(sweeping);
+    if (refreshing) clearInterval(refreshing);
     server.stop(true);
     control?.close();
+    account?.close();
+    billing?.close();
     relay?.close();
     wakeConnector?.close();
     lobby.close();

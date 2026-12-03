@@ -1,5 +1,7 @@
 import { dataDirectory } from './store';
 import { AGENTS_PER_OPERATOR } from './lobby';
+import { accountConfig } from './account';
+import { billingConfig } from './billing';
 
 type Env = Record<string, string | undefined>;
 const urls = (value?: string) => value?.split(',').map(s => s.trim()).filter(Boolean);
@@ -39,9 +41,14 @@ export function browserConfig(env: Env = process.env) {
   if (invites !== 'required' && invites !== 'off') throw new Error('MESHROOMS_INVITES must be "required" or "off".');
   const relayUrl = env.MESHROOMS_RELAY_URL?.trim() || `${origin.replace(/^http/, 'ws')}/api/relay/v1`;
   const parsedRelay = new URL(relayUrl);
-  const wss = parsedRelay.protocol === 'wss:';
-  if (!wss && !(parsedRelay.protocol === 'ws:' && ['127.0.0.1', 'localhost'].includes(parsedRelay.hostname))) {
-    throw new Error('MESHROOMS_RELAY_URL must use wss://, or ws:// on loopback for local development.');
+  const expectedWs = https ? 'wss:' : 'ws:';
+  if (parsedRelay.protocol !== expectedWs || (!https && !['127.0.0.1', 'localhost'].includes(parsedRelay.hostname))) {
+    throw new Error('MESHROOMS_RELAY_URL must use wss:// for HTTPS origins, or ws:// on loopback for local development.');
+  }
+  const serviceOrigins = [origin, ...aliases];
+  const relayHttpOrigin = `${url.protocol}//${parsedRelay.host}`;
+  if (!serviceOrigins.includes(relayHttpOrigin)) {
+    throw new Error('MESHROOMS_RELAY_URL must match MESHROOMS_BROWSER_ORIGIN or one of MESHROOMS_BROWSER_ALIASES (clients pin relayUrl to the room service origin).');
   }
   // The E2E relay ships dark: nothing is advertised, accepted or stored for it until an operator opts in.
   const relayFlag = env.MESHROOMS_RELAY_ENABLED?.trim();
@@ -50,6 +57,7 @@ export function browserConfig(env: Env = process.env) {
   if (relayEnabled && (!env.MESHROOMS_RELAY_SECRET || env.MESHROOMS_RELAY_SECRET.length < RELAY_SECRET_MIN_LENGTH)) {
     throw new Error(`MESHROOMS_RELAY_SECRET (at least ${RELAY_SECRET_MIN_LENGTH} characters) is required when MESHROOMS_RELAY_ENABLED=1; it encrypts stored wake registrations and must stay the same across restarts.`);
   }
+  const account = accountConfig(env);
   const wakeAllowlist = urls(env.MESHROOMS_WAKE_ALLOWLIST)?.map(entry => {
     const clean = entry.replace(/\.+$/, '').toLowerCase();
     if (!clean || clean === '*' || clean.includes('*') || clean.includes('/') || clean.includes(':')) {
@@ -71,6 +79,10 @@ export function browserConfig(env: Env = process.env) {
     wakeAllowlist,
     revision: env.MESHROOMS_REVISION,
     // When set (production: 26), health reports whether the last verified admission backup is recent enough.
+    // Signing in with the BentoKit Account (account.ts): on when MESHROOMS_ACCOUNT_ISSUER names the identity service.
+    account,
+    // Paid plans (billing.ts): on when MESHROOMS_BILLING_ISSUER names the billing service; enforced only with MESHROOMS_BILLING_ENFORCE=1.
+    billing: billingConfig(env, account),
     backupMaxAgeHours: env.MESHROOMS_BACKUP_MAX_AGE_HOURS ? positive(env, 'MESHROOMS_BACKUP_MAX_AGE_HOURS', 26, false) : undefined,
   };
 }

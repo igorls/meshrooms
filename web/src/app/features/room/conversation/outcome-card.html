@@ -43,7 +43,10 @@
       [blocks]="shownBlocks()"
       [participants]="participants()"
       [viewerId]="viewerId()"
+      [tasks]="tasks()"
+      [taskStatusLabels]="text().rows.taskStatusLabels"
       [highlightQuery]="highlightQuery()"
+      (openTask)="openTask.emit($event)"
     ></div>
   }
 

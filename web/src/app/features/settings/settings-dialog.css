@@ -1,0 +1,54 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  max-block-size: inherit;
+}
+
+.mr-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+  line-height: 1.6;
+}
+
+/* Language and appearance side by side, each as wide as the other. */
+.mr-settings__look {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.mr-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-7);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-settings__heading {
+  font-size: var(--text-label);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.mr-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  margin-block-start: var(--space-2);
+}
+
+@media (max-width: 360px) {
+  .mr-settings__look {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The desktop app is for a computer. */
+@media (pointer: coarse) {
+  .mr-settings__desktop {
+    display: none;
+  }
+}

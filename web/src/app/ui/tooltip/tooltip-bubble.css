@@ -1,0 +1,115 @@
+:host {
+  display: block;
+}
+
+.mr-tooltip {
+  --tip-shift-x: 0px;
+  --tip-shift-y: 0px;
+
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  inline-size: max-content;
+  max-inline-size: min(var(--tooltip-max-inline), 100vw - var(--space-6));
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border: 1px solid var(--color-tooltip-border);
+  border-radius: var(--radius-control);
+  background: var(--color-tooltip);
+  color: var(--color-tooltip-text);
+  box-shadow: var(--shadow-float);
+  font-family: var(--font-ui);
+  font-size: var(--text-meta);
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0;
+  text-align: start;
+  text-transform: none;
+  animation: mr-tooltip-in var(--dur-feedback) var(--ease-out) both;
+}
+
+/* It arrives from the side of its trigger: a tooltip above rises into place, one at the end slides out to it. */
+.mr-tooltip[data-side='top'] {
+  --tip-shift-y: var(--tooltip-shift);
+}
+
+.mr-tooltip[data-side='bottom'] {
+  --tip-shift-y: calc(var(--tooltip-shift) * -1);
+}
+
+.mr-tooltip[data-side='start'] {
+  --tip-shift-x: var(--tooltip-shift);
+}
+
+.mr-tooltip[data-side='end'] {
+  --tip-shift-x: calc(var(--tooltip-shift) * -1);
+}
+
+:host-context([dir='rtl']) .mr-tooltip[data-side='start'] {
+  --tip-shift-x: calc(var(--tooltip-shift) * -1);
+}
+
+:host-context([dir='rtl']) .mr-tooltip[data-side='end'] {
+  --tip-shift-x: var(--tooltip-shift);
+}
+
+.mr-tooltip.is-warm {
+  animation: none;
+}
+
+.mr-tooltip.is-leaving {
+  animation: mr-tooltip-out var(--dur-feedback) var(--ease-exit) both;
+}
+
+.mr-tooltip__text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  white-space: pre-line;
+}
+
+.mr-tooltip__keys {
+  flex-shrink: 0;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-tooltip-border);
+  border-radius: var(--radius-label);
+  color: var(--color-tooltip-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+@keyframes mr-tooltip-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--tip-shift-x), var(--tip-shift-y));
+  }
+}
+
+@keyframes mr-tooltip-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* With reduced motion a tooltip only fades. */
+@media (prefers-reduced-motion: reduce) {
+  .mr-tooltip {
+    --tooltip-shift: 0px;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-tooltip {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .mr-tooltip__keys {
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+}

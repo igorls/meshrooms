@@ -11,7 +11,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { cleanDisplayName, foldDisplayName, type BrowserMember } from '@domain/browser/protocol';
+import { cleanDisplayName, confusableSkeleton, foldDisplayName, isReservedDisplayName, type BrowserMember } from '@domain/browser/protocol';
 import { MAX_AGENT_NAME } from '@domain/browser/rename-state';
 import { Button } from '../../../ui/button/button';
 import { PaneCopy } from '../side-pane/shared/shared';
@@ -134,11 +134,14 @@ export class AgentRename {
       return this.paneCopy.format(r.errorTooLong, { max: MAX_AGENT_NAME });
     }
     const folded = foldDisplayName(cleaned);
-    if (folded === 'agents') return r.errorReserved;
+    const skeleton = confusableSkeleton(cleaned);
+    if (folded === 'agents' || skeleton === 'agents') return r.errorReserved;
+    if (isReservedDisplayName(cleaned)) return r.errorReservedName;
     if (cleaned === this.member().name) return r.errorUnchanged;
+    const collides = (other: string) => foldDisplayName(other) === folded || confusableSkeleton(other) === skeleton;
     const taken =
-      this.members().some(m => m.id !== this.member().id && foldDisplayName(m.name) === folded) ||
-      this.reserved().some(name => foldDisplayName(name) === folded);
+      this.members().some(m => m.id !== this.member().id && collides(m.name)) ||
+      this.reserved().some(collides);
     if (taken) return r.errorTaken;
     return null;
   }

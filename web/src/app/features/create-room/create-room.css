@@ -26,3 +26,126 @@
     flex: 1 1 0;
   }
 }
+
+/* Before there is a room: one question at a time. The row of steps is the rooms page's, in its masthead. */
+.mr-flow {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+
+.mr-flow__ask {
+  color: var(--color-text);
+  font-size: var(--text-heading);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.mr-flow__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-self: stretch;
+  gap: var(--space-3);
+  margin-block-start: var(--space-2);
+}
+
+.mr-flow__input {
+  flex: 1 1 220px;
+  inline-size: auto;
+  min-inline-size: 0;
+}
+
+.mr-flow__next {
+  flex: 0 0 auto;
+}
+
+/* What is wrong with the answer takes a line of its own under the field. */
+.mr-flow__field-error {
+  display: grid;
+  gap: var(--space-1);
+  flex: 0 0 100%;
+  order: 1;
+}
+
+.mr-flow__error {
+  color: var(--color-error-text);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.mr-flow__hint {
+  max-inline-size: 60ch;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.mr-flow__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  justify-self: stretch;
+  gap: var(--space-1) var(--space-6);
+  margin-block-start: var(--space-2);
+  font-size: var(--text-label);
+}
+
+.mr-flow__recover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.mr-flow__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--target-min);
+  border-radius: var(--radius-label);
+  color: var(--color-text-subtle);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-quick) var(--ease-out);
+}
+
+.mr-flow__link.is-underlined {
+  color: var(--color-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mr-flow__link:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.mr-flow__link:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* On a phone the answer and its button each take the full width, and the message stays next to the field. */
+@media (max-width: 760px) {
+  .mr-flow__input,
+  .mr-flow__next {
+    flex: 1 1 100%;
+  }
+
+  .mr-flow__next {
+    order: 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-flow__link {
+    transition: none;
+  }
+}

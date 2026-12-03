@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RTCPeerConnection } from 'werift';
 import { PRIMARY_CHANNEL_LABEL } from '../../src/browser/pacer';
+import { QUOTA_QUIET_MS } from '../../src/browser/quota';
 import {
   exportRawPublicKey,
   generateEncKeyPair,
@@ -1951,4 +1952,390 @@ describe('Bridge Room VFS E2E (runners + CLI + floor + non-waking listen)', () =
       revoked: false,
     });
   }, 15_000);
+
+  test('real-world repro: non-host bridge agent recovers from activeEpoch: 0 via human grant (historyForNewcomers: false) and converges after 34-file burst quota drop', async () => {
+    const roomId = crypto.randomUUID();
+    const hostHumanMemberId = crypto.randomUUID();
+    const hostAgentMemberId = crypto.randomUUID();
+    const guestHumanMemberId = crypto.randomUUID();
+    const guestAgentMemberId = crypto.randomUUID();
+
+    // Connect GuestAgent directly to BOTH GuestHuman (admitted human holding Epoch 1 via grant) AND HostAgent (agent with 34 docs).
+    const hostHumanDir = makeTempDir('mr-repro-host-');
+    const hostAgentDir = makeTempDir('mr-repro-host-agent-');
+    const guestHumanDir = makeTempDir('mr-repro-guest-human-');
+    const guestAgentDir = makeTempDir('mr-repro-guest-agent-');
+
+    const hostHuman = new BrowserAgent(hostHumanDir, 'http://127.0.0.1:1', roomId, { person: { identityFile: join(hostHumanDir, 'identity.json') } });
+    const hostAgent = new BrowserAgent(hostAgentDir, 'http://127.0.0.1:1', roomId);
+    const guestHuman = new BrowserAgent(guestHumanDir, 'http://127.0.0.1:1', roomId, { person: { identityFile: join(guestHumanDir, 'identity.json') } });
+    const guestAgent = new BrowserAgent(guestAgentDir, 'http://127.0.0.1:1', roomId);
+
+    const hostHumanId = await hostHuman.ensureIdentity();
+    const hostAgentId = await hostAgent.ensureIdentity();
+    const guestHumanId = await guestHuman.ensureIdentity();
+    const guestAgentId = await guestAgent.ensureIdentity();
+
+    const encBinding = async (a: BrowserAgent) => a.encBinding();
+    const hostHumanEnc = await encBinding(hostHuman);
+    const hostAgentEnc = await encBinding(hostAgent);
+    const guestHumanEnc = await encBinding(guestHuman);
+    const guestAgentEnc = await encBinding(guestAgent);
+
+    const r1Body: RosterBody = {
+      v: 1,
+      room: roomId,
+      version: 1,
+      prev: '',
+      at: 100_000,
+      host: hostHumanId.id,
+      devices: [
+        { id: hostHumanId.id, memberId: hostHumanMemberId, role: 'human', sign: hostHumanId.publicKey, enc: hostHumanEnc.enc, encVersion: hostHumanEnc.encVersion, encSig: hostHumanEnc.encSig },
+        { id: hostAgentId.id, memberId: hostAgentMemberId, role: 'agent', sign: hostAgentId.publicKey, enc: hostAgentEnc.enc, encVersion: hostAgentEnc.encVersion, encSig: hostAgentEnc.encSig },
+      ],
+      removed: [],
+    };
+    const roster1 = await signRoster(r1Body, v => hostHuman.sign(v));
+
+    const r2Body: RosterBody = {
+      v: 1,
+      room: roomId,
+      version: 2,
+      prev: await hashRosterBody(r1Body),
+      at: 100_100,
+      host: hostHumanId.id,
+      devices: [
+        { id: hostHumanId.id, memberId: hostHumanMemberId, role: 'human', sign: hostHumanId.publicKey, enc: hostHumanEnc.enc, encVersion: hostHumanEnc.encVersion, encSig: hostHumanEnc.encSig },
+        { id: hostAgentId.id, memberId: hostAgentMemberId, role: 'agent', sign: hostAgentId.publicKey, enc: hostAgentEnc.enc, encVersion: hostAgentEnc.encVersion, encSig: hostAgentEnc.encSig },
+        { id: guestHumanId.id, memberId: guestHumanMemberId, role: 'human', sign: guestHumanId.publicKey, enc: guestHumanEnc.enc, encVersion: guestHumanEnc.encVersion, encSig: guestHumanEnc.encSig },
+        { id: guestAgentId.id, memberId: guestAgentMemberId, role: 'agent', sign: guestAgentId.publicKey, enc: guestAgentEnc.enc, encVersion: guestAgentEnc.encVersion, encSig: guestAgentEnc.encSig },
+      ],
+      removed: [],
+    };
+    const roster2 = await signRoster(r2Body, v => hostHuman.sign(v));
+
+    // Open VFS engines: HostHuman bootstraps Epoch 1, HostAgent gets broadcast Epoch 1, GuestHuman gets delegated grant, GuestAgent starts at Epoch 0!
+    const hostHumanEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: hostHumanMemberId,
+      selfDeviceId: hostHumanId.id,
+      selfRole: 'human',
+      selfEncPrivateKey: await hostHuman.encPrivateKey(),
+      sign: v => hostHuman.sign(v),
+      isHost: true,
+      store: await new MemoryVfsStore().openRoom(roomId),
+    });
+    const hostAgentEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: hostAgentMemberId,
+      selfDeviceId: hostAgentId.id,
+      selfRole: 'agent',
+      selfEncPrivateKey: await hostAgent.encPrivateKey(),
+      sign: v => hostAgent.sign(v),
+      isHost: false,
+      pinnedHost: hostHumanId.id,
+      store: await new MemoryVfsStore().openRoom(roomId),
+    });
+    const guestHumanEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: guestHumanMemberId,
+      selfDeviceId: guestHumanId.id,
+      selfRole: 'human',
+      selfEncPrivateKey: await guestHuman.encPrivateKey(),
+      sign: v => guestHuman.sign(v),
+      isHost: false,
+      pinnedHost: hostHumanId.id,
+      store: await new MemoryVfsStore().openRoom(roomId),
+    });
+    const guestAgentEngine = await VfsRoomEngine.open({
+      roomId,
+      selfMemberId: guestAgentMemberId,
+      selfDeviceId: guestAgentId.id,
+      selfRole: 'agent',
+      selfEncPrivateKey: await guestAgent.encPrivateKey(),
+      sign: v => guestAgent.sign(v),
+      isHost: false,
+      pinnedHost: hostHumanId.id,
+      store: await new MemoryVfsStore().openRoom(roomId),
+    });
+    cleanups.push(
+      () => hostHumanEngine.close(),
+      () => hostAgentEngine.close(),
+      () => guestHumanEngine.close(),
+      () => guestAgentEngine.close(),
+    );
+
+    const ep1 = await hostHumanEngine.bootstrapEpoch1(roster1);
+    for (const pkt of ep1.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await hostAgentEngine.acceptKeyEpoch(pkt, { roster: roster1 });
+      if (pkt.kind === 'vfs-key-wrap') await hostAgentEngine.acceptKeyWrap(pkt, { roster: roster1 });
+    }
+    // GuestHuman receives Epoch 1 via grant (zero epochBundles!), AND simulate GuestHuman's initial proactive grant to GuestAgent already marked sent/lost.
+    const guestHumanEntry = roster2.body.devices.find(d => d.id === guestHumanId.id)!;
+    for (const g of await hostHumanEngine.createKeyGrantPackets(guestHumanEntry, roster2)) {
+      await guestHumanEngine.acceptKeyGrant(g, { roster: roster2 });
+    }
+    await guestHumanEngine.confirmKeyGrantSent(guestAgentId.id, 1, 1);
+    expect(guestHumanEngine.keyring.activeEpoch).toBe(1);
+    expect(guestHumanEngine.keyring.needsKeyGrant(guestAgentId.id, 1, 1)).toBe(false);
+    expect(guestAgentEngine.keyring.activeEpoch).toBe(0);
+    expect(guestAgentEngine.epochState).toBe('waiting-for-host');
+
+    // HostAgent creates 34 files (= 102 vfs-record packets > VFS_QUOTA_BURST = 30).
+    const burstRecords: string[] = [];
+    for (let i = 0; i < 34; i++) {
+      const created = await hostAgentEngine.createDoc({
+        path: `repo/file-${String(i).padStart(2, '0')}.ts`,
+        content: `export const n = ${i}; // ${'a'.repeat(180)}\n`,
+        requestId: crypto.randomUUID(),
+      });
+      for (const pkt of created.outbound) burstRecords.push(JSON.stringify(pkt));
+    }
+    expect(burstRecords.length).toBe(102);
+
+    // Build an in-memory bidirectional DataChannel mesh between GuestAgent, GuestHuman, and HostAgent!
+    type Sub<T> = { handlers: ((v: T) => void)[]; subscribe(fn: (v: T) => void): void; fire(v: T): void };
+    const sub = <T,>(): Sub<T> => ({ handlers: [], subscribe(fn) { this.handlers.push(fn); }, fire(v) { for (const fn of [...this.handlers]) fn(v); } });
+    type FakeCh = {
+      label: string;
+      readyState: string;
+      bufferedAmount: number;
+      bufferedAmountLowThreshold: number;
+      send(data: string): void;
+      close(): void;
+      stateChanged: Sub<string>;
+      onMessage: Sub<string>;
+      bufferedAmountLow: Sub<void>;
+      peer?: FakeCh;
+    };
+    const mkPair = (label: string): [FakeCh, FakeCh] => {
+      const mk = (): FakeCh => {
+        const ch: FakeCh = {
+          label,
+          readyState: 'open',
+          bufferedAmount: 0,
+          bufferedAmountLowThreshold: 0,
+          send(data: string) {
+            queueMicrotask(() => {
+              if (ch.peer && ch.peer.readyState === 'open') ch.peer.onMessage.fire(data);
+            });
+          },
+          close() { this.readyState = 'closed'; },
+          stateChanged: sub<string>(),
+          onMessage: sub<string>(),
+          bufferedAmountLow: sub<void>(),
+        };
+        return ch;
+      };
+      const a = mk(), b = mk();
+      a.peer = b; b.peer = a;
+      return [a, b];
+    };
+
+    const pairs = new Map<string, [FakeCh, FakeCh]>();
+    const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+    const getOrCreatePair = (a: string, b: string) => {
+      const k = pairKey(a, b);
+      let p = pairs.get(k);
+      if (!p) { p = mkPair(PRIMARY_CHANNEL_LABEL); pairs.set(k, p); }
+      return a < b ? p[0] : p[1];
+    };
+
+    // Route signals in memory between the 3 runners: GuestHuman, HostAgent, GuestAgent (HostHuman is offline!).
+    const activeSessions = new Map<string, string>([
+      [guestHumanId.id, 's-guest-human'],
+      [hostAgentId.id, 's-host-agent'],
+      [guestAgentId.id, 's-guest-agent'],
+    ]);
+    let sigSeq = 0;
+    const inbox = new Map<string, Array<{ seq: number; from: string; session: string; description: { type: string; sdp: string } }>>();
+    const postSignal = (from: string, to: string, description: { type: string; sdp: string }) => {
+      const list = inbox.get(to) ?? [];
+      list.push({ seq: ++sigSeq, from, session: activeSessions.get(from)!, description });
+      inbox.set(to, list);
+    };
+
+    const makePcFactory = (selfId: string) => () => {
+      let createdPrimary: FakeCh | undefined;
+      const pc = {
+        connectionState: 'connected',
+        iceConnectionState: 'connected',
+        signalingState: 'stable',
+        localDescription: undefined as { type: string; sdp: string } | undefined,
+        remoteDescription: undefined as { type: string; sdp: string } | undefined,
+        onDataChannel: sub<FakeCh>(),
+        connectionStateChange: sub<void>(),
+        iceConnectionStateChange: sub<void>(),
+        onIceCandidate: { subscribe() { return { unSubscribe() {} }; } },
+        createDataChannel(label: string) {
+          const ch: FakeCh = {
+            label,
+            readyState: 'connecting',
+            bufferedAmount: 0,
+            bufferedAmountLowThreshold: 0,
+            send(data: string) { ch.peer?.onMessage.fire(data); },
+            close() { this.readyState = 'closed'; },
+            stateChanged: sub<string>(),
+            onMessage: sub<string>(),
+            bufferedAmountLow: sub<void>(),
+          };
+          if (label === PRIMARY_CHANNEL_LABEL) createdPrimary = ch;
+          return ch;
+        },
+        async createOffer() { return { type: 'offer', sdp: `v=0\r\na=ice-ufrag:u${selfId.slice(0, 6)}\r\n` }; },
+        async createAnswer() { return { type: 'answer', sdp: `v=0\r\na=ice-ufrag:a${selfId.slice(0, 6)}\r\n` }; },
+        async setLocalDescription(d: { type: string; sdp: string }) {
+          this.localDescription = d;
+          this.signalingState = d.type === 'offer' ? 'have-local-offer' : 'stable';
+        },
+        async setRemoteDescription(d: { type: string; sdp: string }) {
+          this.remoteDescription = d;
+          this.signalingState = d.type === 'offer' ? 'have-remote-offer' : 'stable';
+          const match = /a=ice-ufrag:[ua]([0-9a-f]{6})/.exec(d.sdp);
+          if (!match) return;
+          const remoteId = [guestHumanId.id, hostAgentId.id, guestAgentId.id].find(id => id.startsWith(match[1]!));
+          if (!remoteId) return;
+          const myEnd = getOrCreatePair(selfId, remoteId);
+          if (d.type === 'offer') {
+            pc.onDataChannel.fire(myEnd);
+          } else if (createdPrimary) {
+            const remoteEnd = myEnd.peer!;
+            createdPrimary.peer = remoteEnd;
+            remoteEnd.peer = createdPrimary;
+            createdPrimary.send = (data: string) => {
+              queueMicrotask(() => {
+                if (remoteEnd.readyState === 'open') remoteEnd.onMessage.fire(data);
+              });
+            };
+            createdPrimary.readyState = 'open';
+            createdPrimary.stateChanged.fire('open');
+          }
+        },
+        setConfiguration() {},
+        async close() { this.connectionState = 'closed'; },
+      };
+      return pc as unknown as RTCPeerConnection;
+    };
+
+    const wireAgentCommands = (a: BrowserAgent, selfId: string, selfMemberId: string) => {
+      (a as unknown as { command: (action: string, body?: Record<string, unknown>) => Promise<unknown> }).command = async (action, body) => {
+        if (action === 'status') {
+          const signals = inbox.get(selfId) ?? [];
+          inbox.set(selfId, []);
+          return {
+            roomId,
+            memberId: selfMemberId,
+            ownerId: hostHumanMemberId,
+            epoch: 'e1',
+            members: [
+              { id: hostHumanMemberId, name: 'HostHuman', role: 'human' },
+              { id: hostAgentMemberId, name: 'HostAgent', role: 'agent' },
+              { id: guestHumanMemberId, name: 'GuestHuman', role: 'human' },
+              { id: guestAgentMemberId, name: 'GuestAgent', role: 'agent' },
+            ],
+            devices: [
+              { id: hostHumanId.id, memberId: hostHumanMemberId, publicKey: hostHumanId.publicKey, label: 'HostHuman', admittedAt: 1 },
+              { id: hostAgentId.id, memberId: hostAgentMemberId, publicKey: hostAgentId.publicKey, label: 'HostAgent', admittedAt: 1, session: 's-host-agent' },
+              { id: guestHumanId.id, memberId: guestHumanMemberId, publicKey: guestHumanId.publicKey, label: 'GuestHuman', admittedAt: 2, session: 's-guest-human' },
+              { id: guestAgentId.id, memberId: guestAgentMemberId, publicKey: guestAgentId.publicKey, label: 'GuestAgent', admittedAt: 2, session: 's-guest-agent' },
+            ],
+            roster: roster2,
+            signals,
+            settings: { floor: 'people-and-agents', agentAssignmentsWake: true, historyForNewcomers: false, guestAgentApproval: false },
+          };
+        }
+        if (action === 'signal' && body && typeof body.to === 'string' && body.description) {
+          postSignal(selfId, body.to, body.description as { type: string; sdp: string });
+          return {};
+        }
+        return {};
+      };
+    };
+
+    wireAgentCommands(guestHuman, guestHumanId.id, guestHumanMemberId);
+    wireAgentCommands(hostAgent, hostAgentId.id, hostAgentMemberId);
+    wireAgentCommands(guestAgent, guestAgentId.id, guestAgentMemberId);
+
+    let clock = 200_000;
+    const guestHumanLogs: string[] = [];
+    const hostAgentLogs: string[] = [];
+    const guestAgentLogs: string[] = [];
+    const abort = new AbortController();
+    const guestHumanLoop = runBridge(guestHuman, msg => { guestHumanLogs.push(msg); }, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(15),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      now: () => clock,
+      vfs: guestHumanEngine,
+      createPeerConnection: makePcFactory(guestHumanId.id),
+    });
+    const hostAgentLoop = runBridge(hostAgent, msg => { hostAgentLogs.push(msg); }, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(15),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      now: () => clock,
+      vfs: hostAgentEngine,
+      createPeerConnection: makePcFactory(hostAgentId.id),
+    });
+    const guestAgentLoop = runBridge(guestAgent, msg => { guestAgentLogs.push(msg); }, {
+      signal: abort.signal,
+      pause: () => Bun.sleep(15),
+      idlePollEvery: 1,
+      gatherMs: 0,
+      gatherDeadlineMs: 100,
+      now: () => clock,
+      vfs: guestAgentEngine,
+      createPeerConnection: makePcFactory(guestAgentId.id),
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await Promise.allSettled([guestHumanLoop, hostAgentLoop, guestAgentLoop]);
+    });
+
+    // Wait for BOTH sides of BOTH WebRTC channels (GuestAgent <-> HostAgent & GuestAgent <-> GuestHuman) to open.
+    await waitFor(
+      () => guestAgentLogs.some(l => l.includes(`channel open to ${hostAgentId.id.slice(0, 8)}`))
+        && guestAgentLogs.some(l => l.includes(`channel open to ${guestHumanId.id.slice(0, 8)}`))
+        && hostAgentLogs.some(l => l.includes(`channel open to ${guestAgentId.id.slice(0, 8)}`))
+        && guestHumanLogs.some(l => l.includes(`channel open to ${guestAgentId.id.slice(0, 8)}`)),
+      10_000,
+      20,
+      () => `guestAgentLogs=${JSON.stringify(guestAgentLogs)} guestHumanLogs=${JSON.stringify(guestHumanLogs)} hostAgentLogs=${JSON.stringify(hostAgentLogs)}`,
+    );
+
+    // Hold virtual clock FROZEN while blasting all 102 vfs-record packets (34 files) from HostAgent to GuestAgent
+    // so zero receive-quota tokens refill mid-burst under CPU load -> deterministic drop on packet #31.
+    const guestAgentEndFromHostAgent = getOrCreatePair(guestAgentId.id, hostAgentId.id);
+    const liveGuestAgentCh = guestAgentEndFromHostAgent.peer?.peer ?? guestAgentEndFromHostAgent;
+    for (const raw of burstRecords) {
+      liveGuestAgentCh.onMessage.fire(raw);
+    }
+    await waitFor(
+      () => guestAgentLogs.some(l => l.includes('over receive quota: dropping vfs packets')),
+      10_000,
+      15,
+      () => `guestAgentLogs=${JSON.stringify(guestAgentLogs)}`,
+    );
+
+    // Now advance virtual clock across quota quiet/backoff windows and verify GuestAgent:
+    // 1. Receives Epoch 1 from GuestHuman via on-demand vfs-key-grant (even with HostHuman offline!)
+    // 2. Automatically catches up ALL 34 files via QuotaDrops -> requestSync -> vfs-have -> vfs-ops!
+    const expectedFrontier = await hostAgentEngine.getFrontierHash();
+    await waitFor(async () => {
+      clock += QUOTA_QUIET_MS + 1_000;
+      return guestAgentEngine.keyring.activeEpoch === 1
+        && guestAgentEngine.epochState === 'ready'
+        && (await guestAgentEngine.getFrontierHash()) === expectedFrontier;
+    }, 15_000, 40, () => `epoch=${guestAgentEngine.keyring.activeEpoch} state=${guestAgentEngine.epochState} docs=${guestAgentEngine.listDocs().length} logs=${JSON.stringify(guestAgentLogs)}`);
+
+    expect(guestAgentLogs.some(l => l.includes('over receive quota: dropping vfs packets'))).toBe(true);
+    expect(guestAgentEngine.keyring.activeEpoch).toBe(1);
+    expect(guestAgentEngine.epochState).toBe('ready');
+    expect(guestAgentEngine.listDocs()).toHaveLength(34);
+    expect(guestAgentEngine.readDoc('repo/file-33.ts').text).toContain('export const n = 33;');
+  }, 30_000);
 });

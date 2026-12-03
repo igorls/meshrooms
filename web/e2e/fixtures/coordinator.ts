@@ -61,6 +61,10 @@ export async function startCoordinator(options: {
   port: number;
   distDir?: string;
   relay?: boolean;
+  /** Creating a room asks for a beta invite, as the public service does. */
+  invites?: boolean;
+  /** The identity service's origin: turns on signing in with the BentoKit Account. Nothing has to answer there. */
+  accountIssuer?: string;
   previousDist?: string;
 }): Promise<CoordinatorHandle> {
   const bridgePort = process.env['MR_HOST_BRIDGE_PORT'];
@@ -106,7 +110,8 @@ export async function startCoordinator(options: {
       MESHROOMS_BROWSER_DATA: dataDir,
       MESHROOMS_BROWSER_DIST_DIR: distDir,
       MESHROOMS_TRUST_LOOPBACK_PROXY: '1',
-      MESHROOMS_INVITES: 'off',
+      MESHROOMS_INVITES: options.invites ? 'required' : 'off',
+      ...(options.accountIssuer ? { MESHROOMS_ACCOUNT_ISSUER: options.accountIssuer } : {}),
       // The relay needs a shared value of at least 32 characters; this one exists only for these tests.
       ...(options.relay ? Object.fromEntries([['MESHROOMS_RELAY_ENABLED', '1'], ['MESHROOMS_RELAY_SECRET', RELAY_FIXTURE]]) : {}),
       ...(options.previousDist ? { MESHROOMS_PREVIOUS_DIST: options.previousDist } : {}),

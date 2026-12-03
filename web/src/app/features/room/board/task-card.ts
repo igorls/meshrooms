@@ -16,12 +16,15 @@ import type { TaskChange } from '@domain/browser/board';
 import type { BrowserMember } from '@domain/browser/protocol';
 import { TASK_STATUSES, type Task, type TaskStatus } from '@domain/collab';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
+import { scrollIntoNearestContainer } from '../../../platform/scroll-into-container';
+import { TopicStore } from '../../../state/room/topic-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { Select } from '../../../ui/select/select';
 import type { SelectOption } from '../../../ui/select/select.model';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
+import { TopicBadge, TopicPicker } from '../topics/topics';
 import { IssueChip } from './issue-chip';
 import { TaskIssue } from './task-issue';
 
@@ -30,9 +33,15 @@ export interface TaskUpdateEvent {
   readonly change: TaskChange;
 }
 
+/** A task's topic picked on its card: `null` takes the task out of every topic. */
+export interface TaskTopicEvent {
+  readonly task: Task;
+  readonly topicTag: string | null;
+}
+
 @Component({
   selector: 'li[mrTaskCard]',
-  imports: [Avatar, Button, Icon, Select, TimeAgo, IssueChip, TaskIssue],
+  imports: [Avatar, Button, Icon, Select, TimeAgo, IssueChip, TaskIssue, TopicBadge, TopicPicker],
   templateUrl: './task-card.html',
   styleUrl: './task-card.css',
   host: {
@@ -45,6 +54,8 @@ export class TaskCard {
   private readonly hostEl = inject<ElementRef<HTMLLIElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly paneCopy = inject(PaneCopy);
+  /** Absent outside a room page, as in tests: then the card shows no topic and offers none. */
+  protected readonly topics = inject(TopicStore, { optional: true });
 
   protected readonly t = this.paneCopy.text;
 
@@ -60,6 +71,7 @@ export class TaskCard {
 
   readonly taskUpdated = output<TaskUpdateEvent>();
   readonly taskRemoved = output<Task>();
+  readonly topicChanged = output<TaskTopicEvent>();
 
   private readonly titleBtn = viewChild<ElementRef<HTMLButtonElement>>('titleBtn');
 
@@ -71,6 +83,18 @@ export class TaskCard {
   });
 
   protected readonly locked = computed(() => this.disabled() || this.busy());
+
+  /** The task's topic as the room shows it: a curator's move wins over the tag it was given. */
+  protected readonly topic = computed(() => {
+    const task = this.task();
+    return this.topics ? this.topics.effectiveTopic('task', task.id, task.topicTag) : task.topicTag;
+  });
+
+  /** The topic tag on the card, except when the room already shows only that topic: then every card would repeat it. */
+  protected readonly shownTopic = computed(() => {
+    const tag = this.topic();
+    return tag && tag !== this.topics?.activeTopic() ? tag : null;
+  });
 
   protected readonly assigneeMember = computed(() => {
     const id = this.task().assigneeId;
@@ -155,10 +179,7 @@ export class TaskCard {
     effect(() => {
       if (!this.highlighted()) return;
       afterNextRender(() => {
-        const el = this.hostEl.nativeElement;
-        if (typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ block: 'nearest' });
-        }
+        scrollIntoNearestContainer(this.hostEl.nativeElement);
         this.titleBtn()?.nativeElement.focus({ preventScroll: true });
       }, { injector: this.injector });
     });
@@ -197,6 +218,11 @@ export class TaskCard {
       task: this.task(),
       change: { issue },
     });
+  }
+
+  protected onTopicChange(topicTag: string | null): void {
+    if (this.locked()) return;
+    this.topicChanged.emit({ task: this.task(), topicTag });
   }
 
   protected saveNotes(): void {

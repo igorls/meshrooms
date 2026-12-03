@@ -1,6 +1,6 @@
 import type { IconName } from '../../../ui/icon/icons';
 
-export type AttentionChipKind = 'message' | 'decision' | 'task';
+export type AttentionChipKind = 'message' | 'decision' | 'task' | 'role-vacant';
 
 export interface AttentionChipView {
   readonly kind: AttentionChipKind;

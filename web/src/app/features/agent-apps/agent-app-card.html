@@ -1,0 +1,127 @@
+@let copy = t();
+@let entry = app();
+<article class="mr-agent-app" [class.is-off]="!entry.enabled" [attr.aria-labelledby]="'mr-app-' + entry.id">
+  <header class="mr-agent-app__head">
+    <div class="mr-agent-app__glyph" aria-hidden="true">{{ glyph() }}</div>
+    <div class="mr-agent-app__identity">
+      <h3 class="mr-agent-app__title" [id]="'mr-app-' + entry.id">{{ entry.label }}</h3>
+      <p class="mr-agent-app__sub">{{ subtitle() }}</p>
+    </div>
+    <span class="mr-pill" [class.mr-pill--ready]="isDetected() && entry.enabled" [class.mr-pill--due]="needsSetup()">
+      {{ statusLabel() }}
+    </span>
+  </header>
+
+  <p class="mr-agent-app__desc">{{ entry.description }}</p>
+
+  @if (isDesktopCodex() && !entry.desktop?.available && entry.desktop?.reason) {
+    <div mrNotice tone="warn" live="status">
+      <span>{{ entry.desktop?.reason }}</span>
+    </div>
+  }
+
+  @if (entry.scan?.detected && !entry.scan?.sessionsAvailable && entry.id !== 'exec') {
+    <div mrNotice tone="warn" live="status">
+      <span>{{ copy.machines.sessionsUnavailable }}</span>
+    </div>
+  }
+
+  <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+  <label mrCheckboxRow [checked]="entry.enabled" [disabled]="busy()" (checkedChange)="onToggleEnabled($event)">
+    <span>{{ enableAriaLabel() }}</span>
+  </label>
+
+  <div class="mr-agent-app__folds">
+    <details mrDisclosure class="mr-agent-app__fold" [open]="needsSetup()">
+      <summary>
+        <span>{{ copy.localMachine.connectAgentLabel }}</span>
+        <svg mrIcon class="mr-agent-app__fold-mark" name="chevron-down" [size]="14" [stroke]="2.2" />
+      </summary>
+      <div class="mr-agent-app__fold-body">
+        <p>{{ entry.setup }}</p>
+        <dl class="mr-agent-app__facts">
+          <dt>{{ copy.localMachine.messagesArriveLabel }}</dt>
+          <dd>
+            @if (isDesktopCodex()) {
+              {{ copy.localMachine.desktopChatValue }}
+            } @else if (entry.id === 'codex') {
+              {{ copy.localMachine.cliWakeValue }}
+            } @else {
+              {{ entry.delivery }}
+            }
+          </dd>
+        </dl>
+        @if (isDesktopCodex()) {
+          <p class="mr-muted">{{ copy.localMachine.desktopNote }}</p>
+        }
+      </div>
+    </details>
+
+    @if (entry.id === 'codex') {
+      <details mrDisclosure class="mr-agent-app__fold">
+        <summary>
+        <span>{{ copy.localMachine.deliveryOptionsTitle }}</span>
+        <svg mrIcon class="mr-agent-app__fold-mark" name="chevron-down" [size]="14" [stroke]="2.2" />
+      </summary>
+        <div class="mr-agent-app__fold-body">
+          <span class="mr-eyebrow">{{ copy.localMachine.deliveryModeLabel }}</span>
+          <mr-select
+            [options]="deliveryOptions()"
+            [value]="entry.codexDelivery ?? 'desktop'"
+            [ariaLabel]="copy.localMachine.deliveryModeLabel"
+            [disabled]="busy()"
+            size="compact"
+            (valueChange)="onCodexDeliveryChange($event)"
+          />
+          <p class="mr-muted">{{ copy.localMachine.deliveryModeHint }}</p>
+        </div>
+      </details>
+    }
+
+    @if (listsSessions()) {
+      <details mrDisclosure class="mr-agent-app__fold" (toggle)="onSessionsToggle($event)">
+        <summary>
+        <span>{{ copy.localMachine.sessionsHeading }}</span>
+        <svg mrIcon class="mr-agent-app__fold-mark" name="chevron-down" [size]="14" [stroke]="2.2" />
+      </summary>
+        <div class="mr-agent-app__fold-body">
+          @if (!sessions()) {
+            <p class="mr-muted">{{ copy.localMachine.checkingAppsButton }}</p>
+          } @else if (!sessions()?.sessionsAvailable) {
+            <p class="mr-muted">{{ copy.localMachine.sessionsUnavailable }}</p>
+          } @else if (sessionRows().length === 0) {
+            <p class="mr-muted">{{ copy.localMachine.sessionsEmpty }}</p>
+          } @else {
+            <ul class="mr-agent-app__sessions mr-scroll-y">
+              @for (row of sessionRows(); track row.id) {
+                <li class="mr-agent-app__session">
+                  <div class="mr-agent-app__session-top">
+                    <strong class="mr-agent-app__session-title">
+                      <bdi dir="auto">{{ row.title || copy.machines.untitledSession }}</bdi>
+                    </strong>
+                    @if (row.activeAtMs !== null) {
+                      <time class="mr-muted" mrTimeAgo [at]="row.activeAtMs"></time>
+                    } @else if (row.activeLabel) {
+                      <span class="mr-muted">{{ row.activeLabel }}</span>
+                    }
+                  </div>
+                  <code class="mr-code mr-code--fingerprint" dir="auto">
+                    {{ row.folder || copy.machines.folderUnknown }}
+                  </code>
+                  @if (row.rooms.length > 0) {
+                    <div class="mr-cluster">
+                      <span class="mr-eyebrow">{{ copy.machines.roomsServedLabel }}:</span>
+                      @for (rm of row.rooms; track rm.roomId) {
+                        <span class="mr-pill">{{ rm.title || rm.roomId }}</span>
+                      }
+                    </div>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      </details>
+    }
+  </div>
+</article>

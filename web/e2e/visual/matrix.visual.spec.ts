@@ -221,7 +221,8 @@ async function createSeededRoom(
   await expect(details.root()).toContainText('wormdb/meshrooms');
   await room.sidePanel().locator('button.mr-btn--close').click();
 
-  await page.locator('mr-composer mr-composer-core .mr-composer-core__tools button').nth(1).click();
+  // The decision tool is the one that opens a form; its place among the tools has changed before.
+  await page.locator('mr-composer .mr-composer__tool-btn[aria-expanded]').click();
   await expect(composer.decisionForm()).toBeVisible();
   await page.locator('mr-decision-form input[type="text"]').first().fill('Adopt Docker visual regression matrix?');
   await page.locator('mr-decision-form input[type="text"]').nth(1).fill('Yes');
@@ -466,7 +467,7 @@ test.describe('M6 Visual Matrix Light & Dark + Computed Style Parity', () => {
           body: pick('body'),
           rail: pick('mr-rooms-shell aside'),
           'rail-toggle': pick('mr-rooms-shell aside button.mr-shell__rail-toggle'),
-          'rail-nav-link': pick('mr-rooms-shell aside a[routerlink="/devices"], mr-rooms-shell aside nav a'),
+          'rail-nav-link': pick('mr-rooms-shell aside a[href="/devices"], mr-rooms-shell aside nav a'),
           'room-title': pick('mr-room-header h1.mr-room-header__title'),
           'header-invite-btn': pick('mr-room-header button.mr-btn--primary'),
           'message-text': pick('article[mrMessageRow] .mr-message__text'),

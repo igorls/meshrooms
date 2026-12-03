@@ -1,4 +1,18 @@
-import { Component, computed, inject, input, model, output } from '@angular/core';
+import {
+  Component,
+  type ElementRef,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { deriveActivity, duration, type ActivityRecord, type AgentActivity } from '@domain/browser/activity';
 import type { BrowserDevice, BrowserMember } from '@domain/browser/protocol';
 import type { TimelineZoom } from '@domain/browser/work-stream';
@@ -12,6 +26,7 @@ import { AgentCard } from './agent-card';
 import { AgentStripCopy } from './agent-strip-copy';
 import type { AgentActivityKind, AgentCardView, AgentMessageSummary } from './agent-strip.model';
 import { ZoomSwitch } from './zoom-switch';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type { AgentActivityKind, AgentCardView, AgentMessageSummary } from './agent-strip.model';
 export { AgentCard } from './agent-card';
@@ -25,6 +40,8 @@ const STRIP_ORDER: Record<AgentActivity['state'], number> = {
 };
 
 const MAX_STACK_FACES = 5;
+/** The strip's next tighter step (see AgentStrip.tight). */
+const NEXT_STEP = [1, 2, 3, 3] as const;
 /** Person clusters shown before "+N". A phone draws each person as their avatar and a count, so three fit. */
 const MAX_CLUSTERS = { wide: 4, compact: 3 } as const;
 /** Agents shown beside their person before the rest fold into the cluster's own count. */
@@ -56,7 +73,7 @@ function runtimeOf(member: BrowserMember): string | undefined {
 
 @Component({
   selector: 'mr-agent-strip',
-  imports: [Avatar, AgentCard, StatusDot, ZoomSwitch],
+  imports: [Avatar, AgentCard, StatusDot, ZoomSwitch, Tooltip],
   providers: [AgentStripCopy],
   templateUrl: './agent-strip.html',
   styleUrl: './agent-strip.css',
@@ -68,6 +85,7 @@ function runtimeOf(member: BrowserMember): string | undefined {
 })
 export class AgentStrip {
   private readonly clock = inject(Clock);
+  private readonly doc = inject(DOCUMENT);
   private readonly layout = inject(LayoutState);
   private readonly stripCopy = inject(AgentStripCopy);
 
@@ -96,6 +114,103 @@ export class AgentStrip {
     () => this.compact() ?? (this.layout.compact() || this.layout.shortLandscape())
   );
   protected readonly isShortLandscape = this.layout.shortLandscape;
+
+  private readonly stripEl = viewChild<ElementRef<HTMLElement>>('strip');
+  private readonly laneEl = viewChild<ElementRef<HTMLElement>>('lane');
+  private readonly pillEl = viewChild<ElementRef<HTMLElement>>('pill');
+  private readonly stripWidth = signal(0);
+
+  /**
+   * How tightly the strip is packed, measured after each change so nothing in it overlaps:
+   * - 0: each person's agents show as faces, and the switch says "Humans & Outcomes" / "Full stream";
+   * - 1: each person shows a count of their agents instead, once a working agent's card would be hidden behind the
+   *   faces, or the faces would push the strip past its width or cut the pill's summary short;
+   * - 2: the switch says "Outcomes" / "All", and the pill's summary only who is working (else how many agents), when
+   *   even the counts leave less than one whole card or cut the summary short;
+   * - 3: the pill shows only the people and their counts (its button still says the summary to a screen reader and in
+   *   its tooltip), when that still leaves less than one whole card.
+   * Past that the working agents' cards scroll.
+   */
+  private readonly tight = signal<0 | 1 | 2 | 3>(0);
+
+  /** Whether some working agents' cards are past the lane's edge, so the pill's summary counts them. */
+  private readonly cardsHidden = signal(false);
+
+  /** Who is working and how the rest group by person: what changes the strip's layout (not the minute-by-minute ages). */
+  private readonly shape = computed(
+    () =>
+      `${this.workingCards()
+        .map(c => c.id)
+        .join()}|${this.clusters()
+        .map(c => `${c.id}:${String(c.agents.length)}:${String(c.more)}`)
+        .join()}|${String(this.moreAgents())}`
+  );
+
+  /** A person and a count of their agents, instead of their agents' faces: always on a phone, elsewhere when tight. */
+  protected readonly countForm = computed(() => this.isCompact() || this.tight() > 0);
+  protected readonly shortZoomLabels = computed(() => this.isCompact() || this.tight() > 1);
+  protected readonly showSummary = computed(() => this.tight() < 3);
+
+  constructor() {
+    effect(onCleanup => {
+      const el = this.stripEl()?.nativeElement;
+      if (!el) return;
+      onCleanup(
+        this.layout.observeWidth(el, width => {
+          this.stripWidth.set(width);
+        })
+      );
+    });
+
+    // When the strip widens or what it holds changes, start from the roomiest form again; the check below steps it
+    // down until everything fits. A narrower strip only ever needs a further step, so it doesn't start over.
+    let lastWidth = 0;
+    let lastShape = '';
+    effect(() => {
+      const width = this.stripWidth();
+      const shape = this.shape();
+      const startOver = width > lastWidth || shape !== lastShape;
+      lastWidth = width;
+      lastShape = shape;
+      if (startOver) {
+        untracked(() => {
+          this.tight.set(0);
+        });
+      }
+    });
+
+    afterRenderEffect({
+      read: () => {
+        this.stripWidth();
+        this.shape();
+        const level = this.tight();
+        const laneNow = this.laneEl()?.nativeElement;
+        this.cardsHidden.set(!!laneNow && laneNow.scrollWidth > laneNow.clientWidth + 1);
+        if (this.isCompact() || level === 3) return;
+        const strip = this.stripEl()?.nativeElement;
+        const summary = this.pillEl()?.nativeElement.querySelector<HTMLElement>('.mr-agent-strip__summary');
+        const lane = this.laneEl()?.nativeElement;
+        const firstCard = lane?.firstElementChild as HTMLElement | null | undefined;
+        const overflows = !!strip && strip.scrollWidth > strip.clientWidth + 1;
+        const cutsSummary = !!summary && summary.scrollWidth > summary.clientWidth + 1;
+        const hidesCards = !!lane && lane.scrollWidth > lane.clientWidth + 1;
+        const noWholeCard = !!lane && !!firstCard && lane.clientWidth + 1 < firstCard.offsetWidth;
+        if (overflows || cutsSummary || (level === 0 ? hidesCards : noWholeCard)) {
+          this.tight.set(NEXT_STEP[level]);
+        }
+      },
+    });
+  }
+
+  /** A mouse wheel scrolls the working agents sideways when there are more than fit; a trackpad already does. */
+  protected onLaneWheel(event: WheelEvent): void {
+    const lane = event.currentTarget as HTMLElement;
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || lane.scrollWidth <= lane.clientWidth) return;
+    const rtl = this.doc.defaultView?.getComputedStyle(lane).direction === 'rtl';
+    const before = lane.scrollLeft;
+    lane.scrollLeft += rtl ? -event.deltaY : event.deltaY;
+    if (lane.scrollLeft !== before) event.preventDefault();
+  }
 
   private readonly messageById = computed(() => {
     const map = new Map<string, AgentMessageSummary>();
@@ -312,8 +427,9 @@ export class AgentStrip {
     const allAgents = this.stripCopy.plural(t.agentsCount, stack.length);
 
     let label: string;
-    if (this.workingCards().length > 0) {
-      label = parts.join(' · ');
+    const working = this.workingCards().length;
+    if (working > 0) {
+      label = (this.cardsHidden() ? [this.stripCopy.plural(t.states.working, working), ...parts] : parts).join(' · ');
     } else if (activeKinds.length === 1) {
       const onlyKind = activeKinds[0];
       const stateWord = this.stripCopy.plural(t.stateWords[onlyKind], stack.length);
@@ -327,11 +443,14 @@ export class AgentStrip {
       label = allAgents;
     }
 
-    const text = this.isCompact()
-      ? counts.working > 0
-        ? this.stripCopy.plural(t.states.working, counts.working)
-        : allAgents
-      : label;
+    // On a phone, or where the strip is tightest, only the count that matters most: who is working, else how many.
+    const busy = this.cardsHidden() ? working : counts.working;
+    const text =
+      this.isCompact() || this.tight() > 1
+        ? busy > 0
+          ? this.stripCopy.plural(t.states.working, busy)
+          : allAgents
+        : label;
 
     return { label, text };
   });

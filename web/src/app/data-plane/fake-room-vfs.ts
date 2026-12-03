@@ -11,6 +11,7 @@ import type {
   VfsReadDocResult,
   VfsRemoved,
   VfsReverted,
+  VfsRevisionAttribution,
   VfsRoomState,
   VfsSaved,
 } from './protocol.model';
@@ -110,6 +111,78 @@ export class FakeRoomVfs implements RoomVfsApi {
       ...(c.revertsCommit !== undefined ? { revertsCommit: c.revertsCommit } : {}),
     }));
     return opts?.limit !== undefined && opts.limit > 0 ? entries.slice(0, opts.limit) : entries;
+  }
+
+  async attributeRevision(
+    roomId: string,
+    nodeIdOrPath: string,
+    opts?: { readonly sinceRev?: string },
+  ): Promise<VfsRevisionAttribution> {
+    await tick();
+    const doc = this.find(roomId, nodeIdOrPath, true);
+    const latest = head(doc);
+    const hasCommitForRev = doc.commits.some(c => c.scope === 'doc' && c.rev === latest.rev);
+    const latestAt = latest.at > 0 ? latest.at : undefined;
+    const collect = (slice: readonly Commit[]): string[] => {
+      const seen = new Set<string>();
+      const authors: string[] = [];
+      for (let i = slice.length - 1; i >= 0; i--) {
+        const c = slice[i];
+        if (c.scope !== 'doc' || !c.memberId || seen.has(c.memberId)) continue;
+        seen.add(c.memberId);
+        authors.push(c.memberId);
+      }
+      return authors;
+    };
+
+    if (opts?.sinceRev === undefined) {
+      const authors = collect(doc.commits);
+      return {
+        rev: latest.rev,
+        complete: true,
+        authorMemberIds: authors.length > 0 ? authors : doc.createdBy ? [doc.createdBy] : [],
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      };
+    }
+
+    if (opts.sinceRev === latest.rev) {
+      return {
+        rev: latest.rev,
+        sinceRev: opts.sinceRev,
+        complete: true,
+        authorMemberIds: [],
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      };
+    }
+
+    let sinceIdx = -1;
+    for (let i = doc.commits.length - 1; i >= 0; i--) {
+      if (doc.commits[i].rev === opts.sinceRev) {
+        sinceIdx = i;
+        break;
+      }
+    }
+    if (sinceIdx === -1) {
+      return {
+        rev: latest.rev,
+        sinceRev: opts.sinceRev,
+        complete: false,
+        authorMemberIds: collect(doc.commits),
+        hasCommitForRev,
+        ...(latestAt !== undefined ? { latestAt } : {}),
+      };
+    }
+
+    return {
+      rev: latest.rev,
+      sinceRev: opts.sinceRev,
+      complete: true,
+      authorMemberIds: collect(doc.commits.slice(sinceIdx + 1)),
+      hasCommitForRev,
+      ...(latestAt !== undefined ? { latestAt } : {}),
+    };
   }
 
   async diff(roomId: string, nodeIdOrPath: string, fromRev: string, toRev = 'head'): Promise<VfsDiffResult> {

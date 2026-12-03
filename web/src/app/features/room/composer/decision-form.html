@@ -3,6 +3,9 @@
   [attr.aria-label]="text().decisionForm.ariaLabel"
   (submit)="onSubmit($event)"
 >
+  <!-- Everything but the last row scrolls when the form is taller than the room left for it, so Cancel and the
+       submit button stay in reach on a phone. -->
+  <div class="mr-decision-form__body mr-stack">
   <div class="mr-decision-form__top">
     <mr-segmented-radio
       [(value)]="mode"
@@ -89,6 +92,7 @@
       "
     ></textarea>
   </details>
+  </div>
 
   <div class="mr-decision-form__bottom">
     <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->

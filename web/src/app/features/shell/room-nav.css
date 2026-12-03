@@ -1,7 +1,9 @@
 :host {
+  position: relative;
   display: block;
   min-block-size: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .mr-room-nav__nav {

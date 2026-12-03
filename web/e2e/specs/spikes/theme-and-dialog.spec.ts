@@ -13,13 +13,14 @@ test.describe('M0a dark mode & compact bottom sheet spike @mobile', () => {
       const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
       expect(lightBg).toBe('rgb(238, 241, 245)');
 
-      // Switch theme to Dark via custom mr-select
+      // Appearance is in Settings. Switch theme to Dark via custom mr-select
+      await page.locator('[data-settings]:visible').click();
       await page.getByRole('combobox', { name: 'Appearance' }).click();
       await page.getByRole('option', { name: 'Dark' }).click();
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
       const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      expect(darkBg).toBe('rgb(16, 24, 35)');
+      expect(darkBg).toBe('rgb(17, 25, 38)');
       expect(await page.evaluate(() => localStorage.getItem('meshrooms:theme'))).toBe('dark');
 
       await expectAccessible(page);

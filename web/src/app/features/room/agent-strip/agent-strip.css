@@ -17,14 +17,75 @@
   background: var(--color-surface);
 }
 
+/*
+ * The working agents take the room the pill and the switch leave, and scroll sideways when there are more than fit. An
+ * edge fades where more cards wait past it, and only there: at the start nothing fades before the first card.
+ */
+@property --lane-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --lane-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 .mr-agent-strip__lane {
+  --lane-fade: var(--space-8);
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  flex: 0 1 auto;
+  /* About one card to start from, so the pill's summary shortens alongside the cards rather than after them. */
+  flex: 1 1 15rem;
   min-inline-size: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--lane-fade-start),
+    black calc(100% - var(--lane-fade-end)),
+    transparent
+  );
+}
+
+.mr-agent-strip__lane:dir(rtl) {
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    black var(--lane-fade-start),
+    black calc(100% - var(--lane-fade-end)),
+    transparent
+  );
+}
+
+@supports (animation-timeline: scroll()) {
+  .mr-agent-strip__lane {
+    animation: mr-lane-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+
+@keyframes mr-lane-fade {
+  0% {
+    --lane-fade-start: 0px;
+    --lane-fade-end: var(--lane-fade);
+  }
+
+  4%,
+  96% {
+    --lane-fade-start: var(--lane-fade);
+    --lane-fade-end: var(--lane-fade);
+  }
+
+  100% {
+    --lane-fade-start: var(--lane-fade);
+    --lane-fade-end: 0px;
+  }
 }
 
 .mr-agent-strip__lane::-webkit-scrollbar {
@@ -38,7 +99,8 @@
 .mr-agent-strip__pill {
   --roster-pad: var(--space-2);
   flex: 0 1 auto;
-  min-inline-size: 0;
+  /* Never narrower than the faces or counts it shows; the summary beside them is what shortens. */
+  min-inline-size: min-content;
   display: inline-grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--space-3);
@@ -88,7 +150,6 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  min-inline-size: 0;
 }
 
 .mr-agent-strip__cluster {

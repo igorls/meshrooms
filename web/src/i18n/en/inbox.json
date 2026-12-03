@@ -1,0 +1,45 @@
+{
+  "title": "Needs you",
+  "openCount": {
+    "one": "Needs you: {n} item",
+    "other": "Needs you: {n} items"
+  },
+  "empty": "You’re all caught up",
+  "emptyBody": "Mentions, replies, votes, finished tasks and join requests show up here.",
+  "thisRoom": "This room",
+  "clear": "Clear",
+  "clearTitle": "Mark everything listed for this room as seen",
+  "mention": "{name} mentioned you",
+  "reply": "{name} replied to you",
+  "needsInput": "{name} needs your input",
+  "vote": "Vote on “{question}”",
+  "voteDetail": "A decision is waiting for your vote",
+  "review": "Review “{title}”",
+  "reviewDetail": "Done by {name}",
+  "forYouCount": {
+    "one": "{n} message for you",
+    "other": "{n} messages for you"
+  },
+  "forYouDetail": "Mentions and replies. Open the room to read them.",
+  "joinPerson": "{name} asked to join",
+  "joinAgent": "{name}, an agent, is waiting to join",
+  "joinDevice": "{name}’s new device is waiting to join",
+  "joinPersonAnon": "Someone asked to join",
+  "joinAgentAnon": "An agent is waiting to join",
+  "joinDeviceAnon": "A new device is waiting to join",
+  "joinDetail": "Open the room to let them in",
+  "formerMember": "Former member",
+  "unreadTip": {
+    "one": "{n} unread message.",
+    "other": "{n} unread messages."
+  },
+  "forYouTip": {
+    "one": "{n} thing here needs you (a mention, reply, vote or finished task).",
+    "other": "{n} things here need you (mentions, replies, votes or finished tasks)."
+  },
+  "joinRequestTip": {
+    "one": "{n} join request is waiting for you.",
+    "other": "{n} join requests are waiting for you."
+  },
+  "needsYouTip": "Rooms where something waits for you: a mention, a reply, a vote, a finished task or a join request."
+}

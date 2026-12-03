@@ -4,6 +4,7 @@ import { startCoordinator, type CoordinatorHandle } from '../../fixtures/coordin
 import { startDaemon } from '../../fixtures/daemon';
 import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow } from '../../fixtures/layout';
+import { AgentAppsPageObject } from '../../pages/agent-apps.page';
 import { DevicesPageObject } from '../../pages/devices.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
@@ -52,10 +53,17 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
     // Dark mode tokens apply cleanly (no legacy olive palette)
     await page.evaluate(async () => {
       document.documentElement.setAttribute('data-theme', 'dark');
-      await Promise.all(document.getAnimations().map(a => a.finished));
+      // Only the ones that end: the mesh's pulses go on for as long as a machine is online.
+      await Promise.all(
+        document
+          .getAnimations()
+          .filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+          .map(a => a.finished.catch(() => undefined))
+      );
     });
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    expect(darkBg).toBe('rgb(16, 24, 35)');
+    // --color-page in src/styles/tokens.css: #111926 since the room redesign.
+    expect(darkBg).toBe('rgb(17, 25, 38)');
     await expectAccessible(page);
 
     await guards.assertClean();
@@ -74,6 +82,9 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
 
     const isMobile = testInfo.project.name.includes('mobile');
     if (isMobile) {
+      // Inside a room the phone gives the conversation the height and hides the rooms bar; the header leads back to it.
+      await expect(shell.mobileRoomsBar()).toBeHidden();
+      await room.backToRoomsLink().click();
       await expect(shell.mobileDevicesLink()).toBeVisible();
       await shell.mobileDevicesLink().click();
     } else {
@@ -123,29 +134,33 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
     await guards.assertClean();
   });
 
-  test('folds local harnesses, agent apps, and /agent-apps redirect into /devices on daemon', async ({ page }) => {
+  test('the desktop page keeps agent apps on their own page, and /devices leads there', async ({ page }) => {
     const daemon = await startDaemon();
     try {
       const guards = await attachGuards(page, daemon.origin);
       const url = new URL(daemon.ticketUrl);
-      await page.goto(`${daemon.origin}/devices${url.hash}`);
+      await page.goto(`${daemon.origin}/agent-apps${url.hash}`);
 
-      const devices = new DevicesPageObject(page);
-      await expect(devices.heading).toHaveText('Devices');
-      await expect(devices.localSection).toBeVisible();
-      await expect(devices.agentAppCards.first()).toBeVisible({ timeout: 20_000 });
+      const apps = new AgentAppsPageObject(page);
+      await expect(apps.heading).toHaveText('Agent apps');
+      await expect(page).toHaveTitle('Agent apps · Meshrooms');
+      await expect(apps.cards.first()).toBeVisible({ timeout: 20_000 });
       expect(await page.locator('select').count()).toBe(0);
 
-      // Switch local harness via custom mr-select
-      await devices.selectLocalHarness('Codex');
-      await expect(devices.localHarnessCombobox).toContainText('Codex');
+      // An app's sessions stay folded until asked for
+      const sessions = apps.sessionsFold(apps.cards.first());
+      if ((await sessions.count()) > 0) {
+        await sessions.locator('summary').click();
+        await expect(sessions).toHaveAttribute('open', '');
+      }
 
-      // /agent-apps redirects cleanly to /devices on local
-      await page.goto(`${daemon.origin}/agent-apps`);
-      await expect(page).toHaveURL(/\/devices$/);
-      await expect(devices.heading).toHaveText('Devices');
+      // The desktop page has no machines to control: /devices leads to the agent apps
+      await page.goto(`${daemon.origin}/devices`);
+      await expect(page).toHaveURL(/\/agent-apps$/);
+      await expect(apps.heading).toHaveText('Agent apps');
 
       await expectAccessible(page);
+      await expectNoHorizontalOverflow(page);
       await guards.assertClean();
     } finally {
       await daemon.stop();

@@ -1,0 +1,330 @@
+/* The control mesh in the devices masthead. Geometry is fixed and drawn left to right in every language. */
+:host {
+  --tone-live: var(--color-invite-tone-agent);
+  --tone-pick: var(--color-invite-tone-person);
+  --tone-work: var(--color-working-3);
+  display: block;
+  direction: ltr;
+}
+
+.mr-devices-mesh__map {
+  position: relative;
+  inline-size: 440px;
+  block-size: 148px;
+}
+
+.mr-devices-mesh__links {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  fill: none;
+}
+
+/* A wire: solid for a machine that is here, broken for one that is not. */
+.mr-devices-mesh__wire {
+  stroke: color-mix(in srgb, var(--tone-live) 46%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 100 0;
+  transition:
+    stroke var(--dur-overlay) var(--ease-out),
+    stroke-width var(--dur-overlay) var(--ease-out);
+  animation: mr-devices-mesh-draw var(--dur-draw) var(--ease-out) calc(var(--i, 0) * 70ms) backwards;
+}
+
+.mr-devices-mesh__link.is-offline .mr-devices-mesh__wire,
+.mr-devices-mesh__link.is-seat .mr-devices-mesh__wire {
+  stroke: var(--color-invite-track-line);
+  stroke-dasharray: 1.4 2.6;
+  animation-name: mr-devices-mesh-fade;
+}
+
+.mr-devices-mesh__link.is-offered .mr-devices-mesh__wire {
+  stroke: color-mix(in srgb, var(--tone-pick) 60%, transparent);
+}
+
+.mr-devices-mesh__link.is-selected .mr-devices-mesh__wire {
+  stroke: var(--tone-pick);
+  stroke-width: 2;
+}
+
+.mr-devices-mesh__link.is-working .mr-devices-mesh__wire {
+  stroke: color-mix(in srgb, var(--tone-work) 60%, transparent);
+}
+
+.mr-devices-mesh__link.is-focus .mr-devices-mesh__wire {
+  stroke-width: 2.5;
+}
+
+/* Presence comes in from an online machine, one beat at a time. */
+.mr-devices-mesh__pulse {
+  stroke: var(--color-invite-signal);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 5 195;
+  stroke-dashoffset: 5;
+  opacity: 0;
+}
+
+.mr-devices-mesh__link.is-online .mr-devices-mesh__pulse {
+  opacity: 0.9;
+  animation:
+    mr-devices-mesh-beat calc(var(--dur-highlight) * 1.5) cubic-bezier(0.45, 0, 0.2, 1) calc(var(--i, 0) * -830ms) infinite
+      reverse,
+    mr-devices-mesh-fade var(--dur-arrival) var(--ease-out) var(--dur-draw) backwards;
+}
+
+/* A running turn: prompts stream out to the machine. */
+.mr-devices-mesh__link.is-online.is-working .mr-devices-mesh__pulse {
+  stroke: var(--tone-work);
+  stroke-dasharray: 4 21;
+  animation:
+    mr-devices-mesh-stream var(--dur-highlight) linear infinite,
+    mr-devices-mesh-fade var(--dur-arrival) var(--ease-out) backwards;
+}
+
+:host([data-connection='closed']) .mr-devices-mesh__pulse,
+:host([data-connection='connecting']) .mr-devices-mesh__pulse {
+  display: none;
+}
+
+:host([data-connection='closed']) .mr-devices-mesh__wire {
+  stroke: var(--color-invite-track-line);
+}
+
+/* The hub: you. */
+.mr-devices-mesh__hub {
+  position: absolute;
+  inset-block-start: 54px;
+  inset-inline-start: 16px;
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: var(--radius-round);
+  background: var(--color-invite-you-bg);
+  color: var(--color-rail);
+  box-shadow:
+    0 0 0 2px var(--color-rail),
+    0 0 0 3.5px color-mix(in srgb, var(--color-rail-text) 25%, transparent);
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    color var(--dur-overlay) var(--ease-out);
+}
+
+.mr-devices-mesh__hub::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--tone-live);
+  border-radius: var(--radius-round);
+  opacity: 0;
+  pointer-events: none;
+}
+
+:host([data-connection='ready']) .mr-devices-mesh__hub::after {
+  animation: mr-devices-mesh-ping calc(var(--dur-highlight) * 1.5) var(--ease-arrive) infinite;
+}
+
+:host([data-connection='connecting']) .mr-devices-mesh__hub::after {
+  border-style: dashed;
+  border-color: var(--tone-work);
+  opacity: 1;
+  animation: mr-devices-mesh-turn calc(var(--dur-highlight) * 2) linear infinite;
+}
+
+:host([data-connection='closed']) .mr-devices-mesh__hub {
+  background: var(--color-invite-seat-more-bg);
+  color: var(--color-invite-seat-more-fg);
+}
+
+/* A machine: the same rounded square it wears in the list below. */
+.mr-devices-mesh__node {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: var(--radius-avatar-sm);
+  background: var(--color-invite-seat-agent-bg);
+  color: var(--color-invite-seat-agent-fg);
+  font-size: var(--text-meta);
+  font-weight: 750;
+  box-shadow: 0 0 0 2px var(--color-rail);
+  transition:
+    background-color var(--dur-overlay) var(--ease-out),
+    color var(--dur-overlay) var(--ease-out),
+    box-shadow var(--dur-overlay) var(--ease-out),
+    transform var(--dur-bump) var(--ease-arrive);
+  animation: mr-devices-mesh-pop var(--dur-bump) var(--ease-arrive) calc(var(--dur-base) + var(--i, 0) * 70ms) backwards;
+}
+
+.mr-devices-mesh__node.is-offline {
+  background: var(--color-invite-seat-more-bg);
+  color: var(--color-invite-seat-more-fg);
+}
+
+.mr-devices-mesh__node.is-more {
+  font-size: var(--text-micro);
+}
+
+.mr-devices-mesh__node.is-selected {
+  background: var(--tone-pick);
+  color: var(--color-rail);
+  box-shadow:
+    0 0 0 2px var(--color-rail),
+    0 0 0 3.5px color-mix(in srgb, var(--tone-pick) 45%, transparent);
+}
+
+.mr-devices-mesh__node.is-working {
+  box-shadow:
+    0 0 0 2px var(--color-rail),
+    0 0 0 3.5px color-mix(in srgb, var(--tone-work) 70%, transparent);
+}
+
+.mr-devices-mesh__node.is-focus {
+  transform: scale(1.14);
+}
+
+/* An open seat: a machine that could be linked. It pings while one is offering. */
+.mr-devices-mesh__node.is-seat {
+  border: 1.5px dashed var(--color-invite-tab-desc);
+  background: transparent;
+  color: var(--color-invite-tab-desc);
+  box-shadow: none;
+}
+
+.mr-devices-mesh__node.is-offered {
+  border-color: var(--tone-pick);
+  background: color-mix(in srgb, var(--tone-pick) 12%, transparent);
+  color: var(--tone-pick);
+}
+
+.mr-devices-mesh__node.is-offered::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid var(--tone-pick);
+  border-radius: var(--radius-avatar-md);
+  opacity: 0;
+  pointer-events: none;
+  animation: mr-devices-mesh-ping var(--dur-highlight) var(--ease-arrive) infinite;
+}
+
+.mr-devices-mesh__label {
+  position: absolute;
+  overflow: hidden;
+  color: var(--color-rail-text);
+  font-size: var(--text-meta);
+  font-weight: 650;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--dur-overlay) var(--ease-out);
+  animation: mr-devices-mesh-label var(--dur-arrival) var(--ease-arrive) calc(var(--dur-emphasis) + var(--i, 0) * 70ms) backwards;
+}
+
+.mr-devices-mesh__label.is-offline {
+  color: var(--color-invite-tab-desc);
+  font-weight: 550;
+}
+
+.mr-devices-mesh__label.is-selected {
+  color: var(--tone-pick);
+}
+
+@keyframes mr-devices-mesh-draw {
+  from {
+    stroke-dasharray: 0 100;
+  }
+}
+
+@keyframes mr-devices-mesh-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-devices-mesh-beat {
+  0% {
+    stroke-dashoffset: 5;
+  }
+
+  70%,
+  100% {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes mr-devices-mesh-stream {
+  from {
+    stroke-dashoffset: 0;
+  }
+
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes mr-devices-mesh-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+
+  60%,
+  100% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes mr-devices-mesh-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes mr-devices-mesh-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes mr-devices-mesh-label {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateX(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-devices-mesh__pulse {
+    display: none;
+  }
+
+  .mr-devices-mesh__wire,
+  .mr-devices-mesh__node,
+  .mr-devices-mesh__node::after,
+  .mr-devices-mesh__label,
+  .mr-devices-mesh__hub::after {
+    animation: none;
+  }
+
+  .mr-devices-mesh__node.is-focus {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-devices-mesh__wire {
+    stroke: CanvasText;
+  }
+
+  .mr-devices-mesh__hub,
+  .mr-devices-mesh__node {
+    border: 1px solid CanvasText;
+  }
+}

@@ -105,6 +105,18 @@
   font-weight: 700;
 }
 
+.mr-message__harness {
+  max-inline-size: 16rem;
+  overflow: hidden;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-label);
+  border: 1px dashed var(--color-agent-line);
+  color: var(--color-text-muted);
+  font-size: var(--text-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mr-message__operator,
 .mr-message__you,
 .mr-message__time {
@@ -114,6 +126,11 @@
 .mr-message__you {
   color: var(--color-accent-ink);
   font-weight: 600;
+}
+
+.mr-message__topic-undo {
+  font-size: var(--text-micro);
+  color: var(--color-text-muted);
 }
 
 /* P-28: Hover/focus action bar overlaid at inline-end so invisible actions never wrap on narrow viewports */

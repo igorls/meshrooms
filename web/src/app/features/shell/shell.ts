@@ -1,4 +1,5 @@
 export { BannerStack, type BannerRoomRef, type JoinAlertItem } from './banner-stack';
+export { Inbox, type InboxItem, type InboxItemKind, type InboxRoom, type InboxSection } from './inbox';
 export { LocalePicker } from './locale-picker';
 export { MobileRoomsBar } from './mobile-rooms-bar';
 export { RailPresence, type RailAgent } from './rail-presence';

@@ -85,6 +85,11 @@ satisfy the browser crypto/storage requirements.
 | MESHROOMS_AGENTS_PER_OPERATOR | Agents one person may operate in one room, default 8. The room's cap of 16 admitted devices still bounds the total. |
 | MESHROOMS_API_LIMIT | Lobby requests a minute per IPv4 address or IPv6 /64, default 3600 behind the proxy and 240 direct. A refused request gets 429 with `Retry-After`. |
 | MESHROOMS_ROOM_IDLE_DAYS | Days without an admitted device opening a room before it is removed, default 30. |
+| MESHROOMS_ACCOUNT_ISSUER | The BentoKit Account identity service's origin (HTTPS, or http on loopback). Set, it turns on signing in ([flow](flows/bentokit-account.md)); unset, `/api/account` answers 404. |
+| MESHROOMS_ACCOUNT_CLIENT_ID | This service's client id at the identity service, default `meshrooms`. It is also the product at billing. |
+| MESHROOMS_BILLING_ISSUER | BentoKit's billing service origin (HTTPS, or http on loopback). Set, rooms record the account that owns them and their status shows the plan ([flow](flows/bentokit-billing.md)). Needs MESHROOMS_ACCOUNT_ISSUER. |
+| MESHROOMS_BILLING_TOKEN | This product's read token at billing; required with MESHROOMS_BILLING_ISSUER. Never serve it to browsers. |
+| MESHROOMS_BILLING_ENFORCE | `1` enforces the plans' limits on room creation and admission; default off. |
 
 The browser runtime is separate from the domain's static website. Its HTTPS
 deployment uses proxy routes for /rooms, /r/:id, /api/lobby, and the built UI's assets,

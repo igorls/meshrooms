@@ -2,6 +2,9 @@ import { InjectionToken } from '@angular/core';
 import { isRtlLocale } from '../platform/i18n/direction';
 import { readLocalePref, resolveFormatLocale, resolveLocale } from '../state/prefs/locale-pref';
 
+/** What the identity service sent back to this page after a sign-in (`/api/account/callback`). */
+export type AccountCallback = { readonly state: string; readonly code: string } | { readonly error: string };
+
 export interface EntryContext {
   readonly isLocal: boolean;
   readonly accessTicket: string | null;
@@ -9,6 +12,7 @@ export interface EntryContext {
   readonly hostPins: Readonly<Record<string, string>>;
   readonly createRoomHash: boolean;
   readonly desktopAppHash: boolean;
+  readonly accountCallback?: AccountCallback | null;
   readonly locale: string;
   readonly formatLocale: string;
 }
@@ -27,6 +31,7 @@ export function resolveEntryContext(doc: Document, win: Window): EntryContext {
   const hostPins: Record<string, string> = {};
   let createRoomHash = false;
   let desktopAppHash = false;
+  let accountCallback: AccountCallback | null = null;
 
   if (hash.startsWith('#')) {
     const raw = hash.slice(1);
@@ -44,6 +49,15 @@ export function resolveEntryContext(doc: Document, win: Window): EntryContext {
       if (params.has('pair')) {
         pairLink = params.get('pair');
         params.delete('pair');
+        hashChanged = true;
+      }
+      // The sign-in code is used once and leaves the address bar at once.
+      if (params.has('account-state') || params.has('account-code') || params.has('account-error')) {
+        const state = params.get('account-state'), code = params.get('account-code'), error = params.get('account-error');
+        accountCallback = state && code ? { state, code } : { error: error || 'invalid_request' };
+        params.delete('account-state');
+        params.delete('account-code');
+        params.delete('account-error');
         hashChanged = true;
       }
       if (params.has('h')) {
@@ -88,6 +102,7 @@ export function resolveEntryContext(doc: Document, win: Window): EntryContext {
     hostPins,
     createRoomHash,
     desktopAppHash,
+    accountCallback,
     locale,
     formatLocale,
   };

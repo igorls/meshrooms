@@ -9,6 +9,12 @@ import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { AgentStrip, type AgentMessageSummary } from './agent-strip';
 
+/** What an element's tooltip says: `mrTooltip` describes its trigger through a hidden element. */
+function tooltipOf(el: Element): string | null {
+  const id = el.getAttribute('aria-describedby')?.split(' ')[0];
+  return (id && document.getElementById(id)?.textContent) || null;
+}
+
 @Component({
   imports: [AgentStrip],
   template: `
@@ -160,7 +166,8 @@ describe('mr-agent-strip', () => {
     await fixture.whenStable();
 
     const clusters = [...fixture.nativeElement.querySelectorAll('.mr-agent-strip__cluster')] as HTMLElement[];
-    expect(clusters.map(c => c.getAttribute('title'))).toEqual(['Alice', 'Igor']);
+    expect(clusters.map(tooltipOf)).toEqual(['Alice', 'Igor']);
+    expect(clusters.some(c => c.hasAttribute('title'))).toBe(false);
     // Three of Alice's five agents, then "+2"; Nova alone beside Igor.
     expect(clusters[0]!.querySelectorAll('.mr-agent-strip__face').length).toBe(3);
     expect(clusters[0]!.querySelector('.mr-agent-strip__more')?.textContent).toContain('+2');
@@ -197,7 +204,7 @@ describe('mr-agent-strip', () => {
     ]);
     await fixture.whenStable();
 
-    const titles = [...fixture.nativeElement.querySelectorAll('.mr-agent-strip__face')].map(e => (e as HTMLElement).title);
+    const titles = [...fixture.nativeElement.querySelectorAll('.mr-agent-strip__face')].map(e => tooltipOf(e as HTMLElement) ?? '');
     expect(titles.find(t => t.startsWith('Ada'))).toContain('Waiting on Igor');
     expect(titles.find(t => t.startsWith('Robin'))).toContain('Done');
   });

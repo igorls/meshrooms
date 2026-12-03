@@ -1,0 +1,134 @@
+@let ins = t().inspector;
+@if (selected().length > 0) {
+  <div class="mr-canvas-inspector" role="toolbar" [attr.aria-label]="ins.label">
+    <div class="mr-canvas-inspector__group" role="group" [attr.aria-label]="ins.colorLabel">
+      @for (preset of colors; track preset) {
+        <button
+          type="button"
+          class="mr-canvas-inspector__swatch mr-focus-ring"
+          [attr.data-preset]="preset"
+          [attr.aria-label]="colorName(preset)"
+          [attr.aria-pressed]="activeColor() === preset"
+          [attr.title]="colorName(preset)"
+          [disabled]="allLocked()"
+          (click)="colorPicked.emit(preset)"
+        >
+          @if (activeColor() === preset) {
+            <svg mrIcon name="check" [size]="12" [stroke]="2.4" />
+          }
+        </button>
+      }
+    </div>
+
+    <span class="mr-canvas-inspector__sep" aria-hidden="true"></span>
+
+    <div class="mr-canvas-inspector__group" role="group" [attr.aria-label]="ins.textSizeLabel">
+      <button
+        type="button"
+        class="mr-canvas-inspector__chip mr-focus-ring"
+        [attr.aria-pressed]="activeSize() === 's'"
+        [disabled]="allLocked()"
+        (click)="textSizePicked.emit('s')"
+      >
+        {{ ins.sizeS }}
+      </button>
+      <button
+        type="button"
+        class="mr-canvas-inspector__chip mr-focus-ring"
+        [attr.aria-pressed]="activeSize() === 'm'"
+        [disabled]="allLocked()"
+        (click)="textSizePicked.emit('m')"
+      >
+        {{ ins.sizeM }}
+      </button>
+      <button
+        type="button"
+        class="mr-canvas-inspector__chip mr-focus-ring"
+        [attr.aria-pressed]="activeSize() === 'l'"
+        [disabled]="allLocked()"
+        (click)="textSizePicked.emit('l')"
+      >
+        {{ ins.sizeL }}
+      </button>
+    </div>
+
+    <span class="mr-canvas-inspector__sep" aria-hidden="true"></span>
+
+    <div class="mr-canvas-inspector__group">
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-label]="ins.bringToFront"
+        [attr.title]="ins.bringToFront"
+        [disabled]="allLocked()"
+        (click)="bringToFront.emit()"
+      >
+        <svg mrIcon name="arrow-up" [size]="15" />
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-label]="ins.sendToBack"
+        [attr.title]="ins.sendToBack"
+        [disabled]="allLocked()"
+        (click)="sendToBack.emit()"
+      >
+        <svg mrIcon name="arrow-down" [size]="15" />
+      </button>
+      @if (selected().length === 1 && primary()?.kind !== 'connector') {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [attr.aria-label]="ins.connectTo"
+          [attr.title]="ins.connectTo"
+          (click)="startConnect()"
+        >
+          <svg mrIcon name="link" [size]="15" />
+        </button>
+      }
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-pressed]="allLocked()"
+        [attr.aria-label]="allLocked() ? ins.unlock : ins.lock"
+        [attr.title]="allLocked() ? ins.unlock : ins.lock"
+        (click)="toggleLock.emit()"
+      >
+        <svg mrIcon name="shield" [size]="15" />
+      </button>
+      <button
+        mrButton
+        variant="text"
+        size="compact"
+        type="button"
+        [attr.aria-label]="ins.delete"
+        [attr.title]="ins.delete"
+        [disabled]="allLocked()"
+        (click)="deleteRequested.emit()"
+      >
+        <svg mrIcon name="trash" [size]="15" />
+      </button>
+    </div>
+
+    @if (selected().length === 1 && primary()?.ref) {
+      <span class="mr-canvas-inspector__sep" aria-hidden="true"></span>
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        (click)="openPrimaryCard()"
+      >
+        {{ cardOpenLabel() }}
+      </button>
+    }
+  </div>
+}

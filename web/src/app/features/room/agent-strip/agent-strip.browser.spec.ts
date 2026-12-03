@@ -1,12 +1,13 @@
-import { Component, signal } from '@angular/core';
+import { Component, type Type, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
+import { page } from 'vitest/browser';
 import type { ActivityRecord } from '@domain/browser/activity';
 import type { BrowserDevice, BrowserMember } from '@domain/browser/protocol';
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
-import { AgentStrip } from './agent-strip';
+import { AgentStrip, type AgentMessageSummary } from './agent-strip';
 
 @Component({
   imports: [AgentStrip],
@@ -43,8 +44,106 @@ class AgentStripBrowserHost {
   };
 }
 
+/** A busy room: three people running ten agents, four of them working and replying to the viewer, one offline. */
+const BUSY: readonly [name: string, operator: string, state: 'working' | 'idle' | 'offline'][] = [
+  ['Pine Build Engineer', 'p-nora', 'working'],
+  ['Kiwi Release Engineer', 'p-val', 'working'],
+  ['Ivy', 'p-nora', 'working'],
+  ['Marlow', 'p-nora', 'working'],
+  ['Harbor UI Designer', 'p-val', 'idle'],
+  ['Copilot', 'p-nora', 'idle'],
+  ['Payments Integrator', 'p-cu', 'idle'],
+  ['Codex Reviewer', 'p-cu', 'idle'],
+  ['Hermes', 'p-val', 'idle'],
+  ['Grok Scout', 'p-cu', 'offline'],
+];
+
+function busyActivity(working: boolean): Record<string, ActivityRecord> {
+  const now = Date.now();
+  return Object.fromEntries(
+    BUSY.flatMap(([, , state], i) =>
+      state === 'offline'
+        ? []
+        : [
+            [
+              `d-${String(i)}`,
+              {
+                state: working ? state : 'idle',
+                since: now - 30_000 * (i + 1),
+                heartbeat: now,
+                on: working && state === 'working' ? { messages: ['m-1'] } : {},
+                receivedAt: now,
+              } satisfies ActivityRecord,
+            ],
+          ]
+    )
+  );
+}
+
+@Component({
+  imports: [AgentStrip],
+  template: `
+    <div class="busy-box">
+      <mr-agent-strip
+        [agents]="agents"
+        [activity]="activity()"
+        [connected]="connected"
+        [devices]="devices"
+        [members]="people"
+        [messages]="messages"
+        viewerId="p-nora"
+        [hasAgentMessages]="true"
+        [compact]="false"
+        [(timelineZoom)]="zoom"
+      />
+    </div>
+  `,
+})
+class BusyStripHost {
+  readonly zoom = signal<TimelineZoom>('focused');
+  readonly activity = signal(busyActivity(true));
+  readonly people: readonly BrowserMember[] = [
+    { id: 'p-nora', name: 'Nora', role: 'human' },
+    { id: 'p-val', name: 'Valentina', role: 'human' },
+    { id: 'p-cu', name: 'Carla', role: 'human' },
+  ];
+  readonly agents: readonly BrowserMember[] = BUSY.map(([name, operatorId], i) => ({
+    id: `a-${String(i)}`,
+    name,
+    role: 'agent',
+    operatorId,
+    harness: 'claude',
+  }));
+  readonly devices: readonly BrowserDevice[] = BUSY.map((_, i) => ({
+    id: `d-${String(i)}`,
+    memberId: `a-${String(i)}`,
+    label: 'cli',
+    publicKey: `pk-${String(i)}`,
+    admittedAt: Date.now() - 10_000,
+  }));
+  readonly connected = BUSY.flatMap(([, , state], i) => (state === 'offline' ? [] : [`d-${String(i)}`]));
+  readonly messages: readonly AgentMessageSummary[] = [{ id: 'm-1', memberId: 'p-nora', at: Date.now() - 5000 }];
+}
+
+/** Until the strip has stepped down to the form that fits: each step is measured after the frame before it. */
+async function settle(fixture: { whenStable(): Promise<unknown> }): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await fixture.whenStable();
+    // A couple of frames, the way the timeline spec waits (an empty animation's end).
+    await new Promise<void>(resolve => {
+      document.body.animate([], { duration: 40 }).onfinish = () => {
+        resolve();
+      };
+    });
+  }
+}
+
 describe('mr-agent-strip (browser)', () => {
   async function setup() {
+    return setupWith(AgentStripBrowserHost);
+  }
+
+  async function setupWith<T>(host: Type<T>) {
     TestBed.configureTestingModule({
       providers: [
         provideTranslation({
@@ -56,7 +155,7 @@ describe('mr-agent-strip (browser)', () => {
       ],
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'mesh']);
-    const fixture = TestBed.createComponent(AgentStripBrowserHost);
+    const fixture = TestBed.createComponent(host);
     await fixture.whenStable();
     return fixture;
   }
@@ -88,5 +187,40 @@ describe('mr-agent-strip (browser)', () => {
     stack.click();
     await fixture.whenStable();
     expect(fixture.componentInstance.meshOpened).toBe(1);
+  });
+
+  it('keeps a busy roster in one row with nothing overlapping, at every width', async () => {
+    await page.viewport(1100, 300);
+    const fixture = await setupWith(BusyStripHost);
+    const box = fixture.nativeElement.querySelector('.busy-box') as HTMLElement;
+    const rect = (selector: string) => (box.querySelector(selector) as HTMLElement).getBoundingClientRect();
+
+    for (const working of [true, false]) {
+      fixture.componentInstance.activity.set(busyActivity(working));
+      for (const width of [1000, 860, 700]) {
+        box.style.inlineSize = `${String(width)}px`;
+        await settle(fixture);
+        const where = `${working ? 'four working' : 'none working'} at ${String(width)}px`;
+        const pill = rect('.mr-agent-strip__pill');
+        const zoom = rect('mr-zoom-switch');
+        // Every person and agent drawn stays inside the pill, and the pill ends before the switch begins.
+        const faces = [...box.querySelectorAll<HTMLElement>('.mr-agent-strip__cluster, .mr-agent-strip__more')];
+        expect(faces.length, where).toBeGreaterThan(0);
+        expect(Math.max(...faces.map(f => f.getBoundingClientRect().right)), where).toBeLessThanOrEqual(pill.right + 1);
+        expect(pill.right, where).toBeLessThanOrEqual(zoom.left + 1);
+        expect(zoom.right, where).toBeLessThanOrEqual(rect('.mr-agent-strip').right + 1);
+        if (working) {
+          // At least one working agent's card shows whole, and the cards end before the pill begins.
+          const lane = rect('.mr-agent-strip__lane');
+          const first = rect('mr-agent-card');
+          expect(first.right, where).toBeLessThanOrEqual(lane.right + 1);
+          expect(lane.right, where).toBeLessThanOrEqual(pill.left + 1);
+        }
+      }
+    }
+    // Roomy and quiet, each person's agents show as faces.
+    box.style.inlineSize = '1000px';
+    await settle(fixture);
+    expect(box.querySelectorAll('.mr-agent-strip__face').length).toBeGreaterThan(0);
   });
 });

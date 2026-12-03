@@ -1,7 +1,7 @@
 <button
   type="button"
   class="mr-attention-chip__btn mr-focus-ring"
-  [attr.title]="chip().title"
+  [mrTooltip]="chip().title"
   (click)="activate.emit()"
 >
   <svg mrIcon [name]="chip().icon" [size]="16" [stroke]="1.8" class="mr-attention-chip__icon"></svg>

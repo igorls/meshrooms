@@ -14,6 +14,7 @@ import {
 import { RouterLink } from '@angular/router';
 import { joinLink } from '@domain/browser/desktop-join';
 import type { UnreadCount } from '@domain/browser/unread';
+import { DeferError } from '../../../boot/defer-error';
 import { Copy } from '../../../platform/i18n/copy';
 import { LayoutState } from '../../../platform/layout-state';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
@@ -21,11 +22,13 @@ import { RoomsStore } from '../../../state/rooms/rooms-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { RoomBadges } from '../../shell/room-badges';
+import { Inbox } from '../../shell/shell';
 import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-room-header',
-  imports: [RouterLink, Button, Icon, RoomActionsMenu, RoomBadges],
+  imports: [RouterLink, Button, Icon, Inbox, RoomActionsMenu, RoomBadges, Tooltip, DeferError],
   templateUrl: './room-header.html',
   styleUrl: './room-header.css',
   host: {
@@ -45,6 +48,7 @@ export class RoomHeader {
   private readonly decisionsBtn = viewChild<ElementRef<HTMLButtonElement>>('decisionsBtn');
   private readonly tasksBtn = viewChild<ElementRef<HTMLButtonElement>>('tasksBtn');
   private readonly documentsBtn = viewChild<ElementRef<HTMLButtonElement>>('documentsBtn');
+  private readonly canvasBtn = viewChild<ElementRef<HTMLButtonElement>>('canvasBtn');
   private readonly detailsBtn = viewChild<ElementRef<HTMLButtonElement>>('detailsBtn');
 
   readonly roomId = input.required<string>();
@@ -59,6 +63,8 @@ export class RoomHeader {
   readonly appPaired = input<boolean>(false);
   /** Whether the room's shared documents are offered here (the data plane runs them). */
   readonly documentsAvailable = input<boolean>(false);
+  /** Whether the room's shared Canvas is offered here (data plane provides a canvas adapter). */
+  readonly canvasAvailable = input<boolean>(false);
   /** Whether the paired app is in this room: Open in Meshrooms if so, else Add to Meshrooms. */
   readonly appInRoom = input<boolean>(true);
   readonly addingToApp = input<boolean>(false);
@@ -71,6 +77,11 @@ export class RoomHeader {
   readonly addToApp = output();
   /** The desktop app's dialog: what it is, its installer, and pairing this browser with it. */
   readonly desktopApp = output();
+  /** A row of the bell's panel was pressed: show that message, thread, decision (its key) or task (its id). */
+  readonly openMessage = output<string>();
+  readonly openThread = output<string>();
+  readonly openDecision = output<string>();
+  readonly openTask = output<string>();
 
   /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */
   protected readonly compact = this.layout.compact;
@@ -91,6 +102,7 @@ export class RoomHeader {
   protected readonly workOpen = computed(() => this.sidePanel.kind() === 'work');
   protected readonly tasksOpen = computed(() => this.sidePanel.kind() === 'tasks');
   protected readonly documentsOpen = computed(() => this.sidePanel.kind() === 'documents');
+  protected readonly canvasOpen = computed(() => this.sidePanel.kind() === 'canvas');
   protected readonly detailsOpen = computed(
     () => this.sidePanel.kind() === 'details'
   );
@@ -148,85 +160,40 @@ export class RoomHeader {
         const target = this.lastOpener;
         this.lastOpener = undefined;
         afterNextRender(() => {
-          if (target === 'decisions') {
-            this.decisionsBtn()?.nativeElement.focus({ preventScroll: true });
-          } else if (target === 'tasks') {
-            this.tasksBtn()?.nativeElement.focus({ preventScroll: true });
-          } else if (target === 'documents') {
-            this.documentsBtn()?.nativeElement.focus({ preventScroll: true });
-          } else if (target === 'details') {
-            this.detailsBtn()?.nativeElement.focus({ preventScroll: true });
-          }
+          const btn =
+            target === 'decisions' ? this.decisionsBtn()
+            : target === 'tasks' ? this.tasksBtn()
+            : target === 'documents' ? this.documentsBtn()
+            : target === 'canvas' ? this.canvasBtn()
+            : target === 'details' ? this.detailsBtn()
+            : undefined;
+          btn?.nativeElement.focus({ preventScroll: true });
         }, { injector: this.injector });
       }
       this.wasPanelOpen = open;
     });
   }
 
-  protected toggleDecisions(): void {
-    if (this.decisionsOpen()) {
+  protected togglePanel(kind: 'decisions' | 'documents' | 'canvas' | 'tasks' | 'details' | 'work'): void {
+    if (this.sidePanel.kind() === kind) {
       this.sidePanel.close();
       return;
     }
-    this.sidePanel.openDecisions('decisions');
+    if (kind === 'decisions') this.sidePanel.openDecisions('decisions');
+    else if (kind === 'documents') this.sidePanel.openDocuments('documents');
+    else if (kind === 'canvas') this.sidePanel.openCanvas(undefined, 'canvas');
+    else if (kind === 'tasks') this.sidePanel.openTasks('tasks');
+    else if (kind === 'details') this.sidePanel.openDetails('members', 'details');
+    else this.sidePanel.openWork(undefined, 'work');
   }
-
-  protected toggleDocuments(): void {
-    if (this.documentsOpen()) {
-      this.sidePanel.close();
-      return;
-    }
-    this.sidePanel.openDocuments('documents');
-  }
-
-  protected toggleTasks(): void {
-    if (this.tasksOpen()) {
-      this.sidePanel.close();
-      return;
-    }
-    this.sidePanel.openTasks('tasks');
-  }
-
-  protected toggleDetails(): void {
-    if (this.detailsOpen()) {
-      this.sidePanel.close();
-      return;
-    }
-    this.sidePanel.openDetails('members', 'details');
-  }
-
-  protected toggleWork(): void {
-    if (this.workOpen()) {
-      this.sidePanel.close();
-      return;
-    }
-    this.sidePanel.openWork(undefined, 'work');
-  }
-
 
   protected onMenuAction(action: RoomMenuAction): void {
-    if (action === 'invite') {
-      this.inviteRequested.emit('person');
-    } else if (action === 'find') {
-      this.findRequested.emit();
-    } else if (action === 'phone') {
-      this.inviteRequested.emit('phone');
-    } else if (action === 'work') {
-      this.toggleWork();
-    } else if (action === 'decisions') {
-      this.toggleDecisions();
-    } else if (action === 'tasks') {
-      this.toggleTasks();
-    } else if (action === 'documents') {
-      this.toggleDocuments();
-    } else if (action === 'details') {
-      this.toggleDetails();
-    } else if (action === 'mesh') {
-      this.meshRequested.emit();
-    } else if (action === 'add-to-app') {
-      this.addToApp.emit();
-    } else {
-      this.desktopApp.emit();
-    }
+    if (action === 'invite') this.inviteRequested.emit('person');
+    else if (action === 'find') this.findRequested.emit();
+    else if (action === 'phone') this.inviteRequested.emit('phone');
+    else if (action === 'mesh') this.meshRequested.emit();
+    else if (action === 'add-to-app') this.addToApp.emit();
+    else if (action === 'desktop') this.desktopApp.emit();
+    else this.togglePanel(action);
   }
 }

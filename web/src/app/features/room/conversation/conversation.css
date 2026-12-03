@@ -2,7 +2,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  /* A zero basis: the conversation takes what the strips above and the composer below leave, and never competes with
+     the composer for height. */
+  flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
 }

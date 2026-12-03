@@ -1,4 +1,4 @@
-import { cleanDisplayName, foldDisplayName, type BrowserMember, type RenameNotice } from './protocol';
+import { cleanDisplayName, confusableSkeleton, foldDisplayName, isReservedDisplayName, type BrowserMember, type RenameNotice } from './protocol';
 
 /** The longest agent name; the same limit as when an agent joins. */
 export const MAX_AGENT_NAME = 64;
@@ -22,10 +22,13 @@ export function renameProblem(raw: string, member: BrowserMember, members: Brows
   const name = cleanDisplayName(raw);
   if (!name) return 'Enter a name.';
   if (name.length > MAX_AGENT_NAME) return `Use ${MAX_AGENT_NAME} characters or fewer.`;
-  if (foldDisplayName(name) === 'agents') return '“agents” is reserved: @agents addresses every agent. Choose another name.';
+  if (foldDisplayName(name) === 'agents' || confusableSkeleton(name) === 'agents') return '“agents” is reserved: @agents addresses every agent. Choose another name.';
+  if (isReservedDisplayName(name)) return 'That name is reserved. Choose another name.';
   if (name === member.name) return 'That is already its name.';
   const folded = foldDisplayName(name);
-  if (members.some(m => m.id !== member.id && foldDisplayName(m.name) === folded) || reserved.some(r => foldDisplayName(r) === folded)) return 'Someone in this room already uses that name. Choose a different name.';
+  const skeleton = confusableSkeleton(name);
+  const collides = (other: string) => foldDisplayName(other) === folded || confusableSkeleton(other) === skeleton;
+  if (members.some(m => m.id !== member.id && collides(m.name)) || reserved.some(collides)) return 'Someone in this room already uses that name. Choose a different name.';
   return undefined;
 }
 

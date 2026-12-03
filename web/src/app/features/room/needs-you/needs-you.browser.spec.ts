@@ -7,6 +7,12 @@ import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import type { AttentionState } from '../../../state/room/attention-store';
 import { NeedsYou } from './needs-you';
 
+/** What an element's tooltip says: `mrTooltip` describes its trigger through a hidden element. */
+function tooltipOf(el: Element): string | null {
+  const id = el.getAttribute('aria-describedby')?.split(' ')[0];
+  return (id && document.getElementById(id)?.textContent) || null;
+}
+
 @Component({
   imports: [NeedsYou],
   template: `
@@ -68,7 +74,7 @@ describe('mr-needs-you (browser)', () => {
 
     const chip = fixture.nativeElement.querySelector('mr-attention-chip button') as HTMLButtonElement;
     expect(chip).toBeTruthy();
-    expect(chip.getAttribute('title')).toContain('Build dark-mode verification screenshot test');
+    expect(tooltipOf(chip)).toContain('Build dark-mode verification screenshot test');
     expect(chip.getBoundingClientRect().height).toBeGreaterThanOrEqual(28);
   });
 });

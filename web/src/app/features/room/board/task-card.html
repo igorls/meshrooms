@@ -36,6 +36,10 @@
     <span class="mr-task-card__assignee mr-muted">{{ assigneeLabel() }}</span>
   }
 
+  @if (shownTopic(); as tag) {
+    <mr-topic-badge class="mr-task-card__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
+  }
+
   @if (item.issue) {
     <mr-issue-chip [link]="item.issue" />
   }
@@ -89,6 +93,18 @@
         (valueChange)="onStatusChange($event)"
       />
     </div>
+
+    @if (topics) {
+      <div class="mr-task-card__field">
+        <span class="mr-task-card__label">{{ t().thisWork.facts.topic }}</span>
+        <mr-topic-picker
+          appearance="field"
+          [value]="topic() ?? null"
+          [disabled]="locked()"
+          (valueChange)="onTopicChange($event)"
+        />
+      </div>
+    }
 
     <div class="mr-task-card__field">
       <label class="mr-task-card__label" [attr.for]="notesFieldId()">{{ b.notesLabel }}</label>
