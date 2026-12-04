@@ -7,11 +7,12 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   viewChild,
 } from '@angular/core';
-import { decisionTaskTitle, type Decision, type DecisionOption, type Vote } from '@domain/browser/decisions';
+import { decisionTaskTitle, voteOptionIds, type Decision, type DecisionOption } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import { parseMarkdown } from '@domain/markdown';
 import type { Participant } from '@domain/room';
@@ -24,10 +25,12 @@ import { DecisionsStore } from '../../../state/room/decisions-store';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
+import { Check } from '../../../ui/check/check';
 import { Markdown, splitHighlightSpans, type HighlightSpan } from '../../../ui/markdown/markdown';
 import { TopicStore } from '../../../state/room/topic-store';
 import { TopicBadge } from '../topics/topics';
 import { ThreadPill } from './thread-pill';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type DecisionRowData = Extract<TimelineRowView, { readonly kind: 'decision' }>;
 
@@ -36,6 +39,7 @@ interface OptionItem {
   readonly count: number;
   readonly share: number;
   readonly chosen: boolean;
+  readonly selected: boolean;
   readonly winner: boolean;
   readonly title: string;
   readonly voters: readonly {
@@ -52,6 +56,7 @@ function toDecision(row: DecisionRowData): Decision {
     question: row.question,
     context: row.context,
     mode: row.mode,
+    ...(row.multiSelect ? { multiSelect: true } : {}),
     options: [...row.options],
     askAgents: typeof row.askAgents === 'boolean' ? row.askAgents : [...row.askAgents],
     closesAt: row.closesAt,
@@ -85,7 +90,7 @@ export class DecisionShareBar {
 
 @Component({
   selector: 'mr-decision-row',
-  imports: [Avatar, Button, DecisionShareBar, Markdown, ThreadPill, TopicBadge],
+  imports: [Avatar, Button, Check, DecisionShareBar, Markdown, ThreadPill, TopicBadge, Tooltip],
   templateUrl: './decision-row.html',
   styleUrl: './decision-row.css',
 })
@@ -141,6 +146,32 @@ export class DecisionRow {
     const vId = this.viewerId();
     return vId ? this.row().votes.find(v => v.memberId === vId) : undefined;
   });
+
+  protected readonly isMultiSelect = computed(() => this.row().multiSelect === true);
+
+  protected readonly mineOptionIds = computed<readonly string[]>(() => {
+    const v = this.mine();
+    return v ? voteOptionIds(v) : [];
+  });
+
+  private readonly mineVoteSignature = computed(
+    () => `${this.row().decisionKey}:${this.mineOptionIds().join(',')}`
+  );
+
+  protected readonly selectedIds = linkedSignal<string, readonly string[]>({
+    source: this.mineVoteSignature,
+    computation: () => [...this.mineOptionIds()],
+  });
+
+  protected readonly canCastMultiVote = computed(() => {
+    const sel = this.selectedIds();
+    const mine = this.mineOptionIds();
+    return sel.length > 0 && (sel.length !== mine.length || sel.some((id, i) => id !== mine[i]));
+  });
+
+  protected readonly canClearMultiVote = computed(
+    () => this.mineOptionIds().length > 0 || this.selectedIds().length > 0
+  );
 
   protected readonly viewerIsAgent = computed(() => {
     const vId = this.viewerId();
@@ -235,17 +266,20 @@ export class DecisionRow {
     const d = this.row();
     const r = this.text().rows;
     const mMap = this.memberMap();
-    const people = d.votes.filter(v => v.counts && v.optionId);
+    const people = d.votes.filter(v => v.counts && voteOptionIds(v).length > 0);
     const most = Math.max(1, ...d.options.map(o => d.tally.tally[o.id] ?? 0));
     const winners = d.state === 'closed' && d.verified ? new Set(d.tally.optionIds) : new Set<string>();
-    const mineOption = this.mine()?.optionId ?? null;
+    const mineIds = this.mineOptionIds();
+    const isMulti = this.isMultiSelect();
+    const selectedSet = new Set(isMulti && this.isOpen() ? this.selectedIds() : mineIds);
     const isAgent = this.viewerIsAgent();
 
     return d.options.map(option => {
       const count = d.tally.tally[option.id] ?? 0;
-      const chosen = mineOption === option.id;
+      const chosen = mineIds.includes(option.id);
+      const selected = selectedSet.has(option.id);
       const voters = people
-        .filter(v => v.optionId === option.id)
+        .filter(v => voteOptionIds(v).includes(option.id))
         .map(v => {
           const m = mMap.get(v.memberId);
           const name = this.nameOf(v.memberId);
@@ -265,10 +299,11 @@ export class DecisionRow {
         count,
         share: count / most,
         chosen,
+        selected,
         winner: winners.has(option.id),
         title: isAgent
           ? r.decisionOpenTitleAgent
-          : chosen
+          : selected
             ? r.decisionVoteTitleChosen
             : r.decisionVoteTitle,
         voters,
@@ -278,14 +313,14 @@ export class DecisionRow {
 
   protected readonly adviceVotes = computed(() =>
     this.row()
-      .votes.filter((v): v is Vote & { optionId: string } => !v.counts && Boolean(v.optionId))
+      .votes.filter(v => !v.counts && voteOptionIds(v).length > 0)
       .map(v => {
         const m = this.memberMap().get(v.memberId);
         const name = this.nameOf(v.memberId);
         return {
           ...v,
           name,
-          optionLabel: this.optionLabel(v.optionId),
+          optionLabel: voteOptionIds(v).map(id => this.optionLabel(id)).join(', '),
           member: {
             id: v.memberId,
             name,
@@ -298,11 +333,11 @@ export class DecisionRow {
 
   protected readonly peopleReasons = computed(() =>
     this.row()
-      .votes.filter((v): v is Vote & { optionId: string } => v.counts && Boolean(v.optionId) && Boolean(v.comment))
+      .votes.filter(v => v.counts && voteOptionIds(v).length > 0 && Boolean(v.comment))
       .map(v => ({
         memberId: v.memberId,
         name: this.nameOf(v.memberId),
-        optionLabel: this.optionLabel(v.optionId),
+        optionLabel: voteOptionIds(v).map(id => this.optionLabel(id)).join(', '),
         comment: v.comment,
       }))
   );
@@ -351,17 +386,48 @@ export class DecisionRow {
 
   protected vote(optionId: string, chosen: boolean): void {
     if (!this.isOpen() || this.busy() || !this.viewerId()) return;
+    if (!this.isMultiSelect()) {
+      void this.runAction(() =>
+        this.decisionsStore.vote(toDecision(this.row()), chosen ? null : optionId, this.commentDraft())
+      );
+      return;
+    }
+    this.selectedIds.update(curr => {
+      const next = new Set(curr);
+      if (next.has(optionId)) next.delete(optionId);
+      else next.add(optionId);
+      return this.row().options.map(o => o.id).filter(id => next.has(id));
+    });
+  }
+
+  protected castMultiVote(): void {
+    if (!this.isOpen() || this.busy() || !this.viewerId() || !this.canCastMultiVote()) return;
+    const ids = this.selectedIds();
     void this.runAction(() =>
-      this.decisionsStore.vote(toDecision(this.row()), chosen ? null : optionId, this.commentDraft())
+      this.decisionsStore.vote(toDecision(this.row()), ids, this.commentDraft())
     );
+  }
+
+  protected clearMultiVote(): void {
+    if (!this.isOpen() || this.busy() || !this.viewerId()) return;
+    if (this.mineOptionIds().length > 0) {
+      void this.runAction(() =>
+        this.decisionsStore.vote(toDecision(this.row()), [], this.commentDraft())
+      );
+    }
+    this.selectedIds.set([]);
   }
 
   protected saveReason(event: SubmitEvent): void {
     event.preventDefault();
-    const choice = this.mine()?.optionId;
-    if (!choice || this.busy()) return;
+    const choice = this.mineOptionIds();
+    if (choice.length === 0 || this.busy()) return;
     void this.runAction(async () => {
-      await this.decisionsStore.vote(toDecision(this.row()), choice, this.commentDraft());
+      await this.decisionsStore.vote(
+        toDecision(this.row()),
+        this.isMultiSelect() ? choice : choice[0],
+        this.commentDraft()
+      );
       this.panel.set('none');
     });
   }

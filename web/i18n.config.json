@@ -2,5 +2,5 @@
   "sourceLocale": "en",
   "offeredLocales": ["en", "pt-BR"],
   "bootNamespaces": ["common", "home"],
-  "surfaceNamespaces": ["room", "devices", "pane", "mesh", "invite", "pairing", "local", "inbox", "canvas"]
+  "surfaceNamespaces": ["room", "devices", "pane", "mesh", "invite", "pairing", "local", "inbox", "canvas", "requests"]
 }

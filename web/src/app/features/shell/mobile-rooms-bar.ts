@@ -20,10 +20,17 @@ export class MobileRoomsBar {
   readonly count = input.required<UnreadCount>();
   /** The desktop app's page: its second entry is this computer's agent apps, not machines to control. */
   readonly isLocal = input<boolean>(false);
+  readonly pendingRequests = input<number>(0);
+  readonly highRiskRequests = input<boolean>(false);
   /** Create a room was pressed: the shell opens its sheet. */
   readonly createRequested = output();
+  readonly requestsRequested = output();
 
   protected requestCreate(): void {
     this.createRequested.emit();
+  }
+
+  protected requestOperatorInbox(): void {
+    this.requestsRequested.emit();
   }
 }

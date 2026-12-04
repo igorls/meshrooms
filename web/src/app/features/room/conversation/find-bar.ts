@@ -41,7 +41,9 @@ export class FindBar {
 
   private readonly inputEl = viewChild.required<ElementRef<HTMLInputElement>>('inputEl');
 
+  /** Bumped by the parent when the bar, already open, should take focus again (Find or Ctrl/Cmd+F once more). */
   readonly focusTick = input<number>(0);
+  private seenFocusTick: number | undefined;
 
   readonly jumpRequested = output<string>();
   readonly closed = output();
@@ -67,12 +69,14 @@ export class FindBar {
       this.focusInput();
     });
 
+    // The first value only records where the tick stood when the bar opened; later bumps ask for focus.
     effect(() => {
-      if (this.focusTick() > 0) {
-        untracked(() => {
-          this.focusInput();
-        });
-      }
+      const tick = this.focusTick();
+      untracked(() => {
+        const seen = this.seenFocusTick;
+        this.seenFocusTick = tick;
+        if (seen !== undefined && tick !== seen) this.focusInput();
+      });
     });
   }
 
@@ -92,6 +96,13 @@ export class FindBar {
     } else {
       this.timelineStore.clearHighlight();
     }
+  }
+
+  protected clear(): void {
+    this.query.set('');
+    this.timelineStore.clearFind();
+    this.timelineStore.clearHighlight();
+    this.inputEl().nativeElement.focus();
   }
 
   protected onHostEscape(event: Event): void {

@@ -1,4 +1,4 @@
-/* meshrooms.ai v2 (local comparison). The current page's world, unchanged: cool paper, a navy rail, cobalt actions,
+/* meshrooms.ai v2, the public English home at /. The previous page's world, unchanged: cool paper, a navy rail, cobalt actions,
    Manrope, the product drawn in HTML. New here: the mark does work. A cap is a room, a thread is a link between
    devices, a pulse is something shared. Stays inside the site's Content-Security-Policy: this file is the only style. */
 
@@ -27,6 +27,9 @@
   --cobalt-soft: #eaf0fe;
   --emerald: #0b7a54;
   --emerald-soft: #e8f7f1;
+  --emerald-line: #a9dcc6;
+  --emerald-ink: #075a3e;
+  --emerald-ink-2: #3b5a50;
   /* The four caps of the mark, as drawn in website/assets/mark.svg. Each one names an example room. */
   --cap-cobalt: #2657d7;
   --cap-coral: #ff5268;
@@ -496,6 +499,7 @@ h3 {
   text-decoration: none;
   color: var(--ink-2);
   padding-block: 8px;
+  white-space: nowrap;
 }
 .nav-links a:hover {
   color: var(--ink);
@@ -505,10 +509,40 @@ h3 {
   align-items: center;
   gap: 14px;
 }
+.nav-rooms {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 0.92rem;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background 0.16s,
+    color 0.16s;
+}
+.nav-rooms:hover {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.nav-actions .btn {
+  white-space: nowrap;
+}
 .nav-toggle {
   display: none;
 }
-@media (max-width: 940px) {
+@media (max-width: 1120px) {
+  .nav-row {
+    gap: 16px;
+  }
+  .nav-links {
+    gap: 18px;
+  }
+}
+@media (max-width: 1039px) {
   .nav-links {
     position: absolute;
     top: 72px;
@@ -549,9 +583,30 @@ h3 {
     background: var(--ink);
   }
 }
-@media (max-width: 420px) {
+@media (max-width: 500px) {
   .nav-actions .btn {
     display: none;
+  }
+}
+@media (max-width: 380px) {
+  .nav-row {
+    gap: 8px;
+  }
+  .nav-actions {
+    gap: 6px;
+  }
+  .nav-rooms {
+    padding: 0 8px;
+    font-size: 0.88rem;
+  }
+  .brand {
+    gap: 8px;
+  }
+  .brand .mark {
+    width: 28px;
+  }
+  .wordmark {
+    font-size: 1.15rem;
   }
 }
 
@@ -647,6 +702,11 @@ h3 {
 .stage-mark .cap-cobalt .cap-fill {
   animation-delay: 0.91s;
 }
+/* Held on their first frame until the stage is in view (main.js adds .is-seen). */
+.js .stage:not(.is-seen) .stage-mark .cap-rise,
+.js .stage:not(.is-seen) .stage-mark .cap-fill {
+  animation-play-state: paused;
+}
 @keyframes sprout {
   from {
     transform: translateY(46%) scale(0.5);
@@ -677,7 +737,8 @@ h3 {
   z-index: 1;
   display: grid;
   grid-template-columns: 218px minmax(0, 1fr);
-  min-height: 470px;
+  /* A fixed window: a room with more to say than fits scrolls inside it, as the app does. */
+  height: 560px;
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -854,8 +915,10 @@ h3 {
 /* The room */
 .room {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   background: var(--paper);
   min-width: 0;
+  min-height: 0;
 }
 /* The rooms share one cell, so the frame keeps the height of the fullest one and never jumps when you switch. */
 .room-pane {
@@ -863,6 +926,7 @@ h3 {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 .js .stage .room-pane[hidden] {
   display: flex !important;
@@ -935,8 +999,27 @@ h3 {
 }
 .msgs {
   display: grid;
+  align-content: start;
   gap: 16px;
   padding: 18px 20px;
+}
+/* In the hero the list is the room's feed: it scrolls under the header, which it fades into, and the script follows
+   the newest message down. */
+.stage .msgs {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+  mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 10px), transparent);
+}
+/* On a touch screen a swipe over the room scrolls the page, never the feed: the feed already follows each new
+   message, and a scroll box inside the page would catch the thumb on its way down. The script still moves it. */
+@media (hover: none), (pointer: coarse) {
+  .stage .msgs {
+    overflow-y: hidden;
+  }
 }
 .msg {
   display: grid;
@@ -1126,6 +1209,44 @@ h3 {
   width: 16px;
   height: 16px;
 }
+/* A vote opened in a message: the #board decision at the size of a message. */
+.poll {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: 340px;
+  margin-top: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(19, 27, 38, 0.05);
+}
+.poll-q {
+  font-weight: 800;
+  font-size: 0.86rem;
+}
+.poll ul {
+  display: grid;
+  gap: 6px;
+}
+.poll .opt {
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+}
+.poll .opt.is-win i {
+  transform: none;
+}
+.poll .opt-votes {
+  font-size: 0.76rem;
+}
+.poll .chip {
+  margin-top: 0;
+  padding: 5px 9px;
+  font-size: 0.76rem;
+}
 @media (max-width: 700px) {
   /* On a phone the room comes straight after the buttons, and the small print follows it. */
   .hero {
@@ -1165,7 +1286,10 @@ h3 {
   }
   .stage-frame {
     grid-template-columns: minmax(0, 1fr);
-    min-height: 0;
+    height: auto;
+  }
+  .stage .msgs {
+    height: 440px;
   }
   .rail {
     padding: 14px 12px;
@@ -1314,28 +1438,124 @@ h3 {
   color: var(--ink);
   box-shadow: 0 1px 2px rgba(19, 27, 38, 0.12);
 }
+/* The room has formed: said the way the app confirms something went through. */
 .why-after {
   display: grid;
-  gap: 8px;
-  max-width: 34em;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  max-width: 36em;
+  padding: 16px 20px 18px 16px;
+  border: 1px solid var(--emerald-line);
+  border-radius: 14px;
+  background: var(--emerald-soft);
+  box-shadow:
+    0 1px 2px rgba(11, 122, 84, 0.08),
+    0 14px 30px -16px rgba(11, 122, 84, 0.45);
+}
+.why-after-text {
+  display: grid;
+  gap: 6px;
+}
+.why-after h3 {
+  color: var(--emerald-ink);
 }
 .why-after p {
-  color: var(--ink-2);
+  color: var(--emerald-ink-2);
+}
+.why-ok {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+}
+.why-ok svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.why-ok circle {
+  fill: var(--emerald);
+}
+.why-ok path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+/* One ring goes out from the badge as it lands. */
+.why-ok::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--emerald);
+  opacity: 0;
+  pointer-events: none;
 }
 .js .why-after {
   opacity: 0;
   visibility: hidden;
-  transform: translateY(8px);
+  transform: translateY(14px) scale(0.97);
+  transform-origin: 0 100%;
   transition:
-    opacity 0.5s,
-    transform 0.6s var(--out),
-    visibility 0s 0.5s;
+    opacity 0.3s,
+    transform 0.35s var(--out),
+    visibility 0s 0.3s;
 }
 .js .why:has([data-state="together"]) .why-after {
   opacity: 1;
   visibility: visible;
   transform: none;
-  transition-delay: 0.25s, 0.25s, 0s;
+  transition:
+    opacity 0.45s 0.2s,
+    transform 0.7s 0.2s var(--out),
+    visibility 0s;
+}
+.js .why:has([data-state="together"]) .why-ok svg {
+  animation: ok-pop 0.55s 0.38s var(--spring) both;
+}
+.js .why:has([data-state="together"]) .why-ok path {
+  animation: ok-draw 0.4s 0.62s var(--out) both;
+}
+.js .why:has([data-state="together"]) .why-ok::after {
+  animation: ok-ring 0.9s 0.7s var(--out);
+}
+@keyframes ok-pop {
+  from {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+@keyframes ok-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+@keyframes ok-ring {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+@media (forced-colors: active) {
+  .why-ok circle {
+    fill: CanvasText;
+  }
+  .why-ok path {
+    stroke: Canvas;
+  }
 }
 .carry {
   position: relative;
@@ -1568,6 +1788,29 @@ h3 {
   display: grid;
   align-content: center;
 }
+/* Narrow screens with room for the picture ("pin", main.js): the section is too tall to hold still, so only the picture
+   does. It sticks under the navigation bar while the page scrolls along a runway a third of a screen long below it, and the
+   scroll moves it from terminals to room; then it scrolls away with the page and the note about the room follows. */
+.carry-track {
+  display: contents;
+}
+@media (max-width: 999px) {
+  .carry-track {
+    order: 2;
+  }
+  .why.is-pin .carry-track {
+    display: block;
+  }
+  .why.is-pin .carry-track::after {
+    content: "";
+    display: block;
+    height: var(--travel, 50vh);
+  }
+  .why.is-pin .carry {
+    position: sticky;
+    top: calc(var(--nav-h, 72px) + 12px);
+  }
+}
 @supports (height: 100svh) {
   .why.is-scrub {
     height: calc(145svh - var(--nav-h, 72px));
@@ -1650,7 +1893,7 @@ h3 {
 .card-moving[data-state="doing"] [data-note="doing"],
 .card-moving[data-state="review"] [data-note="review"],
 .card-moving[data-state="done"] [data-note="done"] {
-  display: inline;
+  display: flex;
 }
 .decide {
   display: grid;
@@ -1740,6 +1983,170 @@ html:not(.js) .opt.is-win i {
 }
 .decision-advice b {
   color: var(--ink);
+}
+.opt-count {
+  display: inline-block;
+}
+.decision-status {
+  display: grid;
+}
+.decision-status > .chip {
+  grid-area: 1 / 1;
+  justify-self: start;
+}
+.chip-open {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  background: var(--canvas);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+/* Voting is open: the dot breathes until the result is in. */
+.chip-open i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cobalt);
+  animation: open-dot 1.4s ease-in-out infinite;
+}
+@keyframes open-dot {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+
+/* ----- The vote, played by the script (main.js, "A decision being made") ----- */
+:is(.decision, .poll).is-staged .chip-open {
+  display: inline-flex;
+}
+:is(.decision, .poll).is-staged .opt i {
+  transition: transform 0.6s var(--out);
+}
+:is(.decision, .poll).is-staged:not(.is-decided) .opt.is-win {
+  border-color: var(--line);
+}
+:is(.decision, .poll).is-staged .opt.is-win {
+  transition: border-color 0.4s;
+}
+:is(.decision, .poll).is-staged .decision-advice {
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.45s,
+    transform 0.6s var(--out);
+}
+:is(.decision, .poll).is-staged.is-advised .decision-advice {
+  opacity: 1;
+  transform: none;
+}
+:is(.decision, .poll).is-staged .opt-votes .av:not(.is-cast) {
+  display: none;
+}
+:is(.decision, .poll).is-staged .opt-votes .av.is-cast {
+  animation: vote-in 0.5s var(--spring) both;
+}
+.opt-count.is-bumped {
+  animation: vote-count 0.4s var(--out);
+}
+@keyframes vote-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.4);
+  }
+}
+@keyframes vote-count {
+  from {
+    opacity: 0.2;
+    transform: translateY(5px);
+  }
+}
+/* The last vote is in: Open steps aside and the result lands, its check drawn in. */
+:is(.decision, .poll).is-staged .chip-decided {
+  opacity: 0;
+  transform: scale(0.85);
+  transform-origin: 0 50%;
+}
+:is(.decision, .poll).is-staged.is-decided .chip-open {
+  opacity: 0;
+  transform: translateY(-6px);
+  transition:
+    opacity 0.2s,
+    transform 0.3s var(--out);
+}
+:is(.decision, .poll).is-staged.is-decided .chip-open i {
+  animation: none;
+}
+:is(.decision, .poll).is-staged.is-decided .chip-decided {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.3s 0.12s,
+    transform 0.55s 0.12s var(--spring);
+}
+:is(.decision, .poll).is-staged.is-decided .chip-decided path {
+  stroke-dasharray: 1;
+  animation: ok-draw 0.4s 0.3s var(--out) both;
+}
+/* The people whose option won give a little hop, one after the other. */
+:is(.decision, .poll).is-staged.is-decided .opt.is-win .av.is-cast {
+  animation: vote-hop 0.5s var(--out) both;
+}
+:is(.decision, .poll).is-staged.is-decided .opt.is-win .av.is-cast:nth-child(2) {
+  animation-delay: 0.09s;
+}
+:is(.decision, .poll).is-staged.is-decided .opt.is-win .av.is-cast:nth-child(3) {
+  animation-delay: 0.18s;
+}
+@keyframes vote-hop {
+  35% {
+    transform: translateY(-7px) scale(1.12);
+  }
+  70% {
+    transform: translateY(1px) scale(0.97);
+  }
+}
+.decision {
+  position: relative;
+}
+/* The burst may spill a little past the card, then fades out before it reaches the next section. */
+.confetti {
+  position: absolute;
+  inset: -32px;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image:
+    linear-gradient(to bottom, #000 calc(100% - 72px), transparent),
+    linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-composite: intersect;
+}
+.bit {
+  position: absolute;
+  display: block;
+  background: currentColor;
+  will-change: transform, opacity;
+}
+.bit-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.bit-strip {
+  width: 4px;
+  height: 11px;
+  border-radius: 2px;
+}
+.bit-cap {
+  width: 17px;
+  height: 16px;
+  background: none;
+}
+.bit-cap svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .decide-copy {
   display: grid;
@@ -1864,48 +2271,34 @@ html:not(.js) .opt.is-win i {
 .need.is-hot {
   border-color: #6a7f9c;
 }
-.toast {
-  position: absolute;
-  right: -8px;
-  top: -64px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 300px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: #fff;
-  color: var(--ink);
-  font-size: 0.82rem;
-  line-height: 1.35;
-  box-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.55);
-  transition:
-    opacity 0.4s,
-    transform 0.5s var(--out);
-  /* The mark inside the toast is the app's icon: always in full colour. */
-  --cap-cobalt: #2657d7;
-}
-.toast .mark {
-  width: 26px;
-  flex: none;
-}
-.toast b {
-  display: block;
-}
-.js .toast:not(.is-in) {
-  opacity: 0;
-  transform: translateY(-10px) scale(0.96);
-}
 .rooms-sec .thread {
   stroke: var(--navy-line);
 }
+/* Too narrow for threads: the mark comes down into the list's header, so each cap lights right above the row it
+   belongs to instead of floating on its own above the list. */
 @media (max-width: 619px) {
   .cluster .threads {
     display: none;
   }
-  .toast {
-    position: static;
-    max-width: none;
+  .cluster {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 16px 6px;
+  }
+  .cluster-mark {
+    width: 72px;
+    justify-self: start;
+  }
+  .needs {
+    display: contents;
+  }
+  .needs-title {
+    color: #fff;
+    font-size: 1.15rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+  .needs ul {
+    grid-column: 1 / -1;
   }
 }
 
@@ -2147,6 +2540,12 @@ html:not(.js) .opt.is-win i {
   font-size: 0.9rem;
   animation: msg-in 0.4s var(--out) both;
 }
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
 .admit-again {
   border: 0;
   padding: 4px;
@@ -2155,6 +2554,183 @@ html:not(.js) .opt.is-win i {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+/* Rafa is at the door. Each beat he knocks twice (the avatar bumps, a ring goes out with each knock), then Admit
+   answers: it leans forward and sends out its own ring. The card is tinted while the request waits. Set by main.js
+   only while the card is on screen and unanswered; it stops as soon as the pointer or focus is on the card, since by
+   then it has been noticed. */
+.admit {
+  --beat: 2.4s;
+  transition:
+    background 0.4s,
+    border-color 0.4s,
+    box-shadow 0.4s;
+}
+.admit-ask .av,
+.admit-yes {
+  position: relative;
+}
+.admit.is-waiting {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-line);
+  animation: admit-breathe var(--beat) 0.5s ease-in-out infinite;
+}
+.admit.is-waiting .admit-ask .av {
+  box-shadow: 0 0 0 2px var(--card);
+  animation: admit-knock var(--beat) var(--out) infinite;
+}
+.admit.is-waiting .admit-ask .av::before,
+.admit.is-waiting .admit-ask .av::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--emerald);
+  opacity: 0;
+  pointer-events: none;
+  animation: admit-sonar var(--beat) var(--out) infinite;
+}
+.admit.is-waiting .admit-ask .av::after {
+  animation-delay: 0.29s;
+}
+.admit.is-waiting .admit-yes {
+  animation: admit-lean var(--beat) 0.5s var(--out) infinite;
+}
+.admit.is-waiting .admit-yes::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: admit-ring var(--beat) 0.5s var(--out) infinite;
+}
+.admit.is-waiting:hover,
+.admit.is-waiting:focus-within,
+.admit.is-waiting:hover *,
+.admit.is-waiting:focus-within *,
+.admit.is-waiting:hover *::before,
+.admit.is-waiting:hover *::after,
+.admit.is-waiting:focus-within *::before,
+.admit.is-waiting:focus-within *::after {
+  animation: none;
+}
+@keyframes admit-knock {
+  0%,
+  12%,
+  24%,
+  100% {
+    transform: none;
+  }
+  6% {
+    transform: scale(1.16);
+  }
+  18% {
+    transform: scale(1.12);
+  }
+}
+@keyframes admit-sonar {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  40%,
+  100% {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+@keyframes admit-lean {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  8% {
+    transform: scale(1.05);
+  }
+}
+@keyframes admit-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(11, 122, 84, 0.6);
+  }
+  50%,
+  100% {
+    box-shadow: 0 0 0 14px rgba(11, 122, 84, 0);
+  }
+}
+@keyframes admit-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(11, 122, 84, 0);
+  }
+  25% {
+    box-shadow: 0 0 0 5px rgba(11, 122, 84, 0.12);
+  }
+}
+@media (pointer: coarse) {
+  .admit-buttons button {
+    min-height: 44px;
+    padding: 0 18px;
+  }
+}
+/* Phones: the same picture and facts, paced for a narrow screen. The threads are shorter, the label on the line gets
+   room to sit on two lines, and the four facts read as a tighter list instead of four full-size blocks. */
+@media (max-width: 619px) {
+  .own-grid {
+    gap: 32px;
+  }
+  .soil-cap .capglyph {
+    width: 76px;
+    height: 71px;
+  }
+  .soil-line {
+    margin-top: 30px;
+  }
+  .soil-line span {
+    max-width: 38%;
+    font-size: 0.76rem;
+    text-wrap: balance;
+  }
+  .soil-ground {
+    gap: 10px;
+    padding-top: 50px;
+  }
+  .plot {
+    padding: 36px 12px 14px;
+    gap: 8px;
+  }
+  .plot li {
+    padding: 4px 8px;
+    font-size: 0.76rem;
+  }
+  .plot-stays {
+    font-size: 0.76rem;
+  }
+  .facts {
+    gap: 22px;
+    margin-top: 48px;
+  }
+  .fact {
+    gap: 6px;
+    padding-top: 18px;
+  }
+  .fact dt {
+    font-size: 1.04rem;
+  }
+  .fact dd {
+    gap: 12px;
+    font-size: 0.94rem;
+    line-height: 1.55;
+  }
+  .admit {
+    gap: 12px;
+  }
+  .admit-buttons {
+    width: 100%;
+  }
+  .admit-buttons button {
+    flex: 1;
+  }
 }
 
 /* ---------- Start ---------- */
@@ -2220,36 +2796,11 @@ html:not(.js) .opt.is-win i {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 8px 8px 16px;
+  padding: 12px 16px;
   border-bottom: 1px solid #22324a;
   color: #a9b6c7;
   font-weight: 700;
   font-size: 0.8rem;
-}
-.term-play {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: #fff;
-  color: var(--navy);
-  font-weight: 700;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-.term-play:hover {
-  background: var(--cobalt-soft);
-}
-.term-play:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.term-play svg {
-  width: 13px;
-  height: 13px;
 }
 .term-cmd {
   display: flex;
@@ -2300,16 +2851,6 @@ html:not(.js) .opt.is-win i {
 .term-copy svg {
   width: 13px;
   height: 13px;
-}
-.term-joined {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 18px;
-  border-top: 1px solid #22324a;
-  font-weight: 700;
-  font-size: 0.9rem;
-  animation: msg-in 0.45s var(--out) both;
 }
 .term-need {
   color: var(--ink-2);

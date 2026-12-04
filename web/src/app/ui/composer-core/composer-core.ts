@@ -69,6 +69,8 @@ export class ComposerCore {
   readonly maxLength = input<number>(4000);
   readonly rows = input<number>(2);
   readonly disabled = input<boolean>(false);
+  /** The draft stays readable but takes no more typing (another tab holds the room, say). */
+  readonly readonly = input<boolean>(false);
   readonly busy = input<boolean>(false);
   readonly canSend = input<boolean | null>(null);
   readonly coarsePointer = input<boolean | null>(null);

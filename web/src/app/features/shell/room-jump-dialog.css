@@ -60,49 +60,6 @@
   color: var(--color-accent-ink);
 }
 
-.mr-room-jump__mono {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  inline-size: 28px;
-  block-size: 28px;
-  border-radius: var(--radius-avatar-sm);
-  background: var(--mono-bg, var(--color-surface-switch));
-  color: var(--mono-fg, var(--color-text));
-  font-size: var(--text-micro);
-  font-weight: 700;
-}
-
-.mr-room-jump__mono[data-tone='0'] {
-  --mono-bg: var(--color-rail-mono-0-bg);
-  --mono-fg: var(--color-rail-mono-0-fg);
-}
-
-.mr-room-jump__mono[data-tone='1'] {
-  --mono-bg: var(--color-rail-mono-1-bg);
-  --mono-fg: var(--color-rail-mono-1-fg);
-}
-
-.mr-room-jump__mono[data-tone='2'] {
-  --mono-bg: var(--color-rail-mono-2-bg);
-  --mono-fg: var(--color-rail-mono-2-fg);
-}
-
-.mr-room-jump__mono[data-tone='3'] {
-  --mono-bg: var(--color-rail-mono-3-bg);
-  --mono-fg: var(--color-rail-mono-3-fg);
-}
-
-.mr-room-jump__mono[data-tone='4'] {
-  --mono-bg: var(--color-rail-mono-4-bg);
-  --mono-fg: var(--color-rail-mono-4-fg);
-}
-
-.mr-room-jump__mono[data-tone='5'] {
-  --mono-bg: var(--color-rail-mono-5-bg);
-  --mono-fg: var(--color-rail-mono-5-fg);
-}
-
 .mr-room-jump__title {
   flex: 1 1 auto;
   min-inline-size: 0;

@@ -1,5 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { errorCodeOf } from '@domain/browser/errors';
 import { OFFER_MAX_ROOMS, encodeSecret, newOfferCode, newSecret, offerSecret } from '@domain/browser/pairing';
 import {
   PHONE_MAX_ROOMS,
@@ -14,6 +15,7 @@ import {
   type PairCommander,
   type PairLinker,
 } from '@domain/browser/phone-pairing';
+import { PAIRING_NOT_FOUND } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Clock } from '../../platform/clock';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
@@ -293,10 +295,12 @@ export class PhonePairingRun {
       this._run.update(cur => {
         if (!cur || cur.createdAt !== at) return cur;
         if (quiet) return { ...cur, looking: false };
-        const msg =
-          err.status === 429
-            ? p.tooManyTries
-            : this.errorCopy.messageFor(error, p.checkPhoneError);
+        const isRateLimit =
+          err.status === 429 &&
+          (!err.code || err.code === 'too-many-link-failures' || err.code === 'rate-limited');
+        const msg = isRateLimit
+          ? p.tooManyTries
+          : this.pairingErrorMessage(error, p.checkPhoneError);
         return { ...cur, looking: false, problem: msg };
       });
     }
@@ -325,20 +329,32 @@ export class PhonePairingRun {
     });
 
     const p = this.phoneCopy.text().phone;
+    const baseLink = this.resolveLink();
+    const roomErrors = new Map<string, string>();
     const done = await linkPhoneRooms({
       rooms: chosen,
       secret: encodeSecret(mine.secret),
       stopped: () => mine.stopped,
-      link: this.resolveLink(),
+      link: async (roomId, secret) => {
+        try {
+          return await baseLink(roomId, secret);
+        } catch (error) {
+          if ((error as LinkProblem).code !== PAIRING_NOT_FOUND) {
+            roomErrors.set(roomId, this.pairingErrorMessage(error));
+          }
+          throw error;
+        }
+      },
       report: (id, state, problem) => {
         if (mine.stopped) return;
+        const resolvedProblem = state === 'failed' ? (roomErrors.get(id) ?? problem) : problem;
         this._run.update(cur =>
           cur
             ? {
                 ...cur,
                 results: {
                   ...cur.results,
-                  [id]: { state, ...(problem ? { problem } : {}) },
+                  [id]: { state, ...(resolvedProblem ? { problem: resolvedProblem } : {}) },
                 },
               }
             : cur
@@ -349,13 +365,25 @@ export class PhonePairingRun {
     if (mine.stopped) return;
     const linked = Object.values(done.states).some(s => s === 'joined' || s === 'host');
     if (!linked) {
+      const allMissing = Object.values(done.states).every(s => s === 'missing');
+      const firstFailure = chosen
+        .filter(id => done.states[id] === 'failed')
+        .map(id => roomErrors.get(id))
+        .find(Boolean);
       const problem = done.rateLimited
         ? p.confirmRateLimited
-        : Object.values(done.states).every(s => s === 'missing')
+        : allMissing
           ? p.confirmNotAsked
-          : p.confirmNoneAccepted;
+          : firstFailure ?? p.confirmNoneAccepted;
       this._run.update(cur =>
-        cur ? { ...cur, stage: 'confirm', results: {}, problem } : cur
+        cur
+          ? {
+              ...cur,
+              stage: 'confirm',
+              results: done.rateLimited || allMissing ? {} : cur.results,
+              problem,
+            }
+          : cur
       );
       return;
     }
@@ -388,6 +416,14 @@ export class PhonePairingRun {
 
   setProblem(problem: string): void {
     this._run.update(cur => (cur ? { ...cur, problem } : cur));
+  }
+
+  private pairingErrorMessage(error: unknown, fallback?: string): string {
+    const code = errorCodeOf(error);
+    const p = this.phoneCopy.text().phone;
+    if (code === 'member-device-limit') return p.memberDeviceLimit;
+    if (code === 'room-device-limit') return p.roomDeviceLimit;
+    return this.errorCopy.messageFor(error, fallback);
   }
 
   private resolveLink(): PairLinker {

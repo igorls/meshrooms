@@ -1,0 +1,82 @@
+:host {
+  display: block;
+}
+
+.mr-room-tone-picker__group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mr-room-tone-picker__option {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--control-height-compact);
+  block-size: var(--control-height-compact);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    border-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-room-tone-picker__option mr-room-glyph {
+  --glyph-size: 24px;
+  transform-origin: 50% 85%;
+  transition: scale var(--dur-base) var(--ease-arrive);
+}
+
+.mr-room-tone-picker__option:hover {
+  background: var(--color-tint-hover);
+}
+
+.mr-room-tone-picker__option:hover mr-room-glyph {
+  scale: 1.12;
+}
+
+.mr-room-tone-picker__option.is-checked {
+  border-color: var(--color-text);
+  background: var(--color-tint-soft);
+}
+
+/* The radio covers its option, unseen: the cap is what is pressed, and the keyboard still walks a real radio group. */
+.mr-room-tone-picker__input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mr-room-tone-picker__option:has(:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (pointer: coarse) {
+  .mr-room-tone-picker__option {
+    inline-size: var(--control-height);
+    block-size: var(--control-height);
+  }
+
+  .mr-room-tone-picker__option mr-room-glyph {
+    --glyph-size: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-tone-picker__option:hover mr-room-glyph {
+    scale: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-room-tone-picker__option.is-checked {
+    border-color: Highlight;
+  }
+}

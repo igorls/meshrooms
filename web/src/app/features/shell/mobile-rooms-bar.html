@@ -6,6 +6,24 @@
   <a [routerLink]="isLocal() ? '/agent-apps' : '/devices'" class="mr-mobile-rooms-bar__link mr-focus-ring">
     <span>{{ isLocal() ? text().nav.agentApps : text().nav.devices }}</span>
   </a>
+  <button
+    type="button"
+    class="mr-mobile-rooms-bar__link mr-mobile-rooms-bar__requests mr-focus-ring"
+    aria-haspopup="dialog"
+    data-mobile-operator-requests
+    (click)="requestOperatorInbox()"
+  >
+    <svg mrIcon name="lock" [size]="15" />
+    <span>{{ text().shell.requests }}</span>
+    @if (pendingRequests() > 0) {
+      <span
+        class="mr-mobile-rooms-bar__badge mr-tabular"
+        [class.is-high-risk]="highRiskRequests()"
+      >
+        {{ pendingRequests() }}
+      </span>
+    }
+  </button>
   <mr-inbox class="mr-mobile-rooms-bar__inbox" surface="rail" />
   <button
     type="button"

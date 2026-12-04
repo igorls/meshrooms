@@ -28,6 +28,7 @@ import { LocalCanvasAdapter } from './local-canvas-adapter';
         [open]="open()"
         [initialCanvasId]="initialCanvasId()"
         [isRestore]="isRestore()"
+        (closed)="open.set(false)"
         (restoredMissing)="open.set(false); missingCount.set(missingCount() + 1)"
       />
     </div>
@@ -467,5 +468,65 @@ describe('CanvasPanel real-browser interaction, lifecycle, and accessibility', (
     expect(noteRow?.getAttribute('aria-keyshortcuts')).toBe('Enter g m c Delete');
 
     plane.dispose();
+  });
+
+  it('collapses computed display to none and resets maximized on closePanel() and external open=false', async () => {
+    const { fixture, panel, el } = await mount();
+    const host = el.querySelector<HTMLElement>('mr-canvas-panel')!;
+    const aside = el.querySelector<HTMLElement>('aside.mr-canvas-panel')!;
+
+    expect(getComputedStyle(host).display).toBe('flex');
+    expect(getComputedStyle(aside).display).toBe('flex');
+    expect(aside.getBoundingClientRect().width).toBeGreaterThan(0);
+
+    // Maximize via UI button when beside-mode is active, otherwise via model signal.
+    const maxBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Maximize Canvas"]');
+    if (maxBtn) {
+      await userEvent.click(maxBtn);
+    } else {
+      panel.maximized.set(true);
+    }
+    await settle(fixture);
+    expect(panel.maximized()).toBe(true);
+    expect(host.classList.contains('is-maximized')).toBe(true);
+    expect(aside.classList.contains('is-maximized')).toBe(true);
+
+    // Closing via the panel Close button hides host and aside via display:none and clears maximize.
+    const closeBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Close Canvas"]')!;
+    await userEvent.click(closeBtn);
+    await settle(fixture);
+    expect(fixture.componentInstance.open()).toBe(false);
+    expect(panel.maximized()).toBe(false);
+    expect(host.hidden).toBe(true);
+    expect(aside.hidden).toBe(true);
+    expect(host.classList.contains('is-maximized')).toBe(false);
+    expect(aside.classList.contains('is-maximized')).toBe(false);
+    expect(getComputedStyle(host).display).toBe('none');
+    expect(getComputedStyle(aside).display).toBe('none');
+    expect(aside.getBoundingClientRect().width).toBe(0);
+
+    // Reopen, maximize again, then close via external [open]="false" (header toggle / panel switch).
+    fixture.componentInstance.open.set(true);
+    await settle(fixture, 4);
+    expect(panel.maximized()).toBe(false);
+    expect(getComputedStyle(host).display).toBe('flex');
+    expect(getComputedStyle(aside).display).toBe('flex');
+    expect(aside.getBoundingClientRect().width).toBeGreaterThan(0);
+
+    panel.maximized.set(true);
+    await settle(fixture);
+    expect(panel.maximized()).toBe(true);
+    expect(host.classList.contains('is-maximized')).toBe(true);
+
+    fixture.componentInstance.open.set(false);
+    await settle(fixture);
+    expect(panel.maximized()).toBe(false);
+    expect(host.hidden).toBe(true);
+    expect(aside.hidden).toBe(true);
+    expect(host.classList.contains('is-maximized')).toBe(false);
+    expect(aside.classList.contains('is-maximized')).toBe(false);
+    expect(getComputedStyle(host).display).toBe('none');
+    expect(getComputedStyle(aside).display).toBe('none');
+    expect(aside.getBoundingClientRect().width).toBe(0);
   });
 });

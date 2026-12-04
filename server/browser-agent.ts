@@ -27,7 +27,7 @@ import {
   validAttachments, type AttachmentRef, type FileStore, type TransferState,
 } from '../src/browser/files';
 import { cleanName, defaultName, sniff } from '../src/attachments';
-import { admissible, castVote, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody,
+import { admissible, castVote, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody, voteOptionIds,
   type Decision, type DecisionBody, type DecisionMode, type DecisionPacket, type DecisionSync, type VoteBody } from '../src/browser/decisions';
 import { ACTIVITY_RESEND_MS, LISTEN_HEARTBEAT_MS, activityPacket, isActivityPacket, receiveActivity, validActivity, validActivityPacket, validNote, type Activity, type ActivityOn, type ActivityRecord } from '../src/browser/activity';
 import {
@@ -57,6 +57,29 @@ import {
   type CurationTargetKind, type CurationUndoScope, type TopicCurationOpBody, type TopicCurationPacket,
   type TopicCurationState, type TopicCurationSync,
 } from '../src/browser/topic-curation';
+import {
+  OPERATOR_REQUEST_DEFAULT_TTL_MS,
+  OPERATOR_REQUEST_MAX_PENDING,
+  OperatorRequestStore,
+  buildOperatorRequestBody,
+  isOperatorRequestPacketKind,
+  signOperatorRequest,
+  signOperatorRequestCancel,
+  signOperatorResponse,
+  validOperatorRequest,
+  validOperatorRequestCancel,
+  validOperatorResponse,
+  verifyOperatorRequestCancelSignature,
+  verifyOperatorRequestSignature,
+  verifyOperatorResponseSignature,
+  type OperatorRequestAnyPacket,
+  type OperatorRequestCancelReason,
+  type OperatorRequestDraft,
+  type OperatorRequestPacket,
+  type OperatorRequestRecord,
+  type OperatorRequestStoreState,
+  type OperatorResponsePacket,
+} from '../src/browser/operator-requests';
 import {
   buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
@@ -442,9 +465,12 @@ export type TopicCurationIntent =
   | { type: 'topic-undo'; id: string; scope: CurationUndoScope; key: string; reason?: string };
 /** A queued decision change; like tasks, `run` builds it against the decision as it stands when signing. */
 type DecisionIntent = { type: 'decision'; id: string; decisionId: string } & (
-  | { action: 'open'; question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean | string[]; closesAt: number | null; replyTo?: string; topicTag?: string }
-  | { action: 'vote'; optionId: string | null; comment: string; replyTo?: string }
+  | { action: 'open'; question: string; context: string; mode: DecisionMode; multiSelect?: boolean; options: string[]; askAgents: boolean | string[]; closesAt: number | null; replyTo?: string; topicTag?: string }
+  | { action: 'vote'; optionId: string | null; optionIds?: string[]; comment: string; replyTo?: string }
   | { action: 'option'; label: string } | { action: 'close' } | { action: 'withdraw' });
+/** A queued operator-only private request or cancellation; `run` signs and sends strictly to the operator's devices. */
+type OperatorRequestIntent = { type: 'operator-request'; id: string; draft: OperatorRequestDraft };
+type OperatorRequestCancelIntent = { type: 'operator-request-cancel'; id: string; requestId: string; reason?: OperatorRequestCancelReason };
 type StoredDecisionOp = DecisionPacket & { seq: number };
 /** A stored task operation and the board cursor at which it arrived. */
 type StoredOp = TaskPacket & { seq: number };
@@ -596,6 +622,7 @@ type MemoryRoomState = {
   retractOps: RetractPacket[];
   topicCurationOps: TopicCurationPacket[];
   rosterHistory: SignedRoster[];
+  operatorRequests?: OperatorRequestStoreState;
   listenCursor?: ListenCursor;
   activity?: Activity;
 };
@@ -1104,6 +1131,21 @@ export class BrowserAgent {
   reactionChips() { return foldReactions(this.reactionOps().map(p => p.body)); }
   /** Verified retractions, including those of messages this device doesn't hold (yet, or any more). */
   retractOps(): RetractPacket[] { return this.mem ? this.mem.retractOps : readJson(this.path('retractions.json'), []); }
+  /** Private operator-only request store (never shared with room history, sync, or room audit log). */
+  operatorRequestStore(now = Date.now()): OperatorRequestStore {
+    const raw = this.mem ? this.mem.operatorRequests : readJson<unknown>(this.path('operator-requests.json'), undefined);
+    const store = new OperatorRequestStore({ now: () => now });
+    if (raw) store.loadState(raw, now);
+    return store;
+  }
+  operatorRequestRecord(requestId: string, now = Date.now()): OperatorRequestRecord | undefined {
+    return this.operatorRequestStore(now).get(requestId, now);
+  }
+  saveOperatorRequestStore(store: OperatorRequestStore, now = Date.now()) {
+    const state = store.exportState(now);
+    if (this.mem) { this.mem.operatorRequests = state; return; }
+    writeJson(this.path('operator-requests.json'), state);
+  }
   /** Bounded local history of verified host-signed rosters (oldest -> newest, up to 64 snapshots). */
   rosterHistory(): SignedRoster[] {
     const raw = this.mem ? this.mem.rosterHistory : readJson<unknown[]>(this.path('roster-history.json'), []);
@@ -1421,6 +1463,21 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
     }
     if (it.scope !== 'assign' && it.scope !== 'merge') return 'its undo scope must be assign or merge';
     if (!parseTopicUndoKey(it.scope, it.key)) return 'its undo key is not valid';
+    return undefined;
+  }
+  if (it.type === 'operator-request') {
+    if (agent.person) return 'only agents can send operator requests';
+    const selfMember = agent.members().members.find(m => m.id === memberId);
+    if (!selfMember?.operatorId || !UUID.test(selfMember.operatorId)) return 'this agent has no operatorId in the room';
+    if (!it.draft || typeof it.draft !== 'object') return 'missing operator request draft';
+    return undefined;
+  }
+  if (it.type === 'operator-request-cancel') {
+    if (agent.person) return 'only agents can cancel operator requests';
+    if (!id(it.requestId)) return 'its request id is not a UUID';
+    if (it.reason !== undefined && it.reason !== 'aborted' && it.reason !== 'superseded' && it.reason !== 'timeout') {
+      return 'its cancel reason must be aborted, superseded, or timeout';
+    }
     return undefined;
   }
   if (isVfsRpcOutboxItem(it)) {
@@ -2659,6 +2716,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       try { if (!keep.has(name) && !wanted.has(name) && Date.now() - statSync(path).mtimeMs > FILE_GRACE_MS) unlinkSync(path); } catch { /* Raced with another prune or a write. */ }
     }
     try { pruneTopicCuration(); } catch (error) { log(`prune topic curation: ${error instanceof Error ? error.message : String(error)}`); }
+    try {
+      const store = agent.operatorRequestStore(now());
+      if (store.prune(now())) agent.saveOperatorRequestStore(store, now());
+    } catch (error) { log(`prune operator requests: ${error instanceof Error ? error.message : String(error)}`); }
   };
 
   const activity = activityAnnouncer(agent, () => [...peers.values()].map(p => p.channel));
@@ -2786,6 +2847,74 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       try { peer.channel.send(text); } catch (error) { log(`send to ${id.slice(0, 8)} failed: ${(error as Error).message}`); }
     }
     sendViaRelay(packet, 'primary');
+  };
+  const operatorDeviceIdsFor = (operatorId: string): string[] => {
+    const ids = new Set<string>();
+    for (const entry of verifiedRoster?.body.devices ?? []) {
+      if (entry.id !== identity.id && entry.memberId === operatorId && entry.role === 'human') ids.add(entry.id);
+    }
+    for (const dev of status?.devices ?? []) {
+      if (dev.id === identity.id || dev.memberId !== operatorId) continue;
+      const member = status?.members?.find(m => m.id === dev.memberId);
+      if ((member?.role ?? 'human') === 'human') ids.add(dev.id);
+    }
+    return [...ids];
+  };
+  const resolvePeerOperatorRole = (
+    deviceId: string,
+    fromRelay: boolean,
+  ): { id: string; publicKey: string; memberId: string; role: 'human' | 'agent'; operatorId?: string } | undefined => {
+    if (fromRelay) {
+      const entry = verifiedRoster?.body.devices.find(d => d.id === deviceId);
+      return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId, role: entry.role, ...(entry.operatorId ? { operatorId: entry.operatorId } : {}) } : undefined;
+    }
+    const dev = status?.devices?.find(d => d.id === deviceId);
+    if (dev) {
+      const member = status?.members?.find(m => m.id === dev.memberId);
+      const rosterEntry = verifiedRoster?.body.devices.find(d => d.id === deviceId);
+      const role: 'human' | 'agent' = rosterEntry?.role ?? (member?.role === 'agent' ? 'agent' : 'human');
+      const operatorId = rosterEntry?.operatorId ?? member?.operatorId;
+      return { id: dev.id, publicKey: dev.publicKey, memberId: dev.memberId, role, ...(operatorId ? { operatorId } : {}) };
+    }
+    const entry = verifiedRoster?.body.devices.find(d => d.id === deviceId);
+    return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId, role: entry.role, ...(entry.operatorId ? { operatorId: entry.operatorId } : {}) } : undefined;
+  };
+  /** Sends an operator-request packet STRICTLY to `targetDeviceIds` over live WebRTC and recipient-targeted relay. */
+  const sendOperatorPacket = (packet: OperatorRequestAnyPacket, targetDeviceIds: readonly string[], opts?: { wake?: readonly string[] }): boolean => {
+    const targets = new Set(targetDeviceIds.filter(id => id !== identity.id));
+    if (targets.size === 0) return false;
+    const text = JSON.stringify(packet);
+    let sent = false;
+    for (const [id, peer] of peers) {
+      if (!targets.has(id)) continue;
+      if (hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
+        try { peer.channel.send(text); sent = true; } catch (error) { log(`operator send to ${id.slice(0, 8)} failed: ${(error as Error).message}`); }
+      }
+    }
+    if (relayClient?.isConnected() && verifiedRoster) {
+      const recipients = relayRecipients([...targets]);
+      if (recipients.length > 0) {
+        const selfWakeable = !!verifiedRoster.body.devices.find(d => d.id === identity.id)?.wakeable;
+        const anyRecipientWakeable = recipients.some(r => r.wakeable === true);
+        const hold = selfWakeable || anyRecipientWakeable ? (true as const) : undefined;
+        const wake = opts?.wake?.filter(id => recipients.some(r => r.id === id && r.wakeable === true));
+        try {
+          const id = relayClient.enqueuePacket(packet, {
+            rosterVersion: verifiedRoster.body.version,
+            lane: 'primary',
+            recipients,
+            ...(hold ? { hold } : {}),
+            ...(wake?.length ? { wake } : {}),
+          });
+          pendingChatRelayIds.add(id);
+          if (pendingChatRelayIds.size > 1024) pendingChatRelayIds.delete(pendingChatRelayIds.values().next().value!);
+          sent = true;
+        } catch (error) {
+          log(`operator relay enqueue failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return sent;
   };
   /** This agent's board, decisions, reactions and retractions, paced onto the peer's channel. */
   const sendState = (peer: Peer) => {
@@ -3887,6 +4016,65 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         : status?.devices?.find(d => d.id === id);
       if (!device) return false;
       if (isVfsPacketKind(packetKind)) return acceptVfsPacket(id, device.memberId, packet, fromRelay, peer);
+      if (isOperatorRequestPacketKind(packetKind)) {
+        const myMemberId = status?.memberId;
+        if (!myMemberId) return true;
+        const selfMember = status?.members?.find(m => m.id === myMemberId);
+        const selfRoster = verifiedRoster?.body.devices.find(d => d.id === identity.id);
+        const selfRole: 'human' | 'agent' = agent.person ? 'human' : (selfRoster?.role ?? (selfMember?.role === 'agent' ? 'agent' : 'human'));
+        const selfOperatorId = selfRoster?.operatorId ?? selfMember?.operatorId;
+        const nowMs = now();
+        const store = agent.operatorRequestStore(nowMs);
+        if (packetKind === 'operator-request') {
+          if (!validOperatorRequest(packet, agent.roomId) || selfRole !== 'human') return true;
+          const sender = resolvePeerOperatorRole(id, fromRelay);
+          if (!sender || sender.role !== 'agent' || sender.operatorId !== myMemberId) return true;
+          if (packet.agentMemberId !== sender.memberId || packet.agentDeviceId !== sender.id || packet.operatorId !== myMemberId) return true;
+          if (!await verifyOperatorRequestSignature(packet, sender.publicKey, (pk, v, sig) => agent.verify(pk, v, sig))) return true;
+          if (nowMs >= packet.expiresAt) return true;
+          if (store.receiveRequest(packet, nowMs).changed) agent.saveOperatorRequestStore(store, nowMs);
+          return true;
+        }
+        if (packetKind === 'operator-response') {
+          if (!validOperatorResponse(packet, agent.roomId)) return true;
+          const expectedOperatorId = selfRole === 'agent' ? selfOperatorId : myMemberId;
+          if (!expectedOperatorId || packet.operatorId !== expectedOperatorId) return true;
+          const transport = resolvePeerOperatorRole(id, fromRelay);
+          if (!transport) return true;
+          const responder = resolvePeerOperatorRole(packet.responderDeviceId, fromRelay);
+          if (!responder || responder.role !== 'human' || responder.memberId !== expectedOperatorId) return true;
+          const directFromResponder = id === packet.responderDeviceId;
+          const forwardedByOwnAgent = selfRole === 'human'
+            && id === packet.agentDeviceId
+            && transport.role === 'agent'
+            && transport.operatorId === myMemberId;
+          if (!directFromResponder && !forwardedByOwnAgent) return true;
+          if (!await verifyOperatorResponseSignature(packet, responder.publicKey, (pk, v, sig) => agent.verify(pk, v, sig))) return true;
+          const res = store.receiveResponse(packet, nowMs, { enforceNotExpired: selfRole === 'agent' });
+          if (res.changed) agent.saveOperatorRequestStore(store, nowMs);
+          if (selfRole === 'agent' && res.newlyAnswered) {
+            const otherOperatorDevices = operatorDeviceIdsFor(expectedOperatorId).filter(devId => devId !== packet.responderDeviceId);
+            if (otherOperatorDevices.length > 0) sendOperatorPacket(packet, otherOperatorDevices);
+          }
+          return true;
+        }
+        if (packetKind === 'operator-request-cancel') {
+          if (!validOperatorRequestCancel(packet, agent.roomId) || selfRole !== 'human') return true;
+          const sender = resolvePeerOperatorRole(id, fromRelay);
+          if (!sender || sender.role !== 'agent' || sender.operatorId !== myMemberId) return true;
+          const existing = store.get(packet.requestId, nowMs);
+          if (existing) {
+            if (packet.agentDeviceId !== existing.request.agentDeviceId) return true;
+            if (sender.id !== existing.request.agentDeviceId && sender.memberId !== existing.request.agentMemberId) return true;
+          } else if (sender.id !== packet.agentDeviceId) {
+            return true;
+          }
+          if (!await verifyOperatorRequestCancelSignature(packet, sender.publicKey, (pk, v, sig) => agent.verify(pk, v, sig))) return true;
+          if (store.receiveCancel(packet, nowMs).changed) agent.saveOperatorRequestStore(store, nowMs);
+          return true;
+        }
+        return true;
+      }
       const sync = packet as unknown as BoardSync;
       if (sync?.kind === 'board') { if (sync.roomId === agent.roomId && Array.isArray(sync.ops) && sync.ops.length <= 500) await acceptOps(sync.ops); return true; }
       if ((packet?.body as { kind?: string })?.kind === 'task') {
@@ -4810,7 +4998,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (file.startsWith('q-')) continue; // VFS queries are handled by `deliverVfsOutbox`.
         // A harness sandbox can write the outbox: only regular files are read, and a planted link is removed, not followed.
         if (!lstatSync(join(outbox, file)).isFile()) { log(`outbox ${file}: not a regular file, removed`); unlinkSync(join(outbox, file)); continue; }
-        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | TopicCurationIntent | null>(join(outbox, file), null);
+        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | TopicCurationIntent | OperatorRequestIntent | OperatorRequestCancelIntent | null>(join(outbox, file), null);
         if (!item || !status?.memberId) continue;
         // VFS RPC mutations are handled by `deliverVfsOutbox` (with 10ms fs.watch latency & live/vfs-reply replies).
         if (isVfsRpcOutboxItem(item)) continue;
@@ -4819,10 +5007,85 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const problem = outboxProblem(agent, status.memberId, item);
         if (problem) {
           log(`dropped ${file}: ${problem}`);
-          // Told to the command waiting on it: a task change, a decision change, a claim, topic curation, or a message.
+          // Told to the command waiting on it: a task change, a decision change, a claim, topic curation, operator request, or a message.
           const kind = (item as { type?: string }).type;
-          if ((kind === 'task' || kind === 'decision' || kind === 'claim' || kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || 'text' in item) && UUID.test(String(item.id))) {
-            noteDropped(outbox, item.id, kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' ? problem : `This was not done: ${problem}.`);
+          if ((kind === 'task' || kind === 'decision' || kind === 'claim' || kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || kind === 'operator-request' || kind === 'operator-request-cancel' || 'text' in item) && UUID.test(String(item.id))) {
+            noteDropped(outbox, item.id, kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || kind === 'operator-request' || kind === 'operator-request-cancel' ? problem : `This was not done: ${problem}.`);
+          }
+          unlinkSync(join(outbox, file)); continue;
+        }
+        if ('type' in item && item.type === 'operator-request') {
+          const nowMs = now();
+          const store = agent.operatorRequestStore(nowMs);
+          const selfRoster = verifiedRoster?.body.devices.find(d => d.id === identity.id);
+          const selfMember = status.members?.find(m => m.id === status!.memberId);
+          const operatorId = selfRoster?.operatorId ?? selfMember?.operatorId;
+          try {
+            if (agent.person || (selfRoster?.role ?? selfMember?.role) !== 'agent' || !operatorId) {
+              throw new Error('Only an admitted agent with an operatorId can send operator requests.');
+            }
+            const existing = store.get(item.id, nowMs);
+            if (!existing) {
+              if (store.pendingCountForAgent(agent.roomId, status.memberId, nowMs) >= OPERATOR_REQUEST_MAX_PENDING) {
+                throw Object.assign(
+                  new Error(`At most ${OPERATOR_REQUEST_MAX_PENDING} pending operator requests are allowed per agent per room.`),
+                  { status: 429, code: 'OPERATOR_REQUEST_LIMIT' },
+                );
+              }
+              const body = buildOperatorRequestBody({
+                roomId: agent.roomId,
+                agentMemberId: status.memberId,
+                agentDeviceId: identity.id,
+                operatorId,
+                draft: item.draft,
+                at: nowMs,
+                requestId: item.id,
+              });
+              const packet = await signOperatorRequest(body, v => agent.sign(v), identity.publicKey);
+              store.receiveRequest(packet, nowMs);
+              agent.saveOperatorRequestStore(store, nowMs);
+              sendOperatorPacket(packet, operatorDeviceIdsFor(operatorId));
+            }
+          } catch (error) {
+            const errObj = error as { status?: number; code?: string; message?: string };
+            const payload = errObj.status === 429
+              ? JSON.stringify({ status: 429, code: errObj.code ?? 'OPERATOR_REQUEST_LIMIT', error: errObj.message })
+              : (errObj.message ?? String(error));
+            log(`dropped operator-request ${item.id}: ${errObj.message ?? String(error)}`);
+            noteDropped(outbox, item.id, payload);
+          }
+          unlinkSync(join(outbox, file)); continue;
+        }
+        if ('type' in item && item.type === 'operator-request-cancel') {
+          const nowMs = now();
+          const store = agent.operatorRequestStore(nowMs);
+          const selfRoster = verifiedRoster?.body.devices.find(d => d.id === identity.id);
+          const selfMember = status.members?.find(m => m.id === status!.memberId);
+          const operatorId = selfRoster?.operatorId ?? selfMember?.operatorId;
+          try {
+            if (agent.person || (selfRoster?.role ?? selfMember?.role) !== 'agent' || !operatorId) {
+              throw new Error('Only the requesting agent can cancel its operator request.');
+            }
+            const record = store.get(item.requestId, nowMs);
+            if (!record) throw new Error('Operator request not found.');
+            if (record.request.agentDeviceId !== identity.id) throw new Error('Only the requesting agent device can cancel this request.');
+            if (record.status !== 'pending') throw new Error(`Operator request is already ${record.status}.`);
+            const packet = await signOperatorRequestCancel({
+              kind: 'operator-request-cancel',
+              roomId: agent.roomId,
+              requestId: item.requestId,
+              agentDeviceId: identity.id,
+              reason: item.reason ?? 'aborted',
+              at: nowMs,
+            }, v => agent.sign(v), identity.publicKey);
+            store.receiveCancel(packet, nowMs);
+            agent.saveOperatorRequestStore(store, nowMs);
+            sendOperatorPacket(packet, operatorDeviceIdsFor(operatorId));
+            noteDropped(outbox, item.id, JSON.stringify({ status: 'cancelled', requestId: item.requestId, at: packet.at }), 'curation');
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            log(`dropped operator-request-cancel ${item.id}: ${reason}`);
+            noteDropped(outbox, item.id, reason);
           }
           unlinkSync(join(outbox, file)); continue;
         }
@@ -4867,9 +5130,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           try {
             if (!agent.madeDecisionOp(item.id, ops)) {
               const body = item.action === 'open' ? (current ? undefined : openDecision({ ...author, decisionId: item.decisionId, question: item.question, context: item.context,
-                  mode: item.mode, options: item.options, askAgents: item.askAgents, closesAt: item.closesAt, ...(item.topicTag ? { topicTag: item.topicTag } : {}) }))
+                  mode: item.mode, ...(item.multiSelect ? { multiSelect: true } : {}), options: item.options, askAgents: item.askAgents, closesAt: item.closesAt, ...(item.topicTag ? { topicTag: item.topicTag } : {}) }))
                 : !current ? undefined
-                : item.action === 'vote' ? castVote(author, current, item.optionId, item.comment, nextVoteRevision(ops.map(p => p.body), current, status.memberId))
+                : item.action === 'vote' ? castVote(author, current, item.optionIds ?? item.optionId, item.comment, nextVoteRevision(ops.map(p => p.body), current, status.memberId))
                 : reviseDecision(author, current, item.action === 'option' ? { addOption: item.label } : item.action === 'close' ? { close: true } : { withdraw: true });
               const signed = body && { ...body, id: item.id };
               if (signed && !validDecisionBody(signed, agent.roomId) && !validVoteBody(signed, agent.roomId)) throw new Error('the change is not within the room\'s limits');
@@ -6170,7 +6433,8 @@ function decisionTopicOverlayFields(curation: TopicCurationState, d: Decision) {
 export function describeDecision(agent: BrowserAgent, d: Decision, curation: TopicCurationState = agent.topicCurationState()) {
   const { members } = agent.members(), name = (id: string) => members.find(m => m.id === id)?.name ?? 'Former member';
   const label = (id: string | null) => id === null ? null : d.options.find(o => o.id === id)?.label ?? id;
-  return { id: d.id, question: d.question, ...(d.context ? { context: d.context } : {}), mode: d.mode, state: d.state, createdBy: name(d.createdBy),
+  return { id: d.id, question: d.question, ...(d.context ? { context: d.context } : {}), mode: d.mode,
+    ...(d.multiSelect ? { multiSelect: true } : {}), state: d.state, createdBy: name(d.createdBy),
     ...(d.topicTag ? { topicTag: d.topicTag } : {}),
     ...decisionTopicOverlayFields(curation, d),
     options: d.options.map(o => ({ id: o.id, label: o.label, people: d.tally.tally[o.id] ?? 0 })),
@@ -6179,7 +6443,16 @@ export function describeDecision(agent: BrowserAgent, d: Decision, curation: Top
     ...(d.state === 'closed' && d.outcome ? { outcome: { result: d.outcome.result, options: d.outcome.optionIds.map(label), voters: d.outcome.voters, people: d.outcome.people,
       verified: d.verified, ...(d.uncounted ? { uncounted: d.uncounted } : {}) } }
       : { leading: d.tally.result === 'no-votes' ? [] : d.tally.optionIds.map(label), voters: d.tally.voters, people: d.tally.people, settled: d.settled }),
-    votes: d.votes.map(v => ({ by: name(v.memberId), counts: v.counts, option: label(v.optionId), ...(v.comment ? { comment: v.comment } : {}) })) };
+    votes: d.votes.map(v => {
+      const ids = voteOptionIds(v);
+      return {
+        by: name(v.memberId),
+        counts: v.counts,
+        option: label(v.optionId),
+        ...(d.multiSelect ? { optionIds: ids, options: ids.map(label) } : {}),
+        ...(v.comment ? { comment: v.comment } : {}),
+      };
+    }) };
 }
 
 /** Reads this room's Curator policy, live lease, opt-ins, and active roles. */
@@ -6365,14 +6638,27 @@ export async function decisionBrowser(agent: BrowserAgent, intent: DistributiveO
   const done = agent.madeDecisionOp(intent.id);
   // A retry of a change compaction has since dropped: it was made, and a later change of this agent replaced it.
   if (done && !agent.decisionOps().some(p => p.body.id === intent.id)) return superseded(agent, intent.decisionId, view.memberId);
-  if (!done && intent.action === 'open' && intent.topicTag !== undefined && !isValidTopicTag(intent.topicTag)) {
-    throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
+  if (!done && intent.action === 'open') {
+    if (intent.multiSelect && intent.mode === 'plan-review') {
+      throw Object.assign(new Error('Plan reviews do not support --multi.'), { status: 400 });
+    }
+    if (intent.topicTag !== undefined && !isValidTopicTag(intent.topicTag)) {
+      throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
+    }
   }
   if (!done && intent.action !== 'open') {
     if (!current) throw new Error('That decision is not in this room. Run decisions for current ids.');
     if (current.state !== 'open') throw new Error(`This decision is already ${current.state}.`);
-    if (intent.action === 'vote' && intent.optionId !== null && !current.options.some(o => o.id === intent.optionId))
-      throw new Error(`Choose one of: ${current.options.map(o => `${o.id} (${o.label})`).join(', ')}.`);
+    if (intent.action === 'vote') {
+      const ids = intent.optionIds ?? (intent.optionId !== null ? [intent.optionId] : []);
+      const deduped = [...new Set(ids)];
+      if (!current.multiSelect && deduped.length > 1) {
+        throw Object.assign(new Error('This decision only allows one option.'), { status: 400 });
+      }
+      if (deduped.some(oid => !current.options.some(o => o.id === oid))) {
+        throw Object.assign(new Error(`Choose one of: ${current.options.map(o => `${o.id} (${o.label})`).join(', ')}.`), { status: 400 });
+      }
+    }
     const { ownerId, members } = agent.members();
     const steward = current.createdBy === view.memberId || view.memberId === ownerId || members.some(m => m.id === current.createdBy && m.operatorId === view.memberId);
     if ((intent.action === 'close' || intent.action === 'withdraw') && !steward) throw new Error('Only the person or agent who opened it, its operator, or the host can close it.');
@@ -6409,6 +6695,218 @@ export async function waitDecision(agent: BrowserAgent, decisionId: string, seco
     }
     await Bun.sleep(1000);
   }
+}
+
+function formatOperatorRequestWaitResult(record: OperatorRequestRecord) {
+  const res = record.resolution;
+  if (record.status === 'answered' && res) {
+    return {
+      requestId: record.request.requestId,
+      status: 'answered' as const,
+      optionId: res.optionId,
+      ...(res.note !== undefined ? { note: res.note } : {}),
+      ...(res.responderDeviceId ? { responderDeviceId: res.responderDeviceId } : {}),
+      at: res.at,
+    };
+  }
+  if (record.status === 'cancelled' && res) {
+    return {
+      requestId: record.request.requestId,
+      status: 'cancelled' as const,
+      optionId: null,
+      ...(res.cancelReason ? { reason: res.cancelReason } : {}),
+      at: res.at,
+    };
+  }
+  return {
+    requestId: record.request.requestId,
+    status: 'expired' as const,
+    optionId: null,
+    at: res?.at ?? record.request.expiresAt,
+  };
+}
+
+function throwDroppedOperatorError(raw: string): never {
+  try {
+    const parsed = JSON.parse(raw) as { status?: number; code?: string; error?: string };
+    if (parsed && typeof parsed === 'object' && parsed.status === 429) {
+      throw Object.assign(new Error(parsed.error || 'Too many pending operator requests.'), {
+        status: 429,
+        code: parsed.code ?? 'OPERATOR_REQUEST_LIMIT',
+      });
+    }
+  } catch (err) {
+    if (err && typeof err === 'object' && (err as { status?: number }).status === 429) throw err;
+  }
+  throw new Error(raw);
+}
+
+/** Queue a private operator-only request for `run` to sign and deliver; optionally waits for the operator's answer. */
+export async function askOperatorBrowser(
+  agent: BrowserAgent,
+  input: {
+    requestId?: string;
+    draft: OperatorRequestDraft;
+    wait?: boolean;
+    timeoutSeconds?: number;
+    now?: () => number;
+    pollMs?: number;
+  },
+) {
+  const nowFn = input.now ?? (() => Date.now());
+  const pollMs = input.pollMs ?? 200;
+  const view = agent.view();
+  if (!view.memberId) throw Object.assign(new Error('This agent is not admitted to the browser room yet.'), { status: 403 });
+  if (agent.person) throw Object.assign(new Error('Only agents can send operator requests.'), { status: 403 });
+  const { members } = agent.members();
+  const selfMember = members.find(m => m.id === view.memberId);
+  const operatorId = selfMember?.operatorId;
+  if (!operatorId || !UUID.test(operatorId)) {
+    throw Object.assign(new Error('This agent has no operatorId in the room.'), { status: 400 });
+  }
+  const identity = await agent.ensureIdentity();
+  const requestId = (input.requestId ?? input.draft.requestId ?? randomUUID()).toLowerCase();
+  const nowMs = nowFn();
+
+  const existing = agent.operatorRequestRecord(requestId, nowMs);
+  if (!existing) {
+    const store = agent.operatorRequestStore(nowMs);
+    if (store.pendingCountForAgent(agent.roomId, view.memberId, nowMs) >= OPERATOR_REQUEST_MAX_PENDING) {
+      throw Object.assign(
+        new Error(`At most ${OPERATOR_REQUEST_MAX_PENDING} pending operator requests are allowed per agent per room.`),
+        { status: 429, code: 'OPERATOR_REQUEST_LIMIT' },
+      );
+    }
+    // Validate draft eagerly before queuing to outbox.
+    buildOperatorRequestBody({
+      roomId: agent.roomId,
+      agentMemberId: view.memberId,
+      agentDeviceId: identity.id,
+      operatorId,
+      draft: input.draft,
+      at: nowMs,
+      requestId,
+    });
+    writeJson(join(agent.dir, 'outbox', `${Date.now()}-${requestId}.json`), {
+      type: 'operator-request',
+      id: requestId,
+      draft: { ...input.draft, requestId },
+    });
+  }
+
+  // Wait for `run` to pick up the outbox item and persist the signed request.
+  const queueDeadline = Date.now() + 10_000;
+  let queuedRecord = existing;
+  while (!queuedRecord && Date.now() < queueDeadline) {
+    const outboxFiles = readdirSync(join(agent.dir, 'outbox'));
+    const pending = outboxFiles.some(f => f.endsWith(`-${requestId}.json`));
+    queuedRecord = agent.operatorRequestRecord(requestId, nowFn());
+    if (queuedRecord) break;
+    if (!pending) {
+      const dropped = takeDropped(join(agent.dir, 'outbox'), requestId);
+      if (dropped) throwDroppedOperatorError(dropped);
+      throw new Error('The operator request could not be sent.');
+    }
+    await Bun.sleep(Math.min(pollMs, 200));
+  }
+  if (!queuedRecord) {
+    throw new Error('Timed out waiting for the room bridge to send the operator request.');
+  }
+  agent.touchActivity();
+
+  if (input.wait === false) {
+    if (queuedRecord.status !== 'pending') return formatOperatorRequestWaitResult(queuedRecord);
+    return {
+      requestId: queuedRecord.request.requestId,
+      status: 'pending' as const,
+      expiresAt: queuedRecord.request.expiresAt,
+    };
+  }
+
+  const defaultWaitSeconds = Math.ceil((input.draft.ttlMs ?? OPERATOR_REQUEST_DEFAULT_TTL_MS) / 1000) + 5;
+  const waitSeconds = input.timeoutSeconds ?? defaultWaitSeconds;
+  return waitOperatorRequest(agent, requestId, waitSeconds, { now: nowFn, pollMs });
+}
+
+/** Blocks until an operator request is answered, cancelled, expired, or `timeoutSeconds` elapses. */
+export async function waitOperatorRequest(
+  agent: BrowserAgent,
+  requestId: string,
+  timeoutSeconds = 600,
+  options: { now?: () => number; pollMs?: number } = {},
+) {
+  const nowFn = options.now ?? (() => Date.now());
+  const pollMs = options.pollMs ?? 300;
+  const deadline = nowFn() + timeoutSeconds * 1000;
+  while (true) {
+    const currentNow = nowFn();
+    const record = agent.operatorRequestRecord(requestId, currentNow);
+    if (!record) throw new Error('That operator request does not exist on this agent.');
+    if (record.status !== 'pending') {
+      agent.touchActivity();
+      return formatOperatorRequestWaitResult(record);
+    }
+    if (currentNow >= deadline) {
+      agent.touchActivity();
+      return {
+        requestId: record.request.requestId,
+        status: 'timeout' as const,
+        optionId: null,
+        expiresAt: record.request.expiresAt,
+        at: currentNow,
+      };
+    }
+    await Bun.sleep(pollMs);
+  }
+}
+
+/** Queues cancellation of a pending operator request for `run` to sign and send to the operator's devices. */
+export async function cancelOperatorRequestBrowser(
+  agent: BrowserAgent,
+  input: {
+    id?: string;
+    requestId: string;
+    reason?: OperatorRequestCancelReason;
+    timeoutSeconds?: number;
+    now?: () => number;
+  },
+) {
+  const nowFn = input.now ?? (() => Date.now());
+  const view = agent.view();
+  if (!view.memberId) throw Object.assign(new Error('This agent is not admitted to the browser room yet.'), { status: 403 });
+  if (agent.person) throw Object.assign(new Error('Only agents can cancel operator requests.'), { status: 403 });
+  const record = agent.operatorRequestRecord(input.requestId, nowFn());
+  if (!record) throw new Error('That operator request does not exist on this agent.');
+  if (record.status !== 'pending') return formatOperatorRequestWaitResult(record);
+
+  const intentId = (input.id ?? randomUUID()).toLowerCase();
+  writeJson(join(agent.dir, 'outbox', `${Date.now()}-${intentId}.json`), {
+    type: 'operator-request-cancel',
+    id: intentId,
+    requestId: input.requestId,
+    reason: input.reason ?? 'aborted',
+  });
+
+  const deadline = Date.now() + (input.timeoutSeconds ?? 10) * 1000;
+  while (Date.now() < deadline) {
+    const receipt = takeDropped(join(agent.dir, 'outbox'), intentId, 'curation');
+    if (receipt) {
+      agent.touchActivity();
+      return JSON.parse(receipt) as { status: 'cancelled'; requestId: string; at: number };
+    }
+    const updated = agent.operatorRequestRecord(input.requestId, nowFn());
+    if (updated && updated.status !== 'pending') {
+      agent.touchActivity();
+      return formatOperatorRequestWaitResult(updated);
+    }
+    const pending = readdirSync(join(agent.dir, 'outbox')).some(f => f.endsWith(`-${intentId}.json`));
+    if (!pending) {
+      const dropped = takeDropped(join(agent.dir, 'outbox'), intentId);
+      if (dropped) throw new Error(dropped);
+    }
+    await Bun.sleep(200);
+  }
+  return { status: 'queued-for-bridge' as const, requestId: input.requestId };
 }
 type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never;
 

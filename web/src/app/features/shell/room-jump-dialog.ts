@@ -15,12 +15,12 @@ import { Copy } from '../../platform/i18n/copy';
 import { scrollIntoNearestContainer } from '../../platform/scroll-into-container';
 import { DIALOG_DATA, DIALOG_REF, DialogService, type DialogRef } from '../../ui/dialog/dialog';
 import { Icon } from '../../ui/icon/icon';
+import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
 import { matchesRoomQuery } from './room-monogram';
 
 export interface RoomJumpEntry {
   readonly id: string;
   readonly title: string;
-  readonly mono: string;
   readonly tone: number;
   /** A short fact beside the title (mentions, join requests, unread), or null. */
   readonly meta: string | null;
@@ -46,7 +46,7 @@ export function openRoomJumpDialog(dialogs: DialogService, data: RoomJumpData): 
 /** The quick room switcher (⌘K / Ctrl+K): type to filter, arrows to move, Enter to open, Escape to close. */
 @Component({
   selector: 'mr-room-jump-dialog',
-  imports: [Icon],
+  imports: [Icon, RoomGlyph],
   templateUrl: './room-jump-dialog.html',
   styleUrl: './room-jump-dialog.css',
 })

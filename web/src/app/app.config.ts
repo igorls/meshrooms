@@ -18,6 +18,7 @@ import { TabTitleStrategy } from './boot/title-strategy';
 import { provideDataPlane } from './data-plane/data-plane';
 import { LayoutState } from './platform/layout-state';
 import { loadCatalog } from './platform/i18n/catalog-loader';
+import { providePwaPersistence } from './state/prefs/pwa-pref';
 import { provideThemePersistence } from './state/prefs/theme-pref';
 
 const supportedLangs = typeof MR_LOCALES !== 'undefined' ? [...MR_LOCALES] : ['en', 'pt-BR'];
@@ -51,6 +52,7 @@ export const appConfig: ApplicationConfig = {
       useFactory: () => inject(ENTRY_CONTEXT, { optional: true })?.locale ?? 'en',
     },
     provideThemePersistence(),
+    providePwaPersistence(),
     provideDataPlane(),
     provideRouter(
       routes,

@@ -57,6 +57,21 @@ import { validateThreadFields, type SendThreadOptions } from './work-threads';
 import { isValidTopicTag } from './work-topics';
 import type { CurationTargetKind, CurationUndoScope, TopicCurationOpBody, TopicCurationPacket, TopicCurationState } from './topic-curation';
 import type { AuditRoomInput } from './audit-trail';
+import type {
+  OperatorAuditEntry,
+  OperatorRequestAnyPacket,
+  OperatorRequestCancelPacket,
+  OperatorRequestCancelReason,
+  OperatorRequestDraft,
+  OperatorRequestPacket,
+  OperatorRequestSnapshot,
+  OperatorRequestStore,
+  OperatorResponsePacket,
+} from './operator-requests';
+
+type OperatorRequestsMod = typeof import('./operator-requests');
+const isOperatorRequestOuterKind = (kind: unknown): boolean =>
+  kind === 'operator-request' || kind === 'operator-response' || kind === 'operator-request-cancel';
 
 export type { SendThreadOptions };
 
@@ -357,6 +372,15 @@ export class BrowserPeers {
   private wantedManifests = new Map<string, { offer: DirectOffer; sink: DirectSink; held?: Pieces }>();
   private directPlaces = new Map<string, DirectRecord>();
   private directKey: string;
+  private operatorRequestsKey: string;
+  private readonly signFn: (value: unknown) => Promise<string>;
+  private readonly selfPublicKey?: string;
+  private operatorRequestsMod?: OperatorRequestsMod;
+  private operatorRequestsModPromise?: Promise<OperatorRequestsMod>;
+  private operatorRequestStore?: OperatorRequestStore;
+  private operatorRequestsLoaded = false;
+  private operatorRequestsChanged: (snapshot: OperatorRequestSnapshot) => void = () => {};
+  private operatorRequestListeners = new Set<(snapshot: OperatorRequestSnapshot) => void>();
   private directListeners = new Set<() => void>();
   /** The direct-files engine winding down after `stop`, and the last save of its records: `close` waits for both. */
   private directClosed?: Promise<void>;
@@ -695,6 +719,9 @@ export class BrowserPeers {
       lite?: boolean;
       bufferFlushMs?: number;
       onPageHide?: (listener: () => void) => () => void;
+      operatorRequestsChanged?: (snapshot: OperatorRequestSnapshot) => void;
+      signFn?: (value: unknown) => Promise<string>;
+      publicKey?: string;
     }) {
     this.lite = !!relayOptions?.lite;
     this.bufferFlushMs = relayOptions?.bufferFlushMs ?? LITE_BUFFER_FLUSH_MS;
@@ -710,6 +737,10 @@ export class BrowserPeers {
     this.relaySeenKey = `relay-seen:${deviceId}:${roomId}`;
     this.filesKey = `files:${deviceId}:${roomId}`;
     this.directKey = `direct:${deviceId}:${roomId}`;
+    this.operatorRequestsKey = `operator-requests:${deviceId}:${roomId}`;
+    this.signFn = relayOptions?.signFn ?? sign;
+    this.selfPublicKey = relayOptions?.publicKey;
+    if (relayOptions?.operatorRequestsChanged) this.operatorRequestsChanged = relayOptions.operatorRequestsChanged;
     this.quota = new ReceiveQuota(() => this.now());
     this.quotaDrops = new QuotaDrops(() => this.now());
     this.historyServeLimiter = new PeerRateLimiter(() => this.now(), HISTORY_SERVE_PER_MINUTE, HISTORY_SERVE_BURST);
@@ -1662,7 +1693,9 @@ export class BrowserPeers {
           this.removePageHide = () => removeEventListener('pagehide', flushOnHide);
         }
       }
+      await this.ensureOperatorRequestsLoaded();
       this.notify();
+      this.notifyOperatorRequests();
       return;
     }
     this.messages = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
@@ -1673,8 +1706,9 @@ export class BrowserPeers {
     this.decisionOpsLoaded = true;
     this.reactionOpsLoaded = true;
     await this.ensureCurationLoaded();
+    await this.ensureOperatorRequestsLoaded();
     for (const sha of Object.keys(this.index)) await this.fileUrl(sha);
-    this.notify(); this.notifyBoard(); this.notifyDecisions(); this.notifyReactions(); this.notifyRetractions(); this.notifyCuration(); this.syncFiles();
+    this.notify(); this.notifyBoard(); this.notifyDecisions(); this.notifyReactions(); this.notifyRetractions(); this.notifyCuration(); this.notifyOperatorRequests(); this.syncFiles();
   }
   private loadCurationMod() {
     if (this.curationMod) return Promise.resolve(this.curationMod);
@@ -3237,8 +3271,8 @@ export class BrowserPeers {
   reviseDecision(decision: Decision, change: Parameters<typeof reviseDecision>[2]) {
     return this.transaction(async () => { await this.publishDecision(reviseDecision(this.author(), decision, change)); });
   }
-  /** Vote for an option, or `null` to take the vote back. A later vote from the same member replaces this one. */
-  vote(decision: Decision, optionId: string | null, comment = '') {
+  /** Vote for one option, multiple options (for multi-select), or `null`/empty to take the vote back. A later vote from the same member replaces this one. */
+  vote(decision: Decision, optionId: string | readonly string[] | null, comment = '') {
     return this.transaction(async () => {
       await this.ensureDecisionOpsLoaded();
       const a = this.author();
@@ -3265,6 +3299,194 @@ export class BrowserPeers {
     const accepted = decisions.filter(op => admitted.has(op.body));
     for (const op of votes) if (admitted.has(op.body) && await authentic(op)) accepted.push(op);
     await this.addDecisionOps(accepted.map(({ body, signature }) => ({ body, signature })));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operator-Only Private Requests (Strict Target E2EE, Zero Room Leakage)
+  // ---------------------------------------------------------------------------
+
+  private loadOperatorRequestsMod(): Promise<OperatorRequestsMod> {
+    if (this.operatorRequestsMod) return Promise.resolve(this.operatorRequestsMod);
+    return (this.operatorRequestsModPromise ??= import('./operator-requests')).then(m => (this.operatorRequestsMod = m));
+  }
+
+  private async ensureOperatorRequestsLoaded() {
+    if (this.operatorRequestsLoaded) return;
+    const raw = await read<unknown>(this.operatorRequestsKey, isPlainObject);
+    if (raw) {
+      const m = await this.loadOperatorRequestsMod();
+      this.operatorRequestStore ??= new m.OperatorRequestStore({ now: () => this.now() });
+      this.operatorRequestStore.loadState(raw, this.now());
+    }
+    this.operatorRequestsLoaded = true;
+  }
+
+  private async ensureOperatorRequestStore(): Promise<{ mod: OperatorRequestsMod; store: OperatorRequestStore }> {
+    await this.ensureOperatorRequestsLoaded();
+    const mod = await this.loadOperatorRequestsMod();
+    this.operatorRequestStore ??= new mod.OperatorRequestStore({ now: () => this.now() });
+    return { mod, store: this.operatorRequestStore };
+  }
+
+  private async persistOperatorRequests() {
+    if (this.fence && !this.stopped && this.operatorRequestStore) {
+      await this.put([[this.operatorRequestsKey, this.operatorRequestStore.exportState(this.now())]]);
+    }
+  }
+
+  private notifyOperatorRequests() {
+    if (this.stopped) return;
+    const snap = this.operatorRequests();
+    this.operatorRequestsChanged(snap);
+    for (const listener of [...this.operatorRequestListeners]) {
+      try { listener(snap); } catch { /* Listener errors must not break peer processing. */ }
+    }
+  }
+
+  /** Returns the current pending & recent settled operator requests (pruned against current clock). */
+  operatorRequests(): OperatorRequestSnapshot {
+    return this.operatorRequestStore ? this.operatorRequestStore.snapshot(this.now()) : { pending: [], history: [] };
+  }
+
+  /** Subscribes to operator request state changes; returns an unsubscribe function. */
+  onOperatorRequests(listener: (snapshot: OperatorRequestSnapshot) => void): () => void {
+    this.operatorRequestListeners.add(listener);
+    return () => { this.operatorRequestListeners.delete(listener); };
+  }
+
+  /** Clears settled operator-request history on this device (pending requests stay open). */
+  async clearOperatorRequestHistory(): Promise<void> {
+    await this.transaction(async () => {
+      await this.ensureOperatorRequestsLoaded();
+      if (this.operatorRequestStore?.clearHistory(this.now())) {
+        await this.persistOperatorRequests();
+        this.notifyOperatorRequests();
+      }
+    });
+  }
+
+  /** Local private operator-only audit log entries for this room (never shared or uploaded). */
+  operatorAuditLog(): OperatorAuditEntry[] {
+    if (!this.operatorRequestStore) return [];
+    const agentNames = new Map<string, string>();
+    for (const m of this.status?.members ?? []) {
+      if (m.role === 'agent') agentNames.set(m.id, m.name);
+    }
+    return this.operatorRequestStore.auditEntries({
+      roomTitle: this.status?.title,
+      agentNames,
+    }, this.now());
+  }
+
+  /** Exports the local private operator-only audit log for this room as JSONL. */
+  exportOperatorAuditJsonl(): string {
+    const entries = this.operatorAuditLog();
+    return entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
+  }
+
+  private operatorPeerContext() {
+    return {
+      roomId: this.roomId,
+      deviceId: this.deviceId,
+      now: () => this.now(),
+      status: () => this.status,
+      verifiedRoster: () => this.verifiedRoster,
+      signFn: this.signFn,
+      resolvePublicKey: async () => {
+        if (this.selfPublicKey) return this.selfPublicKey;
+        const rosterEntry = this.verifiedRoster?.body.devices.find(d => d.id === this.deviceId);
+        if (rosterEntry) return rosterEntry.sign;
+        const statusDev = this.status?.devices?.find(d => d.id === this.deviceId);
+        if (statusDev) return statusDev.publicKey;
+        if (this.signFn === sign) return (await identity()).publicKey;
+        return undefined;
+      },
+      verifyFn: verify,
+      sendPacket: (packet: OperatorRequestAnyPacket, targetIds: readonly string[], opts?: { wake?: readonly string[] }) =>
+        this.sendOperatorPacket(packet, targetIds, opts),
+      persist: () => this.persistOperatorRequests(),
+      notify: () => this.notifyOperatorRequests(),
+    };
+  }
+
+  /** Sends an operator-request packet strictly to `targetDeviceIds` over live WebRTC and recipient-targeted relay. */
+  private sendOperatorPacket(
+    packet: OperatorRequestAnyPacket,
+    targetDeviceIds: readonly string[],
+    options?: { wake?: readonly string[] },
+  ): boolean {
+    if (this.stopped) return false;
+    const targets = new Set(targetDeviceIds.filter(id => id !== this.deviceId));
+    if (targets.size === 0) return false;
+    const encoded = JSON.stringify(packet);
+    let sent = false;
+    for (const [id, peer] of this.peers) {
+      if (!targets.has(id)) continue;
+      if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
+        try { peer.channel.send(encoded); sent = true; } catch { /* Best effort; relay handles offline targets. */ }
+      }
+    }
+    if (this.relayClient?.isConnected() && this.verifiedRoster) {
+      const recipients = this.relayRecipients([...targets]);
+      if (recipients.length > 0) {
+        const selfWakeable = !!this.verifiedRoster.body.devices.find(d => d.id === this.deviceId)?.wakeable;
+        const anyRecipientWakeable = recipients.some(r => r.wakeable === true);
+        const hold = selfWakeable || anyRecipientWakeable ? (true as const) : undefined;
+        const wake = options?.wake?.filter(id => recipients.some(r => r.id === id && r.wakeable === true));
+        try {
+          const id = this.relayClient.enqueuePacket(packet, {
+            rosterVersion: this.verifiedRoster.body.version,
+            lane: 'primary',
+            recipients,
+            ...(hold ? { hold } : {}),
+            ...(wake?.length ? { wake } : {}),
+          });
+          this.pendingChatRelayIds.add(id);
+          if (this.pendingChatRelayIds.size > 1024) this.pendingChatRelayIds.delete(this.pendingChatRelayIds.values().next().value!);
+          sent = true;
+        } catch { /* Best effort. */ }
+      }
+    }
+    return sent;
+  }
+
+  /** Sends an operator-only E2EE request from an admitted agent device strictly to its operator's human devices. */
+  sendOperatorRequest(draft: OperatorRequestDraft): Promise<OperatorRequestPacket> {
+    return this.transaction(async () => {
+      if (this.stopped) throw domainError('operator-request-not-joined', 'Join the room before sending an operator request.');
+      const { mod, store } = await this.ensureOperatorRequestStore();
+      return mod.executeSendOperatorRequest(this.operatorPeerContext(), store, draft);
+    });
+  }
+
+  /** Responds to a pending operator request and sends strictly to `[request.agentDeviceId, ...otherOperatorDeviceIds]`. */
+  respondOperatorRequest(
+    requestId: string,
+    response: { optionId: string | null; note?: string },
+  ): Promise<OperatorResponsePacket> {
+    return this.transaction(async () => {
+      if (this.stopped) throw domainError('operator-request-not-joined', 'Join the room before responding to an operator request.');
+      const { mod, store } = await this.ensureOperatorRequestStore();
+      return mod.executeRespondOperatorRequest(this.operatorPeerContext(), store, requestId, response);
+    });
+  }
+
+  /** Cancels an open operator request from the requesting agent device and notifies the operator's devices. */
+  cancelOperatorRequest(
+    requestId: string,
+    reason: OperatorRequestCancelReason = 'aborted',
+  ): Promise<OperatorRequestCancelPacket> {
+    return this.transaction(async () => {
+      if (this.stopped) throw domainError('operator-request-not-joined', 'Join the room before cancelling an operator request.');
+      const { mod, store } = await this.ensureOperatorRequestStore();
+      return mod.executeCancelOperatorRequest(this.operatorPeerContext(), store, requestId, reason);
+    });
+  }
+
+  /** Verifies and folds an inbound `operator-request*` packet under strict sender/operator binding. */
+  private async acceptOperatorPacket(senderDeviceId: string, packet: unknown, fromRelay: boolean): Promise<boolean> {
+    const { mod, store } = await this.ensureOperatorRequestStore();
+    return mod.executeAcceptOperatorPacket(this.operatorPeerContext(), store, senderDeviceId, packet, fromRelay);
   }
   /**
    * Spend one live packet of `kind` from a member, sent by peer `from`; false (with a debug line, at most once a minute)
@@ -3752,6 +3974,7 @@ export class BrowserPeers {
       if ((packet as unknown as { kind?: unknown })?.kind === 'reactions') { await this.acceptReactions(packet as never, fromRelay); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'retractions') { await this.acceptRetractions(packet as never, fromRelay); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'topic-curation') { await this.acceptCuration(packet as never, fromRelay); return true; }
+      if (isOperatorRequestOuterKind(packetKind)) return this.acceptOperatorPacket(id, packet, fromRelay);
       if (isHistoryHavePacket(packet, this.roomId)) { this.serveHistory(id, packet, fromRelay, peer); return true; }
       if (isHistoryPacket(packet, this.roomId)) { await this.acceptHistory(id, packet, fromRelay, peer); return true; }
       const b = packet?.body;
@@ -4527,7 +4750,7 @@ export class BrowserPeers {
     if (this.stopped || !status.relayUrl || !status.memberId || this.relayClient) return;
     if (!this.createRelayClient && typeof WebSocket === 'undefined') return;
     try {
-      const id = await identity();
+      const publicKey = this.selfPublicKey ?? (await identity()).publicKey;
       if (this.stopped || this.relayClient) return;
       const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
         ? location.origin
@@ -4538,9 +4761,9 @@ export class BrowserPeers {
         relayUrl: pinned.wsUrl,
         roomId: this.roomId,
         deviceId: this.deviceId,
-        publicKey: id.publicKey,
+        publicKey,
         session: this.session,
-        sign,
+        sign: this.signFn,
         rosterVersion: () => this.verifiedRoster?.body.version ?? 1,
         onEnvelope: (envelope, meta) => this.handleRelayEnvelope(envelope, meta.cursor),
         onStatus: pushed => {

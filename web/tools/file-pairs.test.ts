@@ -78,7 +78,7 @@ describe('Component file pairs, inline size limits, and banned native APIs', () 
       if (file.endsWith('.html') && /<select[\s>]/i.test(src)) {
         errors.push(`${file}: native <select> is forbidden`);
       }
-      if (file.endsWith('.ts') && /\b(?:window\.|globalThis\.|self\.)?(?:alert|prompt)\s*\(/.test(src)) {
+      if (file.endsWith('.ts') && /(?<![.\w])(?:(?:window|globalThis|self)\.)?(?:alert|prompt)\s*\(/.test(src)) {
         errors.push(`${file}: native alert/prompt is forbidden`);
       }
     }

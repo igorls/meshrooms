@@ -27,6 +27,12 @@ import type { RetractBody } from './retractions';
 import type { AgentRole, RoleLease, RoleOptIn } from './roles';
 import type { CurationTargetKind, CurationUndoScope, TopicCurationState } from './topic-curation';
 import type { AuditRoomInput, AuditVfsCommitInput } from './audit-trail';
+import type {
+  OperatorAuditEntry,
+  OperatorRequestRecord,
+  OperatorRequestSnapshot,
+  OperatorResponsePacket,
+} from './operator-requests';
 import { identity, persistStorage, read, readArray, sign, write } from './storage';
 import type { AttentionDigest } from './attention';
 import type { DigestPublisher } from './attention-digest';
@@ -54,6 +60,7 @@ export type RoomEvents = {
   reactions(chips: ReactionChip[]): void;
   retractions?(ops: RetractBody[]): void;
   topicCuration?(state: TopicCurationState): void;
+  operatorRequests?(snapshot: OperatorRequestSnapshot): void;
   /** How far this person has read the room, once its history is loaded. */
   position(position: ReadPosition): void;
   /** The host closed the room, or the service removed it. */
@@ -78,7 +85,7 @@ export interface RoomSession {
   changeTask(change: TaskChange, current?: Task, removed?: boolean): Promise<void>;
   openDecision(draft: DecisionDraft): Promise<unknown>;
   reviseDecision(decision: Decision, change: { addOption?: string; close?: boolean; withdraw?: boolean }): Promise<void>;
-  vote(decision: Decision, optionId: string | null, comment?: string): Promise<void>;
+  vote(decision: Decision, optionId: string | readonly string[] | null, comment?: string): Promise<void>;
   roleOptIn(role: AgentRole, memberId: string, optedIn: boolean): Promise<RoleOptIn>;
   roleLease(role: AgentRole, opts?: { release?: boolean }): Promise<RoleLease | null>;
   assignTopic(targetKind: CurationTargetKind, targetId: string, topicTag: string | null, reason?: string): Promise<void>;
@@ -118,6 +125,14 @@ export interface RoomSession {
   readonly canvas?: () => Promise<RoomSessionCanvas>;
   /** Locally held signed records for the lazy-loaded Layer 1 E2EE audit trail. */
   auditSnapshot?(): Promise<AuditRoomInput>;
+  /** Operator-only private requests & responses for this room (never shared with other members). */
+  operatorRequests?(): OperatorRequestSnapshot;
+  onOperatorRequests?(listener: (snapshot: OperatorRequestSnapshot) => void): () => void;
+  respondOperatorRequest?(requestId: string, response: { optionId: string | null; note?: string }): Promise<OperatorResponsePacket>;
+  clearOperatorRequestHistory?(): Promise<void>;
+  /** Local private operator-only audit log for this room (never uploaded or shared). */
+  operatorAuditLog?(): OperatorAuditEntry[];
+  exportOperatorAuditJsonl?(): string;
   /** Signs a canonical value with this device's ECDSA P-256 key (for signed JSONL audit export footers). */
   signAudit?(value: unknown): Promise<string>;
   stop(): void;
@@ -283,6 +298,92 @@ export class BrowserSource implements RoomSource {
   }
   /** Each open room's loop, woken when the person acts in that room. */
   private readonly refreshes = new Map<string, () => void>();
+  /** Live `BrowserPeers` engines by roomId so cross-room operator request surfaces can subscribe and respond. */
+  private readonly openPeers = new Map<string, BrowserPeers>();
+  private readonly operatorRequestListeners = new Set<(snapshot: OperatorRequestSnapshot) => void>();
+
+  private notifyOperatorRequests() {
+    if (this.operatorRequestListeners.size === 0) return;
+    const snap = this.operatorRequests();
+    for (const listener of [...this.operatorRequestListeners]) {
+      try { listener(snap); } catch { /* Listener errors must not break room loops. */ }
+    }
+  }
+
+  /** Current operator-only private requests (for `roomId`, or aggregated across all open rooms). */
+  operatorRequests(roomId?: string): OperatorRequestSnapshot {
+    if (roomId) {
+      return this.openPeers.get(roomId)?.operatorRequests() ?? { pending: [], history: [] };
+    }
+    const pending: OperatorRequestRecord[] = [];
+    const history: OperatorRequestRecord[] = [];
+    for (const peers of this.openPeers.values()) {
+      const snap = peers.operatorRequests();
+      pending.push(...snap.pending);
+      history.push(...snap.history);
+    }
+    pending.sort((a, b) => {
+      const ra = a.request.risk === 'high' ? 0 : 1;
+      const rb = b.request.risk === 'high' ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (a.request.at !== b.request.at) return b.request.at - a.request.at;
+      return a.request.requestId.localeCompare(b.request.requestId);
+    });
+    history.sort((a, b) => {
+      const ra = a.resolution?.at ?? a.receivedAt;
+      const rb = b.resolution?.at ?? b.receivedAt;
+      if (ra !== rb) return rb - ra;
+      return a.request.requestId.localeCompare(b.request.requestId);
+    });
+    return { pending, history };
+  }
+
+  /** Subscribes to operator request changes across all open rooms; returns an unsubscribe function. */
+  onOperatorRequests(listener: (snapshot: OperatorRequestSnapshot) => void): () => void {
+    this.operatorRequestListeners.add(listener);
+    return () => { this.operatorRequestListeners.delete(listener); };
+  }
+
+  /** Sends a signed operator-only response for `requestId` in `roomId`. */
+  async respondOperatorRequest(
+    roomId: string,
+    requestId: string,
+    response: { optionId: string | null; note?: string },
+  ): Promise<OperatorResponsePacket> {
+    const peers = this.openPeers.get(roomId);
+    if (!peers) throw domainError('operator-request-not-joined', 'Open the room before responding to an operator request.');
+    return peers.respondOperatorRequest(requestId, response);
+  }
+
+  /** Clears settled operator-request history for `roomId`, or across all open rooms when omitted. */
+  async clearOperatorRequestHistory(roomId?: string): Promise<void> {
+    if (roomId) {
+      await this.openPeers.get(roomId)?.clearOperatorRequestHistory();
+      return;
+    }
+    for (const peers of this.openPeers.values()) {
+      await peers.clearOperatorRequestHistory();
+    }
+  }
+
+  /** Local private operator-only audit log entries (for `roomId`, or across all open rooms). */
+  operatorAuditLog(roomId?: string): OperatorAuditEntry[] {
+    if (roomId) {
+      return this.openPeers.get(roomId)?.operatorAuditLog() ?? [];
+    }
+    const entries: OperatorAuditEntry[] = [];
+    for (const peers of this.openPeers.values()) {
+      entries.push(...peers.operatorAuditLog());
+    }
+    entries.sort((a, b) => (b.resolvedAt ?? b.receivedAt) - (a.resolvedAt ?? a.receivedAt));
+    return entries;
+  }
+
+  /** Exports the local private operator-only audit log as JSONL (never shared or uploaded). */
+  exportOperatorAuditJsonl(roomId?: string): string {
+    const entries = this.operatorAuditLog(roomId);
+    return entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
+  }
   async command(action: RoomAction, roomId: string, payload: Record<string, unknown> = {}) {
     const answer = await this.api.command(action, roomId, payload) as unknown as Record<string, unknown>;
     // What the person just did shows at once (an admitted request leaves the list), not at the next push or poll.
@@ -334,7 +435,7 @@ export class BrowserSource implements RoomSource {
         // The leader tab may hold this room in the background: it hands the connection over first.
         await holdConnection(urlRoom, async () => {
         if (disposed) return;
-        const session = crypto.randomUUID(); let cursor = 0, epoch = '', recorded = false;
+        const session = crypto.randomUUID(); let cursor = 0, epoch = '', recorded = false, recordedTitle: string | undefined;
         let latest: SavedMessage[] = [];
         // What needs the person here, for the bell and the room list of their other tabs (attention-digest.ts).
         let digest: DigestPublisher | undefined, digestStatus: RoomStatus | undefined;
@@ -349,7 +450,12 @@ export class BrowserSource implements RoomSource {
         {
           retractionsChanged: ops => { if (!disposed) events.retractions?.(ops); },
           topicCurationChanged: state => { touch(); if (!disposed) events.topicCuration?.(state); },
+          operatorRequestsChanged: snap => {
+            if (!disposed) events.operatorRequests?.(snap);
+            this.notifyOperatorRequests();
+          },
         });
+        this.openPeers.set(urlRoom, engine);
         // This tab owns the room's records now: a background owner that lost the room can no longer write them.
         const fence = await claimRoom(deviceId, urlRoom);
         engine.fenced(fence);
@@ -455,6 +561,12 @@ export class BrowserSource implements RoomSource {
             }
           },
           signAudit: value => sign(value),
+          operatorRequests: () => peers.operatorRequests(),
+          onOperatorRequests: listener => peers.onOperatorRequests(listener),
+          respondOperatorRequest: (requestId, response) => peers.respondOperatorRequest(requestId, response),
+          clearOperatorRequestHistory: () => peers.clearOperatorRequestHistory(),
+          operatorAuditLog: () => peers.operatorAuditLog(),
+          exportOperatorAuditJsonl: () => peers.exportOperatorAuditJsonl(),
           stop: () => { digest?.stop(); void closeCanvas(); void vfsSession.close(); peers.stop(); },
         });
         await engine.load();
@@ -482,18 +594,27 @@ export class BrowserSource implements RoomSource {
               else if (prior.state === 'pending' && prior.expiresAt <= Date.now()) next.request = { ...prior, state: 'expired', code: undefined };
             }
             lastRequest = next.request;
-            if (next.memberId && !recorded) {
-              const joined = await navigator.locks.request('meshrooms-recent', async () => {
+            if (next.memberId && (!recorded || next.title !== recordedTitle)) {
+              const firstRecord = !recorded;
+              const updated = await navigator.locks.request('meshrooms-recent', async () => {
                 const all = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
                 // Opening a room keeps its place in the list (only its title refreshes); a newly joined room goes first.
-                const known = all.some(r => r.id === urlRoom);
-                await write('recent-rooms', (known ? all.map(r => r.id === urlRoom ? { ...r, title: next.title } : r) : [{ id: urlRoom, title: next.title }, ...all]).slice(0, 64));
-                return !known;
+                const existing = all.find(r => r.id === urlRoom);
+                if (existing && existing.title === next.title) return null;
+                const nextRecent = (existing ? all.map(r => r.id === urlRoom ? { ...r, title: next.title } : r) : [{ id: urlRoom, title: next.title }, ...all]).slice(0, 64);
+                await write('recent-rooms', nextRecent);
+                return nextRecent;
               });
-              await recordOpened(urlRoom); // The background keeps the most recently opened rooms.
-              if (joined) announceRooms();
-              recorded = true;
-              persistStorage(); // This browser now holds a room key; ask it not to evict site storage.
+              if (firstRecord) {
+                await recordOpened(urlRoom); // The background keeps the most recently opened rooms.
+                recorded = true;
+                persistStorage(); // This browser now holds a room key; ask it not to evict site storage.
+              }
+              recordedTitle = next.title;
+              if (updated) {
+                announceRooms();
+                if (!disposed) events.recent(updated);
+              }
               if (disposed) break;
             }
             digestStatus = next;
@@ -559,10 +680,20 @@ export class BrowserSource implements RoomSource {
         await closeCanvas();
         await vfsSession.close();
         await engine.close();
+        if (this.openPeers.get(urlRoom) === engine) {
+          this.openPeers.delete(urlRoom);
+          this.notifyOperatorRequests();
+        }
         if (upgradeFailure) throw upgradeFailure;
         });
       });
-      } finally { removeListeners(); }
+      } finally {
+        if (engine && this.openPeers.get(urlRoom) === engine) {
+          this.openPeers.delete(urlRoom);
+          this.notifyOperatorRequests();
+        }
+        removeListeners();
+      }
     })();
     return { done, dispose: () => { disposed = true; abort.abort(); engine?.stop(); wakeNow(); removeListeners(); if (this.refreshes.get(urlRoom) === refresh) this.refreshes.delete(urlRoom); } };
   }

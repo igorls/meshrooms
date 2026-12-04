@@ -60,7 +60,7 @@ export class RoomCommands {
     return this.run(roomId, 'decide', { requestId, admit, ...(block ? { block: true } : {}) });
   }
 
-  updateSettings(roomId: string, change: Partial<RoomSettings>): Promise<Record<string, unknown>> {
+  updateSettings(roomId: string, change: Partial<RoomSettings> & { readonly title?: string }): Promise<Record<string, unknown>> {
     return this.run(roomId, 'settings', change);
   }
 
@@ -68,8 +68,12 @@ export class RoomCommands {
     return this.run(roomId, 'repositories', change);
   }
 
-  renameAgent(roomId: string, memberId: string, name: string): Promise<Record<string, unknown>> {
+  renameMember(roomId: string, memberId: string, name: string): Promise<Record<string, unknown>> {
     return this.run(roomId, 'rename', { memberId, name });
+  }
+
+  renameAgent(roomId: string, memberId: string, name: string): Promise<Record<string, unknown>> {
+    return this.renameMember(roomId, memberId, name);
   }
 
   removeMember(roomId: string, memberId: string): Promise<Record<string, unknown>> {

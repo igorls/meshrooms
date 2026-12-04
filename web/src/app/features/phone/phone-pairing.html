@@ -56,7 +56,9 @@
         <span>{{ p.cantScanLabel }}</span>
         <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.typeCodeInstead }}</span>
         <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.copyOneTimeLink }}</span>
-        <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.useLongDeviceCode }}</span>
+        @if (showLongCode()) {
+          <span class="mr-btn mr-btn--link mr-btn--compact">{{ p.useLongDeviceCode }}</span>
+        }
       </div>
     } @else if (current.stage === 'expired') {
       <div mrNotice tone="error" live="alert">
@@ -115,7 +117,7 @@
         </div>
       }
 
-      @if (current.stage === 'linking') {
+      @if (current.stage === 'linking' || resultRows().length > 0) {
         <ul class="mr-pairing-rooms" [attr.aria-label]="p.roomsListLabel" aria-live="polite">
           @for (row of resultRows(); track row.id) {
             <li [class]="'mr-pairing-room is-' + row.state">
@@ -216,9 +218,11 @@
         <button mrButton variant="link" size="compact" type="button" (click)="startQr()">
           {{ p.showQrInstead }}
         </button>
-        <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
-          {{ p.useLongDeviceCode }}
-        </button>
+        @if (showLongCode()) {
+          <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
+            {{ p.useLongDeviceCode }}
+          </button>
+        }
       </div>
 
       @if (current.problem; as msg) {
@@ -301,9 +305,11 @@
         >
           {{ current.copied ? p.copiedOneTimeLink : p.copyOneTimeLink }}
         </button>
-        <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
-          {{ p.useLongDeviceCode }}
-        </button>
+        @if (showLongCode()) {
+          <button mrButton variant="link" size="compact" type="button" (click)="useCode.emit()">
+            {{ p.useLongDeviceCode }}
+          </button>
+        }
       </div>
 
       @if (current.problem; as msg) {

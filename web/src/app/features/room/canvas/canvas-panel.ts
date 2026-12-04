@@ -54,6 +54,7 @@ import { CanvasInspector } from './canvas-inspector';
 import { CanvasOutline } from './canvas-outline';
 import { CanvasStore, type CanvasTool, type CanvasViewMode } from './canvas-store';
 import { buildRendererStrings, resolveCanvasTheme } from './canvas-theme';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 type GestureState =
   | { readonly kind: 'none' }
@@ -82,12 +83,14 @@ type GestureState =
     CanvasInspector,
     CanvasCardPicker,
     CanvasOutline,
+    Tooltip,
   ],
   providers: [CanvasStore],
   templateUrl: './canvas-panel.html',
   styleUrl: './canvas-panel.css',
   host: {
-    '[class.is-maximized]': 'maximized()',
+    '[hidden]': '!isOpen()',
+    '[class.is-maximized]': 'isOpen() && maximized()',
   },
 })
 export class CanvasPanel {

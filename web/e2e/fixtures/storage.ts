@@ -39,7 +39,7 @@ export interface SeededStorageInfo {
   messageCount: number;
 }
 
-export const KNOWN_ADDITIVE_LOCAL_KEYS = ['meshrooms:locale', 'meshrooms:theme'] as const;
+export const KNOWN_ADDITIVE_LOCAL_KEYS = ['meshrooms:locale', 'meshrooms:theme', 'meshrooms:room-tones'] as const;
 export const KNOWN_ADDITIVE_IDB_DATABASES = ['meshrooms-control-v1'] as const;
 
 let cachedStorageIife: string | undefined;

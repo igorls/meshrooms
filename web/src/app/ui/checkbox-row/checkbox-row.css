@@ -12,12 +12,12 @@
   cursor: not-allowed;
 }
 
-.mr-checkbox-row__input {
+/* The box (ui/check) is centred on the label's first line: a 1.6em line box, an 18px box. */
+.mr-checkbox-row__control {
+  position: relative;
   flex-shrink: 0;
-  inline-size: var(--space-6);
-  block-size: var(--space-6);
-  margin-block-start: 3px;
-  accent-color: var(--color-accent);
+  display: inline-flex;
+  margin-block-start: calc((1.6em - 18px) / 2);
 }
 
 .mr-checkbox-row__body {
@@ -31,5 +31,9 @@
   :host {
     min-block-size: var(--target-min);
     align-items: center;
+  }
+
+  .mr-checkbox-row__control {
+    margin-block-start: 0;
   }
 }

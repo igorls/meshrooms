@@ -103,6 +103,17 @@ export const ERROR_CODE_KEYS = {
   'control-enrol-unbound-key': 'controlEnrolUnboundKey',
   'control-enrol-bad-secret': 'controlEnrolBadSecret',
 
+  'operator-request-not-joined': 'operatorRequestNotJoined',
+  'operator-request-not-agent': 'operatorRequestNotAgent',
+  'operator-request-no-operator': 'operatorRequestNoOperator',
+  'operator-request-limit': 'operatorRequestLimit',
+  'operator-request-not-found': 'operatorRequestNotFound',
+  'operator-request-not-human': 'operatorRequestNotHuman',
+  'operator-request-expired': 'operatorRequestExpired',
+  'operator-request-settled': 'operatorRequestSettled',
+  'operator-request-invalid-option': 'operatorRequestInvalidOption',
+  'operator-request-invalid': 'operatorRequestInvalid',
+
   // Lobby & HTTP errors (`server/browser/http.ts`)
   'invalid-name': 'invalidName',
   'reserved-name': 'reservedName',

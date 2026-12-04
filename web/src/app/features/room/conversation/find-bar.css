@@ -1,9 +1,23 @@
+/* The bar opens by growing from nothing to its height and closes the same way, faster, so the transcript below glides
+   rather than jumps. A one-row grid is what lets its height animate. */
 :host {
-  display: block;
+  display: grid;
+  grid-template-rows: 1fr;
+  flex-shrink: 0;
+  min-inline-size: 0;
+}
+
+:host(.is-entering) {
+  animation: mr-find-bar-open var(--dur-layout) var(--ease-arrive);
+}
+
+:host(.is-leaving) {
+  animation: mr-find-bar-close var(--dur-base) var(--ease-exit) forwards;
 }
 
 .mr-find-bar {
-  padding-block: var(--space-2);
+  min-block-size: 0;
+  overflow: hidden;
   padding-inline: var(--room-gutter);
   border-block-end: 1px solid var(--color-border);
   background: var(--color-surface-2);
@@ -12,45 +26,134 @@
 .mr-find-bar__inner {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   inline-size: 100%;
-  max-inline-size: var(--measure-column);
-  margin-inline: auto;
+  padding-block: var(--space-2);
 }
 
-.mr-find-bar__icon {
-  color: var(--color-text-muted);
-  flex-shrink: 0;
+@keyframes mr-find-bar-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
 }
 
-.mr-find-bar__input {
+@keyframes mr-find-bar-close {
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+/* The search field is one quiet pill with the icon inside. Focus only firms the border: the bar opening is already
+   the signal, so a ring or halo would shout. The outline stays, transparent, so forced-colors mode still draws one. */
+.mr-find-bar__field {
+  position: relative;
+  display: flex;
+  align-items: center;
   flex: 1 1 auto;
   min-inline-size: 8rem;
   max-inline-size: 26rem;
+}
+
+.mr-find-bar__icon {
+  position: absolute;
+  inset-inline-start: var(--space-3);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.mr-find-bar__input {
+  inline-size: 100%;
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-1);
-  padding-inline: var(--space-3);
+  padding-inline: calc(var(--space-3) + 15px + var(--space-2)) calc(var(--space-2) + 20px + var(--space-2));
+  appearance: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-size: var(--text-ui);
+  transition: border-color var(--dur-feedback) var(--ease-out);
+}
+
+/* The browser's own clear button is replaced by .mr-find-bar__clear, which matches the bar. */
+.mr-find-bar__input::-webkit-search-cancel-button,
+.mr-find-bar__input::-webkit-search-decoration {
   appearance: none;
 }
 
-.mr-find-bar__input:focus-visible {
-  border-color: var(--color-border-field);
+.mr-find-bar__clear {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  display: grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-round);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-find-bar__clear:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+  color: var(--color-text);
+}
+
+.mr-find-bar__clear:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: 0;
+  outline-offset: 1px;
+}
+
+.mr-find-bar__input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.mr-find-bar__input:hover {
+  border-color: var(--color-border-field);
+}
+
+.mr-find-bar__input:focus,
+.mr-find-bar__input:focus-visible {
+  border-color: var(--color-border-field-hover);
   box-shadow: none;
+  outline: 2px solid transparent;
+  outline-offset: 0;
 }
 
 .mr-find-bar__count {
-  margin-inline-start: var(--space-1);
   font-size: var(--text-meta);
   white-space: nowrap;
 }
 
-.mr-find-bar__actions {
+.mr-find-bar__nav {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  margin-inline-start: calc(var(--space-2) * -1);
+}
+
+.mr-find-bar__close {
   margin-inline-start: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-find-bar__input,
+  .mr-find-bar__clear {
+    transition: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .mr-find-bar__input {
+    font-size: var(--text-input-phone);
+  }
 }
 
 @media (max-width: 760px) {

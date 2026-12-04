@@ -33,6 +33,11 @@
             />
           }
         }
+        @case ('room-rename-line') {
+          @defer (on immediate) {
+            <mr-room-rename-line [row]="r" />
+          }
+        }
         @case ('rename-line') {
           @defer (on immediate) {
             <mr-rename-line [row]="r" />
@@ -168,7 +173,8 @@
 
   @if (showEmptyState()) {
     <div class="mr-transcript__empty">
-      <mr-empty-state icon="info">
+      <mr-empty-state>
+        <mr-empty-mushrooms art />
         <h2 title>{{ emptyTitle() }}</h2>
         <p body>{{ emptyBody() }}</p>
         @if (emptyVariant() === 'alone') {

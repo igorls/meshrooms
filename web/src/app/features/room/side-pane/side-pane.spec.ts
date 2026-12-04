@@ -193,7 +193,7 @@ describe('SidePane, PaneSwitch, and pane i18n copy', () => {
     expect(readSidePanel(true)).toEqual({ panel: 'details', tab: 'rules' });
   });
 
-  it('renders mr-pane-switch, toggles + Invite on Room side only, keeps work panel in DOM, and restores focus on Escape', async () => {
+  it('renders mr-pane-switch, shows no invite of its own, keeps work panel in DOM, and restores focus on Escape', async () => {
     TestBed.configureTestingModule({
       imports: [SidePaneHost],
       providers: [
@@ -267,7 +267,7 @@ describe('SidePane, PaneSwitch, and pane i18n copy', () => {
     await fixture.whenStable();
 
     expect(sidePanel.kind()).toBe('details');
-    expect(aside.textContent).toContain('+ Invite');
+    expect(aside.textContent).not.toContain('+ Invite');
     expect(aside.querySelector('button[aria-label="Close room details"]')).not.toBeNull();
 
     // Work panel remains in DOM when hidden

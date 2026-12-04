@@ -11,14 +11,19 @@ import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { Copy } from '../../../platform/i18n/copy';
 import { FilesStore } from '../../../state/room/files-store';
 import { BoardStore } from '../../../state/room/board-store';
+import { DecisionsStore } from '../../../state/room/decisions-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { Conversation } from './conversation';
+import { DecisionRow, type DecisionRowData } from './decision-row';
 import { MessageRow } from './message-row';
 import { ResponseStackRow } from './response-stack';
 import { ThreadPill } from './thread-pill';
 import { OutcomeCard } from './outcome-card';
+import { RenameLineRow } from './rename-line';
+import { RoomRenameLine } from './room-rename-line';
+import { tooltipOf } from '../../../ui/tooltip/tooltip.harness';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
 
@@ -292,6 +297,7 @@ describe('Room conversation', () => {
         PresenceStore,
         FilesStore,
         BoardStore,
+        DecisionsStore,
       ],
     });
     const i18n = TestBed.inject(TranslationService);
@@ -586,7 +592,7 @@ describe('Room conversation', () => {
     await fixture.whenStable();
     const chip = (fixture.nativeElement as HTMLElement).querySelector('.mr-message__harness');
     expect(chip?.textContent?.trim()).toBe('Codex CLI');
-    expect(chip?.getAttribute('title')).toBe('Codex CLI \u00b7 gpt-5.1-codex (reported by the agent)');
+    expect(tooltipOf(chip)).toBe('Codex CLI \u00b7 gpt-5.1-codex (reported by the agent)');
 
     fixture.componentRef.setInput('row', { ...agentRow, harnessLabel: null });
     await fixture.whenStable();
@@ -704,7 +710,7 @@ describe('Room conversation', () => {
     expect(el.querySelector('a button.md-task-ref')).toBeNull();
 
     expect(chips[0].getAttribute('data-stage')).toBe('doing');
-    expect(chips[0].getAttribute('title')).toBe('Wire composer task mentions');
+    expect(tooltipOf(chips[0])).toBe('Wire composer task mentions');
     expect(chips[0].textContent).toContain('Wire composer task mentions');
     expect(chips[0].textContent).toContain('In progress');
 
@@ -748,5 +754,161 @@ describe('Room conversation', () => {
     expect(outChip).toBeTruthy();
     outChip.click();
     expect(outTasks).toEqual([taskA.id]);
+  });
+
+  it('renders RenameLineRow distinctly for person self-renames and agent renames', async () => {
+    const fixture = TestBed.createComponent(RenameLineRow);
+    const now = 1_700_000_000_000;
+
+    fixture.componentRef.setInput('row', {
+      kind: 'rename-line',
+      key: 'rename:self-other',
+      noticeId: 'rn-self-other',
+      memberId: 'm-2',
+      memberKnown: true,
+      byId: 'm-2',
+      byKnown: true,
+      byName: 'Ana',
+      byIsSelf: false,
+      from: 'Morel',
+      to: 'Ana',
+      at: now,
+      estimate: 32,
+    });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('Morel is now Ana');
+
+    fixture.componentRef.setInput('row', {
+      kind: 'rename-line',
+      key: 'rename:self-you',
+      noticeId: 'rn-self-you',
+      memberId: 'm-1',
+      memberKnown: true,
+      byId: 'm-1',
+      byKnown: true,
+      byName: 'Ana',
+      byIsSelf: true,
+      from: 'Morel',
+      to: 'Ana',
+      at: now,
+      estimate: 32,
+    });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('You changed your name from Morel to Ana');
+
+    fixture.componentRef.setInput('row', {
+      kind: 'rename-line',
+      key: 'rename:agent',
+      noticeId: 'rn-agent',
+      memberId: 'a-1',
+      memberKnown: true,
+      byId: 'm-1',
+      byKnown: true,
+      byName: 'Ada',
+      byIsSelf: true,
+      from: 'Codex',
+      to: 'Reviewer',
+      at: now,
+      estimate: 32,
+    });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('You renamed Codex to Reviewer');
+  });
+
+  it('renders a room rename as a divider naming who renamed it, from what to what', async () => {
+    const fixture = TestBed.createComponent(RoomRenameLine);
+    const row = {
+      kind: 'room-rename-line' as const,
+      key: 'rename:room-1',
+      noticeId: 'room-1',
+      byId: 'm-1',
+      byName: 'Ada',
+      byKnown: true,
+      byIsSelf: false,
+      from: 'Kickoff',
+      to: 'Launch week',
+      at: 1_700_000_000_000,
+      estimate: 40,
+    };
+    fixture.componentRef.setInput('row', row);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Ada renamed the room from Kickoff to Launch week');
+    expect(el.querySelectorAll('.mr-room-rename-line__line')).toHaveLength(2);
+
+    fixture.componentRef.setInput('row', { ...row, byIsSelf: true });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('You renamed the room from Kickoff to Launch week');
+
+    fixture.componentRef.setInput('row', { ...row, byKnown: false, byName: null });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Former member renamed the room from Kickoff to Launch week');
+  });
+
+  it('DecisionRow supports multi-select checkbox voting and clearing', async () => {
+    const calls: unknown[] = [];
+    const plane = TestBed.inject(DATA_PLANE) as { session: (roomId: string, call: unknown) => Promise<unknown> };
+    plane.session = async (_roomId, call) => {
+      calls.push(call);
+      return undefined;
+    };
+    const roomStore = TestBed.inject(RoomStore);
+    roomStore.setRoomId('room-multi');
+    TestBed.inject(DecisionsStore).setRoomId('room-multi');
+
+    const row: DecisionRowData = {
+      kind: 'decision',
+      key: 'decision:dec-m',
+      decisionKey: 'dec-m',
+      id: 'dec-m',
+      question: 'Which targets?',
+      context: '',
+      mode: 'choice',
+      multiSelect: true,
+      state: 'open',
+      options: [
+        { id: 'o1', label: 'Web', addedBy: 'm-1' },
+        { id: 'o2', label: 'CLI', addedBy: 'm-1' },
+      ],
+      askAgents: false,
+      closesAt: null,
+      createdBy: 'm-1',
+      creatorName: 'Ada',
+      creatorKnown: true,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      revision: 1,
+      votes: [],
+      tally: { result: 'no-votes', optionIds: [], tally: { o1: 0, o2: 0 }, voters: 0, people: 1 },
+      settled: false,
+      verified: true,
+      uncounted: 0,
+      viewerVoteOptionId: null,
+      canVote: true,
+      canManage: true,
+      turnedIntoTaskId: null,
+      estimate: 200,
+    };
+
+    const fixture = TestBed.createComponent(DecisionRow);
+    fixture.componentRef.setInput('row', row);
+    fixture.componentRef.setInput('viewerId', 'm-1');
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    await fixture.whenStable();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Select one or more');
+    const checks = Array.from(el.querySelectorAll('button[role="checkbox"]')) as HTMLButtonElement[];
+    expect(checks.length).toBe(2);
+
+    checks[0].click();
+    checks[1].click();
+    await fixture.whenStable();
+    const castBtn = Array.from(el.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Cast vote') as HTMLButtonElement;
+    castBtn.click();
+    await fixture.whenStable();
+
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toMatchObject({ kind: 'vote', optionId: ['o1', 'o2'] });
   });
 });

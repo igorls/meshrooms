@@ -26,6 +26,7 @@ export const HANDLED_CORE_OUTER_KINDS = new Set<string>([
   SYNC_REQUEST,
   'board', 'decisions', 'reactions', 'retractions', 'topic-curation',
   'history-have', 'history',
+  'operator-request', 'operator-response', 'operator-request-cancel',
 ]);
 
 /**

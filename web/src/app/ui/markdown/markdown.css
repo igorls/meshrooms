@@ -103,21 +103,10 @@ code {
 
 /* A checklist item: its box sits in the bullet's place, so the list keeps its indent. */
 .md-check {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.05em;
-  block-size: 1.05em;
-  margin-inline: -1.45em 0.4em;
-  vertical-align: -0.15em;
-  border: 1.5px solid var(--color-border-control);
-  border-radius: var(--radius-label);
-  background: var(--color-surface);
-}
-
-.md-task.is-done > .md-check {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-  color: var(--color-text-on-accent);
+  --mr-check-size: 1.1em;
+  --mr-check-radius: 0.3em;
+  margin-inline: -1.5em 0.4em;
+  vertical-align: -0.18em;
 }
 
 .md-task.is-done {

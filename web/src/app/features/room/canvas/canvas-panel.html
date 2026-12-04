@@ -2,7 +2,7 @@
 <aside
   id="browser-canvas"
   class="mr-canvas-panel"
-  [class.is-maximized]="maximized()"
+  [class.is-maximized]="isOpen() && maximized()"
   [attr.aria-label]="c.panelHeading"
   [hidden]="!isOpen()"
 >
@@ -56,7 +56,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="c.newCanvas"
-          [attr.title]="c.newCanvas"
+          [mrTooltip]="c.newCanvas" mrTooltipAria="none"
           [disabled]="!store.canEdit() || store.atCanvasLimit()"
           (click)="createNewCanvas()"
         >
@@ -68,7 +68,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="c.renameCanvas"
-          [attr.title]="c.renameCanvas"
+          [mrTooltip]="c.renameCanvas" mrTooltipAria="none"
           [disabled]="!store.canEdit() || !store.activeCanvasId()"
           (click)="startRename()"
         >
@@ -81,7 +81,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="c.archiveCanvas"
-          [attr.title]="c.archiveCanvas"
+          [mrTooltip]="c.archiveCanvas" mrTooltipAria="none"
           [disabled]="!store.canEdit() || !store.activeCanvasId()"
           (click)="startArchive()"
         >
@@ -97,7 +97,7 @@
         size="compact"
         type="button"
         [attr.aria-label]="c.undo"
-        [attr.title]="c.undo"
+        [mrTooltip]="c.undo" mrTooltipAria="none"
         [disabled]="!store.canUndo()"
         (click)="store.undo()"
       >
@@ -109,7 +109,7 @@
         size="compact"
         type="button"
         [attr.aria-label]="c.redo"
-        [attr.title]="c.redo"
+        [mrTooltip]="c.redo" mrTooltipAria="none"
         [disabled]="!store.canRedo()"
         (click)="store.redo()"
       >
@@ -132,7 +132,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="maximized() ? c.restoreSize : c.maximize"
-          [attr.title]="maximized() ? c.restoreSize : c.maximize"
+          [mrTooltip]="maximized() ? c.restoreSize : c.maximize" mrTooltipAria="none"
           (click)="toggleMaximize()"
         >
           <svg mrIcon name="fold" [size]="15" />
@@ -238,7 +238,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'select'"
-          [attr.title]="c.tools.select"
+          [mrTooltip]="c.tools.select" mrTooltipAria="none"
           [attr.aria-label]="c.tools.select"
           (click)="pickTool('select')"
         >
@@ -248,7 +248,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'hand'"
-          [attr.title]="c.tools.hand"
+          [mrTooltip]="c.tools.hand" mrTooltipAria="none"
           [attr.aria-label]="c.tools.hand"
           (click)="pickTool('hand')"
         >
@@ -258,7 +258,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'note'"
-          [attr.title]="c.tools.note"
+          [mrTooltip]="c.tools.note" mrTooltipAria="none"
           [attr.aria-label]="c.tools.note"
           (click)="pickTool('note')"
         >
@@ -268,7 +268,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'text'"
-          [attr.title]="c.tools.text"
+          [mrTooltip]="c.tools.text" mrTooltipAria="none"
           [attr.aria-label]="c.tools.text"
           (click)="pickTool('text')"
         >
@@ -278,7 +278,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'shape'"
-          [attr.title]="c.tools.shape"
+          [mrTooltip]="c.tools.shape" mrTooltipAria="none"
           [attr.aria-label]="c.tools.shape"
           (click)="pickTool('shape')"
         >
@@ -288,7 +288,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'frame'"
-          [attr.title]="c.tools.frame"
+          [mrTooltip]="c.tools.frame" mrTooltipAria="none"
           [attr.aria-label]="c.tools.frame"
           (click)="pickTool('frame')"
         >
@@ -298,7 +298,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="store.tool() === 'connector'"
-          [attr.title]="c.tools.connector"
+          [mrTooltip]="c.tools.connector" mrTooltipAria="none"
           [attr.aria-label]="c.tools.connector"
           (click)="pickTool('connector')"
         >
@@ -308,7 +308,7 @@
           type="button"
           class="mr-canvas-tool mr-focus-ring"
           [attr.aria-pressed]="pickerOpen()"
-          [attr.title]="c.tools.card"
+          [mrTooltip]="c.tools.card" mrTooltipAria="none"
           [attr.aria-label]="c.tools.card"
           (click)="togglePicker()"
         >
@@ -416,7 +416,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="c.zoom.out"
-          [attr.title]="c.zoom.out"
+          [mrTooltip]="c.zoom.out" mrTooltipAria="none"
           (click)="zoomOut()"
         >
           <svg mrIcon name="zoom-out" [size]="15" />
@@ -428,7 +428,7 @@
           type="button"
           class="mr-tabular"
           [attr.aria-label]="c.zoom.reset"
-          [attr.title]="c.zoom.reset"
+          [mrTooltip]="c.zoom.reset" mrTooltipAria="none"
           (click)="zoomReset()"
         >
           <span #zoomLabelEl>{{ zoomPct() }}%</span>
@@ -439,7 +439,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="c.zoom.in"
-          [attr.title]="c.zoom.in"
+          [mrTooltip]="c.zoom.in" mrTooltipAria="none"
           (click)="zoomIn()"
         >
           <svg mrIcon name="zoom-in" [size]="15" />
@@ -449,7 +449,8 @@
           variant="text"
           size="compact"
           type="button"
-          [attr.title]="c.zoom.fit"
+          [mrTooltip]="c.zoom.fit"
+          mrTooltipAria="none"
           (click)="zoomFit()"
         >
           {{ c.zoom.fit }}

@@ -1,8 +1,9 @@
-import { ChangeDetectionStrategy, Component, computed, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, model } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type { UnreadCount } from '@domain/browser/unread';
+import { RoomTones } from '../../state/prefs/room-tones';
 import { Icon } from '../../ui/icon/icon';
-import { needsAttention, roomMonogram, roomTone } from '../shell/shell';
+import { needsAttention, roomMonogram } from '../shell/shell';
 import { MeshLink, MeshSeat } from './home-mesh-place';
 
 export interface MeshRoomRef {
@@ -95,6 +96,8 @@ function place(slot: Slot): { x: number; y: number } {
   },
 })
 export class HomeMesh {
+  private readonly tones = inject(RoomTones);
+
   readonly rooms = input<readonly MeshRoomRef[]>([]);
   readonly counts = input<Readonly<Record<string, UnreadCount>>>({});
   readonly you = input<string>('');
@@ -133,7 +136,7 @@ export class HomeMesh {
         key: room.id,
         kind: 'room',
         text: roomMonogram(room.title),
-        tone: roomTone(room.id),
+        tone: this.tones.tone(room.id),
         ...place(slot),
         angle: slot.angle,
         reach: slot.reach,

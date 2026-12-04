@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { AGENT_LOOP_GUARD_PRESETS, CLAIM_TTL_MS, DEFAULT_AGENT_LOOP_GUARD, FLOORS, NEW_ROOM_FLOOR, type AgentLoopGuardPreset, type Claim, type Floor } from '../../src/collab';
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
 import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
 import { importEncPublicKey, verifyEncBinding, verifyRoster } from '../../src/browser/relay-crypto';
@@ -16,7 +16,7 @@ import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, computeCommandHashSy
 type StoredInvite = { tokenHash: string; operatorId: string; name: string; expiresAt: number };
 /** Cooldown (`until` timestamp) or permanent block (`until: null`) recorded when the host declines a join request. */
 type BlockedDevice = { deviceId: string; until: number | null };
-type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
+type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
 /** How long a declined device waits before asking to join the same room again. */
 export const DECLINE_COOLDOWN_MS = 5 * 60_000;
 /** Maximum decline cooldown / block entries retained per room. */
@@ -1331,14 +1331,17 @@ export class BrowserLobby {
             break;
           }
           case 'rename': {
-            // An agent's name is what people @mention, so it changes by the same rules as when it joined, and only at the
-            // hand of the host or the person who operates it. People keep the name they joined with.
+            // A name is what people @mention, so it changes by the same rules as when its member joined. An agent's changes
+            // at the hand of the host or the person who operates it; a person's only at their own.
             if (!actor) fail(403, 'Join this room first.');
-            const member = activeMembers(room).find(m => m.id === c.payload.memberId) || fail(404, 'That agent is not in this room.');
-            if (member.role !== 'agent') fail(400, 'Only agents can be renamed.');
-            if (!isHost && member.operatorId !== actor.memberId) fail(403, 'Only the host or the agent’s operator can rename it.');
-            const name = memberName(c.payload.name, 64);
-            if (name === member.name) fail(400, 'That is already its name.');
+            const member = activeMembers(room).find(m => m.id === c.payload.memberId) || fail(404, 'That member is not in this room.');
+            if (member.role !== 'agent') {
+              if (member.id !== actor.memberId) fail(403, 'Only that person can change their name.');
+            } else if (!isHost && member.operatorId !== actor.memberId) {
+              fail(403, 'Only the host or the agent’s operator can rename it.');
+            }
+            const name = memberName(c.payload.name, member.role === 'agent' ? 64 : 80);
+            if (name === member.name) fail(400, member.role === 'agent' ? 'That is already its name.' : 'That is already your name.');
             nameAvailable(room, name, activeInvites(), member.id);
             const notice: RenameNotice = { id: crypto.randomUUID(), at: this.now(), memberId: member.id, by: actor.memberId, from: member.name, to: name };
             member.name = name;
@@ -1523,6 +1526,16 @@ export class BrowserLobby {
                 next.curator = { mode: 'manual', memberId: pinned };
               } else {
                 next.curator = { mode: c.payload.curator.mode };
+              }
+            }
+            // The room's name is the host's, like its settings: everyone sees the new one with their next status, and the
+            // conversation says who renamed it, so a new name never arrives unexplained.
+            if (c.payload.title !== undefined) {
+              const title = label(c.payload.title);
+              if (title !== room.title) {
+                const notice: RoomRenameNotice = { id: crypto.randomUUID(), at: this.now(), by: actor!.memberId, from: room.title, to: title };
+                room.roomRenames = [...(room.roomRenames || []), notice].slice(-MAX_RENAME_NOTICES);
+                room.title = title;
               }
             }
             if (next.historyForNewcomers) room.historyEverEnabled = true;
@@ -1847,6 +1860,7 @@ export class BrowserLobby {
         return earliest !== undefined ? { ...m, joinedAt: earliest } : m;
       });
     if (room.renames?.length) result.renames = room.renames;
+    if (room.roomRenames?.length) result.roomRenames = room.roomRenames;
     result.devices = room.devices.map(d => ({ ...d, session: online(d) }));
     if (actor.memberId === room.ownerId) result.requests = room.requests.filter(r => r.state === 'pending' && r.expiresAt > now).map(r => { const { code, pairing, ...rest } = r; return rest; });
     const keepMoreRetired = settings.historyForNewcomers || !!room.historyEverEnabled;

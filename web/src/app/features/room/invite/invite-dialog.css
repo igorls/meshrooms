@@ -20,10 +20,6 @@
   --tone: var(--color-agent);
 }
 
-.mr-invite-dialog.is-tone-phone {
-  --tone: var(--color-phone);
-}
-
 /* The masthead is the rail's navy: the room as the rail draws it, and a seat for whoever is being invited. */
 .mr-invite-dialog__mast {
   --invite-glow: var(--color-invite-glow-person);
@@ -41,10 +37,6 @@
 
 .mr-invite-dialog.is-tone-agent .mr-invite-dialog__mast {
   --invite-glow: var(--color-invite-glow-agent);
-}
-
-.mr-invite-dialog.is-tone-phone .mr-invite-dialog__mast {
-  --invite-glow: var(--color-invite-glow-phone);
 }
 
 .mr-invite-dialog__head {

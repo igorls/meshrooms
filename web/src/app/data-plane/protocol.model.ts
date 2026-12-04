@@ -36,9 +36,24 @@ import type {
 import type { AttachmentRef } from '@domain/browser/files';
 import type { DirectOffer, DirectSink } from '@domain/browser/direct';
 import type { SinkPlace } from '@domain/browser/direct-sinks';
+import type {
+  OperatorAuditEntry,
+  OperatorRequestRecord,
+  OperatorRequestSnapshot,
+  OperatorResponsePacket,
+} from '@domain/browser/operator-requests';
 import type { DirectView, FileView, PeerPath } from '@domain/browser/peers';
 
-export type { DirectOffer, DirectSink, DirectView, SinkPlace };
+export type {
+  DirectOffer,
+  DirectSink,
+  DirectView,
+  OperatorAuditEntry,
+  OperatorRequestRecord,
+  OperatorRequestSnapshot,
+  OperatorResponsePacket,
+  SinkPlace,
+};
 import type {
   AgentInvite,
   BrowserDevice,
@@ -46,6 +61,7 @@ import type {
   FormerDevice,
   JoinRequest,
   RenameNotice,
+  RoomRenameNotice,
   RoomSettings,
 } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
@@ -408,6 +424,20 @@ export type TimelineRowView =
       readonly estimate: number;
     }
   | {
+      /** The host renamed the room: a divider across the conversation, not a message. */
+      readonly kind: 'room-rename-line';
+      readonly key: string;
+      readonly noticeId: string;
+      readonly byId: string;
+      readonly byName: string | null;
+      readonly byKnown: boolean;
+      readonly byIsSelf: boolean;
+      readonly from: string;
+      readonly to: string;
+      readonly at: number;
+      readonly estimate: number;
+    }
+  | {
       readonly kind: 'rename-line';
       readonly key: string;
       readonly noticeId: string;
@@ -430,6 +460,7 @@ export type TimelineRowView =
       readonly question: string;
       readonly context: string;
       readonly mode: DecisionMode;
+      readonly multiSelect?: boolean;
       readonly state: DecisionState;
       readonly options: readonly DecisionOption[];
       readonly askAgents: boolean | readonly string[];
@@ -447,6 +478,7 @@ export type TimelineRowView =
       readonly verified: boolean;
       readonly uncounted: number;
       readonly viewerVoteOptionId: string | null;
+      readonly viewerVoteOptionIds?: readonly string[];
       readonly canVote: boolean;
       readonly canManage: boolean;
       readonly turnedIntoTaskId: string | null;
@@ -542,6 +574,7 @@ export interface StatusParts {
   readonly devices: readonly (BrowserDevice & { readonly session?: string })[];
   readonly formerDevices: readonly FormerDevice[];
   readonly renames: readonly RenameNotice[];
+  readonly roomRenames: readonly RoomRenameNotice[];
   readonly settings: RoomSettings;
   readonly historyForNewcomers: boolean;
   readonly repositories: readonly string[];
@@ -727,7 +760,8 @@ export type DataEvent =
   | { readonly t: 'room.closed'; readonly roomId: string; readonly reason: string }
   | { readonly t: 'room.lost'; readonly roomId: string }
   | { readonly t: 'protocol.mismatch'; readonly expected: number; readonly received: number }
-  | { readonly t: 'rtc.signal'; readonly roomId: string; readonly deviceId: string; readonly msg: RtcFromWorker };
+  | { readonly t: 'rtc.signal'; readonly roomId: string; readonly deviceId: string; readonly msg: RtcFromWorker }
+  | { readonly t: 'operator.requests'; readonly snapshot: OperatorRequestSnapshot };
 
 export type RoomActionPayloads = { readonly [A in RoomAction]: Record<string, unknown> };
 export type PayloadOf<A extends RoomAction> = RoomActionPayloads[A];
@@ -754,7 +788,7 @@ export type SessionCall =
       readonly decision: Decision;
       readonly change: { readonly addOption?: string; readonly close?: boolean; readonly withdraw?: boolean };
     }
-  | { readonly kind: 'vote'; readonly decision: Decision; readonly optionId: string | null; readonly comment?: string }
+  | { readonly kind: 'vote'; readonly decision: Decision; readonly optionId: string | readonly string[] | null; readonly comment?: string }
   | { readonly kind: 'roleOptIn'; readonly role: AgentRole; readonly memberId: string; readonly optedIn: boolean }
   | { readonly kind: 'assignTopic'; readonly targetKind: CurationTargetKind; readonly targetId: string; readonly topicTag: string | null; readonly reason?: string }
   | { readonly kind: 'mergeTopic'; readonly sourceTopic: string; readonly targetTopic: string; readonly reason?: string }
@@ -959,4 +993,18 @@ export interface RoomVfsApi {
   restore(roomId: string, nodeIdOrPath: string, opts?: { readonly message?: string }): Promise<VfsRemoved>;
   /** Every change to the room's documents, this device's (`source: 'self'`) and its peers'. Returns the unsubscribe. */
   changes(roomId: string, listener: (event: VfsChangeEvent) => void): () => void;
+}
+
+/** Operator-only private agent requests & private local audit log across open rooms. */
+export interface OperatorRequestsApi {
+  snapshot(roomId?: string): OperatorRequestSnapshot;
+  subscribe(listener: (snapshot: OperatorRequestSnapshot) => void): () => void;
+  respond(
+    roomId: string,
+    requestId: string,
+    response: { readonly optionId: string | null; readonly note?: string },
+  ): Promise<OperatorResponsePacket>;
+  clearHistory(roomId?: string): Promise<void>;
+  auditLog(roomId?: string): OperatorAuditEntry[];
+  exportAuditJsonl(roomId?: string): string;
 }

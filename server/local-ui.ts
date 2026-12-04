@@ -19,8 +19,8 @@ import { dirname, join } from 'node:path';
 declare const __MESHROOMS_UI__: string | undefined;
 /** The UI's files by path (`index.html`, `assets/<name>`), each with its SHA-256. */
 export type UiManifest = Record<string, string>;
-/** The paths a UI holds: the built index.html and its hashed assets, by name only. */
-export const UI_FILE = /^(?:index\.html|assets\/[\w.-]{1,200})$/;
+/** The paths a UI holds: the built index.html, PWA shell files, and hashed/icon assets, by name only. */
+export const UI_FILE = /^(?:index\.html|manifest\.webmanifest|sw\.js|(?:assets|icons)\/[\w.-]{1,200})$/;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const validManifest = (value: unknown): value is UiManifest => !!value && typeof value === 'object' && !Array.isArray(value)
   && 'index.html' in value && Object.entries(value).every(([path, hash]) => UI_FILE.test(path) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash));
@@ -38,7 +38,7 @@ export function uiManifestOf(dir: string): UiManifest {
     for (const name of readdirSync(folder).sort()) {
       const path = join(folder, name), rel = `${prefix}${name}`, info = lstatSync(path);
       if (info.isSymbolicLink()) throw new Error(`The built UI holds a link: ${rel}`);
-      if (info.isDirectory()) { if (rel !== 'assets') throw new Error(`Unexpected folder in the built UI: ${rel}`); walk(path, `${rel}/`); continue; }
+      if (info.isDirectory()) { if (rel !== 'assets' && rel !== 'icons') throw new Error(`Unexpected folder in the built UI: ${rel}`); walk(path, `${rel}/`); continue; }
       if (!info.isFile() || !UI_FILE.test(rel)) throw new Error(`Unexpected file in the built UI: ${rel}`);
       if (rel.endsWith('.map')) throw new Error(`The built UI holds a source map: ${rel}`);
       manifest[rel] = sha256(readFileSync(path));

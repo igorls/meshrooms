@@ -17,3 +17,9 @@ export class TooltipHarness extends ComponentHarness {
     return (await this.locatorFor('.mr-tooltip')()).getAttribute('data-side');
   }
 }
+
+/** What an element's tooltip says, without opening it: `mrTooltip` describes its trigger through a hidden element. */
+export function tooltipOf(el: Element | null | undefined): string | null {
+  const id = el?.getAttribute('aria-describedby')?.split(' ')[0];
+  return (id && el?.ownerDocument.getElementById(id)?.textContent) || null;
+}

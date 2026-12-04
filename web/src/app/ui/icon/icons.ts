@@ -13,6 +13,7 @@ export const ICONS = {
   'arrow-up': { paths: ['M12 19V5', 'm5 12 7-7 7 7'] },
   check: { paths: ['M20 6 9 17l-5-5'] },
   menu: { paths: ['M4 6h16', 'M4 12h16', 'M4 18h16'] },
+  tasks: { paths: ['M13 6h8', 'M13 12h8', 'M13 18h8', 'm3 6 2 2 4-4', 'm3 16 2 2 4-4'] },
   more: { paths: ['M12 12h.01', 'M19 12h.01', 'M5 12h.01'] },
   alert: { paths: ['M12 9v4', 'M12 17h.01', 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'] },
   info: { paths: ['M12 16v-4', 'M12 8h.01', 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z'] },
@@ -27,6 +28,8 @@ export const ICONS = {
   copy: { paths: ['M9 9h11v11H9z', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'] },
   devices: { paths: ['M3 4h18v12H3z', 'M8 20h8', 'M12 16v4'] },
   clock: { paths: ['M12 7v5l3 2', 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z'] },
+  person: { paths: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M5 20c0-4 3-6 7-6s7 2 7 6'] },
+  people: { paths: ['M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M2 21c0-4 3-6 7-6s7 2 7 6', 'M16 3.13a4 4 0 0 1 0 7.75', 'M22 21c0-3-1.5-5-4-5.7'] },
   'person-add': { paths: ['M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z', 'M3 20c0-4 3-6 7-6s7 2 7 6', 'M19 8v6', 'M16 11h6'] },
   terminal: { paths: ['m5 8 4 4-4 4', 'M12 17h7'] },
   phone: { paths: ['M9.5 2.5h5A2.5 2.5 0 0 1 17 5v14a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 19V5a2.5 2.5 0 0 1 2.5-2.5z', 'M11 18.5h2'] },
@@ -54,6 +57,7 @@ export const ICONS = {
   stop: { paths: ['M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7z'] },
   share: { paths: ['M12 15V4', 'm7 9 5-5 5 5', 'M5 20h14'] },
   bell: { paths: ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'] },
+  lock: { paths: ['M5 11h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'] },
   canvas: { paths: ['M3 3h8v8H3z', 'M13 3h8v5h-8z', 'M13 11h8v10h-8z', 'M3 14h8v7H3z'] },
 } as const satisfies Record<string, IconDef>;
 

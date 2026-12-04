@@ -2,12 +2,14 @@ import { DOCUMENT } from '@angular/common';
 import {
   Component,
   ElementRef,
+  Injector,
   afterNextRender,
   computed,
   effect,
   inject,
   input,
   output,
+  signal,
   DestroyRef,
   type TemplateRef,
 } from '@angular/core';
@@ -19,8 +21,15 @@ import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { LayoutState } from '../../platform/layout-state';
+import { PwaService } from '../../platform/pwa.service';
+import { Transitions } from '../../platform/transitions';
 import { VisualViewport } from '../../platform/visual-viewport';
 import { PrefsStore } from '../../state/prefs/prefs-store';
+import { RoomTones } from '../../state/prefs/room-tones';
+import {
+  OperatorRequestsStore,
+  type OperatorRequestView,
+} from '../../state/rooms/operator-requests-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import type { MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
@@ -31,10 +40,11 @@ import { Wordmark } from '../../ui/wordmark/wordmark';
 import { BannerStack } from './banner-stack';
 import { MobileRoomsBar } from './mobile-rooms-bar';
 import { RailPresence, type RailAgent } from './rail-presence';
+import { glideRail, measureRail, railTiming } from './rail-motion';
 import { openRoomJumpDialog, type RoomJumpEntry } from './room-jump-dialog';
-import { roomMonogram, roomTone } from './room-monogram';
 import { type NavRoomItem, RoomNav, needsAttention } from './room-nav';
 import { SelfCard } from './self-card';
+import { OperatorRequestToast } from '../operator-requests/operator-requests';
 
 @Component({
   selector: 'mr-rooms-shell',
@@ -49,6 +59,7 @@ import { SelfCard } from './self-card';
     RoomNav,
     RailPresence,
     SelfCard,
+    OperatorRequestToast,
   ],
   templateUrl: './rooms-shell.html',
   styleUrl: './rooms-shell.css',
@@ -56,6 +67,7 @@ import { SelfCard } from './self-card';
     class: 'mr-shell',
     '[class.is-joined]': 'joined()',
     '[class.is-rail-collapsed]': 'railCollapsed()',
+    '[class.is-rail-moving]': 'railMoving()',
     '[class.is-compact]': 'compactChrome()',
     '[class.has-nav]': 'showNav()',
     '(document:keydown)': 'onShortcut($event)',
@@ -73,8 +85,13 @@ export class RoomsShell {
   private readonly errorCopy = inject(ErrorCopy);
   private readonly layout = inject(LayoutState);
   private readonly viewport = inject(VisualViewport);
+  private readonly transitions = inject(Transitions);
+  private readonly injector = inject(Injector);
   protected readonly rooms = inject(RoomsStore);
+  protected readonly operatorRequests = inject(OperatorRequestsStore);
   protected readonly prefs = inject(PrefsStore);
+  protected readonly pwa = inject(PwaService);
+  private readonly tones = inject(RoomTones);
 
   protected readonly text = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
@@ -110,6 +127,11 @@ export class RoomsShell {
   /** The create-a-room dialog while it is open, or on its way (its form and copy load on the first press). */
   private createRef: DialogRef<string | undefined> | 'loading' | null = null;
   private settingsRef: DialogRef | 'loading' | null = null;
+  private requestsInboxRef: DialogRef<undefined> | 'loading' | null = null;
+  private requestReviewRef: DialogRef<string | undefined> | 'loading' | null = null;
+  /** True while the rail folds or unfolds: its width, padding and parts glide only then, never on load. */
+  protected readonly railMoving = signal(false);
+  private stopRailSettle: (() => void) | null = null;
 
   /**
    * The room list stays in the rail whenever there are rooms to list, not only once a room opened: a room that fails to
@@ -219,8 +241,7 @@ export class RoomsShell {
       return {
         id: room.id,
         title: room.title,
-        mono: roomMonogram(room.title),
-        tone: roomTone(room.id),
+        tone: this.tones.tone(room.id),
         meta,
         attention: needsAttention(count),
         current,
@@ -230,7 +251,24 @@ export class RoomsShell {
   });
 
   protected toggleRail(): void {
+    const host = this.hostEl.nativeElement;
+    const rail = host.querySelector('.mr-shell__rail');
+    const before = rail && !this.layout.reducedMotion() ? measureRail(rail) : null;
     this.prefs.setRailCollapsed(!this.prefs.railCollapsed());
+    if (!rail || !before) return;
+
+    this.stopRailSettle?.();
+    this.railMoving.set(true);
+    afterNextRender(
+      () => {
+        glideRail(rail, before, railTiming(this.doc.documentElement));
+        this.stopRailSettle = this.transitions.whenSettled([host, rail], () => {
+          this.stopRailSettle = null;
+          this.railMoving.set(false);
+        });
+      },
+      { injector: this.injector }
+    );
   }
 
   protected openJump(): void {
@@ -278,6 +316,61 @@ export class RoomsShell {
         this.loadFailure.fromChunk(err);
       }
     );
+  }
+
+  /** Cross-room Operator Requests inbox & private local audit log (lazy-loaded on click). */
+  protected openOperatorRequestsInbox(initialTab?: 'pending' | 'audit'): void {
+    if (this.requestsInboxRef) return;
+    this.requestsInboxRef = 'loading';
+    void Promise.all([
+      this.i18n.ensureNamespaces(['requests']),
+      import('../operator-requests/operator-requests-dialog'),
+    ]).then(
+      ([, { openOperatorRequestsInboxDialog }]) => {
+        const ref = openOperatorRequestsInboxDialog(this.dialogs, { initialTab });
+        this.requestsInboxRef = ref;
+        void ref.afterClosed().then(() => {
+          if (this.requestsInboxRef === ref) this.requestsInboxRef = null;
+        });
+      },
+      (err: unknown) => {
+        this.requestsInboxRef = null;
+        this.loadFailure.fromChunk(err);
+      }
+    );
+  }
+
+  /** Focused approval dialog for a single private operator request (lazy-loaded on click). */
+  protected openOperatorRequest(req: OperatorRequestView): void {
+    if (this.requestReviewRef) return;
+    this.requestReviewRef = 'loading';
+    void Promise.all([
+      this.i18n.ensureNamespaces(['requests']),
+      import('../operator-requests/operator-requests-dialog'),
+    ]).then(
+      ([, { openOperatorRequestDialog }]) => {
+        const ref = openOperatorRequestDialog(this.dialogs, {
+          requestId: req.requestId,
+          initial: req,
+        });
+        this.requestReviewRef = ref;
+        void ref.afterClosed().then(() => {
+          if (this.requestReviewRef === ref) this.requestReviewRef = null;
+        });
+      },
+      (err: unknown) => {
+        this.requestReviewRef = null;
+        this.loadFailure.fromChunk(err);
+      }
+    );
+  }
+
+  protected installApp(): void {
+    void this.pwa.promptInstall();
+  }
+
+  protected dismissInstall(): void {
+    this.pwa.dismissInstall();
   }
 
   /** ⌘K on Apple devices, Ctrl+K elsewhere, unless another dialog is open or an input method is composing. */

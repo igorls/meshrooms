@@ -97,7 +97,7 @@ export const HERMES_EXPECTED_TOOLS = ['listen', 'send', 'tasks'] as const;
  */
 /** Room VFS subcommands exposed to confined wakes when Room VFS is enabled (read-only + floor-gated mutations via file-mailbox RPC). */
 export const VFS_WAKE_COMMANDS = ['vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete'] as const;
-export const BASE_HERMES_ROOM_TOOLS = ['listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
+export const BASE_HERMES_ROOM_TOOLS = ['listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'ask_operator', 'operator_request_wait', 'cancel_operator_request', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
 export const HERMES_ROOM_TOOLS = [...BASE_HERMES_ROOM_TOOLS, ...VFS_WAKE_COMMANDS] as const;
 export const hermesRoomTools = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? HERMES_ROOM_TOOLS : BASE_HERMES_ROOM_TOOLS);
 /**
@@ -358,7 +358,7 @@ export const emptyState = (): WatchState => ({ wakes: [], noProgress: 0 });
 
 /** What a harness the watcher woke may run: reading the room and taking part in it, nothing that configures the bridge. */
 export const BASE_WAKE_COMMANDS = ['help', 'version', 'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'task-remove', 'decisions', 'decision-wait',
-  'vote', 'ask', 'decision-option', 'decision-close', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
+  'vote', 'ask', 'decision-option', 'decision-close', 'ask-operator', 'operator-request-wait', 'operator-request-cancel', 'attachment', 'status', 'role-status', 'topic-assign', 'topic-merge', 'topic-undo'] as const;
 export const WAKE_COMMANDS = [...BASE_WAKE_COMMANDS, ...VFS_WAKE_COMMANDS] as const;
 export const wakeCommands = (vfsEnabled = DEFAULT_VFS_ENABLED): readonly string[] => (vfsEnabled ? WAKE_COMMANDS : BASE_WAKE_COMMANDS);
 /**

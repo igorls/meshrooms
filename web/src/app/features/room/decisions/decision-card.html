@@ -17,21 +17,31 @@
   ></div>
 }
 
+@if (isMultiSelect() && isOpen() && viewerId()) {
+  <p class="mr-decision-card__note mr-muted">{{ dec.multiSelectHint }}</p>
+}
+
 <ol class="mr-decision-card__options">
   @for (option of options(); track option.id) {
     <li
       class="mr-decision-card__option"
-      [class.is-chosen]="option.chosen"
+      [class.is-chosen]="option.selected"
       [class.is-winner]="option.winner"
     >
       <button
         type="button"
-        class="mr-decision-card__vote mr-focus-ring"
+        class="mr-decision-card__vote mr-check-host mr-focus-ring"
+        [class.is-multi]="isMultiSelect()"
         [disabled]="!isOpen() || busy() || !viewerId()"
-        [attr.aria-pressed]="option.chosen"
+        [attr.role]="isMultiSelect() ? 'checkbox' : null"
+        [attr.aria-checked]="isMultiSelect() ? option.selected : null"
+        [attr.aria-pressed]="isMultiSelect() ? null : option.chosen"
         [mrTooltip]="option.tooltip"
         (click)="castVote(option)"
       >
+        @if (isMultiSelect()) {
+          <span mrCheck class="mr-decision-card__check mr-check--round" [checked]="option.selected" aria-hidden="true"></span>
+        }
         <span class="mr-decision-card__label">{{ option.label }}</span>
         <span class="mr-decision-card__count mr-tabular">{{ option.count }}</span>
         <span class="mr-decision-card__bar" aria-hidden="true">
@@ -50,6 +60,35 @@
     </li>
   }
 </ol>
+
+@if (isMultiSelect() && isOpen() && viewerId()) {
+  <div class="mr-decision-card__actions">
+    <span class="mr-decision-card__links">
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        [disabled]="busy() || !canCastMultiVote()"
+        (click)="castMultiVote()"
+      >
+        {{ mineOptionIds().length > 0 ? dec.updateVote : dec.castVote }}
+      </button>
+      @if (canClearMultiVote()) {
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          [disabled]="busy()"
+          (click)="clearMultiVote()"
+        >
+          {{ dec.clearVote }}
+        </button>
+      }
+    </span>
+  </div>
+}
 
 @if (adviceList().length > 0) {
   <div class="mr-decision-card__advice">
@@ -149,10 +188,10 @@
       [attr.id]="reasonFieldId()"
       [value]="commentDraft()"
       maxlength="500"
-      [placeholder]="mine()?.optionId ? dec.reasonPlaceholderChosen : dec.reasonPlaceholderNew"
+      [placeholder]="mineOptionIds().length > 0 ? dec.reasonPlaceholderChosen : dec.reasonPlaceholderNew"
       (input)="commentDraft.set($any($event.target).value)"
     />
-    @if (mine()?.optionId) {
+    @if (mineOptionIds().length > 0) {
       <button mrButton variant="secondary" size="compact" type="submit" [disabled]="busy()">
         {{ dec.saveReason }}
       </button>

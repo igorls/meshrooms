@@ -9,6 +9,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   signal,
   untracked,
   viewChild,
@@ -28,6 +29,7 @@ import { TabTitle } from '../../boot/tab-title';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { errorCodeOf } from '@domain/browser/errors';
 import { LayoutState } from '../../platform/layout-state';
 import { LocalAgentsStore } from '../../state/local/local-agents-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
@@ -270,6 +272,18 @@ export class RoomPage implements LeaveRoomCheck {
     () => this.roomStore.error() ?? this.commands.error()
   );
 
+  /** Another tab of this browser holds the room: it said so, or a write here was fenced off. */
+  protected readonly roomLost = computed(
+    () => this.roomStore.lost() || errorCodeOf(this.effectiveError()) === 'storage-fenced'
+  );
+
+  /**
+   * A lost room shows one banner, the way back (reload). The error and the reconnect banner behind it would say the
+   * same, and "Reconnecting…" under the composer would promise something this tab won't do.
+   */
+  protected readonly shellError = computed(() => (this.roomLost() ? null : this.effectiveError()));
+  protected readonly shellConnectionProblem = computed(() => (this.roomLost() ? null : this.connectionProblem()));
+
   protected readonly effectiveNotice = computed(
     () => this.roomStore.notice() ?? this.commands.notice()
   );
@@ -366,6 +380,15 @@ export class RoomPage implements LeaveRoomCheck {
   });
 
   protected readonly hasAgentInvite = computed(() => this.roomStore.agentInvites().length > 0);
+
+  protected readonly hasMessages = computed(() => this.timelineStore.keys().length > 0);
+
+  /** Needs you or Since you were away is on screen. */
+  protected readonly attentionShown = computed(() => {
+    const a = this.attentionStore.attention();
+    const needsYou = a.messages.length + a.decisions.length + a.tasks.length + (a.roles?.length ?? 0) > 0;
+    return needsYou || this.topicStore.awayVisible();
+  });
 
   protected readonly hasAgentMessages = computed(() =>
     this.timelineStore.keys().some(k => {
@@ -471,6 +494,15 @@ export class RoomPage implements LeaveRoomCheck {
     const kind = this.sidePanel.kind();
     if (this.layout.paneBeside() || kind === 'none') return false;
     return !(this.layout.viewportCompact() && (kind === 'work' || kind === 'details'));
+  });
+
+  /**
+   * Whether the last change went from one open panel to another, rather than opening or closing one: the new panel is
+   * then in place at once and the old one fades off it instead of sliding (styles/panel-motion.css).
+   */
+  protected readonly panelSwitching = linkedSignal<SidePanelKind, boolean>({
+    source: () => this.sidePanel.kind(),
+    computation: (kind, previous) => kind !== 'none' && (previous?.source ?? 'none') !== 'none',
   });
 
   /** The id of the panel beside the conversation, which the resize handle controls; empty when none is open. */
@@ -650,13 +682,12 @@ export class RoomPage implements LeaveRoomCheck {
     }
   }
 
-  protected openInvite(tab: 'person' | 'phone' | 'agent'): void {
+  protected openInvite(tab: 'person' | 'agent'): void {
     const roomId = this.id();
     const roomOrigin = this.plane.roomOrigin(roomId);
     const shareUrl = `${roomOrigin}/r/${roomId}`;
     const device = this.roomStore.deviceId();
-    const askingReq = this.roomStore.requests().find(r => r.kind === 'companion');
-    const ns = ['invite', 'pairing', ...(this.isLocal ? ['local'] : [])] as const;
+    const ns = ['invite', ...(this.isLocal ? ['local'] : [])] as const;
 
     void Promise.all([this.i18n.ensureNamespaces([...ns]), import('./invite/invite-dialog')])
       .then(([, { openInviteDialog }]) => {
@@ -672,27 +703,50 @@ export class RoomPage implements LeaveRoomCheck {
           agentVersion: this.rooms.health()?.currentAgentVersion ?? '',
           initialTab: tab,
           store: this.roomStore,
-          phone:
-            !this.isLocal && device
-              ? {
-                  rooms: this.rooms.recent(),
-                  name: this.selfMember()?.name || this.rooms.name() || '',
-                  device,
-                  ...(askingReq
-                    ? {
-                        asking: {
-                          label: askingReq.device.label,
-                          fingerprint: deviceFingerprint(askingReq.device.id),
-                        },
-                      }
-                    : {}),
-                  onUseCode: () => {
-                    this.sidePanel.openDetails('you');
-                  },
-                }
-              : undefined,
           onOpenLocalAgents: () => {
             this.sidePanel.openDetails('members');
+          },
+          ...(!this.isLocal && device
+            ? {
+                onConnectPhone: () => {
+                  this.openConnectPhone();
+                },
+              }
+            : {}),
+          onNotice: message => {
+            this.roomStore.setNotice(message);
+          },
+        });
+      })
+      .catch((err: unknown) => {
+        this.loadFailure.fromChunk(err);
+      });
+  }
+
+  protected openConnectPhone(): void {
+    if (this.isLocal) return;
+    const device = this.roomStore.deviceId();
+    if (!device) return;
+    const recent = this.rooms.recent();
+    const rooms = recent.length > 0 ? recent : [{ id: this.id(), title: this.displayTitle() }];
+    const askingReq = this.roomStore.requests().find(r => r.kind === 'companion');
+
+    void Promise.all([this.i18n.ensureNamespaces(['pairing']), import('../phone/phone-dialog')])
+      .then(([, { openPhoneDialog }]) => {
+        openPhoneDialog(this.dialogs, {
+          rooms,
+          name: this.selfMember()?.name || this.rooms.name() || '',
+          device,
+          ...(askingReq
+            ? {
+                asking: {
+                  label: askingReq.device.label,
+                  fingerprint: deviceFingerprint(askingReq.device.id),
+                },
+              }
+            : {}),
+          onUseCode: () => {
+            this.sidePanel.openDetails('you');
           },
           onNotice: message => {
             this.roomStore.setNotice(message);

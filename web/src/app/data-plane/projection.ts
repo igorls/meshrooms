@@ -37,6 +37,7 @@ import {
   DEFAULT_ROOM_SETTINGS,
   type BrowserMember,
   type RenameNotice,
+  type RoomRenameNotice,
   type RoomSettings,
   type RoomStatus,
 } from '@domain/browser/protocol';
@@ -150,6 +151,7 @@ export function statusPartsOf(status: RoomStatus): StatusParts {
     devices: status.devices ?? [],
     formerDevices: status.formerDevices ?? [],
     renames: status.renames ?? [],
+    roomRenames: status.roomRenames ?? [],
     settings,
     historyForNewcomers: status.settings?.historyForNewcomers ?? status.historyForNewcomers ?? false,
     repositories: status.repositories ?? [],
@@ -1274,7 +1276,7 @@ type TimelineSlot =
   | {
       readonly kind: 'rename-line';
       readonly key: string;
-      readonly rename: RenameNotice;
+      readonly rename: RenameNotice | RoomRenameNotice;
     }
   | {
       readonly kind: 'decision';
@@ -1517,7 +1519,10 @@ export class TimelineProjector {
   private prevMessagesForStream: readonly SavedMessage[] = [];
   private prevTaskEventsForStream: readonly TaskEvent[] = [];
   private prevDecisionsForStream: readonly Decision[] = [];
-  private prevRenamesForStream: readonly RenameNotice[] = [];
+  private prevRenamesForStream: readonly (RenameNotice | RoomRenameNotice)[] = [];
+  /** Members' and the room's renames, as one list that keeps its identity while neither changes (the stream cache asks). */
+  private renamesIn: readonly [readonly RenameNotice[] | undefined, readonly RoomRenameNotice[] | undefined] = [undefined, undefined];
+  private renamesOut: readonly (RenameNotice | RoomRenameNotice)[] = [];
   private prevZoomForStream: TimelineView['zoom'] | undefined = undefined;
   private prevMembersForStream: readonly BrowserMember[] = [];
   private prevViewerForStream: string | undefined = undefined;
@@ -1985,11 +1990,22 @@ export class TimelineProjector {
     this.prevSettingsForGuard = settings;
   }
 
+  private allRenames(
+    members: readonly RenameNotice[] | undefined,
+    room: readonly RoomRenameNotice[] | undefined
+  ): readonly (RenameNotice | RoomRenameNotice)[] {
+    const [prevMembers, prevRoom] = this.renamesIn;
+    if (members === prevMembers && room === prevRoom) return this.renamesOut;
+    this.renamesIn = [members, room];
+    this.renamesOut = room?.length ? [...(members ?? []), ...room] : members ?? [];
+    return this.renamesOut;
+  }
+
   private ensureStreamEntries(
     messages: readonly SavedMessage[],
     taskEvents: readonly TaskEvent[],
     decisions: readonly Decision[],
-    renames: readonly RenameNotice[],
+    renames: readonly (RenameNotice | RoomRenameNotice)[],
     zoom: TimelineView['zoom'],
     members: readonly BrowserMember[],
     viewerId: string | undefined,
@@ -2241,7 +2257,7 @@ export class TimelineProjector {
     const ownerId = status?.ownerId;
     const selfDeviceId = status?.deviceId;
     const formerDevices = status?.formerDevices ?? [];
-    const renames: readonly RenameNotice[] = status?.renames ?? [];
+    const renames = this.allRenames(status?.renames, status?.roomRenames);
     const settings = status?.settings ?? DEFAULT_ROOM_SETTINGS;
     const claims = status?.claims ?? [];
     const repos = status?.repositories;
@@ -3421,6 +3437,22 @@ export class TimelineProjector {
 
         case 'rename-line': {
           const r = slot.rename;
+          if (!('memberId' in r)) {
+            const by = ctx.memberMap.get(r.by);
+            return {
+              kind: 'room-rename-line',
+              key: slot.key,
+              noticeId: r.id,
+              byId: r.by,
+              byName: by?.name ?? null,
+              byKnown: by !== undefined,
+              byIsSelf: !!viewerId && r.by === viewerId,
+              from: r.from,
+              to: r.to,
+              at: r.at,
+              estimate: 40,
+            };
+          }
           const targetMember = ctx.memberMap.get(r.memberId);
           const byMember = ctx.memberMap.get(r.by);
           return {
@@ -3477,6 +3509,7 @@ export class TimelineProjector {
             question: d.question,
             context: d.context,
             mode: d.mode,
+            ...(d.multiSelect ? { multiSelect: true } : {}),
             state: d.state,
             options: d.options,
             askAgents: d.askAgents,
@@ -3494,6 +3527,7 @@ export class TimelineProjector {
             verified: d.verified,
             uncounted: d.uncounted,
             viewerVoteOptionId: viewerVote?.optionId ?? null,
+            ...(viewerVote?.optionIds ? { viewerVoteOptionIds: viewerVote.optionIds } : {}),
             canVote: d.state === 'open' && viewerRole === 'human',
             canManage: isSteward(d, viewerId, ownerId, [...members]),
             turnedIntoTaskId,

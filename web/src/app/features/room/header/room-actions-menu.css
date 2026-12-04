@@ -27,6 +27,7 @@
 .mr-room-actions-menu__link {
   display: flex;
   align-items: center;
+  gap: var(--space-3);
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-2);
   padding-inline: var(--space-5);

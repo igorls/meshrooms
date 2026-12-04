@@ -9,7 +9,7 @@
           [attr.data-preset]="preset"
           [attr.aria-label]="colorName(preset)"
           [attr.aria-pressed]="activeColor() === preset"
-          [attr.title]="colorName(preset)"
+          [mrTooltip]="colorName(preset)" mrTooltipAria="none"
           [disabled]="allLocked()"
           (click)="colorPicked.emit(preset)"
         >
@@ -61,7 +61,7 @@
         size="compact"
         type="button"
         [attr.aria-label]="ins.bringToFront"
-        [attr.title]="ins.bringToFront"
+        [mrTooltip]="ins.bringToFront" mrTooltipAria="none"
         [disabled]="allLocked()"
         (click)="bringToFront.emit()"
       >
@@ -73,7 +73,7 @@
         size="compact"
         type="button"
         [attr.aria-label]="ins.sendToBack"
-        [attr.title]="ins.sendToBack"
+        [mrTooltip]="ins.sendToBack" mrTooltipAria="none"
         [disabled]="allLocked()"
         (click)="sendToBack.emit()"
       >
@@ -86,7 +86,7 @@
           size="compact"
           type="button"
           [attr.aria-label]="ins.connectTo"
-          [attr.title]="ins.connectTo"
+          [mrTooltip]="ins.connectTo" mrTooltipAria="none"
           (click)="startConnect()"
         >
           <svg mrIcon name="link" [size]="15" />
@@ -99,7 +99,7 @@
         type="button"
         [attr.aria-pressed]="allLocked()"
         [attr.aria-label]="allLocked() ? ins.unlock : ins.lock"
-        [attr.title]="allLocked() ? ins.unlock : ins.lock"
+        [mrTooltip]="allLocked() ? ins.unlock : ins.lock" mrTooltipAria="none"
         (click)="toggleLock.emit()"
       >
         <svg mrIcon name="shield" [size]="15" />
@@ -110,7 +110,7 @@
         size="compact"
         type="button"
         [attr.aria-label]="ins.delete"
-        [attr.title]="ins.delete"
+        [mrTooltip]="ins.delete" mrTooltipAria="none"
         [disabled]="allLocked()"
         (click)="deleteRequested.emit()"
       >

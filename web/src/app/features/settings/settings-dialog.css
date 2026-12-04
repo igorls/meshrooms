@@ -40,6 +40,16 @@
   margin-block-start: var(--space-2);
 }
 
+.mr-settings__ios-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.mr-settings__ios-hint > svg {
+  flex-shrink: 0;
+}
+
 @media (max-width: 360px) {
   .mr-settings__look {
     grid-template-columns: minmax(0, 1fr);

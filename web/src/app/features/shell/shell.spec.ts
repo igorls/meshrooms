@@ -244,6 +244,16 @@ describe('M1 Shell components', () => {
       ]);
       expect(rooms.map(a => a.querySelector('.mr-room-nav__mono')?.textContent?.trim())).toEqual(['TW', 'CT', 'LC', 'QC']);
       expect(rooms[0].querySelector('.mr-room-nav__mono')?.getAttribute('data-tone')).toBe(String(roomTone(ROOM_B)));
+      // In the wide rail the sign is the cap, lit for the open room and for rooms with something new; a quiet room's rests.
+      const glyphs = rooms.map(a => a.querySelector('mr-room-glyph')!);
+      expect(glyphs.every(g => !g.classList.contains('is-tile') && g.classList.contains('is-on-rail'))).toBe(true);
+      expect(glyphs.map(g => g.classList.contains('is-resting'))).toEqual([false, false, false, true]);
+      // Folded, each becomes the tile with the room's initials.
+      fixture.componentRef.setInput('collapsed', true);
+      await fixture.whenStable();
+      expect(glyphs.every(g => g.classList.contains('is-tile'))).toBe(true);
+      fixture.componentRef.setInput('collapsed', false);
+      await fixture.whenStable();
       expect(rooms[0].classList).toContain('needs-you');
       expect(rooms[0].querySelector('.mr-room-nav__status')?.textContent).toContain('1 join request · 2 for you');
       // The open room never counts as needing you, and quiet rooms stay on one line.
@@ -378,10 +388,10 @@ describe('M1 Shell components', () => {
       const data: RoomJumpData = {
         fullPage: false,
         rooms: [
-          { id: ROOM_B, title: 'Testing with Wren', mono: 'TW', tone: 1, meta: '2 for you', attention: true, current: false },
-          { id: ROOM_A, title: 'Core Team', mono: 'CT', tone: 2, meta: null, attention: false, current: true },
-          { id: ROOM_C, title: 'Launch checklist', mono: 'LC', tone: 3, meta: '4 unread', attention: false, current: false },
-          { id: ROOM_D, title: 'Launch retro', mono: 'LR', tone: 4, meta: null, attention: false, current: false },
+          { id: ROOM_B, title: 'Testing with Wren', tone: 1, meta: '2 for you', attention: true, current: false },
+          { id: ROOM_A, title: 'Core Team', tone: 2, meta: null, attention: false, current: true },
+          { id: ROOM_C, title: 'Launch checklist', tone: 3, meta: '4 unread', attention: false, current: false },
+          { id: ROOM_D, title: 'Launch retro', tone: 4, meta: null, attention: false, current: false },
         ],
       };
       const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
@@ -410,8 +420,8 @@ describe('M1 Shell components', () => {
 
       await type('LAUNCH');
       expect(Array.from(el.querySelectorAll('[role="option"]')).map(childTexts)).toEqual([
-        ['LC', 'Launch checklist', '4 unread'],
-        ['LR', 'Launch retro'],
+        ['Launch checklist', '4 unread'],
+        ['Launch retro'],
       ]);
       await press('ArrowDown');
       expect(input.getAttribute('aria-activedescendant')).toBe(`mr-room-jump-opt-${ROOM_D}`);
@@ -459,7 +469,7 @@ describe('M1 Shell components', () => {
       expect(el.querySelector('.mr-rail-presence__card')).toBeNull();
     });
 
-    it('names the room role inside a room, and this device outside one, without a phone action there', async () => {
+    it('names the room role inside a room, and shows Connect phone with rooms or inside a room', async () => {
       const fixture = TestBed.createComponent(SelfCard);
       fixture.componentRef.setInput('fallbackName', 'Ada Lovelace-Byron');
       fixture.componentRef.setInput('inRoom', true);
@@ -469,11 +479,17 @@ describe('M1 Shell components', () => {
       expect(el.querySelector('.mr-self-card__name')?.textContent).toContain('Ada Lovelace-Byron');
       expect(el.querySelector('.mr-self-card__role')?.textContent).toContain('Room host');
       expect(el.querySelectorAll('.mr-self-card__btn').length).toBe(2);
+      expect(el.querySelector('[data-connect-phone] svg')?.getAttribute('data-icon')).toBe('phone');
 
       fixture.componentRef.setInput('inRoom', false);
+      fixture.componentRef.setInput('canConnectPhone', false);
       await fixture.whenStable();
       expect(el.querySelector('.mr-self-card__role')?.textContent).toContain('In this browser');
       expect(el.querySelectorAll('.mr-self-card__btn').length).toBe(1);
+
+      fixture.componentRef.setInput('canConnectPhone', true);
+      await fixture.whenStable();
+      expect(el.querySelectorAll('.mr-self-card__btn').length).toBe(2);
     });
   });
 });

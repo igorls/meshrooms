@@ -1,0 +1,59 @@
+{
+  "title": "Requests",
+  "privatePill": "Private · Only visible to you",
+  "onlyVisibleToYou": "Only visible to you",
+  "highRiskBadge": "High risk",
+  "sharedRoomCaution": "Triggered while working in a shared room — verify before approving",
+  "review": "Review",
+  "viewAll": {
+    "one": "+{n} more · View all",
+    "other": "+{n} more · View all"
+  },
+  "toastRegionLabel": "Private operator request",
+  "expiresInMinSec": "Expires in {m}m {s}s",
+  "expiresInSec": "Expires in {s}s",
+  "expiredLabel": "Expired",
+  "commandPreview": "Command preview",
+  "commandNeverAutoRuns": "Preview only — never executed automatically",
+  "replyLabel": "Optional note to agent",
+  "replyPlaceholder": "Add a private note (optional)",
+  "submitting": "Sending response…",
+  "status": {
+    "pending": "Pending",
+    "answered": "Answered",
+    "cancelled": "Cancelled",
+    "expired": "Expired"
+  },
+  "resolvedBanner": "Response sent",
+  "resolvedOtherDevice": "Answered on another device",
+  "cancelledBanner": "Cancelled by agent",
+  "expiredBanner": "This request has expired",
+  "chosenOption": "Chosen: {label}",
+  "responderDevice": "Device {fp}",
+  "unknownAgent": "Your agent",
+  "unknownRoom": "Room",
+  "tabs": {
+    "label": "Requests views",
+    "pending": "Pending",
+    "audit": "Private audit log"
+  },
+  "pendingEmptyTitle": "No pending requests",
+  "pendingEmptyBody": "Private approval requests from your agents appear here — never in shared room chat.",
+  "auditPrivacyNote": "Stored only on this device. Never shared with room members, hosts, or servers.",
+  "auditEmptyTitle": "No private audit entries yet",
+  "auditEmptyBody": "Answered, cancelled, and expired operator requests from the last 24 hours appear here.",
+  "exportJsonl": "Export JSONL",
+  "clearLog": "Clear log",
+  "confirmClearLog": "Confirm clear",
+  "cancelClearLog": "Keep log",
+  "auditCount": {
+    "one": "{n} entry",
+    "other": "{n} entries"
+  },
+  "pendingCount": {
+    "one": "{n} pending",
+    "other": "{n} pending"
+  },
+  "exportedNotice": "Exported private audit log.",
+  "clearedNotice": "Private audit log cleared."
+}

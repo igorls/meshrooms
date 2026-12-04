@@ -105,7 +105,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Choose whether to block this device\./, 'invalid-decision'],
   [/^Choose a (?:device or member|valid member) to remove\./, 'invalid-remove-target'],
   [/^Member not found\./, 'member-not-found'],
-  [/^That (?:person|agent) is not in this room\./, 'member-not-found'],
+  [/^That (?:person|agent|member) is not in this room\./, 'member-not-found'],
   [/^Transfer host to another member/, 'host-cannot-leave'],
   [/^Device not found\./, 'device-not-found'],
   [/^Keep at least one host device\./, 'last-host-device'],
@@ -116,7 +116,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Use a picture of at most 16 KB\./, 'avatar-too-large'],
   [/^Use a PNG, JPEG or WebP picture\./, 'unsupported-image-type'],
   [/^Use a picture of at most 256 by 256 pixels\./, 'avatar-dimensions-too-large'],
-  [/^That is already its name\./, 'name-unchanged'],
+  [/^That is already (?:its|your) name\./, 'name-unchanged'],
   [/^Pin or unpin one GitHub repository/, 'invalid-repository'],
   [/^A room pins up to /, 'repository-limit'],
   [/^Claim one message by its id\./, 'invalid-claim'],
@@ -253,7 +253,7 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
   } catch { /* ignore invalid test stub */ }
   const headers = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${[...wsOrigins].join(' ')}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${[...wsOrigins].join(' ')}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
@@ -450,6 +450,30 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
           .replaceAll('{{ROOM_TITLE}}', `\`${room.roomId}\``).replaceAll('{{BUNDLE_SHA256}}', sha256);
         const body = agentPage[2] ? text : explainerHtml(text, room.roomId);
         return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': agentPage[2] ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8' } });
+      }
+      if (url.pathname === '/manifest.webmanifest') {
+        const file = Bun.file(resolve(root, 'manifest.webmanifest'));
+        if (!await file.exists()) return jsonError('Build the browser application first.', 404, 'ui-not-built');
+        return new Response(request.method === 'HEAD' ? null : file, {
+          headers: { ...headers, 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' },
+        });
+      }
+      if (url.pathname === '/sw.js') {
+        const file = Bun.file(resolve(root, 'sw.js'));
+        if (!await file.exists()) return jsonError('Build the browser application first.', 404, 'ui-not-built');
+        return new Response(request.method === 'HEAD' ? null : file, {
+          headers: { ...headers, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' },
+        });
+      }
+      const iconRel = url.pathname.replace(/^\//, '');
+      if (/^icons\/[a-zA-Z0-9_-]+\.png$/.test(iconRel)) {
+        const path = resolve(root, iconRel);
+        if (!path.startsWith(root + sep)) return jsonError('Not found.', 404, 'not-found');
+        const file = Bun.file(path);
+        if (!await file.exists()) return jsonError('Build the browser application first.', 404, 'ui-not-built');
+        return new Response(request.method === 'HEAD' ? null : file, {
+          headers: { ...headers, 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' },
+        });
       }
       const route = url.pathname === '/rooms' || url.pathname === '/devices' || /^\/r\/[a-f0-9-]{36}$/.test(url.pathname);
       const relative = route ? 'index.html' : url.pathname.replace(/^\//, '');

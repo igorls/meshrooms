@@ -23,10 +23,6 @@ export class InviteDialogPageObject {
     return this.dialog().locator('mr-agent-invite');
   }
 
-  phonePanel(): Locator {
-    return this.dialog().locator('mr-phone-pairing');
-  }
-
   harnessChips(): Locator {
     return this.agentPanel().locator('[ngOption]');
   }

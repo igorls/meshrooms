@@ -36,7 +36,7 @@
   grid-area: text;
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: var(--control-height);
+  /* One line until the text needs more: auto-grow adds rows as it wraps, so the tools sit right under the line. */
   max-block-size: calc(1.5em * 6 + var(--space-6));
   padding-block: var(--space-1);
   padding-inline: 0;

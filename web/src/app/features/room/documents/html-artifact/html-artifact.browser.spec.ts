@@ -269,6 +269,12 @@ describe('HTML Artifacts real-browser security', () => {
       expect(document.activeElement).not.toBe(document.body);
       expect(el.contains(document.activeElement)).toBe(true);
 
+      // The wrapped focus landed on a control whose tooltip the keyboard opened: the first Escape closes that tooltip
+      // and leaves fullscreen alone, as a tooltip over any dialog does.
+      if (document.querySelector('mr-tooltip-bubble')) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(fixture.componentInstance.expanded()).toBe(true);
+      }
       // Escape exits fullscreen and restores outside inert state.
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await waitFor(() => !fixture.componentInstance.expanded());

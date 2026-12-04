@@ -53,6 +53,19 @@
     inline-size: var(--control-height);
     block-size: var(--control-height);
   }
+
+  /* In the room's wide bar the bell is drawn as tall as the panels and Invite beside it; the 44px target is an
+     overlay around it, as the bar's other compact buttons have. */
+  :host(.mr-inbox--bar) .mr-inbox__btn {
+    inline-size: var(--control-height-compact);
+    block-size: var(--control-height-compact);
+  }
+
+  :host(.mr-inbox--bar) .mr-inbox__btn::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((var(--target-min) - 100%) / -2));
+  }
 }
 
 /* The count sits on the shoulder of the bell, ringed in the colour behind it so it reads as a separate thing. */

@@ -14,7 +14,7 @@ function hashTree(dir: string): Record<string, string> {
     for (const name of readdirSync(folder).sort()) {
       const full = join(folder, name);
       const rel = `${prefix}${name}`;
-      if (name === 'assets') {
+      if (name === 'assets' || name === 'icons') {
         walk(full, `${rel}/`);
       } else {
         out[rel] = createHash('sha256').update(readFileSync(full)).digest('hex');
@@ -63,6 +63,13 @@ describe('output contract & double-build determinism', () => {
       expect(hashTree(outA)).toEqual(hashTree(outB));
       expect(Object.keys(shapedA.manifest).some(k => /^assets\/favicon-[a-f0-9]{8}\.svg$/.test(k))).toBe(true);
       expect(Object.keys(shapedA.manifest).some(k => /^assets\/worker-[A-Za-z0-9_-]+\.js$/.test(k))).toBe(true);
+      expect(shapedA.manifest['manifest.webmanifest']).toBeTruthy();
+      expect(shapedA.manifest['sw.js']).toBeTruthy();
+      expect(shapedA.manifest['icons/icon-192.png']).toBeTruthy();
+      expect(shapedA.manifest['icons/icon-512.png']).toBeTruthy();
+      expect(shapedA.manifest['icons/icon-maskable-192.png']).toBeTruthy();
+      expect(shapedA.manifest['icons/icon-maskable-512.png']).toBeTruthy();
+      expect(shapedA.manifest['icons/apple-touch-icon.png']).toBeTruthy();
       expect(existsSync(licA)).toBe(true);
       expect(shapedB.size.initialJsGzip).toBeLessThanOrEqual(230 * 1024);
       expect(shapedB.size.initialCssGzip).toBeLessThanOrEqual(30 * 1024);

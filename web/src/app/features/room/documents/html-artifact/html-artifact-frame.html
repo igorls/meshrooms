@@ -47,7 +47,7 @@
           type="button"
           data-artifact-refresh
           [attr.aria-label]="t.refresh"
-          [attr.title]="t.refresh"
+          [mrTooltip]="t.refresh" mrTooltipAria="none"
           (click)="refresh()"
         >
           <svg
@@ -74,7 +74,7 @@
           type="button"
           data-artifact-stop
           [attr.aria-label]="t.stop"
-          [attr.title]="t.stop"
+          [mrTooltip]="t.stop" mrTooltipAria="none"
           (click)="stop()"
         >
           <svg mrIcon name="stop" [size]="14"></svg>
@@ -91,7 +91,7 @@
         data-artifact-expand
         [attr.aria-pressed]="isExpanded"
         [attr.aria-label]="isExpanded ? t.collapse : t.expand"
-        [attr.title]="isExpanded ? t.collapse : t.expand"
+        [mrTooltip]="isExpanded ? t.collapse : t.expand" mrTooltipAria="none"
         (click)="toggleExpanded()"
       >
         <svg

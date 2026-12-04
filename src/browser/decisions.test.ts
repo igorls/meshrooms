@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  castVote, decisionTaskTitle, foldDecisions, openDecision, reviseDecision, validDecisionBody,
+  castVote, decisionSummary, decisionTaskTitle, foldDecisions, openDecision, reviseDecision,
+  validDecisionBody, validVoteBody, voteOptionIds,
   type DecisionBody, type RoomMembers, type VoteBody,
 } from './decisions';
 
@@ -102,5 +103,179 @@ describe('decision revision and close integrity (COL-2, COL-3)', () => {
     expect(fold([open, agentAdvice, forgedEmptyClose])[0]).toMatchObject({ state: 'closed', verified: true, uncounted: 0, outcome: { result: 'no-votes' } });
     const retracted = castVote(as(alice), d0, null, '', 2);
     expect(fold([open, aliceVote, retracted, forgedEmptyClose])[0]).toMatchObject({ state: 'closed', verified: true, uncounted: 0, outcome: { result: 'no-votes' } });
+  });
+});
+
+describe('multi-select decisions', () => {
+  const roomId = crypto.randomUUID(), deviceId = 'b'.repeat(64);
+  const [alice, bob, sam, wren] = Array.from({ length: 4 }, () => crypto.randomUUID());
+  const room: RoomMembers = {
+    ownerId: alice,
+    members: [
+      { id: alice, role: 'human' },
+      { id: bob, role: 'human' },
+      { id: sam },
+      { id: wren, role: 'agent', operatorId: alice },
+    ],
+  };
+  const as = (memberId: string) => ({ roomId, deviceId, memberId });
+  const fold = (ops: (DecisionBody | VoteBody)[]) => foldDecisions(ops, room);
+
+  test('creation: multiSelect is optional on choice and rejected on plan-review', () => {
+    const single = openDecision({ ...as(alice), question: 'Single?', options: ['A', 'B'] });
+    expect(single.multiSelect).toBeUndefined();
+    expect(validDecisionBody(single, roomId)).toBe(true);
+
+    const multi = openDecision({ ...as(alice), question: 'Topics?', options: ['Auth', 'Sync', 'UI'], multiSelect: true });
+    expect(multi.multiSelect).toBe(true);
+    expect(validDecisionBody(multi, roomId)).toBe(true);
+    expect(fold([multi])[0].multiSelect).toBe(true);
+
+    expect(() => openDecision({ ...as(alice), question: 'Plan?', mode: 'plan-review', multiSelect: true })).toThrow('one choice');
+    const plan = openDecision({ ...as(alice), question: 'Plan?', mode: 'plan-review' });
+    expect(validDecisionBody({ ...plan, multiSelect: true }, roomId)).toBe(false);
+
+    // A revision cannot flip multiSelect on an open decision.
+    const d0 = fold([single])[0];
+    const flipped: DecisionBody = { ...reviseDecision(as(alice), d0, { addOption: 'C' }), multiSelect: true };
+    expect(fold([single, flipped])[0].multiSelect).toBeUndefined();
+  });
+
+  test('voting: deduplicates optionIds, preserves backwards-compat optionId, updates, and abstains', () => {
+    const open = openDecision({ ...as(alice), question: 'Which frameworks?', options: ['A', 'B', 'C'], multiSelect: true });
+    const d0 = fold([open])[0];
+
+    const v1 = castVote(as(alice), d0, ['o1', 'o2', 'o1'], 'both work');
+    expect(v1.optionId).toBe('o1');
+    expect(v1.optionIds).toEqual(['o1', 'o2']);
+    expect(validVoteBody(v1, roomId)).toBe(true);
+
+    // Malformed vote bodies are rejected.
+    expect(validVoteBody({ ...v1, optionId: 'o2' }, roomId)).toBe(false);
+    expect(validVoteBody({ ...v1, optionIds: ['o1', 'o1'] }, roomId)).toBe(false);
+    expect(validVoteBody({ ...v1, optionId: null, optionIds: ['o1'] }, roomId)).toBe(false);
+    expect(validVoteBody({ ...v1, optionId: 'o1', optionIds: [] }, roomId)).toBe(false);
+
+    // Invalid option fails cleanly.
+    expect(() => castVote(as(bob), d0, ['o1', 'nope'])).toThrow('not part of this decision');
+
+    // 1 voter picking 2 options counts as 1 voter and increments both tallies.
+    const d1 = fold([open, v1])[0];
+    expect(d1.tally).toEqual({
+      result: 'draw',
+      optionIds: ['o1', 'o2'],
+      tally: { o1: 1, o2: 1, o3: 0 },
+      voters: 1,
+      people: 3,
+    });
+    expect(d1.votes[0].optionIds).toEqual(['o1', 'o2']);
+    expect(decisionSummary(d1)).toBe('1 of 3 people voted');
+
+    // Vote update replaces earlier choices.
+    const v1Updated = castVote(as(alice), d1, ['o2', 'o3'], 'changed mind', 2);
+    const d2 = fold([open, v1, v1Updated])[0];
+    expect(d2.tally).toEqual({
+      result: 'draw',
+      optionIds: ['o2', 'o3'],
+      tally: { o1: 0, o2: 1, o3: 1 },
+      voters: 1,
+      people: 3,
+    });
+
+    // Abstaining via null or [] clears the voter's picks cleanly.
+    const v1Abstain = castVote(as(alice), d2, null, '', 3);
+    expect(v1Abstain.optionId).toBeNull();
+    expect(v1Abstain.optionIds).toEqual([]);
+    expect(validVoteBody(v1Abstain, roomId)).toBe(true);
+    const d3 = fold([open, v1, v1Updated, v1Abstain])[0];
+    expect(d3.tally).toEqual({
+      result: 'no-votes',
+      optionIds: [],
+      tally: { o1: 0, o2: 0, o3: 0 },
+      voters: 0,
+      people: 3,
+    });
+
+    const v1AbstainArr = castVote(as(alice), d2, [], '', 4);
+    expect(v1AbstainArr.optionId).toBeNull();
+    expect(v1AbstainArr.optionIds).toEqual([]);
+  });
+
+  test('single-choice decisions reject multi-option votes in castVote and foldDecisions', () => {
+    const single = openDecision({ ...as(alice), question: 'Pick one', options: ['A', 'B'] });
+    const d0 = fold([single])[0];
+    expect(() => castVote(as(bob), d0, ['o1', 'o2'])).toThrow('only allows one option');
+
+    // Even if a peer sends a wire VoteBody with >1 optionIds for a single-choice decision, foldDecisions ignores it.
+    const multiWire: VoteBody = {
+      kind: 'vote', roomId, id: crypto.randomUUID(), deviceId, memberId: bob, at: Date.now(),
+      createdBy: alice, decisionId: single.decisionId, revision: 1, optionId: 'o1', optionIds: ['o1', 'o2'], comment: '',
+    };
+    expect(validVoteBody(multiWire, roomId)).toBe(true);
+    const folded = fold([single, multiWire])[0];
+    expect(folded.votes).toEqual([]);
+    expect(folded.tally.voters).toBe(0);
+  });
+
+  test('tallying, winner/draw, settled, honest close, agent advice, and legacy peer fallback', () => {
+    const open = openDecision({ ...as(wren), question: 'Sprint goals?', options: ['A', 'B', 'C'], multiSelect: true, askAgents: true });
+    const d0 = fold([open])[0];
+
+    // Legacy peer (no optionIds) voting on a multiSelect decision still counts for its single optionId.
+    const legacyAliceVote: VoteBody = {
+      kind: 'vote', roomId, id: crypto.randomUUID(), deviceId, memberId: alice, at: Date.now(),
+      createdBy: wren, decisionId: open.decisionId, revision: 1, optionId: 'o1', comment: '',
+    };
+    const bobVote = castVote(as(bob), d0, ['o1', 'o2', 'o3'], 'all three');
+    const agentAdvice = castVote(as(wren), d0, ['o2', 'o3'], 'recommend 2 & 3');
+
+    // Before Sam votes: o1=2, o2=1, o3=1, voters=2, people=3, remaining=1.
+    // first - second = 1 === remaining -> not settled yet (Sam could vote o2 to tie).
+    const d1 = fold([open, legacyAliceVote, bobVote, agentAdvice])[0];
+    expect(d1.tally).toEqual({
+      result: 'decided',
+      optionIds: ['o1'],
+      tally: { o1: 2, o2: 1, o3: 1 },
+      voters: 2,
+      people: 3,
+    });
+    expect(d1.settled).toBe(false);
+    expect(voteOptionIds(d1.votes.find(v => v.memberId === alice)!)).toEqual(['o1']);
+    expect(voteOptionIds(d1.votes.find(v => v.memberId === bob)!)).toEqual(['o1', 'o2', 'o3']);
+    expect(voteOptionIds(d1.votes.find(v => v.memberId === wren)!)).toEqual(['o2', 'o3']);
+
+    // Sam votes ['o2'] -> o1=2, o2=2, o3=1, voters=3, remaining=0 -> settled draw!
+    const samVote = castVote(as(sam), d1, ['o2']);
+    const d2 = fold([open, legacyAliceVote, bobVote, agentAdvice, samVote])[0];
+    expect(d2.settled).toBe(true);
+    expect(d2.tally).toEqual({
+      result: 'draw',
+      optionIds: ['o1', 'o2'],
+      tally: { o1: 2, o2: 2, o3: 1 },
+      voters: 3,
+      people: 3,
+    });
+
+    const closedDraw = reviseDecision(as(wren), d2, { close: true });
+    expect(validDecisionBody(closedDraw, roomId)).toBe(true);
+    const foldedDraw = fold([open, legacyAliceVote, bobVote, agentAdvice, samVote, closedDraw])[0];
+    expect(foldedDraw.state).toBe('closed');
+    expect(foldedDraw.verified).toBe(true);
+    expect(decisionSummary(foldedDraw)).toBe('Draw: A, B');
+
+    // Now test Sam voting ['o1', 'o3'] -> o1=3, o2=1, o3=2 -> sole winner o1!
+    const samVoteWin = castVote(as(sam), d1, ['o1', 'o3'], '', 2);
+    const dWin = fold([open, legacyAliceVote, bobVote, samVoteWin])[0];
+    expect(dWin.tally).toEqual({
+      result: 'decided',
+      optionIds: ['o1'],
+      tally: { o1: 3, o2: 1, o3: 2 },
+      voters: 3,
+      people: 3,
+    });
+    const closedWin = reviseDecision(as(wren), dWin, { close: true });
+    const foldedWin = fold([open, legacyAliceVote, bobVote, samVoteWin, closedWin])[0];
+    expect(foldedWin.verified).toBe(true);
+    expect(decisionSummary(foldedWin)).toBe('Decided: A');
   });
 });

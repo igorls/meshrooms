@@ -113,3 +113,64 @@ test('COL-2: blank option labels are rejected by outboxProblem and decisionBrows
   expect(outboxProblem(agent, me, { type: 'decision', id: crypto.randomUUID(), decisionId: open.decisionId, action: 'option', label: '   ' })).toContain('label');
   await expect(decisionBrowser(agent, { id: crypto.randomUUID(), decisionId: open.decisionId, action: 'option', label: '   ' }, 1)).rejects.toThrow('label');
 });
+
+test('multi-select decisions: parseCliArgs, CLI ask/vote, describeDecision, and decisionBrowser validation', async () => {
+  const { mkdtempSync, writeFileSync, readdirSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { BrowserAgent, decisionBrowser, describeDecision } = await import('../browser-agent');
+  const { parseCliArgs } = await import('../agent-cli');
+  const { castVote, openDecision, foldDecisions } = await import('../../src/browser/decisions');
+  const { toolArgv } = await import('../mcp');
+
+  // parseCliArgs accepts --multi only for `ask`
+  const askParsed = parseCliArgs(['ask', '--room', 'r1', '--question', 'Q?', '--option', 'A', '--option', 'B', '--multi']);
+  expect(askParsed.values['--multi']).toBe('true');
+  expect(askParsed.options).toEqual(['A', 'B']);
+  expect(toolArgv('ask', { request_id: 'r', question: 'Q?', options: ['A', 'B'], multi_select: true }, 'room-1')).toContain('--multi');
+
+  const roomId = crypto.randomUUID(), me = crypto.randomUUID(), host = crypto.randomUUID(), deviceId = 'f'.repeat(64);
+  const agent = new BrowserAgent(mkdtempSync(join(tmpdir(), 'mr-multi-')), 'http://127.0.0.1:1', roomId);
+  writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({
+    memberId: me, ownerId: host,
+    members: [{ id: me, name: 'Wren', role: 'agent', operatorId: host }, { id: host, name: 'Alex' }],
+    devices: [],
+  }));
+
+  const multiOpen = openDecision({ roomId, deviceId, memberId: host, question: 'Pick many?', options: ['A', 'B', 'C'], multiSelect: true, askAgents: true });
+  const singleOpen = openDecision({ roomId, deviceId, memberId: host, question: 'Pick one?', options: ['X', 'Y'], askAgents: true });
+  const dMulti = foldDecisions([multiOpen], { ownerId: host, members: [{ id: me, role: 'agent' }, { id: host }] })[0];
+  const hostVote = castVote({ roomId, deviceId, memberId: host }, dMulti, ['o1', 'o3'], 'need both');
+  writeFileSync(join(agent.dir, 'decisions.json'), JSON.stringify([multiOpen, hostVote, singleOpen].map((body, i) => ({ body, signature: 's', seq: i + 1 }))));
+
+  const described = describeDecision(agent, agent.decisions().find(d => d.id === multiOpen.decisionId)!);
+  expect(described.multiSelect).toBe(true);
+  expect(described.votes).toEqual([
+    { by: 'Alex', counts: true, option: 'A', optionIds: ['o1', 'o3'], options: ['A', 'C'], comment: 'need both' },
+  ]);
+
+  // Rejects multi-select on plan-review
+  await expect(decisionBrowser(agent, {
+    id: crypto.randomUUID(), decisionId: crypto.randomUUID(), action: 'open',
+    question: 'Plan?', context: 'steps', mode: 'plan-review', multiSelect: true, options: [], askAgents: false, closesAt: null,
+  }, 1)).rejects.toMatchObject({ status: 400 });
+
+  // Rejects multiple options on single-choice decision
+  await expect(decisionBrowser(agent, {
+    id: crypto.randomUUID(), decisionId: singleOpen.decisionId, action: 'vote',
+    optionId: 'o1', optionIds: ['o1', 'o2'], comment: '',
+  }, 1)).rejects.toMatchObject({ status: 400 });
+
+  // Queues multi-option vote on multi-select decision
+  const voteId = crypto.randomUUID();
+  const pendingVote = decisionBrowser(agent, {
+    id: voteId, decisionId: multiOpen.decisionId, action: 'vote',
+    optionId: 'o1', optionIds: ['o1', 'o2'], comment: 'advise A & B',
+  }, 1);
+  await Bun.sleep(50);
+  const queued = readdirSync(join(agent.dir, 'outbox')).find(f => f.endsWith(`-${voteId}.json`))!;
+  const intent = JSON.parse(readFileSync(join(agent.dir, 'outbox', queued), 'utf8'));
+  expect(intent.optionId).toBe('o1');
+  expect(intent.optionIds).toEqual(['o1', 'o2']);
+  rmSync(join(agent.dir, 'outbox', queued));
+  expect((await pendingVote).status).toBe('dropped');
+});

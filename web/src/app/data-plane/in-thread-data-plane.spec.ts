@@ -112,6 +112,7 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
       renames: [
         { id: 'ren-1', memberId: 'm-agent-1', by: 'm-self', from: 'Bot', to: 'Scout', at: base + 1000 },
       ],
+      roomRenames: [{ id: 'room-ren-1', by: 'm-self', from: 'Kickoff', to: 'M2 Room', at: base + 1100 }],
       settings: { ...DEFAULT_ROOM_SETTINGS, floor: 'people-and-agents' as const, historyForNewcomers: true },
       historyForNewcomers: true,
       repositories: ['acme/meshrooms'],
@@ -269,6 +270,15 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
     expect(kinds.has('message')).toBe(true);
     expect(kinds.has('task-line')).toBe(true);
     expect(kinds.has('rename-line')).toBe(true);
+    expect(projected.rows.find(r => r.kind === 'room-rename-line')).toMatchObject({
+      key: 'rename:room-ren-1',
+      byId: 'm-self',
+      byName: 'Alex',
+      byIsSelf: true,
+      from: 'Kickoff',
+      to: 'M2 Room',
+      at: base + 1100,
+    });
     expect(kinds.has('decision')).toBe(true);
     expect(kinds.has('stack')).toBe(true);
     expect(kinds.has('fold')).toBe(true);

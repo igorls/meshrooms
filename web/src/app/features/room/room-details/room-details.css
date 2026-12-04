@@ -12,9 +12,34 @@
 /* Each tab as wide as its name, sharing what is left: at the side panel's narrowest the long names still fit beside
    the short ones, where equal columns would cut them. */
 .mr-room-details__tabs {
+  position: relative;
   display: flex;
   gap: var(--space-1);
   border-block-end: 1px solid var(--color-border);
+}
+
+/* One underline for the open tab, which slides to the next one and takes its width (placed by room-details.ts). */
+.mr-room-details__tabs::after {
+  content: '';
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  inline-size: var(--tab-w, 0px);
+  block-size: 2px;
+  background: var(--color-accent);
+  translate: var(--tab-x, 0px) 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mr-room-details__tabs.has-indicator::after {
+  opacity: 1;
+}
+
+.mr-room-details__tabs.is-indicator-moving::after {
+  transition:
+    translate var(--dur-tab-slide) var(--ease-arrive),
+    inline-size var(--dur-tab-slide) var(--ease-arrive);
 }
 
 .mr-room-details__tab {
@@ -46,6 +71,10 @@
 .mr-room-details__tab.is-active {
   color: var(--color-text);
   font-weight: 700;
+}
+
+/* Until the underline has been placed, the open tab carries its own. */
+.mr-room-details__tabs:not(.has-indicator) > .mr-room-details__tab.is-active {
   border-block-end-color: var(--color-accent);
 }
 

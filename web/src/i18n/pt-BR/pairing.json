@@ -1,5 +1,7 @@
 {
   "phone": {
+    "dialogTitle": "Conectar seu celular",
+    "dialogLead": "Escaneie este código com a câmera do seu celular para entrar nas suas salas como você mesmo.",
     "notReady": "Este navegador ainda não está pronto.",
     "makingCode": "Gerando código…",
     "chooseRoom": "Escolha uma sala",
@@ -53,6 +55,8 @@
     "confirmRateLimited": "Muitas tentativas. Aguarde alguns minutos e confirme novamente.",
     "confirmNotAsked": "Seu celular ainda não pediu para entrar. Toque em “Conectar este celular” nele primeiro e confirme novamente.",
     "confirmNoneAccepted": "Nenhuma das suas salas aceitou o celular. Veja o motivo na lista.",
+    "memberDeviceLimit": "Você já atingiu o máximo de 4 dispositivos nesta sala. Abra Detalhes da sala → Você → Gerenciar seus dispositivos para remover um que não esteja usando e tente novamente.",
+    "roomDeviceLimit": "Esta sala atingiu o limite máximo de dispositivos. Peça ao anfitrião para remover um dispositivo sem uso e tente novamente.",
     "copyLinkError": "Não foi possível copiar automaticamente.",
     "typedCodeError": "Não foi possível gerar um código digitado: {reason}",
     "retryReason": "tente novamente",
@@ -66,7 +70,7 @@
   },
   "landing": {
     "invalidHeading": "Este código não pode ser usado",
-    "invalidBody": "Ele está incompleto ou foi alterado. Gere um novo no seu computador: abra uma sala, escolha <b>Convidar</b> e depois <b>Meu celular</b>.",
+    "invalidBody": "Ele está incompleto ou foi alterado. Gere um novo no seu computador: escolha <b>Conectar seu celular</b>.",
     "invalidAction": "Criar ou abrir uma sala",
     "consentHeading": "Conectar este celular às suas salas?",
     "consentRoomsSingle": "Este celular entrará em <b>1 sala</b> como {who}, a mesma pessoa, sem criar um novo membro.",
@@ -76,7 +80,7 @@
     "warnScan": "<b>Só continue se você acabou de abrir este link no seu próprio computador.</b> Se outra pessoa lhe enviou este link, feche a página.",
     "connectAction": "Conectar este celular",
     "expiredHeading": "O código expirou",
-    "expiredBody": "Códigos funcionam uma única vez e duram cinco minutos. Nada foi compartilhado. No computador, abra <b>Convidar</b> e depois <b>Meu celular</b> para gerar um novo código.",
+    "expiredBody": "Códigos funcionam uma única vez e duram cinco minutos. Nada foi compartilhado. No computador, escolha <b>Conectar seu celular</b> para gerar um novo código e escaneie novamente.",
     "doneConnectedHeading": "Celular conectado",
     "doneNotConnectedHeading": "Ainda não conectado",
     "doneConnectedBody": "Você entrou como você mesmo neste celular.",
@@ -109,7 +113,7 @@
   },
   "codeEntry": {
     "summary": "Conectar este celular com um código",
-    "lead": "No computador, abra <b>Convidar</b>, depois <b>Meu celular</b> e <b>Digitar um código</b>. Digite o código exibido.",
+    "lead": "No computador, escolha <b>Conectar seu celular</b> e depois <b>Digitar um código</b>. Digite o código exibido.",
     "label": "Código do seu computador",
     "placeholder": "XXXXX-XXXXX",
     "continue": "Continuar",

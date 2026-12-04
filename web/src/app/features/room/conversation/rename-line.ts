@@ -20,6 +20,11 @@ export class RenameLineRow {
   protected readonly description = computed(() => {
     const r = this.row();
     const copy = this.text().rows;
+    if (r.memberId === r.byId) {
+      return r.byIsSelf
+        ? this.copy.format(copy.renameSelfBySelf, { from: r.from, to: r.to })
+        : this.copy.format(copy.renameSelfByOther, { from: r.from, to: r.to });
+    }
     if (r.byIsSelf) {
       return this.copy.format(copy.renameBySelf, { from: r.from, to: r.to });
     }

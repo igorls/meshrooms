@@ -1130,7 +1130,7 @@ test('SEC-13: declining a request enforces a 5-minute cooldown; decline & block 
   } finally { lobby.close(); }
 });
 
-test('the host and an agent’s operator rename it by the rules of joining; nobody else, and not people', async () => {
+test('the host and an agent’s operator rename it by the rules of joining; nobody else, and only a person changes their own name', async () => {
   const lobby = new BrowserLobby(':memory:', { origin });
   try {
     const host = await client(lobby), room = crypto.randomUUID();
@@ -1156,9 +1156,9 @@ test('the host and an agent’s operator rename it by the rules of joining; nobo
     await expect(wren.send('rename', room, { memberId: codexId, name: 'Mine' })).rejects.toThrow('host or the agent’s operator');
     await expect(codex.send('rename', room, { memberId: codexId, name: 'Self' })).rejects.toThrow('host or the agent’s operator');
     expect(await named(codexId)).toBe('Scout One');
-    // A device outside the room cannot ask at all; people keep their names; unknown members are not found.
+    // A device outside the room cannot ask at all; the host cannot rename another person; unknown members are not found.
     await expect((await client(lobby)).send('rename', room, { memberId: codexId, name: 'Out' })).rejects.toThrow('Join this room first');
-    await expect(host.send('rename', room, { memberId: samId, name: 'Samuel' })).rejects.toThrow('Only agents');
+    await expect(host.send('rename', room, { memberId: samId, name: 'Samuel' })).rejects.toThrow('Only that person can change their name');
     await expect(host.send('rename', room, { memberId: crypto.randomUUID(), name: 'Ghost' })).rejects.toThrow('not in this room');
     await expect(host.send('rename', room, { name: 'No member' })).rejects.toThrow('not in this room');
   } finally { lobby.close(); }
@@ -1461,4 +1461,156 @@ test('PB-09: 25-member room supports waiting-room bursts, 25+ admitted members/d
     const overflowReq = (await host.status(room)).requests!.find(r => r.name === 'Overflow')!;
     await expect(host.send('decide', room, { requestId: overflowReq.id, admit: true })).rejects.toThrow('device limit');
   } finally { lobby.close(); }
+});
+
+test('the host can rename the room via settings, normalized, persisted, and kept out of audit plaintext', async () => {
+  const dir = testDirectory('room-title-settings'), path = join(dir.path, 'state.sqlite');
+  let now = 2_000_000;
+  const clock = () => now;
+  const lobby = new BrowserLobby(path, { origin, now: clock });
+  const room = crypto.randomUUID();
+  let host!: Awaited<ReturnType<typeof client>>;
+  let sam!: Awaited<ReturnType<typeof client>>;
+  try {
+    host = await client(lobby, clock);
+    await host.send('create', room, { title: 'Initial Room', name: 'Alex', label: 'Desktop' });
+    sam = await admitPerson(lobby, host, room, 'Sam', clock);
+
+    // Non-host cannot rename the room.
+    await expect(sam.send('settings', room, { title: 'Hijacked' })).rejects.toThrow('Only the host');
+    expect((await host.status(room)).title).toBe('Initial Room');
+
+    // Invalid titles (blank, whitespace/control-only, > 80 chars, non-string) are rejected with 400.
+    for (const bad of ['', '   ', '\u202e\u200b', 'x'.repeat(81), 42, null]) {
+      await expect(host.send('settings', room, { title: bad })).rejects.toThrow('Enter a valid name.');
+    }
+    expect((await host.status(room)).title).toBe('Initial Room');
+
+    // Host renames the room alone (normalized via cleanDisplayName) and up to 80 chars.
+    now += 1_000;
+    await host.send('settings', room, { title: '  Sprint\u200b   Plan  ' });
+    expect((await host.status(room)).title).toBe('Sprint Plan');
+    expect((await sam.status(room)).title).toBe('Sprint Plan');
+    expect(lobby.publicRoom(room)).toMatchObject({ roomId: room, title: 'Sprint Plan' });
+
+    // Everyone's conversation says who renamed it, from what to what, and when; the same name again says nothing.
+    const hostId = (await host.status(room)).memberId!;
+    expect((await sam.status(room)).roomRenames).toEqual([
+      { id: expect.any(String), at: now, by: hostId, from: 'Initial Room', to: 'Sprint Plan' },
+    ]);
+    await host.send('settings', room, { title: 'Sprint Plan' });
+    expect((await sam.status(room)).roomRenames).toHaveLength(1);
+
+    // Title-only change does not write plaintext title or spurious settings.update into the audit log.
+    const auditAfterTitleOnly = await host.send('audit-list', room, {}) as { entries: { action: string; meta: Record<string, unknown> }[] };
+    expect(auditAfterTitleOnly.entries.map(e => e.action)).toEqual(['room.create', 'member.admit']);
+
+    // Host can combine title with other settings; audit log records non-plaintext settings without title.
+    now += 1_000;
+    const maxTitle = 'T'.repeat(80);
+    await host.send('settings', room, { title: maxTitle, floor: 'open' });
+    expect((await host.status(room)).title).toBe(maxTitle);
+    expect((await host.status(room)).settings!.floor).toBe('open');
+    expect(lobby.publicRoom(room).title).toBe(maxTitle);
+    expect((await host.status(room)).roomRenames!.map(r => [r.from, r.to])).toEqual([['Initial Room', 'Sprint Plan'], ['Sprint Plan', maxTitle]]);
+
+    const auditAfterCombined = await host.send('audit-list', room, {}) as { entries: { action: string; meta: Record<string, unknown> }[] };
+    const settingsAudit = auditAfterCombined.entries.find(e => e.action === 'settings.update');
+    expect(settingsAudit).toBeDefined();
+    expect(settingsAudit!.meta.floor).toBe('open');
+    expect('title' in settingsAudit!.meta).toBe(false);
+    expect(JSON.stringify(auditAfterCombined.entries)).not.toContain(maxTitle);
+  } finally { lobby.close(); }
+
+  // Persisted across lobby restart in both status and publicRoom.
+  const again = new BrowserLobby(path, { origin, now: clock });
+  try {
+    expect(again.publicRoom(room).title).toBe('T'.repeat(80));
+    const status = await again.execute(await host.signed('status', room, { session: host.session })) as RoomStatus;
+    expect(status.title).toBe('T'.repeat(80));
+    expect(status.settings!.floor).toBe('open');
+  } finally { again.close(); dir.cleanup(); }
+});
+
+test('people can rename themselves from any of their own devices, with join-rule checks and notices', async () => {
+  const dir = testDirectory('person-self-rename'), path = join(dir.path, 'state.sqlite');
+  let now = 3_000_000;
+  const clock = () => now;
+  const lobby = new BrowserLobby(path, { origin, now: clock });
+  const room = crypto.randomUUID();
+  let host!: Awaited<ReturnType<typeof client>>;
+  let morel!: Awaited<ReturnType<typeof client>>;
+  let morelId = '', hostId = '';
+  try {
+    host = await client(lobby, clock);
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    await host.send('settings', room, { guestAgentApproval: false });
+    morel = await admitPerson(lobby, host, room, 'Morel', clock);
+    const companion = await client(lobby, clock);
+    await companion.send('request', room, { name: 'Morel', label: 'Phone', kind: 'companion' });
+    const code = (await companion.status(room)).request!.code!;
+    await morel.send('link', room, { code });
+    const bot = await client(lobby, clock);
+    await bot.send('agent-redeem', room, { token: ((await host.send('agent-invite', room, { name: 'Helper' })) as { token: string }).token, label: 'Node' });
+
+    const before = await host.status(room);
+    hostId = before.members!.find(m => m.name === 'Alex')!.id;
+    morelId = before.members!.find(m => m.name === 'Morel')!.id;
+
+    // Host, another person, and agents cannot rename another person.
+    await expect(host.send('rename', room, { memberId: morelId, name: 'Ana' })).rejects.toThrow('Only that person can change their name');
+    await expect(morel.send('rename', room, { memberId: hostId, name: 'Other' })).rejects.toThrow('Only that person can change their name');
+    await expect(bot.send('rename', room, { memberId: morelId, name: 'Ana' })).rejects.toThrow('Only that person can change their name');
+
+    // Reserved, empty, over-80, duplicate, and confusable names are rejected.
+    for (const reserved of ['you', 'você', '\u0443\u043eu', 'Former member', 'Ex-membro', 'agents', 'Agents']) {
+      await expect(morel.send('rename', room, { memberId: morelId, name: reserved })).rejects.toThrow('reserved');
+    }
+    for (const invalid of ['', '   ', '\u200b\u202e', 'x'.repeat(81), 123]) {
+      await expect(morel.send('rename', room, { memberId: morelId, name: invalid })).rejects.toThrow('Enter a valid name');
+    }
+    for (const taken of ['alex', ' ALEX ', 'Ａｌｅｘ', '\u0410lex', 'helper']) {
+      await expect(morel.send('rename', room, { memberId: morelId, name: taken })).rejects.toThrow('already uses that name');
+    }
+    await expect(morel.send('rename', room, { memberId: morelId, name: 'Morel' })).rejects.toThrow('That is already your name');
+    expect((await host.status(room)).renames).toBeUndefined();
+
+    // Person renames themselves from their primary device (case/spacing cleanup + notice emitted).
+    now += 1_000;
+    await morel.send('rename', room, { memberId: morelId, name: '  Ana   Maria ' });
+    let status = await host.status(room);
+    expect(status.members!.find(m => m.id === morelId)!.name).toBe('Ana Maria');
+    expect(status.renames).toEqual([
+      { id: expect.stringMatching(/^[a-f0-9-]{36}$/), at: now, memberId: morelId, by: morelId, from: 'Morel', to: 'Ana Maria' },
+    ]);
+
+    // Case-only tweak of one's own name succeeds (does not collide with self) from a linked companion device!
+    now += 1_000;
+    await companion.send('rename', room, { memberId: morelId, name: 'ANA MARIA' });
+    status = await morel.status(room);
+    expect(status.members!.find(m => m.id === morelId)!.name).toBe('ANA MARIA');
+    expect(status.renames).toHaveLength(2);
+
+    // Host can also rename themselves up to 80 chars, and old name ('Morel') is free for others.
+    now += 1_000;
+    await host.send('rename', room, { memberId: hostId, name: 'H'.repeat(80) });
+    expect((await host.status(room)).members!.find(m => m.id === hostId)!.name).toBe('H'.repeat(80));
+    await host.send('rename', room, { memberId: hostId, name: 'Morel' });
+    expect((await host.status(room)).members!.find(m => m.id === hostId)!.name).toBe('Morel');
+
+    // Audit log carries zero plaintext member names.
+    const audit = await host.send('audit-list', room, {}) as { entries: unknown[] };
+    const serializedAudit = JSON.stringify(audit.entries);
+    expect(serializedAudit).not.toContain('Morel');
+    expect(serializedAudit).not.toContain('Ana Maria');
+  } finally { lobby.close(); }
+
+  // Persisted across restart.
+  const again = new BrowserLobby(path, { origin, now: clock });
+  try {
+    const status = await again.execute(await host.signed('status', room, { session: host.session })) as RoomStatus;
+    expect(status.members!.find(m => m.id === hostId)!.name).toBe('Morel');
+    expect(status.members!.find(m => m.id === morelId)!.name).toBe('ANA MARIA');
+    expect(status.renames).toHaveLength(4);
+  } finally { again.close(); dir.cleanup(); }
 });

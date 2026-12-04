@@ -1,6 +1,7 @@
 import { Component, computed, inject } from '@angular/core';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
+import { PwaService } from '../../platform/pwa.service';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
@@ -45,6 +46,7 @@ export class SettingsDialog {
   private readonly copy = inject(Copy);
   private readonly rooms = inject(RoomsStore);
   protected readonly prefs = inject(PrefsStore);
+  protected readonly pwa = inject(PwaService);
 
   protected readonly common = this.copy.select('common');
   protected readonly text = this.copy.select('home');
@@ -52,6 +54,12 @@ export class SettingsDialog {
   /** The room service offers signing in with the BentoKit Account (the hosted site only). */
   protected readonly accountSignIn = computed(
     () => !this.isLocal && this.rooms.health()?.accountSignIn === true && Boolean(this.plane.account)
+  );
+  protected readonly showInstallApp = computed(
+    () =>
+      !this.isLocal &&
+      !this.pwa.isStandalone() &&
+      (this.pwa.canPromptInstall() || this.pwa.isIosInstallHint())
   );
 
   constructor() {
@@ -65,6 +73,10 @@ export class SettingsDialog {
 
   protected openDesktopApp(): void {
     this.ref.close('desktop-app');
+  }
+
+  protected installApp(): void {
+    void this.pwa.promptInstall();
   }
 
   protected close(): void {

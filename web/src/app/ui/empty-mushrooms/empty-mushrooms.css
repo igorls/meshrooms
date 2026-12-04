@@ -1,0 +1,115 @@
+:host {
+  --mr-empty-mushrooms-size: 88px;
+  --mr-empty-mushrooms-cycle: 6s;
+
+  display: block;
+  inline-size: var(--mr-empty-mushrooms-size);
+  block-size: var(--mr-empty-mushrooms-size);
+  flex-shrink: 0;
+  /* The drawing sits inside the logo's square artboard: pull its left edge in line with the text below and drop the empty band under the stems. */
+  margin-inline-start: calc(var(--mr-empty-mushrooms-size) * -0.08);
+  margin-block-end: calc(var(--mr-empty-mushrooms-size) * -0.12);
+}
+
+.mr-empty-mushrooms__art {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+}
+
+/* Logo order, back to front: top (red), left (yellow), right (teal), front (blue). The hops run left to right. */
+.mr-empty-mushrooms--top {
+  --tint: var(--color-room-cap-4);
+  --delay: 0.45s;
+}
+
+.mr-empty-mushrooms--left {
+  --tint: var(--color-room-cap-3);
+  --delay: 0s;
+}
+
+.mr-empty-mushrooms--right {
+  --tint: var(--color-room-cap-1);
+  --delay: 0.9s;
+}
+
+.mr-empty-mushrooms--front {
+  --tint: var(--color-room-cap-5);
+  --delay: 1.35s;
+}
+
+.mr-empty-mushrooms__line {
+  fill: var(--tint);
+  fill-opacity: 0;
+  stroke: var(--color-text-muted);
+  stroke-opacity: 0.7;
+  stroke-width: 2;
+  stroke-dasharray: 3.4 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation:
+    mr-empty-mushrooms-march 7s linear infinite,
+    mr-empty-mushrooms-tint var(--mr-empty-mushrooms-cycle) ease-in-out var(--delay) infinite;
+}
+
+.mr-empty-mushrooms__hop {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: mr-empty-mushrooms-hop var(--mr-empty-mushrooms-cycle) cubic-bezier(0.3, 0.7, 0.4, 1) var(--delay) infinite;
+}
+
+@keyframes mr-empty-mushrooms-march {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+/* Crouch, hop, squash on landing, settle; then rest for the rest of the cycle. */
+@keyframes mr-empty-mushrooms-hop {
+  0%,
+  26%,
+  100% {
+    transform: none;
+  }
+
+  4% {
+    transform: scale(1.07, 0.9);
+  }
+
+  11% {
+    transform: translateY(-14px) scale(0.95, 1.06);
+  }
+
+  18% {
+    transform: scale(1.08, 0.9);
+  }
+
+  23% {
+    transform: scale(0.98, 1.02);
+  }
+}
+
+@keyframes mr-empty-mushrooms-tint {
+  0%,
+  40%,
+  100% {
+    stroke: var(--color-text-muted);
+    stroke-opacity: 0.7;
+    fill-opacity: 0;
+  }
+
+  10%,
+  22% {
+    stroke: var(--tint);
+    stroke-opacity: 1;
+    fill-opacity: 0.16;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-empty-mushrooms__line,
+  .mr-empty-mushrooms__hop {
+    animation: none;
+  }
+}

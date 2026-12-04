@@ -74,6 +74,10 @@
         </button>
       }
     </div>
+    <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+    <label mrCheckboxRow [(checked)]="multiSelect">
+      <span title>{{ text().decisionForm.multiSelect }}</span>
+    </label>
   } @else {
     <p class="mr-decision-form__note mr-muted">{{ text().decisionForm.planReviewNote }}</p>
   }

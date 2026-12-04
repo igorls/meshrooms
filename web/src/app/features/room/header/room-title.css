@@ -1,0 +1,190 @@
+:host {
+  display: block;
+  min-inline-size: 0;
+}
+
+/* The header sets the size; the heading only carries it. */
+.mr-room-title__heading {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  overflow-wrap: break-word;
+}
+
+/* The room's name is a button: it gives its padding back to the left edge, so the name still lines up with the
+   subtitle under it, and shows itself as a button only on hover, focus, or while its options are open. */
+.mr-room-title__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: calc(100% + var(--space-2) * 2);
+  margin-inline: calc(var(--space-2) * -1);
+  padding-block: 0;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-room-title__text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.mr-room-title__chevron {
+  flex-shrink: 0;
+  color: var(--color-text-subtle);
+  transition: rotate var(--dur-base) var(--ease-out);
+}
+
+.mr-room-title__btn:hover,
+.mr-room-title__btn.is-open {
+  background: var(--color-surface-soft);
+}
+
+.mr-room-title__btn:hover .mr-room-title__chevron,
+.mr-room-title__btn.is-open .mr-room-title__chevron {
+  color: var(--color-text);
+}
+
+.mr-room-title__btn.is-open .mr-room-title__chevron {
+  rotate: 180deg;
+}
+
+/* The panel: the name (and, for the host, renaming it) on top, then the parts of Room details about the room. */
+.mr-room-title__panel {
+  display: grid;
+  inline-size: min(320px, calc(100vw - var(--space-6)));
+  padding: var(--space-2);
+}
+
+.mr-room-title__name {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-block-end: 1px solid var(--color-border);
+  margin-block-end: var(--space-2);
+}
+
+.mr-room-title__form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-room-title__label {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-room-title__current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.mr-room-title__current-name {
+  min-inline-size: 0;
+  font-size: var(--text-ui);
+  overflow-wrap: anywhere;
+}
+
+.mr-room-title__rename {
+  flex-shrink: 0;
+}
+
+.mr-room-title__input {
+  inline-size: 100%;
+}
+
+.mr-room-title__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+}
+
+.mr-room-title__error {
+  margin: 0;
+  color: var(--color-error-text);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-room-title__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-start: var(--space-1);
+}
+
+.mr-room-title__links {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Drawn like a menu's items. */
+.mr-room-title__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-ui);
+  text-align: start;
+  cursor: pointer;
+  outline-offset: -2px;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-room-title__link:hover {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-room-title__link svg {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.mr-room-title__link:hover svg {
+  color: inherit;
+}
+
+@media (pointer: coarse) {
+  .mr-room-title__btn::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: 0;
+  }
+
+  .mr-room-title__link {
+    min-block-size: var(--target-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-title__btn,
+  .mr-room-title__chevron,
+  .mr-room-title__link {
+    transition: none;
+  }
+}

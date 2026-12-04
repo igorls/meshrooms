@@ -103,6 +103,18 @@ export const DOMAIN_ERROR_CODES = [
   'control-enrol-invalid-answer',
   'control-enrol-unbound-key',
   'control-enrol-bad-secret',
+
+  // Operator-only private requests (`operator-requests.ts`, `peers.ts`)
+  'operator-request-not-joined',
+  'operator-request-not-agent',
+  'operator-request-no-operator',
+  'operator-request-limit',
+  'operator-request-not-found',
+  'operator-request-not-human',
+  'operator-request-expired',
+  'operator-request-settled',
+  'operator-request-invalid-option',
+  'operator-request-invalid',
 ] as const;
 
 export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];

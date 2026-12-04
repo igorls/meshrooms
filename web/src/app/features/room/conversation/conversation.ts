@@ -115,9 +115,11 @@ export class Conversation {
     })
   );
 
+  /** Opens the find bar with the caret in the field; if it is already open, moves focus back to the field. */
   openFind(): void {
+    const wasOpen = this.findOpen();
     this.findOpen.set(true);
-    this.findFocusTick.update(n => n + 1);
+    if (wasOpen) this.findFocusTick.update(n => n + 1);
   }
 
   closeFind(): void {

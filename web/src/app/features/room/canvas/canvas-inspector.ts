@@ -9,11 +9,12 @@ import {
 import { Copy } from '../../../platform/i18n/copy';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-canvas-inspector',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Button, Icon],
+  imports: [Button, Icon, Tooltip],
   templateUrl: './canvas-inspector.html',
   styleUrl: './canvas-inspector.css',
 })

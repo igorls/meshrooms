@@ -17,9 +17,7 @@
   @for (room of groups(); track room.id) {
     <section class="mr-inbox__room" [attr.aria-labelledby]="'mr-inbox-room-' + room.id">
       <header class="mr-inbox__room-head">
-        <span class="mr-inbox__mono mr-room-tone" [attr.data-tone]="room.tone" aria-hidden="true">{{
-          room.mono
-        }}</span>
+        <mr-room-glyph class="mr-inbox__mono" [tone]="room.tone" />
         <h3 class="mr-inbox__room-title" [id]="'mr-inbox-room-' + room.id" dir="auto">
           {{ room.title }}
         </h3>

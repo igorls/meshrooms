@@ -307,6 +307,28 @@ describe('RoomPage & RoomHeader', () => {
     expect(openCalls).toBeGreaterThanOrEqual(2);
     expect(roomStore.network()).toBeNull();
     expect(el.querySelector('mr-banner-stack section.mr-notice--recovery')).toBeNull();
+
+    // Another tab of the browser takes the room: a write here is fenced off and the peers drop. One banner says so
+    // and offers the way back; the fenced error and the reconnect banner would only repeat it.
+    roomStore.setError({ code: 'storage-fenced', message: 'fenced' });
+    roomStore.applyEvents([{ t: 'network', roomId: ROOM_ID, problem: 'Peer connection interrupted.' }]);
+    await fixture.whenStable();
+
+    const banners = el.querySelectorAll<HTMLElement>('mr-banner-stack .mr-banner-stack__banner');
+    expect(banners.length).toBe(1);
+    expect(banners[0].textContent).toContain('This room is open in another tab. Reload to use it here.');
+    expect(banners[0].querySelector('button')?.textContent?.trim()).toBe('Reload');
+    expect(el.querySelector('mr-banner-stack')?.classList).toContain('is-flush');
+
+    // Nothing sent from this tab would arrive, and an invitation to connect an agent here would lead nowhere.
+    expect(el.querySelector('mr-agent-cta section')).toBeNull();
+    const field = await vi.waitFor(() => {
+      const found = el.querySelector<HTMLTextAreaElement>('mr-composer textarea');
+      if (!found) throw new Error('composer not loaded');
+      return found;
+    });
+    expect(field.readOnly).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>('mr-composer button[type="submit"]')?.disabled).toBe(true);
   });
 
   it('offers Documents in the header only where the data plane runs them, and opens the panel', async () => {
@@ -437,7 +459,14 @@ describe('RoomPage & RoomHeader', () => {
         });
         await fixture.whenStable();
       };
-      const desktopButton = () => (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.mr-room-header__desktop');
+      /** The desktop app's entry, in the header's "…" menu (opened first when it is closed; the menu renders in an overlay). */
+      const desktopButton = async () => {
+        if (!document.querySelector('.mr-room-actions-menu__panel')) {
+          (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.mr-room-actions-menu__trigger')!.click();
+          await fixture.whenStable();
+        }
+        return document.querySelector<HTMLElement>('[data-desktop-app-entry]');
+      };
       return { fixture, roomStore, status, desktopButton };
     }
     const device = (id: string, label: string, memberId = 'm-1') => ({ id, memberId, label, publicKey: 'k', admittedAt: 1 }) as BrowserDevice;
@@ -449,15 +478,15 @@ describe('RoomPage & RoomHeader', () => {
       const { fixture, status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
       // Another person's app in the room is not this person's.
       await status(1, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2')]);
-      expect(desktopButton()?.tagName).toBe('BUTTON');
-      expect(desktopButton()?.textContent?.trim()).toBe('Add to desktop app');
+      expect((await desktopButton())?.tagName).toBe('BUTTON');
+      expect((await desktopButton())?.textContent?.trim()).toBe('Add to desktop app');
 
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_764_460_800_000);
-      desktopButton()!.click();
+      (await desktopButton())!.click();
       // The link goes out once the add's keys are made (WebCrypto, outside the fake clock); the first try 4 s later.
       await vi.waitFor(() => expect(opened.length).toBe(1));
-      expect(desktopButton()?.textContent?.trim()).toBe('Adding to desktop app…');
+      expect((await desktopButton())?.textContent?.trim()).toBe('Adding to desktop app…');
       await vi.advanceTimersByTimeAsync(4_500);
       await fixture.whenStable();
       const at = '1764460800000';
@@ -467,8 +496,8 @@ describe('RoomPage & RoomHeader', () => {
 
       // The app's device arrives in the room as this person's: the header opens the room there instead.
       await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')]);
-      expect(desktopButton()?.tagName).toBe('A');
-      expect(desktopButton()?.getAttribute('href')).toContain('//join?origin=');
+      expect((await desktopButton())?.tagName).toBe('A');
+      expect((await desktopButton())?.getAttribute('href')).toContain('//join?origin=');
     });
 
     /** The desktop app's dialog, as DialogService puts it on the page; closed again by its own button. */
@@ -495,7 +524,7 @@ describe('RoomPage & RoomHeader', () => {
       const command = vi.fn(async () => ({}));
       const { status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
       await status(1, [device(SELF, 'Browser')]);
-      desktopButton()!.click();
+      (await desktopButton())!.click();
       const dialog = await desktopDialog();
       expect(dialog.textContent).toContain('Pair it once more to turn that on');
       expect(dialog.textContent).toContain('Pair this browser');
@@ -505,12 +534,12 @@ describe('RoomPage & RoomHeader', () => {
       dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
     });
 
-    it('offers the desktop app from the header to a browser that never paired', async () => {
+    it('offers the desktop app from the header’s menu to a browser that never paired', async () => {
       vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
       const { status, desktopButton } = await openRoom(vi.fn(async () => ({})) as unknown as DataPlane['command']);
       await status(1, [device(SELF, 'Browser')]);
-      expect(desktopButton()?.textContent).toContain('Desktop app');
-      desktopButton()!.click();
+      expect((await desktopButton())?.textContent).toContain('Desktop app');
+      (await desktopButton())!.click();
       const dialog = await desktopDialog();
       expect(dialog.querySelector('#mr-desktop-app-title')?.textContent).toContain('Use Meshrooms on this computer');
       dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();

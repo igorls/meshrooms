@@ -787,6 +787,11 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
   try {
     if (action === 'open') {
       const mode: DecisionMode = input.mode === 'plan-review' ? 'plan-review' : 'choice';
+      if (input.multiSelect !== undefined && typeof input.multiSelect !== 'boolean') {
+        throw new Error('Choose whether multiple options may be selected.');
+      }
+      const multiSelect = input.multiSelect === true;
+      if (multiSelect && mode === 'plan-review') throw new Error('Plan reviews only allow one choice.');
       const options = Array.isArray(input.options) && input.options.every(o => typeof o === 'string') ? input.options as string[] : [];
       let askAgents: boolean | string[] = false;
       if (typeof input.askAgents === 'boolean') askAgents = input.askAgents;
@@ -800,18 +805,24 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
       const decisionId = randomUUID(), context = (input.context as string | undefined) ?? '';
       const topicTag = input.topicTag === undefined || input.topicTag === null ? undefined : input.topicTag;
       if (topicTag !== undefined && !isValidTopicTag(topicTag)) throw new Error('Invalid topic tag.');
-      openDecision({ ...author, decisionId, question: input.question, context, mode, options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) });
-      intent = { type: 'decision', id, decisionId, action, question: input.question, context, mode, options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) };
+      openDecision({ ...author, decisionId, question: input.question, context, mode, ...(multiSelect ? { multiSelect: true } : {}), options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) });
+      intent = { type: 'decision', id, decisionId, action, question: input.question, context, mode, ...(multiSelect ? { multiSelect: true } : {}), options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) };
     } else {
       if (typeof input.decisionId !== 'string' || !UUID.test(input.decisionId)) throw new Error('Use a decision from this room.');
       const current = pickDecision(agent.decisions(), input.decisionId, memberId);
       if (!current) throw Object.assign(new Error('That decision is not in this room.'), { status: 404 });
       if (action === 'vote') {
-        const optionId = input.optionId === null ? null : typeof input.optionId === 'string' ? input.optionId : undefined;
+        let choice: string | string[] | null | undefined;
+        if (input.optionIds !== undefined) {
+          if (!Array.isArray(input.optionIds) || !input.optionIds.every(o => typeof o === 'string')) throw new Error('Choose valid options.');
+          choice = [...new Set(input.optionIds)];
+        } else if (input.optionId === null || typeof input.optionId === 'string') {
+          choice = input.optionId;
+        }
         const comment = typeof input.comment === 'string' ? input.comment : '';
-        if (optionId === undefined) throw new Error('Choose an option.');
-        castVote(author, current, optionId, comment);
-        intent = { type: 'decision', id, decisionId: current.id, action, optionId, comment };
+        if (choice === undefined) throw new Error('Choose an option.');
+        const body = castVote(author, current, choice, comment);
+        intent = { type: 'decision', id, decisionId: current.id, action, optionId: body.optionId, ...(body.optionIds ? { optionIds: [...body.optionIds] } : {}), comment };
       } else if (action === 'option' && typeof input.label === 'string') {
         reviseDecision(author, current, { addOption: input.label });
         intent = { type: 'decision', id, decisionId: current.id, action, label: input.label };

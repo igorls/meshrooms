@@ -129,29 +129,19 @@
 }
 
 .mr-recent-rooms__mono {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  inline-size: 40px;
-  block-size: 40px;
-  border-radius: var(--radius-avatar-md);
-  background: var(--mono-bg, var(--color-rail-active));
-  color: var(--mono-fg, var(--color-rail-text));
-  font-size: var(--text-label);
-  font-weight: 800;
-  letter-spacing: 0.02em;
+  --glyph-size: 40px;
+  --glyph-radius: var(--radius-avatar-md);
+  transform-origin: 50% 85%;
   transition:
     rotate var(--dur-bump) var(--ease-arrive),
-    scale var(--dur-bump) var(--ease-arrive),
-    box-shadow var(--dur-base) var(--ease-out);
+    scale var(--dur-bump) var(--ease-arrive);
 }
 
 .mr-recent-rooms__link:hover .mr-recent-rooms__mono,
 .mr-recent-rooms__link.is-lit .mr-recent-rooms__mono,
 .mr-recent-rooms__link:focus-visible .mr-recent-rooms__mono {
-  rotate: -5deg;
-  scale: 1.07;
-  box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--color-rail) 70%, transparent);
+  rotate: -6deg;
+  scale: 1.1;
 }
 
 .mr-recent-rooms__link.needs-you .mr-recent-rooms__mono {
@@ -250,9 +240,5 @@
 @media (forced-colors: active) {
   .mr-recent-rooms__link {
     background-image: none;
-  }
-
-  .mr-recent-rooms__mono {
-    border: 1px solid CanvasText;
   }
 }

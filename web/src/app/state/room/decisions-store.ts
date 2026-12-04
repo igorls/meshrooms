@@ -56,7 +56,7 @@ export class DecisionsStore {
     return this.plane.session(this.roomId, { kind: 'reviseDecision', decision, change });
   }
 
-  vote(decision: Decision, optionId: string | null, comment?: string): Promise<void> {
+  vote(decision: Decision, optionId: string | readonly string[] | null, comment?: string): Promise<void> {
     return this.plane.session(this.roomId, { kind: 'vote', decision, optionId, comment });
   }
 }

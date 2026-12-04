@@ -6,17 +6,19 @@ import {
   computed,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   viewChild,
 } from '@angular/core';
-import { MAX_OPTIONS, isSteward, type Decision, type Vote } from '@domain/browser/decisions';
+import { MAX_OPTIONS, isSteward, voteOptionIds, type Decision, type Vote } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import { parseMarkdown } from '@domain/markdown';
 import type { Participant } from '@domain/room';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
 import { Disclosure } from '../../../ui/disclosure/disclosure';
+import { Check } from '../../../ui/check/check';
 import { Markdown } from '../../../ui/markdown/markdown';
 import { DecisionShare } from './decision-share';
 import {
@@ -29,6 +31,7 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export interface DecisionVoteEvent {
   readonly optionId: string | null;
+  readonly optionIds?: readonly string[];
   readonly comment: string;
 }
 
@@ -38,6 +41,7 @@ interface OptionView {
   readonly count: number;
   readonly share: number;
   readonly chosen: boolean;
+  readonly selected: boolean;
   readonly winner: boolean;
   readonly tooltip: string;
   readonly voters: readonly {
@@ -64,7 +68,7 @@ interface ReasonView {
 
 @Component({
   selector: 'article[mrDecisionCard]',
-  imports: [Avatar, Button, DecisionShare, Disclosure, Markdown, Tooltip],
+  imports: [Avatar, Button, Check, DecisionShare, Disclosure, Markdown, Tooltip],
   templateUrl: './decision-card.html',
   styleUrl: './decision-card.css',
   host: {
@@ -161,6 +165,32 @@ export class DecisionCard {
     return viewer ? this.decision().votes.find(v => v.memberId === viewer) : undefined;
   });
 
+  protected readonly isMultiSelect = computed(() => this.decision().multiSelect === true);
+
+  protected readonly mineOptionIds = computed<readonly string[]>(() => {
+    const v = this.mine();
+    return v ? voteOptionIds(v) : [];
+  });
+
+  private readonly mineVoteSignature = computed(
+    () => `${this.decision().key}:${this.mineOptionIds().join(',')}`
+  );
+
+  protected readonly selectedIds = linkedSignal<string, readonly string[]>({
+    source: this.mineVoteSignature,
+    computation: () => [...this.mineOptionIds()],
+  });
+
+  protected readonly canCastMultiVote = computed(() => {
+    const sel = this.selectedIds();
+    const mine = this.mineOptionIds();
+    return sel.length > 0 && (sel.length !== mine.length || sel.some((id, i) => id !== mine[i]));
+  });
+
+  protected readonly canClearMultiVote = computed(
+    () => this.mineOptionIds().length > 0 || this.selectedIds().length > 0
+  );
+
   protected readonly viewerIsAgent = computed(() => {
     const viewer = this.viewerId();
     return this.members().some(m => m.id === viewer && m.role === 'agent');
@@ -187,17 +217,20 @@ export class DecisionCard {
   protected readonly options = computed<readonly OptionView[]>(() => {
     const d = this.decision();
     const dec = this.t().decisions;
-    const peopleVotes = d.votes.filter(v => v.counts && v.optionId);
+    const peopleVotes = d.votes.filter(v => v.counts && voteOptionIds(v).length > 0);
     const most = Math.max(1, ...d.options.map(o => d.tally.tally[o.id] ?? 0));
     const winners = d.state === 'closed' && d.verified ? d.tally.optionIds : [];
-    const mineOptionId = this.mine()?.optionId ?? null;
+    const mineIds = this.mineOptionIds();
+    const isMulti = this.isMultiSelect();
+    const selectedSet = new Set(isMulti && this.isOpen() ? this.selectedIds() : mineIds);
     const isAgent = this.viewerIsAgent();
 
     return d.options.map(option => {
       const count = d.tally.tally[option.id] ?? 0;
-      const chosen = mineOptionId === option.id;
+      const chosen = mineIds.includes(option.id);
+      const selected = selectedSet.has(option.id);
       const voters = peopleVotes
-        .filter(v => v.optionId === option.id)
+        .filter(v => voteOptionIds(v).includes(option.id))
         .map(v => {
           const voterName = this.nameOf(v.memberId);
           return {
@@ -212,10 +245,11 @@ export class DecisionCard {
         count,
         share: count / most,
         chosen,
+        selected,
         winner: winners.includes(option.id),
         tooltip: isAgent
           ? dec.voteAgentTooltip
-          : chosen
+          : selected
             ? dec.voteChosenTooltip
             : dec.voteOptionTooltip,
         voters,
@@ -226,11 +260,11 @@ export class DecisionCard {
   protected readonly adviceList = computed<readonly AdviceView[]>(() => {
     const d = this.decision();
     return d.votes
-      .filter(v => !v.counts && v.optionId)
+      .filter(v => !v.counts && voteOptionIds(v).length > 0)
       .map(v => ({
         memberId: v.memberId,
         name: this.nameOf(v.memberId),
-        optionLabel: this.optionLabel(v.optionId),
+        optionLabel: voteOptionIds(v).map(id => this.optionLabel(id)).join(', '),
         comment: v.comment,
         avatar: this.avatarOf(v.memberId),
       }));
@@ -239,11 +273,11 @@ export class DecisionCard {
   protected readonly reasonsList = computed<readonly ReasonView[]>(() => {
     const d = this.decision();
     return d.votes
-      .filter(v => v.counts && v.optionId && v.comment)
+      .filter(v => v.counts && voteOptionIds(v).length > 0 && v.comment)
       .map(v => ({
         memberId: v.memberId,
         name: this.nameOf(v.memberId),
-        optionLabel: this.optionLabel(v.optionId),
+        optionLabel: voteOptionIds(v).map(id => this.optionLabel(id)).join(', '),
         comment: v.comment,
       }));
   });
@@ -270,10 +304,37 @@ export class DecisionCard {
 
   protected castVote(option: OptionView): void {
     if (!this.isOpen() || this.busy() || !this.viewerId()) return;
+    if (!this.isMultiSelect()) {
+      this.voted.emit({
+        optionId: option.chosen ? null : option.id,
+        comment: this.commentDraft(),
+      });
+      return;
+    }
+    this.selectedIds.update(curr => {
+      const next = new Set(curr);
+      if (next.has(option.id)) next.delete(option.id);
+      else next.add(option.id);
+      return this.decision().options.map(o => o.id).filter(id => next.has(id));
+    });
+  }
+
+  protected castMultiVote(): void {
+    if (!this.isOpen() || this.busy() || !this.viewerId() || !this.canCastMultiVote()) return;
+    const ids = this.selectedIds();
     this.voted.emit({
-      optionId: option.chosen ? null : option.id,
+      optionId: ids[0] ?? null,
+      optionIds: ids,
       comment: this.commentDraft(),
     });
+  }
+
+  protected clearMultiVote(): void {
+    if (!this.isOpen() || this.busy() || !this.viewerId()) return;
+    if (this.mineOptionIds().length > 0) {
+      this.voted.emit({ optionId: null, optionIds: [], comment: this.commentDraft() });
+    }
+    this.selectedIds.set([]);
   }
 
   protected toggleReasonPanel(): void {
@@ -302,9 +363,13 @@ export class DecisionCard {
 
   protected submitReason(event: Event): void {
     event.preventDefault();
-    const choice = this.mine()?.optionId;
-    if (!choice || this.busy()) return;
-    this.voted.emit({ optionId: choice, comment: this.commentDraft() });
+    const choice = this.mineOptionIds();
+    if (choice.length === 0 || this.busy()) return;
+    this.voted.emit({
+      optionId: choice[0],
+      ...(this.isMultiSelect() ? { optionIds: choice } : {}),
+      comment: this.commentDraft(),
+    });
     this.panel.set('none');
   }
 

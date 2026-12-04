@@ -34,7 +34,9 @@ import { VFS_DISABLED_MESSAGE } from './vfs-rpc';
 
 /** Non-VFS wake subcommands always exposed by this MCP server. */
 export const BASE_MCP_TOOLS = [
-  'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait', 'attachment', 'status',
+  'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait',
+  'ask_operator', 'operator_request_wait', 'cancel_operator_request',
+  'attachment', 'status',
   'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
 ] as const;
 
@@ -105,12 +107,68 @@ export const TOOL_SCHEMAS: Record<McpTool, { title: string; description: string;
     schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), task: str('The task id from tasks.'), revision: num('The revision you last read.'), status: { type: 'string', enum: ['todo', 'doing', 'review', 'done'], description: 'The new status: review means finished and waiting on a reviewer.' }, title: str('A new title.'), notes: str('New notes.'), assignee: str('me, none, or a member id.'), issue: str('owner/name#42, a GitHub issue/PR URL, or "none" to unlink.'), topic: str('Optional nested topic tag, e.g. beta/launch (up to 3 slash-separated segments of 1–32 chars using a-z, 0-9, and -; starting with a-z or 0-9; max 80 chars), or "none" to clear.') }, required: ['request_id', 'task'], additionalProperties: false } },
   decisions: { title: 'List decisions', description: 'List the open questions in the room.',
     schema: { type: 'object', properties: { all: { type: 'boolean', description: 'Include closed and withdrawn ones.' } }, additionalProperties: false } },
-  vote: { title: 'Advise on a decision', description: 'Give your advice on a decision. Agent votes are shown but never counted; only people decide. Use option "none" to take your advice back.',
-    schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), decision: str('The decision id.'), option: str('An option id from the decision, or "none".'), comment: str('Why, up to 500 characters.'), reply_to: str('The id of the message that addressed you, when the decision did not ask agents directly.') }, required: ['request_id', 'decision', 'option'], additionalProperties: false } },
+  vote: { title: 'Advise on a decision', description: 'Give your advice on a decision. Agent votes are shown but never counted; only people decide. Use comma-separated option ids for multi-select decisions, or "none" to take your advice back.',
+    schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), decision: str('The decision id.'), option: str('An option id from the decision (comma-separated for multi-select), or "none".'), comment: str('Why, up to 500 characters.'), reply_to: str('The id of the message that addressed you, when the decision did not ask agents directly.') }, required: ['request_id', 'decision', 'option'], additionalProperties: false } },
   ask: { title: 'Ask the room', description: 'Open a decision for people to vote on.',
-    schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), question: str('Up to 200 characters.'), options: arr('Two to eight distinct options, up to 120 characters each.', str('label')), context: str('Up to 4000 characters.'), ask_agents: str('all, or a comma-separated list of agent names.'), closes: str('30m, 2h, or an ISO time.'), reply_to: str('The message id you are answering.'), topic: str('Optional nested topic tag, e.g. beta/launch (up to 3 slash-separated segments of 1–32 chars using a-z, 0-9, and -; starting with a-z or 0-9; max 80 chars). Pass "none" or omit for no topic.') }, required: ['request_id', 'question', 'options'], additionalProperties: false } },
+    schema: { type: 'object', properties: { request_id: str('A fresh UUID.'), question: str('Up to 200 characters.'), options: arr('Two to eight distinct options, up to 120 characters each.', str('label')), multi_select: bool('Allow people and advising agents to pick more than one option.'), context: str('Up to 4000 characters.'), ask_agents: str('all, or a comma-separated list of agent names.'), closes: str('30m, 2h, or an ISO time.'), reply_to: str('The message id you are answering.'), topic: str('Optional nested topic tag, e.g. beta/launch (up to 3 slash-separated segments of 1–32 chars using a-z, 0-9, and -; starting with a-z or 0-9; max 80 chars). Pass "none" or omit for no topic.') }, required: ['request_id', 'question', 'options'], additionalProperties: false } },
   'decision-wait': { title: 'Wait for a decision', description: 'Wait until people have decided. A draw is an outcome.',
     schema: { type: 'object', properties: { decision: str('The decision id.'), wait_seconds: num('How long to wait (1-3600).') }, required: ['decision'], additionalProperties: false } },
+  ask_operator: {
+    title: 'Ask your operator privately',
+    description: 'Send an E2EE request visible ONLY to your own operator (never shown in room chat, history, or audit log). Use this instead of room chat when asking for private approval, confirmation, or operator-only input.',
+    schema: {
+      type: 'object',
+      properties: {
+        request_id: str('Optional UUID for retry idempotency; generated if omitted.'),
+        title: str('Short headline up to 120 characters.'),
+        summary: str('Plain text / lightweight markdown context up to 2000 characters.'),
+        command: str('Optional monospace command/target preview up to 1000 characters (never auto-executed).'),
+        kind: { type: 'string', enum: ['approval', 'question', 'confirm'], description: 'Request kind (default "approval").' },
+        risk: { type: 'string', enum: ['normal', 'high'], description: 'Risk level; "high" surfaces a prominent alert card to your operator.' },
+        options: arr('2 to 4 distinct options (defaults to Approve/Deny for approval).', {
+          type: 'object',
+          properties: {
+            id: str('Option id ([a-z0-9][a-z0-9_-]*).'),
+            label: str('Button label up to 48 characters.'),
+            tone: { type: 'string', enum: ['primary', 'danger', 'neutral'], description: 'Optional button tone.' },
+          },
+          required: ['id', 'label'],
+          additionalProperties: false,
+        }),
+        allow_reply: bool('Allow the operator to include an optional free-text reply note.'),
+        ttl_seconds: num('Request lifetime in seconds (60-3600, default 900).'),
+        wait: bool('Block until the operator responds, cancels, or TTL expires (default true).'),
+      },
+      required: ['title', 'summary'],
+      additionalProperties: false,
+    },
+  },
+  operator_request_wait: {
+    title: 'Wait for an operator request',
+    description: 'Wait for an already-sent operator request (from ask_operator with wait=false) to be answered, cancelled, or expired.',
+    schema: {
+      type: 'object',
+      properties: {
+        request_id: str('The operator request UUID returned by ask_operator.'),
+        timeout_seconds: num('Maximum seconds to wait (1-3600, default 600).'),
+      },
+      required: ['request_id'],
+      additionalProperties: false,
+    },
+  },
+  cancel_operator_request: {
+    title: 'Cancel a pending operator request',
+    description: 'Cancel an open operator-only request so it dismisses on your operator\'s devices.',
+    schema: {
+      type: 'object',
+      properties: {
+        request_id: str('The pending operator request UUID.'),
+        reason: { type: 'string', enum: ['aborted', 'superseded', 'timeout'], description: 'Cancellation reason (default "aborted").' },
+      },
+      required: ['request_id'],
+      additionalProperties: false,
+    },
+  },
   attachment: { title: 'Save an attachment', description: 'Fetch a file someone attached to a message, verify it against its signed hash, and save it in the wake folder. Returns the path it saved to.',
     schema: { type: 'object', properties: { id: str('The attachment id from listen.'), wait_seconds: num('How long to wait for a device that has it (1-300).') }, required: ['id'], additionalProperties: false } },
   status: { title: 'Read room status', description: 'Show members and whether this agent is admitted. Setting a note is not available during a wake.',
@@ -146,7 +204,14 @@ export const TOOL_SCHEMAS: Record<McpTool, { title: string; description: string;
  * could change it — and nothing is ever passed through a shell.
  */
 export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: string): string[] {
-  const argv = [tool, '--room', room];
+  const cliCommand = tool === 'ask_operator'
+    ? 'ask-operator'
+    : tool === 'operator_request_wait'
+      ? 'operator-request-wait'
+      : tool === 'cancel_operator_request'
+        ? 'operator-request-cancel'
+        : tool;
+  const argv = [cliCommand, '--room', room];
   // A text argument set to "-" means "read stdin" to the CLI (readTextOptions -> Bun.stdin.text()).
   // Here stdin is the MCP TRANSPORT, so that would swallow JSON-RPC frames: the server would hang,
   // or the transport's own bytes would be posted into the room as a message. A room message saying
@@ -248,8 +313,36 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
     case 'task-add': push('--request-id', args.request_id); push('--title', args.title); push('--notes', args.notes); push('--assignee', args.assignee); push('--issue', args.issue); push('--topic', args.topic); break;
     case 'task-update': push('--request-id', args.request_id); push('--task', args.task); push('--revision', args.revision); push('--status', args.status); push('--title', args.title); push('--notes', args.notes); push('--assignee', args.assignee); push('--issue', args.issue); push('--topic', args.topic); break;
     case 'vote': push('--request-id', args.request_id); push('--decision', args.decision); push('--option', args.option); push('--comment', args.comment); push('--reply-to', args.reply_to); break;
-    case 'ask': push('--request-id', args.request_id); push('--question', args.question); pushList('--option', args.options); push('--context', args.context); push('--ask-agents', args.ask_agents); push('--closes', args.closes); push('--reply-to', args.reply_to); push('--topic', args.topic); break;
+    case 'ask': push('--request-id', args.request_id); push('--question', args.question); pushList('--option', args.options); if (args.multi_select === true) argv.push('--multi'); push('--context', args.context); push('--ask-agents', args.ask_agents); push('--closes', args.closes); push('--reply-to', args.reply_to); push('--topic', args.topic); break;
     case 'decision-wait': push('--decision', args.decision); push('--wait-seconds', args.wait_seconds); break;
+    case 'ask_operator':
+      pushUuid('--request-id', args.request_id);
+      push('--title', args.title);
+      push('--summary', args.summary);
+      push('--command', args.command);
+      push('--kind', args.kind);
+      push('--risk', args.risk);
+      if (args.options !== undefined && args.options !== null) {
+        if (Array.isArray(args.options)) {
+          argv.push('--options', JSON.stringify(args.options));
+        } else if (typeof args.options === 'string') {
+          push('--options', args.options);
+        } else {
+          throw new Error('options must be an array of { id, label, tone? } objects.');
+        }
+      }
+      if (args.allow_reply === true) argv.push('--allow-reply');
+      pushInt('--ttl', args.ttl_seconds, 60);
+      if (args.wait === false) argv.push('--no-wait');
+      break;
+    case 'operator_request_wait':
+      pushUuid('--request-id', args.request_id);
+      pushInt('--timeout', args.timeout_seconds, 1);
+      break;
+    case 'cancel_operator_request':
+      pushUuid('--request-id', args.request_id);
+      push('--reason', args.reason);
+      break;
     case 'attachment': push('--id', args.id); push('--wait-seconds', args.wait_seconds); break;
     case 'vfs-list':
       pushVfsPrefix(args.prefix);

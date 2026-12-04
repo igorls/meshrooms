@@ -87,6 +87,16 @@
   cursor: pointer;
 }
 
+.mr-decision-card__vote.is-multi {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-3);
+}
+
+/* The box itself is ui/check; it only has to stay above the share bar. */
+.mr-decision-card__check {
+  z-index: var(--z-row);
+}
+
 .mr-decision-card__vote:disabled {
   cursor: default;
   color: var(--color-text-muted);

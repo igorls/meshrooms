@@ -243,9 +243,12 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       const link = await invite.createAgentInvite(FIXTURE_AGENT);
       const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
       expect(match).toBeTruthy();
-      await inviteTabs.nth(2).click();
-      allLeaks.push(...(await collectPseudoLeaks(page, 'Invite Phone')));
       await invite.close();
+
+      await page.locator('[data-connect-phone]:visible').first().click();
+      await expect(page.locator('mr-phone-dialog')).toBeVisible();
+      allLeaks.push(...(await collectPseudoLeaks(page, 'Connect Phone')));
+      await page.locator('mr-phone-dialog button.mr-btn--close').click();
 
       const scripted = agents.create();
       await scripted.connect(match![0]);
@@ -384,7 +387,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       await room.inviteButton().click();
       await expect(invite.dialog()).toBeVisible();
-      for (const tab of [/pessoa/i, /agente/i, /celular/i]) {
+      for (const tab of [/pessoa/i, /agente/i]) {
         await invite.selectTab(tab);
         leaks.push(...(await collectPtBrEnglishLeaks(page, `Invite-${tab.source}`)));
       }
@@ -393,6 +396,11 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
+
+      await page.locator('[data-connect-phone]:visible').first().click();
+      await expect(page.locator('mr-phone-dialog')).toBeVisible();
+      leaks.push(...(await collectPtBrEnglishLeaks(page, 'ConnectPhone')));
+      await page.locator('mr-phone-dialog button.mr-btn--close').click();
 
       const scripted = agents.create();
       await scripted.connect(match![0]);

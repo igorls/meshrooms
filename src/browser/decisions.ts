@@ -15,7 +15,7 @@ import { isValidTopicTag } from './work-topics';
  */
 export type DecisionMode = 'choice' | 'plan-review';
 export type DecisionState = 'open' | 'closed' | 'withdrawn';
-export type DecisionDraft = { question: string; context: string; mode: DecisionMode; options: string[]; askAgents: boolean; closesAt: number | null; topicTag?: string };
+export type DecisionDraft = { question: string; context: string; mode: DecisionMode; multiSelect?: boolean; options: string[]; askAgents: boolean; closesAt: number | null; topicTag?: string };
 export type DecisionOption = { id: string; label: string; addedBy: string };
 export type Outcome = {
   result: 'decided' | 'draw' | 'no-votes';
@@ -26,11 +26,14 @@ export type Outcome = {
   voters: number; people: number;
 };
 /** A person's vote a close counted, by the vote's operation id. */
-export type Counted = { vote: string; memberId: string; optionId: string };
+export type Counted = { vote: string; memberId: string; optionId: string; optionIds?: string[] };
 export type DecisionBody = {
   kind: 'decision'; roomId: string; id: string; deviceId: string; memberId: string; at: number;
   /** The member who opened it; with decisionId, the decision's identity. Only they can sign revision 1. */
-  createdBy: string; decisionId: string; revision: number; question: string; context: string; mode: DecisionMode; options: DecisionOption[];
+  createdBy: string; decisionId: string; revision: number; question: string; context: string; mode: DecisionMode;
+  /** Allow each voter to select one or more options. Only valid for `choice` mode. */
+  multiSelect?: boolean;
+  options: DecisionOption[];
   /** Wake every agent (true) or these agents for their advice. */
   askAgents: boolean | string[];
   closesAt: number | null; state: DecisionState; outcome?: Outcome; counted?: Counted[];
@@ -39,17 +42,17 @@ export type DecisionBody = {
 };
 export type VoteBody = {
   kind: 'vote'; roomId: string; id: string; deviceId: string; memberId: string; at: number;
-  createdBy: string; decisionId: string; revision: number; optionId: string | null; comment: string;
+  createdBy: string; decisionId: string; revision: number; optionId: string | null; optionIds?: readonly string[]; comment: string;
 };
 export type DecisionPacket = { body: DecisionBody | VoteBody; signature: string };
 /** Unsigned envelope for exchanging decisions; each operation inside is verified against its own author's device. */
 export type DecisionSync = { kind: 'decisions'; roomId: string; ops: DecisionPacket[] };
 /** `former` lists members who left (from the room service's retired devices), so a departed agent is still known as one. */
 export type RoomMembers = { ownerId?: string; members: { id: string; role?: 'human' | 'agent'; operatorId?: string }[]; former?: { id: string; role?: 'human' | 'agent' }[] };
-export type Vote = { op: string; memberId: string; optionId: string | null; comment: string; at: number; counts: boolean };
+export type Vote = { op: string; memberId: string; optionId: string | null; optionIds?: readonly string[]; comment: string; at: number; counts: boolean };
 export type Decision = {
   /** `key` identifies the decision (creator and id); `id` is what people and agents quote. */
-  key: string; id: string; question: string; context: string; mode: DecisionMode; options: DecisionOption[]; askAgents: boolean | string[];
+  key: string; id: string; question: string; context: string; mode: DecisionMode; multiSelect?: boolean; options: DecisionOption[]; askAgents: boolean | string[];
   closesAt: number | null; state: DecisionState; outcome?: Outcome; createdBy: string; createdAt: number; updatedAt: number; revision: number;
   topicTag?: string;
   votes: Vote[];
@@ -88,21 +91,31 @@ const stamp = (b: any, roomId: string) => !!b && b.roomId === roomId && uuid(b.i
   && typeof b.deviceId === 'string' && /^[a-f0-9]{64}$/.test(b.deviceId) && Number.isSafeInteger(b.at) && b.at > 0 && b.at <= MAX_TIME
   && Number.isSafeInteger(b.revision) && b.revision >= 1 && b.revision <= 1_000_000;
 
+/** Selected option ids for a vote (multi-select aware, falling back to `[optionId]` for older peers). */
+export function voteOptionIds(v: { optionId: string | null; optionIds?: readonly string[] }): string[] {
+  if (Array.isArray(v.optionIds)) return [...v.optionIds];
+  return v.optionId !== null ? [v.optionId] : [];
+}
+
 function validOutcome(o: any) {
   return !!o && ['decided', 'draw', 'no-votes'].includes(o.result) && Array.isArray(o.optionIds) && o.optionIds.length <= MAX_OPTIONS && o.optionIds.every(optionId)
     && !!o.tally && typeof o.tally === 'object' && Object.entries(o.tally).length <= MAX_OPTIONS
     && Object.entries(o.tally).every(([k, n]) => optionId(k) && Number.isSafeInteger(n) && (n as number) >= 0)
     && Number.isSafeInteger(o.voters) && o.voters >= 0 && Number.isSafeInteger(o.people) && o.people >= 0;
 }
-function outcomeMatchesCounted(options: DecisionOption[], counted: Counted[], outcome: Outcome) {
+function outcomeMatchesCounted(options: DecisionOption[], counted: Counted[], outcome: Outcome, multiSelect = false) {
   if (outcome.people < counted.length) return false;
-  if (!counted.every(c => options.some(o => o.id === c.optionId))) return false;
-  const expected = tallyVotes(options, counted.map(c => ({ op: c.vote, memberId: c.memberId, optionId: c.optionId, comment: '', at: 0, counts: true })), outcome.people).tally;
+  if (!counted.every(c => (c.optionIds ?? [c.optionId]).every(id => options.some(o => o.id === id)))) return false;
+  const expected = tallyVotes(options, counted.map(c => ({
+    op: c.vote, memberId: c.memberId, optionId: c.optionId,
+    ...(c.optionIds ? { optionIds: c.optionIds } : {}), comment: '', at: 0, counts: true,
+  })), outcome.people, multiSelect).tally;
   return JSON.stringify(expected.tally) === JSON.stringify(outcome.tally) && expected.voters === outcome.voters && expected.result === outcome.result
     && JSON.stringify([...expected.optionIds].sort()) === JSON.stringify([...outcome.optionIds].sort());
 }
 export function validDecisionBody(b: any, roomId: string): b is DecisionBody {
   return stamp(b, roomId) && b.kind === 'decision' && text(b.question, 200, true) && text(b.context, 4000) && ['choice', 'plan-review'].includes(b.mode)
+    && (b.multiSelect === undefined || typeof b.multiSelect === 'boolean') && !(b.mode === 'plan-review' && b.multiSelect === true)
     && Array.isArray(b.options) && b.options.length >= 2 && b.options.length <= MAX_OPTIONS
     && b.options.every((o: any) => o && optionId(o.id) && text(o.label, 120, true) && uuid(o.addedBy) && Object.keys(o).length === 3)
     && new Set(b.options.map((o: any) => o.id)).size === b.options.length
@@ -110,16 +123,27 @@ export function validDecisionBody(b: any, roomId: string): b is DecisionBody {
       && PLAN_REVIEW_OPTIONS.every((o, i) => b.options[i].id === o.id && b.options[i].label === o.label)))
     && (typeof b.askAgents === 'boolean' || (Array.isArray(b.askAgents) && b.askAgents.length <= MAX_ASK_AGENTS && b.askAgents.every(uuid)))
     && (b.closesAt === null || (Number.isSafeInteger(b.closesAt) && b.closesAt > 0 && b.closesAt <= MAX_TIME)) && ['open', 'closed', 'withdrawn'].includes(b.state)
-    && (b.state === 'closed' ? validOutcome(b.outcome) && validCounted(b.counted) && outcomeMatchesCounted(b.options, b.counted, b.outcome) : b.outcome === undefined && b.counted === undefined)
+    && (b.state === 'closed' ? validOutcome(b.outcome) && validCounted(b.counted, b.multiSelect === true) && outcomeMatchesCounted(b.options, b.counted, b.outcome, b.multiSelect === true) : b.outcome === undefined && b.counted === undefined)
     && (b.topicTag === undefined || isValidTopicTag(b.topicTag))
     && (b.revision !== 1 || b.memberId === b.createdBy);
 }
-function validCounted(c: any) {
-  return Array.isArray(c) && c.length <= 256 && c.every((v: any) => v && uuid(v.vote) && uuid(v.memberId) && optionId(v.optionId) && Object.keys(v).length === 3)
-    && new Set(c.map((v: any) => v.memberId)).size === c.length;
+function validCounted(c: any, multiSelect = false) {
+  return Array.isArray(c) && c.length <= 256 && c.every((v: any) => {
+    if (!v || !uuid(v.vote) || !uuid(v.memberId) || !optionId(v.optionId)) return false;
+    const keys = Object.keys(v);
+    if (v.optionIds === undefined) return keys.length === 3;
+    return multiSelect && keys.length === 4 && Array.isArray(v.optionIds)
+      && v.optionIds.length >= 1 && v.optionIds.length <= MAX_OPTIONS
+      && v.optionIds.every(optionId) && new Set(v.optionIds).size === v.optionIds.length
+      && v.optionIds[0] === v.optionId;
+  }) && new Set(c.map((v: any) => v.memberId)).size === c.length;
 }
 export function validVoteBody(b: any, roomId: string): b is VoteBody {
-  return stamp(b, roomId) && b.kind === 'vote' && (b.optionId === null || optionId(b.optionId)) && text(b.comment, 500);
+  if (!stamp(b, roomId) || b.kind !== 'vote' || (b.optionId !== null && !optionId(b.optionId)) || !text(b.comment, 500)) return false;
+  if (b.optionIds === undefined) return true;
+  if (!Array.isArray(b.optionIds) || b.optionIds.length > MAX_OPTIONS || !b.optionIds.every(optionId)) return false;
+  if (new Set(b.optionIds).size !== b.optionIds.length) return false;
+  return b.optionIds.length === 0 ? b.optionId === null : b.optionId === b.optionIds[0];
 }
 
 const order = (a: { revision: number; id: string }, b: { revision: number; id: string }) => a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -137,33 +161,40 @@ function steward(room: RoomMembers, creator: string, memberId: string) {
  * the result), so it is checked for sense, not against today's membership, which would unsettle past outcomes.
  */
 function honestClose(next: DecisionBody, held: Map<string, VoteBody>, latest: Map<string, VoteBody>, room: RoomMembers) {
-  const counted = next.counted!, outcome = next.outcome!;
+  const counted = next.counted!, outcome = next.outcome!, multiSelect = next.multiSelect === true;
   if (outcome.people < counted.length) return false;
   // COL-3: A close claiming zero votes (`counted: []`) cannot silently drop held human votes as uncounted.
   if (counted.length === 0) {
     const prefix = `${next.createdBy}:${next.decisionId}:`;
     for (const [ballotKey, vote] of latest) {
       if (!ballotKey.startsWith(prefix)) continue;
-      if (vote.optionId === null || !next.options.some(o => o.id === vote.optionId)) continue;
+      const ids = voteOptionIds(vote);
+      if ((!multiSelect && ids.length > 1) || ids.length === 0 || !ids.every(id => next.options.some(o => o.id === id))) continue;
       if (room.members.some(m => m.id === vote.memberId && (m.role ?? 'human') === 'human')) return false;
     }
   }
   for (const c of counted) {
+    const cIds = c.optionIds ?? [c.optionId];
     const vote = held.get(c.vote);
-    if (vote && (vote.memberId !== c.memberId || vote.optionId !== c.optionId || vote.decisionId !== next.decisionId || vote.createdBy !== next.createdBy)) return false;
+    if (vote) {
+      const vIds = voteOptionIds(vote);
+      if (vote.memberId !== c.memberId || vote.decisionId !== next.decisionId || vote.createdBy !== next.createdBy
+        || vIds.length !== cIds.length || !vIds.every((id, i) => id === cIds[i])) return false;
+    }
     const newest = latest.get(`${next.createdBy}:${next.decisionId}:${c.memberId}`);
     if (newest && newest.id !== c.vote && (!vote || order(vote, newest) < 0)) return false;
     // Agents never count as people, including ones who have since left; members who left before roles were recorded stay accepted.
     if (room.members.some(m => m.id === c.memberId && m.role === 'agent') || room.former?.some(m => m.id === c.memberId && m.role === 'agent')) return false;
-    if (!next.options.some(o => o.id === c.optionId)) return false;
+    if (!cIds.every(id => next.options.some(o => o.id === id))) return false;
   }
-  return outcomeMatchesCounted(next.options, counted, outcome);
+  return outcomeMatchesCounted(next.options, counted, outcome, multiSelect);
 }
 
 /** Whether `next` may follow `current`: options only grow, only stewards change the terms or close, and closing is final and honest. */
 function extends_(current: DecisionBody, next: DecisionBody, room: RoomMembers, held: Map<string, VoteBody>, latest: Map<string, VoteBody>) {
   if (next.state === 'closed' && !honestClose(next, held, latest, room)) return false;
-  if (current.state !== 'open' || next.revision !== current.revision + 1 || next.mode !== current.mode) return false;
+  if (current.state !== 'open' || next.revision !== current.revision + 1 || next.mode !== current.mode
+    || (next.multiSelect ?? false) !== (current.multiSelect ?? false)) return false;
   if (next.options.length < current.options.length || !current.options.every((o, i) => sameOption(o, next.options[i]))) return false;
   const added = next.options.slice(current.options.length);
   if (added.length && (current.mode === 'plan-review' || added.some(o => o.addedBy !== next.memberId))) return false;
@@ -176,16 +207,24 @@ function extends_(current: DecisionBody, next: DecisionBody, room: RoomMembers, 
 }
 
 /** People's votes so far, and whether the result can no longer change (everyone voted, or the leader can't be caught). */
-export function tallyVotes(options: DecisionOption[], votes: Vote[], people: number): { tally: Outcome; settled: boolean } {
+export function tallyVotes(options: DecisionOption[], votes: Vote[], people: number, multiSelect = false): { tally: Outcome; settled: boolean } {
   const counts: Record<string, number> = Object.fromEntries(options.map(o => [o.id, 0]));
-  const cast = votes.filter(v => v.counts && v.optionId && v.optionId in counts);
-  for (const v of cast) counts[v.optionId!]++;
+  let voters = 0;
+  for (const v of votes) {
+    if (!v.counts) continue;
+    const rawIds = voteOptionIds(v);
+    if (!multiSelect && new Set(rawIds).size > 1) continue;
+    const ids = [...new Set(rawIds)].filter(id => id in counts);
+    if (!ids.length) continue;
+    voters++;
+    for (const id of ids) counts[id]++;
+  }
   const ranked = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   const [first, second] = [ranked[0]?.[1] ?? 0, ranked[1]?.[1] ?? 0];
   const leaders = ranked.filter(([, n]) => n === first && n > 0).map(([id]) => id);
-  const remaining = Math.max(0, people - cast.length);
-  const result: Outcome['result'] = !cast.length ? 'no-votes' : leaders.length > 1 ? 'draw' : 'decided';
-  return { tally: { result, optionIds: result === 'no-votes' ? [] : leaders, tally: counts, voters: cast.length, people },
+  const remaining = Math.max(0, people - voters);
+  const result: Outcome['result'] = !voters ? 'no-votes' : leaders.length > 1 ? 'draw' : 'decided';
+  return { tally: { result, optionIds: result === 'no-votes' ? [] : leaders, tally: counts, voters, people },
     settled: people > 0 && (remaining === 0 || first - second > remaining) };
 }
 
@@ -206,14 +245,25 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
     if (first.revision !== 1 || first.state !== 'open' || first.memberId !== first.createdBy) continue;
     let current = first;
     for (const op of chain.slice(1)) if (extends_(current, op, room, held, ballots)) current = op;
-    const votes: Vote[] = [...ballots.values()].filter(v => `${v.createdBy}:${v.decisionId}` === key && roleOf(v.memberId) !== undefined
-      && (v.optionId === null || current.options.some(o => o.id === v.optionId)))
-      .map(v => ({ op: v.id, memberId: v.memberId, optionId: v.optionId, comment: v.comment, at: v.at, counts: roleOf(v.memberId) === 'human' }));
-    const live = tallyVotes(current.options, votes, people.length);
+    const multiSelect = current.multiSelect === true;
+    const votes: Vote[] = [...ballots.values()].filter(v => {
+      if (`${v.createdBy}:${v.decisionId}` !== key || roleOf(v.memberId) === undefined) return false;
+      const ids = voteOptionIds(v);
+      if (!multiSelect && ids.length > 1) return false;
+      return ids.every(id => current.options.some(o => o.id === id));
+    }).map(v => {
+      const ids = voteOptionIds(v);
+      return {
+        op: v.id, memberId: v.memberId, optionId: ids[0] ?? null, ...(multiSelect ? { optionIds: ids } : {}),
+        comment: v.comment, at: v.at, counts: roleOf(v.memberId) === 'human',
+      };
+    });
+    const live = tallyVotes(current.options, votes, people.length, multiSelect);
     const pinned = new Set((current.counted || []).map(c => c.vote));
-    const uncounted = current.state === 'closed' ? votes.filter(v => v.counts && v.optionId !== null && !pinned.has(v.op)).length : 0;
+    const uncounted = current.state === 'closed' ? votes.filter(v => v.counts && voteOptionIds(v).length > 0 && !pinned.has(v.op)).length : 0;
     const verified = [...pinned].every(op => held.has(op)) && !(current.state === 'closed' && pinned.size === 0 && uncounted > 0);
-    decisions.push({ key, id: first.decisionId, question: current.question, context: current.context, mode: current.mode, options: current.options, askAgents: current.askAgents,
+    decisions.push({ key, id: first.decisionId, question: current.question, context: current.context, mode: current.mode,
+      ...(multiSelect ? { multiSelect: true } : {}), options: current.options, askAgents: current.askAgents,
       closesAt: current.closesAt, state: current.state, ...(current.outcome ? { outcome: current.outcome } : {}), ...(first.topicTag ? { topicTag: first.topicTag } : {}), createdBy: first.memberId, createdAt: first.at,
       updatedAt: current.at, revision: current.revision, votes, tally: current.outcome ?? live.tally, settled: current.state !== 'open' || live.settled,
       verified, uncounted });
@@ -228,15 +278,18 @@ type Author = { roomId: string; deviceId: string; memberId: string };
 const stampOf = (a: Author) => ({ roomId: a.roomId, id: crypto.randomUUID(), deviceId: a.deviceId, memberId: a.memberId, at: Date.now() });
 
 /** A new decision. Plan reviews always offer Approve / Request changes / Reject. */
-export function openDecision(a: Author & { question: string; context?: string; mode?: DecisionMode; options?: string[]; askAgents?: boolean | string[]; closesAt?: number | null; decisionId?: string; topicTag?: string }): DecisionBody {
+export function openDecision(a: Author & { question: string; context?: string; mode?: DecisionMode; multiSelect?: boolean; options?: string[]; askAgents?: boolean | string[]; closesAt?: number | null; decisionId?: string; topicTag?: string }): DecisionBody {
   const mode = a.mode ?? 'choice';
+  if (mode === 'plan-review' && a.multiSelect) {
+    throw domainError('decision-invalid', 'Plan reviews only allow one choice.');
+  }
   const labels = mode === 'plan-review' ? PLAN_REVIEW_OPTIONS : (a.options || []).map((label, i) => ({ id: `o${i + 1}`, label: label.trim() }));
   if (a.topicTag !== undefined && !isValidTopicTag(a.topicTag)) throw new Error('Invalid topic tag.');
   if (Array.isArray(a.askAgents) && a.askAgents.length > MAX_ASK_AGENTS_CREATE) {
     throw domainError('decision-invalid', `Name at most ${MAX_ASK_AGENTS_CREATE} specific agents (or ask all agents).`);
   }
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: a.memberId, decisionId: a.decisionId ?? crypto.randomUUID(), revision: 1, question: a.question.trim(), context: (a.context || '').trim(),
-    mode, options: labels.map(o => ({ ...o, addedBy: a.memberId })), askAgents: a.askAgents ?? false, closesAt: a.closesAt ?? null, state: 'open',
+    mode, ...(a.multiSelect ? { multiSelect: true } : {}), options: labels.map(o => ({ ...o, addedBy: a.memberId })), askAgents: a.askAgents ?? false, closesAt: a.closesAt ?? null, state: 'open',
     ...(a.topicTag !== undefined ? { topicTag: a.topicTag } : {}) };
   if (!validDecisionBody(body, a.roomId)) throw domainError('decision-invalid', 'Ask a question of up to 200 characters with 2 to 8 distinct options of up to 120 characters.');
   return body;
@@ -254,26 +307,39 @@ export function reviseDecision(a: Author, current: Decision, change: { addOption
   // COL-3: A close pins every held human vote for a valid option (one per member) and computes the outcome directly from them.
   const byMember = new Map<string, Counted>();
   for (const v of current.votes) {
-    if (v.counts && v.optionId !== null && options.some(o => o.id === v.optionId)) {
-      byMember.set(v.memberId, { vote: v.op, memberId: v.memberId, optionId: v.optionId });
+    if (!v.counts) continue;
+    const ids = voteOptionIds(v).filter(id => options.some(o => o.id === id));
+    if (ids.length > 0) {
+      byMember.set(v.memberId, {
+        vote: v.op, memberId: v.memberId, optionId: ids[0],
+        ...(current.multiSelect && ids.length > 1 ? { optionIds: ids } : {}),
+      });
     }
   }
   const counted: Counted[] = [...byMember.values()];
   const outcome = state === 'closed'
-    ? tallyVotes(options, counted.map(c => ({ op: c.vote, memberId: c.memberId, optionId: c.optionId, comment: '', at: 0, counts: true })), Math.max(current.tally.people, counted.length)).tally
+    ? tallyVotes(options, counted.map(c => ({ op: c.vote, memberId: c.memberId, optionId: c.optionId, ...(c.optionIds ? { optionIds: c.optionIds } : {}), comment: '', at: 0, counts: true })), Math.max(current.tally.people, counted.length), !!current.multiSelect).tally
     : undefined;
   const body: DecisionBody = { kind: 'decision', ...stampOf(a), createdBy: current.createdBy, decisionId: current.id, revision: current.revision + 1, question: current.question,
-    context: current.context, mode: current.mode, options, askAgents: current.askAgents, closesAt: current.closesAt, state,
+    context: current.context, mode: current.mode, ...(current.multiSelect ? { multiSelect: true } : {}), options, askAgents: current.askAgents, closesAt: current.closesAt, state,
     ...(current.topicTag ? { topicTag: current.topicTag } : {}),
     ...(state === 'closed' ? { outcome, counted } : {}) };
   if (!validDecisionBody(body, a.roomId)) throw domainError('decision-options-limit', 'Options have up to 120 characters, and a decision has at most 8.');
   return body;
 }
-/** A vote (or `null` to take it back), with a short reason. The latest revision per member counts. */
-export function castVote(a: Author, decision: Decision, optionId: string | null, comment = '', revision = 1): VoteBody {
+/** A vote (one option, multiple options for multi-select, or `null`/empty to take it back), with a short reason. The latest revision per member counts. */
+export function castVote(a: Author, decision: Decision, option: string | readonly string[] | null, comment = '', revision = 1): VoteBody {
   if (decision.state !== 'open') throw domainError('decision-closed', 'This decision is closed.');
-  if (optionId !== null && !decision.options.some(o => o.id === optionId)) throw domainError('decision-option-not-found', 'That option is not part of this decision.');
-  const body: VoteBody = { kind: 'vote', ...stampOf(a), createdBy: decision.createdBy, decisionId: decision.id, revision, optionId, comment: comment.trim() };
+  const raw = option === null ? [] : typeof option === 'string' ? [option] : option;
+  const ids = [...new Set(raw)];
+  if (!decision.multiSelect && ids.length > 1) {
+    throw domainError('decision-invalid', 'This decision only allows one option.');
+  }
+  if (ids.some(id => !decision.options.some(o => o.id === id))) throw domainError('decision-option-not-found', 'That option is not part of this decision.');
+  const body: VoteBody = {
+    kind: 'vote', ...stampOf(a), createdBy: decision.createdBy, decisionId: decision.id, revision,
+    optionId: ids[0] ?? null, ...(decision.multiSelect ? { optionIds: ids } : {}), comment: comment.trim(),
+  };
   if (!validVoteBody(body, a.roomId)) throw domainError('decision-reason-too-long', 'Keep the reason to 500 characters.');
   return body;
 }

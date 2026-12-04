@@ -36,6 +36,70 @@
   transform: rotate(180deg);
 }
 
+/* The room's cap, as in the room list. It is a button: the six colors open under it. The bar's wide gap is for the
+   actions; the cap sits close to the name it belongs to, and lines up with the gutter by its own edge. */
+.mr-room-header__tone {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: var(--control-height);
+  block-size: var(--control-height);
+  margin-inline: calc(var(--space-2) * -1) calc(var(--space-3) - var(--space-8));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-room-header__tone mr-room-glyph {
+  --glyph-size: 32px;
+  transform-origin: 50% 85%;
+  transition:
+    rotate var(--dur-bump) var(--ease-arrive),
+    scale var(--dur-bump) var(--ease-arrive);
+}
+
+.mr-room-header__tone:hover,
+.mr-room-header__tone.is-open {
+  background: var(--color-tint-hover);
+}
+
+.mr-room-header__tone:hover mr-room-glyph,
+.mr-room-header__tone.is-open mr-room-glyph {
+  rotate: -6deg;
+  scale: 1.08;
+}
+
+.mr-room-header__tone-panel {
+  display: grid;
+  gap: var(--space-3);
+  max-inline-size: 264px;
+  padding: var(--space-5);
+}
+
+.mr-room-header__tone-title {
+  margin: 0;
+  font-size: var(--text-label);
+  font-weight: 700;
+}
+
+.mr-room-header__tone-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-header__tone:hover mr-room-glyph,
+  .mr-room-header__tone.is-open mr-room-glyph {
+    rotate: none;
+    scale: none;
+  }
+}
+
 .mr-room-header__heading {
   flex: 1 1 10rem;
   min-inline-size: min(8rem, 100%);
@@ -67,7 +131,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-2);
+  /* Room for the bell's count, which sits out on its shoulder into the gap beside it. */
+  gap: var(--space-5);
   flex: 0 1 auto;
   max-inline-size: 100%;
   margin-inline-start: auto;
@@ -77,39 +142,121 @@
   gap: var(--space-2);
 }
 
-.mr-room-header__actions .is-active {
+/* The panels: one switcher, drawn like the stream's Outcomes / Full stream toggle. Group padding and border are taken
+   out of the buttons' height, so the group stands exactly as tall as the bell and Invite beside it. */
+.mr-room-header__panels {
+  /* The panels are one cluster, the bell / Invite / menu another: a wider step between the two. */
+  margin-inline-end: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
   background: var(--color-surface-soft);
-  border-color: var(--color-border-popover);
 }
 
-.mr-room-header__desktop {
-  color: var(--color-text-secondary);
+.mr-room-header__panel {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: calc(var(--control-height-compact) - 6px);
+  padding-block: 0;
+  padding-inline: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-muted);
   font-size: var(--text-label);
   font-weight: 600;
-  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
 }
 
-.mr-room-header__desktop:hover:not(:disabled) {
-  background: var(--color-surface-soft);
+.mr-room-header__panel:hover {
   color: var(--color-text);
 }
 
+.mr-room-header__panel.is-active {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-tab);
+}
+
+/* A count is how many are open, not an alarm (the bell carries what needs you): a plain number, in the accent only
+   while its panel is the one showing. */
 .mr-room-header__count {
-  display: inline-block;
-  min-inline-size: var(--space-7);
-  padding-inline: var(--space-2);
+  min-inline-size: var(--space-6);
+  padding-inline: var(--space-1);
   border-radius: var(--radius-pill);
-  background: var(--color-accent);
-  color: var(--color-text-on-accent);
+  color: var(--color-text-subtle);
   font-size: var(--text-micro);
   font-weight: 700;
   line-height: var(--space-6);
   text-align: center;
 }
 
+.mr-room-header__panel.is-active .mr-room-header__count {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+/* Room details closes the group, after a hairline: an icon with a chevron pointing the way the panel slides in (‹, or
+   › right to left), which turns back while the panel is open. */
+.mr-room-header__panels-divider {
+  align-self: stretch;
+  inline-size: 1px;
+  margin-block: var(--space-2);
+  margin-inline: 2px;
+  background: var(--color-border);
+}
+
+.mr-room-header__panel--details {
+  gap: 2px;
+  padding-inline: var(--space-3) var(--space-2);
+}
+
+.mr-room-header__details-chevron {
+  color: var(--color-text-subtle);
+  transition: rotate var(--dur-base) var(--ease-out);
+}
+
+.mr-room-header__panel--details:hover .mr-room-header__details-chevron,
+.mr-room-header__panel--details.is-active .mr-room-header__details-chevron {
+  color: currentColor;
+}
+
+.mr-room-header__panel--details.is-active .mr-room-header__details-chevron {
+  rotate: 180deg;
+}
+
 @media (pointer: coarse) {
-  .mr-room-header__desktop {
-    display: none;
+  .mr-room-header__panel::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-room-header__panels {
+    border-color: CanvasText;
+  }
+
+  .mr-room-header__panel.is-active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-header__panel,
+  .mr-room-header__details-chevron {
+    transition: none;
   }
 }
 

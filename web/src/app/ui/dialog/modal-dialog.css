@@ -73,7 +73,9 @@
   inline-size: var(--dialog-invite);
 }
 
+/* No light hairline: it would ring the navy masthead in white. The shadow carries the edge. */
 :host(.mr-dialog--invite) .mr-dialog__panel {
+  border: 0;
   box-shadow: var(--shadow-invite-dialog);
 }
 

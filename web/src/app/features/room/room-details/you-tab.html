@@ -41,6 +41,12 @@
     <p class="mr-you-tab__hint">{{ you.pictureHint }}</p>
   </section>
 
+  <section class="mr-you-tab__section" [attr.aria-label]="common().roomColor.label">
+    <h3 class="mr-you-tab__heading">{{ common().roomColor.label }}</h3>
+    <mr-room-tone-picker [roomId]="roomId()" />
+    <p class="mr-you-tab__hint">{{ common().roomColor.hint }}</p>
+  </section>
+
   <mr-notification-level [roomId]="roomId()" [active]="active()" />
 
   @if (active() && browserNotifySupported() && isHost()) {
@@ -100,9 +106,10 @@
         type="button"
         class="mr-you-tab__connect-phone"
         aria-haspopup="dialog"
+        data-connect-phone
         (click)="connectPhone.emit()"
       >
-        <svg mrIcon name="devices" />
+        <svg mrIcon name="phone" [size]="16" />
         <span>{{ you.connectPhone }}</span>
       </button>
     }

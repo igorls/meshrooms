@@ -34,6 +34,26 @@
     </section>
   }
 
+  @if (showInstallApp()) {
+    <section class="mr-settings__group" data-settings-install>
+      <h3 class="mr-settings__heading">{{ text().installAppHeading }}</h3>
+      @if (pwa.canPromptInstall()) {
+        <p class="mr-muted">{{ text().installAppHint }}</p>
+        <div class="mr-settings__actions">
+          <button mrButton variant="secondary" type="button" data-settings-install-app (click)="installApp()">
+            <svg mrIcon name="download" [size]="16" />
+            <span>{{ text().installAppButton }}</span>
+          </button>
+        </div>
+      } @else if (pwa.isIosInstallHint()) {
+        <p class="mr-muted mr-settings__ios-hint" data-settings-ios-hint>
+          <svg mrIcon name="share" [size]="16" />
+          <span>{{ text().installIosHint }}</span>
+        </p>
+      }
+    </section>
+  }
+
   @if (accountSignIn()) {
     <section class="mr-settings__group">
       <h3 class="mr-settings__heading">{{ text().accountHeading }}</h3>

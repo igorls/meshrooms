@@ -1,0 +1,60 @@
+@if (current(); as req) {
+  <section
+    class="mr-op-toast"
+    [class.is-high-risk]="req.risk === 'high'"
+    role="region"
+    aria-live="polite"
+    [attr.aria-label]="t().toastRegionLabel"
+    data-operator-request-toast
+    [attr.data-risk]="req.risk"
+  >
+    <div class="mr-op-toast__top">
+      <span class="mr-op-toast__private">
+        <svg mrIcon name="lock" [size]="13" />
+        <span>{{ t().privatePill }}</span>
+      </span>
+      @if (req.risk === 'high') {
+        <span class="mr-op-toast__risk" data-operator-toast-risk>{{ t().highRiskBadge }}</span>
+      }
+    </div>
+
+    <p class="mr-op-toast__meta">
+      <span class="mr-op-toast__agent" dir="auto">{{ agentLabel() }}</span>
+      <span class="mr-op-toast__dot" aria-hidden="true">·</span>
+      <span class="mr-op-toast__room" dir="auto">{{ roomLabel() }}</span>
+    </p>
+
+    <p class="mr-op-toast__title" dir="auto">{{ req.title }}</p>
+
+    <div class="mr-op-toast__foot">
+      <span class="mr-op-toast__ttl mr-tabular">
+        <svg mrIcon name="clock" [size]="13" />
+        <span>{{ ttlLabel() }}</span>
+      </span>
+      <div class="mr-op-toast__actions">
+        @if (extraCount() > 0) {
+          <button
+            mrButton
+            variant="quiet"
+            size="compact"
+            type="button"
+            data-operator-toast-all
+            (click)="onOpenInbox()"
+          >
+            {{ viewAllLabel() }}
+          </button>
+        }
+        <button
+          mrButton
+          variant="primary"
+          size="compact"
+          type="button"
+          data-operator-toast-review
+          (click)="onReview()"
+        >
+          {{ t().review }}
+        </button>
+      </div>
+    </div>
+  </section>
+}

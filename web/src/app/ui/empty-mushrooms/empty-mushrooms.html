@@ -1,0 +1,58 @@
+<svg class="mr-empty-mushrooms__art" viewBox="-4 0 208 208">
+  <defs>
+    <path
+      [attr.id]="shapeId"
+      d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z"
+    />
+    <path
+      [attr.id]="backId"
+      d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 14 Q0 18 -10 14 L-10 3 Q-29 5 -29 0Z"
+    />
+    <!-- Cutters hop in step with the mushrooms they stand for, so the gaps follow them. -->
+    <mask [attr.id]="topMaskId" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280">
+      <rect x="-40" y="-40" width="280" height="280" fill="#fff" />
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--left">
+        <use [attr.href]="backHref" transform="translate(64 95) rotate(-15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--right">
+        <use [attr.href]="backHref" transform="translate(136 95) rotate(15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--front">
+        <use [attr.href]="shapeHref" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+    </mask>
+    <mask [attr.id]="leftMaskId" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280">
+      <rect x="-40" y="-40" width="280" height="280" fill="#fff" />
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--right">
+        <use [attr.href]="backHref" transform="translate(136 95) rotate(15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--front">
+        <use [attr.href]="shapeHref" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+    </mask>
+    <mask [attr.id]="rightMaskId" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280">
+      <rect x="-40" y="-40" width="280" height="280" fill="#fff" />
+      <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--front">
+        <use [attr.href]="shapeHref" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round" />
+      </g>
+    </mask>
+  </defs>
+  <g [attr.mask]="topMaskUrl">
+    <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--top">
+      <use [attr.href]="backHref" transform="translate(100 61) rotate(10) scale(1.70)" class="mr-empty-mushrooms__line" />
+    </g>
+  </g>
+  <g [attr.mask]="leftMaskUrl">
+    <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--left">
+      <use [attr.href]="backHref" transform="translate(64 95) rotate(-15) scale(1.70)" class="mr-empty-mushrooms__line" />
+    </g>
+  </g>
+  <g [attr.mask]="rightMaskUrl">
+    <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--right">
+      <use [attr.href]="backHref" transform="translate(136 95) rotate(15) scale(1.70)" class="mr-empty-mushrooms__line" />
+    </g>
+  </g>
+  <g class="mr-empty-mushrooms__hop mr-empty-mushrooms--front">
+    <use [attr.href]="shapeHref" transform="translate(100 125) rotate(2) scale(1.70)" class="mr-empty-mushrooms__line" />
+  </g>
+</svg>

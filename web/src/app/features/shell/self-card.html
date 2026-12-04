@@ -5,19 +5,20 @@
     <span class="mr-self-card__role">{{ caption() }}</span>
   </div>
   <div class="mr-self-card__actions">
-    @if (inRoom() && !isLocal()) {
+    @if (!isLocal() && (inRoom() || canConnectPhone())) {
       <button
         mrButton
         variant="icon"
         type="button"
         class="mr-self-card__btn"
         aria-haspopup="dialog"
+        data-connect-phone
         [attr.aria-label]="text().shell.connectPhone"
         [mrTooltip]="text().shell.connectPhone"
         mrTooltipAria="none"
         (click)="connectPhone.emit()"
       >
-        <svg mrIcon name="plus" [size]="16"></svg>
+        <svg mrIcon name="phone" [size]="16"></svg>
       </button>
     }
     <button
@@ -32,7 +33,36 @@
       mrTooltipAria="none"
       (click)="settings.emit()"
     >
-      <svg mrIcon name="settings" [size]="16"></svg>
+      <svg mrIcon name="settings" [size]="16" />
     </button>
   </div>
 </div>
+@if (showInstall()) {
+  <div class="mr-self-card__install" data-install-nudge>
+    <button
+      mrButton
+      variant="secondary"
+      size="compact"
+      type="button"
+      class="mr-self-card__install-btn"
+      data-install-app
+      (click)="installApp()"
+    >
+      <svg mrIcon name="download" [size]="14" />
+      <span>{{ text().shell.installApp }}</span>
+    </button>
+    <button
+      mrButton
+      variant="icon"
+      type="button"
+      class="mr-self-card__btn"
+      data-install-dismiss
+      [attr.aria-label]="text().actions.dismiss"
+      [mrTooltip]="text().actions.dismiss"
+      mrTooltipAria="none"
+      (click)="dismissInstall()"
+    >
+      <svg mrIcon name="close" [size]="14" />
+    </button>
+  </div>
+}

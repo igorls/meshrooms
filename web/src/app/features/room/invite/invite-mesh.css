@@ -11,10 +11,6 @@
   --tone-hi: var(--color-invite-tone-agent);
 }
 
-:host([data-tab='phone']) {
-  --tone-hi: var(--color-invite-tone-phone);
-}
-
 .mr-invite-mesh__map {
   position: relative;
   inline-size: 196px;
@@ -75,11 +71,6 @@
 
 :host([data-tab='person']) .mr-invite-mesh__tether {
   background: repeating-linear-gradient(90deg, var(--tone-hi) 0 5px, transparent 5px 9px);
-}
-
-:host([data-tab='phone']) .mr-invite-mesh__tether {
-  opacity: 0;
-  transform: scaleX(0);
 }
 
 .mr-invite-mesh__signal {
@@ -191,20 +182,6 @@
   border-radius: var(--radius-avatar-lg);
 }
 
-/* Your phone is you: the seat docks onto your own avatar as a device badge. */
-:host([data-tab='phone']) .mr-invite-mesh__ghost {
-  border-style: solid;
-  border-radius: var(--radius-control);
-  background-color: var(--tone-hi);
-  color: var(--color-rail);
-  box-shadow: 0 0 0 4px var(--color-rail);
-  transform: translate(-68px, 14px) scale(0.55);
-}
-
-:host([data-tab='phone']) .mr-invite-mesh__ghost::after {
-  animation: none;
-}
-
 /* The agent joined: the seat fills in, once. */
 :host([data-filled]) .mr-invite-mesh__ghost {
   border-style: solid;
@@ -232,8 +209,7 @@
 }
 
 :host([data-tab='person']) .mr-invite-mesh__face.is-person,
-:host([data-tab='agent']) .mr-invite-mesh__face.is-agent,
-:host([data-tab='phone']) .mr-invite-mesh__face.is-phone {
+:host([data-tab='agent']) .mr-invite-mesh__face.is-agent {
   opacity: 1;
   transform: none;
 }

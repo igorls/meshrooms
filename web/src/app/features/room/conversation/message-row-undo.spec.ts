@@ -19,6 +19,7 @@ import { AgentLine } from './agent-line';
 import { DecisionRow } from './decision-row';
 import { MessageRow } from './message-row';
 import { TaskLineRow } from './task-line';
+import { tooltipOf } from '../../../ui/tooltip/tooltip.harness';
 
 const HUMAN_ID = '22222222-2222-4222-8222-222222222222';
 const AGENT_ID = '33333333-3333-4333-8333-333333333333';
@@ -268,7 +269,7 @@ describe('Conversation row 1-click topic Undo (MessageRow, TaskLineRow, Decision
     expect(msgBtn?.textContent?.trim()).toBe('Undo');
     expect(msgBtn?.getAttribute('aria-label')).toContain('Scout');
     expect(taskBtn?.textContent?.trim()).toBe('Undo');
-    expect(decBtn?.getAttribute('title')).toContain('merged');
+    expect(tooltipOf(decBtn)).toContain('merged');
     expect(agentBtn?.textContent?.trim()).toBe('Undo');
 
     msgBtn?.click();

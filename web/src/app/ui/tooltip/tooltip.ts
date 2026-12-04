@@ -35,11 +35,9 @@ export type TooltipPlacement = TooltipSide;
 export type TooltipAria = 'describe' | 'label' | 'none';
 
 /** How long the pointer rests on a trigger before its tooltip opens. Keyboard focus opens it at once. */
-export const TOOLTIP_OPEN_DELAY_MS = 500;
+export const TOOLTIP_OPEN_DELAY_MS = 200;
 /** After one tooltip closes, the next opens without the wait for this long: reading along a toolbar is quick. */
 export const TOOLTIP_WARM_MS = 300;
-/** How long a tooltip stays once the pointer leaves, so the pointer can cross the gap onto it. */
-export const TOOLTIP_CLOSE_GRACE_MS = 120;
 
 /** The space between a trigger and its tooltip, and between a tooltip and the edge of the window. */
 const GAP = 6;
@@ -47,23 +45,26 @@ const VIEWPORT_MARGIN = 8;
 
 const LEAVE_ANIMATION = 'mr-tooltip-out';
 
-function position(side: TooltipSide, rtl: boolean): ConnectedPosition {
+/** Where a tooltip above or below its trigger lines up: centred on it, or flush with one of its edges. */
+type Align = 'center' | 'start' | 'end';
+
+function position(side: TooltipSide, rtl: boolean, align: Align = 'center'): ConnectedPosition {
   // Offsets are physical, so the gap on the inline sides follows the reading direction.
   const inline = rtl ? -GAP : GAP;
   switch (side) {
     case 'top':
       return {
-        originX: 'center',
+        originX: align,
         originY: 'top',
-        overlayX: 'center',
+        overlayX: align,
         overlayY: 'bottom',
         offsetY: -GAP,
       };
     case 'bottom':
       return {
-        originX: 'center',
+        originX: align,
         originY: 'bottom',
-        overlayX: 'center',
+        overlayX: align,
         overlayY: 'top',
         offsetY: GAP,
       };
@@ -86,12 +87,52 @@ function position(side: TooltipSide, rtl: boolean): ConnectedPosition {
   }
 }
 
-/** The asked-for side first, then the one across from it, then the two on the other axis. */
-const FALLBACKS: Readonly<Record<TooltipSide, readonly TooltipSide[]>> = {
-  top: ['top', 'bottom', 'end', 'start'],
-  bottom: ['bottom', 'top', 'end', 'start'],
-  start: ['start', 'end', 'top', 'bottom'],
-  end: ['end', 'start', 'top', 'bottom'],
+/**
+ * The asked-for side first, then the one across from it, then the two on the other axis. Above or below, a
+ * trigger near the window's edge gets the tooltip flush with its own edge before the tooltip turns to the side:
+ * turned, it would sit over the neighbouring controls in a toolbar.
+ */
+const FALLBACKS: Readonly<Record<TooltipSide, readonly (readonly [TooltipSide, Align])[]>> = {
+  top: [
+    ['top', 'center'],
+    ['bottom', 'center'],
+    ['top', 'end'],
+    ['top', 'start'],
+    ['bottom', 'end'],
+    ['bottom', 'start'],
+    ['end', 'center'],
+    ['start', 'center'],
+  ],
+  bottom: [
+    ['bottom', 'center'],
+    ['top', 'center'],
+    ['bottom', 'end'],
+    ['bottom', 'start'],
+    ['top', 'end'],
+    ['top', 'start'],
+    ['end', 'center'],
+    ['start', 'center'],
+  ],
+  start: [
+    ['start', 'center'],
+    ['end', 'center'],
+    ['top', 'center'],
+    ['bottom', 'center'],
+    ['top', 'end'],
+    ['top', 'start'],
+    ['bottom', 'end'],
+    ['bottom', 'start'],
+  ],
+  end: [
+    ['end', 'center'],
+    ['start', 'center'],
+    ['top', 'center'],
+    ['bottom', 'center'],
+    ['top', 'end'],
+    ['top', 'start'],
+    ['bottom', 'end'],
+    ['bottom', 'start'],
+  ],
 };
 
 function sideOf(pair: Pick<ConnectedPosition, 'overlayX' | 'overlayY'>): TooltipSide {
@@ -127,10 +168,10 @@ export class TooltipCoordinator {
  * The app's tooltip: a short plain-text hint beside the element it explains.
  *
  * It opens after the pointer rests on its trigger, or at once when the keyboard focuses it, and closes when the
- * pointer or focus leaves, on Escape, on a press and when the page scrolls. The pointer can move onto it without
- * closing it. It opens on the asked-for side, turns to another when there is no room, and stays inside the window.
- * It never opens for touch, so nothing a person needs may live only in a tooltip, and it never holds controls:
- * that is a popover.
+ * pointer or focus leaves, on Escape, on a press and when the page scrolls. The pointer passes through it: it is
+ * never hovered or selected, so it cannot hold itself open. It opens on the asked-for side, turns to another when
+ * there is no room, and stays inside the window. It never opens for touch, so nothing a person needs may live only
+ * in a tooltip, and it never holds controls: that is a popover.
  */
 @Directive({
   selector: '[mrTooltip]',
@@ -164,12 +205,10 @@ export class Tooltip {
   private overlayRef: OverlayRef | null = null;
   private bubble: ComponentRef<TooltipBubble> | null = null;
   private cancelOpenTimer: (() => void) | undefined;
-  private cancelCloseTimer: (() => void) | undefined;
   private run = 0;
 
   private hovering = false;
   private focused = false;
-  private overBubble = false;
   /** A press closes the tooltip until the pointer or focus has left and come back. */
   private pressed = false;
 
@@ -221,7 +260,6 @@ export class Tooltip {
     inject(DestroyRef).onDestroy(() => {
       this.run++;
       this.cancelOpen();
-      this.cancelClose();
       this.unlisten();
       this.coordinator.closed(this);
       const overlayRef = this.overlayRef;
@@ -240,7 +278,6 @@ export class Tooltip {
   /** Open now, without the wait. */
   open(): void {
     this.cancelOpen();
-    this.cancelClose();
     const text = this.message();
     if (!text || this.disabled()) return;
 
@@ -258,7 +295,7 @@ export class Tooltip {
 
     const rtl = this.directionality.value === 'rtl';
     const strategy = createFlexibleConnectedPositionStrategy(this.injector, this.host)
-      .withPositions(FALLBACKS[this.placement()].map((side) => position(side, rtl)))
+      .withPositions(FALLBACKS[this.placement()].map(([side, align]) => position(side, rtl, align)))
       .withViewportMargin(VIEWPORT_MARGIN)
       .withFlexibleDimensions(false)
       .withPush(true)
@@ -276,11 +313,6 @@ export class Tooltip {
     bubble.instance.keys.set(this.keys() ?? '');
     bubble.instance.side.set(this.placement());
     bubble.instance.warm.set(warm);
-    bubble.instance.hovered.subscribe((over) => {
-      this.overBubble = over;
-      if (over) this.cancelClose();
-      else this.settle();
-    });
     strategy.positionChanges.subscribe((change) => {
       bubble.instance.side.set(sideOf(change.connectionPair));
     });
@@ -299,7 +331,6 @@ export class Tooltip {
   /** Close; `instant` skips the fade (scrolling, or another tooltip taking over). */
   close(instant = false): void {
     this.cancelOpen();
-    this.cancelClose();
     this.unlisten();
     this.coordinator.closed(this);
     const bubble = this.bubble;
@@ -330,7 +361,6 @@ export class Tooltip {
     // A finger has no hover: a touch tooltip would open on the press and cover what was pressed.
     if (event.pointerType === 'touch') return;
     this.hovering = true;
-    this.cancelClose();
     if (this.pressed || this.cancelOpenTimer) return;
     // Already on the page (perhaps on its way out), or another tooltip was just read: no wait.
     if (this.bubble || this.coordinator.warm()) {
@@ -361,7 +391,7 @@ export class Tooltip {
   protected onFocusOut(): void {
     this.focused = false;
     if (!this.hovering) this.pressed = false;
-    this.settle(true);
+    this.settle();
   }
 
   protected onPress(): void {
@@ -369,22 +399,15 @@ export class Tooltip {
     this.close();
   }
 
-  /** Close unless something still holds the tooltip open; a pointer leaving gets a moment to reach the tooltip. */
-  private settle(now = false): void {
-    this.cancelClose();
-    if (!this.bubble || this.hovering || this.focused || this.overBubble) return;
-    if (now) {
-      this.close();
-      return;
-    }
-    this.cancelCloseTimer = this.delays.after(TOOLTIP_CLOSE_GRACE_MS, () => {
-      this.cancelCloseTimer = undefined;
-      if (!this.hovering && !this.focused && !this.overBubble) this.close();
-    });
+  /** Close unless the pointer or keyboard focus is still on the trigger. */
+  private settle(): void {
+    if (!this.bubble || this.hovering || this.focused) return;
+    this.close();
   }
 
   private message(): string {
-    return (this.text() ?? '').trim();
+    // Read as text, the way a `title` attribute would be: a label object that stands in for missing copy still shows.
+    return String(this.text() ?? '').trim();
   }
 
   private focusIsVisible(element: Element): boolean {
@@ -400,16 +423,10 @@ export class Tooltip {
     this.cancelOpenTimer = undefined;
   }
 
-  private cancelClose(): void {
-    this.cancelCloseTimer?.();
-    this.cancelCloseTimer = undefined;
-  }
-
   private discard(): void {
     const overlayRef = this.overlayRef;
     this.overlayRef = null;
     this.bubble = null;
-    this.overBubble = false;
     this.unlisten();
     this.coordinator.closed(this);
     overlayRef?.dispose();

@@ -9,7 +9,7 @@ import {
   messageMark,
   taskMark,
 } from '@domain/browser/attention';
-import type { Decision } from '@domain/browser/decisions';
+import { voteOptionIds, type Decision } from '@domain/browser/decisions';
 import type { Task } from '@domain/collab';
 import { DataBridge } from '../../data-plane/data-bridge';
 import type { AttentionCandidate, DataEvent } from '../../data-plane/protocol.model';
@@ -98,7 +98,7 @@ export class AttentionStore {
         if (
           canAsk &&
           d.state === 'open' &&
-          !d.votes.some(v => v.memberId === memberId && v.optionId) &&
+          !d.votes.some(v => v.memberId === memberId && voteOptionIds(v).length > 0) &&
           (d.closesAt !== null || now - d.createdAt <= DECISION_WINDOW_MS) &&
           !seen.has(decisionMark(d))
         ) {

@@ -5,6 +5,7 @@ import { parseMarkdown, repoRef, safeHref, type Block } from '@domain/markdown';
 import type { Participant } from '@domain/room';
 import { Markdown } from './markdown';
 import { MarkdownHarness } from './markdown.harness';
+import { tooltipOf } from '../tooltip/tooltip.harness';
 
 const PEOPLE: readonly Pick<Participant, 'id' | 'name' | 'role'>[] = [
   { id: 'igor', name: 'Igor', role: 'human' },
@@ -190,7 +191,7 @@ describe('div[mrMarkdown] (M2 all 15 render cases)', () => {
     const refLink = el.querySelector('a.md-ref.md-ref-pull') as HTMLAnchorElement;
     expect(refLink).toBeTruthy();
     expect(refLink.getAttribute('href')).toBe(pull);
-    expect(refLink.getAttribute('title')).toBe(pull);
+    expect(tooltipOf(refLink)).toBe(pull);
     expect(refLink.getAttribute('target')).toBe('_blank');
     expect(refLink.getAttribute('rel')).toBe('noopener noreferrer');
     expect(refLink.querySelector('svg.md-ref-icon')).toBeTruthy();

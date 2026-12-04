@@ -73,7 +73,6 @@ export class InviteMesh {
     const m = this.copy.text().mesh;
     const tab = this.tab();
     if (tab === 'person') return this.host() ? m.approvalHost : m.approvalGuest;
-    if (tab === 'phone') return m.sameYou;
     const seat = this.agent();
     return seat?.joined ? this.copy.format(m.joined, { name: seat.name }) : m.operated;
   });

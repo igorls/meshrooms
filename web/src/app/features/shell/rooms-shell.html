@@ -34,10 +34,47 @@
       [shortcutLabel]="shortcutLabel()"
       [shortcutKeys]="shortcutKeys"
       [roomRail]="roomRail()"
+      [pendingRequests]="operatorRequests.pendingCount()"
+      [highRiskRequests]="operatorRequests.hasHighRiskPending()"
       (jumpRequested)="openJump()"
       (createRequested)="openCreate()"
+      (requestsRequested)="openOperatorRequestsInbox()"
     />
-    <mr-mobile-rooms-bar [count]="mobileSummaryCount()" [isLocal]="isLocal" (createRequested)="openCreate()" />
+    <mr-mobile-rooms-bar
+      [count]="mobileSummaryCount()"
+      [isLocal]="isLocal"
+      [pendingRequests]="operatorRequests.pendingCount()"
+      [highRiskRequests]="operatorRequests.hasHighRiskPending()"
+      (createRequested)="openCreate()"
+      (requestsRequested)="openOperatorRequestsInbox()"
+    />
+    @if (!isLocal && pwa.canInstall()) {
+      <div class="mr-shell__mobile-install" data-mobile-install-nudge>
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          class="mr-shell__mobile-install-btn"
+          data-install-app
+          (click)="installApp()"
+        >
+          <svg mrIcon name="download" [size]="15" />
+          <span>{{ text().shell.installApp }}</span>
+        </button>
+        <button
+          mrButton
+          variant="icon"
+          type="button"
+          class="mr-shell__mobile-install-dismiss"
+          data-install-dismiss
+          [attr.aria-label]="text().actions.dismiss"
+          (click)="dismissInstall()"
+        >
+          <svg mrIcon name="close" [size]="15" />
+        </button>
+      </div>
+    }
   } @else {
     <p class="mr-shell__intro">{{ text().shell.intro }}</p>
   }
@@ -51,6 +88,7 @@
         [member]="selfMember()"
         [fallbackName]="rooms.name()"
         [inRoom]="joined()"
+        [canConnectPhone]="rooms.recent().length > 0 && !!rooms.deviceId()"
         [isHost]="isHost()"
         [isLocal]="isLocal"
         [collapsed]="railCollapsed()"
@@ -69,6 +107,7 @@
 
 <main id="browser-main" class="mr-shell__main" tabindex="-1">
   <mr-banner-stack
+    [class.is-flush]="joined()"
     [isLocal]="isLocal"
     [errorMessage]="resolvedError()"
     [canDismissError]="hasStatus()"
@@ -90,3 +129,10 @@
   />
   <ng-content />
 </main>
+
+@defer (when operatorRequests.pendingCount() > 0) {
+  <mr-operator-request-toast
+    (review)="openOperatorRequest($event)"
+    (openInbox)="openOperatorRequestsInbox()"
+  />
+}

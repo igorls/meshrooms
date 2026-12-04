@@ -273,6 +273,8 @@ function closing(t: Copy): string {
 export function renderPage(t: Copy): string {
   const home = t.path;
   const f = t.footer;
+  // English v2 owns /styles.css and /main.js. This page's assets live next to it (/pt/styles.css, /pt/main.js).
+  const assets = t.path === "/" ? "" : t.path.replace(/\/$/, "");
   return `<!doctype html>
 <html lang="${t.htmlLang}">
   <head>
@@ -294,7 +296,7 @@ export function renderPage(t: Copy): string {
     <meta property="og:site_name" content="Meshrooms" />
     <link rel="icon" type="image/svg+xml" href="/assets/mark.svg" />
     <link rel="preload" href="/assets/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="${assets}/styles.css" />
   </head>
   <body>
     <a class="skip" href="#main">${t.skip}</a>
@@ -312,6 +314,7 @@ export function renderPage(t: Copy): string {
         </nav>
         <div class="nav-actions">
           <a class="lang" href="${t.other.path}" hreflang="${t.other.hreflang}">${t.other.label}</a>
+          <a class="nav-rooms" href="${LINKS.rooms}">${t.nav.myRooms}</a>
           <a class="btn btn-primary btn-sm" href="${LINKS.app}"><span>${t.nav.open}</span>${ARROW}</a>
           <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links"><span></span><span></span><span class="sr-only">${t.nav.menu}</span></button>
         </div>
@@ -340,7 +343,7 @@ export function renderPage(t: Copy): string {
         <p class="rights">${f.rights}</p>
       </div>
     </footer>
-    <script src="/main.js" defer></script>
+    <script src="${assets}/main.js" defer></script>
   </body>
 </html>
 `;

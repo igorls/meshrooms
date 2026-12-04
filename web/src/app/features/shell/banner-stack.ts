@@ -4,6 +4,7 @@ import { freshRequests, type UnreadCount, type Waiting } from '@domain/browser/u
 import { LoadFailure } from '../../boot/load-failure';
 import { Clock } from '../../platform/clock';
 import { Copy } from '../../platform/i18n/copy';
+import { PwaService } from '../../platform/pwa.service';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { Button } from '../../ui/button/button';
 import { Notice } from '../../ui/notice/notice';
@@ -30,6 +31,7 @@ export class BannerStack {
   private readonly clock = inject(Clock);
   private readonly copy = inject(Copy);
   private readonly prefs = inject(PrefsStore);
+  protected readonly pwa = inject(PwaService);
   protected readonly loadFailure = inject(LoadFailure);
 
   protected readonly text = this.copy.select('common');
@@ -56,6 +58,7 @@ export class BannerStack {
 
   private readonly joinAlerts = signal<readonly JoinAlertItem[]>([]);
   private readonly noticeDismissed = signal(false);
+  private readonly pwaUpdateDismissed = signal(false);
   private noticeRemainingMs = SUCCESS_NOTICE_DURATION_MS;
   private noticeLastTickAt = 0;
   private noticeHovered = false;
@@ -69,6 +72,10 @@ export class BannerStack {
     if (this.loadFailure.failed()) return true;
     return this.upgradeRequired() && (this.hasStatus() || !this.connectionProblem());
   });
+
+  protected readonly showPwaUpdate = computed(
+    () => !this.showUpgrade() && !this.pwaUpdateDismissed() && this.pwa.updateAvailable()
+  );
 
   protected readonly upgradeDetail = computed(() => {
     const t = this.text().notices;
@@ -226,6 +233,14 @@ export class BannerStack {
 
   protected reload(): void {
     this.loadFailure.reload();
+  }
+
+  protected applyPwaUpdate(): void {
+    this.pwa.applyUpdate();
+  }
+
+  protected dismissPwaUpdate(): void {
+    this.pwaUpdateDismissed.set(true);
   }
 
   protected dismissTopAlert(): void {

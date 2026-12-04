@@ -44,3 +44,90 @@
     font-size: var(--text-ui);
   }
 }
+
+/*
+ * Inside a room the banners are bands across the top of the room pane, like the room's own strips: flush to its
+ * edges, the room's gutter inside, a rule between them. Cards floating over the header read as broken there.
+ */
+:host(.is-flush) {
+  flex-shrink: 0;
+  gap: 0;
+}
+
+:host(.is-flush) .mr-banner-stack__banner {
+  padding-block: var(--space-3);
+  padding-inline: var(--room-gutter);
+  border-radius: 0;
+  border-inline: 0;
+  border-block-start: 0;
+}
+
+@container banner-stack (width < 600px) {
+  :host(.is-flush) .mr-banner-stack__banner {
+    padding-block: var(--space-4);
+    padding-inline: var(--space-6);
+    border-radius: 0;
+  }
+}
+
+/*
+ * A banner grows in from nothing and folds away the same way, so the room under it glides instead of jumping, which
+ * matters most for a success note that leaves on its own after a few seconds. Where a height can't animate to its
+ * natural size the banner only fades.
+ */
+:host {
+  interpolate-size: allow-keywords;
+}
+
+.mr-banner-stack__banner.is-entering {
+  animation: mr-banner-fade-in var(--dur-layout) var(--ease-arrive);
+}
+
+.mr-banner-stack__banner.is-leaving {
+  animation: mr-banner-fade-out var(--dur-base) var(--ease-exit) forwards;
+}
+
+@supports (interpolate-size: allow-keywords) {
+  .mr-banner-stack__banner.is-entering,
+  .mr-banner-stack__banner.is-leaving {
+    overflow: hidden;
+  }
+
+  .mr-banner-stack__banner.is-entering {
+    animation-name: mr-banner-open;
+  }
+
+  .mr-banner-stack__banner.is-leaving {
+    animation-name: mr-banner-close;
+  }
+}
+
+@keyframes mr-banner-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-banner-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-banner-open {
+  from {
+    block-size: 0;
+    padding-block: 0;
+    border-block-width: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes mr-banner-close {
+  to {
+    block-size: 0;
+    padding-block: 0;
+    border-block-width: 0;
+    opacity: 0;
+  }
+}

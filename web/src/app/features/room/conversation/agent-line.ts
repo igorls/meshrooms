@@ -8,6 +8,7 @@ import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicBadge } from '../topics/topics';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 /** The first sentence of a message, as plain text: markdown marks, code and link targets dropped. */
 export function firstSentence(text: string, max = 140): string {
@@ -30,7 +31,7 @@ export function firstSentence(text: string, max = 140): string {
  */
 @Component({
   selector: 'mr-agent-line',
-  imports: [Avatar, Button, TimeAgo, TopicBadge],
+  imports: [Avatar, Button, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './agent-line.html',
   styleUrl: './agent-line.css',
 })

@@ -145,6 +145,7 @@ export class DataBridge {
       case 'protocol.mismatch':
       case 'rtc.signal':
       case 'announce':
+      case 'operator.requests':
         return true;
       default:
         return false;

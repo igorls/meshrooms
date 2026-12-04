@@ -5,6 +5,7 @@ import { BOOT_NAMESPACES } from '../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { loadCatalog } from '../../platform/i18n/catalog-loader';
 import { RoomsStore } from './rooms-store';
+import { RoomCommands } from './room-commands';
 
 const ROOM_A = '11111111-1111-4111-8111-111111111111';
 const ROOM_B = '22222222-2222-4222-8222-222222222222';
@@ -125,5 +126,43 @@ describe('RoomsStore: what needs the person in rooms they are not in', () => {
     const again = TestBed.inject(RoomsStore);
     again.applyDigests({ [ROOM_SEEN]: digest });
     expect(again.needs()[ROOM_SEEN]).toEqual([]);
+  });
+});
+
+describe('RoomCommands: room title settings and member rename', () => {
+  it('forwards updateSettings({ title }) and renameMember() to DataPlane.command', async () => {
+    const calls: { roomId: string; action: string; payload: Record<string, unknown> }[] = [];
+    const plane = {
+      ...createStubPlane(),
+      command: async (roomId: string, action: string, payload: Record<string, unknown>) => {
+        calls.push({ roomId, action, payload });
+        return {};
+      },
+    } as unknown as DataPlane;
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideTranslation({
+          defaultLang: 'en',
+          supportedLangs: ['en'],
+          coreNamespaces: [...BOOT_NAMESPACES],
+          loader: loadCatalog,
+          detectLanguage: false,
+        }),
+        { provide: DATA_PLANE, useValue: plane },
+        RoomsStore,
+        RoomCommands,
+      ],
+    });
+
+    const commands = TestBed.inject(RoomCommands);
+    await commands.updateSettings(ROOM_A, { title: 'Design Sprint' });
+    await commands.renameMember(ROOM_A, 'm-1', 'Ana');
+
+    expect(calls).toEqual([
+      { roomId: ROOM_A, action: 'settings', payload: { title: 'Design Sprint' } },
+      { roomId: ROOM_A, action: 'rename', payload: { memberId: 'm-1', name: 'Ana' } },
+    ]);
   });
 });

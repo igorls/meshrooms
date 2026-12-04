@@ -3,8 +3,16 @@ import type { Locator, Page } from '@playwright/test';
 export class PhonePairingPageObject {
   constructor(private readonly page: Page) {}
 
+  dialog(): Locator {
+    return this.page.locator('dialog[mrDialog]').filter({ has: this.page.locator('mr-phone-dialog') });
+  }
+
   pairingRoot(): Locator {
     return this.page.locator('mr-phone-pairing');
+  }
+
+  async close(): Promise<void> {
+    await this.dialog().locator('button.mr-btn--close').click();
   }
 
   codeEntryRoot(): Locator {

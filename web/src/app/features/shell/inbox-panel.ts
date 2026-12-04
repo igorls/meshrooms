@@ -16,14 +16,15 @@ import type { UnreadCount, Waiting } from '@domain/browser/unread';
 import { formatTopicDisplay } from '@domain/browser/work-topics';
 import { Copy } from '../../platform/i18n/copy';
 import { Formatters } from '../../platform/i18n/formatters';
+import { RoomTones } from '../../state/prefs/room-tones';
 import { AttentionStore, type AttentionMessageItem } from '../../state/room/attention-store';
 import { RoomStore } from '../../state/room/room-store';
 import { TopicStore } from '../../state/room/topic-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Icon } from '../../ui/icon/icon';
+import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
 import { Tooltip } from '../../ui/tooltip/tooltip';
 import type { InboxItem, InboxRoom, InboxSection } from './inbox.model';
-import { roomMonogram, roomTone } from './room-monogram';
 
 /** The badge stops counting here: past it the exact number tells nobody anything. */
 const BADGE_MAX = 99;
@@ -64,7 +65,7 @@ function sectionsOf(rows: readonly Row[]): InboxSection[] {
  */
 @Component({
   selector: 'mr-inbox-panel',
-  imports: [NgTemplateOutlet, RouterLink, Icon, Tooltip],
+  imports: [NgTemplateOutlet, RouterLink, Icon, RoomGlyph, Tooltip],
   templateUrl: './inbox-panel.html',
   styleUrl: './inbox-panel.css',
 })
@@ -73,6 +74,7 @@ export class InboxPanel {
   private readonly copy = inject(Copy);
   private readonly formatters = inject(Formatters);
   private readonly rooms = inject(RoomsStore);
+  private readonly tones = inject(RoomTones);
   private readonly attention = inject(AttentionStore, { optional: true });
   private readonly room = inject(RoomStore, { optional: true });
   private readonly topics = inject(TopicStore, { optional: true });
@@ -186,8 +188,7 @@ export class InboxPanel {
     return {
       id,
       title,
-      mono: roomMonogram(title),
-      tone: roomTone(id),
+      tone: this.tones.tone(id),
       current: true,
       count: rows.length,
       marks: [],
@@ -224,8 +225,7 @@ export class InboxPanel {
       out.push({
         id: room.id,
         title: room.title,
-        mono: roomMonogram(room.title),
-        tone: roomTone(room.id),
+        tone: this.tones.tone(room.id),
         current: false,
         count: total,
         marks: rows.flatMap((row) => row.item.marks),

@@ -15,6 +15,7 @@
   "notices": {
     "updateAvailable": "Update available",
     "updateDetail": "This page or bridge is outdated. Reload the page or update the agent bridge to continue.",
+    "pwaUpdateReady": "A new version of Meshrooms is ready.",
     "chunkLoadFailed": "A required update could not load. Reload the page to continue.",
     "retiredTitle": "This legacy view has been retired",
     "retired": "This legacy view has been retired. Open Meshrooms at its main address.",
@@ -46,6 +47,19 @@
     "system": "System",
     "light": "Light",
     "dark": "Dark"
+  },
+  "roomColor": {
+    "label": "Room color",
+    "change": "Change this room's color",
+    "hint": "Only you see this color. It is kept on this browser.",
+    "names": {
+      "sky": "Sky",
+      "teal": "Teal",
+      "violet": "Violet",
+      "amber": "Amber",
+      "coral": "Coral",
+      "cobalt": "Cobalt"
+    }
   },
   "nav": {
     "skipToContent": "Skip to room",
@@ -79,6 +93,11 @@
     },
     "waitingTabCount": "{n} waiting",
     "needsYou": "Needs you",
+    "requests": "Requests",
+    "requestsPending": {
+      "one": "{n} pending request",
+      "other": "{n} pending requests"
+    },
     "rooms": "Rooms",
     "joinRequestCount": {
       "one": "{n} join request",
@@ -102,6 +121,7 @@
     "openMesh": "Show who is connected",
     "selfHosted": "In this browser",
     "selfLocal": "On this computer",
+    "installApp": "Install app",
     "footerCaptionHosted": "Meshrooms by WormDB\nBrowser preview",
     "footerCaptionLocal": "Meshrooms by WormDB\nOn this computer"
   },
@@ -203,6 +223,16 @@
     "controlEnrolInvalidAnswer": "The enrolment answer from that machine was invalid.",
     "controlEnrolUnboundKey": "The machine key did not match the enrolment link.",
     "controlEnrolBadSecret": "The enrolment secret did not match.",
+    "operatorRequestNotJoined": "Open the room before responding to this request.",
+    "operatorRequestNotAgent": "Only an admitted agent can send an operator request.",
+    "operatorRequestNoOperator": "This agent has no assigned operator in the room.",
+    "operatorRequestLimit": "This agent has reached the open request limit.",
+    "operatorRequestNotFound": "That request was not found.",
+    "operatorRequestNotHuman": "Only the operator’s own device can answer this request.",
+    "operatorRequestExpired": "This request has already expired.",
+    "operatorRequestSettled": "This request has already been answered.",
+    "operatorRequestInvalidOption": "That response option is not valid for this request.",
+    "operatorRequestInvalid": "This operator request is not valid.",
     "invalidName": "Enter a valid name.",
     "reservedName": "That name is reserved.",
     "nameTaken": "Someone in this room already uses that name.",

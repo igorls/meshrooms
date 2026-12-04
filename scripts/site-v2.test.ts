@@ -20,15 +20,17 @@ test('the v2 landing page builds, and stays inside the site Content-Security-Pol
   expect(html).not.toMatch(/\son[a-z]+="/);
   // Stylesheets, scripts, fonts and images come from the site itself.
   for (const m of html.matchAll(/<(?:link|script|img)\b[^>]*\s(?:href|src)="([^"]+)"/g)) {
-    if (/rel="canonical"/.test(m[0])) continue;
+    if (/rel="(?:canonical|alternate)"/.test(m[0])) continue;
     expect(m[1], m[0]).toMatch(/^\//);
   }
   const css = readFileSync(join(out, 'styles.css'), 'utf8');
   for (const m of css.matchAll(/url\(\s*["']?([^"')]+)/g)) expect(m[1]).toMatch(/^(\/|#)/);
   expect(css).not.toMatch(/@import/);
 
-  // A comparison page: search engines are told to leave it alone.
-  expect(html).toContain('<meta name="robots" content="noindex" />');
+  expect(html).not.toContain("noindex");
+  expect(html).toContain('<link rel="stylesheet" href="/styles.css" />');
+  expect(html).toContain('<script src="/main.js" defer></script>');
+  expect(html).not.toContain("/v2/");
 });
 
 test('the mark on the v2 page is the committed mark, with every cap addressable', async () => {
@@ -41,7 +43,11 @@ test('the mark on the v2 page is the committed mark, with every cap addressable'
   }
 });
 
-test('v2 is not on the public site: the deploy publishes website/, and nothing of v2 is in it', () => {
+test('v2 is the public English home: website/index.html, styles.css and main.js match a fresh v2 build', async () => {
+  await buildV2(out);
   expect(existsSync(join(root, 'website', 'v2'))).toBe(false);
   expect(readFileSync(join(root, 'website', 'sitemap.xml'), 'utf8')).not.toContain('/v2');
+  for (const file of V2_FILES) {
+    expect(readFileSync(join(root, 'website', file), 'utf8'), file).toBe(readFileSync(join(out, file), 'utf8'));
+  }
 });

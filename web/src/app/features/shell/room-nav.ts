@@ -5,10 +5,12 @@ import { TranslationService } from '@angular-translation-service/core';
 import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../platform/i18n/copy';
 import { DraftStore } from '../../state/prefs/draft-store';
+import { RoomTones } from '../../state/prefs/room-tones';
 import { Icon } from '../../ui/icon/icon';
+import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
 import { Tooltip } from '../../ui/tooltip/tooltip';
 import { RoomBadges } from './room-badges';
-import { roomMonogram, roomTone } from './room-monogram';
+import { roomMonogram } from './room-monogram';
 
 export interface NavRoomItem {
   readonly id: string;
@@ -42,7 +44,7 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
 
 @Component({
   selector: 'mr-room-nav',
-  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges, Tooltip],
+  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges, RoomGlyph, Tooltip],
   templateUrl: './room-nav.html',
   styleUrl: './room-nav.css',
   host: {
@@ -53,6 +55,7 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
 export class RoomNav {
   private readonly copy = inject(Copy);
   private readonly drafts = inject(DraftStore);
+  private readonly tones = inject(RoomTones);
 
   constructor() {
     void inject(TranslationService).ensureNamespaces(['inbox']);
@@ -76,14 +79,28 @@ export class RoomNav {
   readonly shortcutKeys = input<string>('');
   /** Drawn under the open room's row while the rail is wide: that room's own part of the rail. */
   readonly roomRail = input<TemplateRef<unknown> | null>(null);
+  /** Pending operator-only private requests across rooms. */
+  readonly pendingRequests = input<number>(0);
+  readonly highRiskRequests = input<boolean>(false);
 
   protected readonly toolsLabel = computed(() =>
     this.isLocal() ? this.text().nav.agentApps : this.text().nav.devices
   );
 
+  protected readonly requestsTip = computed(() => {
+    const count = this.pendingRequests();
+    const t = this.text().shell;
+    if (count > 0) {
+      return `${t.requests}\n${this.copy.plural(t.requestsPending, count)}`;
+    }
+    return this.collapsed() ? t.requests : null;
+  });
+
   readonly jumpRequested = output();
   /** Create a room was pressed: the shell opens its dialog. */
   readonly createRequested = output();
+  /** Operator Requests inbox was pressed: the shell opens the lazy Requests inbox dialog. */
+  readonly requestsRequested = output();
 
   protected readonly entries = computed<readonly NavRoomEntry[]>(() => {
     const openId = this.openRoomId();
@@ -106,7 +123,7 @@ export class RoomNav {
         id: room.id,
         title: room.title,
         mono: roomMonogram(room.title),
-        tone: roomTone(room.id),
+        tone: this.tones.tone(room.id),
         count,
         isOpen,
         unread: unread > 0,
@@ -127,6 +144,10 @@ export class RoomNav {
 
   protected requestCreate(): void {
     this.createRequested.emit();
+  }
+
+  protected requestOperatorInbox(): void {
+    this.requestsRequested.emit();
   }
 
   /** Whole sentences, so the badge's number and the status line are spelled out: "87 unread messages. 3 of them\u2026". */

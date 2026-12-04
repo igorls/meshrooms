@@ -7,6 +7,7 @@ import { AvatarStack } from '../../../ui/avatar-stack/avatar-stack';
 import { Button } from '../../../ui/button/button';
 import { splitHighlightSpans, type HighlightSpan } from '../../../ui/markdown/markdown';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type StackRowData = Extract<TimelineRowView, { readonly kind: 'stack' }>;
 
@@ -25,7 +26,7 @@ export const STACK_INLINE_CHIPS_MAX = 3;
 
 @Component({
   selector: 'mr-response-stack',
-  imports: [AvatarStack, Button, TimeAgo],
+  imports: [AvatarStack, Button, TimeAgo, Tooltip],
   templateUrl: './response-stack.html',
   styleUrl: './response-stack.css',
 })

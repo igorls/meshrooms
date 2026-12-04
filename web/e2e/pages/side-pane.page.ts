@@ -19,10 +19,6 @@ export class SidePanePage {
     return this.paneSwitch().getByRole('tab', { name: /^(?:Room details|Detalhes da sala)$/i });
   }
 
-  inviteButton(): Locator {
-    return this.root().getByRole('button', { name: /^(?:\+ Invite|\+ Convidar)$/i });
-  }
-
   closeButton(): Locator {
     return this.root().getByRole('button', {
       name: /^(?:Close this work|Close room details|Fechar este trabalho|Fechar detalhes da sala)$/i,

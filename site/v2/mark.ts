@@ -20,6 +20,12 @@ const SHEEN_PATH = "M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -
 
 let count = 0;
 
+/** Call at the start of a page render so ids restart at lm1 and a rebuild is byte-identical. */
+export function resetLiveMarkIds(): void {
+  count = 0;
+}
+
+
 /**
  * The whole mark, each cap a `.cap.cap-{name}` group holding a `.cap-rise` group the page animates.
  *

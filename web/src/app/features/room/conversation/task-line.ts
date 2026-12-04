@@ -8,6 +8,7 @@ import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicStore } from '../../../state/room/topic-store';
 import { TopicBadge } from '../topics/topics';
 import { ThreadPill } from './thread-pill';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 type TaskLineInput = TaskEventSummary & {
   readonly threadSummary?: ThreadSummaryView;
@@ -17,7 +18,7 @@ type TaskLineInput = TaskEventSummary & {
 
 @Component({
   selector: 'mr-task-line',
-  imports: [Button, ThreadPill, TimeAgo, TopicBadge],
+  imports: [Button, ThreadPill, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './task-line.html',
   styleUrl: './task-line.css',
 })

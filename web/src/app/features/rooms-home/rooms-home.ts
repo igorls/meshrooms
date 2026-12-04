@@ -11,7 +11,9 @@ import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Frames } from '../../platform/frames';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { PwaService } from '../../platform/pwa.service';
 import { PrefsStore } from '../../state/prefs/prefs-store';
+import { RoomTones } from '../../state/prefs/room-tones';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { DialogService } from '../../ui/dialog/dialog';
@@ -21,7 +23,7 @@ import { RichText } from '../../ui/rich-text/rich-text';
 import { CreateRoom } from '../create-room/create-room';
 import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
 import { PhoneCodeEntry, PhoneLanding } from '../phone/phone';
-import { Inbox, RoomsShell, roomTone } from '../shell/shell';
+import { Inbox, RoomsShell } from '../shell/shell';
 import { HomeMesh, type HomeMeshGate } from './home-mesh';
 import { RecentRooms } from './recent-rooms';
 
@@ -65,6 +67,8 @@ export class RoomsHome {
   private readonly errorCopy = inject(ErrorCopy);
   protected readonly rooms = inject(RoomsStore);
   protected readonly prefs = inject(PrefsStore);
+  protected readonly pwa = inject(PwaService);
+  private readonly tones = inject(RoomTones);
   private readonly dialogs = inject(DialogService);
   private readonly frames = inject(Frames);
   private readonly route = inject(ActivatedRoute);
@@ -82,7 +86,7 @@ export class RoomsHome {
   /** The rail tone the room being created will keep. */
   protected readonly seatTone = computed(() => {
     const form = this.createForm();
-    return form ? roomTone(form.draftId()) : null;
+    return form ? this.tones.tone(form.draftId()) : null;
   });
   /** The invite as a gate on the map, while its question is the one on screen. */
   protected readonly gate = computed<HomeMeshGate>(() => {
@@ -96,7 +100,7 @@ export class RoomsHome {
   /** With no room under the pointer, the masthead takes the tone of the room being named. */
   protected readonly hotTone = computed(() => {
     const id = this.hotRoom();
-    if (id !== null) return roomTone(id);
+    if (id !== null) return this.tones.tone(id);
     return this.seatShown() && this.draftTitle().trim() ? this.seatTone() : null;
   });
 
@@ -177,6 +181,10 @@ export class RoomsHome {
 
     void this.boot();
 
+    if (this.route.snapshot.queryParamMap.has('new')) {
+      this.createOpen.set(true);
+    }
+
     // Opening the form puts the caret in its first empty field.
     let wasOpen = false;
     effect(() => {
@@ -251,6 +259,14 @@ export class RoomsHome {
     this.nudgeDismissed.set(true);
   }
 
+  protected installApp(): void {
+    void this.pwa.promptInstall();
+  }
+
+  protected dismissInstall(): void {
+    this.pwa.dismissInstall();
+  }
+
   /** Settings, for a phone, which has no rail to open them from. */
   protected openSettings(): void {
     void Promise.all([this.i18n.ensureNamespaces(['home', 'pairing']), import('../settings/settings-dialog')]).then(
@@ -268,5 +284,24 @@ export class RoomsHome {
     void this.i18n.ensureNamespaces(['pairing']).then(() => {
       openDesktopPairingDialog(this.dialogs);
     });
+  }
+
+  /** Connects a phone to the user's recent rooms from /rooms without opening a room first. */
+  protected openConnectPhone(): void {
+    const recent = this.rooms.recent();
+    const device = this.rooms.deviceId();
+    if (this.isLocal || recent.length === 0 || !device) return;
+    void Promise.all([this.i18n.ensureNamespaces(['pairing']), import('../phone/phone-dialog')]).then(
+      ([, { openPhoneDialog }]) => {
+        openPhoneDialog(this.dialogs, {
+          rooms: recent,
+          name: this.rooms.name(),
+          device,
+        });
+      },
+      (err: unknown) => {
+        this.loadFailure.fromChunk(err);
+      }
+    );
   }
 }

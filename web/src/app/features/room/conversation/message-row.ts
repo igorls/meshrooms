@@ -39,6 +39,7 @@ import { TopicBadge } from '../topics/topics';
 import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
 import { ThreadPill } from './thread-pill';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type MessageRowData = Extract<TimelineRowView, { readonly kind: 'message' }>;
 
@@ -53,7 +54,7 @@ interface ReactionButtonView {
 
 @Component({
   selector: 'article[mrMessageRow]',
-  imports: [Avatar, Button, DeferError, InlineConfirm, Markdown, Attachments, DirectOffers, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge],
+  imports: [Avatar, Button, DeferError, InlineConfirm, Markdown, Attachments, DirectOffers, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './message-row.html',
   styleUrl: './message-row.css',
   host: {

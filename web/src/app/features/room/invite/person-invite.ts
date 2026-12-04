@@ -24,9 +24,11 @@ export class PersonInvite {
 
   readonly shareUrl = input.required<string>();
   readonly historyForNewcomers = input<boolean>(false);
+  readonly canConnectPhone = input<boolean>(false);
 
   readonly copied = output<string>();
   readonly switchToAgent = output();
+  readonly connectPhone = output();
   readonly done = output();
 
   protected readonly text = this.copy.text;

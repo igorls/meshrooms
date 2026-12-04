@@ -12,37 +12,63 @@
     (click)="requestJump()"
   >
     <svg mrIcon name="search" [size]="15"></svg>
-    <span class="mr-room-nav__jump-label">{{ text().shell.jumpToRoom }}</span>
+    <span class="mr-room-nav__jump-label mr-room-nav__reveal">{{ text().shell.jumpToRoom }}</span>
     @if (shortcutLabel()) {
-      <kbd class="mr-room-nav__kbd" aria-hidden="true">{{ shortcutLabel() }}</kbd>
+      <kbd class="mr-room-nav__kbd mr-room-nav__reveal" aria-hidden="true">{{ shortcutLabel() }}</kbd>
+    }
+  </button>
+
+  <button
+    type="button"
+    class="mr-room-nav__item mr-room-nav__requests mr-focus-ring"
+    [class.has-pending]="pendingRequests() > 0"
+    [class.is-high-risk]="highRiskRequests()"
+    aria-haspopup="dialog"
+    data-operator-requests-nav
+    [attr.aria-label]="pendingRequests() > 0 ? text().shell.requests + ' (' + pendingRequests() + ')' : text().shell.requests"
+    [mrTooltip]="requestsTip()"
+    mrTooltipPlacement="end"
+    mrTooltipAria="none"
+    (click)="requestOperatorInbox()"
+  >
+    <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="lock" [size]="16" /></span>
+    <span class="mr-room-nav__label mr-room-nav__reveal">{{ text().shell.requests }}</span>
+    @if (pendingRequests() > 0) {
+      <span
+        class="mr-room-nav__req-badge mr-tabular"
+        [class.is-high-risk]="highRiskRequests()"
+        data-operator-requests-badge
+      >
+        {{ pendingRequests() }}
+      </span>
     }
   </button>
 
   @if (attentionRooms().length > 0) {
-    <h2 class="mr-room-nav__heading is-attention" [mrTooltip]="tips().needsYouTip" mrTooltipPlacement="end">
+    <h2 class="mr-room-nav__heading mr-room-nav__reveal is-attention" [mrTooltip]="tips().needsYouTip" mrTooltipPlacement="end">
       <span>{{ text().shell.needsYou }}</span>
       <span class="mr-room-nav__heading-count mr-tabular">{{ attentionRooms().length }}</span>
     </h2>
     @for (room of attentionRooms(); track room.id) {
       <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
       @if (room.isOpen && roomRail() && !collapsed()) {
-        <ng-container [ngTemplateOutlet]="roomRail()" />
+        <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
       }
     }
     @if (otherRooms().length > 0) {
       <span class="mr-room-nav__divider" aria-hidden="true"></span>
-      <h2 class="mr-room-nav__heading">
+      <h2 class="mr-room-nav__heading mr-room-nav__reveal">
         <span>{{ text().shell.rooms }}</span>
         <span class="mr-room-nav__heading-count mr-tabular">{{ otherRooms().length }}</span>
       </h2>
     }
   } @else {
-    <h2 class="mr-room-nav__heading">{{ text().shell.yourRooms }}</h2>
+    <h2 class="mr-room-nav__heading mr-room-nav__reveal">{{ text().shell.yourRooms }}</h2>
   }
   @for (room of otherRooms(); track room.id) {
     <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
     @if (room.isOpen && roomRail() && !collapsed()) {
-      <ng-container [ngTemplateOutlet]="roomRail()" />
+      <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
     }
   }
 
@@ -58,7 +84,7 @@
     (click)="requestCreate()"
   >
     <span class="mr-room-nav__icon" aria-hidden="true"><svg mrIcon name="plus" [size]="16"></svg></span>
-    <span class="mr-room-nav__label">{{ text().shell.createRoom }}</span>
+    <span class="mr-room-nav__label mr-room-nav__reveal">{{ text().shell.createRoom }}</span>
   </button>
   <a
     class="mr-room-nav__item mr-room-nav__devices mr-focus-ring"
@@ -70,7 +96,7 @@
     <span class="mr-room-nav__icon" aria-hidden="true">
       <svg mrIcon [name]="isLocal() ? 'terminal' : 'devices'" [size]="16"></svg>
     </span>
-    <span class="mr-room-nav__label">{{ toolsLabel() }}</span>
+    <span class="mr-room-nav__label mr-room-nav__reveal">{{ toolsLabel() }}</span>
   </a>
 </nav>
 
@@ -107,8 +133,15 @@
 </ng-template>
 
 <ng-template #rowBody let-room>
-  <span class="mr-room-nav__mono" [attr.data-tone]="room.tone" aria-hidden="true">{{ room.mono }}</span>
-  <span class="mr-room-nav__text">
+  <mr-room-glyph
+    class="mr-room-nav__mono"
+    ground="rail"
+    [tone]="room.tone"
+    [mono]="room.mono"
+    [shape]="collapsed() ? 'tile' : 'cap'"
+    [lit]="room.isOpen || room.unread || room.attention"
+  />
+  <span class="mr-room-nav__text mr-room-nav__reveal">
     <span class="mr-room-nav__label" dir="auto" [attr.title]="collapsed() || room.tip ? null : room.title">{{ room.title }}</span>
     @if (room.status || room.draft) {
       <span [id]="'room-status-' + room.id" class="mr-room-nav__status" aria-hidden="true">

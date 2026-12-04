@@ -170,6 +170,7 @@ describe('Room notices', () => {
     fixture.componentRef.setInput('roomId', 'room-cta');
     fixture.componentRef.setInput('admitted', true);
     fixture.componentRef.setInput('selfIsHuman', true);
+    fixture.componentRef.setInput('hasMessages', true);
     await fixture.whenStable();
 
     let connected = 0;
@@ -186,6 +187,40 @@ describe('Room notices', () => {
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent?.trim()).toBe('');
     expect(prefs.readLocalPref('agent-cta-dismissed:room-cta')).toBe(true);
+  });
+
+  it('keeps AgentCta hidden while the room has no messages, leaving the empty state to offer it', async () => {
+    const prefs = TestBed.inject(PrefsStore);
+    prefs.writeLocalPref('agent-cta-dismissed:room-empty', false);
+
+    const fixture = TestBed.createComponent(AgentCta);
+    fixture.componentRef.setInput('roomId', 'room-empty');
+    fixture.componentRef.setInput('admitted', true);
+    fixture.componentRef.setInput('selfIsHuman', true);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('section')).toBeNull();
+
+    fixture.componentRef.setInput('hasMessages', true);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('section')).not.toBeNull();
+  });
+
+  it('keeps AgentCta out of the way while Needs you or Since you were away is showing', async () => {
+    const prefs = TestBed.inject(PrefsStore);
+    prefs.writeLocalPref('agent-cta-dismissed:room-busy', false);
+
+    const fixture = TestBed.createComponent(AgentCta);
+    fixture.componentRef.setInput('roomId', 'room-busy');
+    fixture.componentRef.setInput('admitted', true);
+    fixture.componentRef.setInput('selfIsHuman', true);
+    fixture.componentRef.setInput('hasMessages', true);
+    fixture.componentRef.setInput('attentionShown', true);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('section')).toBeNull();
+
+    fixture.componentRef.setInput('attentionShown', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('section')).not.toBeNull();
   });
 
   it('tells an operator which of their agents run an older bridge, with the command, until they dismiss this version', async () => {

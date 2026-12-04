@@ -1197,7 +1197,8 @@ export async function buildAuditTrail(
         _sortKey: `decision:${b.decisionId}:${String(b.revision).padStart(6, '0')}:${b.id}`,
       });
     } else {
-      const choiceLabel = b.optionId ? truncateText(meta?.options.get(b.optionId) ?? b.optionId, 50) : '';
+      const ids = b.optionIds?.length ? b.optionIds : b.optionId ? [b.optionId] : [];
+      const choiceLabel = ids.length ? truncateText(ids.map(id => meta?.options.get(id) ?? id).join(', '), 50) : '';
       const action = actor.actorRole === 'agent' ? 'decision.advise' : 'decision.vote';
       const verb = actor.actorRole === 'agent' ? 'Advised' : 'Voted';
       const summary = choiceLabel

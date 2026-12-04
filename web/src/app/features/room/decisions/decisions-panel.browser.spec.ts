@@ -139,10 +139,40 @@ describe('DecisionsPanel & DecisionCard (browser mode)', () => {
       verified: true,
       uncounted: 0,
     };
+    const decMulti: Decision = {
+      ...dec,
+      id: 'msg-dec-2',
+      key: 'dec-2',
+      question: 'Pick supported runtimes',
+      multiSelect: true,
+      options: [
+        { id: 'opt-1', label: 'Web', addedBy: 'm-1' },
+        { id: 'opt-2', label: 'CLI', addedBy: 'm-1' },
+        { id: 'opt-3', label: 'Desktop', addedBy: 'm-1' },
+      ],
+      votes: [
+        {
+          op: 'v-2',
+          memberId: 'm-1',
+          optionId: 'opt-1',
+          optionIds: ['opt-1', 'opt-3'],
+          comment: '',
+          at: now - 5_000,
+          counts: true,
+        },
+      ],
+      tally: {
+        result: 'draw',
+        optionIds: ['opt-1', 'opt-3'],
+        tally: { 'opt-1': 1, 'opt-2': 0, 'opt-3': 1 },
+        voters: 1,
+        people: 2,
+      },
+    };
     TestBed.inject(SidePanelStore).openDecisions();
 
     const fixture = TestBed.createComponent(DecisionsBrowserHost);
-    fixture.componentInstance.decisions.set([dec]);
+    fixture.componentInstance.decisions.set([dec, decMulti]);
     fixture.detectChanges();
     await fixture.whenStable();
 
@@ -151,6 +181,9 @@ describe('DecisionsPanel & DecisionCard (browser mode)', () => {
     expect(fill.style.getPropertyValue('--share')).toBe('1');
     expect(getComputedStyle(fill).transform).toContain('matrix');
     expect(hostEl.querySelector('aside[mrSidePanel] button[mrButton] svg')).not.toBeNull();
+    const multiChecks = hostEl.querySelectorAll('#decision-dec-2 button[role="checkbox"]');
+    expect(multiChecks.length).toBe(3);
+    expect(Array.from(multiChecks).map(c => c.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true']);
 
     const lightAxe = await axe.run(hostEl);
     expect(lightAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);

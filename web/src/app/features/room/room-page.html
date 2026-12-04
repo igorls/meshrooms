@@ -4,12 +4,12 @@
   [roomTitle]="displayTitle()"
   [selfMember]="selfMember()"
   [isHost]="roomStore.isHost()"
-  [roomLost]="roomStore.lost()"
+  [roomLost]="roomLost()"
   [hasStatus]="roomStore.hasStatus()"
   [roomBusy]="effectiveBusy()"
   [roomNotice]="effectiveNotice()"
-  [roomError]="effectiveError()"
-  [connectionProblem]="connectionProblem()"
+  [roomError]="shellError()"
+  [connectionProblem]="shellConnectionProblem()"
   [openingError]="!!openFailure()"
   [upgradeRequired]="upgradeRequired()"
   [signInRequired]="signInRequired()"
@@ -18,7 +18,7 @@
   (dismissError)="clearError()"
   (dismissNotice)="clearNotice()"
   (retryConnection)="retryOpen()"
-  (connectPhone)="openInvite('phone')"
+  (connectPhone)="openConnectPhone()"
   (openMesh)="openMesh()"
 >
   <p class="sr-only" role="status" aria-live="polite">{{ joinAnnouncement() }}</p>
@@ -102,6 +102,7 @@
       [appInRoom]="appInRoom()"
       [addingToApp]="desktopAdd.adding() === id()"
       (inviteRequested)="openInvite($event)"
+      (connectPhoneRequested)="openConnectPhone()"
       (meshRequested)="openMesh()"
       (findRequested)="findTick.set(findTick() + 1)"
       (addToApp)="addToApp()"
@@ -113,20 +114,6 @@
     />
 
     <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
-    <mr-pause-banner />
-    <mr-agent-cta
-      [roomId]="id()"
-      [admitted]="roomStore.admitted()"
-      [selfIsHuman]="selfIsHuman()"
-      [hasAgentInvite]="hasAgentInvite()"
-      [hasOwnAgent]="hasOwnAgent()"
-      (connectAgent)="openInvite('agent')"
-    />
-    <mr-bridge-notice
-      [members]="roomStore.members()"
-      [selfId]="roomStore.memberId()"
-      [current]="rooms.health()?.currentAgentVersion"
-    />
     <mr-join-requests
       [isHost]="roomStore.isHost()"
       [requests]="roomStore.requests()"
@@ -139,6 +126,7 @@
       #workspaceEl
       class="mr-room-workspace"
       [class.is-panel-covering]="panelCovering()"
+      [class.is-panel-switching]="panelSwitching()"
     >
       <section
         class="mr-room-workspace__conversation"
@@ -161,6 +149,24 @@
           (openMesh)="openMesh()"
           (openTask)="openTask($event)"
           (openMessage)="onOpenMessage($event)"
+        />
+        <!-- Notices about the room's agents sit under the agent roster and only across the conversation, so a side panel
+             starts right under the header. -->
+        <mr-pause-banner />
+        <mr-bridge-notice
+          [members]="roomStore.members()"
+          [selfId]="roomStore.memberId()"
+          [current]="rooms.health()?.currentAgentVersion"
+        />
+        <mr-agent-cta
+          [roomId]="id()"
+          [admitted]="roomStore.admitted() && !roomLost()"
+          [selfIsHuman]="selfIsHuman()"
+          [hasAgentInvite]="hasAgentInvite()"
+          [hasOwnAgent]="hasOwnAgent()"
+          [hasMessages]="hasMessages()"
+          [attentionShown]="attentionShown()"
+          (connectAgent)="openInvite('agent')"
         />
         <mr-needs-you
           (openMessage)="onOpenMessage($event)"
@@ -206,7 +212,8 @@
             [tasks]="boardStore.tasks()"
             [signInRequired]="signInRequired()"
             [upgradeRequired]="upgradeRequired()"
-            [connectionProblem]="!!connectionProblem()"
+            [connectionProblem]="!!shellConnectionProblem()"
+            [roomLost]="roomLost()"
             (sent)="onComposerSent()"
             (decisionOpened)="onComposerSent()"
           />
@@ -241,9 +248,8 @@
             [needsYouOverride]="attentionStore.count()"
             [avatarUrls]="avatarUrls()"
             [replyAuthorsByMember]="replyAuthorsByMember()"
-            (inviteRequested)="openInvite('person')"
             (connectAgent)="openInvite('agent')"
-            (connectPhone)="openInvite('phone')"
+            (connectPhone)="openConnectPhone()"
             (openBoard)="openTaskBoardFromWork()"
             (openTask)="openTask($event)"
             (showMessage)="onOpenMessage($event)"

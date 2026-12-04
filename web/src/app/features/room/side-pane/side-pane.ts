@@ -16,7 +16,6 @@ import type { DetailsTab } from '@domain/browser/work-stream';
 import type { WorkRef } from '@domain/browser/work-pane';
 import { FocusReturn } from '../../../platform/focus-return';
 import { SidePanelStore, type SelectedWorkRef } from '../../../state/prefs/side-panel-store';
-import { RoomStore } from '../../../state/room/room-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import {
@@ -58,7 +57,6 @@ export class SidePane {
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sidePanel = inject(SidePanelStore, { optional: true });
-  private readonly roomStore = inject(RoomStore, { optional: true });
 
   protected readonly t = this.paneCopy.text;
 
@@ -75,7 +73,6 @@ export class SidePane {
 
   readonly dismiss = output();
   readonly paneTabChanged = output<SidePaneTab>();
-  readonly inviteRequested = output();
   readonly connectAgent = output();
   readonly connectPhone = output();
   readonly desktopPairingActiveChange = output<boolean>();
@@ -101,8 +98,6 @@ export class SidePane {
     if (explicit !== undefined) return explicit;
     return this.sidePanel?.kind() === 'details' ? 'room' : 'work';
   });
-
-  protected readonly admitted = computed(() => this.roomStore?.admitted() ?? true);
 
   protected readonly heading = computed(() =>
     this.activePaneTab() === 'work'

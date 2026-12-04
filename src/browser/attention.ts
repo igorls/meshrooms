@@ -9,7 +9,7 @@
  */
 import { mentionedIds, type Task } from '../collab';
 import type { Participant } from '../room';
-import type { Decision } from './decisions';
+import { voteOptionIds, type Decision } from './decisions';
 
 export const MESSAGE_WINDOW_MS = 24 * 60 * 60_000;
 export const TASK_WINDOW_MS = 3 * 24 * 60 * 60_000;
@@ -104,7 +104,7 @@ export function attentionAt(forYou: ForYou[], { memberId, participants, decision
   const viewer = participants.find(p => p.id === memberId);
   // Only people's votes count, so only a person is asked for one.
   const asked = viewer?.role === 'human'
-    ? decisions.filter(d => d.state === 'open' && !d.votes.some(v => v.memberId === memberId && v.optionId)
+    ? decisions.filter(d => d.state === 'open' && !d.votes.some(v => v.memberId === memberId && voteOptionIds(v).length > 0)
       && (d.closesAt !== null || now - d.createdAt <= DECISION_WINDOW_MS) && !seen.has(decisionMark(d)))
       .sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || a.createdAt - b.createdAt)
     : [];

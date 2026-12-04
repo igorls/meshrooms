@@ -224,4 +224,119 @@ describe('DecisionsPanel & DecisionCard', () => {
     );
     expect(remainingBtn).toBeUndefined();
   });
+
+  it('renders multi-select checkboxes, lets humans check/uncheck multiple options, cast, update, and clear', async () => {
+    const { fixture } = await setup();
+    const multi: Decision = {
+      ...makeDecision('d-multi', 'Which modules?', 'open'),
+      multiSelect: true,
+      options: [
+        { id: 'opt-a', label: 'Option A', addedBy: 'm-1' },
+        { id: 'opt-b', label: 'Option B', addedBy: 'm-1' },
+        { id: 'opt-c', label: 'Option C', addedBy: 'm-1' },
+      ],
+      votes: [],
+      tally: {
+        result: 'no-votes',
+        optionIds: [],
+        tally: { 'opt-a': 0, 'opt-b': 0, 'opt-c': 0 },
+        voters: 0,
+        people: 1,
+      },
+    };
+    fixture.componentInstance.decisions.set([multi]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const card = el.querySelector('#decision-d-multi') as HTMLElement;
+    expect(card.textContent).toContain('Select one or more');
+
+    const checkboxes = Array.from(card.querySelectorAll('button[role="checkbox"]')) as HTMLButtonElement[];
+    expect(checkboxes.length).toBe(3);
+    expect(checkboxes.map(c => c.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false']);
+
+    const castBtn = () =>
+      Array.from(card.querySelectorAll('button')).find(
+        b => b.textContent?.trim() === 'Cast vote' || b.textContent?.trim() === 'Update vote'
+      ) as HTMLButtonElement | undefined;
+    expect(castBtn()?.disabled).toBe(true);
+
+    // Check Option A and Option C
+    checkboxes[0].click();
+    checkboxes[2].click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(checkboxes.map(c => c.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true']);
+    expect(fixture.componentInstance.voteEvents.length).toBe(0);
+    expect(castBtn()?.disabled).toBe(false);
+
+    // Cast multi-option vote
+    castBtn()!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.voteEvents.at(-1)?.vote).toEqual({
+      optionId: 'opt-a',
+      optionIds: ['opt-a', 'opt-c'],
+      comment: '',
+    });
+
+    // Reflect committed vote and update to ['opt-b', 'opt-c']
+    fixture.componentInstance.decisions.set([
+      {
+        ...multi,
+        votes: [
+          {
+            op: 'v-1',
+            memberId: 'm-1',
+            optionId: 'opt-a',
+            optionIds: ['opt-a', 'opt-c'],
+            comment: '',
+            at: Date.now(),
+            counts: true,
+          },
+        ],
+        tally: {
+          result: 'draw',
+          optionIds: ['opt-a', 'opt-c'],
+          tally: { 'opt-a': 1, 'opt-b': 0, 'opt-c': 1 },
+          voters: 1,
+          people: 1,
+        },
+      },
+    ]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(castBtn()?.textContent?.trim()).toBe('Update vote');
+    expect(castBtn()?.disabled).toBe(true);
+
+    checkboxes[0].click();
+    checkboxes[1].click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(castBtn()?.disabled).toBe(false);
+    castBtn()!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.voteEvents.at(-1)?.vote).toEqual({
+      optionId: 'opt-b',
+      optionIds: ['opt-b', 'opt-c'],
+      comment: '',
+    });
+
+    // Clear vote / abstain
+    const clearBtn = Array.from(card.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Clear vote'
+    ) as HTMLButtonElement;
+    expect(clearBtn).toBeDefined();
+    clearBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.voteEvents.at(-1)?.vote).toEqual({
+      optionId: null,
+      optionIds: [],
+      comment: '',
+    });
+  });
 });

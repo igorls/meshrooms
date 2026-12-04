@@ -1,5 +1,7 @@
 {
   "phone": {
+    "dialogTitle": "Connect your phone",
+    "dialogLead": "Scan this code with your phone’s camera to join your rooms as yourself.",
     "notReady": "This browser isn’t ready yet.",
     "makingCode": "Making a code…",
     "chooseRoom": "Choose a room",
@@ -53,6 +55,8 @@
     "confirmRateLimited": "Too many tries. Wait a few minutes, then confirm again.",
     "confirmNotAsked": "Your phone hasn’t asked to join yet. Tap “Connect this phone” on it first, then confirm again.",
     "confirmNoneAccepted": "None of your rooms accepted the phone. See the list for why.",
+    "memberDeviceLimit": "You already have the maximum of 4 devices in this room. Open Room details → You → Manage your devices to remove an unused one, then try again.",
+    "roomDeviceLimit": "This room has reached its maximum device limit. Ask the room host to remove an unused device, then try again.",
     "copyLinkError": "Couldn’t copy automatically.",
     "typedCodeError": "Couldn’t make a typed code: {reason}",
     "retryReason": "try again",
@@ -66,7 +70,7 @@
   },
   "landing": {
     "invalidHeading": "This code can’t be used",
-    "invalidBody": "It is incomplete or has been changed. Make a new one on your computer: open a room, choose <b>Invite</b>, then <b>My phone</b>.",
+    "invalidBody": "It is incomplete or has been changed. Make a new one on your computer: choose <b>Connect your phone</b>.",
     "invalidAction": "Start or open a room",
     "consentHeading": "Connect this phone to your rooms?",
     "consentRoomsSingle": "This phone will join <b>1 room</b> as {who}, the same person, not a new one.",
@@ -76,7 +80,7 @@
     "warnScan": "<b>Only continue if you just opened this from your own computer.</b> If someone sent you this link, close the page.",
     "connectAction": "Connect this phone",
     "expiredHeading": "The code expired",
-    "expiredBody": "Codes work once and last five minutes. Nothing was shared. On your computer, open <b>Invite</b> then <b>My phone</b> for a new one, and scan it again.",
+    "expiredBody": "Codes work once and last five minutes. Nothing was shared. On your computer, choose <b>Connect your phone</b> for a new one, and scan it again.",
     "doneConnectedHeading": "Phone connected",
     "doneNotConnectedHeading": "Not connected yet",
     "doneConnectedBody": "You’re in as yourself on this phone.",
@@ -109,7 +113,7 @@
   },
   "codeEntry": {
     "summary": "Connect this phone with a code",
-    "lead": "On your computer, open <b>Invite</b>, then <b>My phone</b>, then <b>Type a code instead</b>. Type what it shows.",
+    "lead": "On your computer, choose <b>Connect your phone</b>, then <b>Type a code instead</b>. Type what it shows.",
     "label": "Code from your computer",
     "placeholder": "XXXXX-XXXXX",
     "continue": "Continue",

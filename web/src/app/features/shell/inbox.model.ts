@@ -30,7 +30,6 @@ export interface InboxSection {
 export interface InboxRoom {
   readonly id: string;
   readonly title: string;
-  readonly mono: string;
   readonly tone: number;
   /** The room on the page: its rows are listed one by one and can be cleared. */
   readonly current: boolean;

@@ -83,6 +83,16 @@
   text-align: start;
 }
 
+.mr-decision-card__option-btn.is-multi {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-3);
+}
+
+/* The box itself is ui/check; it only has to stay above the share bar. */
+.mr-decision-card__check {
+  z-index: var(--z-row);
+}
+
 .mr-decision-card__option.is-chosen .mr-decision-card__option-btn {
   border-color: var(--color-accent);
 }

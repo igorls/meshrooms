@@ -51,6 +51,7 @@ export class DecisionForm {
 
   protected readonly maxOptions = MAX_OPTIONS;
   protected readonly mode = signal<DecisionMode>('choice');
+  protected readonly multiSelect = signal(false);
   protected readonly options = signal<readonly string[]>(['', '']);
   protected readonly askAgents = linkedSignal(() => this.agentsCount() > 0);
   protected readonly deadline = signal<DeadlineChoice>('none');
@@ -133,10 +134,12 @@ export class DecisionForm {
     event.preventDefault();
     if (!this.canSubmit() || this.busy()) return;
     const mins = DEADLINE_MINUTES[this.deadline()];
+    const multiSelect = this.mode() === 'choice' && this.multiSelect();
     this.submitDecision.emit({
       question: this.model().question.trim(),
       context: this.model().context.trim(),
       mode: this.mode(),
+      ...(multiSelect ? { multiSelect: true } : {}),
       options: this.filledOptions(),
       askAgents: this.askAgents(),
       closesAt: mins > 0 ? Date.now() + mins * 60_000 : null,

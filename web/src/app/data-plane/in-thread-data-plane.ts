@@ -15,6 +15,12 @@ import {
   type RoomSession,
   type RoomSource,
 } from '@domain/browser/source';
+import { domainError } from '@domain/browser/errors';
+import type {
+  OperatorAuditEntry,
+  OperatorRequestRecord,
+  OperatorRequestSnapshot,
+} from '@domain/browser/operator-requests';
 import type { FileView, PeerPath, SavedMessage } from '@domain/browser/peers';
 import type { ReactionChip } from '@domain/browser/reactions';
 import type { RetractBody } from '@domain/browser/retractions';
@@ -53,6 +59,7 @@ import {
   type FindMatch,
   type Health,
   type LocalAgentsApi,
+  type OperatorRequestsApi,
   type PageRequest,
   type PageResult,
   type PayloadOf,
@@ -223,6 +230,7 @@ export class InThreadDataPlane implements DataPlane {
   readonly canvasAdapter?: CanvasSceneAdapter;
   readonly vfs: RoomVfsApi;
   readonly direct?: DirectFilesApi;
+  readonly operatorRequests?: OperatorRequestsApi;
 
   private readonly windowSize: number;
   private readonly pageSize: number;
@@ -240,6 +248,8 @@ export class InThreadDataPlane implements DataPlane {
   private readonly visibilityListeners = new Set<(visible: boolean) => void>();
   private readonly vfsListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
   private readonly directListeners = new Map<string, Set<() => void>>();
+  private readonly operatorRequestListeners = new Set<(snapshot: OperatorRequestSnapshot) => void>();
+  private readonly operatorSnapshots = new Map<string, OperatorRequestSnapshot>();
 
   private nextOpenToken = 0;
 
@@ -283,6 +293,7 @@ export class InThreadDataPlane implements DataPlane {
         },
       });
       this.direct = this.buildDirectApi();
+      this.operatorRequests = this.buildOperatorRequestsApi();
     }
     if (source.account) this.account = source.account;
 
@@ -393,6 +404,9 @@ export class InThreadDataPlane implements DataPlane {
             .catch(() => undefined);
         });
         const stopBeats = announceVisibility();
+        const stopOperatorRequests = this.source.onOperatorRequests(snapshot => {
+          this.emitOperatorRequests(snapshot);
+        });
         const bg = new BackgroundRooms(this.deviceId, '');
         this.background = bg;
         this.stopWatch = () => {
@@ -401,6 +415,7 @@ export class InThreadDataPlane implements DataPlane {
           stopDigests();
           stopRooms();
           stopBeats();
+          stopOperatorRequests();
           bg.dispose();
           if (this.background === bg) this.background = undefined;
         };
@@ -586,7 +601,7 @@ export class InThreadDataPlane implements DataPlane {
         state.status = normalized;
         state.revs.status++;
         events.push({ t: 'room.status', roomId, rev: state.revs.status, parts: changed });
-        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.repositories !== undefined) {
+        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.roomRenames !== undefined || changed.repositories !== undefined) {
           this.recomputeDecisions(state, events);
           this.recomputeTimeline(state, events);
           this.recomputeAttention(state, events);
@@ -708,6 +723,12 @@ export class InThreadDataPlane implements DataPlane {
         this.recomputeTimeline(state, events);
         if (events.length > 0) this.emit(events);
       },
+      operatorRequests: snapshot => {
+        if (this.rooms.get(roomId) !== state) return;
+        if (this.source instanceof BrowserSource) return;
+        this.operatorSnapshots.set(roomId, snapshot);
+        this.emitOperatorRequests(this.aggregateOperatorRequests());
+      },
       position: pos => {
         if (this.rooms.get(roomId) !== state) return;
         state.openingReadPosition = pos;
@@ -776,6 +797,9 @@ export class InThreadDataPlane implements DataPlane {
     state.directUnsub = undefined;
     if (this.rooms.get(roomId) === state) {
       this.rooms.delete(roomId);
+    }
+    if (this.operatorSnapshots.delete(roomId) && !(this.source instanceof BrowserSource)) {
+      this.emitOperatorRequests(this.aggregateOperatorRequests());
     }
     this.closeLivePortsForRoom(roomId);
     state.handle.dispose();
@@ -1751,6 +1775,115 @@ export class InThreadDataPlane implements DataPlane {
       stop: (roomId, manifest) => { of(roomId)?.stop(manifest); },
       file: (roomId, manifest) => of(roomId)?.file(manifest),
       busy: () => [...this.rooms.values()].some(state => state.session?.direct?.busy() ?? false),
+    };
+  }
+
+  private emitOperatorRequests(snapshot: OperatorRequestSnapshot): void {
+    this.emit([{ t: 'operator.requests', snapshot }]);
+    for (const listener of [...this.operatorRequestListeners]) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Listener errors must never disrupt operator-request updates.
+      }
+    }
+  }
+
+  private aggregateOperatorRequests(): OperatorRequestSnapshot {
+    const pending: OperatorRequestRecord[] = [];
+    const history: OperatorRequestRecord[] = [];
+    for (const [roomId, state] of this.rooms) {
+      const snap = state.session?.operatorRequests?.() ?? this.operatorSnapshots.get(roomId);
+      if (!snap) continue;
+      pending.push(...snap.pending);
+      history.push(...snap.history);
+    }
+    pending.sort((a, b) => {
+      const ra = a.request.risk === 'high' ? 0 : 1;
+      const rb = b.request.risk === 'high' ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (a.request.at !== b.request.at) return b.request.at - a.request.at;
+      return a.request.requestId.localeCompare(b.request.requestId);
+    });
+    history.sort((a, b) => {
+      const ra = a.resolution?.at ?? a.receivedAt;
+      const rb = b.resolution?.at ?? b.receivedAt;
+      if (ra !== rb) return rb - ra;
+      return a.request.requestId.localeCompare(b.request.requestId);
+    });
+    return { pending, history };
+  }
+
+  private buildOperatorRequestsApi(): OperatorRequestsApi {
+    const auditLog = (roomId?: string): OperatorAuditEntry[] => {
+      if (this.source instanceof BrowserSource) {
+        return this.source.operatorAuditLog(roomId);
+      }
+      if (roomId) {
+        return this.rooms.get(roomId)?.session?.operatorAuditLog?.() ?? [];
+      }
+      const entries: OperatorAuditEntry[] = [];
+      for (const state of this.rooms.values()) {
+        const list = state.session?.operatorAuditLog?.();
+        if (list) entries.push(...list);
+      }
+      entries.sort((a, b) => (b.resolvedAt ?? b.receivedAt) - (a.resolvedAt ?? a.receivedAt));
+      return entries;
+    };
+
+    return {
+      snapshot: roomId => {
+        if (this.source instanceof BrowserSource) {
+          return this.source.operatorRequests(roomId);
+        }
+        if (roomId) {
+          return (
+            this.rooms.get(roomId)?.session?.operatorRequests?.() ??
+            this.operatorSnapshots.get(roomId) ?? { pending: [], history: [] }
+          );
+        }
+        return this.aggregateOperatorRequests();
+      },
+      subscribe: listener => {
+        this.operatorRequestListeners.add(listener);
+        return () => {
+          this.operatorRequestListeners.delete(listener);
+        };
+      },
+      respond: async (roomId, requestId, response) => {
+        if (this.source instanceof BrowserSource) {
+          return this.source.respondOperatorRequest(roomId, requestId, response);
+        }
+        const session = this.rooms.get(roomId)?.session;
+        if (!session?.respondOperatorRequest) {
+          throw domainError(
+            'operator-request-not-joined',
+            'Open the room before responding to an operator request.'
+          );
+        }
+        return session.respondOperatorRequest(requestId, response);
+      },
+      clearHistory: async roomId => {
+        if (this.source instanceof BrowserSource) {
+          await this.source.clearOperatorRequestHistory(roomId);
+          return;
+        }
+        if (roomId) {
+          await this.rooms.get(roomId)?.session?.clearOperatorRequestHistory?.();
+          return;
+        }
+        for (const state of this.rooms.values()) {
+          await state.session?.clearOperatorRequestHistory?.();
+        }
+      },
+      auditLog,
+      exportAuditJsonl: roomId => {
+        if (this.source instanceof BrowserSource) {
+          return this.source.exportOperatorAuditJsonl(roomId);
+        }
+        const entries = auditLog(roomId);
+        return entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
+      },
     };
   }
 

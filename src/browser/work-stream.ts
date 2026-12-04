@@ -14,7 +14,7 @@ import type { TaskEvent } from './board';
 import type { Decision } from './decisions';
 import { shownText, type AttachmentRef } from './files';
 import type { SavedMessage } from './peers';
-import type { BrowserMember, RenameNotice } from './protocol';
+import type { BrowserMember, RenameNotice, RoomRenameNotice } from './protocol';
 import { isRetracted } from './retractions';
 
 export type TimelineZoom = 'focused' | 'full';
@@ -24,7 +24,7 @@ export type TranscriptItem =
   | { message: SavedMessage; event?: undefined; decision?: undefined; rename?: undefined }
   | { event: TaskEvent; message?: undefined; decision?: undefined; rename?: undefined }
   | { decision: Decision; message?: undefined; event?: undefined; rename?: undefined }
-  | { rename: RenameNotice; message?: undefined; event?: undefined; decision?: undefined };
+  | { rename: RenameNotice | RoomRenameNotice; message?: undefined; event?: undefined; decision?: undefined };
 
 export type PinnedActionKind = 'mention-you' | 'question' | 'addressed' | 'blocker' | 'approval' | 'review-ready';
 

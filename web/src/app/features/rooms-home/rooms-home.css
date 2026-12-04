@@ -194,6 +194,14 @@
   gap: var(--space-5);
 }
 
+.mr-home__top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
 /* Create a room: an empty seat at the end of the list, which opens into its form. */
 .mr-home__create {
   border: 1px dashed var(--color-border-field);
@@ -349,8 +357,17 @@
 /* Settings live at the foot of the rail; a phone has no rail. */
 .mr-home__foot {
   display: none;
+  flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
+  gap: var(--space-3);
   margin-block-start: var(--space-6);
+}
+
+.mr-home__foot-install {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 @media (max-width: 760px) {

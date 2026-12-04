@@ -143,7 +143,7 @@ describe('SidePane (browser mode)', () => {
     await fixture.whenStable();
 
     expect(sidePanel.kind()).toBe('details');
-    expect(aside.textContent).toContain('+ Invite');
+    expect(aside.textContent).not.toContain('+ Invite');
     expect((aside.querySelector('#pane-panel-work') as HTMLElement).hidden).toBe(true);
 
     // Dark mode + axe clean

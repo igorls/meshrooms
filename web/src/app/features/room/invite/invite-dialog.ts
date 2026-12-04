@@ -5,7 +5,6 @@ import { DIALOG_DATA, DIALOG_REF, type DialogRef, type DialogService } from '../
 import { Icon } from '../../../ui/icon/icon';
 import { TabSwitch } from '../../../ui/tab-switch/tab-switch';
 import type { TabSwitchOption } from '../../../ui/tab-switch/tab-switch.model';
-import { PhonePairing } from '../../phone/phone';
 import { AgentInvite } from './agent-invite';
 import { InviteCopy } from './invite-copy';
 import { InviteMesh } from './invite-mesh';
@@ -21,18 +20,17 @@ export type {
   InviteDialogData,
   InviteDialogResult,
   InviteTab,
-  PhoneTabData,
 } from './invite.model';
 export { PersonInvite } from './person-invite';
 export { PromptCard } from './prompt-card';
 
-const TAB_ORDER: readonly InviteTab[] = ['person', 'agent', 'phone'];
+const TAB_ORDER: readonly InviteTab[] = ['person', 'agent'];
 
 @Component({
   selector: 'mr-invite-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [InviteCopy],
-  imports: [Button, Icon, TabSwitch, InviteStage, InviteMesh, PersonInvite, AgentInvite, PhonePairing],
+  imports: [Button, Icon, TabSwitch, InviteStage, InviteMesh, PersonInvite, AgentInvite],
   templateUrl: './invite-dialog.html',
   styleUrl: './invite-dialog.css',
 })
@@ -46,9 +44,7 @@ export class InviteDialog {
   protected readonly text = this.copy.text;
   protected readonly common = this.copy.common;
 
-  protected readonly tab = signal<InviteTab>(
-    this.data.initialTab === 'phone' && !this.data.phone ? 'person' : (this.data.initialTab ?? 'person')
-  );
+  protected readonly tab = signal<InviteTab>(this.data.initialTab ?? 'person');
 
   /** The agent link being followed, for the room map's seat. */
   protected readonly agentSeat = signal<InviteAgentSeat | null>(null);
@@ -73,14 +69,11 @@ export class InviteDialog {
     return this.copy.format(t.title, { title: roomTitle });
   });
 
-  protected readonly dialogSubtitle = computed(() => {
-    const t = this.text();
-    return this.data.phone ? t.subtitleWithPhone : t.subtitleNoPhone;
-  });
+  protected readonly dialogSubtitle = computed(() => this.text().subtitle);
 
   protected readonly tabOptions = computed<readonly TabSwitchOption<InviteTab>[]>(() => {
     const tabs = this.text().tabs;
-    const base: TabSwitchOption<InviteTab>[] = [
+    return [
       {
         value: 'person',
         label: tabs.person.label,
@@ -98,17 +91,6 @@ export class InviteDialog {
         tone: 'agent',
       },
     ];
-    if (this.data.phone) {
-      base.push({
-        value: 'phone',
-        label: tabs.phone.label,
-        compactLabel: tabs.phone.compactLabel,
-        description: tabs.phone.description,
-        icon: 'phone',
-        tone: 'phone',
-      });
-    }
-    return base;
   });
 
   protected panelClass(panel: InviteTab): string {
@@ -134,10 +116,9 @@ export class InviteDialog {
     this.dialogRef.close({ action: 'local-agents' });
   }
 
-  protected usePhoneCode(): void {
-    this.data.phone?.onUseCode?.();
-    this.data.onNavigatePhoneCode?.();
-    this.dialogRef.close({ action: 'phone-code' });
+  protected connectPhone(): void {
+    this.data.onConnectPhone?.();
+    this.dialogRef.close({ action: 'connect-phone' });
   }
 
   protected close(action: InviteDialogResult['action']): void {

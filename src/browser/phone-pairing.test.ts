@@ -108,10 +108,39 @@ describe('the phone asks, the trusted device links', () => {
     const r = run({ [ROOMS[0]]: n => { if (n < 2) throw notFound; return { admitted: true }; }, [ROOMS[1]]: () => ({ admitted: true }) });
     expect((await r.done).states).toEqual({ [ROOMS[0]]: 'joined', [ROOMS[1]]: 'joined' });
   });
-  test('too many tries stops at once; any other refusal fails that room only', async () => {
-    const busy = run({ [ROOMS[0]]: () => { throw Object.assign(new Error('slow down'), { status: 429 }); }, [ROOMS[1]]: () => ({ admitted: true }) });
-    const out = await busy.done;
-    expect(out.rateLimited).toBe(true); expect(busy.calls).toEqual([ROOMS[0]]);
+  test('too many tries stops at once; per-room 429 capacity limits and other refusals fail that room only', async () => {
+    for (const err of [
+      Object.assign(new Error('slow down'), { status: 429 }),
+      Object.assign(new Error('too many wrong codes'), { status: 429, code: 'too-many-link-failures' }),
+      Object.assign(new Error('rate limited'), { status: 429, code: 'rate-limited' }),
+    ]) {
+      const busy = run({ [ROOMS[0]]: () => { throw err; }, [ROOMS[1]]: () => ({ admitted: true }) });
+      const out = await busy.done;
+      expect(out.rateLimited).toBe(true);
+      expect(busy.calls).toEqual([ROOMS[0]]);
+    }
+
+    for (const [code, msg] of [
+      ['member-device-limit', 'Each person can have up to 4 devices in this room. Remove one first.'],
+      ['room-device-limit', 'This room has reached its device limit.'],
+    ] as const) {
+      const reported: [string, LinkState, string?][] = [];
+      const cap = await linkPhoneRooms({
+        rooms: ROOMS,
+        secret: 'secret',
+        stopped: () => false,
+        link: async id => {
+          if (id === ROOMS[0]) throw Object.assign(new Error(msg), { status: 429, code });
+          return { admitted: true };
+        },
+        report: (id, state, problem) => reported.push([id, state, problem]),
+        sleep: async () => {},
+      });
+      expect(cap.rateLimited).toBe(false);
+      expect(cap.states).toEqual({ [ROOMS[0]]: 'failed', [ROOMS[1]]: 'joined' });
+      expect(reported).toEqual([[ROOMS[0], 'failed', msg], [ROOMS[1], 'joined', undefined]]);
+    }
+
     const refused = run({ [ROOMS[0]]: () => { throw Object.assign(new Error('Only people can confirm devices.'), { status: 403 }); }, [ROOMS[1]]: () => ({ admitted: true }) });
     expect((await refused.done).states).toEqual({ [ROOMS[0]]: 'failed', [ROOMS[1]]: 'joined' });
   });

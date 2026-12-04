@@ -28,6 +28,31 @@
   text-decoration: none;
 }
 
+.mr-mobile-rooms-bar__requests {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mr-mobile-rooms-bar__badge {
+  min-inline-size: 18px;
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.mr-mobile-rooms-bar__badge.is-high-risk {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+  box-shadow: inset 0 0 0 1px var(--color-error-text);
+}
+
 /* The bell and Create a room sit at the end of the bar, where the thumb is. */
 .mr-mobile-rooms-bar__inbox {
   margin-inline-start: auto;

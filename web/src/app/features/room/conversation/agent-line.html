@@ -17,7 +17,7 @@
         type="button"
         class="mr-agent-line__topic-undo"
         [disabled]="busy() || undoPending()"
-        [attr.title]="undoTopicTitle()"
+        [mrTooltip]="undoTopicTitle()"
         [attr.aria-label]="undoTopicAria()"
         (click)="onUndoTopic()"
       >

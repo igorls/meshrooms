@@ -35,6 +35,19 @@
   --dialog-rise: 12px;
   --dialog-scale: 0.96;
   --dialog-scale-out: 0.98;
+
+  /* A side panel slides a short way in from its edge as it fades, and leaves faster than it came. */
+  --dur-panel-in: 380ms;
+  --dur-panel-fade-in: 220ms;
+  --dur-panel-out: 200ms;
+  --dur-panel-swap: 180ms;
+  --panel-slide: 40px;
+  --ease-in-out-soft: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Tabs: the underline slides to the chosen tab; its content arrives from the side the person moved towards. */
+  --dur-tab-slide: 320ms;
+  --dur-tab-content: 280ms;
+  --tab-shift: 16px;
 }
 
 /* Content arriving in the invite dialog's active panel settles in order; it is fully visible without the animation. */
@@ -107,6 +120,18 @@
     --dialog-rise: 0px;
     --dialog-scale: 1;
     --dialog-scale-out: 1;
+
+    /* Side panels only fade. */
+    --dur-panel-in: 120ms;
+    --dur-panel-fade-in: 120ms;
+    --dur-panel-out: 120ms;
+    --dur-panel-swap: 120ms;
+    --panel-slide: 0px;
+
+    /* Tabs: the underline jumps and the content only fades. */
+    --dur-tab-slide: 0ms;
+    --dur-tab-content: 120ms;
+    --tab-shift: 0px;
   }
 
   /* Design-PR surfaces stay fully off under reduced motion (03 §7.4 / P-33). */

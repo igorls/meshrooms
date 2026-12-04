@@ -99,12 +99,19 @@ export type BrowserMember = AgentRuntimeProfile & { id: string; name: string; ro
    */
   bridge?: string };
 /**
- * A rename of an agent after it joined, as the room service reports it. `by` is the member who renamed it (the host or the
- * agent's operator), shown by that member's current name. The service keeps only the latest few, for members still here.
+ * A rename of a member after joining, as the room service reports it. `by` is the member who made the change (the
+ * person themselves, or for an agent the host or operator), shown by that member's current name. The service keeps only
+ * the latest few, for members still here.
  */
 export type RenameNotice = { id: string; at: number; memberId: string; by: string; from: string; to: string };
 /** Renames the room service reports at once; older ones fall off. */
 export const MAX_RENAME_NOTICES = 20;
+/**
+ * A rename of the room itself, by its host, as the room service reports it: the conversation shows it where it happened.
+ * `by` is the member who renamed it, shown by their current name. Kept apart from members' renames, which name a member
+ * and fall off once that member leaves. The service keeps only the latest few.
+ */
+export type RoomRenameNotice = { id: string; at: number; by: string; from: string; to: string };
 /**
  * `agent` requests come only from a redeemed agent link while the host requires approval for guests' agents. A companion
  * request carries either a `code` its person enters on another device, or `pairing`, a proof made with a secret the
@@ -172,7 +179,7 @@ export type Signal = { seq: number; from: string; session: string; targetSession
 export type RoomStatus = {
   roomId: string; title: string; epoch: string; hostOnline: boolean; memberId?: string; ownerId?: string;
   deviceId: string; request?: JoinRequest; requests?: JoinRequest[];
-  members?: BrowserMember[]; renames?: RenameNotice[]; devices?: (BrowserDevice & { session?: string })[];
+  members?: BrowserMember[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; devices?: (BrowserDevice & { session?: string })[];
   signals?: Signal[]; iceServers?: RTCIceServer[]; agentInvites?: AgentInvite[];
   /** Keys of devices that have left, so their earlier signed records still verify for people who join later (see signerOf). */
   formerDevices?: FormerDevice[];

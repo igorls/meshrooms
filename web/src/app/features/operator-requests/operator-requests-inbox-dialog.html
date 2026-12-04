@@ -1,0 +1,191 @@
+<div class="mr-op-inbox" data-operator-requests-inbox>
+  <header class="mr-op-inbox__header">
+    <div class="mr-op-inbox__title-wrap">
+      <div class="mr-op-inbox__title-row">
+        <svg mrIcon name="lock" [size]="18" />
+        <h2 id="mr-op-inbox-title" class="mr-op-inbox__title">{{ t().title }}</h2>
+      </div>
+      <p class="mr-op-inbox__private-pill">{{ t().privatePill }}</p>
+    </div>
+
+    <button
+      mrButton
+      variant="close"
+      type="button"
+      [attr.aria-label]="common().actions.close"
+      (click)="close()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  <div class="mr-op-inbox__tabs">
+    <mr-segmented-toggle
+      [options]="tabOptions()"
+      [value]="tab()"
+      [ariaLabel]="t().tabs.label"
+      [groupLabel]="t().tabs.label"
+      (valueChange)="onTabChange($event)"
+    />
+  </div>
+
+  @if (statusNotice(); as notice) {
+    <p class="mr-op-inbox__notice" role="status" data-operator-inbox-notice>{{ notice }}</p>
+  }
+
+  @if (tab() === 'pending') {
+    <div class="mr-op-inbox__list" data-operator-pending-list>
+      @for (item of pending(); track item.requestId) {
+        <article
+          class="mr-op-inbox__card"
+          [class.is-high-risk]="item.risk === 'high'"
+          data-operator-pending-item
+        >
+          <div class="mr-op-inbox__card-head">
+            <div class="mr-op-inbox__card-who">
+              <mr-avatar [member]="memberFor(item)" size="sm" />
+              <span class="mr-op-inbox__agent" dir="auto">{{ item.agentName || t().unknownAgent }}</span>
+              <span class="mr-op-inbox__room-badge" dir="auto">{{ item.roomTitle || t().unknownRoom }}</span>
+              @if (item.risk === 'high') {
+                <span class="mr-op-inbox__risk">{{ t().highRiskBadge }}</span>
+              }
+            </div>
+            <span class="mr-op-inbox__ttl mr-tabular">
+              <svg mrIcon name="clock" [size]="12" />
+              <span>{{ ttlFor(item.expiresAt) }}</span>
+            </span>
+          </div>
+
+          <h3 class="mr-op-inbox__card-title" dir="auto">{{ item.title }}</h3>
+
+          @if (item.summary) {
+            <p class="mr-op-inbox__card-summary" dir="auto">{{ item.summary }}</p>
+          }
+
+          <div class="mr-op-inbox__card-actions">
+            <button
+              mrButton
+              variant="primary"
+              size="compact"
+              type="button"
+              [attr.data-inbox-review-request]="item.requestId"
+              (click)="reviewRequest(item)"
+            >
+              {{ t().review }}
+            </button>
+          </div>
+        </article>
+      } @empty {
+        <div class="mr-op-inbox__empty" data-operator-pending-empty>
+          <svg mrIcon name="lock" [size]="24" />
+          <p class="mr-op-inbox__empty-title">{{ t().pendingEmptyTitle }}</p>
+          <p class="mr-op-inbox__empty-body">{{ t().pendingEmptyBody }}</p>
+        </div>
+      }
+    </div>
+  } @else {
+    <div class="mr-op-inbox__audit" data-operator-audit-panel>
+      <div class="mr-op-inbox__privacy-note">
+        <svg mrIcon name="lock" [size]="14" />
+        <span>{{ t().auditPrivacyNote }}</span>
+      </div>
+
+      <div class="mr-op-inbox__audit-bar">
+        <span class="mr-op-inbox__audit-count mr-tabular">{{ auditCountText() }}</span>
+        <div class="mr-op-inbox__audit-actions">
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            [disabled]="auditEntries().length === 0"
+            data-export-operator-audit
+            (click)="exportJsonl()"
+          >
+            <svg mrIcon name="download" [size]="14" />
+            <span>{{ t().exportJsonl }}</span>
+          </button>
+
+          @if (confirmingClear()) {
+            <button
+              mrButton
+              variant="danger"
+              size="compact"
+              type="button"
+              [disabled]="clearing()"
+              data-confirm-clear-operator-audit
+              (click)="confirmClearLog()"
+            >
+              {{ t().confirmClearLog }}
+            </button>
+            <button
+              mrButton
+              variant="quiet"
+              size="compact"
+              type="button"
+              [disabled]="clearing()"
+              (click)="cancelClearLog()"
+            >
+              {{ t().cancelClearLog }}
+            </button>
+          } @else {
+            <button
+              mrButton
+              variant="danger"
+              size="compact"
+              type="button"
+              [disabled]="auditEntries().length === 0"
+              data-clear-operator-audit
+              (click)="requestClearLog()"
+            >
+              <svg mrIcon name="trash" [size]="14" />
+              <span>{{ t().clearLog }}</span>
+            </button>
+          }
+        </div>
+      </div>
+
+      <div class="mr-op-inbox__list" data-operator-audit-list>
+        @for (entry of auditEntries(); track entry.requestId) {
+          <article class="mr-op-inbox__audit-row" data-operator-audit-item>
+            <div class="mr-op-inbox__card-head">
+              <div class="mr-op-inbox__card-who">
+                <span class="mr-op-inbox__agent" dir="auto">{{ entry.agentName || t().unknownAgent }}</span>
+                <span class="mr-op-inbox__room-badge" dir="auto">{{ entry.roomTitle || t().unknownRoom }}</span>
+                <span
+                  class="mr-op-inbox__status"
+                  [class.is-answered]="entry.status === 'answered'"
+                  [class.is-expired]="entry.status === 'expired'"
+                  [class.is-cancelled]="entry.status === 'cancelled'"
+                >
+                  {{ statusLabel(entry.status) }}
+                </span>
+              </div>
+              <time class="mr-op-inbox__time mr-tabular">
+                {{ formatTimestamp(entry.resolvedAt ?? entry.receivedAt) }}
+              </time>
+            </div>
+
+            <p class="mr-op-inbox__audit-title" dir="auto">{{ entry.title }}</p>
+
+            @if (chosenLabel(entry); as chosen) {
+              <p class="mr-op-inbox__audit-detail">{{ chosen }}</p>
+            }
+            @if (entry.note) {
+              <p class="mr-op-inbox__audit-note" dir="auto">{{ entry.note }}</p>
+            }
+            @if (entry.responderDeviceId) {
+              <p class="mr-op-inbox__audit-device mr-tabular">{{ deviceLabel(entry.responderDeviceId) }}</p>
+            }
+          </article>
+        } @empty {
+          <div class="mr-op-inbox__empty" data-operator-audit-empty>
+            <svg mrIcon name="shield" [size]="24" />
+            <p class="mr-op-inbox__empty-title">{{ t().auditEmptyTitle }}</p>
+            <p class="mr-op-inbox__empty-body">{{ t().auditEmptyBody }}</p>
+          </div>
+        }
+      </div>
+    </div>
+  }
+</div>

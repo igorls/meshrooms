@@ -79,6 +79,8 @@ describe('RoomsHome', () => {
     expect(el.textContent).toContain('Your rooms');
     expect(el.textContent).toContain('Alpha');
     expect(el.querySelector('mr-recent-rooms')).toBeTruthy();
+    expect(el.querySelector('.mr-home__top-actions [data-connect-phone]')?.textContent).toContain('Connect your phone');
+    expect(el.querySelector('.mr-self-card [data-connect-phone]')).toBeTruthy();
     expect(el.querySelector('mr-locale-picker')).toBeNull();
     expect(el.querySelector('mr-theme-picker')).toBeNull();
     expect(el.querySelector('[data-settings]')).toBeTruthy();

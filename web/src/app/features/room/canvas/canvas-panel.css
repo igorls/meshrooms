@@ -5,6 +5,11 @@
   min-inline-size: 0;
 }
 
+:host([hidden]),
+.mr-canvas-panel[hidden] {
+  display: none;
+}
+
 .mr-canvas-panel {
   display: flex;
   flex-direction: column;

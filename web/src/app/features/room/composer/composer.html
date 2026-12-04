@@ -48,8 +48,9 @@
     [placeholder]="placeholder()"
     [sendLabel]="sendInFlight() ? text().composer.sending : text().composer.send"
     [sendAriaLabel]="text().composer.send"
-    [rows]="layout.compact() ? 1 : 2"
-    [disabled]="signInRequired()"
+    [rows]="1"
+    [disabled]="blocked()"
+    [readonly]="roomLost()"
     [busy]="sendInFlight()"
     [canSend]="canSend()"
     (send)="send()"
@@ -73,7 +74,7 @@
         @defer (when layout.compact()) {
           <mr-compose-menu
             [deciding]="deciding()"
-            [disabled]="signInRequired()"
+            [disabled]="blocked()"
             [canDirect]="canDirect"
             (attach)="openFilePicker()"
             (sendDirect)="openDirectPicker()"
@@ -81,7 +82,7 @@
           />
         }
         @if (topics) {
-          <mr-topic-picker [(value)]="topic" [disabled]="signInRequired()" />
+          <mr-topic-picker [(value)]="topic" [disabled]="blocked()" />
         }
       } @else {
         <button
@@ -91,7 +92,7 @@
           type="button"
           class="mr-composer__tool-btn"
           [mrTooltip]="text().composer.attachTitle"
-          [disabled]="signInRequired()"
+          [disabled]="blocked()"
           (click)="openFilePicker()"
         >
           <svg mrIcon name="attach" [size]="16" />
@@ -107,7 +108,7 @@
             class="mr-composer__tool-btn"
             data-composer-direct
             [mrTooltip]="text().direct.sendDirectlyTitle"
-            [disabled]="signInRequired()"
+            [disabled]="blocked()"
             (click)="openDirectPicker()"
           >
             <svg mrIcon name="share" [size]="16" />
@@ -123,7 +124,7 @@
           class="mr-composer__tool-btn"
           [attr.aria-expanded]="deciding()"
           [mrTooltip]="text().composer.decideTitle"
-          [disabled]="signInRequired()"
+          [disabled]="blocked()"
           (click)="toggleDecide()"
         >
           <svg mrIcon name="vote" [size]="16" />
@@ -131,7 +132,7 @@
         </button>
 
         @if (topics) {
-          <mr-topic-picker [(value)]="topic" [disabled]="signInRequired()" />
+          <mr-topic-picker [(value)]="topic" [disabled]="blocked()" />
         }
       }
 

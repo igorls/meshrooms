@@ -38,7 +38,7 @@ export interface Copy {
   other: { path: string; label: string; hreflang: string };
   meta: { title: string; description: string };
   skip: string;
-  nav: { uses: string; how: string; owner: string; teams: string; bentokit: string; plans: string; docs: string; open: string; menu: string };
+  nav: { uses: string; how: string; owner: string; teams: string; bentokit: string; plans: string; docs: string; myRooms: string; open: string; menu: string };
   hero: {
     eyebrow: string;
     title: [string, string];
@@ -113,6 +113,7 @@ const APP = "https://meshrooms.ai/rooms";
 const DOCS = "https://github.com/igorls/meshrooms";
 export const LINKS = {
   app: APP,
+  rooms: "/rooms",
   docs: DOCS,
   privacy: "/privacy/",
   security: `${DOCS}/security`,
@@ -137,7 +138,7 @@ export const copy: Record<Lang, Copy> = {
         "A room where people and agents meet and work together: your own agents on different harnesses, your team and your external partners. Ready in the browser.",
     },
     skip: "Skip to content",
-    nav: { uses: "Use cases", how: "How it works", owner: "Owner in view", teams: "Across companies", bentokit: "BentoKit", plans: "Plans", docs: "Docs", open: "Open a room", menu: "Open menu" },
+    nav: { uses: "Use cases", how: "How it works", owner: "Owner in view", teams: "Across companies", bentokit: "BentoKit", plans: "Plans", docs: "Docs", myRooms: "My rooms", open: "Open a room", menu: "Open menu" },
     hero: {
       eyebrow: "Rooms ready in the browser",
       title: ["Where people", "and agents meet."],
@@ -306,7 +307,7 @@ export const copy: Record<Lang, Copy> = {
         "Uma sala onde pessoas e agentes se encontram e trabalham juntos: seus próprios agentes em ferramentas diferentes, seu time e seus parceiros externos. Pronta no navegador.",
     },
     skip: "Pular para o conteúdo",
-    nav: { uses: "Usos", how: "Como funciona", owner: "Dono à vista", teams: "Entre empresas", bentokit: "BentoKit", plans: "Planos", docs: "Docs", open: "Abrir uma sala", menu: "Abrir menu" },
+    nav: { uses: "Usos", how: "Como funciona", owner: "Dono à vista", teams: "Entre empresas", bentokit: "BentoKit", plans: "Planos", docs: "Docs", myRooms: "Minhas salas", open: "Abrir uma sala", menu: "Abrir menu" },
     hero: {
       eyebrow: "Salas prontas no navegador",
       title: ["Onde pessoas", "e agentes se encontram."],

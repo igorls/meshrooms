@@ -24,7 +24,7 @@ class InviteTriggerHost {
   lastResult: InviteDialogResult | undefined;
   readonly notices: string[] = [];
 
-  async open(options: { isLocal?: boolean; withPhone?: boolean; initialTab?: 'person' | 'agent' | 'phone' } = {}): Promise<void> {
+  async open(options: { isLocal?: boolean; withConnectPhone?: boolean; initialTab?: 'person' | 'agent' } = {}): Promise<void> {
     const ref = openInviteDialog(this.dialogs, {
       roomId: 'room-1',
       roomTitle: 'Design Sync',
@@ -38,13 +38,7 @@ class InviteTriggerHost {
       initialTab: options.initialTab,
       members: [],
       agentInvites: [],
-      phone: options.withPhone
-        ? {
-            rooms: [{ id: 'room-1', title: 'Design Sync' }],
-            name: 'Alice',
-            device: 'dev-1',
-          }
-        : undefined,
+      ...(options.withConnectPhone ? { onConnectPhone: () => this.notices.push('connect-phone') } : {}),
       onNotice: msg => this.notices.push(msg),
     });
     this.lastResult = await ref.afterClosed();
@@ -117,19 +111,18 @@ describe('mr-invite-dialog', () => {
     document.querySelectorAll('mr-dialog-host').forEach(el => el.remove());
   });
 
-  it('keeps embedded mr-phone-pairing mounted with empty QR layout until active and switches Person -> Agent cleanly', async () => {
+  it('focuses on Person and Agent tabs without a phone tab, switches cleanly, and delegates Connect phone when clicked', async () => {
     const { fixture } = await setup();
-    const pending = fixture.componentInstance.open({ withPhone: true });
+    const pending = fixture.componentInstance.open({ withConnectPhone: true });
     await fixture.whenStable();
 
     const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
     expect(dialog).toBeTruthy();
 
-    // Phone panel is mounted in the stage while person tab is active, keeping empty placeholder instead of QR SVG.
-    const phonePairing = dialog.querySelector('mr-phone-pairing') as HTMLElement;
-    expect(phonePairing).toBeTruthy();
-    expect(phonePairing.querySelector('svg[mrQrCode]')).toBeNull();
-    expect(phonePairing.textContent).toContain('Making a code');
+    // No My phone tab or embedded mr-phone-pairing in InviteDialog.
+    const tabs = Array.from(dialog.querySelectorAll('[role="tab"]'));
+    expect(tabs.length).toBe(2);
+    expect(dialog.querySelector('mr-phone-pairing')).toBeNull();
 
     // Cross-tab "Invite an agent" button switches to Agent panel.
     const crossLink = dialog.querySelector('mr-person-invite .mr-person-invite__cross button') as HTMLButtonElement;
@@ -137,14 +130,19 @@ describe('mr-invite-dialog', () => {
     await fixture.whenStable();
 
     const panels = dialog.querySelectorAll('.mr-invite-stage__panel');
+    expect(panels.length).toBe(2);
     expect(panels[0]?.classList.contains('is-active')).toBe(false);
     expect(panels[0]?.hasAttribute('inert')).toBe(true);
     expect(panels[1]?.classList.contains('is-active')).toBe(true);
 
-    const closeBtn = dialog.querySelector('button.mr-btn--close') as HTMLButtonElement;
-    closeBtn.click();
+    // Secondary "Connect your phone" link delegates out and closes InviteDialog.
+    const phoneLink = dialog.querySelector('.mr-person-invite__phone-link button') as HTMLButtonElement;
+    expect(phoneLink).toBeTruthy();
+    phoneLink.click();
     await fixture.whenStable();
     await pending;
+    expect(fixture.componentInstance.lastResult).toEqual({ action: 'connect-phone' });
+    expect(fixture.componentInstance.notices).toContain('connect-phone');
   });
 
   it('supports BentoKit #164 link-only flow, prompt creation, and local-room agent CTA', async () => {

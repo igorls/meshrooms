@@ -1,6 +1,6 @@
 @if (showUpgrade()) {
   <section
-    mrNotice
+    mrNotice animate.enter="is-entering" animate.leave="is-leaving"
     tone="upgrade"
     live="alert"
     class="mr-banner-stack__banner"
@@ -16,8 +16,30 @@
   </section>
 }
 
+@if (showPwaUpdate()) {
+  <section
+    mrNotice animate.enter="is-entering" animate.leave="is-leaving"
+    tone="info"
+    live="status"
+    class="mr-banner-stack__banner"
+    data-pwa-update
+    [attr.aria-label]="text().notices.updateAvailable"
+  >
+    <div class="mr-banner-stack__copy">
+      <strong>{{ text().notices.updateAvailable }}</strong>
+      <p>{{ text().notices.pwaUpdateReady }}</p>
+    </div>
+    <button mrButton actions variant="primary" size="compact" type="button" data-pwa-reload (click)="applyPwaUpdate()">
+      {{ text().actions.reload }}
+    </button>
+    <button mrButton actions variant="text" size="compact" type="button" data-pwa-dismiss (click)="dismissPwaUpdate()">
+      {{ text().actions.dismiss }}
+    </button>
+  </section>
+}
+
 @if (showError()) {
-  <div mrNotice tone="error" live="alert" class="mr-banner-stack__banner">
+  <div mrNotice animate.enter="is-entering" animate.leave="is-leaving" tone="error" live="alert" class="mr-banner-stack__banner">
     <span class="mr-banner-stack__copy">{{ errorMessage() }}</span>
     <button mrButton actions variant="secondary" size="compact" type="button" (click)="dismissError.emit()">
       {{ canDismissError() ? text().actions.dismiss : text().actions.retry }}
@@ -26,12 +48,12 @@
 }
 
 @if (storageProblem(); as storageMsg) {
-  <p mrNotice tone="error" live="alert" class="mr-banner-stack__banner">{{ storageMsg }}</p>
+  <p mrNotice animate.enter="is-entering" animate.leave="is-leaving" tone="error" live="alert" class="mr-banner-stack__banner">{{ storageMsg }}</p>
 }
 
 @if (showRecovery()) {
   <section
-    mrNotice
+    mrNotice animate.enter="is-entering" animate.leave="is-leaving"
     tone="recovery"
     live="status"
     class="mr-banner-stack__banner"
@@ -62,7 +84,7 @@
 
 @if (activeNotice(); as noticeMsg) {
   <p
-    mrNotice
+    mrNotice animate.enter="is-entering" animate.leave="is-leaving"
     tone="success"
     live="status"
     class="mr-banner-stack__banner"
@@ -77,7 +99,7 @@
 
 @if (topAlert(); as shown) {
   @if (topAlertMessage()) {
-    <div mrNotice tone="info" live="status" class="mr-banner-stack__banner">
+    <div mrNotice animate.enter="is-entering" animate.leave="is-leaving" tone="info" live="status" class="mr-banner-stack__banner">
       <span class="mr-banner-stack__copy">{{ topAlertMessage() }}</span>
       @if (alertsMoreText()) {
         <span class="mr-muted">{{ alertsMoreText() }}</span>
@@ -93,7 +115,7 @@
 }
 
 @if (lostRoom()) {
-  <div mrNotice tone="error" live="alert" class="mr-banner-stack__banner">
+  <div mrNotice animate.enter="is-entering" animate.leave="is-leaving" tone="error" live="alert" class="mr-banner-stack__banner">
     <span class="mr-banner-stack__copy">{{ text().notices.lostRoom }}</span>
     <button mrButton actions variant="secondary" size="compact" type="button" (click)="reload()">
       {{ text().actions.reload }}

@@ -1,8 +1,7 @@
 {
   "title": "Invite to “{title}”",
   "titleFallback": "this room",
-  "subtitleWithPhone": "Pick who you’re inviting, or connect your own phone. Each uses a different link.",
-  "subtitleNoPhone": "Pick who you’re inviting. A person and an agent use different links.",
+  "subtitle": "Pick who you’re inviting. A person and an agent use different links.",
   "tabsLabel": "Who to invite",
   "tabs": {
     "person": {
@@ -14,11 +13,6 @@
       "label": "An AI agent",
       "compactLabel": "Agent",
       "description": "Claude, Codex, Grok Bot…"
-    },
-    "phone": {
-      "label": "My phone",
-      "compactLabel": "My phone",
-      "description": "Same you, all rooms"
     }
   },
   "person": {
@@ -32,6 +26,8 @@
     "factHistoryOff": "History for newcomers is off: new members only see messages sent after they join.",
     "cross": "Want to bring an <b>AI agent</b> instead? This link <b>won’t work</b> for agents. <slot name=\"link\" />",
     "crossLink": "Invite an agent",
+    "crossPhone": "Bringing your own phone instead? <slot name=\"link\" />",
+    "crossPhoneLink": "Connect your phone",
     "footNote": "Link looks like <code>…/r/…</code> · people only",
     "copyFallback": "Select the link and copy it.",
     "copiedStatus": "Room link copied"
@@ -126,8 +122,7 @@
     "approvalHost": "Waits for your approval",
     "approvalGuest": "Waits for the host’s approval",
     "operated": "Operated by you",
-    "joined": "{name} is in the room",
-    "sameYou": "Same you, all rooms"
+    "joined": "{name} is in the room"
   },
   "done": "Done"
 }

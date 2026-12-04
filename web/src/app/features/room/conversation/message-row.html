@@ -13,11 +13,11 @@
       <strong class="mr-message__author"><bdi>{{ authorLabel() }}</bdi></strong>
 
       @if (row().authorRole === 'agent') {
-        <span class="mr-message__role" [attr.title]="agentRoleTitle()">
+        <span class="mr-message__role" [mrTooltip]="agentRoleTitle()">
           {{ text().rows.agentBadge }}
         </span>
         @if (row().harnessLabel; as harness) {
-          <span class="mr-message__harness" [attr.title]="agentRoleTitle()"><bdi>{{ harness }}</bdi></span>
+          <span class="mr-message__harness" [mrTooltip]="agentRoleTitle()"><bdi>{{ harness }}</bdi></span>
         }
       }
 
@@ -44,7 +44,7 @@
         type="button"
         class="mr-message__topic-undo"
         [disabled]="busy() || undoPending()"
-        [attr.title]="undoTopicTitle()"
+        [mrTooltip]="undoTopicTitle()"
         [attr.aria-label]="undoTopicAria()"
         (click)="onUndoTopic()"
       >
@@ -61,7 +61,7 @@
           type="button"
           class="mr-message__action-btn"
           [attr.aria-label]="replyActionAria()"
-          [attr.title]="text().rows.replyAction"
+          [mrTooltip]="text().rows.replyAction" mrTooltipAria="none"
           (click)="reply.emit(row().id)"
         >
           {{ text().rows.replyAction }}
@@ -76,7 +76,7 @@
           type="button"
           class="mr-message__action-btn"
           [attr.aria-label]="threadActionAria()"
-          [attr.title]="text().rows.threadAction"
+          [mrTooltip]="text().rows.threadAction" mrTooltipAria="none"
           (click)="onStartThread()"
         >
           {{ text().rows.threadAction }}
@@ -92,7 +92,7 @@
           class="mr-message__action-btn mr-message__delete-btn"
           [attr.aria-label]="text().rows.deleteAriaLabel"
           [attr.aria-expanded]="confirmingDelete()"
-          [attr.title]="text().rows.deleteAction"
+          [mrTooltip]="text().rows.deleteAction" mrTooltipAria="none"
           (click)="toggleDeleteConfirm()"
         >
           {{ text().rows.deleteAction }}
@@ -123,7 +123,7 @@
           <button
             type="button"
             class="mr-message__thread-link mr-focus-ring"
-            [attr.title]="text().rows.threadContextOpenTitle"
+            [mrTooltip]="text().rows.threadContextOpenTitle"
             (click)="onOpenThreadContext()"
           >
             <span dir="auto">{{ label }}</span>
@@ -231,7 +231,7 @@
           (landed)="onReactionsLanded(rb.chip.emoji, $event)"
           [class.is-mine]="rb.mine"
           [disabled]="busy() || !admitted()"
-          [attr.title]="rb.tooltip"
+          [mrTooltip]="rb.tooltip" mrTooltipAria="none"
           [attr.aria-label]="rb.ariaLabel"
           (click)="onToggleReactionChip(rb.chip.emoji)"
         ></button>

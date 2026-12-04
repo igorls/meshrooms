@@ -1,4 +1,4 @@
-import { Component, output, signal } from '@angular/core';
+import { Component, signal } from '@angular/core';
 
 /** The side of its trigger a tooltip ended up on, after turning away from an edge with no room. */
 export type TooltipSide = 'top' | 'bottom' | 'start' | 'end';
@@ -8,10 +8,6 @@ export type TooltipSide = 'top' | 'bottom' | 'start' | 'end';
   selector: 'mr-tooltip-bubble',
   templateUrl: './tooltip-bubble.html',
   styleUrl: './tooltip-bubble.css',
-  host: {
-    '(pointerenter)': 'hovered.emit(true)',
-    '(pointerleave)': 'hovered.emit(false)',
-  },
 })
 export class TooltipBubble {
   readonly text = signal('');
@@ -20,7 +16,4 @@ export class TooltipBubble {
   /** Shown straight after another tooltip: it appears at once, without the entrance. */
   readonly warm = signal(false);
   readonly leaving = signal(false);
-
-  /** The pointer came onto the tooltip or left it: it stays while the pointer is on it. */
-  readonly hovered = output<boolean>();
 }

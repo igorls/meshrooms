@@ -279,6 +279,7 @@ h3 {
 .nav-links a {
   text-decoration: none;
   color: var(--ink-2);
+  white-space: nowrap;
 }
 .nav-links a:hover {
   color: var(--ink);
@@ -287,6 +288,28 @@ h3 {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+.nav-rooms {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 0.92rem;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background 0.16s,
+    color 0.16s;
+}
+.nav-rooms:hover {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.nav-actions .btn {
+  white-space: nowrap;
 }
 .lang {
   font: 500 0.82rem var(--mono);
@@ -301,7 +324,19 @@ h3 {
 .nav-toggle {
   display: none;
 }
-@media (max-width: 940px) {
+@media (max-width: 1260px) {
+  .nav-row {
+    gap: 16px;
+  }
+  .nav-links {
+    gap: 14px;
+    font-size: 0.9rem;
+  }
+  .nav-actions {
+    gap: 10px;
+  }
+}
+@media (max-width: 1180px) {
   .nav-links {
     position: absolute;
     top: 72px;
@@ -342,9 +377,55 @@ h3 {
     background: var(--ink);
   }
 }
-@media (max-width: 520px) {
+@media (max-width: 600px) {
   .nav-actions .btn {
     display: none;
+  }
+}
+@media (max-width: 400px) {
+  .nav-row {
+    gap: 6px;
+  }
+  .nav-actions {
+    gap: 4px;
+  }
+  .lang {
+    padding: 4px 6px;
+    font-size: 0.78rem;
+  }
+  .nav-rooms {
+    padding: 0 6px;
+    font-size: 0.86rem;
+  }
+  .brand {
+    gap: 8px;
+  }
+  .mark {
+    width: 28px;
+    height: 28px;
+  }
+  .wordmark {
+    font-size: 1.12rem;
+  }
+}
+@media (max-width: 350px) {
+  .brand {
+    gap: 6px;
+  }
+  .mark {
+    width: 24px;
+    height: 24px;
+  }
+  .wordmark {
+    font-size: 1rem;
+  }
+  .nav-rooms {
+    padding: 0 4px;
+    font-size: 0.82rem;
+  }
+  .nav-toggle {
+    width: 36px;
+    height: 36px;
   }
 }
 

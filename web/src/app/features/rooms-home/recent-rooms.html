@@ -45,7 +45,7 @@
       (focus)="setHot(room.id)"
       (blur)="setHot(null)"
     >
-      <span class="mr-recent-rooms__mono" aria-hidden="true">{{ room.mono }}</span>
+      <mr-room-glyph class="mr-recent-rooms__mono" [tone]="room.tone" />
       <span class="mr-recent-rooms__text">
         <span class="mr-recent-rooms__title" dir="auto">{{ room.title }}</span>
         @if (room.status) {

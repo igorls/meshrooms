@@ -3,7 +3,7 @@
     <button
       type="button"
       class="mr-task-line__btn mr-focus-ring"
-      [attr.title]="text().rows.taskOpenTitle"
+      [mrTooltip]="text().rows.taskOpenTitle"
       (click)="openTask.emit(row().taskId)"
     >
       <span dir="auto">{{ description() }}</span>
@@ -22,7 +22,7 @@
       type="button"
       class="mr-task-line__topic-undo"
       [disabled]="busy() || undoPending()"
-      [attr.title]="undoTopicTitle()"
+      [mrTooltip]="undoTopicTitle()"
       [attr.aria-label]="undoTopicAria()"
       (click)="onUndoTopic()"
     >

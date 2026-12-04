@@ -1,0 +1,214 @@
+/*
+ * The checkbox (ui/check). One box for every place a choice is ticked: settings rows (a real input drives it),
+ * multi-select votes and markdown checklists (their state drives it). It is a rounded square everywhere except
+ * a multi-select vote, which wears the round one (.mr-check--round): the same box and motion, as a circle.
+ *
+ * Checking: the box gives under the press and springs back, the accent springs out from its centre, one ring
+ * ripples outward, and the tick draws itself in one stroke. Unchecking takes the tick back and draws the fill in,
+ * faster than it came. Every change is a transition (the ripple too), so a list that renders already checked
+ * replays nothing.
+ */
+
+.mr-check {
+  --mr-check-size: 18px;
+  --mr-check-radius: 5px;
+  --mr-check-edge: 1.5px;
+  /* A soft spring: a little past the mark, then settled. */
+  --mr-check-spring: linear(0, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.991 45.7%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
+  --mr-check-draw: cubic-bezier(0.65, 0, 0.35, 1);
+  position: relative;
+  flex-shrink: 0;
+  display: inline-block;
+  inline-size: var(--mr-check-size);
+  block-size: var(--mr-check-size);
+  border: var(--mr-check-edge) solid var(--color-border-field);
+  border-radius: var(--mr-check-radius);
+  background: var(--color-surface);
+  color: var(--color-text-on-accent);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    transform var(--dur-glide) var(--mr-check-spring);
+}
+
+/* A multi-select vote's box: the same one, round and a little larger. */
+.mr-check--round {
+  --mr-check-size: var(--space-7);
+  --mr-check-radius: var(--radius-round);
+}
+
+/* The accent fill sits over the edge, so a checked box has one clean outline. */
+.mr-check::before {
+  content: '';
+  position: absolute;
+  inset: calc(var(--mr-check-edge) * -1);
+  border-radius: var(--mr-check-radius);
+  background: var(--color-accent);
+  transform: scale(0);
+  transition:
+    transform var(--dur-feedback) var(--ease-exit),
+    background-color var(--dur-feedback) var(--ease-out);
+}
+
+/*
+ * The ripple: a shadow ring that is invisible at rest (no spread). Checking grows it outward while its colour fades
+ * out; unchecking resets it at once, with no transition, so nothing plays backwards.
+ */
+.mr-check::after {
+  content: '';
+  position: absolute;
+  inset: calc(var(--mr-check-edge) * -1);
+  border-radius: var(--mr-check-radius);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 45%, transparent);
+  pointer-events: none;
+}
+
+/* The tick is one stroke (pathLength 1): the dash offset draws it in and takes it back. */
+.mr-check__mark {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(var(--mr-check-edge) * -1);
+  inset-inline-start: calc(var(--mr-check-edge) * -1);
+  inline-size: var(--mr-check-size);
+  block-size: var(--mr-check-size);
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 1.5;
+  stroke-dashoffset: 1.1;
+  transition: stroke-dashoffset var(--dur-feedback) var(--ease-exit);
+}
+
+/* Checked */
+
+.mr-check.is-checked,
+.mr-check-input:checked + .mr-check {
+  border-color: var(--color-accent);
+}
+
+.mr-check.is-checked::before,
+.mr-check-input:checked + .mr-check::before {
+  transform: scale(1);
+  transition:
+    transform var(--dur-glide) var(--mr-check-spring),
+    background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-check.is-checked::after,
+.mr-check-input:checked + .mr-check::after {
+  box-shadow: 0 0 0 9px color-mix(in srgb, var(--color-accent) 0%, transparent);
+  transition: box-shadow var(--dur-arrival) var(--ease-arrive);
+}
+
+.mr-check.is-checked .mr-check__mark,
+.mr-check-input:checked + .mr-check .mr-check__mark {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dur-emphasis) var(--mr-check-draw) calc(var(--stagger) * 2.5);
+}
+
+/* Whatever holds the box and takes the click (a label row, a vote button) carries .mr-check-host. */
+
+.mr-check-host:not(:disabled, .is-disabled):hover .mr-check {
+  border-color: var(--color-border-field-hover);
+}
+
+.mr-check-host:not(:disabled, .is-disabled):hover .mr-check::before {
+  background-color: var(--color-accent-hover);
+}
+
+.mr-check-host:not(:disabled, .is-disabled):active .mr-check {
+  transform: scale(0.88);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    transform var(--dur-feedback) var(--ease-out);
+}
+
+/* A real input sits invisibly over the box: it keeps the keyboard, the screen reader and the click. */
+.mr-check-input {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.mr-check-input:focus-visible + .mr-check {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.mr-check-input:disabled + .mr-check {
+  border-color: var(--color-border-control);
+  background: var(--color-surface-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No spring, ripple, drawing or give: the fill and the tick fade in place. */
+  .mr-check::before {
+    transform: none;
+    opacity: 0;
+    transition: opacity var(--dur-feedback) linear;
+  }
+
+  .mr-check.is-checked::before,
+  .mr-check-input:checked + .mr-check::before {
+    opacity: 1;
+    transition: opacity var(--dur-feedback) linear;
+  }
+
+  .mr-check::after,
+  .mr-check.is-checked::after,
+  .mr-check-input:checked + .mr-check::after {
+    box-shadow: none;
+  }
+
+  .mr-check__mark {
+    stroke-dashoffset: 0;
+    opacity: 0;
+    transition: opacity var(--dur-feedback) linear;
+  }
+
+  .mr-check.is-checked .mr-check__mark,
+  .mr-check-input:checked + .mr-check .mr-check__mark {
+    opacity: 1;
+    transition: opacity var(--dur-feedback) linear;
+  }
+
+  .mr-check-host:not(:disabled, .is-disabled):active .mr-check {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-check {
+    border-color: CanvasText;
+    background: Canvas;
+    color: HighlightText;
+  }
+
+  .mr-check::before {
+    background: Highlight;
+  }
+
+  .mr-check::after,
+  .mr-check.is-checked::after,
+  .mr-check-input:checked + .mr-check::after {
+    box-shadow: none;
+  }
+
+  .mr-check-host:not(:disabled, .is-disabled):hover .mr-check::before {
+    background-color: Highlight;
+  }
+
+  .mr-check-input:disabled + .mr-check {
+    border-color: GrayText;
+  }
+
+  .mr-check-input:focus-visible + .mr-check {
+    outline-color: Highlight;
+  }
+}

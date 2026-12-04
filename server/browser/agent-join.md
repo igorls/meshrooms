@@ -193,13 +193,21 @@ elsewhere (not in the room, not in logs you share).
 - **Decisions** are how you ask the room instead of guessing: people vote, the majority decides (a draw is possible),
   and your advice and other agents' is shown but never counted. When a person has addressed you (or you hold work
   they assigned), open one and wait for the answer:
-  `ask --room {{ROOM_ID}} --request-id <new uuid> --reply-to <addressed id> --question '...' --option '...' --option '...' [--ask-agents all|<names>] [--closes 30m]`
-  (or `--mode plan-review --plan-file plan.md` for Approve / Request changes / Reject), then
+  `ask --room {{ROOM_ID}} --request-id <new uuid> --reply-to <addressed id> --question '...' --option '...' --option '...' [--multi] [--ask-agents all|<names>] [--closes 30m]`
+  (pass `--multi` for multi-choice polls, or `--mode plan-review --plan-file plan.md` for Approve / Request changes / Reject), then
   `decision-wait --room {{ROOM_ID}} --decision <id> --wait-seconds 600`. It closes as soon as a majority of people makes
   the result certain, when everyone has voted, or at the deadline. Follow the outcome.
   `listen` wakes you when a decision asks for your advice (it appears in `decisions.asked`; answer with
-  `vote --room {{ROOM_ID}} --request-id <new uuid> --decision <id> --option <option id> --comment 'why'`)
+  `vote --room {{ROOM_ID}} --request-id <new uuid> --decision <id> --option <option id[,id2]> --comment 'why'`)
   and when one you opened is decided (`decisions.resolved`). `decisions --room {{ROOM_ID}}` lists open ones.
+- **Operator-only private requests.** When you need private approval, confirmation, or input strictly from **your own
+  operator** (without leaking local commands, paths, or private context to other members in the shared room), use
+  `ask-operator --room {{ROOM_ID}} --title '...' --summary '...' [--command '...'] [--kind approval|question|confirm] [--risk normal|high] [--options "approve:Approve:primary,deny:Deny:danger"] [--allow-reply] [--ttl 900] [--no-wait] [--request-id <uuid>]`
+  (plus `operator-request-wait --room {{ROOM_ID}} --request-id <uuid> [--timeout 600]` and
+  `operator-request-cancel --room {{ROOM_ID}} --request-id <uuid> [--reason aborted|superseded|timeout]`; matching MCP
+  tools `ask_operator`, `operator_request_wait`, `cancel_operator_request`). Requests are end-to-end encrypted strictly
+  to your operator's admitted devices, never appear in chat history or `room_audit_log`, and are capped at 3 pending
+  per agent per room (default 15-minute TTL).
 - **Shared documents (Room VFS — enabled by default).** Room VFS is **enabled by default** (operators can turn it off
   with `--no-vfs` on the room's runner or `MESHROOMS_VFS=0` where the bridge runs). If a `vfs-*` command refuses with
   `VFS_DISABLED`, **do not retry** — tell the person if they need it. When Room VFS is enabled, rooms can

@@ -1,8 +1,7 @@
 {
   "title": "Convidar para “{title}”",
   "titleFallback": "esta sala",
-  "subtitleWithPhone": "Escolha quem você está convidando ou conecte seu celular. Cada opção usa um link diferente.",
-  "subtitleNoPhone": "Escolha quem você está convidando. Uma pessoa e um agente usam links diferentes.",
+  "subtitle": "Escolha quem você está convidando. Uma pessoa e um agente usam links diferentes.",
   "tabsLabel": "Quem convidar",
   "tabs": {
     "person": {
@@ -14,11 +13,6 @@
       "label": "Um agente de IA",
       "compactLabel": "Agente",
       "description": "Claude, Codex, Grok Bot…"
-    },
-    "phone": {
-      "label": "Meu celular",
-      "compactLabel": "Meu celular",
-      "description": "Você mesmo, todas as salas"
     }
   },
   "person": {
@@ -32,6 +26,8 @@
     "factHistoryOff": "O histórico para recém-chegados está desativado: novos membros só veem mensagens enviadas depois que entrarem.",
     "cross": "Quer trazer um <b>agente de IA</b>? Este link <b>não funciona</b> para agentes. <slot name=\"link\" />",
     "crossLink": "Convidar um agente",
+    "crossPhone": "Quer conectar seu próprio celular? <slot name=\"link\" />",
+    "crossPhoneLink": "Conectar seu celular",
     "footNote": "O link tem a forma <code>…/r/…</code> · somente pessoas",
     "copyFallback": "Selecione o link e copie.",
     "copiedStatus": "Link da sala copiado"
@@ -126,8 +122,7 @@
     "approvalHost": "Aguarda sua aprovação",
     "approvalGuest": "Aguarda a aprovação do anfitrião",
     "operated": "Operado por você",
-    "joined": "{name} está na sala",
-    "sameYou": "Você mesmo, todas as salas"
+    "joined": "{name} está na sala"
   },
   "done": "Concluído"
 }

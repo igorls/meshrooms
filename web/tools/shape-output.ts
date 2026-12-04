@@ -79,6 +79,23 @@ export function shapeOutput(options: ShapeOptions) {
   const faviconName = `favicon-${faviconHash}.svg`;
   writeFileSync(join(assetsOut, faviconName), faviconBytes);
 
+  // 3b. Copy PWA manifest, service worker, and icon PNGs when present in publicDir
+  for (const name of ['manifest.webmanifest', 'sw.js']) {
+    const src = join(publicDir, name);
+    if (existsSync(src)) {
+      copyFileSync(src, join(outDir, name));
+    }
+  }
+  const iconsSrc = join(publicDir, 'icons');
+  if (existsSync(iconsSrc)) {
+    const iconsOut = join(outDir, 'icons');
+    mkdirSync(iconsOut, { recursive: true });
+    for (const name of readdirSync(iconsSrc).sort()) {
+      if (!name.endsWith('.png')) continue;
+      copyFileSync(join(iconsSrc, name), join(iconsOut, name));
+    }
+  }
+
   // 2a. Rewrite index.html references and strip Angular's duplicate nonce attrs on <link>/<script>
   // so __MESHROOMS_CSP_NONCE__ appears once on <mr-root ngcspnonce="__MESHROOMS_CSP_NONCE__">.
   let html = readFileSync(join(browserDir, 'index.html'), 'utf8');

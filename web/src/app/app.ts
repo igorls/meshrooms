@@ -1,5 +1,6 @@
 import { Component, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
+import { PwaService } from './platform/pwa.service';
 import { ThemeStore } from './platform/theme-store';
 import { LocaleStore } from './state/prefs/locale-store';
 
@@ -12,4 +13,5 @@ import { LocaleStore } from './state/prefs/locale-store';
 export class App {
   private readonly _theme = inject(ThemeStore);
   private readonly _locale = inject(LocaleStore);
+  private readonly _pwa = inject(PwaService);
 }

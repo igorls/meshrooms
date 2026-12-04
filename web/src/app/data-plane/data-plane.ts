@@ -15,6 +15,7 @@ import type {
   FindMatch,
   Health,
   LocalAgentsApi,
+  OperatorRequestsApi,
   PageRequest,
   PageResult,
   PayloadOf,
@@ -75,6 +76,8 @@ export interface DataPlane {
   readonly vfs?: RoomVfsApi;
   /** Direct files (large files sent device to device); absent where this data plane connects to no peers itself. */
   readonly direct?: DirectFilesApi;
+  /** Operator-only private agent requests & private local audit log across open rooms. */
+  readonly operatorRequests?: OperatorRequestsApi;
   livePort(roomId: string, canvasId: string): Promise<MessagePort>;
   /** Releases and closes the data-plane end of a canvas livePort (scoped to `port` when supplied so stale callers never close a newer port). */
   releaseLivePort?(roomId: string, canvasId: string, port?: MessagePort): void;

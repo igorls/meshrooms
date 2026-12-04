@@ -26,7 +26,7 @@ import { ROOM_ID } from '../../../state/room/room-context';
 import { RoomStore } from '../../../state/room/room-store';
 import { RoomCommands } from '../../../state/rooms/room-commands';
 import { HistoryPairing } from '../../desktop-pairing/desktop-pairing';
-import { LocalePicker, ThemePicker } from '../../shell/shell';
+import { LocalePicker, RoomTonePicker, ThemePicker } from '../../shell/shell';
 import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
 import { compressAvatarFile } from './avatar-upload';
 import { NotificationLevel } from './notification-level';
@@ -43,6 +43,7 @@ import { NotificationLevel } from './notification-level';
     InlineConfirm,
     LocalePicker,
     NotificationLevel,
+    RoomTonePicker,
     ThemePicker,
   ],
   templateUrl: './you-tab.html',
@@ -63,6 +64,7 @@ export class YouTab {
   private readonly roomIdToken = inject(ROOM_ID, { optional: true }) ?? '';
 
   protected readonly t = this.paneCopy.text;
+  protected readonly common = this.paneCopy.common;
 
   readonly roomIdInput = input<string | undefined>(undefined);
   readonly active = input<boolean>(true);

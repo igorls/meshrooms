@@ -3,8 +3,10 @@ import { Component, computed, input, output } from '@angular/core';
 import { mentionSegments, type TaskStatus } from '@domain/collab';
 import { repoRef, safeHref, type Block, type Inline, type RepoRef, type TableAlign } from '@domain/markdown';
 import type { Participant } from '@domain/room';
+import { Check } from '../check/check';
 import { Icon } from '../icon/icon';
 import type { IconName } from '../icon/icons';
+import { Tooltip } from '../tooltip/tooltip';
 
 export interface HighlightSpan {
   readonly text: string;
@@ -529,7 +531,7 @@ function detectBlocksDirection(blocks: readonly RenderBlock[]): 'ltr' | 'rtl' | 
 
 @Component({
   selector: 'div[mrMarkdown]',
-  imports: [NgTemplateOutlet, Icon],
+  imports: [NgTemplateOutlet, Check, Icon, Tooltip],
   templateUrl: './markdown.html',
   styleUrl: './markdown.css',
   host: {

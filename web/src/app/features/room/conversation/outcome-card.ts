@@ -25,6 +25,7 @@ import { reactionLandings } from '../../../ui/reaction-chip/reaction-landings';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 /** Something an outcome produced, linked from its text: a pull request, an issue, a commit, or another page. */
 export interface OutcomeEvidence {
@@ -74,7 +75,7 @@ interface OutcomeReactionView {
 
 @Component({
   selector: 'mr-outcome-card',
-  imports: [Avatar, Attachments, Button, Icon, Markdown, ReactionChip, TimeAgo],
+  imports: [Avatar, Attachments, Button, Icon, Markdown, ReactionChip, TimeAgo, Tooltip],
   templateUrl: './outcome-card.html',
   styleUrl: './outcome-card.css',
 })

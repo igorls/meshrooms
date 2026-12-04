@@ -4,14 +4,14 @@
   @for (node of nodes; track $index) {{{ node.plain }}@switch (node.type) {
       @case ('mark') {<mark class="mr-find-mark">{{ node.text }}</mark>}
       @case ('mention') {<span class="mention" [class.you]="node.you">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</span>}
-      @case ('task-ref') {<button type="button" class="md-task-ref mr-focus-ring" [attr.data-stage]="node.status" [attr.data-task-id]="node.taskId" [attr.title]="node.title" (click)="openTask.emit(node.taskId)"><span class="md-task-ref__dot" aria-hidden="true"></span><span class="md-task-ref__title" dir="auto">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.title }}}</span><span class="sr-only"> — </span><span class="md-task-ref__stage">{{ node.statusLabel }}</span></button>}
+      @case ('task-ref') {<button type="button" class="md-task-ref mr-focus-ring" [attr.data-stage]="node.status" [attr.data-task-id]="node.taskId" [mrTooltip]="node.title" (click)="openTask.emit(node.taskId)"><span class="md-task-ref__dot" aria-hidden="true"></span><span class="md-task-ref__title" dir="auto">@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.title }}}</span><span class="sr-only"> — </span><span class="md-task-ref__stage">{{ node.statusLabel }}</span></button>}
       @case ('strong') {<strong>@if (node.children.length === 1 && node.children[0].type === 'text') {{{ node.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</strong>}
       @case ('em') {<em>@if (node.children.length === 1 && node.children[0].type === 'text') {{{ node.children[0].plain }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</em>}
       @case ('code') {<code>@if (node.spans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.spans }" />} @else {{{ node.text }}}</code>}
       @case ('br') {<br />}
       @case ('link') {
         @if (node.refKind) {
-          <a [class]="'md-ref md-ref-' + node.refKind" [href]="node.href" [attr.title]="node.href" target="_blank" rel="noopener noreferrer"><svg class="md-ref-icon" mrIcon [name]="node.refIcon" [size]="14" [stroke]="1.5" />@if (node.bareSpans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.bareSpans }" />} @else if (node.bareLabel) {{{ node.bareLabel }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</a>
+          <a [class]="'md-ref md-ref-' + node.refKind" [href]="node.href" [mrTooltip]="node.href" target="_blank" rel="noopener noreferrer"><svg class="md-ref-icon" mrIcon [name]="node.refIcon" [size]="14" [stroke]="1.5" />@if (node.bareSpans) {<ng-container [ngTemplateOutlet]="spansTpl" [ngTemplateOutletContext]="{ $implicit: node.bareSpans }" />} @else if (node.bareLabel) {{{ node.bareLabel }}} @else {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" />}</a>
         } @else {
           <a [href]="node.href" target="_blank" rel="noopener noreferrer"><ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: node.children }" /></a>
         }
@@ -41,7 +41,7 @@
           <ol [attr.start]="block.start === 1 ? null : block.start">
             @for (item of block.items; track $index) {
               <li [class.md-task]="item.task" [class.is-done]="item.task === 'done'">
-                @if (item.task) {<span class="md-check" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open">@if (item.task === 'done') {<svg mrIcon name="check" [size]="12" [stroke]="3" />}</span>}
+                @if (item.task) {<span mrCheck class="md-check" [checked]="item.task === 'done'" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open"></span>}
                 @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
                 @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
               </li>
@@ -51,7 +51,7 @@
           <ul>
             @for (item of block.items; track $index) {
               <li [class.md-task]="item.task" [class.is-done]="item.task === 'done'">
-                @if (item.task) {<span class="md-check" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open">@if (item.task === 'done') {<svg mrIcon name="check" [size]="12" [stroke]="3" />}</span>}
+                @if (item.task) {<span mrCheck class="md-check" [checked]="item.task === 'done'" role="img" [attr.aria-label]="item.task === 'done' ? taskLabels().done : taskLabels().open"></span>}
                 @if (item.leadInline) {<ng-container [ngTemplateOutlet]="inlineTpl" [ngTemplateOutletContext]="{ $implicit: item.leadInline }" />}
                 @if (item.restBlocks.length) {<ng-container [ngTemplateOutlet]="blocksTpl" [ngTemplateOutletContext]="{ $implicit: item.restBlocks }" />}
               </li>

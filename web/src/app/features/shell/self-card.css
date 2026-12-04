@@ -64,19 +64,45 @@
   color: var(--color-rail-text);
 }
 
+.mr-self-card__install {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.mr-self-card__install-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  border-color: var(--color-rail-active);
+  background: transparent;
+  color: var(--color-rail-text);
+}
+
+.mr-self-card__install-btn:hover:not(:disabled) {
+  background: var(--color-rail-active);
+}
+
 :host(.is-collapsed) {
   padding-inline: 0;
 }
 
+/* Folded, the avatar and the buttons stack at the start of the rail, centred once it is a control wide; pinned there,
+   they hold still while the rail's edge travels instead of drifting to its middle. */
 :host(.is-collapsed) .mr-self-card__row {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  align-items: flex-start;
   gap: var(--space-2);
+}
+
+:host(.is-collapsed) .mr-self-card__row > mr-avatar {
+  margin-inline-start: calc((var(--control-height) - 28px) / 2);
 }
 
 :host(.is-collapsed) .mr-self-card__actions {
   flex-direction: column;
+  margin-inline-start: calc((var(--control-height) - var(--control-height-compact)) / 2);
 }
 
 :host(.is-collapsed) .mr-self-card__meta {
@@ -87,6 +113,21 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+:host-context(.is-rail-moving) .mr-self-card__row > mr-avatar {
+  transition: margin-inline-start var(--dur-layout) var(--ease-out);
+}
+
+@keyframes mr-rail-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+:host-context(.is-rail-moving:not(.is-rail-collapsed)) .mr-self-card__name,
+:host-context(.is-rail-moving:not(.is-rail-collapsed)) .mr-self-card__role {
+  animation: mr-rail-reveal calc(var(--dur-layout) * 0.7) var(--ease-out) calc(var(--dur-layout) * 0.3) both;
 }
 
 @media (max-width: 760px) {

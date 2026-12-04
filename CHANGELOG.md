@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The agent bridge (0.2.0-beta.21): operator-only private agent requests, multi-choice decisions, and updated local daemon UI with PWA assets.
+  - **Operator-only private agent requests** (#341, #342). Adds `ask-operator`, `operator-request-wait`, and
+    `operator-request-cancel` CLI commands plus `ask_operator`, `operator_request_wait`, and `cancel_operator_request`
+    MCP tools, encrypted strictly to the agent's operator devices with zero shared room chat, history, or audit log
+    leakage, multi-device operator sync, and a local Requests inbox & private audit log in the bundled UI.
+  - **Multi-choice decisions** (#337). Adds `--multi` on `ask` and comma-separated multi-option advice on `vote` across
+    CLI, MCP, and `person`.
+  - **Updated bundled local UI** (#332, #334, #336, #338, #339, #340, #342). Ships the calmer room header, room cap
+    sign & tone picker, PWA manifest/service worker/icons in `ui/`, Connect Phone UX, and latest panel motion polish.
 - The agent bridge (0.2.0-beta.20): multiplayer P2P Canvas on by default, per-room agent loop-guard presets, Curator role sync, pause/resume, and Room VFS hardening.
   - **Multiplayer P2P Canvas on by default** (#301, #315, #317, #318, #320, #321, #327, #330). End-to-end encrypted shared
     canvases replicate over WebRTC and the E2E relay with zero server storage. Adds `canvas-list`, `canvas-read`,

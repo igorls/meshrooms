@@ -267,4 +267,80 @@ test.describe('Default-on lazy P2P Canvas between two people @canvas', () => {
       await page.keyboard.press('Escape');
     }
   });
+
+  test('closes and un-maximizes Canvas cleanly via Close button, header toggle, and panel switching', async ({
+    people,
+    relayCoordinator: coordinator,
+    browserName,
+  }) => {
+    test.skip(browserName === 'webkit', 'Playwright WebKit lacks two-context WebRTC DataChannel support');
+    test.setTimeout(120_000);
+
+    const host = await people.create('Host');
+    const home = new RoomsHomePage(host.page);
+    const room = new RoomPageObject(host.page);
+    await home.goto(coordinator.origin);
+    await home.createRoom('Alice', 'Canvas Close Regression');
+    await expect(room.title()).toHaveText('Canvas Close Regression');
+
+    const canvasHost = host.page.locator('mr-canvas-panel');
+    const canvasAside = host.page.locator('mr-canvas-panel aside.mr-canvas-panel');
+    const conversation = host.page.locator('.mr-room-workspace__conversation');
+
+    const expectCanvasClosedAndConversationVisible = async (): Promise<void> => {
+      await expect(canvasHost).toBeHidden();
+      await expect(canvasHost).not.toHaveClass(/is-maximized/);
+      await expect(canvasAside).toBeHidden();
+      expect(await canvasHost.boundingBox()).toBeNull();
+      expect(await canvasAside.boundingBox()).toBeNull();
+      const displays = await host.page.evaluate(() => {
+        const panel = document.querySelector('mr-canvas-panel');
+        const aside = document.querySelector('mr-canvas-panel aside.mr-canvas-panel');
+        return {
+          hostDisplay: panel ? getComputedStyle(panel).display : null,
+          asideDisplay: aside ? getComputedStyle(aside).display : null,
+        };
+      });
+      expect(displays.hostDisplay).toBe('none');
+      expect(displays.asideDisplay).toBe('none');
+      await expect(conversation).toBeVisible();
+      expect(await conversation.boundingBox()).not.toBeNull();
+    };
+
+    // 1. Open Canvas -> maximize -> click Close (X) -> hidden + conversation visible.
+    await openCanvasPanel(host.page);
+    await host.page.locator('mr-canvas-panel button[aria-label="Maximize Canvas"]').click();
+    await expect(canvasHost).toHaveClass(/is-maximized/);
+    await expect(conversation).toBeHidden();
+
+    await host.page.locator('mr-canvas-panel button[aria-label="Close Canvas"]').click();
+    await expectCanvasClosedAndConversationVisible();
+
+    // 2. Reopen Canvas -> maximize -> click header Canvas toggle -> hidden + conversation visible.
+    await openCanvasPanel(host.page);
+    await expect(canvasHost).not.toHaveClass(/is-maximized/);
+    await host.page.locator('mr-canvas-panel button[aria-label="Maximize Canvas"]').click();
+    await expect(canvasHost).toHaveClass(/is-maximized/);
+    await expect(conversation).toBeHidden();
+
+    await host.page.locator('mr-room-header button[aria-controls="browser-canvas"]').click();
+    await expectCanvasClosedAndConversationVisible();
+
+    // 3. Reopen Canvas -> maximize -> switch to Tasks (and Documents if available) -> Canvas hidden + conversation visible.
+    await openCanvasPanel(host.page);
+    await expect(canvasHost).not.toHaveClass(/is-maximized/);
+    await host.page.locator('mr-canvas-panel button[aria-label="Maximize Canvas"]').click();
+    await expect(canvasHost).toHaveClass(/is-maximized/);
+    await expect(conversation).toBeHidden();
+
+    const docsBtn = host.page.locator('mr-room-header button[aria-controls="browser-documents"]');
+    if (await docsBtn.isVisible()) {
+      await docsBtn.click();
+      await expect(host.page.locator('mr-documents-panel')).toBeVisible({ timeout: 15_000 });
+    } else {
+      await room.openTasks();
+      await expect(host.page.locator('mr-task-board')).toBeVisible({ timeout: 15_000 });
+    }
+    await expectCanvasClosedAndConversationVisible();
+  });
 });

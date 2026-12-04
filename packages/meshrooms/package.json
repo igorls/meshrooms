@@ -1,7 +1,7 @@
 {
   "name": "@wormdb/meshrooms",
-  "version": "0.2.0-beta.20",
-  "description": "Connect your AI agent to a Meshrooms room: bunx @wormdb/meshrooms@0.2.0-beta.20 connect '<link>'",
+  "version": "0.2.0-beta.21",
+  "description": "Connect your AI agent to a Meshrooms room: bunx @wormdb/meshrooms@0.2.0-beta.21 connect '<link>'",
   "keywords": ["meshrooms", "agents", "ai-agents", "collaboration", "rooms", "bun"],
   "license": "MIT",
   "author": "Igor Lins e Silva",
@@ -20,7 +20,10 @@
     "bin/meshrooms.js",
     "THIRD_PARTY_LICENSES.txt",
     "ui/index.html",
-    "ui/assets/"
+    "ui/manifest.webmanifest",
+    "ui/sw.js",
+    "ui/assets/",
+    "ui/icons/"
   ],
   "engines": {
     "bun": ">=1.4.5"

@@ -85,9 +85,9 @@ function dynamicMasks(page: Page, mode: VisualMaskMode = 'room'): Locator[] {
   }
   if (mode === 'invite-phone') {
     return [
-      page.locator('[role="tabpanel"]:not([inert]) .mr-phone-pairing__qr'),
-      page.locator('[role="tabpanel"]:not([inert]) .mr-phone-pairing__offer-code'),
-      page.locator('[role="tabpanel"]:not([inert]) .mr-phone-pairing__ttl'),
+      page.locator('mr-phone-pairing .mr-phone-pairing__qr'),
+      page.locator('mr-phone-pairing .mr-phone-pairing__offer-code'),
+      page.locator('mr-phone-pairing .mr-phone-pairing__ttl'),
     ];
   }
   if (mode === 'none') {
@@ -361,13 +361,16 @@ async function captureSurfaceGroup(
     await invite.dialog().getByRole('tab').nth(1).click();
     await expectVisualMatch(page, `${prefix}-invite-agent-1440x900`, 'invite-agent');
 
-    await invite.dialog().getByRole('tab').nth(2).click();
-    await expectVisualMatch(page, `${prefix}-invite-phone-1440x900`, 'invite-phone');
-
     await invite.dialog().getByRole('tab').nth(0).click();
     await page.setViewportSize({ width: 390, height: 667 });
     await expectVisualMatch(page, `${prefix}-invite-mobile-390x667`, 'invite-person');
     await invite.close();
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-connect-phone]:visible').first().click();
+    await expect(page.locator('mr-phone-dialog')).toBeVisible();
+    await expectVisualMatch(page, `${prefix}-invite-phone-1440x900`, 'invite-phone');
+    await page.locator('mr-phone-dialog button.mr-btn--close').click();
 
     // Mesh dialog (Desktop + Mobile sheet)
     const mesh = new MeshDialogPageObject(page);
@@ -468,7 +471,7 @@ test.describe('M6 Visual Matrix Light & Dark + Computed Style Parity', () => {
           rail: pick('mr-rooms-shell aside'),
           'rail-toggle': pick('mr-rooms-shell aside button.mr-shell__rail-toggle'),
           'rail-nav-link': pick('mr-rooms-shell aside a[href="/devices"], mr-rooms-shell aside nav a'),
-          'room-title': pick('mr-room-header h1.mr-room-header__title'),
+          'room-title': pick('mr-room-header mr-room-title h1'),
           'header-invite-btn': pick('mr-room-header button.mr-btn--primary'),
           'message-text': pick('article[mrMessageRow] .mr-message__text'),
           'composer-textarea': pick('mr-composer-core textarea.mr-composer-core__input'),
@@ -526,7 +529,7 @@ test.describe('M6 Visual Matrix Light & Dark + Computed Style Parity', () => {
             };
           };
           return {
-            'room-title': pick('mr-room-header h1.mr-room-header__title'),
+            'room-title': pick('mr-room-header mr-room-title h1'),
             'header-invite-btn': pick('mr-room-header button.mr-btn--primary'),
             'message-text': pick('article[mrMessageRow] .mr-message__text'),
             'composer-textarea': pick('mr-composer-core textarea.mr-composer-core__input'),

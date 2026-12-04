@@ -1,3 +1,4 @@
+import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -9,26 +10,44 @@ import {
   inject,
   input,
   output,
+  signal,
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { joinLink } from '@domain/browser/desktop-join';
 import type { UnreadCount } from '@domain/browser/unread';
 import { DeferError } from '../../../boot/defer-error';
 import { Copy } from '../../../platform/i18n/copy';
 import { LayoutState } from '../../../platform/layout-state';
+import { RoomTones } from '../../../state/prefs/room-tones';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { RoomsStore } from '../../../state/rooms/rooms-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
+import { Popover } from '../../../ui/popover/popover';
+import { RoomGlyph } from '../../../ui/room-glyph/room-glyph';
 import { RoomBadges } from '../../shell/room-badges';
-import { Inbox } from '../../shell/shell';
+import { Inbox, RoomTonePicker } from '../../shell/shell';
 import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
+import { RoomTitle } from './room-title';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-room-header',
-  imports: [RouterLink, Button, Icon, Inbox, RoomActionsMenu, RoomBadges, Tooltip, DeferError],
+  imports: [
+    CdkOverlayOrigin,
+    RouterLink,
+    Button,
+    Icon,
+    Inbox,
+    Popover,
+    RoomActionsMenu,
+    RoomBadges,
+    RoomGlyph,
+    RoomTitle,
+    RoomTonePicker,
+    Tooltip,
+    DeferError,
+  ],
   templateUrl: './room-header.html',
   styleUrl: './room-header.css',
   host: {
@@ -44,12 +63,15 @@ export class RoomHeader {
   protected readonly sidePanel = inject(SidePanelStore);
 
   protected readonly text = this.copy.select('room');
+  protected readonly common = this.copy.select('common');
 
   private readonly decisionsBtn = viewChild<ElementRef<HTMLButtonElement>>('decisionsBtn');
   private readonly tasksBtn = viewChild<ElementRef<HTMLButtonElement>>('tasksBtn');
   private readonly documentsBtn = viewChild<ElementRef<HTMLButtonElement>>('documentsBtn');
   private readonly canvasBtn = viewChild<ElementRef<HTMLButtonElement>>('canvasBtn');
   private readonly detailsBtn = viewChild<ElementRef<HTMLButtonElement>>('detailsBtn');
+  private readonly toneBtn = viewChild<ElementRef<HTMLButtonElement>>('toneBtn');
+  private readonly tonePicker = viewChild<RoomTonePicker>('tonePicker');
 
   readonly roomId = input.required<string>();
   readonly title = input<string>('');
@@ -69,11 +91,12 @@ export class RoomHeader {
   readonly appInRoom = input<boolean>(true);
   readonly addingToApp = input<boolean>(false);
 
-  readonly inviteRequested = output<'person' | 'phone'>();
+  readonly inviteRequested = output<'person'>();
+  readonly connectPhoneRequested = output();
   readonly meshRequested = output();
   /** Find in the conversation, picked from the phone's actions menu (wide layouts keep the Find button over the transcript). */
   readonly findRequested = output();
-  /** Add to Meshrooms, pressed in the header or its menu. */
+  /** Add to Meshrooms, picked from the header's menu. */
   readonly addToApp = output();
   /** The desktop app's dialog: what it is, its installer, and pairing this browser with it. */
   readonly desktopApp = output();
@@ -87,6 +110,37 @@ export class RoomHeader {
   protected readonly compact = this.layout.compact;
 
   private readonly rooms = inject(RoomsStore);
+  private readonly tones = inject(RoomTones);
+
+  /** The room's cap beside its name: the color the room list shows it in. Pressing it opens the six to choose from. */
+  protected readonly tone = computed(() => this.tones.tone(this.roomId()));
+  protected readonly toneOpen = signal(false);
+
+  protected toggleTone(): void {
+    this.toneOpen.update(open => !open);
+  }
+
+  /**
+   * Close; the focus goes back to the cap unless something outside the panel already took it. Safari leaves the
+   * focus on the page when a radio is clicked, so "nothing has it" counts as the panel's too.
+   */
+  protected closeTone(): void {
+    if (!this.toneOpen()) return;
+    const active = this.doc.activeElement;
+    const elsewhere = !!active && active !== this.doc.body && !active.closest('.mr-room-header__tone-panel');
+    this.toneOpen.set(false);
+    if (!elsewhere) this.toneBtn()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  /** The panel is on the page: the keyboard starts on the room's current color. */
+  protected onToneAttached(): void {
+    afterNextRender(
+      () => {
+        this.tonePicker()?.focus();
+      },
+      { injector: this.injector }
+    );
+  }
   /** What waits in the other rooms, on the phone's back link: inside a room the rooms bar is not shown. */
   protected readonly otherRooms = computed<UnreadCount>(() => {
     const openId = this.roomId();
@@ -107,9 +161,8 @@ export class RoomHeader {
     () => this.sidePanel.kind() === 'details'
   );
 
-  protected readonly appJoinHref = computed(() =>
-    joinLink(this.doc.location.origin, this.roomId())
-  );
+  /** Whether the wide bar's "…" menu has anything in it: the phone link and desktop app (on the internet), Mesh (with agents). */
+  protected readonly hasMoreActions = computed(() => !this.isLocal() || this.agentsCount() > 0);
 
   protected readonly fullSubtitle = computed(() => {
     const h = this.text().header;
@@ -190,7 +243,7 @@ export class RoomHeader {
   protected onMenuAction(action: RoomMenuAction): void {
     if (action === 'invite') this.inviteRequested.emit('person');
     else if (action === 'find') this.findRequested.emit();
-    else if (action === 'phone') this.inviteRequested.emit('phone');
+    else if (action === 'phone') this.connectPhoneRequested.emit();
     else if (action === 'mesh') this.meshRequested.emit();
     else if (action === 'add-to-app') this.addToApp.emit();
     else if (action === 'desktop') this.desktopApp.emit();

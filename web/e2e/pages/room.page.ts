@@ -12,7 +12,16 @@ export class RoomPageObject {
   }
 
   title(): Locator {
-    return this.page.locator('mr-room-header h1');
+    return this.page.locator('mr-room-header .mr-room-title__text');
+  }
+
+  /** The room's name: a button that opens the room's options (renaming it, for the host). */
+  titleButton(): Locator {
+    return this.page.locator('mr-room-header .mr-room-title__btn');
+  }
+
+  roomOptions(): Locator {
+    return this.page.getByRole('dialog', { name: /^(?:Room options|Opções da sala)$/ });
   }
 
   subtitle(): Locator {
@@ -107,7 +116,8 @@ export class RoomPageObject {
 
   async openThisWork(): Promise<void> {
     await this.header().waitFor({ state: 'visible' });
-    if (await this.actionsMenuTrigger().isVisible()) {
+    // Only the phone's menu lists This work: the wide one keeps what the bar leaves out (phone, Mesh, desktop app).
+    if (/\bis-compact\b/.test((await this.header().getAttribute('class')) ?? '')) {
       await this.actionsMenuTrigger().click();
       await this.actionsMenu().getByRole('menuitem', { name: /^(?:This work|Este trabalho)/i }).click();
       return;

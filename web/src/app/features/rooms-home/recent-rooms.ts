@@ -3,8 +3,10 @@ import { Component, DestroyRef, ElementRef, afterNextRender, computed, inject, i
 import { RouterLink } from '@angular/router';
 import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../platform/i18n/copy';
+import { RoomTones } from '../../state/prefs/room-tones';
 import { Icon } from '../../ui/icon/icon';
-import { RoomBadges, needsAttention, roomMonogram, roomTone } from '../shell/shell';
+import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
+import { RoomBadges, needsAttention } from '../shell/shell';
 
 export interface RecentRoomRef {
   readonly id: string;
@@ -15,7 +17,6 @@ export interface RecentRoomRef {
 interface RoomRow {
   readonly id: string;
   readonly title: string;
-  readonly mono: string;
   readonly tone: number;
   readonly count: UnreadCount | undefined;
   readonly unread: boolean;
@@ -26,7 +27,7 @@ interface RoomRow {
 
 @Component({
   selector: 'mr-recent-rooms',
-  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges],
+  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges, RoomGlyph],
   templateUrl: './recent-rooms.html',
   styleUrl: './recent-rooms.css',
 })
@@ -34,6 +35,7 @@ export class RecentRooms {
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
   private readonly copy = inject(Copy);
+  private readonly tones = inject(RoomTones);
 
   protected readonly text = this.copy.select('common');
 
@@ -63,8 +65,7 @@ export class RecentRooms {
       return {
         id: room.id,
         title: room.title,
-        mono: roomMonogram(room.title),
-        tone: roomTone(room.id),
+        tone: this.tones.tone(room.id),
         count,
         unread: unread > 0,
         attention: needsAttention(count),

@@ -525,7 +525,13 @@ export class LocalSource implements RoomSource {
         const action = change.addOption !== undefined ? { action: 'option', label: change.addOption } : change.close ? { action: 'close' } : { action: 'withdraw' };
         await this.changed(`${base}/decision`, { requestId: crypto.randomUUID(), decisionId: decision.id, ...action }); soon();
       },
-      vote: async (decision, optionId, comment = '') => { await this.changed(`${base}/decision`, { requestId: crypto.randomUUID(), decisionId: decision.id, action: 'vote', optionId, comment }); soon(); },
+      vote: async (decision, optionId, comment = '') => {
+        const payload = Array.isArray(optionId)
+          ? { optionIds: optionId, optionId: optionId[0] ?? null }
+          : { optionId };
+        await this.changed(`${base}/decision`, { requestId: crypto.randomUUID(), decisionId: decision.id, action: 'vote', ...payload, comment });
+        soon();
+      },
       roleOptIn: async (role, memberId, optedIn) => (await this.command('role-opt-in', roomId, { role, memberId, optedIn }) as { roleOptIn: RoleOptIn }).roleOptIn,
       roleLease: async (role, opts) => (await this.command('role-lease', roomId, { role, ...(opts?.release ? { release: true } : {}) }) as { roleLease?: RoleLease | null }).roleLease ?? null,
       assignTopic: async (targetKind, targetId, topicTag, reason) => {

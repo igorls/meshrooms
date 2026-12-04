@@ -30,7 +30,16 @@ test('the pages stay inside the site Content-Security-Policy: nothing inline, no
       expect(m[1], `${file}: ${tag}`).toMatch(/^\//);
     }
   }
-  const css = readFileSync(join(root, 'website/styles.css'), 'utf8');
-  for (const m of css.matchAll(/url\(\s*["']?([^"')]+)/g)) expect(m[1]).toMatch(/^(\/|data:|#)/);
-  expect(css).not.toMatch(/@import/);
+  for (const cssFile of ['website/styles.css', 'website/pt/styles.css']) {
+    const css = readFileSync(join(root, cssFile), 'utf8');
+    for (const m of css.matchAll(/url\(\s*["']?([^"')]+)/g)) expect(m[1], cssFile).toMatch(/^(\/|data:|#)/);
+    expect(css, cssFile).not.toMatch(/@import/);
+  }
+});
+
+test('both landing pages include a clear My rooms / Minhas salas link to /rooms in the top nav', () => {
+  const en = readFileSync(join(root, 'website/index.html'), 'utf8');
+  const pt = readFileSync(join(root, 'website/pt/index.html'), 'utf8');
+  expect(en).toContain('<a class="nav-rooms" href="/rooms">My rooms</a>');
+  expect(pt).toContain('<a class="nav-rooms" href="/rooms">Minhas salas</a>');
 });

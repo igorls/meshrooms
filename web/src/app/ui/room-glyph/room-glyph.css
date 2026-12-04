@@ -1,0 +1,190 @@
+:host {
+  --glyph-size: 28px;
+  --glyph-radius: var(--radius-avatar-sm);
+  --glyph-morph: var(--dur-layout);
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: var(--glyph-size);
+  block-size: var(--glyph-size);
+  border-radius: var(--glyph-radius);
+}
+
+:host([data-tone='0']) {
+  --cap: var(--color-room-cap-0);
+  --mono-bg: var(--color-rail-mono-0-bg);
+  --mono-fg: var(--color-rail-mono-0-fg);
+}
+
+:host([data-tone='1']) {
+  --cap: var(--color-room-cap-1);
+  --mono-bg: var(--color-rail-mono-1-bg);
+  --mono-fg: var(--color-rail-mono-1-fg);
+}
+
+:host([data-tone='2']) {
+  --cap: var(--color-room-cap-2);
+  --mono-bg: var(--color-rail-mono-2-bg);
+  --mono-fg: var(--color-rail-mono-2-fg);
+}
+
+:host([data-tone='3']) {
+  --cap: var(--color-room-cap-3);
+  --mono-bg: var(--color-rail-mono-3-bg);
+  --mono-fg: var(--color-rail-mono-3-fg);
+}
+
+:host([data-tone='4']) {
+  --cap: var(--color-room-cap-4);
+  --mono-bg: var(--color-rail-mono-4-bg);
+  --mono-fg: var(--color-rail-mono-4-fg);
+}
+
+:host([data-tone='5']) {
+  --cap: var(--color-room-cap-5);
+  --mono-bg: var(--color-rail-mono-5-bg);
+  --mono-fg: var(--color-rail-mono-5-fg);
+}
+
+:host(.is-on-rail[data-tone='0']) {
+  --cap: var(--color-rail-cap-0);
+}
+
+:host(.is-on-rail[data-tone='1']) {
+  --cap: var(--color-rail-cap-1);
+}
+
+:host(.is-on-rail[data-tone='2']) {
+  --cap: var(--color-rail-cap-2);
+}
+
+:host(.is-on-rail[data-tone='3']) {
+  --cap: var(--color-rail-cap-3);
+}
+
+:host(.is-on-rail[data-tone='4']) {
+  --cap: var(--color-rail-cap-4);
+}
+
+:host(.is-on-rail[data-tone='5']) {
+  --cap: var(--color-rail-cap-5);
+}
+
+.mr-room-glyph__art {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+}
+
+.mr-room-glyph__shape {
+  fill: var(--cap, var(--color-rail-secondary));
+  transition:
+    fill var(--glyph-morph) var(--ease-out),
+    fill-opacity var(--dur-base) var(--ease-out);
+}
+
+/* At rest the cap gives way to the room's name; it comes up to full colour when the room has something to show. */
+:host(.is-resting) .mr-room-glyph__shape {
+  fill-opacity: var(--glyph-rest, 0.55);
+}
+
+.mr-room-glyph__sheen {
+  fill: var(--color-rail-text);
+  opacity: 0.2;
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+:host(.is-resting) .mr-room-glyph__sheen {
+  opacity: 0.1;
+}
+
+.mr-room-glyph__mono {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--mono-fg, var(--color-rail-text));
+  font-size: var(--glyph-mono-size, var(--text-micro));
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  opacity: 0;
+  scale: 0.7;
+  transition:
+    opacity calc(var(--glyph-morph) * 0.4) var(--ease-out),
+    scale var(--glyph-morph) var(--ease-out);
+}
+
+/* The tile, where the browser cannot draw the shapes between: the cap gives way to a plain tile with the initials. */
+:host(.is-tile) {
+  background: var(--mono-bg, var(--color-rail-active));
+}
+
+:host(.is-tile) .mr-room-glyph__art {
+  visibility: hidden;
+}
+
+:host(.is-tile) .mr-room-glyph__mono {
+  opacity: 1;
+  scale: 1;
+  /* The initials wait for the tile to be most of the way there. */
+  transition:
+    opacity calc(var(--glyph-morph) * 0.6) var(--ease-out) calc(var(--glyph-morph) * 0.4),
+    scale var(--glyph-morph) var(--ease-out);
+}
+
+/* Where paths can be styled, one path is both: the brim squares off and comes down over the stem until the stem's foot
+   is the tile's lower edge, and back. Both paths use the same commands in the same order, which is what lets a browser
+   draw the steps between. */
+@supports (d: path('M0 0')) {
+  .mr-room-glyph__shape {
+    d: path(
+      'M-29 0 C-29 -17.5 -14.5 -26.25 0 -26.25 C14.5 -26.25 29 -17.5 29 0 C29 3.333 22.667 4.333 10 3 L10 25 C3.333 28.333 -3.333 28.333 -10 25 L-10 3 C-22.667 4.333 -29 3.333 -29 0Z'
+    );
+    transition:
+      d var(--glyph-morph) var(--ease-out),
+      fill var(--glyph-morph) var(--ease-out),
+      fill-opacity var(--dur-base) var(--ease-out);
+  }
+
+  :host(.is-tile) {
+    background: none;
+  }
+
+  :host(.is-tile) .mr-room-glyph__art {
+    visibility: visible;
+  }
+
+  :host(.is-tile) .mr-room-glyph__shape {
+    d: path(
+      'M-44 0 C-44 -41.45 -41.45 -44 0 -44 C41.45 -44 44 -41.45 44 0 C44 41.45 38.1 44 10 44 L10 44 C3.333 44 -3.333 44 -10 44 L-10 44 C-38.1 44 -44 41.45 -44 0Z'
+    );
+    fill: var(--mono-bg, var(--color-rail-active));
+    fill-opacity: 1;
+  }
+
+  :host(.is-tile) .mr-room-glyph__sheen {
+    opacity: 0;
+  }
+}
+
+/* A cap keeps its own color in forced colors: the color is what tells one room from the next. */
+@media (forced-colors: active) {
+  .mr-room-glyph__shape {
+    fill-opacity: 1;
+  }
+
+  :host(.is-tile) {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  :host(.is-tile) .mr-room-glyph__art {
+    visibility: hidden;
+  }
+
+  .mr-room-glyph__mono {
+    color: CanvasText;
+  }
+}

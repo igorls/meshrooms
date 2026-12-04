@@ -134,6 +134,8 @@ export class Composer {
   readonly signInRequired = input<boolean>(false);
   readonly upgradeRequired = input<boolean>(false);
   readonly connectionProblem = input<boolean>(false);
+  /** Another tab of this browser holds the room: nothing sent from here would arrive, so the composer stays shut. */
+  readonly roomLost = input<boolean>(false);
   readonly droppedFiles = input<{ readonly seq: number; readonly files: readonly File[] } | null>(null);
   readonly mentionRequest = input<{ readonly seq: number; readonly name: string } | null>(null);
   readonly tasks = input<readonly Task[]>([]);
@@ -243,6 +245,9 @@ export class Composer {
     return { resolved: false, authorName: null, isSelf: false };
   });
 
+  /** Nothing can be sent from this tab: the person must sign in again, or another tab holds the room. */
+  protected readonly blocked = computed(() => this.signInRequired() || this.roomLost());
+
   protected readonly canSend = computed(() => {
     const files = this.chosenFiles();
     const picks = this.directPicks();
@@ -250,7 +255,7 @@ export class Composer {
     return (
       !this.roomBusy() &&
       !this.sendInFlight() &&
-      !this.signInRequired() &&
+      !this.blocked() &&
       files.length <= MAX_MESSAGE_ATTACHMENTS &&
       files.every(f => f.status === 'ready') &&
       picks.length <= MAX_MESSAGE_OFFERS &&

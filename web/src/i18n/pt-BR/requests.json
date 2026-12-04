@@ -1,0 +1,62 @@
+{
+  "title": "Solicitações",
+  "privatePill": "Privado · Visível apenas para você",
+  "onlyVisibleToYou": "Visível apenas para você",
+  "highRiskBadge": "Alto risco",
+  "sharedRoomCaution": "Acionado durante o trabalho em uma sala compartilhada — verifique antes de aprovar",
+  "review": "Revisar",
+  "viewAll": {
+    "one": "+{n} mais · Ver todas",
+    "many": "+{n} mais · Ver todas",
+    "other": "+{n} mais · Ver todas"
+  },
+  "toastRegionLabel": "Solicitação privada do operador",
+  "expiresInMinSec": "Expira em {m}m {s}s",
+  "expiresInSec": "Expira em {s}s",
+  "expiredLabel": "Expirada",
+  "commandPreview": "Prévia do comando",
+  "commandNeverAutoRuns": "Apenas prévia — nunca executado automaticamente",
+  "replyLabel": "Nota opcional para o agente",
+  "replyPlaceholder": "Adicione uma nota privada (opcional)",
+  "submitting": "Enviando resposta…",
+  "status": {
+    "pending": "Pendente",
+    "answered": "Respondida",
+    "cancelled": "Cancelada",
+    "expired": "Expirada"
+  },
+  "resolvedBanner": "Resposta enviada",
+  "resolvedOtherDevice": "Respondida em outro dispositivo",
+  "cancelledBanner": "Cancelada pelo agente",
+  "expiredBanner": "Esta solicitação expirou",
+  "chosenOption": "Escolhida: {label}",
+  "responderDevice": "Dispositivo {fp}",
+  "unknownAgent": "Seu agente",
+  "unknownRoom": "Sala",
+  "tabs": {
+    "label": "Abas de solicitações",
+    "pending": "Pendentes",
+    "audit": "Registro privado"
+  },
+  "pendingEmptyTitle": "Nenhuma solicitação pendente",
+  "pendingEmptyBody": "Solicitações privadas de aprovação dos seus agentes aparecem aqui — nunca no chat compartilhado da sala.",
+  "auditPrivacyNote": "Armazenado apenas neste dispositivo. Nunca compartilhado com membros da sala, anfitriões ou servidores.",
+  "auditEmptyTitle": "Nenhum registro privado ainda",
+  "auditEmptyBody": "Solicitações respondidas, canceladas e expiradas das últimas 24 horas aparecem aqui.",
+  "exportJsonl": "Exportar JSONL",
+  "clearLog": "Limpar registro",
+  "confirmClearLog": "Confirmar limpeza",
+  "cancelClearLog": "Manter registro",
+  "auditCount": {
+    "one": "{n} registro",
+    "many": "{n} registros",
+    "other": "{n} registros"
+  },
+  "pendingCount": {
+    "one": "{n} pendente",
+    "many": "{n} pendentes",
+    "other": "{n} pendentes"
+  },
+  "exportedNotice": "Registro privado exportado.",
+  "clearedNotice": "Registro privado limpo."
+}

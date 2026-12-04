@@ -1,15 +1,23 @@
 :host {
   display: block;
+  flex-shrink: 0;
+  min-inline-size: 0;
 }
 
+/* A strip under the agent roster, flush like the rows around it, with its content on the same page edges. */
 .mr-agent-cta {
+  padding-inline: var(--room-gutter);
+  background: var(--color-surface-soft);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.mr-agent-cta__inner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4) var(--space-6);
-  margin-block: var(--space-3) 0;
-  margin-inline: var(--room-gutter);
+  gap: var(--space-2) var(--space-6);
+  padding-block: var(--space-3);
 }
 
 .mr-agent-cta__copy {

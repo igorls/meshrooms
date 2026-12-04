@@ -88,6 +88,38 @@ function keepLaidOut(box, layout) {
   document.fonts?.ready.then(layout);
 }
 
+// ---------- Curated non-engineering bundle (1 of 3 on load) ----------
+// Bundle 0 is the SSR default. Bundles 1 and 2 live in inert <template> tags so hero rooms,
+// the #board decision card, and #rooms "Needs you" stay 100% synced without duplicating templates.
+
+{
+  const bundleIds = [0, ...new Set($$("template[data-bundle]").map((t) => Number(t.dataset.bundle)))];
+  const raw = new URLSearchParams(location.search).get("bundle");
+  const forced = raw !== null && /^\d+$/.test(raw) ? Number(raw) : -1;
+  const picked = bundleIds.includes(forced) ? forced : bundleIds[Math.floor(Math.random() * bundleIds.length)];
+  document.documentElement.dataset.bundle = String(picked);
+  if (picked > 0) {
+    for (const cap of ["coral", "teal"]) {
+      const tpl = $(`template[data-bundle="${picked}"][data-slot="${cap}-pane"]`);
+      const tab = $(`[data-room-tab][data-cap="${cap}"]`);
+      const pane = $(`[data-room-pane][data-cap="${cap}"]`);
+      if (tpl && tab && pane) {
+        tab.dataset.roomTab = tpl.dataset.roomId;
+        tab.dataset.unread = tpl.dataset.unread;
+        $(".rail-name", tab).textContent = tpl.dataset.roomName;
+        $("[data-count]", tab).textContent = tpl.dataset.unread;
+        pane.replaceWith(tpl.content.cloneNode(true));
+      }
+      const needTpl = $(`template[data-bundle="${picked}"][data-slot="need-${cap}"]`);
+      const need = $(`[data-need="${cap}"]`);
+      if (needTpl && need) $("span", need)?.replaceWith(needTpl.content.cloneNode(true));
+    }
+    const decTpl = $(`template[data-bundle="${picked}"][data-slot="decision"]`);
+    const dec = $("[data-decision]");
+    if (decTpl && dec) dec.replaceChildren(decTpl.content.cloneNode(true));
+  }
+}
+
 // ---------- Nav ----------
 
 const nav = $("[data-nav]");
@@ -128,10 +160,12 @@ if (stage) {
   const threadOf = (tab) => svg.querySelector(`[data-thread="${tab.dataset.roomTab}"]`);
   const countOf = (tab) => Number($("[data-count]", tab).textContent);
 
-  const STEP = 300; // between one message and the next
   const ASIDE = 1800; // into a room's turn, the room after the next one gets a message
   const KNOCK = 3300; // then the next room does
-  const DWELL = 5000; // a room's turn
+  const DWELL = 6500; // the shortest turn a room gets; a room stays until its conversation has played (see `show`)
+  const READ = 1900; // between one message and the next
+  const VOTE_FIRST = 850; // a vote in a message: to its first vote
+  const VOTE_GAP = 650; // and between votes
   const EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
 
   let current = tabs[0];
@@ -199,21 +233,46 @@ if (stage) {
     for (const pane of panes) {
       const on = pane.dataset.roomPane === tab.dataset.roomTab;
       const msgs = $$(".msg", pane);
+      const feed = $(".msgs", pane);
+      const polls = $$("[data-votes]", pane).map((el) => (el.vote ??= makeVote(el)));
       pane.hidden = !on;
       pane.classList.remove("is-swap");
-      for (const msg of msgs) msg.classList.remove("is-in");
+      for (const poll of polls) poll.stop();
       if (!on) continue;
+      feed.scrollTop = 0;
       if (reduce) {
         for (const msg of msgs) msg.classList.add("is-in");
         continue;
       }
+      for (const msg of msgs) msg.classList.remove("is-in");
+      for (const poll of polls) poll.reset();
       void pane.offsetWidth;
       if (from !== tab) pane.classList.add("is-swap");
       // The open room's messages arrive quietly. A pulse on a thread means one thing only: something landed in a room
       // you are not looking at.
-      msgs.forEach((msg, i) => timers.push(setTimeout(() => msg.classList.add("is-in"), 90 + i * STEP)));
+      // Each room plays one piece of work: each message gets time to be read, the feed follows it down, and a vote in a
+      // message plays before the conversation goes on.
+      let t = 300;
+      for (const msg of msgs) {
+        const el = $("[data-votes]", msg);
+        timers.push(
+          setTimeout(() => {
+            msg.classList.add("is-in");
+            follow(feed, msg);
+            if (el) el.vote.play({ first: VOTE_FIRST, gap: VOTE_GAP, onDecided: () => follow(feed, msg) });
+          }, t),
+        );
+        t += el ? VOTE_FIRST + el.dataset.order.split(",").length * VOTE_GAP + 200 + 1400 : READ;
+      }
+      tab.dwell = Math.max(DWELL, t + 3000);
     }
   }
+
+  // Scrolls the feed just far enough to show the whole of a message that has arrived below the fold.
+  const follow = (feed, msg) => {
+    const bottom = msg.offsetTop + msg.offsetHeight + 18 - feed.clientHeight;
+    if (bottom > feed.scrollTop) feed.scrollTo({ top: bottom, behavior: "smooth" });
+  };
 
   // While you look at one room, a message lands in another: its cap flashes, the pulse runs down its thread, and its
   // count goes up when the pulse gets there.
@@ -233,6 +292,7 @@ if (stage) {
   // work waiting somewhere else, and the view moves to the room that was called last. It waits while the pointer or
   // focus is on the stage, and while the stage is off screen.
   let touring = !reduce && tabs.length > 1;
+  let opened = reduce; // the opening waits until the stage is in view (on a phone it is below the fold)
   let paused = false;
   let visible = true;
   let elapsed = -500; // the first turn starts when the opening has played
@@ -244,12 +304,12 @@ if (stage) {
   };
   if (!reduce && tabs.length > 1) {
     setInterval(() => {
-      if (document.hidden || paused || !visible) return;
+      if (!opened || document.hidden || paused || !visible) return;
       elapsed += 100;
       if (touring) {
         if (elapsed === ASIDE) knock(next(2));
         if (elapsed === KNOCK) knock(next());
-        if (elapsed < DWELL) return;
+        if (elapsed < (current.dwell ?? DWELL)) return;
         elapsed = 0;
         show(next());
         return;
@@ -299,8 +359,30 @@ if (stage) {
     stage.classList.add("is-open");
     show(current);
   } else {
-    // The opening. Threads leave the stem while the caps are still coming up, and each room's count appears as its
-    // thread arrives. The first room opens as the last thread lands.
+    // The opening, once the stage is in view: on a phone it sits below the headline, and nothing should play out
+    // before anyone is looking. The caps wait on their first frame until then (styles.css, .stage:not(.is-seen)).
+    // Threads leave the stem while the caps are still coming up, and each room's count appears as its thread
+    // arrives. The first room opens as the last thread lands.
+    // "In view" means the room's conversation has reached the middle of the screen: on a phone the mark and the room
+    // strip peek above the fold at load, but the messages are still below it.
+    const room = $(".room", stage);
+    if (!("IntersectionObserver" in window)) opening();
+    else {
+      const io = new IntersectionObserver(
+        ([entry]) => {
+          if (!entry.isIntersecting) return;
+          io.disconnect();
+          opening();
+        },
+        { rootMargin: "0px 0px -50% 0px" },
+      );
+      io.observe(room);
+    }
+  }
+
+  function opening() {
+    opened = true;
+    stage.classList.add("is-seen");
     tabs.forEach((tab, i) => {
       const path = threadOf(tab);
       const length = path.getTotalLength() + 40;
@@ -324,13 +406,16 @@ if (stage) {
 //   - wide and tall enough ("scrub"): the section holds still for under half a screen of scrolling and the scroll
 //     moves it, forwards and back, so nobody scrolls past the change without seeing it. The distance is short, so a few
 //     turns of a mouse wheel finish it; the picture glides after the scroll and does not jump from step to step;
-//   - smaller screens ("trigger"): it plays once, in under a second, when the picture reaches the middle of the screen;
+//   - one column, with room for the picture under the navigation bar ("pin"): the section is too tall to hold still,
+//     so only the picture does, for a third of a screen of scrolling, and the scroll moves it the same way;
+//   - anything else ("trigger"): it plays once, in under a second, when the picture reaches the middle of the screen;
 //   - reduced motion ("static"): only the two buttons change it, at once.
 
 const carry = $("[data-carry]");
 if (carry) {
   const section = carry.closest("section");
   const pin = $(".why-pin", section);
+  const track = $(".carry-track", section);
   const buttons = $$("[data-carry-set]", section);
   const apart = $(".carry-apart", carry);
   const together = $(".carry-together", carry);
@@ -420,7 +505,12 @@ if (carry) {
   }
 
   const navHeight = () => nav?.offsetHeight ?? 72;
-  const travel = () => section.offsetHeight - pin.offsetHeight; // how far the page scrolls while the section holds still
+  const stick = () => navHeight() + 12; // where the picture holds in "pin" (styles.css, .why.is-pin .carry)
+  const runway = () => Math.round(innerHeight * 0.32); // how far the page scrolls while the picture holds in "pin"
+  // How far the page scrolls while the picture holds still, and how far it has gone: 0 to 1.
+  const travel = () => (mode === "pin" ? runway() : section.offsetHeight - pin.offsetHeight);
+  const along = () =>
+    mode === "pin" ? (stick() - track.getBoundingClientRect().top) / travel() : (navHeight() - section.getBoundingClientRect().top) / travel();
 
   // Glides the picture to where the scroll says it should be. A mouse wheel moves the page in steps; this turns the
   // steps into one movement. It closes most of the gap in about a tenth of a second.
@@ -438,8 +528,8 @@ if (carry) {
   }
 
   function follow(snap = false) {
-    if (mode === "scrub") {
-      const goal = clamp((navHeight() - section.getBoundingClientRect().top) / travel());
+    if (mode === "scrub" || mode === "pin") {
+      const goal = clamp(along());
       target = goal >= 0.5 ? 1 : 0;
       if (snap) {
         cancelAnimationFrame(tween);
@@ -453,10 +543,12 @@ if (carry) {
     }
   }
 
-  // The scroll moves the picture only when the whole section fits on the screen below the navigation bar.
+  // The scroll moves the picture when the whole section fits on the screen below the navigation bar ("scrub"), or, in
+  // one column, when the picture alone does ("pin").
   function pickMode() {
     if (reduce) return "static";
-    if (innerWidth < 1000 || innerHeight < 640) return "trigger";
+    if (innerWidth < 1000) return carry.offsetHeight + stick() + 12 <= innerHeight ? "pin" : "trigger";
+    if (innerHeight < 640) return "trigger";
     const needed = [...pin.children].reduce((sum, el) => sum + el.offsetHeight, 0) + 40;
     return needed <= innerHeight - navHeight() - 32 ? "scrub" : "trigger";
   }
@@ -466,7 +558,9 @@ if (carry) {
       mode = next;
       section.style.setProperty("--nav-h", `${navHeight()}px`);
       section.classList.toggle("is-scrub", mode === "scrub");
+      section.classList.toggle("is-pin", mode === "pin");
     }
+    section.style.setProperty("--travel", `${runway()}px`);
     measure();
     follow(true);
   }
@@ -474,9 +568,10 @@ if (carry) {
   for (const b of buttons) {
     b.addEventListener("click", () => {
       const to = b.dataset.carrySet === "together" ? 1 : 0;
-      if (mode === "scrub") {
+      if (mode === "scrub" || mode === "pin") {
         // Here the buttons are shortcuts along the scroll: the start, or the point where the room is complete.
-        const top = scrollY + section.getBoundingClientRect().top - navHeight() + travel() * (to ? DONE + 0.04 : 0);
+        const start = mode === "pin" ? track.getBoundingClientRect().top - stick() : section.getBoundingClientRect().top - navHeight();
+        const top = scrollY + start + travel() * (to ? DONE + 0.04 : 0);
         scrollTo({ top, behavior: "smooth" });
         return;
       }
@@ -509,6 +604,35 @@ if (board) {
   const order = ["todo", "doing", "review", "done"];
   let visible = false;
   let step = 0;
+
+  // The moving card makes a column taller wherever it lands, and how much depends on how its title and note wrap at
+  // this width. So every column is given the height of the tallest list the card can make, measured by placing it in
+  // each column in turn (within one frame, so it is never seen there). The board then keeps one height all the way
+  // round, and nothing below it moves.
+  const lists = $$(".col ul", board);
+  let width = 0;
+  const settle = () => {
+    if (board.offsetWidth === width) return;
+    width = board.offsetWidth;
+    const home = card.parentElement;
+    const at = card.dataset.state;
+    for (const ul of lists) ul.style.minHeight = "0";
+    let tallest = 0;
+    for (const state of order) {
+      $(`[data-col="${state}"] ul`, board).prepend(card);
+      card.dataset.state = state;
+      for (const ul of lists) tallest = Math.max(tallest, ul.offsetHeight);
+    }
+    home.prepend(card);
+    card.dataset.state = at;
+    for (const ul of lists) ul.style.minHeight = `${tallest}px`;
+  };
+  if ("ResizeObserver" in window) new ResizeObserver(settle).observe(board);
+  settle();
+  document.fonts?.ready.then(() => {
+    width = 0;
+    settle();
+  });
   const move = (state) => {
     const first = card.getBoundingClientRect();
     $(`[data-col="${state}"] ul`, board).prepend(card);
@@ -536,7 +660,157 @@ if (board) {
     );
   }
 }
-whenSeen($("[data-decision]"), () => $("[data-decision]").classList.add("is-in"));
+// ---------- A decision being made ----------
+// The card rests on its result. When it comes into view it goes back to an open vote and plays it: the agent's
+// advice comes in first, then people's votes arrive one at a time, taking turns between the options, and the
+// count, the bars and "1 of 3 people voted" follow each vote. When the last vote is in, Open turns into Decided.
+// It plays again the next time the card comes into view after leaving the screen. Reduced motion: the result only.
+
+// One vote, played in place: the decision card in #board and the votes inside messages in the hero both use it.
+// `reset` puts it back to an open vote with nobody voted; `play` casts the votes in turn and turns Open into Decided.
+// Votes go in the order the element's data-order gives (option indexes), or else take turns between the options.
+function makeVote(el) {
+  const d = el.dataset;
+  const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
+  const votes = (n) => fill(n === 1 ? d.voteOne : d.voteMany, { n });
+  let timers = [];
+  const parts = () => {
+    const opts = $$(".opt", el).map((opt) => ({ opt, bar: $("i", opt), count: $(".opt-count", opt), avs: $$(".opt-votes .av", opt), cast: 0 }));
+    let order = [];
+    if (d.order) order = d.order.split(",").map((i) => opts[Number(i)]);
+    else for (let i = 0; i < Math.max(...opts.map((o) => o.avs.length)); i++) for (const o of opts) if (o.avs[i]) order.push(o);
+    return { opts, order, voted: $("[data-voted]", el) };
+  };
+  const stop = () => {
+    for (const t of timers) clearTimeout(t);
+    timers = [];
+  };
+  function reset() {
+    stop();
+    const { opts, order, voted } = parts();
+    el.classList.remove("is-advised", "is-decided");
+    el.classList.add("is-in", "is-staged");
+    for (const o of opts) {
+      for (const av of o.avs) av.classList.remove("is-cast");
+      o.count.textContent = votes(0);
+      o.bar.style.transform = "scaleX(0)";
+    }
+    voted.textContent = `${d.open} · ${fill(d.voted, { voters: 0, n: order.length })}`;
+  }
+  // Returns how long it takes, to the moment the result is in.
+  function play({ first = 750, gap = 620, onDecided } = {}) {
+    const { opts, order, voted } = parts();
+    const total = order.length;
+    const at = (ms, fn) => timers.push(setTimeout(fn, ms));
+    order.forEach((o, i) =>
+      at(first + i * gap, () => {
+        o.avs[o.cast].classList.add("is-cast");
+        o.cast += 1;
+        o.count.textContent = votes(o.cast);
+        o.bar.style.transform = `scaleX(${o.cast / total})`;
+        o.count.classList.remove("is-bumped");
+        void o.count.offsetWidth; // restart the bump
+        o.count.classList.add("is-bumped");
+        voted.textContent = `${d.open} · ${fill(d.voted, { voters: i + 1, n: total })}`;
+      }),
+    );
+    const done = first + total * gap + 200;
+    at(done, () => {
+      for (const o of opts) o.bar.style.transform = "";
+      el.classList.add("is-decided");
+      onDecided?.();
+    });
+    return done;
+  }
+  return { reset, play, stop, at: (ms, fn) => timers.push(setTimeout(fn, ms)) };
+}
+
+const decision = $("[data-decision]");
+if (decision && (reduce || !("IntersectionObserver" in window))) decision.classList.add("is-in");
+else if (decision) {
+  const vote = makeVote(decision);
+  let state = "rest"; // staged → playing → done → staged (once off screen)
+
+  function reset() {
+    vote.reset();
+    $(".confetti", decision)?.remove();
+  }
+
+  function play() {
+    state = "playing";
+    vote.at(200, () => decision.classList.add("is-advised"));
+    const done = vote.play({ first: 750, gap: 620, onDecided: () => (state = "done") });
+    vote.at(done + 150, confetti);
+  }
+
+  // The decision is made: little caps and bits of paper go up from the result and fall back through the card.
+  // The caps are the logo's mushroom (CAP_PATH in mark.ts), in the colours of the room the vote belongs to.
+  const CAP = "M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z";
+  const COLOURS = ["var(--cap-teal)", "var(--emerald)", "var(--dim-teal)", "var(--cobalt)", "var(--cap-teal)", "var(--emerald)"];
+  function confetti() {
+    const chip = $(".chip-decided", decision);
+    if (!chip || document.hidden) return;
+    const box = decision.getBoundingClientRect();
+    const c = chip.getBoundingClientRect();
+    const pad = 32; // the layer reaches this far past the card (styles.css, .confetti)
+    const ox = c.left - box.left + c.width * 0.35 + pad;
+    const oy = c.top - box.top + c.height / 2 + pad;
+    const layer = document.createElement("span");
+    layer.className = "confetti";
+    layer.setAttribute("aria-hidden", "true");
+    decision.append(layer);
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const g = 980; // px/s²
+
+    for (let i = 0; i < 34; i++) {
+      const kind = i % 3 === 0 ? "cap" : i % 3 === 1 ? "dot" : "strip";
+      const piece = document.createElement("span");
+      piece.className = `bit bit-${kind}`;
+      piece.style.left = `${ox}px`;
+      piece.style.top = `${oy}px`;
+      piece.style.color = COLOURS[i % COLOURS.length];
+      if (kind === "cap") piece.innerHTML = `<svg viewBox="-32 -29 64 60"><path d="${CAP}" fill="currentColor"/></svg>`;
+      layer.append(piece);
+      // Thrown up and outwards, mostly to the right (the chip sits at the card's left edge), then falling.
+      const angle = rand(-155, -25) * (Math.PI / 180);
+      const speed = rand(420, 760);
+      const vx = Math.cos(angle) * speed * (angle < -Math.PI / 2 ? 0.6 : 1.15);
+      const vy = Math.sin(angle) * speed;
+      const dur = rand(1.5, 2.1);
+      const spin = kind === "cap" ? rand(-40, 40) : rand(-540, 540);
+      const sway = rand(10, 26) * (Math.random() < 0.5 ? -1 : 1);
+      const frames = [];
+      for (let s = 0; s <= 10; s++) {
+        const t = (s / 10) * dur;
+        const x = vx * t * (1 - (0.35 * s) / 10) + Math.sin(s * 1.3) * sway * (s / 10);
+        const y = vy * t + 0.5 * g * t * t;
+        frames.push({
+          transform: `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${spin * (s / 10)}deg) scale(${s === 0 ? 0.3 : 1})`,
+          opacity: s < 6 ? 1 : 1 - (s - 5) / 5,
+        });
+      }
+      piece.animate(frames, { duration: dur * 1000, delay: rand(0, 90), easing: "linear", fill: "both" });
+    }
+    // Remove the layer once the longest piece is down.
+    setTimeout(() => layer.remove(), 2400);
+  }
+
+  // Set up the open vote while the card is still off screen, so it is never seen jumping back from the result.
+  reset();
+  state = "staged";
+  new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.intersectionRatio >= 0.5 && state === "staged") play();
+        else if (!entry.isIntersecting && state === "done") {
+          reset();
+          state = "staged";
+        }
+      }
+    },
+    { threshold: [0, 0.5] },
+  ).observe(decision);
+}
 
 // ---------- Many rooms: caps light as their rooms need you ----------
 
@@ -545,7 +819,6 @@ if (cluster) {
   const mark = $(".cluster-mark", cluster);
   const svg = $("[data-threads]", cluster);
   const needs = $$("[data-need]", cluster);
-  const toast = $("[data-toast]", cluster);
   const capOf = (cap) => $(`.cap-${cap}`, mark);
 
   const layout = () => {
@@ -564,8 +837,9 @@ if (cluster) {
     capOf(cap).classList.add("is-lit");
     const path = svg.querySelector(`[data-thread="${cap}"]`);
     path?.classList.add("is-live");
-    pulse(path, cap, { ms: 700 }).then(() => need.classList.remove("is-pending"));
-    if (reduce) need.classList.remove("is-pending");
+    // Narrow screens hide the threads (styles.css): with no pulse to watch, the row lights with its cap.
+    if (reduce || !svg.getClientRects().length) need.classList.remove("is-pending");
+    else pulse(path, cap, { ms: 700 }).then(() => need.classList.remove("is-pending"));
   };
 
   mark.dataset.lit = "none";
@@ -577,10 +851,8 @@ if (cluster) {
     for (const [i, need] of story.entries()) {
       if (!reduce) await wait(i === 0 ? 300 : 1300);
       light(need);
-      if (need.dataset.need === toast?.dataset.toast) toast.classList.add("is-in");
     }
   });
-  if (reduce) toast?.classList.add("is-in");
 
   // Point at a row or a cap to pick out its room.
   const hot = (cap) => {
@@ -644,10 +916,25 @@ if (admit) {
   const buttons = $("[data-admit-buttons]", admit);
   const result = $("[data-admit-result]", admit);
   const text = $("[data-admit-text]", admit);
+  // While the request waits for an answer and is on screen, Admit pulses (styles.css, .admit.is-waiting). The pulse
+  // stops once it is answered, and while the card is off screen.
+  let onScreen = false;
+  let answered = false;
+  const waiting = () => admit.classList.toggle("is-waiting", onScreen && !answered);
+  if ("IntersectionObserver" in window)
+    new IntersectionObserver(
+      ([entry]) => {
+        onScreen = entry.isIntersecting;
+        waiting();
+      },
+      { threshold: 0.6 },
+    ).observe(admit);
   const answer = (key) => {
     text.textContent = text.dataset[key];
     buttons.hidden = true;
     result.hidden = false;
+    answered = true;
+    waiting();
     $("[data-admit-again]", admit).focus();
   };
   $("[data-admit-yes]", admit).addEventListener("click", () => answer("admitted"));
@@ -655,23 +942,21 @@ if (admit) {
   $("[data-admit-again]", admit).addEventListener("click", () => {
     result.hidden = true;
     buttons.hidden = false;
+    answered = false;
+    waiting();
     $("[data-admit-yes]", admit).focus();
   });
 }
 
-// ---------- Start: the command, then the agent in the room ----------
+// ---------- Start: the command types itself out once, when it comes into view ----------
 
 const term = $("[data-term]");
 if (term) {
-  const play = $("[data-term-play]", term);
   const typed = $("[data-term-typed]", term);
-  const joined = $("[data-term-joined]", term);
   const full = typed.innerHTML;
   const text = typed.textContent;
-  play.addEventListener("click", async () => {
-    play.disabled = true;
-    joined.hidden = true;
-    if (!reduce) {
+  if (!reduce)
+    whenSeen(term, async () => {
       term.classList.add("is-typing");
       for (let i = 0; i <= text.length; i += 2) {
         typed.textContent = text.slice(0, i);
@@ -679,12 +964,8 @@ if (term) {
       }
       await wait(350);
       term.classList.remove("is-typing");
-    }
-    typed.innerHTML = full;
-    joined.hidden = false;
-    play.disabled = false;
-    $("span", play).textContent = play.dataset.again;
-  });
+      typed.innerHTML = full;
+    });
 
   const copyBtn = $("[data-copy]", term);
   copyBtn.addEventListener("click", async () => {

@@ -1,0 +1,125 @@
+@if (request(); as req) {
+  <div class="mr-op-req" data-operator-request-dialog [attr.data-status]="effectiveStatus()">
+    <header class="mr-op-req__header">
+      <div class="mr-op-req__identity">
+        <mr-avatar [member]="agentMember()" size="md" />
+        <div class="mr-op-req__who">
+          <div class="mr-op-req__who-top">
+            <span class="mr-op-req__agent" dir="auto">{{ agentName() }}</span>
+            <span class="mr-op-req__room-badge" dir="auto">{{ roomLabel() }}</span>
+          </div>
+          <span class="mr-op-req__private-pill">
+            <svg mrIcon name="lock" [size]="12" />
+            <span>{{ t().onlyVisibleToYou }}</span>
+          </span>
+        </div>
+      </div>
+
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        [attr.aria-label]="common().actions.close"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </header>
+
+    @if (showSharedRoomCaution()) {
+      <div class="mr-op-req__caution" role="note" data-operator-caution>
+        <svg mrIcon name="alert" [size]="16" />
+        <span>{{ t().sharedRoomCaution }}</span>
+      </div>
+    }
+
+    <div class="mr-op-req__body">
+      <div class="mr-op-req__title-row">
+        <h2 id="mr-op-req-title" class="mr-op-req__title" dir="auto">{{ req.title }}</h2>
+        @if (req.risk === 'high') {
+          <span class="mr-op-req__risk" data-operator-dialog-risk>{{ t().highRiskBadge }}</span>
+        }
+      </div>
+
+      <p class="mr-op-req__ttl mr-tabular">
+        <svg mrIcon name="clock" [size]="13" />
+        <span>{{ ttlLabel() }}</span>
+      </p>
+
+      @if (req.summary) {
+        <p class="mr-op-req__summary" dir="auto">{{ req.summary }}</p>
+      }
+
+      @if (req.command) {
+        <div class="mr-op-req__command-box">
+          <div class="mr-op-req__command-head">
+            <span class="mr-op-req__command-label">{{ t().commandPreview }}</span>
+            <span class="mr-op-req__command-hint">{{ t().commandNeverAutoRuns }}</span>
+          </div>
+          <pre class="mr-op-req__command" data-operator-command><code>{{ req.command }}</code></pre>
+        </div>
+      }
+
+      @if (isPending()) {
+        @if (req.allowReply) {
+          <div class="mr-op-req__reply">
+            <label class="mr-op-req__reply-label" for="mr-op-req-note">{{ t().replyLabel }}</label>
+            <textarea
+              id="mr-op-req-note"
+              class="mr-op-req__reply-input mr-focus-ring"
+              rows="2"
+              [attr.maxlength]="maxNoteLength"
+              [placeholder]="t().replyPlaceholder"
+              [value]="note()"
+              [disabled]="submitting()"
+              data-operator-reply-input
+              (input)="onNoteInput($event)"
+            ></textarea>
+          </div>
+        }
+
+        @if (submitError(); as err) {
+          <p class="mr-op-req__error" role="alert">{{ err }}</p>
+        }
+      } @else {
+        <div
+          class="mr-op-req__settled"
+          [class.is-answered]="effectiveStatus() === 'answered'"
+          [class.is-muted]="effectiveStatus() !== 'answered'"
+          role="status"
+          data-operator-settled
+        >
+          <p class="mr-op-req__settled-title">{{ resolvedHeading() }}</p>
+          @if (chosenOptionText(); as chosen) {
+            <p class="mr-op-req__settled-detail">{{ chosen }}</p>
+          }
+          @if (req.resolution?.note; as resNote) {
+            <p class="mr-op-req__settled-note" dir="auto">{{ resNote }}</p>
+          }
+        </div>
+      }
+    </div>
+
+    <footer class="mr-op-req__footer">
+      @if (isPending()) {
+        @for (opt of req.options; track opt.id) {
+          <button
+            mrButton
+            [variant]="buttonVariant(opt.tone)"
+            type="button"
+            [disabled]="submitting()"
+            [busy]="submittingOptionId() === opt.id"
+            [attr.data-operator-option]="opt.id"
+            (click)="choose(opt)"
+          >
+            {{ opt.label }}
+          </button>
+        }
+      } @else {
+        <button mrButton variant="secondary" type="button" (click)="close()">
+          {{ common().actions.close }}
+        </button>
+      }
+    </footer>
+  </div>
+}

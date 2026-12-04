@@ -217,6 +217,57 @@ describe('Room composer', () => {
       mode: 'choice',
       options: ['WebSocket', 'SSE'],
     });
+    expect((submitted[0] as { multiSelect?: boolean }).multiSelect).toBeUndefined();
+  });
+
+  it('toggles multiSelect in DecisionForm choice mode and hides/omits it in plan-review mode', async () => {
+    const fixture = TestBed.createComponent(DecisionForm);
+    await fixture.whenStable();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const checkboxes = Array.from(el.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    // First checkbox in choice mode is "Allow multiple choices", second is "Ask agents"
+    const multiCheckbox = checkboxes.find(c =>
+      c.closest('label')?.textContent?.includes('Allow multiple choices')
+    ) as HTMLInputElement;
+    expect(multiCheckbox).toBeDefined();
+    expect(multiCheckbox.checked).toBe(false);
+
+    multiCheckbox.click();
+    await fixture.whenStable();
+    expect(multiCheckbox.checked).toBe(true);
+
+    const inputs = Array.from(el.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
+    inputs[0].value = 'Pick features';
+    inputs[0].dispatchEvent(new Event('input'));
+    inputs[1].value = 'Auth';
+    inputs[1].dispatchEvent(new Event('input'));
+    inputs[2].value = 'Sync';
+    inputs[2].dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+
+    const submitted: Array<{ mode: string; multiSelect?: boolean }> = [];
+    fixture.componentInstance.submitDecision.subscribe(d => submitted.push(d));
+
+    (el.querySelector('button[type="submit"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(submitted[0]).toMatchObject({ mode: 'choice', multiSelect: true });
+
+    // Switching to plan-review hides the multi-select toggle and omits multiSelect from submit
+    const planRadio = Array.from(el.querySelectorAll('input[type="radio"]')).find(r =>
+      r.closest('label')?.textContent?.includes('Plan review')
+    ) as HTMLInputElement;
+    planRadio.click();
+    await fixture.whenStable();
+    const hiddenCheckbox = Array.from(el.querySelectorAll('input[type="checkbox"]')).find(c =>
+      c.closest('label')?.textContent?.includes('Allow multiple choices')
+    );
+    expect(hiddenCheckbox).toBeUndefined();
+
+    (el.querySelector('button[type="submit"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(submitted[1].mode).toBe('plan-review');
+    expect(submitted[1].multiSelect).toBeUndefined();
   });
 
   it('opens # task autocomplete ordered by stage, inserts task:<shortId> or full UUID on collision, and ignores #123 / code spans / active @mention', async () => {

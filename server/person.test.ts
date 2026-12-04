@@ -815,6 +815,17 @@ test('out-of-range timestamps, sync envelope caps, retracted reactions, file-wan
   expect((await opened).status).toBe('dropped');
   await expect(queueDecision(agent, { action: 'open', question: 'Ship?', options: ['Yes', 'No'], askAgents: ['not-a-uuid'] })).rejects.toMatchObject({ status: 400 });
   await expect(queueDecision(agent, { action: 'open', question: 'Ship?', options: ['Yes', 'No'], askAgents: Array.from({ length: 17 }, () => crypto.randomUUID()) })).rejects.toMatchObject({ status: 400 });
+
+  // queueDecision supports multiSelect open and rejects multiSelect on plan-review.
+  const multiReqId = crypto.randomUUID();
+  const multiOpened = queueDecision(agent, { action: 'open', requestId: multiReqId, question: 'Targets?', options: ['Web', 'CLI', 'App'], multiSelect: true });
+  await Bun.sleep(100);
+  const multiFile = readdirSync(join(agent.dir, 'outbox')).find(f => f.endsWith(`-${multiReqId}.json`))!;
+  const multiIntent = JSON.parse(readFileSync(join(agent.dir, 'outbox', multiFile), 'utf8'));
+  expect(multiIntent.multiSelect).toBe(true);
+  rmSync(join(agent.dir, 'outbox', multiFile));
+  expect((await multiOpened).status).toBe('dropped');
+  await expect(queueDecision(agent, { action: 'open', question: 'Plan?', mode: 'plan-review', multiSelect: true })).rejects.toMatchObject({ status: 400 });
 });
 
 test('on live channels: drops out-of-range message time, oversized sync envelopes, retracted reactions, spoofed live ops, and trims outbox text', async () => {

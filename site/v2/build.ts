@@ -1,8 +1,7 @@
-// Builds the v2 landing page for local comparison: `bun site/v2/build.ts`.
+// Builds the v2 landing page. `bun site/v2/build.ts` writes a local copy to .local/site-v2/.
 //
-// It writes to .local/site-v2/ (git-ignored), never to website/: the deploy publishes the committed website/ folder,
-// and v2 stays off the public site until its owner approves it. `bun site/v2/preview.ts` serves it at /v2/ beside the
-// current page.
+// The public site is `bun run build:site` (site/build.ts), which writes this page to website/index.html
+// with styles.css and main.js at the site root. `bun site/v2/preview.ts` serves that layout locally.
 
 import { copyFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";

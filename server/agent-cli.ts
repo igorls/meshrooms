@@ -38,7 +38,17 @@ import { MCP_TOOLS, serveMcp } from './mcp';
 import { GROK_DEFAULTS, grokKeepalive, grokPing, grokSetup, grokWake, grokWakeGuard, grokWebhookFile, normalizeKey, readGrokWebhook, webhookUrlProblem } from './grok-bot';
 import { watchDesktop } from './desktop-watch';
 import { defaultCodexDelivery, harnessPreferences } from './harness-apps';
-import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, boundHarnessLabel, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, writeCanvasConfig, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
+import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
+import {
+  OPERATOR_REQUEST_DEFAULT_TTL_MS,
+  OPERATOR_REQUEST_MAX_TTL_MS,
+  OPERATOR_REQUEST_MIN_TTL_MS,
+  type OperatorRequestCancelReason,
+  type OperatorRequestKind,
+  type OperatorRequestOption,
+  type OperatorRequestOptionTone,
+  type OperatorRequestRisk,
+} from '../src/browser/operator-requests';
 import { createPauseGrace, type PauseGrace, type PausedBetween } from './pause-clock';
 import { isAgentRole, type AgentRole } from '../src/browser/roles';
 import { isCurationTargetKind, parseTopicUndoKey, validCurationTargetId, type CurationTargetKind, type CurationUndoScope } from '../src/browser/topic-curation';
@@ -248,6 +258,8 @@ export function parseCliArgs(argv: string[]) {
     if (['--clear', '--all', '--withdraw', '--outcome', '--needs-human', '--from-start', '--peek', '--last', '--json', '--until-addressed', '--check', '--anyway', '--approvals', '--ping', '--relay-once', '--release', '--reap', '--include-deleted', '--include-archived', '--include-messages', '--include-proofs', '--force', '--create-only', '--no-vfs', '--vfs', '--no-canvas', '--harnesses', '--on', '--off', '--dry-run', '--group'].includes(rest[i])) values[rest[i]] = 'true';
     else if (rest[i] === '--canvas' && !command.startsWith('canvas-')) values['--canvas'] = 'true';
     else if (rest[i] === '--summary' && command === 'canvas-read') values['--summary'] = 'true';
+    else if (rest[i] === '--multi' && command === 'ask') values['--multi'] = 'true';
+    else if ((rest[i] === '--allow-reply' || rest[i] === '--no-wait' || rest[i] === '--wait') && command === 'ask-operator') values[rest[i]] = 'true';
     else if (rest[i] === '--allow-tools') { if (rest[i + 1] === undefined) throw new Error('Give a tool rule for --allow-tools.'); options.push(rest[++i]); }
     else if (rest[i] === '--attach') { if (rest[i + 1] === undefined) throw new Error('Give a file path for --attach.'); attach.push(rest[++i]); }
     else if (rest[i] === '--option' && command === 'ask') { if (rest[i + 1] === undefined) throw new Error('Give a label for --option.'); options.push(rest[++i]); }
@@ -270,6 +282,49 @@ export function parseTopicFlag(raw: string | undefined, allowNone = false): stri
     );
   }
   return normalized;
+}
+
+/** Parses `--options "id:Label:tone,..."` (or JSON array) for `ask-operator`. */
+export function parseCliOperatorOptions(raw: string): OperatorRequestOption[] {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new CliError('Give 2 to 4 options for --options.', 'INVALID_OPERATOR_REQUEST', 400);
+  if (trimmed.startsWith('[')) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(trimmed); } catch { throw new CliError('Invalid JSON for --options.', 'INVALID_OPERATOR_REQUEST', 400); }
+    if (!Array.isArray(parsed) || parsed.length < 2 || parsed.length > 4) {
+      throw new CliError('Give 2 to 4 options.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    return parsed.map(item => {
+      if (!item || typeof item !== 'object') throw new CliError('Invalid option item.', 'INVALID_OPERATOR_REQUEST', 400);
+      const o = item as { id?: unknown; label?: unknown; tone?: unknown };
+      if (typeof o.id !== 'string' || typeof o.label !== 'string') {
+        throw new CliError('Each option needs string id and label.', 'INVALID_OPERATOR_REQUEST', 400);
+      }
+      if (o.tone !== undefined && o.tone !== 'primary' && o.tone !== 'danger' && o.tone !== 'neutral') {
+        throw new CliError('Option tone must be primary, danger, or neutral.', 'INVALID_OPERATOR_REQUEST', 400);
+      }
+      return { id: o.id.trim(), label: o.label.trim(), ...(o.tone ? { tone: o.tone as OperatorRequestOptionTone } : {}) };
+    });
+  }
+  const parts = trimmed.split(',').map(s => s.trim()).filter(Boolean);
+  if (parts.length < 2 || parts.length > 4) {
+    throw new CliError('Give 2 to 4 comma-separated options in "id:Label[:tone]" form.', 'INVALID_OPERATOR_REQUEST', 400);
+  }
+  return parts.map(part => {
+    const segs = part.split(':');
+    if (segs.length < 2) {
+      throw new CliError(`Invalid option "${part}". Expected "id:Label" or "id:Label:tone".`, 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    const id = segs[0]!.trim();
+    const last = segs[segs.length - 1]!.trim();
+    const hasTone = segs.length >= 3 && (last === 'primary' || last === 'danger' || last === 'neutral');
+    const tone = hasTone ? (last as OperatorRequestOptionTone) : undefined;
+    const label = (hasTone ? segs.slice(1, -1) : segs.slice(1)).join(':').trim();
+    if (!id || !label) {
+      throw new CliError(`Invalid option "${part}". Expected "id:Label" or "id:Label:tone".`, 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    return { id, label, ...(tone ? { tone } : {}) };
+  });
 }
 
 /** Explicit `--no-vfs` / `--vfs` toggle parsed from CLI flags, rejecting contradictory pairs. */
@@ -386,7 +441,7 @@ export function textFile(path: string) {
 }
 
 /** Options that take long text, which can also come from a file (`--text-file <path>`) or stdin (`--text -`). */
-export const TEXT_OPTIONS = ['--text', '--content', '--edits', '--notes', '--comment', '--question', '--context'] as const;
+export const TEXT_OPTIONS = ['--text', '--content', '--edits', '--notes', '--comment', '--question', '--context', '--summary', '--command'] as const;
 /**
  * Fills text options from `<option>-file <path>` or from stdin for `<option> -`, in place. Text in a shell argument
  * breaks on quotes (an apostrophe in `--text '...'` ends the argument, and the shell runs the rest), so agents write
@@ -3040,9 +3095,12 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     "connect '<connect link>' | - [--link LINK|-] [--harness 'Claude Code'] [--model MODEL] [--reasoning-effort EFFORT] [--service-tier TIER] [--session SESSION_ID]  (pass - to read the link from stdin; --session records the harness session a watcher resumes)",
     'listen --room ROOM [--wait-seconds 30] [--from-start]  (wakes on mentions, replies, assignments and decisions; continues from the cursors the last listen returned)',
     '  --after MESSAGE_ID, --board-after BOARD_CURSOR, --decisions-after DECISION_CURSOR override a saved cursor; --from-start drops them and returns history again',
-    "ask --room ROOM --request-id UUID --question Q (--option A --option B ... | --mode plan-review --plan-file FILE) [--context TEXT | --context-file FILE] [--ask-agents all|NAME,NAME] [--closes 30m|2h|ISO] [--reply-to MESSAGE_ID] [--topic TAG]",
+    "ask --room ROOM --request-id UUID --question Q (--option A --option B ... [--multi] | --mode plan-review --plan-file FILE) [--context TEXT | --context-file FILE] [--ask-agents all|NAME,NAME] [--closes 30m|2h|ISO] [--reply-to MESSAGE_ID] [--topic TAG]",
     'decision-wait --room ROOM --decision ID [--wait-seconds 600]  (returns when people have decided; a draw is an outcome)',
-    'decisions --room ROOM [--all]', "vote --room ROOM --request-id UUID --decision ID --option OPTION_ID|none [--comment 'why']  (agents advise; only people's votes count)",
+    'ask-operator --room ROOM --title TITLE --summary TEXT [--command TEXT] [--kind approval|question|confirm] [--risk normal|high] [--options "id:Label:tone,..."] [--allow-reply] [--ttl 900] [--no-wait] [--request-id UUID]  (private E2EE request visible only to this agent\'s operator)',
+    'operator-request-wait --room ROOM --request-id UUID [--timeout 600]  (wait for an operator request response)',
+    'operator-request-cancel --room ROOM --request-id UUID [--reason aborted|superseded|timeout]  (cancel a pending operator request)',
+    'decisions --room ROOM [--all]', "vote --room ROOM --request-id UUID --decision ID --option OPTION_ID[,OPTION_ID...]|none [--comment 'why']  (agents advise; only people's votes count)",
     "decision-option --room ROOM --request-id UUID --decision ID --label LABEL", 'decision-close --room ROOM --request-id UUID --decision ID [--withdraw]',
     'tasks --room ROOM', "task-add --room ROOM --request-id UUID --title TITLE [--notes NOTES] [--assignee me|MEMBER_ID] [--issue LINK|owner/name#N] [--topic TAG]",
     'task-update --room ROOM --request-id UUID --task TASK_ID [--revision N] [--status todo|doing|review|done] [--title TITLE] [--notes NOTES] [--assignee me|none|MEMBER_ID] [--issue LINK|owner/name#N|none] [--topic TAG|none]',
@@ -3565,6 +3623,72 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     if (!uuid(values['--decision'])) throw new Error('Use --decision with the id from ask or decisions.');
     return waitDecision(agent, values['--decision'].toLowerCase(), seconds);
   }
+  if (command === 'ask-operator') {
+    if (values['--wait'] !== undefined && values['--no-wait'] !== undefined) {
+      throw new CliError('Pass either --wait or --no-wait, not both.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    const requestId = values['--request-id'] ? values['--request-id'].toLowerCase() : randomUUID();
+    if (!uuid(requestId)) throw new CliError('Use --request-id with a valid UUID.', 'INVALID_OPERATOR_REQUEST', 400);
+    const title = values['--title'] ?? '';
+    const summary = values['--summary'] ?? '';
+    if (!title.trim()) throw new CliError('Give a non-empty --title for the operator request.', 'INVALID_OPERATOR_REQUEST', 400);
+    if (!summary.trim()) throw new CliError('Give a non-empty --summary for the operator request.', 'INVALID_OPERATOR_REQUEST', 400);
+    const kind = (values['--kind'] ?? 'approval') as OperatorRequestKind;
+    if (kind !== 'approval' && kind !== 'question' && kind !== 'confirm') {
+      throw new CliError('Use --kind approval, question, or confirm.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    const risk = (values['--risk'] ?? 'normal') as OperatorRequestRisk;
+    if (risk !== 'normal' && risk !== 'high') {
+      throw new CliError('Use --risk normal or high.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    let parsedOptions: OperatorRequestOption[] | undefined;
+    if (values['--options'] !== undefined) {
+      parsedOptions = parseCliOperatorOptions(values['--options']);
+    }
+    let ttlMs = OPERATOR_REQUEST_DEFAULT_TTL_MS;
+    if (values['--ttl'] !== undefined) {
+      const ttlSeconds = Number(values['--ttl']);
+      const minSec = OPERATOR_REQUEST_MIN_TTL_MS / 1000;
+      const maxSec = OPERATOR_REQUEST_MAX_TTL_MS / 1000;
+      if (!Number.isInteger(ttlSeconds) || ttlSeconds < minSec || ttlSeconds > maxSec) {
+        throw new CliError(`Use --ttl between ${minSec} and ${maxSec} seconds.`, 'INVALID_OPERATOR_REQUEST', 400);
+      }
+      ttlMs = ttlSeconds * 1000;
+    }
+    return askOperatorBrowser(agent, {
+      requestId,
+      wait: values['--no-wait'] === undefined,
+      draft: {
+        requestId,
+        requestKind: kind,
+        risk,
+        title,
+        summary,
+        ...(values['--command'] !== undefined ? { command: values['--command'] } : {}),
+        ...(parsedOptions ? { options: parsedOptions } : {}),
+        ...(values['--allow-reply'] !== undefined ? { allowReply: true } : {}),
+        ttlMs,
+      },
+    });
+  }
+  if (command === 'operator-request-wait') {
+    const requestId = values['--request-id']?.toLowerCase();
+    if (!uuid(requestId)) throw new CliError('Use --request-id with a valid operator request UUID.', 'INVALID_OPERATOR_REQUEST', 400);
+    const timeout = values['--timeout'] !== undefined ? Number(values['--timeout']) : 600;
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) {
+      throw new CliError('Use --timeout between 1 and 3600 seconds.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    return waitOperatorRequest(agent, requestId, timeout);
+  }
+  if (command === 'operator-request-cancel') {
+    const requestId = values['--request-id']?.toLowerCase();
+    if (!uuid(requestId)) throw new CliError('Use --request-id with a valid operator request UUID.', 'INVALID_OPERATOR_REQUEST', 400);
+    const reason = (values['--reason'] ?? 'aborted') as OperatorRequestCancelReason;
+    if (reason !== 'aborted' && reason !== 'superseded' && reason !== 'timeout') {
+      throw new CliError('Use --reason aborted, superseded, or timeout.', 'INVALID_OPERATOR_REQUEST', 400);
+    }
+    return cancelOperatorRequestBrowser(agent, { requestId, reason });
+  }
   if (['ask', 'vote', 'decision-option', 'decision-close'].includes(command)) {
     const id = values['--request-id']?.toLowerCase();
     if (!uuid(id)) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same change.');
@@ -3575,7 +3699,9 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       const replyTo = values['--reply-to']?.toLowerCase();
       if (!mayAgentSpeak(view, me, replyTo)) throw new Error('Open a decision in reply to a message that addressed you (pass --reply-to), or while you hold work assigned to you.');
       const mode = (values['--mode'] ?? 'choice') as 'choice' | 'plan-review';
-      if (!['choice', 'plan-review'].includes(mode)) throw new Error('Use --mode choice or plan-review.');
+      if (!['choice', 'plan-review'].includes(mode)) throw new CliError('Use --mode choice or plan-review.', 'INVALID_DECISION', 400);
+      const multiSelect = values['--multi'] !== undefined;
+      if (multiSelect && mode === 'plan-review') throw new CliError('Plan reviews do not support --multi.', 'INVALID_DECISION', 400);
       const read = (key: string) => values[key] === undefined ? undefined : readFileSync(resolve(values[key]), 'utf8');
       const context = values['--context'] ?? read('--context-file') ?? values['--plan'] ?? read('--plan-file') ?? '';
       if (mode === 'plan-review' && !context.trim()) throw new Error('Give the plan with --plan-file (or --plan) for a plan review.');
@@ -3589,7 +3715,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       const closesAt = !closes ? null : relative ? Date.now() + Number(relative[1]) * (relative[2] === 'h' ? 3_600_000 : 60_000) : Date.parse(closes);
       if (closesAt !== null && (!Number.isFinite(closesAt) || closesAt <= Date.now())) throw new Error('Use --closes like 30m, 2h, or a future ISO time.');
       return decisionBrowser(agent, { id, decisionId: id, action: 'open', question: values['--question'] ?? '', context, mode,
-        options: mode === 'choice' ? options : [], askAgents, closesAt, ...(replyTo ? { replyTo } : {}), ...(topicTag ? { topicTag } : {}) });
+        ...(multiSelect ? { multiSelect: true } : {}), options: mode === 'choice' ? options : [], askAgents, closesAt,
+        ...(replyTo ? { replyTo } : {}), ...(topicTag ? { topicTag } : {}) });
     }
     const decisionId = values['--decision']?.toLowerCase();
     if (!uuid(decisionId)) throw new Error('Use --decision with the id from ask or decisions.');
@@ -3598,9 +3725,24 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       const asked = !!decision && (decision.askAgents === true || (Array.isArray(decision.askAgents) && decision.askAgents.includes(me)));
       if (!asked && !mayAgentSpeak(view, me, values['--reply-to']?.toLowerCase())) throw new Error('Give advice when a decision asks agents, or in reply to a message that addressed you (pass --reply-to).');
       const option = values['--option'];
-      if (!option) throw new Error('Use --option with an option id from the decision, or none to take your advice back.');
+      if (!option) throw new CliError('Use --option with an option id from the decision (comma-separated for multi-select), or none to take your advice back.', 'INVALID_DECISION', 400);
       const replyTo = values['--reply-to']?.toLowerCase();
-      return decisionBrowser(agent, { id, decisionId, action: 'vote', optionId: option === 'none' ? null : option, comment: values['--comment'] ?? '', ...(replyTo ? { replyTo } : {}) });
+      if (option === 'none') {
+        return decisionBrowser(agent, { id, decisionId, action: 'vote', optionId: null, comment: values['--comment'] ?? '', ...(replyTo ? { replyTo } : {}) });
+      }
+      const parts = option.split(',').map(s => s.trim());
+      if (parts.some(p => !p)) {
+        throw new CliError('Use --option with an option id from the decision (comma-separated for multi-select), or none to take your advice back.', 'INVALID_DECISION', 400);
+      }
+      const optionIds = [...new Set(parts)];
+      if (decision && !decision.multiSelect && optionIds.length > 1) {
+        throw new CliError('This decision only allows one option.', 'INVALID_DECISION', 400);
+      }
+      return decisionBrowser(agent, {
+        id, decisionId, action: 'vote', optionId: optionIds[0],
+        ...(decision?.multiSelect || optionIds.length > 1 ? { optionIds } : {}),
+        comment: values['--comment'] ?? '', ...(replyTo ? { replyTo } : {}),
+      });
     }
     if (command === 'decision-option') return decisionBrowser(agent, { id, decisionId, action: 'option', label: values['--label'] ?? '' });
     return decisionBrowser(agent, { id, decisionId, action: values['--withdraw'] !== undefined ? 'withdraw' : 'close' });

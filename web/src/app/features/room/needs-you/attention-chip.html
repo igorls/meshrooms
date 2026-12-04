@@ -5,7 +5,7 @@
   (click)="activate.emit()"
 >
   <svg mrIcon [name]="chip().icon" [size]="16" [stroke]="1.8" class="mr-attention-chip__icon"></svg>
-  <span class="mr-attention-chip__text mr-truncate">
+  <span class="mr-attention-chip__text">
     {{ chip().label }}
     @if (chip().quoted; as quoted) {
       <q class="mr-attention-chip__quote"><bdi>{{ quoted }}</bdi></q>

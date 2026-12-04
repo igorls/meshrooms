@@ -29,6 +29,7 @@ import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { Button } from '../../../ui/button/button';
+import { EmptyMushrooms } from '../../../ui/empty-mushrooms/empty-mushrooms';
 import { EmptyState } from '../../../ui/empty-state/empty-state';
 import { Timeline } from '../../../ui/timeline/timeline';
 import { TimelineRowTemplate } from '../../../ui/timeline/timeline-row-template';
@@ -42,6 +43,7 @@ import { MessageRow } from './message-row';
 import { OutcomeCard } from './outcome-card';
 import { AgentLine } from './agent-line';
 import { RenameLineRow } from './rename-line';
+import { RoomRenameLine } from './room-rename-line';
 import { ResponseStackRow } from './response-stack';
 import { RoomAvatarUrls } from './room-avatar-urls';
 import { TaskLineRow } from './task-line';
@@ -62,6 +64,8 @@ function estimateRowHeight(row: TimelineRowView): number {
       return 36;
     case 'task-line':
       return row.threadSummary && row.threadSummary.count > 0 ? 62 : 30;
+    case 'room-rename-line':
+      return 40;
     case 'rename-line':
     case 'history-note':
     case 'claim-note':
@@ -93,12 +97,14 @@ function estimateRowHeight(row: TimelineRowView): number {
   selector: 'mr-transcript',
   imports: [
     Button,
+    EmptyMushrooms,
     EmptyState,
     Timeline,
     TimelineRowTemplate,
     DayDivider,
     TaskLineRow,
     RenameLineRow,
+    RoomRenameLine,
     AgentLine,
     DecisionRow,
     ResponseStackRow,

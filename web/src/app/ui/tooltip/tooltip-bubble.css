@@ -1,5 +1,8 @@
+/* The pointer passes through a tooltip and its text is never selected: it is a hint, gone once the pointer leaves. */
 :host {
   display: block;
+  pointer-events: none;
+  user-select: none;
 }
 
 .mr-tooltip {

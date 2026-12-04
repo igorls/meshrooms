@@ -9,6 +9,7 @@ import {
   THEME_KEY,
   TIMELINE_ZOOM_KEY,
 } from '@domain/browser/prefs';
+import { ROOM_TONES_KEY } from '@domain/browser/room-tone';
 
 const P = 'meshrooms' + ':';
 
@@ -28,8 +29,10 @@ export const STORAGE_KEYS = {
   sidePanel: SIDE_PANEL_KEY,
   timelineZoom: TIMELINE_ZOOM_KEY,
   announced: ANNOUNCED_KEY,
+  roomTones: ROOM_TONES_KEY,
   localSession: `${P}local-session`,
   accountPending: `${P}account-pending`,
+  pwaInstallDismissed: `${P}pwa-install-dismissed`,
 } as const;
 
 export const STORAGE_PREFIXES = {
@@ -38,4 +41,5 @@ export const STORAGE_PREFIXES = {
   attentionSeen: `${P}attention-seen:`,
   draft: `${P}draft:`,
   reactionsSeen: `${P}reactions-seen:`,
+  operatorAudit: `${P}operator-audit:`,
 } as const;

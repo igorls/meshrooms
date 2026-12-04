@@ -29,6 +29,49 @@ export async function startStaticCspServer(options: {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
     const path = reqUrl.pathname;
 
+    if (path === '/manifest.webmanifest' || path === '/sw.js') {
+      const filePath = join(distDir, path.slice(1));
+      if (!existsSync(filePath)) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type':
+          path === '/sw.js'
+            ? 'text/javascript; charset=utf-8'
+            : 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        ...(path === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}),
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy':
+          "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      });
+      res.end(readFileSync(filePath));
+      return;
+    }
+
+    if (path.startsWith('/icons/')) {
+      const name = path.slice('/icons/'.length);
+      if (!/^[A-Za-z0-9_-]+\.png$/.test(name)) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      const filePath = join(distDir, 'icons', name);
+      if (!existsSync(filePath)) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy':
+          "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      });
+      res.end(readFileSync(filePath));
+      return;
+    }
+
     if (path.startsWith('/assets/')) {
       const name = path.slice('/assets/'.length);
       if (!/^[A-Za-z0-9._-]{1,200}$/.test(name)) {
@@ -46,7 +89,7 @@ export async function startStaticCspServer(options: {
         'Cache-Control': 'public, max-age=31536000, immutable',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+          "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       });
       res.end(readFileSync(filePath));
       return;
@@ -63,7 +106,7 @@ export async function startStaticCspServer(options: {
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy':
-        `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+        `default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self' 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
     });
     res.end(html);
   });

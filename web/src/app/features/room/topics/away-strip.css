@@ -1,19 +1,17 @@
 :host {
   display: block;
+  flex-shrink: 0;
   min-inline-size: 0;
-  padding-inline: var(--room-gutter);
 }
 
-/* Your catch-up: a soft band that names the gap, counts what moved, and opens onto the few things to read first. */
+/* Your catch-up: a soft band that names the gap, counts what moved, and opens onto the few things to read first. Flush
+   like the rows above it, its content on the same page edges as the header and the agent roster. */
 .mr-away {
   position: relative;
-  margin-block-start: var(--space-3);
-  border: 1px solid var(--color-accent-pressed-line);
-  border-radius: var(--radius-surface);
+  border-block-end: 1px solid var(--color-accent-pressed-line);
   background:
     radial-gradient(120% 140% at 0% 0%, var(--color-accent-tint), transparent 55%),
     var(--color-surface);
-  box-shadow: var(--shadow-tab);
   overflow: hidden;
   animation: mr-away-in var(--dur-emphasis) var(--ease-arrive) both;
 }
@@ -35,8 +33,8 @@
   align-items: center;
   gap: var(--space-3);
   min-inline-size: 0;
-  padding-block: var(--space-3);
-  padding-inline: var(--space-4) var(--space-2);
+  padding-block: var(--space-2);
+  padding-inline: var(--room-gutter);
 }
 
 .mr-away__glyph {
@@ -142,7 +140,7 @@
   gap: var(--space-2);
   min-block-size: 0;
   overflow: hidden;
-  padding-inline: var(--space-4);
+  padding-inline: var(--room-gutter);
 }
 
 .is-expanded .mr-away__details-inner {
@@ -256,6 +254,11 @@
 @media (max-width: 760px) {
   .mr-away__bar {
     align-items: flex-start;
+  }
+
+  .mr-away__bar,
+  .mr-away__details-inner {
+    padding-inline: var(--space-5);
   }
 
   .mr-away__glyph {

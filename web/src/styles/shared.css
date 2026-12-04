@@ -127,6 +127,11 @@
   animation: mr-popover-in var(--dur-quick) var(--ease-arrive) both;
 }
 
+/* A tooltip's pane lets the pointer through to what lies under it, as the tooltip itself does. */
+.cdk-overlay-pane.mr-tooltip-pane {
+  pointer-events: none;
+}
+
 .mr-popover-pane--closing .mr-popover-surface,
 .mr-popover-surface.is-leaving {
   animation: mr-popover-out var(--dur-feedback) var(--ease-exit) both;

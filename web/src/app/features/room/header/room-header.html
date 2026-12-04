@@ -7,8 +7,50 @@
     </a>
   }
 
+  @if (!compact()) {
+    <button
+      #toneBtn
+      #toneOrigin="cdkOverlayOrigin"
+      cdkOverlayOrigin
+      type="button"
+      class="mr-room-header__tone mr-focus-ring"
+      [class.is-open]="toneOpen()"
+      aria-haspopup="dialog"
+      [attr.aria-expanded]="toneOpen()"
+      [attr.aria-label]="common().roomColor.change"
+      [mrTooltip]="toneOpen() ? null : common().roomColor.change"
+      mrTooltipPlacement="bottom"
+      mrTooltipAria="none"
+      data-room-color
+      (click)="toggleTone()"
+    >
+      <mr-room-glyph [tone]="tone()" />
+    </button>
+
+    <ng-template
+      mrPopover
+      placement="below-start"
+      layer="global"
+      [origin]="toneOrigin"
+      [open]="toneOpen()"
+      (attached)="onToneAttached()"
+      (dismissed)="closeTone()"
+    >
+      <div
+        class="mr-popover-surface mr-room-header__tone-panel"
+        role="dialog"
+        [attr.aria-label]="common().roomColor.label"
+      >
+        <p class="mr-room-header__tone-title">{{ common().roomColor.label }}</p>
+        <mr-room-tone-picker #tonePicker [roomId]="roomId()" />
+        <p class="mr-room-header__tone-hint">{{ common().roomColor.hint }}</p>
+      </div>
+    </ng-template>
+  }
+
   <div class="mr-room-header__heading">
-    <h1 class="mr-room-header__title" [attr.title]="title() || null">{{ title() }}</h1>
+    <!-- The room's name opens the room's options: renaming it (the host), and the parts of Room details about the room. -->
+    <mr-room-title class="mr-room-header__title" [roomId]="roomId()" [title]="title()" />
     <p class="mr-room-header__subtitle mr-muted">
       {{ compact() ? shortSubtitle() : fullSubtitle() }}
     </p>
@@ -16,133 +58,92 @@
 
   <div class="mr-room-header__actions">
     @if (!compact()) {
-      <button
-        #decisionsBtn
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        [class.is-active]="decisionsOpen()"
-        [attr.aria-expanded]="decisionsOpen()"
-        aria-controls="browser-decisions"
-        (click)="togglePanel('decisions')"
-      >
-        <svg mrIcon name="check" [size]="16"></svg>
-        <span>{{ text().header.decisions }}</span>
-        @if (openDecisions() > 0) {
-          <span class="mr-room-header__count mr-tabular">{{ openDecisions() }}</span>
-        }
-      </button>
-
-      <button
-        #tasksBtn
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        [class.is-active]="tasksOpen()"
-        [attr.aria-expanded]="tasksOpen()"
-        aria-controls="task-board"
-        (click)="togglePanel('tasks')"
-      >
-        <svg mrIcon name="info" [size]="16"></svg>
-        <span>{{ text().header.tasks }}</span>
-        @if (openTasks() > 0) {
-          <span class="mr-room-header__count mr-tabular">{{ openTasks() }}</span>
-        }
-      </button>
-
-      @if (documentsAvailable()) {
+      <!-- One panel shows at a time, so the panels read as one switcher, not a row of separate boxes. -->
+      <div class="mr-room-header__panels" role="group" [attr.aria-label]="text().header.panels">
         <button
-          #documentsBtn
-          mrButton
-          variant="secondary"
-          size="compact"
+          #decisionsBtn
           type="button"
-          [class.is-active]="documentsOpen()"
-          [attr.aria-expanded]="documentsOpen()"
-          aria-controls="browser-documents"
-          (click)="togglePanel('documents')"
+          class="mr-room-header__panel mr-focus-ring"
+          [class.is-active]="decisionsOpen()"
+          [attr.aria-expanded]="decisionsOpen()"
+          aria-controls="browser-decisions"
+          (click)="togglePanel('decisions')"
         >
-          <svg mrIcon name="file" [size]="16"></svg>
-          <span>{{ text().header.documents }}</span>
+          <svg mrIcon name="vote" [size]="16"></svg>
+          <span>{{ text().header.decisions }}</span>
+          @if (openDecisions() > 0) {
+            <span class="mr-room-header__count mr-tabular">{{ openDecisions() }}</span>
+          }
         </button>
-      }
 
-      @if (canvasAvailable()) {
         <button
-          #canvasBtn
-          mrButton
-          variant="secondary"
-          size="compact"
+          #tasksBtn
           type="button"
-          [class.is-active]="canvasOpen()"
-          [attr.aria-expanded]="canvasOpen()"
-          aria-controls="browser-canvas"
-          (click)="togglePanel('canvas')"
+          class="mr-room-header__panel mr-focus-ring"
+          [class.is-active]="tasksOpen()"
+          [attr.aria-expanded]="tasksOpen()"
+          aria-controls="task-board"
+          (click)="togglePanel('tasks')"
         >
-          <svg mrIcon name="canvas" [size]="16"></svg>
-          <span>{{ text().header.canvas }}</span>
+          <svg mrIcon name="tasks" [size]="16"></svg>
+          <span>{{ text().header.tasks }}</span>
+          @if (openTasks() > 0) {
+            <span class="mr-room-header__count mr-tabular">{{ openTasks() }}</span>
+          }
         </button>
-      }
 
-      <button
-        #detailsBtn
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        [class.is-active]="detailsOpen()"
-        [attr.aria-expanded]="detailsOpen()"
-        aria-controls="browser-room-details"
-        (click)="togglePanel('details')"
-      >
-        <svg mrIcon name="menu" [size]="16"></svg>
-        <span>{{ text().header.roomDetails }}</span>
-      </button>
-
-      @if (!isLocal()) {
-        @if (appPaired() && appInRoom()) {
-          <a
-            mrButton
-            variant="secondary"
-            size="compact"
-            class="mr-room-header__desktop"
-            [href]="appJoinHref()"
-          >
-            {{ text().header.openInApp }}
-          </a>
-        } @else if (appPaired()) {
+        @if (documentsAvailable()) {
           <button
-            mrButton
-            variant="secondary"
-            size="compact"
+            #documentsBtn
             type="button"
-            class="mr-room-header__desktop"
-            [busy]="addingToApp()"
-            [disabled]="addingToApp()"
-            (click)="addToApp.emit()"
+            class="mr-room-header__panel mr-focus-ring"
+            [class.is-active]="documentsOpen()"
+            [attr.aria-expanded]="documentsOpen()"
+            aria-controls="browser-documents"
+            (click)="togglePanel('documents')"
           >
-            {{ addingToApp() ? text().header.addingToApp : text().header.addToApp }}
-          </button>
-        } @else {
-          <button
-            mrButton
-            variant="secondary"
-            size="compact"
-            type="button"
-            class="mr-room-header__desktop"
-            data-desktop-app
-            (click)="desktopApp.emit()"
-          >
-            <svg mrIcon name="devices" [size]="16"></svg>
-            <span>{{ text().header.desktopApp }}</span>
+            <svg mrIcon name="file" [size]="16"></svg>
+            <span>{{ text().header.documents }}</span>
           </button>
         }
-      }
+
+        @if (canvasAvailable()) {
+          <button
+            #canvasBtn
+            type="button"
+            class="mr-room-header__panel mr-focus-ring"
+            [class.is-active]="canvasOpen()"
+            [attr.aria-expanded]="canvasOpen()"
+            aria-controls="browser-canvas"
+            (click)="togglePanel('canvas')"
+          >
+            <svg mrIcon name="canvas" [size]="16"></svg>
+            <span>{{ text().header.canvas }}</span>
+          </button>
+        }
+
+        <!-- Room details is a side panel like the others, so it closes the group: the chevron points the way the panel slides in, and turns back once it is open. -->
+        <span class="mr-room-header__panels-divider" aria-hidden="true"></span>
+        <button
+          #detailsBtn
+          type="button"
+          class="mr-room-header__panel mr-room-header__panel--details mr-focus-ring"
+          [class.is-active]="detailsOpen()"
+          [attr.aria-expanded]="detailsOpen()"
+          aria-controls="browser-room-details"
+          [attr.aria-label]="text().header.roomDetails"
+          [mrTooltip]="text().header.roomDetails"
+          mrTooltipAria="none"
+          (click)="togglePanel('details')"
+        >
+          <svg mrIcon name="menu" [size]="16"></svg>
+          <svg mrIcon name="chevron-left" [size]="12" [stroke]="2.4" class="mr-room-header__details-chevron"></svg>
+        </button>
+      </div>
     }
 
     <mr-inbox
+      [class.mr-inbox--bar]="!compact()"
       [roomId]="roomId()"
       [roomTitle]="title()"
       (openMessage)="openMessage.emit($event)"
@@ -168,9 +169,11 @@
       }
     </button>
 
-    @defer (when compact()) {
-      @if (compact()) {
+    <!-- The phone's menu holds every room action; the wide one only what the bar leaves out (phone, mesh, desktop app). -->
+    @if (compact() || hasMoreActions()) {
+      @defer (on immediate) {
         <mr-room-actions-menu
+          [wide]="!compact()"
           [roomId]="roomId()"
           [isLocal]="isLocal()"
           [appPaired]="appPaired()"
@@ -189,9 +192,9 @@
           [detailsOpen]="detailsOpen()"
           (actionPicked)="onMenuAction($event)"
         />
+      } @error {
+        <mr-defer-error />
       }
-    } @error {
-      <mr-defer-error />
     }
   </div>
 </header>

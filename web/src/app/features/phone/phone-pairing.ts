@@ -83,6 +83,7 @@ export class PhonePairing {
   readonly asking = input<PhoneAsking | undefined>(undefined);
   readonly link = input<PairLinker | undefined>(undefined);
   readonly command = input<PairCommander | undefined>(undefined);
+  readonly showLongCode = input<boolean>(true);
 
   readonly pendingChange = output<boolean>();
   readonly useCode = output();

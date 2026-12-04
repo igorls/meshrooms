@@ -19,7 +19,7 @@
       <button
         type="button"
         class="mr-outcome-card__work mr-focus-ring"
-        [attr.title]="text().rows.threadContextOpenTitle"
+        [mrTooltip]="text().rows.threadContextOpenTitle"
         (click)="onOpenThread()"
       >
         <span dir="auto">{{ workLabel() }}</span>
@@ -60,7 +60,7 @@
             [href]="e.href"
             target="_blank"
             rel="noopener noreferrer"
-            [attr.title]="e.href"
+            [mrTooltip]="e.href"
           >
             <svg mrIcon name="link" [size]="13" aria-hidden="true" />
             <span class="mr-tabular">{{ e.label }}</span>
@@ -112,7 +112,7 @@
               (landed)="onReactionsLanded(rb.chip.emoji, $event)"
               [class.is-mine]="rb.mine"
               [disabled]="busy() || !admitted()"
-              [attr.title]="rb.tooltip"
+              [mrTooltip]="rb.tooltip" mrTooltipAria="none"
               [attr.aria-label]="rb.ariaLabel"
               (click)="onToggleReaction(rb.chip.emoji)"
             ></button>

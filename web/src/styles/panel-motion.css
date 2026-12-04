@@ -1,0 +1,121 @@
+/* The room's side panels (room details and this work, tasks, decisions, documents, canvas) come in from the edge they
+   sit on and leave the same way. Opening, a panel slides a little way in from that edge as it fades in. Closing, the
+   conversation takes its width back at once and the panel slides out over it, so nothing waits on the panel to go.
+   Going from one panel to another, the new one is already in place and the old one dissolves off it.
+
+   Each panel is hidden with the hidden attribute: on the component's own element, or on the aside inside it for the
+   panels built on the shared side panel. The display change is part of the transition, so a hidden panel stays drawn
+   until it has left (where a browser cannot keep it, the panel just goes, as before). */
+
+.mr-room-workspace {
+  --panel-from: var(--panel-slide);
+}
+
+.mr-room-workspace:dir(rtl) {
+  --panel-from: calc(var(--panel-slide) * -1);
+}
+
+.mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+.mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside {
+  transition:
+    opacity var(--dur-panel-fade-in) var(--ease-out),
+    translate var(--dur-panel-in) var(--ease-sheet),
+    display var(--dur-panel-in) allow-discrete;
+}
+
+@starting-style {
+  .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+  .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside {
+    opacity: 0;
+    translate: var(--panel-from) 0;
+  }
+}
+
+/* The handle between the conversation and a panel fades in with it. */
+.mr-room-workspace > .mr-resize-handle {
+  transition: opacity var(--dur-panel-fade-in) var(--ease-out);
+}
+
+@starting-style {
+  .mr-room-workspace > .mr-resize-handle {
+    opacity: 0;
+  }
+}
+
+/* On its way out a panel is lifted out of the row, at the width and place it had, and slides off over the
+   conversation. */
+.mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+.mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+  opacity: 0;
+  translate: var(--panel-from) 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-panel-out) var(--ease-exit),
+    translate var(--dur-panel-out) var(--ease-exit),
+    display var(--dur-panel-out) allow-discrete;
+}
+
+.mr-room-workspace > :is(mr-task-board, mr-canvas-panel)[hidden],
+.mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: var(--z-raised);
+  inline-size: 100%;
+}
+
+/* The canvas draws its own aside hidden along with its element: it stays drawn while the element leaves. */
+.mr-room-workspace > mr-canvas-panel > aside {
+  transition: display var(--dur-panel-out) allow-discrete;
+}
+
+/* Room details sits in the row like the others, covering the conversation without a sheet's edge or shadow... */
+.mr-room-workspace > mr-side-pane[hidden] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: var(--z-raised);
+  inline-size: 100%;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+
+/* ...except on a phone, where it is a sheet over the whole page and leaves as one. */
+@media (max-width: 760px) {
+  .mr-room-workspace > mr-side-pane[hidden] {
+    position: fixed;
+    z-index: var(--z-popover);
+    box-shadow: var(--shadow-dialog);
+  }
+}
+
+/* Beside the conversation every panel has the one width the handle sets (room-page.css), and keeps it on the way
+   out. */
+@media (min-width: 1151px) {
+  .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+  .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+    inline-size: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px)));
+  }
+
+  .mr-room-workspace > mr-side-pane[hidden] {
+    border-inline-start: 1px solid var(--color-border);
+  }
+}
+
+/* From one panel to another the room doesn't move: the new panel is there at once and the old one fades off it. */
+.mr-room-workspace.is-panel-switching > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+.mr-room-workspace.is-panel-switching > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+  translate: none;
+  transition:
+    opacity var(--dur-panel-swap) var(--ease-in-out-soft),
+    display var(--dur-panel-swap) allow-discrete;
+}
+
+@starting-style {
+  .mr-room-workspace.is-panel-switching > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+  .mr-room-workspace.is-panel-switching > :is(mr-decision-list, mr-documents-panel) > aside,
+  .mr-room-workspace.is-panel-switching > .mr-resize-handle {
+    opacity: 1;
+    translate: none;
+  }
+}

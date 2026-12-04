@@ -46,7 +46,7 @@
   --color-rail-text: #f2f6f9;
   --color-rail-secondary: #c4d1de;
 
-  /* Tooltip: darker than the rail in light, lifted off the page in dark, so its edge shows on both. */
+  /* Tooltip: darker than the rail in light, a muted slate lifted off the page in dark, so its edge shows on both. */
   --color-tooltip: #0e1721;
   --color-tooltip-text: #f2f6f9;
   --color-tooltip-secondary: #c4d1de;
@@ -82,8 +82,8 @@
   /* Rail room monograms: six restrained tones on the navy rail (light and dark rails are both dark). */
   --color-rail-mono-0-bg: #1f3b4d;
   --color-rail-mono-0-fg: #7dd3fc;
-  --color-rail-mono-1-bg: #263a2e;
-  --color-rail-mono-1-fg: #86efac;
+  --color-rail-mono-1-bg: #1c3d3a;
+  --color-rail-mono-1-fg: #5eead4;
   --color-rail-mono-2-bg: #3b2d4a;
   --color-rail-mono-2-fg: #d8b4fe;
   --color-rail-mono-3-bg: #42331f;
@@ -92,6 +92,21 @@
   --color-rail-mono-4-fg: #fda4af;
   --color-rail-mono-5-bg: #24344d;
   --color-rail-mono-5-fg: #93c5fd;
+
+  /* Room caps: the mushroom that stands for a room, in the room's tone. Tones 1, 3, 4 and 5 are the logo's own caps.
+     `--color-rail-cap-*` are for navy (the rail, and anything else drawn on it); `--color-room-cap-*` for a surface. */
+  --color-rail-cap-0: #38bdf8;
+  --color-rail-cap-1: #00c7a5;
+  --color-rail-cap-2: #a78bfa;
+  --color-rail-cap-3: #ffb52e;
+  --color-rail-cap-4: #ff5268;
+  --color-rail-cap-5: #5c8bff;
+  --color-room-cap-0: #1e9fe0;
+  --color-room-cap-1: #00b899;
+  --color-room-cap-2: #7c5ce0;
+  --color-room-cap-3: #f5a81f;
+  --color-room-cap-4: #f4475e;
+  --color-room-cap-5: #2657d7;
 
   /* Neutral tints: derived from the text colour, so they lighten in dark mode and darken in light mode. */
   --color-tint-soft: color-mix(in srgb, var(--color-text) 4%, transparent);
@@ -317,15 +332,15 @@
     --color-rail-text: #edf3f9;
     --color-rail-secondary: #a8b9cb;
 
-    --color-tooltip: #2c3e56;
-    --color-tooltip-text: #f2f6f9;
-    --color-tooltip-secondary: #c4d1de;
-    --color-tooltip-border: #ffffff24;
+    --color-tooltip: #212b39;
+    --color-tooltip-text: #edf3f9;
+    --color-tooltip-secondary: #a8b9cb;
+    --color-tooltip-border: #ffffff26;
 
     --color-rail-mono-0-bg: #1f3b4d;
     --color-rail-mono-0-fg: #7dd3fc;
-    --color-rail-mono-1-bg: #263a2e;
-    --color-rail-mono-1-fg: #86efac;
+    --color-rail-mono-1-bg: #1c3d3a;
+    --color-rail-mono-1-fg: #5eead4;
     --color-rail-mono-2-bg: #3b2d4a;
     --color-rail-mono-2-fg: #d8b4fe;
     --color-rail-mono-3-bg: #42331f;
@@ -334,6 +349,13 @@
     --color-rail-mono-4-fg: #fda4af;
     --color-rail-mono-5-bg: #24344d;
     --color-rail-mono-5-fg: #93c5fd;
+
+    --color-room-cap-0: var(--color-rail-cap-0);
+    --color-room-cap-1: var(--color-rail-cap-1);
+    --color-room-cap-2: var(--color-rail-cap-2);
+    --color-room-cap-3: var(--color-rail-cap-3);
+    --color-room-cap-4: var(--color-rail-cap-4);
+    --color-room-cap-5: var(--color-rail-cap-5);
 
     --color-success-bg: #163329;
     --color-success-text: #7ed6b2;
@@ -442,15 +464,15 @@
   --color-rail-text: #edf3f9;
   --color-rail-secondary: #a8b9cb;
 
-  --color-tooltip: #2c3e56;
-  --color-tooltip-text: #f2f6f9;
-  --color-tooltip-secondary: #c4d1de;
-  --color-tooltip-border: #ffffff24;
+  --color-tooltip: #212b39;
+  --color-tooltip-text: #edf3f9;
+  --color-tooltip-secondary: #a8b9cb;
+  --color-tooltip-border: #ffffff26;
 
   --color-rail-mono-0-bg: #1f3b4d;
   --color-rail-mono-0-fg: #7dd3fc;
-  --color-rail-mono-1-bg: #263a2e;
-  --color-rail-mono-1-fg: #86efac;
+  --color-rail-mono-1-bg: #1c3d3a;
+  --color-rail-mono-1-fg: #5eead4;
   --color-rail-mono-2-bg: #3b2d4a;
   --color-rail-mono-2-fg: #d8b4fe;
   --color-rail-mono-3-bg: #42331f;
@@ -459,6 +481,13 @@
   --color-rail-mono-4-fg: #fda4af;
   --color-rail-mono-5-bg: #24344d;
   --color-rail-mono-5-fg: #93c5fd;
+
+  --color-room-cap-0: var(--color-rail-cap-0);
+  --color-room-cap-1: var(--color-rail-cap-1);
+  --color-room-cap-2: var(--color-rail-cap-2);
+  --color-room-cap-3: var(--color-rail-cap-3);
+  --color-room-cap-4: var(--color-rail-cap-4);
+  --color-room-cap-5: var(--color-rail-cap-5);
 
   --color-success-bg: #163329;
   --color-success-text: #7ed6b2;

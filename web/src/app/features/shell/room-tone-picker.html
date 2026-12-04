@@ -1,0 +1,15 @@
+<div class="mr-room-tone-picker__group" role="radiogroup" [attr.aria-label]="text().roomColor.label">
+  @for (option of options(); track option.tone) {
+    <label class="mr-room-tone-picker__option" [class.is-checked]="option.checked" [attr.data-tone]="option.tone">
+      <input
+        class="mr-room-tone-picker__input"
+        type="radio"
+        [name]="name"
+        [checked]="option.checked"
+        (change)="pick(option.tone)"
+      />
+      <mr-room-glyph [tone]="option.tone" />
+      <span class="sr-only">{{ option.label }}</span>
+    </label>
+  }
+</div>

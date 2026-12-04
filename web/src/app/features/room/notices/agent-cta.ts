@@ -20,6 +20,10 @@ export class AgentCta {
   readonly selfIsHuman = input<boolean>(false);
   readonly hasAgentInvite = input<boolean>(false);
   readonly hasOwnAgent = input<boolean>(false);
+  /** An empty room already offers to connect an agent in its own empty state, so the banner waits for the first message. */
+  readonly hasMessages = input<boolean>(false);
+  /** Needs you or Since you were away is showing: those come first, and the banner waits until they are cleared. */
+  readonly attentionShown = input<boolean>(false);
 
   readonly connectAgent = output();
 
@@ -31,6 +35,8 @@ export class AgentCta {
   protected readonly shown = computed(
     () =>
       this.admitted() &&
+      this.hasMessages() &&
+      !this.attentionShown() &&
       this.selfIsHuman() &&
       !this.dismissed() &&
       !this.hasAgentInvite() &&

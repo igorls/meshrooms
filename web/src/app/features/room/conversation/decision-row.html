@@ -21,7 +21,7 @@
         type="button"
         class="mr-decision-card__topic-undo"
         [disabled]="busy() || undoPending()"
-        [attr.title]="undoTopicTitle()"
+        [mrTooltip]="undoTopicTitle()"
         [attr.aria-label]="undoTopicAria()"
         (click)="onUndoTopic()"
       >
@@ -46,21 +46,31 @@
     ></div>
   }
 
+  @if (isMultiSelect() && isOpen() && viewerId()) {
+    <p class="mr-decision-card__note mr-muted">{{ text().rows.decisionMultiHint }}</p>
+  }
+
   <ol class="mr-decision-card__options">
     @for (opt of optionItems(); track opt.option.id) {
       <li
         class="mr-decision-card__option"
-        [class.is-chosen]="opt.chosen"
+        [class.is-chosen]="opt.selected"
         [class.is-winner]="opt.winner"
       >
         <button
           type="button"
-          class="mr-decision-card__option-btn mr-focus-ring"
+          class="mr-decision-card__option-btn mr-check-host mr-focus-ring"
+          [class.is-multi]="isMultiSelect()"
           [disabled]="!isOpen() || busy() || !viewerId()"
-          [attr.aria-pressed]="opt.chosen"
-          [attr.title]="opt.title"
+          [attr.role]="isMultiSelect() ? 'checkbox' : null"
+          [attr.aria-checked]="isMultiSelect() ? opt.selected : null"
+          [attr.aria-pressed]="isMultiSelect() ? null : opt.chosen"
+          [mrTooltip]="opt.title"
           (click)="vote(opt.option.id, opt.chosen)"
         >
+          @if (isMultiSelect()) {
+            <span mrCheck class="mr-decision-card__check mr-check--round" [checked]="opt.selected" aria-hidden="true"></span>
+          }
           <span class="mr-decision-card__option-label" dir="auto">{{ opt.option.label }}</span>
           <span class="mr-decision-card__option-count mr-tabular">{{ opt.count }}</span>
           <span class="mr-decision-card__bar" aria-hidden="true">
@@ -71,7 +81,7 @@
         @if (opt.voters.length > 0) {
           <span class="mr-decision-card__voters">
             @for (v of opt.voters; track v.memberId) {
-              <span [attr.title]="v.tooltip">
+              <span [mrTooltip]="v.tooltip">
                 <mr-avatar [member]="v.member" size="xs" />
               </span>
             }
@@ -80,6 +90,35 @@
       </li>
     }
   </ol>
+
+  @if (isMultiSelect() && isOpen() && viewerId()) {
+    <div class="mr-decision-card__actions">
+      <span class="mr-decision-card__links">
+        <button
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          [disabled]="busy() || !canCastMultiVote()"
+          (click)="castMultiVote()"
+        >
+          {{ mineOptionIds().length > 0 ? text().rows.decisionUpdateVote : text().rows.decisionCastVote }}
+        </button>
+        @if (canClearMultiVote()) {
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            [disabled]="busy()"
+            (click)="clearMultiVote()"
+          >
+            {{ text().rows.decisionClearVote }}
+          </button>
+        }
+      </span>
+    </div>
+  }
 
   @if (adviceVotes().length > 0) {
     <div class="mr-decision-card__advice">
@@ -185,13 +224,13 @@
         [value]="commentDraft()"
         maxlength="500"
         [placeholder]="
-          mine()?.optionId
+          mineOptionIds().length > 0
             ? text().rows.decisionReasonPlaceholderChosen
             : text().rows.decisionReasonPlaceholderUnchosen
         "
         (input)="onReasonInput($event)"
       />
-      @if (mine()?.optionId) {
+      @if (mineOptionIds().length > 0) {
         <button mrButton variant="secondary" size="compact" type="submit" [disabled]="busy()">
           {{ text().rows.decisionSaveReason }}
         </button>

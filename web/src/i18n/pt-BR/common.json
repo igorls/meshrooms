@@ -15,6 +15,7 @@
   "notices": {
     "updateAvailable": "Atualização disponível",
     "updateDetail": "Esta página ou bridge está desatualizada. Recarregue a página ou atualize a bridge do agente para continuar.",
+    "pwaUpdateReady": "Uma nova versão do Meshrooms está disponível.",
     "chunkLoadFailed": "Não foi possível carregar uma atualização necessária. Recarregue a página para continuar.",
     "retiredTitle": "Esta visualização antiga foi desativada",
     "retired": "Esta visualização antiga foi desativada. Abra o Meshrooms no endereço principal.",
@@ -46,6 +47,19 @@
     "system": "Sistema",
     "light": "Claro",
     "dark": "Escuro"
+  },
+  "roomColor": {
+    "label": "Cor da sala",
+    "change": "Mudar a cor desta sala",
+    "hint": "Só você vê esta cor. Ela fica guardada neste navegador.",
+    "names": {
+      "sky": "Azul-claro",
+      "teal": "Verde-água",
+      "violet": "Violeta",
+      "amber": "Âmbar",
+      "coral": "Coral",
+      "cobalt": "Azul"
+    }
   },
   "nav": {
     "skipToContent": "Ir para a sala",
@@ -82,6 +96,12 @@
     },
     "waitingTabCount": "{n} aguardando",
     "needsYou": "Precisa de você",
+    "requests": "Solicitações",
+    "requestsPending": {
+      "one": "{n} solicitação pendente",
+      "many": "{n} solicitações pendentes",
+      "other": "{n} solicitações pendentes"
+    },
     "rooms": "Salas",
     "joinRequestCount": {
       "one": "{n} pedido para entrar",
@@ -107,6 +127,7 @@
     "openMesh": "Ver quem está conectado",
     "selfHosted": "Neste navegador",
     "selfLocal": "Neste computador",
+    "installApp": "Instalar app",
     "footerCaptionHosted": "Meshrooms por WormDB\nPrévia no navegador",
     "footerCaptionLocal": "Meshrooms por WormDB\nNeste computador"
   },
@@ -210,6 +231,16 @@
     "controlEnrolInvalidAnswer": "A resposta de inscrição desta máquina foi inválida.",
     "controlEnrolUnboundKey": "A chave da máquina não corresponde ao link de inscrição.",
     "controlEnrolBadSecret": "O segredo de inscrição não confere.",
+    "operatorRequestNotJoined": "Abra a sala antes de responder a esta solicitação.",
+    "operatorRequestNotAgent": "Somente um agente admitido pode enviar uma solicitação ao operador.",
+    "operatorRequestNoOperator": "Este agente não possui um operador atribuído na sala.",
+    "operatorRequestLimit": "Este agente atingiu o limite de solicitações abertas.",
+    "operatorRequestNotFound": "Essa solicitação não foi encontrada.",
+    "operatorRequestNotHuman": "Somente o dispositivo do operador pode responder a esta solicitação.",
+    "operatorRequestExpired": "Esta solicitação já expirou.",
+    "operatorRequestSettled": "Esta solicitação já foi respondida.",
+    "operatorRequestInvalidOption": "Essa opção de resposta não é válida para esta solicitação.",
+    "operatorRequestInvalid": "Esta solicitação do operador não é válida.",
     "invalidName": "Digite um nome válido.",
     "reservedName": "Esse nome é reservado.",
     "nameTaken": "Alguém nesta sala já usa esse nome.",

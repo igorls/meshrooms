@@ -207,3 +207,83 @@ test('GET and HEAD /artifact-frame serve the dedicated sandboxed HTML artifact h
   expect(head.headers.get('content-security-policy')).toBe(csp);
   expect(await head.text()).toBe('');
 });
+
+test('HTTP lobby error mapping handles room title validation, unchanged person name, and member-not-found', async () => {
+  const { dist } = makeDist();
+  const lobby = new BrowserLobby(':memory:', { origin });
+  cleanups.push(() => lobby.close());
+  const handle = browserHandler(lobby, origin, dist, { apiLimit: 50, log: () => {} });
+
+  const post = async (signed: unknown) =>
+    handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(signed) }));
+
+  const host = await client(lobby);
+  const room = crypto.randomUUID();
+  expect((await post(await host.signed('create', room, { title: 'Room', name: 'Alex', label: 'Desktop' }))).status).toBe(200);
+  const status = await (await post(await host.signed('status', room, { session: host.session }))).json() as { memberId: string };
+
+  const blankTitle = await post(await host.signed('settings', room, { title: '   ' }));
+  expect(blankTitle.status).toBe(400);
+  expect(await blankTitle.json()).toMatchObject({ code: 'invalid-name' });
+
+  const sameName = await post(await host.signed('rename', room, { memberId: status.memberId, name: 'Alex' }));
+  expect(sameName.status).toBe(400);
+  expect(await sameName.json()).toMatchObject({ code: 'name-unchanged' });
+
+  const missingMember = await post(await host.signed('rename', room, { memberId: crypto.randomUUID(), name: 'Other' }));
+  expect(missingMember.status).toBe(404);
+  expect(await missingMember.json()).toMatchObject({ code: 'member-not-found' });
+});
+
+test('hosted PWA assets (/manifest.webmanifest, /sw.js, /icons/*) and CSP headers are served safely', async () => {
+  const { dist } = makeDist();
+  mkdirSync(join(dist, 'icons'), { recursive: true });
+  writeFileSync(join(dist, 'manifest.webmanifest'), JSON.stringify({ id: '/rooms', name: 'Meshrooms' }));
+  writeFileSync(join(dist, 'sw.js'), 'self.addEventListener("install", () => {});');
+  writeFileSync(join(dist, 'icons', 'icon-192.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  const lobby = new BrowserLobby(':memory:', { origin });
+  cleanups.push(() => lobby.close());
+  const handle = browserHandler(lobby, origin, dist, { log: () => {} });
+
+  // App HTML CSP permits worker-src 'self' and manifest-src 'self'.
+  const page = await handle(new Request(`${origin}/rooms`));
+  expect(page.status).toBe(200);
+  const pageCsp = page.headers.get('content-security-policy')!;
+  expect(pageCsp).toContain("worker-src 'self'");
+  expect(pageCsp).toContain("manifest-src 'self'");
+
+  // /manifest.webmanifest
+  const manifest = await handle(new Request(`${origin}/manifest.webmanifest`));
+  expect(manifest.status).toBe(200);
+  expect(manifest.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
+  expect(manifest.headers.get('cache-control')).toBe('no-cache');
+  expect(await manifest.json()).toEqual({ id: '/rooms', name: 'Meshrooms' });
+  const manifestHead = await handle(new Request(`${origin}/manifest.webmanifest`, { method: 'HEAD' }));
+  expect(manifestHead.status).toBe(200);
+  expect(await manifestHead.text()).toBe('');
+
+  // /sw.js
+  const sw = await handle(new Request(`${origin}/sw.js`));
+  expect(sw.status).toBe(200);
+  expect(sw.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+  expect(sw.headers.get('cache-control')).toBe('no-cache');
+  expect(sw.headers.get('service-worker-allowed')).toBe('/');
+  expect(await sw.text()).toContain('install');
+  const swHead = await handle(new Request(`${origin}/sw.js`, { method: 'HEAD' }));
+  expect(swHead.status).toBe(200);
+  expect(swHead.headers.get('service-worker-allowed')).toBe('/');
+  expect(await swHead.text()).toBe('');
+
+  // /icons/*
+  const icon = await handle(new Request(`${origin}/icons/icon-192.png`));
+  expect(icon.status).toBe(200);
+  expect(icon.headers.get('content-type')).toBe('image/png');
+  expect(icon.headers.get('cache-control')).toBe('public, max-age=86400');
+  expect(new Uint8Array(await icon.arrayBuffer()).slice(0, 4)).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+
+  // Missing or invalid icon paths
+  expect((await handle(new Request(`${origin}/icons/missing.png`))).status).toBe(404);
+  expect((await handle(new Request(`${origin}/icons/evil.js`))).status).toBe(404);
+  expect((await handle(new Request(`${origin}/icons/..`))).status).toBe(404);
+});

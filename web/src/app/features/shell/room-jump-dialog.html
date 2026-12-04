@@ -32,7 +32,7 @@
       (mousedown)="pick($event, room)"
       (pointermove)="moveTo(i)"
     >
-      <span class="mr-room-jump__mono" [attr.data-tone]="room.tone" aria-hidden="true">{{ room.mono }}</span>
+      <mr-room-glyph class="mr-room-jump__mono" [tone]="room.tone" />
       <span class="mr-room-jump__title" dir="auto">{{ room.title }}</span>
       @if (room.current) {
         <span class="mr-room-jump__meta">{{ t.jumpCurrent }}</span>

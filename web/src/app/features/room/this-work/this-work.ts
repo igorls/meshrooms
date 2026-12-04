@@ -324,7 +324,10 @@ export class ThisWork {
     this.decisionBusy.set(true);
     this.decisionError.set(null);
     try {
-      await this.decisionsStore.vote(decision, vote.optionId, vote.comment || undefined);
+      const choice = decision.multiSelect
+        ? (vote.optionIds ?? (vote.optionId ? [vote.optionId] : []))
+        : vote.optionId;
+      await this.decisionsStore.vote(decision, choice, vote.comment || undefined);
     } catch (error) {
       this.decisionError.set(this.paneCopy.errorMessage(error));
     } finally {

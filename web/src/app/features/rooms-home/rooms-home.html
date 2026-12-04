@@ -1,4 +1,4 @@
-<mr-rooms-shell>
+<mr-rooms-shell (connectPhone)="openConnectPhone()">
   @if (!rooms.started() && !hasStartError()) {
     <section class="mr-home" aria-busy="true">
       <ng-container
@@ -59,6 +59,22 @@
       />
 
       @if (listed) {
+        @if (!isLocal && rooms.deviceId()) {
+          <div class="mr-home__top-actions">
+            <button
+              mrButton
+              variant="secondary"
+              size="compact"
+              type="button"
+              aria-haspopup="dialog"
+              data-connect-phone
+              (click)="openConnectPhone()"
+            >
+              <svg mrIcon name="phone" [size]="16"></svg>
+              <span>{{ common().shell.connectPhone }}</span>
+            </button>
+          </div>
+        }
         <mr-recent-rooms
           [rooms]="rooms.recent()"
           [counts]="rooms.counts()"
@@ -144,8 +160,26 @@
 
       <!-- A phone has no rail, so the way to Settings is at the foot of the page. -->
       <footer class="mr-home__foot">
+        @if (!isLocal && rooms.recent().length === 0 && pwa.canInstall()) {
+          <div class="mr-home__foot-install" data-mobile-install-nudge>
+            <button mrButton variant="secondary" size="compact" type="button" data-install-app (click)="installApp()">
+              <svg mrIcon name="download" [size]="16" />
+              <span>{{ common().shell.installApp }}</span>
+            </button>
+            <button
+              mrButton
+              variant="icon"
+              type="button"
+              data-install-dismiss
+              [attr.aria-label]="common().actions.dismiss"
+              (click)="dismissInstall()"
+            >
+              <svg mrIcon name="close" [size]="16" />
+            </button>
+          </div>
+        }
         <button mrButton variant="secondary" size="compact" type="button" aria-haspopup="dialog" data-settings (click)="openSettings()">
-          <svg mrIcon name="settings" [size]="16"></svg>
+          <svg mrIcon name="settings" [size]="16" />
           <span>{{ common().shell.preferences }}</span>
         </button>
       </footer>

@@ -21,9 +21,12 @@
   </div>
 }
 
-@if (findOpen()) {
-  @defer (when findOpen()) {
+<!-- Once loaded, the bar's code stays: the @if inside lets the bar itself animate in and out. -->
+@defer (when findOpen()) {
+  @if (findOpen()) {
     <mr-find-bar
+      animate.enter="is-entering"
+      animate.leave="is-leaving"
       [focusTick]="findFocusTick()"
       (jumpRequested)="onFindJump($event)"
       (closed)="closeFind()"

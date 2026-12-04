@@ -90,7 +90,7 @@
         <button
           type="button"
           class="mr-stack-card__chip mr-focus-ring"
-          [attr.title]="previewText(chip.preview)"
+          [mrTooltip]="previewText(chip.preview)"
           (click)="openMessage.emit(chip.messageKey)"
         >
           <strong><bdi>{{ chip.authorKnown && chip.authorName ? chip.authorName : text().rows.formerMember }}</bdi></strong>

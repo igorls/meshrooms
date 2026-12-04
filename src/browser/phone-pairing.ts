@@ -111,7 +111,10 @@ export async function linkPhoneRooms(input: {
       } catch (error) {
         const e = error as LinkProblem;
         if (e.code === PAIRING_NOT_FOUND) continue;
-        if (e.status === 429) { rateLimited = true; break; }
+        if (e.status === 429 && (!e.code || e.code === 'too-many-link-failures' || e.code === 'rate-limited')) {
+          rateLimited = true;
+          break;
+        }
         states[id] = 'failed'; input.report(id, 'failed', e.message);
       }
     }

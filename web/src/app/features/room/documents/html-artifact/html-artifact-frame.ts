@@ -45,6 +45,7 @@ import {
   readHostArtifactThemeVars,
   type ArtifactTheme,
 } from './html-artifact-csp';
+import { Tooltip } from '../../../../ui/tooltip/tooltip';
 
 /** Localizable chrome strings for `HtmlArtifactFrame` (sourced from `pane.documents.artifact`). */
 export type HtmlArtifactLabels = TranslationNamespaces['pane']['documents']['artifact'];
@@ -110,7 +111,7 @@ type StopReason = 'none' | 'updated-by-other' | 'navigated-away' | 'abuse-stoppe
  */
 @Component({
   selector: 'mr-html-artifact-frame',
-  imports: [Avatar, Button, Icon],
+  imports: [Avatar, Button, Icon, Tooltip],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(document:keydown.escape)': 'onDocumentEscape($event)',

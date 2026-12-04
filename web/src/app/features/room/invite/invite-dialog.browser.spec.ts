@@ -27,11 +27,6 @@ class InviteBrowserHost {
       historyForNewcomers: false,
       host: true,
       agentVersion: '1.2.3',
-      phone: {
-        rooms: [{ id: 'room-1', title: 'Design Sync' }],
-        name: 'Alice',
-        device: 'dev-1',
-      },
     });
     this.lastResult = await ref.afterClosed();
   }
@@ -86,7 +81,7 @@ describe('mr-invite-dialog (browser)', () => {
 
     const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
     const panels = Array.from(dialog.querySelectorAll('.mr-invite-stage__panel')) as HTMLElement[];
-    expect(panels.length).toBe(3);
+    expect(panels.length).toBe(2);
     for (const panel of panels) {
       expect(getComputedStyle(panel).display).not.toBe('none');
     }

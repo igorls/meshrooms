@@ -1,8 +1,9 @@
+/* eslint-disable @angular-eslint/no-experimental -- vitest/browser userEvent carries an @experimental JSDoc tag */
 import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import {
-  TOOLTIP_CLOSE_GRACE_MS,
   TOOLTIP_OPEN_DELAY_MS,
   Tooltip,
   type TooltipAria,
@@ -24,6 +25,7 @@ import {
         First
       </button>
       <button id="second" type="button" mrTooltip="Second hint">Second</button>
+      <button id="third" type="button" disabled mrTooltip="Waiting for the room">Third</button>
     </div>
   `,
 })
@@ -85,22 +87,21 @@ describe('mrTooltip', () => {
     expect(bubble()?.closest('[popover]')).toBeTruthy();
 
     pointer(first, 'pointerleave');
-    vi.advanceTimersByTime(TOOLTIP_CLOSE_GRACE_MS);
     await gone();
   });
 
-  it('stays while the pointer is on the tooltip itself', async () => {
-    pointer(first, 'pointerenter');
-    vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS);
-    await fixture.whenStable();
+  it('lets the pointer pass through it, so it closes even when the pointer moves onto it', async () => {
+    vi.useRealTimers();
+    await userEvent.hover(first);
+    await expect.poll(() => bubble(), { timeout: 2000 }).toBeTruthy();
+    const tip = bubble()!.getBoundingClientRect();
+    expect(getComputedStyle(bubble()!).pointerEvents).toBe('none');
+    expect(getComputedStyle(bubble()!).userSelect).toBe('none');
 
-    pointer(first, 'pointerleave');
-    pointer(bubble()!, 'pointerenter');
-    vi.advanceTimersByTime(TOOLTIP_CLOSE_GRACE_MS * 4);
-    expect(bubble()).toBeTruthy();
-
-    pointer(bubble()!, 'pointerleave');
-    vi.advanceTimersByTime(TOOLTIP_CLOSE_GRACE_MS);
+    // Straight from the trigger onto the tooltip: the tooltip is not a place to rest, so it goes.
+    await userEvent.hover(document.documentElement, {
+      position: { x: Math.round(tip.left + tip.width / 2), y: Math.round(tip.top + tip.height / 2) },
+    });
     await gone();
   });
 
@@ -205,6 +206,34 @@ describe('mrTooltip', () => {
     expect(bubble()!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       first.getBoundingClientRect().bottom,
     );
+  });
+
+  it('in the corner of the window, opens below and flush with its trigger, not over the next control', async () => {
+    // Like a toolbar's last button: no room above, nor for a centred tooltip below.
+    fixture.componentInstance.text.set('A hint wide enough to run past the edge');
+    fixture.nativeElement.style.cssText =
+      'position: fixed; inset-block-start: 0; inset-inline-end: 16px;';
+    second.style.display = 'none';
+    await fixture.whenStable();
+    pointer(first, 'pointerenter');
+    vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS);
+    await fixture.whenStable();
+
+    expect(bubble()?.querySelector('.mr-tooltip')?.getAttribute('data-side')).toBe('bottom');
+    const tip = bubble()!.getBoundingClientRect();
+    const trigger = first.getBoundingClientRect();
+    expect(tip.top).toBeGreaterThanOrEqual(trigger.bottom);
+    expect(Math.abs(tip.right - trigger.right)).toBeLessThan(1);
+    expect(tip.right).toBeLessThanOrEqual(window.innerWidth);
+  });
+
+  it('opens on a disabled button, under a real pointer', async () => {
+    vi.useRealTimers();
+    const third: HTMLButtonElement = fixture.nativeElement.querySelector('#third');
+    await userEvent.hover(third);
+    await expect.poll(() => bubbleText(), { timeout: 2000 }).toBe('Waiting for the room');
+    await userEvent.unhover(third);
+    await gone();
   });
 
   it('describes its trigger, or names it, for assistive technology', async () => {

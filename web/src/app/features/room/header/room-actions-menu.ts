@@ -38,6 +38,8 @@ export class RoomActionsMenu {
   protected readonly menuPanel = viewChild(MenuPanel<RoomMenuAction>);
   protected readonly menuTrigger = viewChild(MenuOpener<RoomMenuAction>);
 
+  /** Wide layouts: the bar shows Find, Invite and the panels, so the menu lists only the rest. */
+  readonly wide = input<boolean>(false);
   readonly roomId = input.required<string>();
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);

@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import { TODO_PREVIEW, workCount, type WorkList as DomainWorkList, type WorkRef } from '@domain/browser/work-pane';
 import { formatDecisionKeyThreadId, formatTaskThreadId } from '@domain/browser/work-threads';
-import type { Decision } from '@domain/browser/decisions';
+import { voteOptionIds, type Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { Task } from '@domain/collab';
 import type { ThreadSummaryView } from '../../../data-plane/protocol.model';
@@ -205,7 +205,7 @@ export class WorkList {
     const needsYourVote =
       this.viewerIsPerson() &&
       !!viewerId &&
-      !decision.votes.some(v => v.memberId === viewerId && v.optionId);
+      !decision.votes.some(v => v.memberId === viewerId && voteOptionIds(v).length > 0);
     const summary = this.threadSummary(formatDecisionKeyThreadId(decision.key));
     return {
       workKey: `decision:${decision.key}`,

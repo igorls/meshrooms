@@ -57,6 +57,18 @@
         </ng-template>
       </span>
     </p>
+
+    @if (canConnectPhone()) {
+      <p class="mr-person-invite__cross mr-person-invite__phone-link mr-muted">
+        <span mrRichText [text]="p.crossPhone">
+          <ng-template mrRichSlot="link">
+            <button type="button" mrButton variant="link" (click)="connectPhone.emit()">
+              {{ p.crossPhoneLink }}
+            </button>
+          </ng-template>
+        </span>
+      </p>
+    }
   </div>
 
   <footer class="mr-person-invite__foot">

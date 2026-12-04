@@ -1,0 +1,45 @@
+:host {
+  display: block;
+}
+
+/* Drawn like the unread divider, in the quiet colors: an event across the conversation, not a message in it. */
+.mr-room-rename-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  max-inline-size: var(--measure-column);
+  margin-inline: auto;
+  padding-block: var(--space-4);
+}
+
+.mr-room-rename-line__line {
+  flex: 1 1 var(--space-6);
+  min-inline-size: var(--space-6);
+  block-size: 1px;
+  background: var(--color-border);
+}
+
+/* A room's name runs to 80 characters: the label wraps, centered, rather than pushing the lines away. */
+.mr-room-rename-line__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+  max-inline-size: 75%;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  text-align: center;
+}
+
+.mr-room-rename-line__text {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mr-room-rename-line__time {
+  color: var(--color-text-subtle);
+  font-size: var(--text-micro);
+}

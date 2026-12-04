@@ -39,11 +39,15 @@
   border-block-start: 1px solid var(--color-border);
 }
 
+/* Positioned and clipped across: a panel on its way out is placed in here and slides past the edge without widening
+   the page (styles/panel-motion.css). */
 .mr-room-workspace {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-block-size: 0;
   min-inline-size: 0;
+  overflow-x: clip;
 }
 
 .mr-room-workspace__conversation {
@@ -99,7 +103,8 @@
     --details-width: 100%;
   }
 
-  .mr-room-workspace:has(> mr-canvas-panel.is-maximized) > .mr-room-workspace__conversation {
+  .mr-room-workspace:has(> mr-canvas-panel.is-maximized:not([hidden]))
+    > .mr-room-workspace__conversation {
     display: none;
   }
 

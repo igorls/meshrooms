@@ -1,22 +1,9 @@
-@let sp = t().sidePane;
-
 <header class="mr-side-pane__header">
   <h2 #headingEl class="sr-only" tabindex="-1">{{ heading() }}</h2>
   <div class="mr-side-pane__switch">
     <mr-pane-switch [value]="activePaneTab()" (valueChange)="onPaneTabChange($event)" />
   </div>
   <div class="mr-side-pane__actions">
-    @if (activePaneTab() === 'room' && admitted()) {
-      <button
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        (click)="inviteRequested.emit()"
-      >
-        {{ sp.inviteButton }}
-      </button>
-    }
     <button
       mrButton
       variant="close"
