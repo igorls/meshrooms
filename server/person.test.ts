@@ -1,65 +1,17 @@
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { expect, test } from 'bun:test';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { agentCli, appOnly, isRunnerCommand, sameRunner } from './agent-cli';
-import { daemonDir, runningDaemon } from './agent-daemon';
-import { BrowserAgent, ROOM_CLOSED_FILE, outboxProblem, runBridge } from './browser-agent';
+import { agentCli, isRunnerCommand, sameRunner } from './agent-cli';
+import { BrowserAgent, HOST_CHANGED_FILE, RELINK_FILE, outboxProblem, recordLocalAdmission, runBridge } from './browser-agent';
 import { BrowserLobby } from './browser/lobby';
 import { browserHandler } from './browser/http';
-import { client } from './browser/test-client';
-import { rawPeer } from './browser/raw-peer';
-import { processRuns } from './browser/fake-runner';
-import { localControlToken, readLocalApi, requestBrowserLink } from './local-api';
-import { addRoom, cancelPairing, createRoom, defaultRoomService, initPerson, joinRoom, pairRooms, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, queueRetract, recordPersonRoom, roomState, roomTitles, unpairCheck, unpairPerson } from './person';
+import { deviceCodeKeys, verifyDeviceCodeProof } from '../src/browser/device-code';
+import { companionAsk, companionCode, createRoom, defaultRoomService, initPerson, joinRoom, knownServices, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, recordPersonRoom, roomGone, roomState } from './person';
 import { PUBLIC_ROOM_SERVICES, deviceId } from '../src/browser/protocol';
-import { attachmentRef, type AttachmentRef } from '../src/browser/files';
-import { addMac, encodeSecret, roomSecret } from '../src/browser/pairing';
-const deviceIdOf = async (device: { signed: (a: 'status', r: string) => Promise<{ publicKey: string }> }) => deviceId((await device.signed('status', crypto.randomUUID())).publicKey);
 import { mintInvite } from './browser/invites';
-import { testDirectory } from './test-directory';
+import { cleanups, coordinator, hostedRoom, folders, until, noRunner, usePersonSandbox } from './person-test-kit';
 
-const cleanups: (() => void)[] = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) try { cleanup(); } catch { /* Best effort. */ } });
-// Nothing here may reach the real ~/.meshrooms: the registry, and with it the person and daemon folders, move to a
-// folder of this file's own.
-const sandboxKeys = ['MESHROOMS_AGENT_HOME', 'MESHROOMS_AGENT_REGISTRY', 'MESHROOMS_DAEMON_DIR', 'MESHROOMS_PERSON_HOME', 'MESHROOMS_LOCAL_PORT'] as const;
-let sandbox: { dir: ReturnType<typeof testDirectory>; saved: (string | undefined)[] } | undefined;
-beforeAll(() => {
-  const dir = testDirectory('person-home');
-  sandbox = { dir, saved: sandboxKeys.map(key => process.env[key]) };
-  for (const key of sandboxKeys) delete process.env[key];
-  process.env.MESHROOMS_AGENT_HOME = join(dir.path, 'agents'); process.env.MESHROOMS_AGENT_REGISTRY = join(dir.path, 'agent-homes.json');
-  process.env.MESHROOMS_LOCAL_PORT = '0';
-});
-afterAll(() => {
-  if (!sandbox) return;
-  sandboxKeys.forEach((key, i) => { if (sandbox!.saved[i] === undefined) delete process.env[key]; else process.env[key] = sandbox!.saved[i]; });
-  sandbox.dir.cleanup();
-});
-
-/** A real room service on a loopback port, as the bridge talks to it over HTTP. */
-function coordinator() {
-  let handle: ReturnType<typeof browserHandler> | undefined;
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request, s) => handle!(request, s.requestIP(request)?.address ?? 'unknown') });
-  const origin = `http://127.0.0.1:${server.port}`, lobby = new BrowserLobby(':memory:', { origin });
-  handle = browserHandler(lobby, origin, '.');
-  cleanups.push(() => { server.stop(true); lobby.close(); });
-  return { origin, lobby };
-}
-async function hostedRoom(title = 'Design review') {
-  const service = coordinator(), host = await client(service.lobby, Date.now, service.origin), roomId = crypto.randomUUID();
-  await host.send('create', roomId, { title, name: 'Alex', label: 'Desktop' });
-  return { ...service, host, roomId, url: `${service.origin}/r/${roomId}` };
-}
-function folders() {
-  const dir = testDirectory('person');
-  cleanups.push(dir.cleanup);
-  return { dir: dir.path, home: join(dir.path, 'person') };
-}
-const until = async <T>(look: () => T | undefined | false, ms = 20_000) => { for (const by = Date.now() + ms; Date.now() < by; await Bun.sleep(50)) { const seen = look(); if (seen) return seen; } throw new Error('timed out'); };
-const noRunner = async () => ({ outcome: 'test' });
-const quiet = () => {};
+usePersonSandbox();
 
 test('person init makes one key per OS user, private, beside the agent registry; a second init keeps it', async () => {
   const base = resolve('/x');
@@ -111,6 +63,8 @@ test('a person runner\'s command line is its own: never taken for an agent\'s ru
   expect(sameRunner(room, 7, { pid: 7 }, { command: person }, 'person-run')).toBe(true);
 });
 
+const readJson = (path: string): any => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
+
 test('join asks as a person and the host admits; the runner then keeps the room, delivers what the person sends, and stops when it closes', async () => {
   const { home } = folders(), room = await hostedRoom();
   await expect(joinRoom({ url: room.url, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, home)).rejects.toThrow('person init');
@@ -160,142 +114,104 @@ test('join asks as a person and the host admits; the runner then keeps the room,
   expect(roomState(agent).state).toBe('closed');
 }, 60_000);
 
-test('a deletion crosses real channels: at once to a device that is there, and on reconnecting to one that was away', async () => {
-  const room = await hostedRoom();
-  const person = async (name: string) => {
-    const { home } = folders(), { deviceId } = await initPerson(home);
-    await joinRoom({ url: room.url, kind: 'person', name, label: 'Meshrooms app' }, noRunner, home);
-    return { deviceId, agent: personAgent(room.roomId, home) };
-  };
-  const robin = await person('Robin'), sam = await person('Sam');
-  // Two runners at a real runner's pace or near it: faster than this, the room service rate-limits them.
-  const run = (agent: BrowserAgent) => runBridge(agent, quiet, { pause: () => Bun.sleep(250) }).catch(error => error);
-  const robinRuns = run(robin.agent); let samRuns = run(sam.agent);
-  for (const { id } of (await room.host.status(room.roomId)).requests!) await room.host.send('decide', room.roomId, { requestId: id, admit: true });
-  const linked = (from: typeof robin, to: typeof robin) => personRoomStatus(from.agent)?.connected.includes(to.deviceId);
-  await until(() => linked(robin, sam) && linked(sam, robin), 40_000);
-  const held = (id: string) => sam.agent.messages().find(m => m.packet.body.id === id);
-  const onDisk = () => readFileSync(join(sam.agent.dir, 'messages.json'), 'utf8');
+test("a pinned join keeps the pin in room.json, which every later join and the runner use: another host's link or roster is refused", async () => {
+  const service = coordinator(), roomId = crypto.randomUUID(), hostHome = join(folders().dir, 'host');
+  const host = new BrowserAgent(hostHome, service.origin, roomId, { person: { identityFile: join(hostHome, 'person.json') } });
+  const hostId = (await host.ensureIdentity()).id;
+  await host.command('create', { title: 'Pinned', name: 'Alex', label: 'Desktop', ...(await host.encBinding()) });
+  const hostLogs: string[] = [];
+  const hostRun = runBridge(host, line => hostLogs.push(line), { pause: () => Bun.sleep(20) }).catch(error => error);
+  await until(() => host.rosterHistory().length > 0);
+  const pin = hostId.slice(0, 32), otherPin = (hostId[0] === 'f' ? '0' : 'f') + pin.slice(1);
+  const url = `${service.origin}/r/${roomId}`;
 
-  const live = await queueMessage(robin.agent, { text: 'said while both are here' });
-  await until(() => held(live.messageId));
-  expect(await queueRetract(robin.agent, { messageId: live.messageId })).toMatchObject({ status: 'shared' });
-  await until(() => held(live.messageId)?.retracted);
-  expect(onDisk()).not.toContain('said while both are here');
+  // Robin joins from a link pinned to the room's host: room.json keeps the pin, and personAgent reads it from there.
+  const robin = folders().home;
+  await initPerson(robin);
+  expect(await joinRoom({ url: `${url}#h=${pin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).toMatchObject({ state: 'waiting' });
+  const robinAgent = personAgent(roomId, robin);
+  expect(JSON.parse(readFileSync(join(robinAgent.dir, 'room.json'), 'utf8'))).toEqual({ origin: service.origin, roomId, person: true, hostPin: pin });
+  expect(robinAgent.hostPin).toBe(pin);
+  // A later link without a pin (one stripped on the way, say) keeps the pin; one naming another host asks nothing.
+  await joinRoom({ url, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin);
+  expect(personAgent(roomId, robin).hostPin).toBe(pin);
+  await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow('names another host');
+  expect(personAgent(roomId, robin).hostPin).toBe(pin);
+  // A pin cut short or repeated is an altered link, refused before anything is asked.
+  await expect(joinRoom({ url: `${url}#h=${pin.slice(0, 16)}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow('altered');
+  await expect(joinRoom({ url: `${url}#h=${pin}&h=${pin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow('altered');
 
-  const missed = await queueMessage(robin.agent, { text: 'deleted while Sam is away' });
-  await until(() => held(missed.messageId));
-  // Sam's runner stops; nothing else about the room changes.
-  const command = sam.agent.command.bind(sam.agent);
-  sam.agent.command = async () => { throw Object.assign(new Error('stopped for this test'), { status: 410 }); };
-  await samRuns;
-  sam.agent.command = command;
-  rmSync(join(sam.agent.dir, ROOM_CLOSED_FILE), { force: true });
-  await until(() => !linked(robin, sam), 40_000);
-  expect(await queueRetract(robin.agent, { messageId: missed.messageId })).toMatchObject({ status: 'shared' });
-  expect(onDisk()).toContain('deleted while Sam is away');
+  // Sam joins from a link pinned to another host (the room service sent a forged one, say).
+  const sam = folders().home;
+  await initPerson(sam);
+  await joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Sam', label: 'Meshrooms app' }, noRunner, sam);
+  const samAgent = personAgent(roomId, sam);
+  expect(samAgent.hostPin).toBe(otherPin);
 
-  samRuns = run(sam.agent);
-  await until(() => held(missed.messageId)?.retracted, 40_000);
-  expect(onDisk()).not.toContain('deleted while Sam is away');
-  expect(sam.agent.retractOps().map(op => op.body.target)).toEqual([live.messageId, missed.messageId]);
+  // The host decides on both, as from the app's page (which records the admission the host's next roster lists).
+  for (const r of (await host.command('status', { session: crypto.randomUUID() }) as { requests?: { id: string; device: { id: string; publicKey: string } }[] }).requests ?? []) {
+    recordLocalAdmission(host.dir, { id: r.device.id, publicKey: r.device.publicKey }, { bound: false }, { role: 'human' });
+    await host.command('decide', { requestId: r.id, admit: true });
+  }
+  const robinLogs: string[] = [], samLogs: string[] = [];
+  const robinRun = runBridge(robinAgent, line => robinLogs.push(line), { pause: () => Bun.sleep(20) }).catch(error => error);
+  const samRun = runBridge(samAgent, line => samLogs.push(line), { pause: () => Bun.sleep(20) }).catch(error => error);
+  // Robin's runner takes the host's roster; Sam's refuses it, as signed by a host its pin does not name.
+  await until(() => robinAgent.rosterHistory().length > 0);
+  expect(robinAgent.rosterHistory().at(-1)!.body.host).toBe(hostId);
+  await until(() => samLogs.some(line => line.includes('Host pin mismatch')));
+  expect(samAgent.rosterHistory()).toEqual([]);
+  // A room.json pin in another shape is no pin and no lack of one: the room is refused until it is joined again.
+  const samRoom = join(samAgent.dir, 'room.json');
+  writeFileSync(samRoom, JSON.stringify({ origin: service.origin, roomId, person: true, hostPin: otherPin.slice(0, 16) }));
+  expect(() => personAgent(roomId, sam)).toThrow('saved host pin cannot be read');
 
-  await room.host.send('close', room.roomId);
-  expect((await robinRuns as { status?: number }).status).toBe(410);
-  expect((await samRuns as { status?: number }).status).toBe(410);
-}, 120_000);
+  // Re-anchor: opening the host's link again on an admitted device records nothing while its runner does not need a link.
+  await until(() => !!robinAgent.members().memberId);
+  await joinRoom({ url: `${url}#h=${pin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin);
+  expect(robinAgent.reanchorPin()).toBeUndefined();
+  // Once its runner says it needs a link from the host it holds the room under (away longer than the room service keeps
+  // the room's device lists), that host's link is kept for it, once (reanchor.json).
+  writeFileSync(join(robinAgent.dir, RELINK_FILE), JSON.stringify({ version: 1, offered: 3000, host: hostId }));
+  await joinRoom({ url: `${url}#h=${pin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin);
+  expect(robinAgent.reanchorPin()).toEqual({ pin });
+  rmSync(join(robinAgent.dir, 'reanchor.json'));
+  // Another host's link is refused, relink or not, and nothing is recorded: a link never names a new host, and the
+  // room's own pin stays as it was.
+  await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow('names another host');
+  expect(robinAgent.reanchorPin()).toBeUndefined();
+  // The runner says the host changed (the service serves a list another host signed): the app says how to go on, with
+  // both fingerprints, and records nothing.
+  rmSync(join(robinAgent.dir, RELINK_FILE));
+  writeFileSync(join(robinAgent.dir, HOST_CHANGED_FILE), JSON.stringify({ version: 1, offered: 3000, anchored: hostId, served: otherPin }));
+  const refused = joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin);
+  await expect(refused).rejects.toThrow('Ask the host, outside the room, to read out their host fingerprint');
+  await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow(`Host this room link names: ${otherPin.slice(0, 32)}`);
+  expect(robinAgent.reanchorPin()).toBeUndefined();
+  expect(personAgent(roomId, robin).hostPin).toBe(pin);
+  rmSync(join(robinAgent.dir, HOST_CHANGED_FILE));
 
-/** A real runner (Sam's) and devices on real channels to it that send only what the test tells them to. */
-async function runnerAndPeers(names: string[], pause = 250) {
-  const room = await hostedRoom();
-  const member = async (name: string) => {
-    const { home } = folders(), { deviceId } = await initPerson(home);
-    await joinRoom({ url: room.url, kind: 'person', name, label: 'Meshrooms app' }, noRunner, home);
-    return { deviceId, agent: personAgent(room.roomId, home) };
-  };
-  const sam = await member('Sam'), others = await Promise.all(names.map(member));
-  const runner = runBridge(sam.agent, quiet, { pause: () => Bun.sleep(pause) }).catch(error => error);
-  for (const { id } of (await room.host.status(room.roomId)).requests!) await room.host.send('decide', room.roomId, { requestId: id, admit: true });
-  const peers = await Promise.all(others.map(async ({ agent }) => {
-    const peer = await rawPeer(agent, sam.deviceId);
-    cleanups.push(() => void peer.stop());
-    const signed = async <T extends object>(body: T) => ({ body, signature: await agent.sign(body) });
-    return Object.assign(peer, {
-      sign: signed,
-      say: (text: string, attachments?: AttachmentRef[]) => signed({ kind: 'message', roomId: room.roomId, id: crypto.randomUUID(), deviceId: peer.id, memberId: peer.memberId, text, at: Date.now(), ...(attachments ? { attachments } : {}) }),
-      retract: (target: string, memberId = peer.memberId) => signed({ kind: 'retract', roomId: room.roomId, id: crypto.randomUUID(), deviceId: peer.id, memberId, at: Date.now(), target }),
-    });
-  }));
-  await until(() => peers.every(peer => peer.open), 40_000);
-  const held = (id: string) => sam.agent.messages().find(m => m.packet.body.id === id);
-  const onDisk = () => readFileSync(join(sam.agent.dir, 'messages.json'), 'utf8');
-  const finish = async () => {
-    await Promise.all(peers.map(peer => peer.stop()));
-    await room.host.send('close', room.roomId);
-    expect((await runner as { status?: number }).status).toBe(410);
-  };
-  return { sam: sam.agent, peers, held, onDisk, finish };
-}
+  await host.command('close', {});
+  await Promise.all([hostRun, robinRun, samRun]);
+}, 60_000);
 
-test('a sender still retrying a deleted message gets its receipt and the content stays gone', async () => {
-  const { peers: [robin], held, onDisk, finish } = await runnerAndPeers(['Robin']);
-  const message = await robin!.say('the secret'), id = message.body.id;
-  const receipts = () => robin!.heard.filter(p => p.body?.kind === 'receipt' && p.body.id === id).length;
-  robin!.send(message);
-  await until(() => held(id) && receipts() === 1);
-  robin!.send(await robin!.retract(id));
-  await until(() => held(id)?.retracted);
-  robin!.send(message);
-  await until(() => receipts() === 2);
-  expect(held(id)).toMatchObject({ retracted: true, packet: { body: { text: '' } } });
-  expect(onDisk()).not.toContain('the secret');
-  await finish();
-}, 90_000);
-
-test('a live retraction requires sender deviceId; a relayed retraction via sync envelope counts by who signed it', async () => {
-  const { sam, peers: [robin, wren], held, onDisk, finish } = await runnerAndPeers(['Robin', 'Wren']);
-  const message = await wren!.say('the secret'), id = message.body.id;
-  wren!.send(message);
-  await until(() => held(id));
-  // Robin claims to be Wren with Robin's own key, alters what Wren signed, or replays Wren's live packet directly: none gets through.
-  robin!.send(await robin!.retract(id, wren!.memberId));
-  const real = await wren!.retract(id);
-  robin!.send({ ...real, body: { ...real.body, at: real.body.at + 1 } });
-  robin!.send(real);
-  // Packets are handled in order, so once this one is stored all three before it were refused.
-  const marker = await robin!.say('after those');
-  robin!.send(marker);
-  await until(() => held(marker.body.id));
-  expect(onDisk()).toContain('the secret');
-  // Relayed inside a retractions sync envelope, Wren's genuine signature is verified and applied.
-  robin!.send({ kind: 'retractions', roomId: sam.roomId, ops: [real] });
-  await until(() => held(id)?.retracted);
-  expect(onDisk()).not.toContain('the secret');
-  await finish();
-}, 90_000);
-
-test('a retraction during a file transfer stops it, and what arrives afterwards is not kept', async () => {
-  // Passes far apart, so it is the retraction itself that stops the transfer and not the next pass tidying up.
-  const { sam, peers: [robin], held, onDisk, finish } = await runnerAndPeers(['Robin'], 2_000);
-  const bytes = Uint8Array.from({ length: 2_000 }, (_, i) => (i * 31) & 0xff), ref = await attachmentRef(bytes, 'secret.bin'), sha = ref.sha256;
-  const message = await robin!.say('Look at this', [ref]), id = message.body.id;
-  const chunk = (from: number, to: number) => ({ kind: 'file-chunk', roomId: sam.roomId, sha256: sha, offset: from, data: Buffer.from(bytes.subarray(from, to)).toString('base64') });
-  robin!.send({ kind: 'files', roomId: sam.roomId, version: 1 });
-  robin!.send(message);
-  await until(() => held(id));
-  writeFileSync(join(sam.dir, 'wants', sha), '');
-  await until(() => robin!.heard.some(p => p.kind === 'file-want' && p.sha256 === sha));
-  robin!.send(chunk(0, 1_000));
-  robin!.send(await robin!.retract(id));
-  await until(() => held(id)?.retracted);
-  robin!.send(chunk(1_000, 2_000));
-  robin!.send({ kind: 'file-done', roomId: sam.roomId, sha256: sha, size: bytes.length });
-  await Bun.sleep(500);
-  expect(existsSync(sam.files.path(sha))).toBe(false);
-  expect(existsSync(join(sam.dir, 'wants', sha))).toBe(false);
-  expect(onDisk()).not.toContain(sha);
-  await finish();
-}, 90_000);
+test('round 8: a room this device created keeps no pin in room.json, and a link naming another host than its verified one is refused, its pin never stored', async () => {
+  const service = coordinator(), roomId = crypto.randomUUID(), hostHome = join(folders().dir, 'host');
+  await initPerson(hostHome);
+  const host = personAgent(roomId, hostHome, service.origin);
+  const hostId = (await host.ensureIdentity()).id;
+  await host.command('create', { title: 'Made here', name: 'Alex', label: 'Desktop', ...(await host.encBinding()) });
+  const hostRun = runBridge(host, () => {}, { pause: () => Bun.sleep(20) }).catch(error => error);
+  await until(() => host.rosterHistory().length > 0);
+  expect(readJson(join(host.dir, 'room.json'))?.hostPin).toBeUndefined();
+  const pin = hostId.slice(0, 32), otherPin = (hostId[0] === 'f' ? '0' : 'f') + pin.slice(1);
+  const url = `${service.origin}/r/${roomId}`;
+  await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Alex', label: 'Desktop' }, noRunner, hostHome)).rejects.toThrow('names another host than the one this device holds the room under');
+  expect(readJson(join(host.dir, 'room.json'))?.hostPin).toBeUndefined();
+  expect(personAgent(roomId, hostHome, service.origin).hostPin).toBeUndefined();
+  await host.command('close', {});
+  await hostRun;
+}, 60_000);
 
 test('a paired app joins as the paired person, and only at the paired room service', async () => {
   const { home } = folders(), room = await hostedRoom();
@@ -339,6 +255,21 @@ test('the desktop app lists the same public addresses as the bridge', () => {
   expect(listed && [...listed.matchAll(/"([^"]+)"/g)].map(m => m[1])).toEqual([...PUBLIC_ROOM_SERVICES]);
 });
 
+test('the room services this computer already uses: the public ones, the paired one and its own setting, nothing a link names', async () => {
+  const { home } = folders();
+  await initPerson(home);
+  const none = () => { throw new Error('no setting'); };
+  expect(knownServices(home, none)).toEqual([...PUBLIC_ROOM_SERVICES]);
+  expect(knownServices(home, () => 'https://rooms.example:8443')).toEqual([...PUBLIC_ROOM_SERVICES, 'https://rooms.example:8443']);
+  // A setting that isn't exactly an origin adds nothing.
+  expect(knownServices(home, () => 'https://Rooms.Example/')).toEqual([...PUBLIC_ROOM_SERVICES]);
+  writeFileSync(join(home, 'pairing.json'), JSON.stringify({ origin: 'https://paired.example', device: 'b'.repeat(64), name: 'Robin Lee', at: 1 }));
+  expect(knownServices(home, none)).toEqual([...PUBLIC_ROOM_SERVICES, 'https://paired.example']);
+  // A public service already on the list isn't listed twice; status carries the list for the app.
+  expect(knownServices(home, () => PUBLIC_ROOM_SERVICES[0])).toEqual([...PUBLIC_ROOM_SERVICES, 'https://paired.example']);
+  expect(personStatus(home).services).toContain('https://paired.example');
+});
+
 test('companion asks to join as a device of an existing person and prints the code; their own link admits it at once', async () => {
   const { home } = folders(), room = await hostedRoom();
   await initPerson(home);
@@ -348,8 +279,16 @@ test('companion asks to join as a device of an existing person and prints the co
   expect(joined.state).toBe('waiting');
   expect(personRooms(home)[0]).toMatchObject({ kind: 'companion' });
   expect(personRooms(home)[0]).not.toHaveProperty('name');
-  // The host's own browser links it: this device becomes the host's.
-  await room.host.send('link', room.roomId, { code });
+  // The code was made on this device and is kept here; the room service has only its lookup and this key's proof.
+  const agent = personAgent(room.roomId, home);
+  expect(companionCode(agent)).toBe(code);
+  expect(JSON.stringify(await room.host.status(room.roomId))).not.toContain(code);
+  // The host's own browser links it by the code's lookup, and gets this device's key with a proof under the code.
+  const linked = await room.host.send('link', room.roomId, { code }) as { linked: { publicKey: string; codeProof: string } };
+  expect(linked.linked.publicKey).toBe(personIdentity(home)!.publicKey);
+  const ask = companionAsk(agent)!;
+  const keys = await deviceCodeKeys(code, { roomId: room.roomId, publicKey: linked.linked.publicKey, at: ask.at, salt: ask.salt });
+  expect(await verifyDeviceCodeProof(keys.proofKey, room.roomId, linked.linked.publicKey, linked.linked.codeProof)).toBe(true);
   const status = await personAgent(room.roomId, home).command('status', { session: crypto.randomUUID() });
   expect(status.memberId).toBe(status.ownerId);
   await expect(joinRoom({ url: `${room.origin}/agent/${room.roomId}`, kind: 'companion', label: 'x' }, noRunner, home)).rejects.toThrow('room link');
@@ -376,337 +315,6 @@ test('the CLI: person init, status, rooms, join and open, in a folder of the tes
     expect(existsSync(join(dir, 'cli-person', 'identity.json'))).toBe(true);
   } finally { delete process.env.MESHROOMS_PERSON_HOME; delete process.env.MESHROOMS_DAEMON_DIR; }
 });
-
-test('the real daemon runs the person\'s runner like an agent\'s, serves the local API, and lets a closed room go', async () => {
-  const { dir } = folders(), room = await hostedRoom();
-  const registry = join(dir, 'agent-homes.json'), home = join(dir, 'person'), daemon = join(dir, 'daemon');
-  await Bun.write(registry, '[]');
-  await initPerson(home);
-  await joinRoom({ url: room.url, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, home);
-  const env: Record<string, string | undefined> = { ...process.env, MESHROOMS_AGENT_REGISTRY: registry, MESHROOMS_AGENT_HOME: join(dir, 'agents'), MESHROOMS_LOCAL_PORT: '0' };
-  for (const key of ['MESHROOMS_DAEMON_DIR', 'MESHROOMS_PERSON_HOME']) delete env[key];
-  expect(personHome(env as Record<string, string>)).toBe(home);
-  expect(daemonDir(env as Record<string, string>)).toBe(daemon);
-  const cli = join(import.meta.dir, 'agent-cli.ts');
-  const child = spawn(process.execPath, [cli, 'daemon', 'run'], { env, stdio: 'ignore', detached: true, windowsHide: true });
-  child.unref();
-  const agent = personAgent(room.roomId, home);
-  cleanups.push(() => {
-    try { process.kill(child.pid!, 'SIGKILL'); } catch { /* Gone. */ }
-    const runner = Number(readFileSync(join(agent.dir, 'runner.pid'), 'utf8'));
-    if (runner) try { process.kill(runner, 'SIGKILL'); } catch { /* Gone. */ }
-  });
-  await until(() => runningDaemon(processRuns, daemon)?.pid === child.pid, 30_000);
-  // The daemon starts the room's runner (person-run), which polls while the request waits.
-  await until(() => roomState(agent).state === 'waiting', 60_000);
-  const runnerPid = Number(readFileSync(join(agent.dir, 'runner.pid'), 'utf8'));
-  expect(processRuns(runnerPid)).toBe(true);
-  expect(readFileSync(join(agent.dir, 'runner.log'), 'utf8')).toContain('waiting for admission');
-  await room.host.send('decide', room.roomId, { requestId: (await room.host.status(room.roomId)).requests![0].id, admit: true });
-  await until(() => roomState(agent).state === 'joined', 30_000);
-  const record = runningDaemon(processRuns, daemon)!;
-  expect(record.homes).toContain(home);
-
-  // The local API, served by the daemon: a browser link, and the room as the API shows it.
-  const api = await until(() => readLocalApi(daemon), 30_000);
-  expect(api.pid).toBe(child.pid!);
-  const link = await requestBrowserLink(daemon, processRuns);
-  expect(link.url).toStartWith(`http://127.0.0.1:${api.port}/#access=`);
-  const rooms = await (await fetch(`http://127.0.0.1:${api.port}/api/local/rooms`, { headers: { Authorization: `Bearer ${localControlToken(api.secret)}` } })).json() as { rooms: { roomId: string; state: string; title: string; connected: boolean }[] };
-  expect(rooms.rooms).toEqual([expect.objectContaining({ roomId: room.roomId, state: 'joined', title: 'Design review', connected: true })]);
-  // The commands the app runs, against this daemon: the daemon's identity, then the challenge, then a link.
-  process.env.MESHROOMS_DAEMON_DIR = daemon; process.env.MESHROOMS_PERSON_HOME = home;
-  try {
-    expect(await agentCli(['person', 'status'])).toMatchObject({ initialized: true, joined: 1, daemon: { pid: child.pid }, localApi: `http://127.0.0.1:${api.port}` });
-    expect((await agentCli(['person', 'open']) as { url: string }).url).toStartWith(`http://127.0.0.1:${api.port}/#access=`);
-    expect(await agentCli(['person', 'rooms'])).toEqual([expect.objectContaining({ roomId: room.roomId, state: 'joined', runner: runnerPid })]);
-    // A join link's room, once admitted, opens at that room; a room not on the person's list doesn't open.
-    expect((await agentCli(['person', 'open', '--room', room.roomId]) as { url: string }).url).toStartWith(`http://127.0.0.1:${api.port}/r/${room.roomId}#access=`);
-    await expect(agentCli(['person', 'open', '--room', crypto.randomUUID()])).rejects.toThrow('not in that room');
-    await expect(agentCli(['person', 'open', '--room', '../x'])).rejects.toThrow('not in that room');
-  } finally { delete process.env.MESHROOMS_DAEMON_DIR; delete process.env.MESHROOMS_PERSON_HOME; }
-  // person join is the app's, like pair: refused without the running daemon's control token on stdin; with it, a room
-  // already joined asks nothing again.
-  const joinCli = (input: string) => spawnSync(process.execPath, [cli, 'person', 'join', room.url, '--name', 'Robin'],
-    { env: { ...env, MESHROOMS_DAEMON_DIR: daemon, MESHROOMS_PERSON_HOME: home }, input, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
-  for (const proof of ['', 'not the token', localControlToken('y'.repeat(43))]) {
-    const refused = joinCli(`${proof}\n`);
-    expect(refused.status).not.toBe(0);
-    expect(refused.stderr + refused.stdout).toContain('Join rooms from the Meshrooms app');
-  }
-  const joinedAgain = joinCli(`${localControlToken(api.secret)}\n`);
-  expect(joinedAgain.status).toBe(0);
-  expect(JSON.parse(joinedAgain.stdout.trim().split('\n').at(-1)!)).toMatchObject({ roomId: room.roomId, state: 'joined' });
-
-  // Closed by its host: the runner stops by itself and the daemon lets the room go rather than restarting it.
-  await room.host.send('close', room.roomId);
-  await until(() => !processRuns(runnerPid), 30_000);
-  await until(() => runningDaemon(processRuns, daemon)?.rooms.find(r => r.roomId === room.roomId)?.state === 'closed', 30_000);
-  expect(readdirSync(agent.dir)).toContain('retired.json');
-}, 180_000);
-
-test('pair asks in every room with a proof of the browser\'s secret, and that secret links each one, host or not', async () => {
-  const { home } = folders(), service = coordinator();
-  const alex = await client(service.lobby, Date.now, service.origin), robin = await client(service.lobby, Date.now, service.origin);
-  const [hosted, own, elsewhere] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-  // Robin is a guest in Alex's room and hosts a room of their own.
-  await alex.send('create', hosted, { title: 'Hosted by Alex', name: 'Alex', label: 'Desktop' });
-  await robin.send('request', hosted, { name: 'Robin', label: 'Laptop', kind: 'person' });
-  await alex.send('decide', hosted, { requestId: (await alex.status(hosted)).requests![0].id, admit: true });
-  await robin.send('create', own, { title: 'Robin\'s room', name: 'Robin', label: 'Laptop' });
-  const secret = crypto.getRandomValues(new Uint8Array(32)), n = Buffer.from(secret).toString('base64url');
-  const robinId = (await robin.status(own)).deviceId, alexId = (await alex.status(hosted)).deviceId;
-  const pair = (extra: Record<string, unknown> = {}) => pairRooms({ origin: service.origin, rooms: `${hosted},${own},${elsewhere},${hosted}`, name: 'Robin', device: robinId, secret: n, ...extra }, noRunner, home);
-  for (const bad of [{ origin: 'http://rooms.example' }, { origin: `${service.origin}/r` }, { rooms: 'nope' }, { rooms: '' }, { secret: n.slice(1) }, { secret: undefined }, { name: '\u0007' },
-    { device: undefined }, { device: robinId.toUpperCase() }])
-    await expect(pair(bad)).rejects.toThrow('Give');
-  expect(existsSync(home)).toBe(false);
-  // The person is made when needed; a room that doesn't exist fails alone, and stays off the list.
-  const paired = await pair();
-  expect(paired.created).toBe(true);
-  expect(paired.rooms.map(r => [r.roomId, r.state])).toEqual([[hosted, 'waiting'], [own, 'waiting'], [elsewhere, 'failed']]);
-  expect(personRooms(home).map(r => r.roomId)).toEqual([hosted, own]);
-  expect(readdirSync(join(home, 'browser-agents')).sort()).toEqual([hosted, own].sort());
-  // Asking again changes nothing: the requests already wait under this proof (which the room service shows nobody).
-  const first = (await personAgent(hosted, home).command('status', { session: crypto.randomUUID() })).request;
-  expect(first.pairing).toBeUndefined();
-  expect(first.code).toBeUndefined();
-  await pair();
-  expect((await personAgent(hosted, home).command('status', { session: crypto.randomUUID() })).request.id).toBe(first.id);
-  // Robin's browser links both with the secret: admitted in both, as Robin, without Alex.
-  for (const room of [hosted, own]) expect(await robin.send('link', room, { pairing: n })).toEqual({ roomId: room, admitted: true });
-  for (const room of [hosted, own]) {
-    const status = await personAgent(room, home).command('status', { session: crypto.randomUUID() });
-    expect(status.memberId).toBe((await robin.status(room)).memberId);
-    // What the room's runner writes once it hears it was admitted (no runner runs in this test).
-    writeFileSync(join(personAgent(room, home).dir, 'members.json'), JSON.stringify({ memberId: status.memberId, ownerId: status.ownerId, title: status.title, members: [], devices: [] }));
-  }
-  // Pairing again later from the same browser: rooms already joined are only listed.
-  expect((await pair({ rooms: own })).rooms).toEqual([{ roomId: own, state: 'joined', title: 'Robin\'s room' }]);
-  // One person per app: another browser device, or another room service, is refused before anything is asked.
-  await expect(pair({ device: alexId, name: 'Alex' })).rejects.toThrow('This app is paired with Robin at');
-  await expect(pair({ origin: 'https://rooms.example' })).rejects.toThrow('Unpair it first in the app.');
-  expect(personStatus(home).pairedWith).toEqual({ name: 'Robin', origin: service.origin });
-  // Paired rooms never choose where the person's next room is made.
-  expect(defaultRoomService(home, {})).toBe('https://meshrooms.ai');
-  // The rooms' public titles, for the app's window.
-  expect(await roomTitles({ origin: service.origin, rooms: `${own},${elsewhere}` })).toEqual({ origin: service.origin, rooms: [{ roomId: own, title: 'Robin\'s room' }, { roomId: elsewhere, title: null }] });
-
-  // Unpair: this device leaves both rooms, and the whole person folder goes; then another browser may pair.
-  const stopped: string[] = [];
-  const result = await unpairPerson(async agent => { stopped.push(agent.roomId); return 'stopped'; }, home);
-  expect(result.unpaired).toBe(true);
-  expect(result.rooms).toEqual([{ roomId: hosted, title: 'Hosted by Alex', state: 'left' }, { roomId: own, title: 'Robin\'s room', state: 'left' }]);
-  expect(result.kept).toEqual([]);
-  expect(result.was).toEqual({ name: 'Robin', origin: service.origin });
-  expect(stopped.sort()).toEqual([hosted, own].sort());
-  expect(existsSync(home)).toBe(false);
-  expect((await robin.status(own)).devices!.map(d => d.id)).toEqual([robinId]);
-  expect((await alex.status(hosted)).devices!.length).toBe(2);
-  const again = await pair({ device: alexId, name: 'Alex', rooms: hosted });
-  expect(again.rooms[0]).toMatchObject({ roomId: hosted, state: 'waiting' });
-});
-
-test('a pairing leaves a sync key: the paired browser then adds a room with one link, and nothing else does', async () => {
-  const { home } = folders(), service = coordinator(), robin = await client(service.lobby, Date.now, service.origin);
-  const [first, later, other, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-  await robin.send('create', first, { title: 'First', name: 'Robin', label: 'Browser' });
-  const device = (await robin.status(first)).deviceId, n = encodeSecret(crypto.getRandomValues(new Uint8Array(32)));
-  const key = crypto.getRandomValues(new Uint8Array(32)), syncKey = encodeSecret(key);
-  const keys = () => JSON.parse(readFileSync(join(home, 'pairing.json'), 'utf8')).sync;
-  // A v=2 pairing link carries no sync key: adding needs a pairing again.
-  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n }, noRunner, home);
-  expect(keys()).toBeUndefined();
-  const fields = async (room: string, at = String(Date.now()), k = key, origin = service.origin) =>
-    ({ origin, room, device, at, mac: await addMac(k, origin, room, device, at) });
-  await expect(addRoom(await fields(later), noRunner, home)).rejects.toThrow('Pair this computer with your browser again');
-  await expect(pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey: syncKey.slice(1) }, noRunner, home)).rejects.toThrow('Give the sync key');
-  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey }, noRunner, home);
-  expect(keys()).toEqual([syncKey]);
-  expect(await robin.send('link', first, { pairing: n })).toEqual({ roomId: first, admitted: true });
-  // What the room's runner writes once it hears it was admitted (no runner runs in this test): the claim holds.
-  const admitted = await personAgent(first, home).command('status', { session: crypto.randomUUID() });
-  writeFileSync(join(personAgent(first, home).dir, 'members.json'), JSON.stringify({ memberId: admitted.memberId, ownerId: admitted.ownerId, title: admitted.title, members: [], devices: [] }));
-
-  // Robin makes a room later: one link from Robin's browser adds it, and Robin's browser links it with the room secret.
-  await robin.send('create', later, { title: 'Later', name: 'Robin', label: 'Browser' });
-  const link = await fields(later);
-  // Refused before anything is asked: another key, an edited room, another device, another service, an old or future time.
-  const stranger = crypto.getRandomValues(new Uint8Array(32));
-  await expect(addRoom(await fields(later, link.at, stranger), noRunner, home)).rejects.toThrow('not made by the browser this app is paired with');
-  await expect(addRoom({ ...link, room: other }, noRunner, home)).rejects.toThrow('not made by the browser this app is paired with');
-  await expect(addRoom({ ...link, device: 'c'.repeat(64) }, noRunner, home)).rejects.toThrow('only that browser adds rooms');
-  await expect(addRoom({ ...link, origin: 'https://rooms.example' }, noRunner, home)).rejects.toThrow('only that browser adds rooms');
-  await expect(addRoom(await fields(later, String(Date.now() - 11 * 60_000)), noRunner, home)).rejects.toThrow('expired');
-  await expect(addRoom(await fields(later, String(Date.now() + 5 * 60_000)), noRunner, home)).rejects.toThrow('expired');
-  await expect(addRoom({ ...link, at: '0' + link.at }, noRunner, home)).rejects.toThrow('Give the time');
-  await expect(addRoom({ ...link, mac: link.mac.toUpperCase() }, noRunner, home)).rejects.toThrow('no valid proof');
-  expect(personRooms(home).map(r => r.roomId)).toEqual([first]);
-
-  expect(await addRoom(link, noRunner, home)).toEqual({ roomId: later, state: 'waiting', title: 'Later' });
-  expect(personRooms(home).map(r => r.roomId)).toEqual([first, later]);
-  expect(keys()).toEqual([syncKey]);
-  // The pairing's own secret links nothing here: only the secret of this add does.
-  await expect(robin.send('link', later, { pairing: n })).rejects.toThrow('has not asked');
-  const secret = encodeSecret(await roomSecret(key, later, link.at));
-  expect(await robin.send('link', later, { pairing: secret })).toEqual({ roomId: later, admitted: true });
-  const status = await personAgent(later, home).command('status', { session: crypto.randomUUID() });
-  expect(status.memberId).toBe((await robin.status(later)).memberId);
-  expect((await robin.status(later)).devices!.find(d => d.id === status.deviceId)?.label).toBe('Meshrooms app');
-
-  // Pairing again where the app is in every room already asks nothing, so it keeps no key (the browser keeps none
-  // either): five such pairings leave the browser's key in place.
-  for (let i = 0; i < 5; i++)
-    await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: n, syncKey: encodeSecret(crypto.getRandomValues(new Uint8Array(32))) }, noRunner, home);
-  expect(keys()).toEqual([syncKey]);
-  // A pairing that asks somewhere puts its key in front; the older one still adds rooms.
-  await robin.send('create', other, { title: 'Other', name: 'Robin', label: 'Browser' });
-  const key2 = encodeSecret(crypto.getRandomValues(new Uint8Array(32)));
-  await pairRooms({ origin: service.origin, rooms: `${first},${other}`, name: 'Robin', device, secret: n, syncKey: key2 }, noRunner, home);
-  expect(keys()).toEqual([key2, syncKey]);
-  await robin.send('create', third, { title: 'Third', name: 'Robin', label: 'Browser' });
-  expect(await addRoom(await fields(third), noRunner, home)).toMatchObject({ roomId: third, state: 'waiting' });
-});
-
-test('an add while the claim has lapsed keeps that browser\'s sync keys, and another browser gets none of them', async () => {
-  const { home } = folders(), service = coordinator(), robin = await client(service.lobby, Date.now, service.origin);
-  const [first, later] = [crypto.randomUUID(), crypto.randomUUID()];
-  for (const room of [first, later]) await robin.send('create', room, { title: room, name: 'Robin', label: 'Browser' });
-  const device = (await robin.status(first)).deviceId, key = crypto.getRandomValues(new Uint8Array(32)), syncKey = encodeSecret(key);
-  const keys = () => JSON.parse(readFileSync(join(home, 'pairing.json'), 'utf8')).sync;
-  await pairRooms({ origin: service.origin, rooms: first, name: 'Robin', device, secret: encodeSecret(crypto.getRandomValues(new Uint8Array(32))), syncKey }, noRunner, home);
-  // No room ever confirmed this app (no runner here records a request or an admission), so the claim lapses on the
-  // next pairing or add; the same browser's keys survive it.
-  const at = String(Date.now());
-  // An add that fails (a room that doesn't exist) leaves the record and its keys as they were.
-  const gone = crypto.randomUUID();
-  expect(await addRoom({ origin: service.origin, room: gone, device, at, mac: await addMac(key, service.origin, gone, device, at) }, noRunner, home))
-    .toMatchObject({ roomId: gone, state: 'failed' });
-  expect(keys()).toEqual([syncKey]);
-  expect(await addRoom({ origin: service.origin, room: later, device, at, mac: await addMac(key, service.origin, later, device, at) }, noRunner, home))
-    .toMatchObject({ roomId: later, state: 'waiting' });
-  expect(keys()).toEqual([syncKey]);
-  const alex = await client(service.lobby, Date.now, service.origin), own = crypto.randomUUID();
-  await alex.send('create', own, { title: 'Alex own', name: 'Alex', label: 'Browser' });
-  await pairRooms({ origin: service.origin, rooms: own, name: 'Alex', device: (await alex.status(own)).deviceId, secret: encodeSecret(crypto.getRandomValues(new Uint8Array(32))) }, noRunner, home);
-  expect(keys()).toBeUndefined();
-});
-
-test('cancelling pairing withdraws pending requests, keeps admitted rooms and the key, and can be retried', async () => {
-  const { home } = folders(), service = coordinator(), browser = await client(service.lobby, Date.now, service.origin);
-  const admitted = crypto.randomUUID(), pending = crypto.randomUUID(), untouched = crypto.randomUUID();
-  for (const room of [admitted, pending, untouched]) await browser.send('create', room, { title: room, name: 'Robin', label: 'Browser' });
-  const device = (await browser.status(admitted)).deviceId, secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-  const input = { origin: service.origin, rooms: `${admitted},${pending}`, device };
-  const pair = () => pairRooms({ ...input, rooms: `${admitted},${pending},${untouched}`, name: 'Robin', secret }, noRunner, home);
-  await pair();
-  await browser.send('link', admitted, { pairing: secret });
-  const identity = readFileSync(join(home, 'identity.json'), 'utf8'), stopped: string[] = [];
-  await expect(cancelPairing({ ...input, device: 'b'.repeat(64) }, async () => 'none', home)).rejects.toThrow('not the browser pairing');
-  const incomplete = await cancelPairing(input, async () => 'alive', home);
-  expect(incomplete.cancelled).toBe(false);
-  expect(personRooms(home)).toHaveLength(3);
-  expect((await browser.status(pending)).requests).toHaveLength(0);
-  const result = await cancelPairing(input, async agent => { stopped.push(agent.roomId); return 'stopped'; }, home);
-  expect(result.cancelled).toBe(true);
-  expect(result.rooms.map(r => [r.roomId, r.state])).toEqual([[admitted, 'joined'], [pending, 'cancelled']]);
-  expect(stopped).toEqual([pending]);
-  expect(personRooms(home).map(r => r.roomId)).toEqual([admitted, untouched]);
-  expect((await browser.status(untouched)).requests).toHaveLength(1);
-  expect(readFileSync(join(home, 'identity.json'), 'utf8')).toBe(identity);
-  expect((await browser.status(admitted)).devices).toHaveLength(2);
-  await pair();
-  expect((await browser.status(pending)).requests).toHaveLength(1);
-});
-
-test('only the app\'s proof (the running daemon\'s control token) opens pair and unpair', async () => {
-  const { dir } = folders(), daemon = join(dir, 'daemon-for-proof'), secret = 'x'.repeat(43);
-  const lines = (...given: string[]) => async () => given;
-  await expect(appOnly(lines(localControlToken(secret)), daemon)).rejects.toThrow('from the Meshrooms app');
-  mkdirSync(daemon, { recursive: true });
-  writeFileSync(join(daemon, 'local-api.json'), JSON.stringify({ url: 'http://127.0.0.1:1', port: 1, pid: process.pid, startedAt: 1, secret }));
-  // The right token, then the rest of stdin (a pairing's secret) passes through.
-  expect(await appOnly(lines(localControlToken(secret), 'the secret'), daemon)).toEqual(['the secret']);
-  for (const wrong of ['', 'not the token', localControlToken('y'.repeat(43)), `${localControlToken(secret)}x`])
-    await expect(appOnly(lines(wrong, 'the secret'), daemon)).rejects.toThrow('from the Meshrooms app');
-  // A daemon that is no longer running proves nothing.
-  writeFileSync(join(daemon, 'local-api.json'), JSON.stringify({ url: 'http://127.0.0.1:1', port: 1, pid: 2 ** 31 - 2, startedAt: 1, secret }));
-  await expect(appOnly(lines(localControlToken(secret)), daemon)).rejects.toThrow('from the Meshrooms app');
-});
-
-test('a room whose only host device this is: unpair names it first, and deletes nothing unless told to go on anyway', async () => {
-  const { home } = folders(), room = await hostedRoom();
-  const robin = await client(room.lobby, Date.now, room.origin);
-  await robin.send('request', room.roomId, { name: 'Robin', label: 'Laptop', kind: 'person' });
-  await room.host.send('decide', room.roomId, { requestId: (await room.host.status(room.roomId)).requests![0].id, admit: true });
-  const made = await createRoom({ origin: room.origin, title: 'Mine', name: 'Robin' }, noRunner, home);
-  // A companion request in Alex's room: left by cancelling it.
-  await initPerson(home);
-  await joinRoom({ url: room.url, kind: 'companion', label: 'Meshrooms app' }, noRunner, home);
-  const stop = async () => 'stopped' as const;
-  // The window's question first: which rooms would lose their host. Reads only.
-  expect(await unpairCheck(home)).toMatchObject({ rooms: 2, soleHost: [{ roomId: made.roomId, title: 'Mine' }], unreachable: [] });
-  // Without --anyway: nothing deleted, and the room is named. (Alex's room was left meanwhile, its request cancelled,
-  // which the retry below finds already done.)
-  const refused = await unpairPerson(stop, home);
-  expect(refused.unpaired).toBe(false);
-  expect(refused.failed).toEqual([expect.objectContaining({ roomId: made.roomId, title: 'Mine', state: 'failed' })]);
-  expect(existsSync(join(home, 'identity.json'))).toBe(true);
-  expect(personRooms(home)).toHaveLength(2);
-  // Anyway: the room keeps this device and loses its host, and says so; the rest goes.
-  const anyway = await unpairPerson(stop, home, { anyway: true });
-  expect(anyway.unpaired).toBe(true);
-  expect(anyway.kept).toEqual([{ roomId: made.roomId, title: 'Mine' }]);
-  expect(anyway.rooms.find(r => r.roomId === room.roomId)?.state).toBe('left');
-  expect(existsSync(home)).toBe(false);
-});
-
-test('unpair deletes nothing while a room can\'t be reached, or a room\'s runner still runs', async () => {
-  const { home } = folders(), room = await hostedRoom();
-  await initPerson(home);
-  await joinRoom({ url: room.url, kind: 'companion', label: 'Meshrooms app' }, noRunner, home);
-  // Still running: nothing deleted, and the room is named.
-  const busy = await unpairPerson(async () => 'alive', home);
-  expect(busy.unpaired).toBe(false);
-  expect(busy.failed).toEqual([expect.objectContaining({ roomId: room.roomId, error: 'Its background process is still running.' })]);
-  expect(existsSync(join(home, 'identity.json'))).toBe(true);
-  // A second room on a service that doesn't answer: a network failure, so nothing is deleted; try again later.
-  const down = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('down', { status: 503 }) });
-  const unreachable = `http://127.0.0.1:${down.port}/r/${crypto.randomUUID()}`;
-  down.stop(true);
-  recordPersonRoom({ roomId: unreachable.split('/r/')[1], origin: new URL(unreachable).origin, kind: 'companion', joinedAt: Date.now() }, home);
-  const check = await unpairCheck(home);
-  expect(check.unreachable).toEqual([expect.objectContaining({ roomId: unreachable.split('/r/')[1] })]);
-  const failed = await unpairPerson(async () => 'stopped', home);
-  expect(failed.unpaired).toBe(false);
-  expect(failed.failed.map(r => r.roomId)).toEqual([unreachable.split('/r/')[1]]);
-  expect(existsSync(join(home, 'identity.json'))).toBe(true);
-});
-
-test('a pairing claims the app only once a room took its request, and a claim nobody confirmed lapses', async () => {
-  const { home } = folders(), service = coordinator();
-  const robin = await client(service.lobby, Date.now, service.origin), sam = await client(service.lobby, Date.now, service.origin);
-  const own = crypto.randomUUID();
-  await robin.send('create', own, { title: 'Robin\'s room', name: 'Robin', label: 'Laptop' });
-  const [robinId, samId] = [(await robin.status(own)).deviceId, await deviceIdOf(sam)];
-  const n = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-  const pair = (device: string, rooms: string, name: string) => pairRooms({ origin: service.origin, rooms, name, device, secret: n }, noRunner, home);
-  // Every room failed (it doesn't exist): no claim.
-  const nothing = await pair(robinId, crypto.randomUUID(), 'Robin');
-  expect(nothing.rooms.map(r => r.state)).toEqual(['failed']);
-  expect(existsSync(join(home, 'pairing.json'))).toBe(false);
-  // A room took the request: Robin claims the app, and Sam is refused while the request waits.
-  await pair(robinId, own, 'Robin');
-  expect(existsSync(join(home, 'pairing.json'))).toBe(true);
-  const agent = personAgent(own, home);
-  writeFileSync(join(agent.dir, 'admission.json'), JSON.stringify({ state: 'pending', kind: 'companion', expiresAt: Date.now() + 600_000, at: Date.now() }));
-  await expect(pair(samId, own, 'Sam')).rejects.toThrow('This app is paired with Robin');
-  // Robin never confirmed, and the request expired: the claim lapsed, and Sam may pair.
-  writeFileSync(join(agent.dir, 'admission.json'), JSON.stringify({ state: 'expired', kind: 'companion', expiresAt: Date.now() - 1, at: Date.now() }));
-  await pair(samId, own, 'Sam');
-  expect(personStatus(home).pairedWith).toEqual({ name: 'Sam', origin: service.origin });
-});
-
 
 test('create makes a room hosted by the person device, with the invite code the service asks for', async () => {
   const { home } = folders();
@@ -828,45 +436,14 @@ test('out-of-range timestamps, sync envelope caps, retracted reactions, file-wan
   await expect(queueDecision(agent, { action: 'open', question: 'Plan?', mode: 'plan-review', multiSelect: true })).rejects.toMatchObject({ status: 400 });
 });
 
-test('on live channels: drops out-of-range message time, oversized sync envelopes, retracted reactions, spoofed live ops, and trims outbox text', async () => {
-  const { sam, peers: [robin, wren], held, finish } = await runnerAndPeers(['Robin', 'Wren'], 50);
-  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-  const ref = await attachmentRef(bytes, 'pic.png');
-  sam.files.add(bytes);
-  // whitespace-only outbox text with attachment must fall back to attachmentText (trimmed), not whitespace.
-  const outId = crypto.randomUUID();
-  writeFileSync(join(sam.dir, 'outbox', `${Date.now()}-${outId}.json`), JSON.stringify({ id: outId, text: '   ', attachments: [ref] }));
-  await until(() => held(outId));
-  expect(held(outId)!.packet.body.text).toBe('Attached pic.png');
-
-  // signed messages with at > MAX_TIME or at < 0 are rejected (neither stored nor confirmed).
-  const badAtId = crypto.randomUUID(), negAtId = crypto.randomUUID();
-  robin!.send(await robin!.sign({ kind: 'message', roomId: sam.roomId, id: badAtId, deviceId: robin!.id, memberId: robin!.memberId, text: 'future', at: 9_007_199_254_740_991 }));
-  robin!.send(await robin!.sign({ kind: 'message', roomId: sam.roomId, id: negAtId, deviceId: robin!.id, memberId: robin!.memberId, text: 'negative', at: -1 }));
-
-  // Retract a message, then send a genuinely signed reaction targeting the retracted stub.
-  const retractMsg = await robin!.say('soon retracted');
-  robin!.send(retractMsg);
-  await until(() => held(retractMsg.body.id));
-  robin!.send(await robin!.retract(retractMsg.body.id));
-  await until(() => held(retractMsg.body.id)?.retracted);
-  robin!.send(await robin!.sign({ kind: 'reaction', roomId: sam.roomId, id: crypto.randomUUID(), deviceId: robin!.id, memberId: robin!.memberId, messageId: retractMsg.body.id, emoji: '👍', revision: 1, at: Date.now() }));
-
-  // live single-op task signed by Wren cannot be sent directly over Robin's channel (deviceId !== sender).
-  const taskId = crypto.randomUUID(), taskOpId = crypto.randomUUID();
-  const wrenTask = await wren!.sign({ kind: 'task', roomId: sam.roomId, id: taskOpId, taskId, deviceId: wren!.id, memberId: wren!.memberId, at: Date.now(), revision: 1, title: 'Spoofed live', notes: '', status: 'todo', assigneeId: null });
-  robin!.send(wrenTask);
-
-  // oversized sync envelope (> 500 ops) is rejected cleanly even when it carries a valid op.
-  const hugeEnvelope = { kind: 'board', roomId: sam.roomId, ops: [wrenTask, ...Array.from({ length: 500 }, () => ({}))] };
-  robin!.send(hugeEnvelope);
-
-  const goodMsg = await robin!.say('valid marker');
-  robin!.send(goodMsg);
-  await until(() => held(goodMsg.body.id));
-  expect(sam.reactionOps()).toEqual([]);
-  expect(sam.taskOps()).toEqual([]);
-  expect(held(badAtId)).toBeUndefined();
-  expect(held(negAtId)).toBeUndefined();
-  await finish();
-}, 90_000);
+// Round 7: unpairing takes a room as left only on the room service's own answer for a closed or missing room.
+test('unpair: a room is gone only on 410 room-closed or 404 room-not-found, never on any 404 or 410', () => {
+  const answer = (status: number, code?: string) => Object.assign(new Error('x'), { status, ...(code ? { code } : {}) });
+  expect(roomGone(answer(410, 'room-closed'))).toBe(true);
+  expect(roomGone(answer(404, 'room-not-found'))).toBe(true);
+  expect(roomGone(answer(410))).toBe(false);
+  expect(roomGone(answer(404))).toBe(false);
+  expect(roomGone(answer(404, 'room-closed'))).toBe(false);
+  expect(roomGone(answer(410, 'room-not-found'))).toBe(false);
+  expect(roomGone(answer(503, 'room-closed'))).toBe(false);
+});

@@ -1,11 +1,14 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
-import type { Participant } from '@domain/room';
+import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import type { MessageRowView, ThreadSurface } from '../../../data-plane/protocol.model';
 import { RoomStore } from '../../../state/room/room-store';
 import { ThreadStore } from '../../../state/room/thread-store';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
-import { Button } from '../../../ui/button/button';
-import { Icon } from '../../../ui/icon/icon';
+import { Copy } from '../../../platform/i18n/copy';
+import { ComposerCore } from '../../../ui/composer-core/composer-core';
+import type {
+  MentionOptionLabels,
+  MentionParticipant,
+} from '../../../ui/mention-autocomplete/mention-autocomplete.model';
 import { Markdown } from '../../../ui/markdown/markdown';
 import { Notice } from '../../../ui/notice/notice';
 import {
@@ -25,7 +28,7 @@ interface ThreadMessageItem {
 
 @Component({
   selector: 'mr-work-thread',
-  imports: [Avatar, Button, Icon, Markdown, Notice, SegmentedToggle, TimeAgo],
+  imports: [Avatar, ComposerCore, Markdown, Notice, SegmentedToggle, TimeAgo],
   templateUrl: './work-thread.html',
   styleUrl: './work-thread.css',
 })
@@ -36,10 +39,14 @@ export class WorkThread {
   private readonly threadStore = inject(ThreadStore, { optional: true });
 
   protected readonly t = this.paneCopy.text;
+  protected readonly roomText = inject(Copy).select('room');
   protected readonly headingId = this.ids.next('mr-work-thread-heading');
-  protected readonly inputId = this.ids.next('mr-work-thread-input');
 
   readonly threadId = input.required<string>();
+  /** The message a message thread hangs from, as the panel shows it; null when the panel can't show it. */
+  readonly anchor = input<Pick<MessageRowView, 'id' | 'memberId' | 'retracted'> | null>(null);
+  /** Whom a task thread's work is for. */
+  readonly assigneeId = input<string | undefined>(undefined);
   readonly disabled = input<boolean>(false);
   readonly avatarUrls = input<Readonly<Record<string, string>>>({});
 
@@ -50,9 +57,52 @@ export class WorkThread {
 
   protected readonly viewerId = computed(() => this.roomStore?.memberId());
 
-  protected readonly participants = computed<readonly Pick<Participant, 'id' | 'name' | 'role'>[]>(() =>
-    (this.roomStore?.members() ?? []).map(m => ({ id: m.id, name: m.name, role: m.role ?? 'human' }))
+  /** The room's people and agents, as the room's own composer offers them after an @. */
+  protected readonly participants = computed<readonly MentionParticipant[]>(() =>
+    (this.roomStore?.members() ?? []).map(m => ({
+      id: m.id,
+      name: m.name,
+      role: m.role ?? 'human',
+      ...(m.operatorId ? { operatorId: m.operatorId } : {}),
+    }))
   );
+
+  protected readonly mentionLabels = computed<MentionOptionLabels>(() => {
+    const c = this.roomText().composer;
+    return {
+      agent: c.mentionAgent,
+      human: c.mentionHuman,
+      yours: c.mentionYours,
+      allAgentsTemplate: c.mentionAllAgents,
+    };
+  });
+
+  /**
+   * What a message written here answers: the thread's latest message from someone else, or the message the thread hangs
+   * from while it is there and not the writer's own. A reply is what wakes an agent, so whoever spoke last in the thread
+   * hears the answer without an @.
+   */
+  protected readonly replyTo = computed<string | undefined>(() => {
+    const viewer = this.viewerId();
+    const list = this.threadStore?.messagesFor(this.threadId()) ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const row = list[i];
+      if (!row.retracted && row.memberId !== viewer) return row.id;
+    }
+    const anchor = this.anchor();
+    return anchor && !anchor.retracted && anchor.memberId !== viewer ? anchor.id : undefined;
+  });
+
+  /**
+   * A task thread where nothing answers anyone yet starts its message with an @ for the task's assignee, as the room's
+   * composer writes one, so the message reaches them and the writer sees whom it addresses (and can take the @ out).
+   */
+  protected readonly opening = computed(() => {
+    const id = this.assigneeId();
+    if (!id || id === this.viewerId() || this.replyTo()) return '';
+    const name = this.roomStore?.members().find(m => m.id === id)?.name;
+    return name ? `@${name} ` : '';
+  });
 
   protected readonly messages = computed<readonly ThreadMessageItem[]>(() => {
     const list = this.threadStore?.messagesFor(this.threadId()) ?? [];
@@ -64,12 +114,7 @@ export class WorkThread {
       const avatarUrl = Object.prototype.hasOwnProperty.call(urls, row.memberId)
         ? urls[row.memberId]
         : null;
-      const surfaceBadge =
-        row.surface === 'needs-human'
-          ? 'needs-human'
-          : row.surface === 'outcome'
-            ? 'outcome'
-            : null;
+      const surfaceBadge = row.surface === 'needs-human' || row.surface === 'outcome' ? row.surface : null;
       return {
         row,
         authorName,
@@ -99,30 +144,45 @@ export class WorkThread {
     () => !this.disabled() && !this.sending() && this.draft().trim().length > 0 && Boolean(this.threadStore)
   );
 
-  protected onDraftInput(event: Event): void {
-    const target = event.target as HTMLTextAreaElement;
-    this.draft.set(target.value);
+  protected onDraftChange(value: string): void {
+    this.draft.set(value);
     if (this.sendError()) this.sendError.set(null);
   }
 
-  protected onKeyDown(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      void this.submit();
-    }
+  constructor() {
+    // The @ goes into an empty box. Left untouched, it follows the task to a new assignee, and comes out once a reply
+    // answers someone instead.
+    let shown = '';
+    effect(() => {
+      const opening = this.opening();
+      untracked(() => {
+        const draft = this.draft();
+        if ((shown && draft === shown) || (opening && !draft.trim())) this.draft.set(opening);
+        shown = opening;
+      });
+    });
   }
 
-  protected async submit(event?: Event): Promise<void> {
-    event?.preventDefault();
-    const text = this.draft().trim();
+  /**
+   * The box empties as the message goes, as the room's composer does, so what is typed while it sends stays; a message
+   * that fails comes back ahead of it.
+   */
+  protected async submit(): Promise<void> {
+    const sendingText = this.draft();
+    const text = sendingText.trim();
     if (!text || this.disabled() || this.sending() || !this.threadStore) return;
+    const replyTo = this.replyTo();
+    const opening = this.opening();
     this.sending.set(true);
     this.sendError.set(null);
+    this.draft.set(opening);
     try {
-      await this.threadStore.sendToThread(this.threadId(), text, this.surface());
-      this.draft.set('');
+      await this.threadStore.sendToThread(this.threadId(), text, this.surface(), replyTo ? { replyTo } : undefined);
       this.surface.set('thread');
     } catch (error) {
+      this.draft.update(current =>
+        current === opening || !current.trim() ? sendingText : `${sendingText}\n${current}`
+      );
       this.sendError.set(this.paneCopy.errorMessage(error, this.t().thisWork.threadSendFailed));
     } finally {
       this.sending.set(false);

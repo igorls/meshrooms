@@ -148,11 +148,15 @@
           "options": {
             "tsConfig": "tsconfig.spec.json",
             "runnerConfig": "vitest-base.config.mts",
+            "setupFiles": [
+              "src/test-setup.ts"
+            ],
             "include": [
               "src/**/*.spec.ts"
             ],
             "exclude": [
-              "src/**/*.browser.spec.ts"
+              "src/**/*.browser.spec.ts",
+              "src/**/*.perf.spec.ts"
             ]
           }
         },
@@ -166,6 +170,16 @@
             ],
             "include": [
               "src/**/*.browser.spec.ts"
+            ]
+          }
+        },
+        "test-perf": {
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "tsConfig": "tsconfig.spec.json",
+            "runnerConfig": "vitest-perf.config.mts",
+            "include": [
+              "src/**/*.perf.spec.ts"
             ]
           }
         }

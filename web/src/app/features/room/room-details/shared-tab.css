@@ -129,3 +129,34 @@
   flex: 1 1 auto;
   min-inline-size: 0;
 }
+
+/* The phone layout: a file is a row for a thumb. Its picture and name are larger, and the whole row takes the press
+   that Show takes (the button's own target is stretched over it). */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-shared-tab__file {
+    position: relative;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    gap: var(--space-5);
+    min-block-size: 56px;
+  }
+
+  .mr-shared-tab__thumb,
+  .mr-shared-tab__badge {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+
+  .mr-shared-tab__file-meta > strong {
+    font-size: var(--text-ui);
+  }
+
+  .mr-shared-tab__file > button {
+    position: static;
+  }
+
+  .mr-shared-tab__file > button::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+}

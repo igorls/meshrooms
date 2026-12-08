@@ -7,6 +7,10 @@ lives inside individual agent sessions. It follows the one-owner rule of the mac
 daemon itself. It drives the bridge's own CLI (`meshrooms daemon start|stop|status|uninstall`, `meshrooms bindings
 --json`), exactly as an operator would, and the daemon's lock stays the backstop against a second copy.
 
+## Adding an agent to a self-hosted room
+
+With bridge `0.2.0-beta.22`, the desktop app checks the room’s host-signed device list before creating an agent invitation. The server administrator must enable the encrypted relay with `MESHROOMS_RELAY_ENABLED=1`, configure a stable `MESHROOMS_RELAY_SECRET` of at least 32 characters, and restart the room service. Open the room on the host and desktop devices, then add the agent. [Relay configuration](browser-deployment.md#e2e-relay-opt-in-off-by-default)
+
 ## Lifecycle
 
 - **With the app:** the app owns start at login through the OS login item (Windows: the per-user Run key value
@@ -54,13 +58,37 @@ daemon itself. It drives the bridge's own CLI (`meshrooms daemon start|stop|stat
 
 ## Room notifications and links
 
-Room details on the local page includes **Desktop notifications**: Mentions and replies (the default), All messages,
-or Off. It applies to that room on this computer, persists across restarts, and is available to hosts and guests.
-Off silences message notifications; join requests, agent issues and approvals still notify. The control confirms a
-successful save and keeps the previous selection when a save fails. These preferences are absent from hosted pages.
+The app posts native notifications for what waits on the person: mentions and replies, threads that need a person,
+decisions and tasks, people at a room's door, their agents' requests and trouble, approvals. What is told, how, and the
+rules both the app and the browser follow are in [flows/notifications.md](flows/notifications.md).
+
+**Settings › Notifications** on the local page holds the settings for this computer: a master switch, a pause, a switch
+per kind (approvals and security notices are always on), each room's message level, the sound, whether message text
+is shown, the tray's count, and quiet hours. Room details keeps the open room's level too: Mentions and replies (the
+default), All messages, or Off; join requests, agent issues and approvals notify whatever the level. A change shows at
+once and is saved behind it; a save that fails puts the last saved value back. The hosted site has the same page for
+the browser's own notifications.
+
+The tray's icon carries a dot while something waits (the count beside it on macOS, and in the tooltip everywhere), and
+its menu has **Pause notifications** (for an hour, until tomorrow, resume).
 
 Deep links are parsed and passed to one worker through a bounded queue before their windows open. In particular,
 creating the pairing window inside Tauri's macOS URL event callback would deadlock its plugin-store lock.
+
+Any web page can fire a `meshrooms://` link, so a link only ever asks. Remote control is off until the person turns it
+on in the Remote control window: while it is off, a remote control link (`meshrooms://control`) opens no window and
+makes no code, only a notice, and nothing a link does turns it on ([flows/remote-control.md](flows/remote-control.md)).
+Pair links (`meshrooms://pair`) and remote control links open their window only for a room service this computer
+already uses: the public services, the service this app is paired with, or this
+computer's own room service setting (`person status` lists them as `services`). The origin must match exactly
+(scheme, host and port); loopback services are accepted only by development builds. Anything else is refused before
+a window opens, with a notice. A link raises at most one such window every 10 seconds, and never replaces a window
+that is waiting: it gets a notice instead. In the pairing, control and join windows the confirming buttons (Next,
+Pair these rooms, Let this browser in, Join) stay disabled for 1.5 seconds after their step shows and again after the
+window comes back into focus, so a click meant for something else can't press them; the app also refuses an earlier
+Next or Pair in pairing and control. `meshrooms://open` links can't open the Remote control window: it opens from the
+tray and the status window only. Its switch is the only way to turn remote control on, and its command is granted to
+that window alone; the status window's Remote control button says whether it is on.
 
 After successful pairing, **Open Meshrooms** opens one of the rooms that joined. The local `/rooms` page lists
 existing rooms first and keeps room creation collapsed until requested. An invite code applies only to creating a
@@ -115,6 +143,8 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librs
 `node scripts/desktop-home-smoke.mjs` checks the bundled status page against a deterministic IPC fixture, including
 unknown/stopped/running states, progress, action routing, approval counts, login state, retained focus, inert error text,
 light/dark appearance and narrow-window recovery. Rust tests cover the native caller and capability boundaries.
+`node scripts/desktop-control-smoke.mjs` checks the enrolment and pairing windows the same way: the address first, the
+app's own code, no trust offered at enrolment, and confirming buttons that wait after their step shows and after focus.
 
 Browser message drafts (text and reply target) stay in the current tab's session storage, scoped to the device and
 room. Room navigation and reload restore them; sending clears them. They are never sent as preferences or room events.
@@ -157,8 +187,9 @@ default `HEAD`), signs, notarizes and staples the app and the DMG, and writes th
 
 ## Not yet done
 
-Windows code signing, bridge upgrades beyond installing a new version directory, and clickable desktop notifications on
-macOS and Linux.
+Windows code signing, and bridge upgrades beyond installing a new version directory. For notifications: replacing and
+removing them on macOS, and a request inbox on the local page (see [flows/notifications.md](flows/notifications.md),
+"Not covered").
 
 ### Browser connection recovery
 

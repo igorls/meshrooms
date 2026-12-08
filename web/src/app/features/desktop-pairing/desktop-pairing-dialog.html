@@ -47,7 +47,7 @@
         <h3 class="mr-desktop-app__step-heading">{{ d.pairHeading }}</h3>
         @if (rooms.recent().length > 0) {
           <p class="mr-desktop-app__hint mr-muted">{{ d.pairHint }}</p>
-          <mr-desktop-pairing [rooms]="rooms.recent()" [name]="rooms.name()" [device]="rooms.deviceId()" />
+          <mr-desktop-pairing [rooms]="rooms.recent()" [name]="rooms.name()" [device]="rooms.deviceId()" [openRoom]="openRoom" />
         } @else {
           <p class="mr-desktop-app__hint mr-muted">{{ d.noRooms }}</p>
         }

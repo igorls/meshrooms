@@ -36,7 +36,7 @@ test.describe('Agent strip, zoom switch & short landscape compaction @F8 @F11 @m
       if (await showFull.isVisible()) await showFull.click();
       await expect(card).toContainText('#');
       const text = (await card.textContent()) ?? '';
-      const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(text);
+      const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(text);
       expect(linkMatch).toBeTruthy();
 
       const scripted = agents.create();
@@ -87,7 +87,7 @@ test.describe('Agent strip, zoom switch & short landscape compaction @F8 @F11 @m
       const showFull = page.locator('mr-prompt-card').getByRole('button', { name: /Show full|Mostrar/ });
       if (await showFull.isVisible()) await showFull.click();
       await expect(card).toContainText('#');
-      const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(
+      const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(
         (await card.textContent()) ?? ''
       );
       expect(linkMatch).toBeTruthy();

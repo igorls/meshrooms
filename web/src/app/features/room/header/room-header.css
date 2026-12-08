@@ -310,3 +310,24 @@
     rotate: none;
   }
 }
+
+/* Where a side pane covers the conversation, the room has less width than the switcher's words: the panels keep their
+   icons and counts, and say their names in a tooltip and to assistive tech, so the bar stays on one row beside the name. */
+@media (max-width: 1150px) {
+  .mr-room-header__panel-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .mr-room-header__panel {
+    padding-inline: var(--space-3);
+  }
+
+  .mr-room-header__actions {
+    gap: var(--space-3);
+  }
+}

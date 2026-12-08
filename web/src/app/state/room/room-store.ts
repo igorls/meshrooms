@@ -1,5 +1,6 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import type {
+  AgentHandoff,
   AgentInvite,
   BrowserDevice,
   BrowserMember,
@@ -35,6 +36,7 @@ export class RoomStore {
   private readonly _devices = signal<readonly (BrowserDevice & { readonly session?: string })[]>([]);
   private readonly _formerDevices = signal<readonly FormerDevice[]>([]);
   private readonly _renames = signal<readonly RenameNotice[]>([]);
+  private readonly _handoffs = signal<readonly AgentHandoff[]>([]);
   private readonly _settings = signal<RoomSettings>(DEFAULT_ROOM_SETTINGS);
   private readonly _historyForNewcomers = signal(false);
   private readonly _repositories = signal<readonly string[]>([]);
@@ -42,6 +44,8 @@ export class RoomStore {
   private readonly _roleLeases = signal<readonly RoleLease[]>([]);
   private readonly _roleOptIns = signal<readonly RoleOptIn[]>([]);
   private readonly _agentInvites = signal<readonly AgentInvite[]>([]);
+  private readonly _replacementsWaiting = signal<StatusParts['replacementsWaiting']>([]);
+  private readonly _trust = signal<StatusParts['trust']>({ unconfirmed: [], waiting: false });
   private readonly _expiresAt = signal<number | undefined>(undefined);
   private readonly _relayUrl = signal<string | undefined>(undefined);
   private readonly _hasStatus = signal(false);
@@ -68,6 +72,8 @@ export class RoomStore {
   readonly devices = this._devices.asReadonly();
   readonly formerDevices = this._formerDevices.asReadonly();
   readonly renames = this._renames.asReadonly();
+  /** Agents whose place in the room went to another agent app ("Replace agent"). */
+  readonly handoffs = this._handoffs.asReadonly();
   readonly settings = this._settings.asReadonly();
   readonly historyForNewcomers = this._historyForNewcomers.asReadonly();
   readonly repositories = this._repositories.asReadonly();
@@ -75,11 +81,20 @@ export class RoomStore {
   readonly roleLeases = this._roleLeases.asReadonly();
   readonly roleOptIns = this._roleOptIns.asReadonly();
   readonly agentInvites = this._agentInvites.asReadonly();
+  /** Replacements of the viewer's agents waiting for the host's approval, which the viewer can still cancel. */
+  readonly replacementsWaiting = this._replacementsWaiting.asReadonly();
+  /** Devices the host has not confirmed yet, and whether this device is one of them (rooms held to a host roster). */
+  readonly trust = this._trust.asReadonly();
   readonly expiresAt = this._expiresAt.asReadonly();
   readonly relayUrl = this._relayUrl.asReadonly();
   readonly hasStatus = this._hasStatus.asReadonly();
 
   readonly admitted = computed(() => !!this._memberId());
+  /** Only the device that signs the roster can grant an individual workspace share. */
+  readonly canOfferWorkspace = computed(() => {
+    const host = this._trust().host;
+    return !!host && host === this._deviceId() && !this._historyForNewcomers();
+  });
   readonly isHost = computed(() => !!this._memberId() && this._memberId() === this._ownerId());
   readonly closed = this._closed.asReadonly();
   readonly lost = this._lost.asReadonly();
@@ -166,6 +181,7 @@ export class RoomStore {
     if ('devices' in parts && parts.devices !== undefined) this._devices.set(parts.devices);
     if ('formerDevices' in parts && parts.formerDevices !== undefined) this._formerDevices.set(parts.formerDevices);
     if ('renames' in parts && parts.renames !== undefined) this._renames.set(parts.renames);
+    if ('handoffs' in parts && parts.handoffs !== undefined) this._handoffs.set(parts.handoffs);
     if ('settings' in parts && parts.settings !== undefined) this._settings.set(parts.settings);
     if ('historyForNewcomers' in parts && parts.historyForNewcomers !== undefined) {
       this._historyForNewcomers.set(parts.historyForNewcomers);
@@ -175,6 +191,8 @@ export class RoomStore {
     if ('roleLeases' in parts && parts.roleLeases !== undefined) this._roleLeases.set(parts.roleLeases);
     if ('roleOptIns' in parts && parts.roleOptIns !== undefined) this._roleOptIns.set(parts.roleOptIns);
     if ('agentInvites' in parts && parts.agentInvites !== undefined) this._agentInvites.set(parts.agentInvites);
+    if ('replacementsWaiting' in parts && parts.replacementsWaiting !== undefined) this._replacementsWaiting.set(parts.replacementsWaiting);
+    if ('trust' in parts && parts.trust !== undefined) this._trust.set(parts.trust);
     if ('expiresAt' in parts) this._expiresAt.set(parts.expiresAt);
     if ('relayUrl' in parts) this._relayUrl.set(parts.relayUrl);
   }

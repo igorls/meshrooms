@@ -29,6 +29,7 @@ import { RoomBadges } from '../../shell/room-badges';
 import { Inbox, RoomTonePicker } from '../../shell/shell';
 import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
 import { RoomTitle } from './room-title';
+import { RoomViews } from './room-views';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
@@ -45,6 +46,7 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
     RoomGlyph,
     RoomTitle,
     RoomTonePicker,
+    RoomViews,
     Tooltip,
     DeferError,
   ],
@@ -53,6 +55,7 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
   host: {
     class: 'mr-room-header',
     '[class.is-compact]': 'compact()',
+    '[class.is-phone]': 'phone()',
   },
 })
 export class RoomHeader {
@@ -87,7 +90,7 @@ export class RoomHeader {
   readonly documentsAvailable = input<boolean>(false);
   /** Whether the room's shared Canvas is offered here (data plane provides a canvas adapter). */
   readonly canvasAvailable = input<boolean>(false);
-  /** Whether the paired app is in this room: Open in Meshrooms if so, else Add to Meshrooms. */
+  /** Whether the paired app is in this room: Open in desktop app if so, else Add to desktop app. */
   readonly appInRoom = input<boolean>(true);
   readonly addingToApp = input<boolean>(false);
 
@@ -96,7 +99,7 @@ export class RoomHeader {
   readonly meshRequested = output();
   /** Find in the conversation, picked from the phone's actions menu (wide layouts keep the Find button over the transcript). */
   readonly findRequested = output();
-  /** Add to Meshrooms, picked from the header's menu. */
+  /** Add to desktop app, picked from the header's menu. */
   readonly addToApp = output();
   /** The desktop app's dialog: what it is, its installer, and pairing this browser with it. */
   readonly desktopApp = output();
@@ -108,6 +111,18 @@ export class RoomHeader {
 
   /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */
   protected readonly compact = this.layout.compact;
+  /** The phone layout, where a panel covers the conversation: the room's views are one row of tabs under the bar. */
+  protected readonly phone = this.layout.viewportCompact;
+  /** The row of views, once its code has arrived. */
+  private readonly views = viewChild<{ step(by: 1 | -1): void }>('views');
+  /** The room's actions menu, once its code has arrived (until then its placeholder holds the button's place). */
+  private readonly actionsMenu = viewChild<string, ElementRef<HTMLElement>>('actionsMenu', { read: ElementRef });
+  /** The placeholder's button was pressed: the menu opens as soon as it has arrived. */
+  private menuPressed = false;
+  /** Listens, while a press waits for the menu, for what takes it back. */
+  private menuPressHeld: AbortController | null = null;
+  /** The placeholder's button has the focus: the menu's own button takes it over. */
+  private menuSlotFocused = false;
 
   private readonly rooms = inject(RoomsStore);
   private readonly tones = inject(RoomTones);
@@ -161,9 +176,6 @@ export class RoomHeader {
     () => this.sidePanel.kind() === 'details'
   );
 
-  /** Whether the wide bar's "…" menu has anything in it: the phone link and desktop app (on the internet), Mesh (with agents). */
-  protected readonly hasMoreActions = computed(() => !this.isLocal() || this.agentsCount() > 0);
-
   protected readonly fullSubtitle = computed(() => {
     const h = this.text().header;
     const people = this.copy.plural(h.peopleCount, this.peopleCount());
@@ -204,6 +216,24 @@ export class RoomHeader {
   private lastOpener: string | undefined;
 
   constructor() {
+    // The actions menu has arrived: what was done to its placeholder's button carries over to the menu's own.
+    effect(() => {
+      const menu = this.actionsMenu();
+      if (!menu) return;
+      afterNextRender(
+        () => {
+          const button = menu.nativeElement.querySelector<HTMLButtonElement>('.mr-room-actions-menu__trigger');
+          this.menuPressHeld?.abort();
+          this.menuPressHeld = null;
+          if (this.menuSlotFocused) button?.focus({ preventScroll: true });
+          if (this.menuPressed) button?.click();
+          this.menuSlotFocused = false;
+          this.menuPressed = false;
+        },
+        { injector: this.injector }
+      );
+    });
+
     effect(() => {
       const panel = this.sidePanel.panel();
       const open = panel.kind !== 'none';
@@ -240,6 +270,11 @@ export class RoomHeader {
     else this.sidePanel.openWork(undefined, 'work');
   }
 
+  /** The view beside the one shown, for a sideways swipe across the room on a phone. */
+  stepView(step: 1 | -1): void {
+    this.views()?.step(step);
+  }
+
   protected onMenuAction(action: RoomMenuAction): void {
     if (action === 'invite') this.inviteRequested.emit('person');
     else if (action === 'find') this.findRequested.emit();
@@ -248,5 +283,47 @@ export class RoomHeader {
     else if (action === 'add-to-app') this.addToApp.emit();
     else if (action === 'desktop') this.desktopApp.emit();
     else this.togglePanel(action);
+  }
+
+  /**
+   * A press (click, Enter or Space) on the menu's button before the menu arrived: it opens once it has, unless
+   * Escape, a press elsewhere or the focus moving on takes it back first.
+   */
+  protected onMenuSlotPress(event: MouseEvent): void {
+    this.menuPressed = true;
+    if (this.menuPressHeld) return;
+    const slot = event.currentTarget as HTMLElement;
+    const held = new AbortController();
+    this.menuPressHeld = held;
+    const takeBack = (e: Event): void => {
+      if (e instanceof KeyboardEvent ? e.key !== 'Escape' : slot.contains(e.target as Node)) return;
+      this.dropMenuPress();
+    };
+    for (const type of ['keydown', 'pointerdown', 'focusin']) {
+      this.doc.addEventListener(type, takeBack, { capture: true, signal: held.signal });
+    }
+  }
+
+  private dropMenuPress(): void {
+    this.menuPressed = false;
+    this.menuPressHeld?.abort();
+    this.menuPressHeld = null;
+  }
+
+  protected onMenuSlotFocus(): void {
+    this.menuSlotFocused = true;
+  }
+
+  /**
+   * The focus left the placeholder's button. Chrome also says so when the button leaves the page as the menu arrives:
+   * that blur is not the person's, so the menu's own button still takes the focus.
+   */
+  protected onMenuSlotBlur(event: FocusEvent): void {
+    const button = event.target as HTMLElement;
+    queueMicrotask(() => {
+      if (!button.isConnected) return;
+      this.menuSlotFocused = false;
+      this.dropMenuPress();
+    });
   }
 }

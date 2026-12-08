@@ -67,8 +67,14 @@ describe('mr-reaction-picker', () => {
     await harness.open();
     await fixture.whenStable();
     expect(await harness.isOpen()).toBe(true);
+    // Click where a person would press the Outside button: in a phone-width window (the test browser's 414 px) the
+    // panel is a bottom sheet whose dimmed page covers the button, so the press lands on that, not on the button.
+    // A click just after a panel opens is the end of the press that opened it (mrPopover's OPENING_CLICK_MS,
+    // 350 ms), so let that pass first, as a person's next click would.
+    await new Promise(resolve => document.defaultView!.setTimeout(resolve, 400));
     const outside = fixture.nativeElement.querySelector('.outside-btn') as HTMLButtonElement;
-    outside.click();
+    const box = outside.getBoundingClientRect();
+    (document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) as HTMLElement).click();
     await fixture.whenStable();
     expect(await harness.isOpen()).toBe(false);
   });

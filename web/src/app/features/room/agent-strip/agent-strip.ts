@@ -19,6 +19,8 @@ import type { TimelineZoom } from '@domain/browser/work-stream';
 import type { Task } from '@domain/collab';
 import { Clock } from '../../../platform/clock';
 import { LayoutState } from '../../../platform/layout-state';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor, type AgentMarkId } from '../../../ui/agent-mark/agent-marks';
 import { Avatar } from '../../../ui/avatar/avatar';
 import { StatusDot } from '../../../ui/status-dot/status-dot';
 import type { MemberView } from '../../../ui/avatar/avatar';
@@ -47,12 +49,14 @@ const MAX_CLUSTERS = { wide: 4, compact: 3 } as const;
 /** Agents shown beside their person before the rest fold into the cluster's own count. */
 const MAX_CLUSTER_AGENTS = 3;
 
+type ClusterAgent = MemberView & { readonly title: string; readonly mark: AgentMarkId | null };
+
 /** One person and their agents in the strip, as the Mesh draws them. */
 export interface AgentCluster {
   readonly id: string;
   readonly operator: MemberView;
-  /** Up to MAX_CLUSTER_AGENTS agents, each with its hover text (name, state, runtime, operator). */
-  readonly agents: readonly (MemberView & { readonly title: string })[];
+  /** Up to MAX_CLUSTER_AGENTS agents, each with its hover text (name, state, runtime, operator) and its app's mark. */
+  readonly agents: readonly ClusterAgent[];
   /** This person's agents past those. */
   readonly more: number;
 }
@@ -73,14 +77,13 @@ function runtimeOf(member: BrowserMember): string | undefined {
 
 @Component({
   selector: 'mr-agent-strip',
-  imports: [Avatar, AgentCard, StatusDot, ZoomSwitch, Tooltip],
+  imports: [AgentMark, Avatar, AgentCard, StatusDot, ZoomSwitch, Tooltip],
   providers: [AgentStripCopy],
   templateUrl: './agent-strip.html',
   styleUrl: './agent-strip.css',
   host: {
     class: 'mr-agent-strip-host',
     '[class.is-compact]': 'isCompact()',
-    '[class.is-short-landscape]': 'isShortLandscape()',
   },
 })
 export class AgentStrip {
@@ -111,9 +114,8 @@ export class AgentStrip {
   readonly openMessage = output<string>();
 
   protected readonly isCompact = computed(
-    () => this.compact() ?? (this.layout.compact() || this.layout.shortLandscape())
+    () => this.compact() ?? this.layout.compact()
   );
-  protected readonly isShortLandscape = this.layout.shortLandscape;
 
   private readonly stripEl = viewChild<ElementRef<HTMLElement>>('strip');
   private readonly laneEl = viewChild<ElementRef<HTMLElement>>('lane');
@@ -301,6 +303,7 @@ export class AgentStrip {
             avatarHash: agent.avatar ?? null,
             status: 'working' as const,
           },
+          mark: agentMarkFor(agent.harness),
           name: agent.name,
           title: this.formatTooltip(agent),
           age: duration(now - since),
@@ -347,7 +350,7 @@ export class AgentStrip {
     const people = new Map(this.members().map(m => [m.id, m]));
     const acts = this.activitiesByAgent();
     const now = this.clock.minute();
-    const byOperator = new Map<string, (MemberView & { readonly title: string })[]>();
+    const byOperator = new Map<string, ClusterAgent[]>();
     const faces = new Map(this.stackMembers().map(m => [m.id, m]));
     for (const agent of this.stackAgents()) {
       const key = agent.operatorId && people.has(agent.operatorId) ? agent.operatorId : '';
@@ -355,7 +358,12 @@ export class AgentStrip {
       if (!face) continue;
       const a = acts.get(agent.id) ?? { state: 'offline' as const };
       const list = byOperator.get(key) ?? [];
-      list.push({ ...face, avatarUrl: urls[agent.id] ?? null, title: this.formatTooltip(agent, this.formatStateText(a, now, agent)) });
+      list.push({
+        ...face,
+        avatarUrl: urls[agent.id] ?? null,
+        title: this.formatTooltip(agent, this.formatStateText(a, now, agent)),
+        mark: agentMarkFor(agent.harness),
+      });
       byOperator.set(key, list);
     }
     return [...byOperator].map(([id, agents]) => {

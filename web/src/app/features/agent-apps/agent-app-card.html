@@ -2,7 +2,13 @@
 @let entry = app();
 <article class="mr-agent-app" [class.is-off]="!entry.enabled" [attr.aria-labelledby]="'mr-app-' + entry.id">
   <header class="mr-agent-app__head">
-    <div class="mr-agent-app__glyph" aria-hidden="true">{{ glyph() }}</div>
+    <div class="mr-agent-app__glyph" [class.has-mark]="mark()" aria-hidden="true">
+      @if (mark(); as brand) {
+        <svg mrAgentMark class="mr-agent-app__mark" [mark]="brand" [size]="24" />
+      } @else {
+        ›_
+      }
+    </div>
     <div class="mr-agent-app__identity">
       <h3 class="mr-agent-app__title" [id]="'mr-app-' + entry.id">{{ entry.label }}</h3>
       <p class="mr-agent-app__sub">{{ subtitle() }}</p>
@@ -67,7 +73,7 @@
           <span class="mr-eyebrow">{{ copy.localMachine.deliveryModeLabel }}</span>
           <mr-select
             [options]="deliveryOptions()"
-            [value]="entry.codexDelivery ?? 'desktop'"
+            [value]="entry.codexDelivery ?? 'headless'"
             [ariaLabel]="copy.localMachine.deliveryModeLabel"
             [disabled]="busy()"
             size="compact"

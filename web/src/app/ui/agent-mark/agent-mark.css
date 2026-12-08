@@ -1,0 +1,6 @@
+/* Inline by default, so a mark sits beside the text it leads (the base styles make svg a block). In a flex row it is a
+   fixed-size item. */
+:host {
+  display: inline-block;
+  flex-shrink: 0;
+}

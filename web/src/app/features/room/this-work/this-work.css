@@ -41,3 +41,8 @@
 .mr-this-work__covering-back:hover {
   background: var(--color-accent-tint);
 }
+
+/* On a phone the row of views under the room header leads back to the conversation. */
+:host-context(.mr-room-workspace.is-phone) .mr-this-work__covering-back {
+  display: none;
+}

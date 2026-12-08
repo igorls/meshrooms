@@ -1,3 +1,4 @@
+import type { AgentMarkId } from '../../../ui/agent-mark/agent-marks';
 import type { MemberView } from '../../../ui/avatar/avatar';
 
 export type AgentActivityKind = 'working' | 'idle' | 'online' | 'quiet' | 'stale' | 'offline';
@@ -5,6 +6,8 @@ export type AgentActivityKind = 'working' | 'idle' | 'online' | 'quiet' | 'stale
 export interface AgentCardView {
   readonly id: string;
   readonly member: MemberView;
+  /** The agent app's mark on the avatar's corner; null when the app is unknown. */
+  readonly mark: AgentMarkId | null;
   readonly name: string;
   readonly title: string;
   readonly age: string;

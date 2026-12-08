@@ -62,3 +62,11 @@
   inline-size: var(--control-height-compact);
   block-size: var(--control-height-compact);
 }
+
+.mr-person-row__note {
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

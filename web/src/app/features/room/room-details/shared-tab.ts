@@ -11,6 +11,7 @@ import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { RoomCommands } from '../../../state/rooms/room-commands';
 import { PaneCopy } from '../side-pane/shared/shared';
+import { SharedImages } from './shared-images';
 
 export interface SharedFileItem {
   readonly ref: AttachmentRef;
@@ -35,7 +36,7 @@ export interface SharedMessageSource {
 
 @Component({
   selector: 'section[mrSharedTab]',
-  imports: [Button, Chip],
+  imports: [Button, Chip, SharedImages],
   templateUrl: './shared-tab.html',
   styleUrl: './shared-tab.css',
   host: {

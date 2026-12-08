@@ -22,6 +22,43 @@
         <svg mrIcon [name]="railCollapsed() ? 'chevron-right' : 'menu'" [size]="18"></svg>
       </button>
     }
+    <!-- A phone has no rail: Create a room and Settings ride the header, and the pages are in the tab bar. -->
+    <div class="mr-shell__phone-actions">
+      @if (navRooms().length > jumpFrom) {
+        <button
+          type="button"
+          class="mr-shell__phone-action mr-focus-ring"
+          aria-haspopup="dialog"
+          data-jump-room
+          [attr.aria-label]="text().shell.jumpTitle"
+          (click)="openJump()"
+        >
+          <svg mrIcon name="search" [size]="18"></svg>
+        </button>
+      }
+      @if (showNav()) {
+        <button
+          type="button"
+          class="mr-shell__phone-action mr-focus-ring"
+          aria-haspopup="dialog"
+          data-create-room
+          [attr.aria-label]="text().shell.createRoom"
+          (click)="openCreate()"
+        >
+          <svg mrIcon name="plus" [size]="20"></svg>
+        </button>
+      }
+      <button
+        type="button"
+        class="mr-shell__phone-action mr-focus-ring"
+        aria-haspopup="dialog"
+        data-settings
+        [attr.aria-label]="text().shell.preferences"
+        (click)="openSettings()"
+      >
+        <svg mrIcon name="settings" [size]="18"></svg>
+      </button>
+    </div>
   </div>
 
   @if (showNav()) {
@@ -31,6 +68,7 @@
       [deviceId]="rooms.deviceId()"
       [counts]="rooms.counts()"
       [collapsed]="railCollapsed()"
+      [isLocal]="isLocal"
       [shortcutLabel]="shortcutLabel()"
       [shortcutKeys]="shortcutKeys"
       [roomRail]="roomRail()"
@@ -45,7 +83,6 @@
       [isLocal]="isLocal"
       [pendingRequests]="operatorRequests.pendingCount()"
       [highRiskRequests]="operatorRequests.hasHighRiskPending()"
-      (createRequested)="openCreate()"
       (requestsRequested)="openOperatorRequestsInbox()"
     />
     @if (!isLocal && pwa.canInstall()) {
@@ -88,7 +125,7 @@
         [member]="selfMember()"
         [fallbackName]="rooms.name()"
         [inRoom]="joined()"
-        [canConnectPhone]="rooms.recent().length > 0 && !!rooms.deviceId()"
+        [canConnectPhone]="rooms.recent().length > 0 && !!rooms.pairingDevice()"
         [isHost]="isHost()"
         [isLocal]="isLocal"
         [collapsed]="railCollapsed()"
@@ -123,6 +160,9 @@
     [counts]="rooms.counts()"
     [recent]="rooms.recent()"
     [openRoomId]="openRoomId()"
+    [notifyPrompt]="notify()?.promptDue() ?? false"
+    (turnOnNotifications)="notify()?.turnOn()"
+    (dismissNotifyPrompt)="notify()?.dismissPrompt()"
     (dismissError)="dismissError.emit()"
     (dismissNotice)="dismissNotice.emit()"
     (retryConnection)="retryConnection.emit()"

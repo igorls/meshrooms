@@ -199,3 +199,97 @@
     transition: none;
   }
 }
+
+/* In the phone's composer the picker is its mark alone until a topic is set, so the message box gets the width; with a
+   topic it shows the name, cut short. Its list opens as a sheet either way. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  :host-context(.mr-composer-core__tools) .mr-topic-picker {
+    min-block-size: var(--control-height);
+    max-inline-size: 132px;
+  }
+
+  :host-context(.mr-composer-core__tools) .mr-topic-picker:not(.has-value) {
+    justify-content: center;
+    inline-size: var(--control-height);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-text-muted);
+  }
+
+  :host-context(.mr-composer-core__tools) .mr-topic-picker:not(.has-value) .mr-topic-picker__value,
+  :host-context(.mr-composer-core__tools) .mr-topic-picker .mr-topic-picker__chevron {
+    display: none;
+  }
+
+  :host-context(.mr-composer-core__tools) .mr-topic-picker.has-value {
+    padding-inline: var(--space-3);
+  }
+
+  :host-context(.mr-composer-core__tools) .mr-topic-picker__glyph {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  /* Its list is a sheet here (popover.ts): a filled search field and rows a thumb can hit, laid out like the other
+     sheets' rows. The sheet itself (width, edges, handle) comes from shared.css. */
+  .mr-topic-picker__search {
+    min-block-size: var(--control-height);
+    gap: var(--space-3);
+    margin-block-end: var(--space-3);
+    padding-inline: var(--space-5);
+    border-color: transparent;
+    border-radius: var(--radius-surface);
+    background: var(--color-surface-soft);
+  }
+
+  .mr-topic-picker__search > svg {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .mr-topic-picker__input {
+    font-size: var(--text-input-phone);
+  }
+
+  .mr-topic-picker__input::placeholder {
+    color: var(--color-text-placeholder);
+    opacity: 1;
+  }
+
+  .mr-topic-picker__list {
+    gap: 2px;
+    max-block-size: min(48dvh, 420px);
+  }
+
+  .mr-topic-picker__option {
+    gap: var(--space-5);
+    min-block-size: 48px;
+    padding-inline: var(--space-5);
+    font-size: var(--text-body);
+  }
+
+  .mr-topic-picker__option.is-depth-2 {
+    padding-inline-start: calc(var(--space-5) + var(--space-7));
+  }
+
+  .mr-topic-picker__option.is-depth-3 {
+    padding-inline-start: calc(var(--space-5) + var(--space-9));
+  }
+
+  .mr-topic-picker__lead {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .mr-topic-picker__check {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .mr-topic-picker__empty {
+    padding-block: var(--space-4) var(--space-2);
+    padding-inline: var(--space-5);
+    font-size: var(--text-label);
+  }
+}

@@ -123,18 +123,12 @@ test.describe('Sandboxed HTML artifacts under production CSP @documents', () => 
     await expect(frame.locator('#title')).toHaveText('Sales v2', { timeout: 15_000 });
     await expect(frame.locator('#status')).toContainText('"mrr":1200', { timeout: 15_000 });
 
-    // Nit 1: Escape from inside a focused iframe in fullscreen exits fullscreen only; Escape in non-fullscreen wide sheet closes the sheet.
+    // The document sheet owns the wide view. Escape from a focused artifact returns to the room panel.
     await page.locator('[data-documents-widen]').click();
     const sheet = page.locator('dialog[data-documents-sheet]');
     await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await expect(sheet.locator('[data-artifact-expand]')).toHaveCount(0);
     const sheetFrame = page.frameLocator('dialog[data-documents-sheet] [data-artifact-iframe]');
-    await expect(sheetFrame.locator('#inner-btn')).toBeVisible({ timeout: 15_000 });
-    await sheet.locator('[data-artifact-expand]').click();
-    await expect(sheet.locator('[data-artifact-root].is-expanded')).toBeVisible();
-    await sheetFrame.locator('#inner-btn').click();
-    await page.keyboard.press('Escape');
-    await expect(sheet.locator('[data-artifact-root].is-expanded')).toHaveCount(0);
-    await expect(sheet).toBeVisible();
     await sheetFrame.locator('#inner-btn').click();
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);

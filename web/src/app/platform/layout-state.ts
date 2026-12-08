@@ -3,13 +3,11 @@ import { DestroyRef, Service, computed, inject, signal } from '@angular/core';
 import {
   COARSE_POINTER,
   COMPACT_VIEWPORT,
-  HOVER_NONE,
   PANE_BESIDE,
   PANE_NARROW_PX,
   REDUCED_MOTION,
-  SHORT_LANDSCAPE,
-  SMALL,
 } from './breakpoints';
+import { mediaQuery, onMediaChange } from './media-query';
 
 @Service()
 export class LayoutState {
@@ -19,18 +17,12 @@ export class LayoutState {
   private readonly _viewportCompact = signal(false);
   private readonly _paneBeside = signal(true);
   private readonly _coarse = signal(false);
-  private readonly _hoverNone = signal(false);
-  private readonly _shortLandscape = signal(false);
-  private readonly _small = signal(false);
   private readonly _reducedMotion = signal(false);
   private readonly _paneNarrow = signal(false);
 
   readonly viewportCompact = this._viewportCompact.asReadonly();
   readonly paneBeside = this._paneBeside.asReadonly();
   readonly coarse = this._coarse.asReadonly();
-  readonly hoverNone = this._hoverNone.asReadonly();
-  readonly shortLandscape = this._shortLandscape.asReadonly();
-  readonly small = this._small.asReadonly();
   readonly reducedMotion = this._reducedMotion.asReadonly();
   readonly paneNarrow = this._paneNarrow.asReadonly();
   readonly compact = computed(() => this._viewportCompact() || this._paneNarrow());
@@ -44,15 +36,6 @@ export class LayoutState {
     }, true);
     this.watchQuery(COARSE_POINTER, v => {
       this._coarse.set(v);
-    }, false);
-    this.watchQuery(HOVER_NONE, v => {
-      this._hoverNone.set(v);
-    }, false);
-    this.watchQuery(SHORT_LANDSCAPE, v => {
-      this._shortLandscape.set(v);
-    }, false);
-    this.watchQuery(SMALL, v => {
-      this._small.set(v);
     }, false);
     this.watchQuery(REDUCED_MOTION, v => {
       this._reducedMotion.set(v);
@@ -92,20 +75,14 @@ export class LayoutState {
     };
   }
 
+  /** Follows `query`; without a window or a working `matchMedia`, the layout stays at `fallback`. */
   private watchQuery(query: string, set: (matches: boolean) => void, fallback: boolean): void {
-    const win = this.doc.defaultView;
-    if (!win) {
+    const mql = mediaQuery(this.doc.defaultView, query);
+    if (!mql) {
       set(fallback);
       return;
     }
-    const mql = win.matchMedia(query);
     set(mql.matches);
-    const listener = (event: MediaQueryListEvent) => {
-      set(event.matches);
-    };
-    mql.addEventListener('change', listener);
-    this.destroyRef.onDestroy(() => {
-      mql.removeEventListener('change', listener);
-    });
+    this.destroyRef.onDestroy(onMediaChange(mql, set));
   }
 }

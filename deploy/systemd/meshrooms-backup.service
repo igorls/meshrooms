@@ -6,17 +6,25 @@ ConditionPathExists=/var/lib/meshrooms-browser/admission.sqlite
 
 [Service]
 Type=oneshot
-# Root reads the service's database and writes into a root-only folder. The script
-# restores meshrooms ownership on any SQLite sidecar file it had to create.
+# Root only writes the copies into a root-only folder. Everything inside the service's own data folder
+# (reading the live database, last-backup.json, expiring pre-migration copies) runs as meshrooms through
+# setpriv (--run-as), so nothing meshrooms plants there is ever opened, chowned or written by root.
+# The unit runs its own copy of the script, /opt/meshrooms/backup/backup-admission.ts, never the one under
+# /opt/meshrooms/current: scripts/deploy-browser-remote.sh installs this file, the timer and that copy together
+# from the release it activates, and runs this service as its pre-deploy backup. Switching or rolling back the
+# release never leaves the unit running a script it does not match.
 User=root
 Group=root
 UMask=0077
 ExecStartPre=+/usr/bin/install -d -m 0700 -o root -g root /var/backups/meshrooms-browser
-ExecStart=/opt/meshrooms/bin/bun /opt/meshrooms/current/deploy/backup/backup-admission.ts backup --db /var/lib/meshrooms-browser/admission.sqlite --out /var/backups/meshrooms-browser --keep-days 14 --keep-min 3
+ExecStart=/opt/meshrooms/bin/bun /opt/meshrooms/backup/backup-admission.ts backup --run-as meshrooms --db /var/lib/meshrooms-browser/admission.sqlite --out /var/backups/meshrooms-browser --keep-days 14 --keep-min 3
+# The meshrooms side stages its snapshot here: private to this run, on disk rather than in a tmpfs /tmp.
+Environment=TMPDIR=/var/tmp
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 PrivateNetwork=true
 ProtectSystem=strict
 # The leading "-" lets the namespace be set up before ExecStartPre has created the folder.
@@ -24,9 +32,20 @@ ReadWritePaths=/var/lib/meshrooms-browser -/var/backups/meshrooms-browser
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
 RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# Only what setpriv needs to become meshrooms. Without CAP_DAC_OVERRIDE root cannot even read the
+# meshrooms-only data folder, and without CAP_CHOWN/CAP_FOWNER it cannot chown or chmod anything there.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 MemoryMax=256M
 TimeoutStartSec=10min

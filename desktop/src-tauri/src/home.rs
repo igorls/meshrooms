@@ -63,6 +63,8 @@ pub struct Home {
     pub login_enabled: bool,
     pub login_label: String,
     pub approvals: Option<u64>,
+    /// Whether remote control is on on this computer (`daemon status`), unknown until read.
+    pub remote: Option<bool>,
     pub rooms: Option<Vec<Room>>,
     pub rooms_problem: Option<String>,
 }
@@ -79,6 +81,7 @@ impl Default for Home {
             login_enabled: false,
             login_label: "Checking start at login…".into(),
             approvals: None,
+            remote: None,
             rooms: None,
             rooms_problem: None,
         }
@@ -95,7 +98,7 @@ impl Home {
             "running": self.running, "detail": self.detail, "problem": self.problem,
             "busy": self.pending > 0, "activity": self.activity,
             "loginOn": self.login_on, "loginEnabled": self.login_enabled, "loginLabel": self.login_label,
-            "approvals": self.approvals,
+            "approvals": self.approvals, "remote": self.remote,
             "rooms": self.rooms.as_ref().map(|rooms| rooms.iter().map(Room::view).collect::<Vec<_>>()), "roomsProblem": self.rooms_problem,
         })
     }
@@ -208,6 +211,10 @@ mod tests {
         assert_eq!(home.view()["running"], false);
         assert_eq!(home.view()["busy"], true);
         assert_eq!(home.view()["problem"], "The daemon did not start.");
+        // Remote control: unknown until `daemon status` says, then on or off.
+        assert!(home.view()["remote"].is_null());
+        home.remote = Some(false);
+        assert_eq!(home.view()["remote"], false);
     }
 
     #[test]

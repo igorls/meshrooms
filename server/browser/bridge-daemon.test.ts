@@ -1,15 +1,15 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { agentCli, bindingsTable, daemonLoginItem, isDaemonCommand, isRunnerCommand, releaseRoom, repairRunner, runnerOwner, trustedBinDir, tryLock, watcherLookup, watcherRunnerCheck, WATCHER_ALIVE_WITHIN_MS, type FoundRunner, type RepairDeps } from '../agent-cli';
+import { agentCli, bindingsTable, daemonLoginItem, isDaemonCommand, isRunnerCommand, listBindings, releaseRoom, repairRunner, runnerOwner, trustedBinDir, tryLock, watcherLookup, watcherRunnerCheck, WATCHER_ALIVE_WITHIN_MS, type FoundRunner, type RepairDeps } from '../agent-cli';
 import {
-  BINDING_RECORDS, BUN_NO_ENV_FILE, DAEMON_LOCK, DAEMON_RECORD, DAEMON_TIMING, LEGACY_OFF, ROOM_STOPPED, UNTRUSTED_OFF, authorizeBinding, bindingFence, bridgeEnv, createSupervisor, daemonDir, daemonSupervises, disableBinding, migrateLegacyBinding, readBinding,
-  restartDelay, rotateLog, runningDaemon,
+  BINDING_RECORDS, BUN_NO_ENV_FILE, DAEMON_LOCK, DAEMON_RECORD, DAEMON_TIMING, DSH_UNACKNOWLEDGED_OFF, LEGACY_OFF, MAX_UPGRADE_TRIES, OUTBOX_HOLD_MS, ROOM_STOPPED, UNTRUSTED_OFF, authorizeBinding, bindingFence, bridgeEnv, createSupervisor, daemonDir, daemonSupervises, disableBinding, migrateLegacyBinding, readBinding,
+  ReplacementDeferred, recordedVersion, replacementWait, restartDelay, rotateLog, runningDaemon, signalIfIdle,
   type Handle, type Released, type RoomLook, type RoomRef, type SupervisorDeps,
 } from '../agent-daemon';
-import { CODEX_PROFILE, WAKE_WRITABLE, WATCH_CONFIG, WATCH_STATE, emptyState, harnessInvocation, processInfo, wakeReadDenies, watchLoop, type WatchDeps } from '../agent-watch';
+import { CODEX_PROFILE, DEFAULT_RUN_TIMEOUT_MINUTES, WAKE_WRITABLE, WATCH_CONFIG, WATCH_STATE, WATCH_TIMING, emptyState, harnessInvocation, processInfo, wakeReadDenies, watchLoop, type WatchDeps } from '../agent-watch';
 import { BrowserAgent } from '../browser-agent';
 import { loginItemManager, quotePS, systemdUnit, type Exec } from '../startup';
 import { processRuns } from './fake-runner';
@@ -36,8 +36,8 @@ afterAll(() => {
  * A machine as the supervisor sees it, all fake: rooms, what their files say, and runners and watchers as handles the
  * test ends itself. The clock moves only when the test ticks.
  */
-function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: boolean) => { outcome: string; pid?: number } | 'start';
-  release?: () => { runner: Released; watcher: Released } } = {}) {
+function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: boolean, replaceOutdated?: (pid: number) => boolean) => { outcome: string; pid?: number } | 'start';
+  release?: () => { runner: Released; watcher: Released }; launcher?: string } = {}) {
   const clock = { now: 1_000_000 };
   const looks = new Map<string, Partial<RoomLook>>();
   const ids = [...roomIds];
@@ -45,6 +45,15 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
     stopWatcher: [] as { roomId: string; pid: number }[], retire: [] as { roomId: string; state: string }[], heartbeats: 0, starts: [] as number[], migrate: [] as string[],
     release: [] as { roomId: string; known: { runnerPid?: number; watcher?: { pid: number; handle?: Handle } } }[] };
   const runners = new Map<string, Handle>(), watchers = new Map<string, Handle>(), found = new Map<string, number | 'unknown'>();
+  /**
+   * The fake process table's versions: what each pid recorded at its start (null: a record naming it, without a version;
+   * no entry: no record names it). `startsOn`: what a process the daemon starts records. `busy`: `<room>:<what>` -> why
+   * replacing it now would cut work short.
+   */
+  const versions = new Map<number, string | null>(), startsOn = { runner: options.launcher ?? null as string | null, watcher: options.launcher ?? null as string | null };
+  const busy = new Map<string, string>();
+  /** Runs while a version replacement waits for its lock, just before the stop's own check (the room may change then). */
+  const during: { lockWait?: () => void } = {};
   const logs: string[] = [];
   let pid = 100;
   const ref = (roomId: string): RoomRef => ({ home: '/agents', roomId, dir: `/agents/browser-agents/${roomId}` });
@@ -53,11 +62,12 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
     homes: () => ['/agents'],
     rooms: () => ids.map(ref),
     look: room => ({ stamp: 'room-1', stopped: false, ...looks.get(room.roomId) }),
-    repairRunner: async (room, broken, onStart) => {
+    repairRunner: async (room, broken, onStart, replaceOutdated) => {
       calls.repair.push({ roomId: room.roomId, broken, at: clock.now });
-      const outcome = options.repair?.(room, broken) ?? (runners.get(room.roomId) && !runners.get(room.roomId)!.exit ? { outcome: 'kept', pid: runners.get(room.roomId)!.pid } : 'start');
+      const outcome = options.repair?.(room, broken, replaceOutdated) ?? (runners.get(room.roomId) && !runners.get(room.roomId)!.exit ? { outcome: 'kept', pid: runners.get(room.roomId)!.pid } : 'start');
       if (outcome !== 'start') return outcome;
       const handle: Handle = { pid: pid++ };
+      versions.set(handle.pid, startsOn.runner);
       runners.set(room.roomId, handle); onStart(handle); calls.starts.push(clock.now);
       return { outcome: 'started', pid: handle.pid };
     },
@@ -83,14 +93,24 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
       const binding = looks.get(room.roomId)?.binding;
       if (!binding?.enabled) return undefined;
       const handle: Handle = { pid: pid++ };
+      versions.set(handle.pid, startsOn.watcher);
       watchers.set(room.roomId, handle);
       return { pid: handle.pid, handle, stamp: binding.stamp };
     },
-    stopWatcher: async (room, stopped, handle) => {
+    stopWatcher: async (room, stopped, handle, forVersion) => {
+      if (forVersion) {
+        // As the real stop: checked again right at the signal; busy by then, nothing is stopped.
+        during.lockWait?.();
+        const why = busy.get(`${room.roomId}:watcher`);
+        if (why) throw new ReplacementDeferred(why);
+      }
       calls.stopWatcher.push({ roomId: room.roomId, pid: stopped });
       if (handle) handle.exit = { at: clock.now, code: 0 };
       found.delete(room.roomId);
     },
+    launcherVersion: () => options.launcher,
+    runningVersion: (_room, _what, of) => !versions.has(of) ? { recorded: false } : { recorded: true, ...(versions.get(of) ? { version: versions.get(of)! } : {}) },
+    busy: (room, what) => busy.get(`${room.roomId}:${what}`),
     rotateLogs: () => {},
     log: line => logs.push(line),
     heartbeat: () => { calls.heartbeats++; },
@@ -99,7 +119,7 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
   /** Ticks for `seconds` of fake time, one tick every tickMs. */
   const run = async (seconds: number) => { for (const end = clock.now + seconds * 1000; clock.now < end; clock.now += DAEMON_TIMING.tickMs) await supervisor.tick(); };
   const exit = (handle: Handle, code = 1) => { handle.exit = { at: clock.now, code }; };
-  return { clock, looks, calls, runners, watchers, found, logs, supervisor, run, exit, ids, set: (roomId: string, look: Partial<RoomLook>) => looks.set(roomId, { ...looks.get(roomId), ...look }) };
+  return { clock, looks, calls, runners, watchers, found, versions, startsOn, busy, during, logs, supervisor, run, exit, ids, set: (roomId: string, look: Partial<RoomLook>) => looks.set(roomId, { ...looks.get(roomId), ...look }) };
 }
 const room1 = '0190a000-0000-7000-8000-000000000001', room2 = '0190a000-0000-7000-8000-000000000002';
 const on = (stamp = 'b1') => ({ enabled: true, stamp });
@@ -255,6 +275,235 @@ test('a watcher that crashes is started again with a backoff; one the binding re
   expect(w.calls.startWatcher).toHaveLength(2);
   expect(w.supervisor.status()[0].watcher.restarts).toBe(1);
   expect(w.logs.some(line => line.includes('the watcher') && line.includes('exited (1)'))).toBe(true);
+});
+
+const OLD = '0.2.0-beta.18', NEW = '0.2.0-beta.21';
+test('after a daemon restart, an adopted watcher on an older version is replaced on the first check, with the same binding; equal versions are left alone', async () => {
+  const w = world([room1], { launcher: NEW });
+  w.set(room1, { binding: on('b1') });
+  w.found.set(room1, 5151); w.versions.set(5151, OLD);
+  await w.run(2);
+  // One check: stopped and started again through the same start the daemon always uses (the binding read under the lock).
+  expect(w.calls.stopWatcher).toEqual([{ roomId: room1, pid: 5151 }]);
+  expect(w.calls.startWatcher).toEqual([room1]);
+  expect(w.logs).toContain(`room ${room1}: watcher on ${OLD} -> restarting on ${NEW}`);
+  await w.run(2);
+  expect(w.supervisor.status()[0].watcher).toMatchObject({ pid: w.watchers.get(room1)!.pid, version: NEW, wakes: 'on' });
+  expect(w.supervisor.status()[0].watcher.replacement).toBeUndefined();
+  // On the launcher's version now: never restarted again (no flapping).
+  await w.run(600);
+  expect(w.calls.stopWatcher).toHaveLength(1);
+  expect(w.calls.startWatcher).toHaveLength(1);
+  // A watcher already on the launcher's version is adopted and left alone.
+  const same = world([room1], { launcher: NEW });
+  same.set(room1, { binding: on('b1') });
+  same.found.set(room1, 5151); same.versions.set(5151, NEW);
+  await same.run(600);
+  expect(same.calls.stopWatcher).toEqual([]);
+  expect(same.calls.startWatcher).toEqual([]);
+  expect(same.supervisor.status()[0].watcher).toMatchObject({ pid: 5151, version: NEW });
+  // From source (no launcher version) nothing is compared.
+  const source = world([room1]);
+  source.set(room1, { binding: on('b1') });
+  source.found.set(room1, 5151); source.versions.set(5151, OLD);
+  await source.run(120);
+  expect(source.calls.stopWatcher).toEqual([]);
+});
+
+test('a wake in progress is never cut short: the replacement waits for it, daemon status says so, and it happens once the wake ends', async () => {
+  const w = world([room1], { launcher: NEW });
+  w.set(room1, { binding: on('b1') });
+  w.found.set(room1, 5151); w.versions.set(5151, OLD);
+  w.busy.set(`${room1}:watcher`, 'a wake is running');
+  await w.run(600);
+  expect(w.calls.stopWatcher).toEqual([]);
+  const waiting = w.supervisor.status()[0].watcher;
+  expect(waiting).toMatchObject({ pid: 5151, version: OLD, wakes: 'on', replacement: { to: NEW, state: 'waiting', waitingFor: 'a wake is running' } });
+  expect(w.logs.filter(line => line.includes('waits to be replaced'))).toHaveLength(1);
+  w.busy.delete(`${room1}:watcher`);
+  await w.run(2);
+  expect(w.calls.stopWatcher).toEqual([{ roomId: room1, pid: 5151 }]);
+  expect(w.calls.startWatcher).toEqual([room1]);
+});
+
+test('a wake, a live listener or a queued message that starts while a replacement waits for its lock stops it: nothing is stopped, and it is tried again once idle', async () => {
+  // The watcher: idle at the first check, then a wake begins while the replacement waits for the watch lock.
+  const w = world([room1], { launcher: NEW });
+  w.set(room1, { binding: on('b1') });
+  w.found.set(room1, 5151); w.versions.set(5151, OLD);
+  w.during.lockWait = () => { w.busy.set(`${room1}:watcher`, 'a wake is running'); w.during.lockWait = undefined; };
+  await w.run(2);
+  expect(w.calls.stopWatcher).toEqual([]);
+  expect(w.calls.startWatcher).toEqual([]);
+  expect(w.supervisor.status()[0].watcher).toMatchObject({ pid: 5151, replacement: { state: 'waiting', waitingFor: 'a wake is running' } });
+  expect(w.logs.filter(line => line.includes('became busy before it was stopped'))).toHaveLength(1);
+  await w.run(600);
+  expect(w.calls.stopWatcher).toEqual([]);
+  // The wake ends: replaced on the next look, and the deferral did not use up a try.
+  w.busy.delete(`${room1}:watcher`);
+  await w.run(2);
+  expect(w.calls.stopWatcher).toEqual([{ roomId: room1, pid: 5151 }]);
+  expect(w.calls.startWatcher).toEqual([room1]);
+  // The runner: idle at the first check, then a listener attaches or a message is queued during the runner lock wait.
+  for (const reason of ['a live session is attached', 'messages are queued to send']) {
+    let stops = 0, current = 4242, flip = true;
+    const r = world([room1], { launcher: NEW, repair: (_room, _broken, replaceOutdated) => {
+      if (r.versions.get(current) !== NEW && replaceOutdated?.(current)) {
+        if (flip) { r.busy.set(`${room1}:runner`, reason); flip = false; }
+        // The real stop's check at the signal (signalIfIdle).
+        const why = r.busy.get(`${room1}:runner`);
+        if (why) throw new ReplacementDeferred(why);
+        stops++; current = 9000 + r.calls.repair.length; r.versions.set(current, NEW);
+        return { outcome: 'replaced', pid: current };
+      }
+      return { outcome: 'kept', pid: current };
+    } });
+    r.versions.set(4242, OLD);
+    await r.run(300);
+    expect(stops).toBe(0);
+    expect(r.supervisor.status()[0].runner).toMatchObject({ pid: 4242, version: OLD, replacement: { state: 'waiting', waitingFor: reason } });
+    r.busy.delete(`${room1}:runner`);
+    await r.run(62);
+    expect(stops).toBe(1);
+    expect(r.supervisor.status()[0].runner).toMatchObject({ version: NEW });
+  }
+});
+
+test('the stop of a replacement signals only while the room is still idle, checked under the live lease lock with nothing in between', () => {
+  const dir = tempDir(), now = Date.now();
+  let held = false;
+  const lock = <T,>(work: () => T): T | 'busy' => { held = true; try { return work(); } finally { held = false; } };
+  const live = { now: () => now, alive: (pid: number) => pid === 77 || pid === 78, verify: () => 'same' as const, lock };
+  const sent: boolean[] = [];
+  const send = () => { sent.push(held); return true; };
+  // Idle: signalled, inside the lock.
+  expect(signalIfIdle(dir, 'runner', live, send)).toBe(true);
+  expect(sent).toEqual([true]);
+  // Idle at the supervisor's check, then a listener attached before the stop: nothing is sent.
+  expect(replacementWait(dir, 'runner', live)).toBeUndefined();
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'attached', pid: 78, heartbeat: now - 1_000 }));
+  expect(() => signalIfIdle(dir, 'runner', live, send)).toThrow(new ReplacementDeferred('a live session is attached'));
+  rmSync(join(dir, 'live.json'));
+  // A message queued meanwhile.
+  mkdirSync(join(dir, 'outbox'));
+  writeFileSync(join(dir, 'outbox', `${now}-r1.json`), '{}');
+  expect(() => signalIfIdle(dir, 'runner', live, send)).toThrow(ReplacementDeferred);
+  // A wake that began meanwhile (it takes the lease first) holds the watcher too.
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'headless', pid: 77, since: now, until: now + 60_000 }));
+  expect(() => signalIfIdle(dir, 'watcher', live, send)).toThrow(new ReplacementDeferred('a wake is running'));
+  rmSync(join(dir, 'live.json'));
+  writeFileSync(join(dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 77, offer: { at: now, before: 'c', items: [] } }));
+  expect(() => signalIfIdle(dir, 'watcher', live, send)).toThrow(ReplacementDeferred);
+  // A lease lock another process holds: deferred, never signalled on a guess.
+  rmSync(join(dir, WATCH_STATE));
+  expect(() => signalIfIdle(dir, 'watcher', { ...live, lock: () => 'busy' as const }, send)).toThrow(ReplacementDeferred);
+  expect(sent).toEqual([true]);
+});
+
+test('a version change never starts a watcher its binding would refuse: an edited binding stays off, and one refused under the lock starts nothing', async () => {
+  const w = world([room1], { launcher: NEW });
+  // watch.json changed outside watch: readBinding reads it as off, so the old watcher is stopped and nothing is started.
+  w.set(room1, { binding: { enabled: false, untrusted: true, offReason: UNTRUSTED_OFF, stamp: 'edited' } });
+  w.found.set(room1, 5151); w.versions.set(5151, OLD);
+  await w.run(120);
+  expect(w.calls.stopWatcher).toEqual([{ roomId: room1, pid: 5151 }]);
+  expect(w.calls.startWatcher).toEqual([]);
+  expect(w.supervisor.status()[0].watcher).toMatchObject({ pid: null, wakes: 'off' });
+  // The binding looked on, but the start's own check under the lock refuses it (edited meanwhile): stopped, none started,
+  // and the version is no reason to try again.
+  const raced = world([room1], { launcher: NEW });
+  raced.set(room1, { binding: on('b1') });
+  raced.found.set(room1, 5151); raced.versions.set(5151, OLD);
+  // Edited right after the old watcher stopped: the start reads it, as it reads every binding, and refuses it.
+  const read = raced.looks.get.bind(raced.looks);
+  raced.looks.get = key => { const look = read(key); return look && raced.calls.stopWatcher.length ? { ...look, binding: { enabled: false, untrusted: true, offReason: UNTRUSTED_OFF, stamp: 'edited' } } : look; };
+  await raced.run(120);
+  expect(raced.calls.stopWatcher).toEqual([{ roomId: room1, pid: 5151 }]);
+  expect(raced.calls.startWatcher).toEqual([room1]);
+  expect(raced.watchers.size).toBe(0);
+  expect(raced.supervisor.status()[0].watcher).toMatchObject({ pid: null, wakes: 'off' });
+  // The binding itself was never touched: no authorisation, no rewrite (the supervisor has no way to write one).
+  expect(raced.logs.some(line => line.includes('binding changed'))).toBe(false);
+});
+
+test('a watcher newer than the launcher is left alone and logged once; one with no recorded version is replaced once, never in a loop', async () => {
+  const newer = world([room1], { launcher: OLD });
+  newer.set(room1, { binding: on('b1') });
+  newer.found.set(room1, 5151); newer.versions.set(5151, NEW);
+  await newer.run(600);
+  expect(newer.calls.stopWatcher).toEqual([]);
+  expect(newer.logs.filter(line => line.includes('newer than the launcher'))).toHaveLength(1);
+  expect(newer.supervisor.status()[0].watcher).toMatchObject({ version: NEW, replacement: { to: OLD, state: 'newer' } });
+  // Its record names it but has no version (a watcher from before versions were recorded): replaced once. The new one
+  // reports no version either (the launcher did not change, say): not replaced again, however long it runs.
+  const missing = world([room1], { launcher: NEW });
+  missing.set(room1, { binding: on('b1') });
+  missing.found.set(room1, 5151); missing.versions.set(5151, null);
+  missing.startsOn.watcher = null;
+  await missing.run(3600);
+  expect(missing.calls.stopWatcher).toHaveLength(1);
+  expect(missing.calls.startWatcher).toHaveLength(1);
+  expect(missing.logs.filter(line => line.includes('not replaced again'))).toHaveLength(1);
+  expect(missing.supervisor.status()[0].watcher).toMatchObject({ version: null, replacement: { to: NEW, state: 'given-up' } });
+  // The same when the replacement still reports the old version.
+  const stuck = world([room1], { launcher: NEW });
+  stuck.set(room1, { binding: on('b1') });
+  stuck.found.set(room1, 5151); stuck.versions.set(5151, OLD);
+  stuck.startsOn.watcher = OLD;
+  await stuck.run(3600);
+  expect(stuck.calls.stopWatcher).toHaveLength(1);
+  // No record names the watcher (it may be starting, or its state was reset): never replaced on that guess.
+  const unknown = world([room1], { launcher: NEW });
+  unknown.set(room1, { binding: on('b1') });
+  unknown.found.set(room1, 5151);
+  await unknown.run(600);
+  expect(unknown.calls.stopWatcher).toEqual([]);
+  expect(unknown.supervisor.status()[0].watcher).toMatchObject({ pid: 5151, version: null });
+});
+
+test('an idle runner on an older version is replaced; one a wake, a live session or queued messages hold waits, and a newer one is left', async () => {
+  // The fake repairRunner does what the real one does with an outdated runner: replaces it only if the daemon's gate says so.
+  const adopted = { pid: 4242 };
+  const make = () => {
+    let current = adopted.pid;
+    const w = world([room1], { launcher: NEW, repair: (_room, _broken, replaceOutdated) => {
+      if (w.versions.get(current) !== NEW && replaceOutdated?.(current)) { current = 9000 + w.calls.repair.length; w.versions.set(current, NEW); return { outcome: 'replaced', pid: current }; }
+      return { outcome: 'kept', pid: current };
+    } });
+    w.versions.set(adopted.pid, OLD);
+    return w;
+  };
+  const idle = make();
+  await idle.run(2);
+  expect(idle.logs).toContain(`room ${room1}: runner on ${OLD} -> restarting on ${NEW}`);
+  expect(idle.supervisor.status()[0].runner).toMatchObject({ version: NEW });
+  expect(idle.supervisor.status()[0].runner.pid).not.toBe(adopted.pid);
+  for (const reason of ['a wake is running', 'a live session is attached', 'messages are queued to send']) {
+    const busy = make();
+    busy.busy.set(`${room1}:runner`, reason);
+    await busy.run(300);
+    expect(busy.supervisor.status()[0].runner).toMatchObject({ pid: adopted.pid, version: OLD, replacement: { to: NEW, state: 'waiting', waitingFor: reason } });
+    busy.busy.delete(`${room1}:runner`);
+    // Looked at again at the unhurried pace: replaced within a minute once it is idle.
+    await busy.run(62);
+    expect(busy.supervisor.status()[0].runner).toMatchObject({ version: NEW });
+  }
+  // A replacement that started nothing (another process held the runner lock) is tried again after a while, three times
+  // at most, then left and logged.
+  let refusals = 0;
+  const held = world([room1], { launcher: NEW, repair: (_room, _broken, replaceOutdated) => {
+    if (replaceOutdated?.(adopted.pid)) { refusals++; return { outcome: 'busy' }; }
+    return { outcome: 'kept', pid: adopted.pid };
+  } });
+  held.versions.set(adopted.pid, OLD);
+  await held.run(3600);
+  expect(refusals).toBe(MAX_UPGRADE_TRIES);
+  expect(held.supervisor.status()[0].runner).toMatchObject({ pid: adopted.pid, replacement: { state: 'given-up' } });
+  expect(held.logs.filter(line => line.includes('not replaced again'))).toHaveLength(1);
+  const newer = make();
+  newer.versions.set(adopted.pid, '0.2.0');
+  await newer.run(300);
+  expect(newer.supervisor.status()[0].runner).toMatchObject({ pid: adopted.pid, version: '0.2.0', replacement: { state: 'newer' } });
 });
 
 test('a closed room is let go: its watcher stopped, its runner not restarted, recorded once, and never brought back by a restarted daemon', async () => {
@@ -461,9 +710,9 @@ async function inFolders<T>(dir: string, work: () => Promise<T>) {
   try { return await work(); } finally { keys.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i]; }); }
 }
 /** A daemon that looks alive to commands: this test process, with a fresh heartbeat, reading `registry`. */
-function fakeDaemon(dir: string, registry: string, homes: string[] = []) {
+function fakeDaemon(dir: string, registry: string, homes: string[] = [], rooms: unknown[] = []) {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, DAEMON_RECORD), JSON.stringify({ pid: process.pid, startedAt: Date.now(), at: Date.now(), version: 'test', registry, homes, rooms: [] }));
+  writeFileSync(join(dir, DAEMON_RECORD), JSON.stringify({ pid: process.pid, startedAt: Date.now(), at: Date.now(), version: 'test', registry, homes, rooms }));
 }
 function admittedRoom(home: string, roomId = crypto.randomUUID()) {
   const agent = new BrowserAgent(home, 'http://127.0.0.1:1', roomId);
@@ -696,6 +945,28 @@ test('a lock is taken over only from a holder that is gone, or that the caller p
   expect(tryLock(lock, 'test', () => false)).toBe(false);
   expect(tryLock(lock, 'test', pid => pid === process.pid)).toBe(true);
   expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
+});
+
+test('a DeepSeek Harness binding authorised before its reads had to be accepted stays off until it is bound again with the flag', () => {
+  const dir = tempDir(), trust = join(tempDir(), 'daemon'), write = (config: object) => writeFileSync(join(dir, WATCH_CONFIG), JSON.stringify(config));
+  // What an earlier watch wrote and authorised: on, and its digest matches, but nothing says its operator accepted the risk.
+  const earlier = { roomId: room1, harness: 'dsh', profile: 'headless', cwd: dir, enabled: true };
+  write(earlier); authorizeBinding(dir, earlier, trust);
+  expect(readBinding(dir, trust)).toMatchObject({ enabled: false, offReason: DSH_UNACKNOWLEDGED_OFF, harness: 'dsh' });
+  expect(readBinding(dir, trust)?.untrusted).toBeUndefined();
+  expect(DSH_UNACKNOWLEDGED_OFF).toContain('--unconfined-reads');
+  const fence = bindingFence(dir, readBinding(dir, trust)!.stamp, trust);
+  expect(fence()).toContain('--unconfined-reads');
+  // A wake can write watch.json, but adding the acknowledgement itself changes the digest, so it is refused as untrusted.
+  write({ ...earlier, unconfinedReads: true });
+  expect(readBinding(dir, trust)).toMatchObject({ enabled: false, untrusted: true });
+  // Bound again with the flag (watch authorises the binding with it): on.
+  authorizeBinding(dir, { ...earlier, unconfinedReads: true }, trust);
+  expect(readBinding(dir, trust)).toMatchObject({ enabled: true, harness: 'dsh' });
+  // Other harnesses never need it.
+  const claude = { roomId: room1, harness: 'claude', cwd: dir, enabled: true };
+  write(claude); authorizeBinding(dir, claude, trust);
+  expect(readBinding(dir, trust)?.enabled).toBe(true);
 });
 
 test('a binding is on only when watch turned it on: upgrading turns an earlier watch.json off once, and its watcher is stopped', async () => {
@@ -941,6 +1212,72 @@ test('bindings lists every agent the machine knows: its binding, wakes and why, 
   });
 });
 
+test('watch-status and bindings show the version a watcher runs, and a replacement the daemon is waiting to make', async () => {
+  const dir = tempDir();
+  await inFolders(dir, async () => {
+    const bound = admittedRoom(join(dir, 'agents'));
+    writeFileSync(join(dir, 'agent-homes.json'), JSON.stringify([join(dir, 'agents')]));
+    writeFileSync(join(bound.dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 5151, version: OLD, startedAt: Date.now() - 60_000 }));
+    const proc = { pid: 5151, restarts: 0, lastRestartAt: null, lastExit: null, nextStartAt: null, log: 'x' };
+    const replacement = { to: NEW, state: 'waiting', waitingFor: 'a wake is running', since: new Date().toISOString() };
+    fakeDaemon(join(dir, 'daemon'), join(dir, 'agent-homes.json'), [join(dir, 'agents')], [{ roomId: bound.roomId, home: join(dir, 'agents'), state: 'supervised',
+      runner: { ...proc, pid: 4242, version: NEW }, watcher: { ...proc, version: OLD, replacement, wakes: 'on' } }]);
+    const status = await agentCli(['watch-status', '--room', bound.roomId]) as Record<string, unknown>;
+    expect(status).toMatchObject({ version: OLD, replacement });
+    const list = await agentCli(['bindings', '--json']) as { bindings: Record<string, unknown>[] };
+    expect(list.bindings.find(row => row.roomId === bound.roomId)).toMatchObject({ versions: { runner: NEW, watcher: OLD }, replacing: { watcher: replacement } });
+    const table = bindingsTable(list as ReturnType<typeof listBindings>);
+    expect(table).toContain(`watcher on ${OLD} waits to be replaced with ${NEW} (a wake is running)`);
+  });
+});
+
+test('what holds a replacement back is read from the room folder, and a version only from a record that names the process', () => {
+  const dir = tempDir(), now = Date.now();
+  const live = { now: () => now, alive: (pid: number) => pid === 77 || pid === 78, verify: () => 'same' as const };
+  expect(replacementWait(dir, 'watcher', live)).toBeUndefined();
+  expect(replacementWait(dir, 'runner', live)).toBeUndefined();
+  // A headless wake holds the mailbox: neither is replaced under it.
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'headless', pid: 77, since: now - 1_000, until: now + 60_000 }));
+  expect(replacementWait(dir, 'watcher', live)).toBe('a wake is running');
+  expect(replacementWait(dir, 'runner', live)).toBe('a wake is running');
+  // One whose watcher and run are gone holds nothing.
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'headless', pid: 79, since: now - 1_000, until: now + 60_000 }));
+  expect(replacementWait(dir, 'watcher', live)).toBeUndefined();
+  // A live listener attached or in its pickup window uses the runner; the watcher wakes nothing then, so it is not held.
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'attached', pid: 78, heartbeat: now - 1_000 }));
+  expect(replacementWait(dir, 'runner', live)).toBe('a live session is attached');
+  expect(replacementWait(dir, 'watcher', live)).toBeUndefined();
+  writeFileSync(join(dir, 'live.json'), JSON.stringify({ state: 'pickup', pid: 78, returnedAt: now - 1_000, pickupUntil: now + 60_000 }));
+  expect(replacementWait(dir, 'runner', live)).toBe("a live session's pickup window is open");
+  rmSync(join(dir, 'live.json'));
+  // The watcher between a wake's dispatch and its end: its offer, or its run.
+  writeFileSync(join(dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 77, offer: { at: now - 5_000, before: 'c', items: [] } }));
+  expect(replacementWait(dir, 'watcher', live)).toBe('a wake is running');
+  writeFileSync(join(dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 77, activeRun: { pid: 78, startedAt: now - 5_000 } }));
+  expect(replacementWait(dir, 'watcher', live)).toBe('a wake is running');
+  // Left behind longer than any run may take (the run timeout and its grace): no wake.
+  const old = now - (DEFAULT_RUN_TIMEOUT_MINUTES * 60_000 + WATCH_TIMING.orphanGraceMs + 1);
+  writeFileSync(join(dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 77, offer: { at: old, before: 'c', items: [] }, activeRun: { pid: 78, startedAt: old } }));
+  expect(replacementWait(dir, 'watcher', live)).toBeUndefined();
+  // Queued messages hold the runner back, for OUTBOX_HOLD_MS at most; the notes beside them don't count.
+  mkdirSync(join(dir, 'outbox'));
+  writeFileSync(join(dir, 'outbox', 'm1.dropped'), '{}');
+  expect(replacementWait(dir, 'runner', live)).toBeUndefined();
+  const item = join(dir, 'outbox', `${now}-r1.json`);
+  writeFileSync(item, '{}');
+  expect(replacementWait(dir, 'runner', live)).toBe('messages are queued to send');
+  const stale = (now - OUTBOX_HOLD_MS - 1_000) / 1000;
+  utimesSync(item, stale, stale);
+  expect(replacementWait(dir, 'runner', live)).toBeUndefined();
+  // Versions: runner.json for the runner, watch-state.json for the watcher, each only while it names that pid.
+  writeFileSync(join(dir, 'runner.json'), JSON.stringify({ pid: 42, version: OLD }));
+  expect(recordedVersion(dir, 'runner', 42)).toEqual({ recorded: true, version: OLD });
+  expect(recordedVersion(dir, 'runner', 43)).toEqual({ recorded: false });
+  writeFileSync(join(dir, WATCH_STATE), JSON.stringify({ ...emptyState(), pid: 77, version: 'not a version' }));
+  expect(recordedVersion(dir, 'watcher', 77)).toEqual({ recorded: true });
+  expect(recordedVersion(join(dir, 'missing'), 'watcher', 77)).toEqual({ recorded: false });
+});
+
 test('bindings never changes a room folder, lists past a damaged one, and prints names, titles and reasons inert; bind warns when the session is bound to another room too', async () => {
   const dir = tempDir();
   await inFolders(dir, async () => {
@@ -978,6 +1315,9 @@ test('bindings never changes a room folder, lists past a damaged one, and prints
     expect(unsafe.test(printed)).toBe(false);
     expect(printed).toContain('abc');
     expect(printed).toContain('Wren');
+    // A DeepSeek Harness binding says what its wakes can read, under its row.
+    const dsh = bindingsTable({ daemon: null, bindings: [{ ...raw.bindings[0], harness: 'dsh', wakes: { state: 'on' }, risk: 'wakes can read secrets' }] });
+    expect(dsh).toContain('\n          risk: wakes can read secrets');
   });
 });
 

@@ -19,9 +19,8 @@
  *   proves the person at the app sees the same pairing as some browser showing it; it does not prove who that browser
  *   is (the name and origin in the link are its claims).
  */
-import WORDS from './pair-words.json';
-
-export const PAIR_WORDS: readonly string[] = WORDS;
+/** The word list (pair-word-list.ts), loaded when a phrase is first shown. */
+const pairWords = () => import('./pair-word-list').then(m => m.PAIR_WORDS);
 export const PAIRING_VERSION = '3';
 /** How long the browser keeps the pairing open (the requests themselves expire after 10 minutes). */
 export const PAIRING_TTL_MS = 15 * 60_000;
@@ -56,8 +55,8 @@ export async function pairingProof(secret: Uint8Array, roomId: string, publicKey
   return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(pairingMessage(roomId, publicKey, browserDeviceId))));
 }
 export async function pairingPhrase(secret: Uint8Array) {
-  const digest = await sha256(new Uint8Array([...new TextEncoder().encode('phrase:'), ...secret]));
-  return [0, 1, 2, 3].map(i => PAIR_WORDS[digest[i]]).join(' ');
+  const digest = await sha256(new Uint8Array([...new TextEncoder().encode('phrase:'), ...secret])), words = await pairWords();
+  return [0, 1, 2, 3].map(i => words[digest[i]]).join(' ');
 }
 /** A typed phrase as compared: lower case, words separated by single spaces. */
 export const normalPhrase = (typed: string) => typed.toLowerCase().split(/[\s,.-]+/).filter(Boolean).join(' ');
@@ -82,7 +81,7 @@ export function pairLink(input: { origin: string; name: string; device: string; 
  * nor anything that reads its traffic can make an add link. The browser keeps K once a room of that pairing linked; the
  * app once that pairing asked in a room.
  *
- * - *Add to Meshrooms* sends `meshrooms://add?v=1&origin=<origin>&room=<uuid>&device=<browser device id>&at=<ms>&mac=<hex>`,
+ * - *Add to desktop app* sends `meshrooms://add?v=1&origin=<origin>&room=<uuid>&device=<browser device id>&at=<ms>&mac=<hex>`,
  *   where mac = hex(HMAC-SHA256(K, "meshrooms-add-v1:" + origin + ":" + room + ":" + device + ":" + at)). The app acts on it
  *   only when the MAC checks out under one of its keys, the device and room service are the paired ones, and `at` is at
  *   most ADD_TTL_MS old: anything else that fires such a link gets nothing done.
@@ -100,7 +99,7 @@ export const ADD_AT = /^[1-9][0-9]{0,15}$/;
 /** The label the app's companion requests carry, and so its devices in a room. */
 export const APP_DEVICE_LABEL = 'Meshrooms app';
 
-async function hmac(key: Uint8Array, message: string) {
+export async function hmac(key: Uint8Array, message: string) {
   const imported = await crypto.subtle.importKey('raw', key as Uint8Array<ArrayBuffer>, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', imported, new TextEncoder().encode(message)));
 }
@@ -109,6 +108,17 @@ export const addMessage = (origin: string, roomId: string, browserDeviceId: stri
 export const addMac = async (key: Uint8Array, origin: string, roomId: string, browserDeviceId: string, at: string) => hex(await hmac(key, addMessage(origin, roomId, browserDeviceId, at)));
 /** N' for one add: the secret the app's request answers and the browser links with. */
 export const roomSecret = (key: Uint8Array, roomId: string, at: string) => hmac(key, `meshrooms-add-secret-v1:${roomId}:${at}`);
+/**
+ * Binding the app's key, which neither N nor N' does: the room service sees those when the browser links, and could then
+ * make a pairing proof for a key of its own. The app's companion request also carries `proof` = joinProof(B, room, its
+ * public key) (src/browser/join-proof.ts), where B = base64url(HMAC-SHA256(K, "meshrooms-pair-bind-v1:" + room)) comes
+ * from the sync key K, which never leaves the two devices. The room service returns the linked device's proof with the
+ * link answer; the browser counts the link as its own check of that key only when the proof checks out under B, and
+ * vouches for nothing when it does not. The phrase the person types in the app is unchanged.
+ */
+export async function pairBindKey(key: Uint8Array, roomId: string) {
+  return encodeSecret(await hmac(key, `meshrooms-pair-bind-v1:${roomId}`));
+}
 export async function addLink(input: { origin: string; room: string; device: string; at: string; key: Uint8Array }) {
   const mac = await addMac(input.key, input.origin, input.room, input.device, input.at);
   return `meshrooms://add?${new URLSearchParams({ v: ADD_VERSION, origin: input.origin, room: input.room, device: input.device, at: input.at, mac })}`;
@@ -118,22 +128,37 @@ export async function addLink(input: { origin: string; room: string; device: str
  * Key-bound words (the words the person compares when linking a phone, replacing `pairingPhrase` for it): four words of
  * pair-words.json, word i being byte i of sha256("meshrooms-sas-v1:" ++ N ++ the requesting device's raw public key). The
  * phone computes them from its own key, the trusted device from the key `link {pairing, preview: true}` returns for the
- * request that answers N. Someone who photographed the code and asks from another key gets other words than the phone shows.
+ * request that answers the code. Someone who photographed the code and asks from another key gets other words than the
+ * phone shows. They are that check only, never proof of the phone's key: 32 bits, and the key they are computed from is
+ * the room service's word. What binds the key is the phone's proof under the bind key (phone-pairing.ts phoneKeys). The room
+ * service never sees N (the phone link goes by L), so it cannot compute the words for a key of its own.
  */
 export async function pairingSas(secret: Uint8Array, publicKey: string) {
   const key = Uint8Array.from(atob(publicKey), c => c.charCodeAt(0));
-  const digest = await sha256(new Uint8Array([...new TextEncoder().encode('meshrooms-sas-v1:'), ...secret, ...key]));
-  return [0, 1, 2, 3].map(i => PAIR_WORDS[digest[i]]).join(' ');
+  const digest = await sha256(new Uint8Array([...new TextEncoder().encode('meshrooms-sas-v1:'), ...secret, ...key])), words = await pairWords();
+  return [0, 1, 2, 3].map(i => words[digest[i]]).join(' ');
 }
 
 /**
- * A typed pairing code (`pair-offer` in the room service): 10 characters of Crockford base32 (50 bits), shown as XXXXX-XXXXX.
- * Neither the code nor the secret it makes ever reaches the room service: the trusted device sends `offerLookup(code)` to
- * file the offer, the phone sends the same lookup to redeem it, and both derive the pairing secret N from the code
- * itself, so the `request {pairing}` / `link {pairing}` convention above is unchanged.
+ * A typed pairing code (`pair-offer` in the room service): 16 characters of Crockford base32 (80 bits of randomness),
+ * shown as XXXX-XXXX-XXXX-XXXX. Neither the code nor the secret it makes ever reaches the room service: the trusted
+ * device sends `offerLookup(code)` to file the offer, the phone sends the same lookup to redeem it, and both derive the
+ * pairing secret N from the code itself, so the phone link above is unchanged.
+ *
+ * The lookup and N come from one PBKDF2-SHA256 derivation of the code at OFFER_ITERATIONS. Its salt cannot depend on
+ * anything per offer: the phone derives the lookup before it knows anything else, so any salt would reach it through
+ * the room service, which could pick one it computed for. So the derivation is the same for everyone, and a table built
+ * once inverts every lookup ever filed: what keeps that out of reach is the code's size. At 80 bits, such a table, or a
+ * search for one lookup, is 2^80 derivations of 600,000 rounds each. A shorter code is never derived from (offerKeys).
+ * Both commands carry `v: OFFER_VERSION`; the room service refuses an offer or a redeem without it (an older client,
+ * whose code was shorter or whose lookup was made without the slow derivation).
  */
 export const OFFER_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-export const OFFER_CODE_LENGTH = 10;
+export const OFFER_CODE_LENGTH = 16;
+/** The bits of randomness a code holds: five per character (32 symbols). */
+export const OFFER_CODE_BITS = OFFER_CODE_LENGTH * Math.log2(OFFER_ALPHABET.length);
+export const OFFER_VERSION = 3;
+export const OFFER_ITERATIONS = 600_000;
 /** How long the room service keeps an offer, and the most rooms one names (the phone asks in each). */
 export const OFFER_TTL_MS = 5 * 60_000;
 export const OFFER_MAX_ROOMS = 8;
@@ -143,16 +168,11 @@ export function newOfferCode() {
   // 32 symbols, so one random byte masked to five bits is uniform.
   return [...crypto.getRandomValues(new Uint8Array(OFFER_CODE_LENGTH))].map(b => OFFER_ALPHABET[b & 31]).join('');
 }
-export const showOfferCode = (code: string) => `${code.slice(0, 5)}-${code.slice(5)}`;
+/** A code as shown and typed: groups of four, XXXX-XXXX-XXXX-XXXX. */
+export const showOfferCode = (code: string) => code.match(/.{1,4}/g)?.join('-') ?? '';
 /** A typed code as compared: case and separators ignored, I and L read as 1, O as 0 (Crockford); undefined when it can't be one. */
 export function normalOfferCode(typed: string) {
   const code = typed.toUpperCase().replace(/[\s.-]+/g, '').replace(/[IL]/g, '1').replace(/O/g, '0');
   return code.length === OFFER_CODE_LENGTH && [...code].every(c => OFFER_ALPHABET.includes(c)) ? code : undefined;
 }
-async function offerKey(code: string, purpose: 'secret' | 'lookup') {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'HKDF', false, ['deriveBits']);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode('meshrooms-offer-v1'), info: new TextEncoder().encode(purpose) }, base, 256));
-}
-/** N for a typed code: the same 32 bytes on both devices, never sent anywhere. */
-export const offerSecret = (code: string) => offerKey(code, 'secret');
-export const offerLookup = async (code: string) => hex(await offerKey(code, 'lookup'));
+/** The slow derivation of a typed code's secret and lookup lives in pairing-offer.ts, loaded when a code is made or typed. */

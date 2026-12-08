@@ -71,6 +71,6 @@ describe('structured domain error codes (D7)', () => {
     await expectCodedAsync(() => attachmentRef(new Uint8Array(10 * 1024 * 1024 + 1), 'big.bin'), 'attachment-too-large', '10 MB');
     expectCodedError(() => qrMatrix('x'.repeat(4000)), 'qr-data-too-large', 'QR code');
     expectCodedError(() => phoneFragment({ secret: new Uint8Array(32), device: 'bad', name: 'A', rooms: [roomId] }), 'pairing-invalid-device', 'trusted device');
-    await expectCodedAsync(() => redeemOffer('bad', (async () => ({})) as never), 'offer-typo', 'ten letters');
+    await expectCodedAsync(() => redeemOffer('bad', (async () => ({})) as never), 'offer-typo', 'sixteen letters');
   });
 });

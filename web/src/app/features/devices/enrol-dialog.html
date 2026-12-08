@@ -61,18 +61,6 @@
   }
 
   @if (enrolment(); as active) {
-    <section class="mr-stack-tight" [attr.aria-label]="copy.enrol.wordsLabel">
-      <div class="mr-section-header">
-        <span class="mr-eyebrow">{{ copy.enrol.wordsLabel }}</span>
-        <span class="mr-pill mr-tabular">
-          {{ copy.enrol.expiresPrefix }}
-          <time mrCountdown [until]="active.expiresAt"></time>
-        </span>
-      </div>
-      <mr-word-grid [words]="words()" [columns]="words().length === 5 ? 5 : 4" [ariaLabel]="copy.enrol.wordsLabel" />
-      <p class="mr-enrol__hint">{{ copy.enrol.wordsHint }}</p>
-    </section>
-
     <mr-field [label]="copy.enrol.linkLabel">
       <mr-copy-field
         [value]="active.url"
@@ -81,6 +69,42 @@
         [copiedLabel]="copy.enrol.copiedAction"
       />
     </mr-field>
+
+    <form class="mr-stack-tight" (submit)="showWords($event)">
+      <div class="mr-section-header">
+        <span class="mr-eyebrow">{{ copy.enrol.codeLabel }}</span>
+        <span class="mr-pill mr-tabular">
+          {{ copy.enrol.expiresPrefix }}
+          <time mrCountdown [until]="active.expiresAt"></time>
+        </span>
+      </div>
+      <mr-field [label]="copy.enrol.codeLabel" [hint]="copy.enrol.codeHint">
+        <input
+          class="mr-field-control mr-enrol__code"
+          type="text"
+          dir="ltr"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="100"
+          [value]="code()"
+          (input)="onCodeInput($event)"
+        />
+      </mr-field>
+      <div class="mr-cluster">
+        <button mrButton type="submit" variant="secondary" [disabled]="!code().trim()">
+          {{ copy.enrol.showWordsButton }}
+        </button>
+      </div>
+    </form>
+
+    @if (words().length > 0) {
+      <section class="mr-stack-tight" [attr.aria-label]="copy.enrol.wordsLabel">
+        <span class="mr-eyebrow">{{ copy.enrol.wordsLabel }}</span>
+        <mr-word-grid [words]="words()" [columns]="words().length === 5 ? 5 : 4" [ariaLabel]="copy.enrol.wordsLabel" />
+        <p class="mr-enrol__hint">{{ copy.enrol.wordsHint }}</p>
+      </section>
+    }
 
     <div mrNotice tone="info" live="status">
       <div class="mr-stack-tight">

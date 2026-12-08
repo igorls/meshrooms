@@ -42,7 +42,7 @@ test.describe('M1 room header, side panel, Invite dialog & compact breakpoint @F
       await room.inviteButton().click();
       const dialog = page.locator('dialog[mrDialog]');
       await expect(dialog).toBeVisible();
-      await expect(dialog.locator('mr-person-invite input')).toHaveValue(new RegExp(`/r/${roomId}$`));
+      await expect(dialog.locator('mr-person-invite input')).toHaveValue(new RegExp(`/r/${roomId}#k=[A-Za-z0-9_-]{43}(&h=[0-9a-f]{32,64})?$`));
       await dialog.getByRole('button', { name: 'Close' }).last().click();
       await expect(dialog).toHaveCount(0);
 
@@ -53,18 +53,29 @@ test.describe('M1 room header, side panel, Invite dialog & compact breakpoint @F
       await expect(room.decisionsToggle()).toBeHidden();
       await expectNoHorizontalOverflow(page);
 
+      // In the phone layout the panels are the row of room views; the menu keeps the actions.
+      await expect(room.viewTab('chat')).toHaveAttribute('aria-selected', 'true');
+      await expect(room.viewTab('work')).toBeVisible();
       await room.actionsMenuTrigger().click();
       await expect(room.actionsMenu()).toBeVisible();
-      await expect(room.actionsMenu().getByRole('menuitem', { name: 'This work' })).toBeVisible();
+      await expect(room.actionsMenu().getByRole('menuitem', { name: 'Find' })).toBeVisible();
+      await expect(room.actionsMenu().getByRole('menuitem', { name: 'This work' })).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(room.actionsMenu()).toBeHidden();
     } else {
       await expect(room.header()).toHaveClass(/is-compact/);
       await expect(room.backToRoomsLink()).toBeVisible();
+      await expect(room.viewTab('chat')).toHaveAttribute('aria-selected', 'true');
+      await room.viewTab('work').click();
+      await expect(room.viewTab('work')).toHaveAttribute('aria-selected', 'true');
+      await expect(room.sidePanel()).toBeVisible();
+      await room.viewTab('chat').click();
+      await expect(room.sidePanel()).toBeHidden();
       await expect(room.actionsMenuTrigger()).toBeVisible();
       await room.actionsMenuTrigger().click();
       await expect(room.actionsMenu()).toBeVisible();
-      await expect(room.actionsMenu().getByRole('menuitem', { name: 'This work' })).toBeVisible();
+      await expect(room.actionsMenu().getByRole('menuitem', { name: 'Find' })).toBeVisible();
+      await expect(room.actionsMenu().getByRole('menuitem', { name: 'This work' })).toHaveCount(0);
       await page.keyboard.press('Escape');
     }
 

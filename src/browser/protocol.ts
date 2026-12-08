@@ -1,7 +1,23 @@
-import type { SignedRoster } from './relay-crypto';
+import type { RosterEntry, SignedRoster } from './relay-crypto';
 import type { AgentLoopGuardPreset, Claim, Floor } from '../collab';
 import type { CuratorSetting, RoleLease, RoleOptIn } from './roles';
 export type { SignedRoster } from './relay-crypto';
+/**
+ * A roster in a `roster-chain` answer (src/browser/roster-check.ts catchUpRoster): whole, or a refresh that repeats the
+ * roster before it (the same host, devices and removed list) with only a new version, time and signature. A refresh is
+ * rebuilt from the roster before it and verified like any roster: it saves the room service sending the same entries again.
+ */
+export type RosterChainStep = { roster: SignedRoster } | { refresh: { version: number; at: number; signature: string; head?: string } };
+/**
+ * `roster-chain {since}`: the rosters the room service kept from version `since` on, in order, at most
+ * ROSTER_CHAIN_MAX_STEPS of them. `current` is the room's newest version; `complete` says the answer reaches it. A version
+ * the service no longer keeps (ROSTER_HISTORY_KEEP) is not in the answer, which then starts later or is empty.
+ */
+export type RosterChainAnswer = { roomId: string; since: number; current: number; steps: RosterChainStep[]; complete: boolean };
+/** At most this many rosters in one `roster-chain` answer; a device further behind asks again from where it got to. */
+export const ROSTER_CHAIN_MAX_STEPS = 256;
+/** At most this many bytes of rosters in one `roster-chain` answer (whole rosters counted as sent; refreshes are small). */
+export const ROSTER_CHAIN_MAX_BYTES = 512 * 1024;
 export type {
   DurableRoomAuditAction,
   LifecycleRoomAuditAction,
@@ -19,11 +35,14 @@ export type {
 
 /** Browser-room v1 is independent of the native node's credentials and grants. */
 export const browserProtocol = 'meshrooms-browser-v1';
-/** Numeric wire protocol version advertised on `/api/lobby/health` and optionally sent via `PROTOCOL_HEADER`. */
-export const PROTOCOL_VERSION = 1;
+/** Numeric wire protocol version advertised on `/api/lobby/health` and declared by every current client via `PROTOCOL_HEADER`. */
+export const PROTOCOL_VERSION = 2;
 /** Oldest numeric wire protocol version this coordinator accepts before answering HTTP 426. */
-export const MIN_PROTOCOL_VERSION = 1;
-/** Optional HTTP header clients send to declare their numeric wire protocol version. */
+export const MIN_PROTOCOL_VERSION = 2;
+/**
+ * HTTP header clients send to declare their numeric wire protocol version. A command without it counts as version 1:
+ * accepted while `MIN_PROTOCOL_VERSION` is 1, refused once it is raised.
+ */
 export const PROTOCOL_HEADER = 'x-meshrooms-protocol';
 /** Error `code` returned with HTTP 426 when a client's declared protocol version is below `MIN_PROTOCOL_VERSION`. */
 export const UPGRADE_REQUIRED = 'upgrade-required';
@@ -33,7 +52,7 @@ export type Command = {
     | 'create' | 'creation-status' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'signal'
     | 'agent-invite' | 'agent-redeem' | 'settings' | 'profile' | 'rename' | 'repositories' | 'claim' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'close' | 'audit-list'
     | 'pair-offer' | 'pair-redeem' | 'pair-cancel'
-    | 'roster-publish' | 'relay-open' | 'relay-send' | 'relay-poll' | 'relay-wake-register' | 'relay-state-get' | 'relay-state-put'
+    | 'roster-publish' | 'roster-delegate' | 'roster-chain' | 'relay-open' | 'relay-send' | 'relay-poll' | 'relay-wake-register' | 'relay-state-get' | 'relay-state-put'
     | 'control-open'
     | AccountAction;
   roomId: string; payload: Record<string, unknown>;
@@ -56,6 +75,14 @@ export const CONTROL_ROOM_ID = '00000000-0000-0000-0000-000000000000';
 /** The envelope domain of a machine's control traffic, both ways: `control:<its device id>`. */
 export const controlRoom = (machineDeviceId: string) => `control:${machineDeviceId}`;
 export type SignedCommand = { command: Command; publicKey: string; signature: string };
+/**
+ * Who may wake an agent through its wake webhook, registered with the webhook (`relay-wake-register`, `wakeFrom`) and
+ * enforced by the relay: `members` (the default) any member of the room, person or agent, under the room's own rules;
+ * `people` only people; `operator` only the person who operates the agent.
+ */
+export type WakeFrom = 'members' | 'people' | 'operator';
+export const WAKE_FROM: readonly WakeFrom[] = ['members', 'people', 'operator'];
+export const DEFAULT_WAKE_FROM: WakeFrom = 'members';
 export type BrowserDevice = {
   id: string; publicKey: string; label: string; memberId: string; admittedAt: number;
   /** Raw uncompressed P-256 ECDH public key (base64, 88 chars) for E2E relay envelopes. */
@@ -64,10 +91,20 @@ export type BrowserDevice = {
   encVersion?: number;
   /** Device ECDSA signature binding `{ room, deviceId, enc, encVersion }`. */
   encSig?: string;
+  /**
+   * The device's own capability statement for this room and its current `enc` (src/browser/relay-crypto.ts,
+   * DeviceCapability), relayed so the roster host can list the device. Checked by everyone who uses it.
+   */
+  cap?: { level: number; at: number; sig: string };
   /** True for cloud/ephemeral agents that registered a relay inbox and wake trigger. */
   wakeable?: true;
   /** Earlier non-revoked memberships this same device key held before leaving and rejoining, so earlier signed records stay verifiable. */
   priorMembers?: { memberId: string; retiredAt?: number }[];
+  /**
+   * HMAC of the room and this device's key under the secret of the link it joined with (src/browser/join-proof.ts):
+   * the device that made the link checks it before it certifies the device or lists it in the roster.
+   */
+  joinProof?: string;
 };
 /** Who may receive a message via peer-to-peer history replication (`docs/flows/history-replication.md`). */
 export type MessageVisibility = 'members' | 'room';
@@ -87,6 +124,8 @@ export function agentRuntimeLabelError(field: AgentRuntimeField): string {
   return `Give a ${agentRuntimeLabels[field]} of up to 48 letters, digits, spaces or . _ : + ( ) / @ -.`;
 }
 
+/** A company as the room shows it: `id` tells two companies of one name apart. */
+export type MemberCompany = { id: string; name: string };
 /**
  * Members without a role joined before agents existed and are people. An agent's operator is the member who confirmed it.
  * `avatar` is a short hash of the member's picture; fetch it from /api/lobby/rooms/:room/avatars/:member?h=<hash>.
@@ -94,10 +133,23 @@ export function agentRuntimeLabelError(field: AgentRuntimeField): string {
  */
 export type BrowserMember = AgentRuntimeProfile & { id: string; name: string; role?: 'human' | 'agent'; operatorId?: string; avatar?: string; joinedAt?: number;
   /**
+   * The company whose seat this person holds. Only the room service sets it, from a seat proof it has checked: a member
+   * can't claim one. People only: an agent appears under its operator's (src/browser/company.ts). Absent for a private
+   * account, and from a room service that doesn't check seats yet.
+   */
+  company?: MemberCompany;
+  /**
    * An agent's bridge version (npm `@wormdb/meshrooms`), which its runner reports itself (`profile {bridge}`), so the
    * room can tell its operator when a newer one is current. Like the runtime settings, the room can't verify it.
    */
-  bridge?: string };
+  bridge?: string;
+  /**
+   * Set by this device, never by the room service (roster-trust.ts rosterMemberView): it holds a verified roster and
+   * no device it trusts belongs to this member, so nothing that rests on who this member is counts here (a decision's
+   * people, a vote, an operator). Its `role` and `operatorId` are then the service's, kept only for admitting it; for
+   * any other member, with a roster, they are the roster's.
+   */
+  unconfirmed?: true };
 /**
  * A rename of a member after joining, as the room service reports it. `by` is the member who made the change (the
  * person themselves, or for an agent the host or operator), shown by that member's current name. The service keeps only
@@ -120,7 +172,30 @@ export type RoomRenameNotice = { id: string; at: number; by: string; from: strin
  */
 export type JoinRequest = {
   id: string; device: BrowserDevice; name: string; kind: 'person' | 'companion' | 'agent';
-  state: 'pending' | 'admitted' | 'declined' | 'expired'; expiresAt: number; code?: string; pairing?: string; linkedMemberId?: string; operatorId?: string;
+  state: 'pending' | 'admitted' | 'declined' | 'expired'; expiresAt: number; pairing?: string; /** A phone asking under a pairing (src/browser/phone-pairing.ts), linked only by a phone link. */ phone?: true; linkedMemberId?: string; operatorId?: string;
+  /**
+   * A companion's device code (src/browser/device-code.ts). Made by the device that asks and shown only there: the room
+   * service never has it, and the device's own source fills it in for its own pending request.
+   */
+  code?: string;
+  /**
+   * What the room service matches a typed device code by, the proof of the device's key under the code, and the salt and
+   * time the device made it with (device-code.ts). Kept with the request; the salt and time are listed only to a person's
+   * device that types a code (`link {codeRequests}`), the proof only in the answer to the link that matches it.
+   */
+  lookup?: string; codeProof?: string; codeSalt?: string; codeAt?: number;
+  /**
+   * A person's signed statement that this waiting companion is theirs (companion-attest.ts), made by the device the code
+   * was typed on. The host's devices check it against their verified roster; the service's word adds nothing.
+   */
+  attestation?: { by: string; at: number; sig: string };
+  /** An agent request from a "Replace agent" link: admitting it hands that agent's place to this device (see AgentHandoff). */
+  replaceMemberId?: string;
+  /**
+   * The protocol version its maker declared (`X-Meshrooms-Protocol`), kept by the service only: one below the service's
+   * minimum is never admitted or linked. None recorded is a request from before versions were kept, and counts as 1.
+   */
+  protocol?: number;
 };
 /**
  * `link {pairing}` matched no request waiting in the room: the app hasn't asked there yet, or the pairing expired. It
@@ -139,12 +214,18 @@ export type PairingPreview = { requestId: string; label: string; publicKey: stri
 export type PairingOffer = { name: string; device: string; rooms: string[]; expiresAt: number };
 /** What a command can add to its answer: `link` (admitted, preview, revoked), `pair-offer`, `pair-redeem` and `pair-cancel`. */
 export type CommandAnswer = { admitted?: boolean; preview?: PairingPreview; revoked?: number; offer?: PairingOffer | { expiresAt: number }; cancelled?: boolean;
+  /** `link {codeRequests}`: the room's waiting device code requests, for a device that types a code (device-code.ts). */
+  codeRequests?: { deviceId: string; publicKey: string; salt: string; at: number }[];
   /** `claim`: who holds the message now (this agent, or the one that got there first); none once released. */
   claim?: Claim | null;
   /** `role-lease`: who holds the role now (this agent, or the live holder); null once released. */
   roleLease?: RoleLease | null;
   /** `role-opt-in`: the updated opt-in record for the target agent and role. */
-  roleOptIn?: RoleOptIn };
+  roleOptIn?: RoleOptIn;
+  /** `link` that admitted a device: which one, so the device that linked it can certify it (roster-trust.ts). */
+  linked?: { id: string; publicKey: string; requestId?: string };
+  /** `roster-publish`: the roster the service holds now, the one just published (the host checks it is its own). */
+  roster?: SignedRoster };
 /** The public room service (docs/browser-rooms.md): where the desktop app makes new rooms unless told otherwise. */
 export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.ai';
 /**
@@ -173,14 +254,61 @@ export type RoomSettings = {
 };
 /** Defaults for new rooms. Hosts approve guests' agents unless they turn it off; rooms created before this default keep off. */
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = { floor: 'humans-first', agentAssignmentsWake: false, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false };
-/** A one-time agent link a person created and has not yet been used; the token itself is never stored or returned again. */
-export type AgentInvite = { name: string; expiresAt: number };
+/**
+ * A one-time agent link a person created and has not yet been used; the token itself is never stored or returned again.
+ * `replaceMemberId`: a "Replace agent" link, which hands that agent's place in the room to the agent app that uses it
+ * (`name` is then the agent's current name).
+ */
+export type AgentInvite = { name: string; expiresAt: number; replaceMemberId?: string };
+/**
+ * An agent's place in the room handed to another agent app ("Replace agent", docs/browser-rooms.md): the member stays
+ * (its id, name, tasks, mentions and history), the device behind it changes. `by` is the member who made the link (the
+ * agent's operator), `from` the devices that left the room at `at` (their earlier signed records still verify, see
+ * signerOf), `to` the device that took the place. Nothing else moves: no key, no harness session, no runtime settings.
+ */
+export type AgentHandoff = { id: string; at: number; memberId: string; by: string; from: string[]; to: string };
+/** Handoffs the room service reports at once; older ones fall off. */
+export const MAX_HANDOFFS = 20;
+/**
+ * The departed devices (a host-signed roster's `removed`) whose leaving still calls for a new document key (vfs/keyring.ts),
+ * leaving out those the keyring already `rotated` for. Every device the signed roster lists as removed is due, whatever
+ * its `revoked` flag and whatever handoffs the room service reports: the flag of a removal the host did not make itself
+ * is the service's word, so it only says how the key turns. `revoked` ones get the revocation and its signed cutoff; the
+ * rest are `retired`: they stay trusted for what they signed before they left, but must not read what the room writes
+ * after. The two are counted apart: a device retired first and revoked later is due again, for the revocation and its
+ * cutoff. `handoffs` no longer decides anything and is kept for the callers.
+ */
+export function keyRotationDue(
+  removed: readonly { id: string; at: number; revoked?: boolean }[],
+  _handoffs: readonly AgentHandoff[] | undefined,
+  rotated: { hasRotatedRevoked(deviceId: string): boolean; hasTurnedForRemoval(deviceId: string, at: number): boolean },
+): { revoked: string[]; retired: string[] } {
+  // Round 9: "already turned" is per removal (the entry's id and the host's `at`), not per device: a device removed,
+  // listed again (and given the key) and removed again has a new `at`, and its second removal turns the key too. Round 10:
+  // a removal whose `at` this keyring has not recorded is due, also after a host handoff (vfs/keyring.ts).
+  return {
+    revoked: removed.filter(r => r.revoked && (!rotated.hasRotatedRevoked(r.id) || !rotated.hasTurnedForRemoval(r.id, r.at))).map(r => r.id),
+    retired: removed.filter(r => !r.revoked && !rotated.hasTurnedForRemoval(r.id, r.at)).map(r => r.id),
+  };
+}
 export type Signal = { seq: number; from: string; session: string; targetSession: string; description: RTCSessionDescriptionInit };
 export type RoomStatus = {
   roomId: string; title: string; epoch: string; hostOnline: boolean; memberId?: string; ownerId?: string;
   deviceId: string; request?: JoinRequest; requests?: JoinRequest[];
   members?: BrowserMember[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; devices?: (BrowserDevice & { session?: string })[];
   signals?: Signal[]; iceServers?: RTCIceServer[]; agentInvites?: AgentInvite[];
+  /** Agents whose place was handed to another agent app, for the room's timeline line (latest MAX_HANDOFFS). */
+  handoffs?: AgentHandoff[];
+  /**
+   * Only for a device that is no longer in the room because its agent's place was handed to another agent app: when.
+   * Its runner stops instead of waiting to be let back in.
+   */
+  replaced?: { at: number };
+  /**
+   * Only to an agent's operator: replacements of their agents whose link was used and that wait for the host's approval,
+   * which `agent-invite { replaceMemberId, cancel }` still withdraws.
+   */
+  replacementsWaiting?: { replaceMemberId: string; expiresAt: number }[];
   /** Keys of devices that have left, so their earlier signed records still verify for people who join later (see signerOf). */
   formerDevices?: FormerDevice[];
   settings?: RoomSettings;
@@ -198,6 +326,122 @@ export type RoomStatus = {
   expiresAt?: number;
   /** Host-signed monotonic device roster used as the authoritative recipient set for E2E relay encryption. */
   roster?: SignedRoster;
+  /**
+   * Devices the roster does not list yet, each certified by a device it does list (`roster-delegate`): the service only
+   * carries them, and each member checks every one against its own verified roster (roster-trust.ts).
+   */
+  delegations?: RosterEntry[];
+  /**
+   * Set by this device from its verified roster, never taken from the room service (BrowserPeers.prepareStatus): the
+   * devices the service lists that this device does not trust (waiting for the host to confirm them), and `waiting`
+   * when that is this device itself.
+   */
+  trust?: {
+    unconfirmed: string[]; waiting?: true;
+    /**
+     * This device can no longer verify the room's roster: the rosters it verified before cannot be read or do not verify
+     * and it holds no host pin, or a device of the room holds another roster under the same version (a fork). It takes
+     * nothing from the room service and sends nothing until it joins again with a link from the room's host.
+     */
+    lost?: true;
+    /**
+     * The verified roster is older than the staleness window (roster-trust.ts ROSTER_STALE_MS): until a newer one
+     * verifies, this device sends nothing, opens no direct connection, grants no document keys and takes nothing new.
+     */
+    stale?: true;
+    /**
+     * A device of the room holds a newer roster than this device, and the room service did not supply the rosters in
+     * between: this device holds as when stale until they verify.
+     */
+    behind?: true;
+    /**
+     * Host only: the room service has not taken the rosters this device signed (roster-publish.ts), so the other devices
+     * have not received the change. `retrying`: it refused them several times in a row, and this device keeps sending
+     * them. `full`: so many wait that this device signs no more until the service takes them.
+     */
+    unpublished?: 'retrying' | 'full';
+    /**
+     * Host only: what it asked for that the roster it signed does not carry yet (src/browser/roster-gossip.ts,
+     * carryAsked): history for newcomers as asked, and the members it asked to share the workspace with.
+     */
+    asked?: { history?: boolean; share?: string[] };
+    /** Host only, until it asks again: what it asked for was not signed, as another device became the room's host first. */
+    askDropped?: true;
+    /**
+     * By the verified roster, with history for newcomers off (src/browser/roster-workspace.ts workspaceView): this device
+     * does not have the room's documents and canvas yet, and the members in the room who do not.
+     */
+    noWorkspace?: true;
+    withoutWorkspace?: string[];
+    /**
+     * This device was away longer than the room service keeps the room's device lists: the service can no longer show
+     * the change from the one it holds to the current one, so it keeps the one it holds until a room link from the host
+     * is opened on it (roster-check.ts reanchorRoster).
+     */
+    relink?: true;
+    /**
+     * This device holds the room, whatever the reason (any of the above, a roster dated past this computer's clock, or a
+     * removals record its host cannot read): it sends and takes nothing new, and adds no agent to the room.
+     */
+    held?: true;
+    /**
+     * This device was away longer than the room service keeps the room's device lists, and the roster the service serves
+     * is signed by another host (`served`) than the one it holds the room under (`anchored`): a change of host it cannot
+     * check, never taken from a room link (roster-check.ts judgePastHistory). `link`: the host pin of a room link opened
+     * on this device that named another host than `anchored`.
+     */
+    hostChanged?: { anchored: string; served: string; link?: string };
+    /**
+     * Host only, and no hold: the room service served a roster signed under another key that does not follow from one
+     * this device signed, and this device, which hosts the room, ignored it (roster-check.ts judgePastHistory). Said so
+     * the person sees why; it changes nothing.
+     */
+    ignoredRoster?: true;
+    /** The host the verified roster names. */
+    host?: string;
+    /**
+     * The member the verified roster lists this device under, which it signs as (BrowserPeers.selfMemberId), whatever the
+     * room service says. Absent while the roster does not list it, or in a room without one.
+     */
+    member?: string;
+    /**
+     * The member the verified roster lists that host device under, for the app's page (server/browser-agent.ts
+     * pageTrust): who may confirm devices from it (server/local-api.ts trust-confirm).
+     */
+    hostMember?: string;
+    /**
+     * The fragment for a room link this device shares (`k=<link secret>[&h=<host pin>]`, src/browser/join-proof.ts):
+     * made on this device and never sent to the service, so a request that proves the secret came by this device's link.
+     */
+    invite?: string;
+    /** Join requests whose device proved it holds the secret of a link this device made (join-proof.ts). */
+    linkedRequests?: string[];
+    /**
+     * Waiting companion requests a person's device of the member they are linked to vouched for, by a statement this
+     * device checked against its verified roster for exactly the key shown (companion-attest.ts).
+     */
+    attestedRequests?: string[];
+    /**
+     * Devices this device trusts on a certificate alone (roster-trust.ts): linked by a device of their member that
+     * checked their key, and listed once the host's device signs its next roster. Not yet able to read or send there.
+     */
+    certified?: string[];
+    /**
+     * The devices the verified roster lists under this person's own member (the member it lists this device under):
+     * never the members the room service reports. Absent without a verified roster.
+     */
+    ownDevices?: string[];
+    /**
+     * This device's own member as the verified roster (or a certificate accepted against it) lists it, for the app's
+     * page (server/browser-agent.ts, server/local-api.ts): never the member the room service reports for this device.
+     */
+    ownMember?: string;
+    /**
+     * Devices the service lists that the verified roster records as removed, for the app's page: confirming a device
+     * from the members list never brings one of them back (server/local-api.ts).
+     */
+    removedDevices?: string[];
+  };
   /** WebSocket relay endpoint URL advertised by the room service when the relay is enabled. */
   relayUrl?: string;
   /** The room's plan, when the service bills through BentoKit (server/browser/billing.ts). Admitted members only. */

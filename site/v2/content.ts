@@ -350,7 +350,7 @@ const en = {
   bundles: NON_ENG_BUNDLES,
   hero: {
     // Three lines on a wide screen; the middle one carries the accent.
-    title: { lead: "Your whole team", join: "and", accent: "every AI agent,", tail: "in one live room." },
+    title: { lead: "Every teammate.", accent: "Every AI agent.", tail: "One live room." },
     lede: "Teammates join from the browser and bring their own agents. @mention any agent to hand it work, and the whole room sees the answer.",
     primary: "Get a room",
     fine: "Free in private beta. Creating a room needs an invite code; anyone with your link can join.",

@@ -30,6 +30,7 @@
     "unusableError": "<b>Este código não pode ser usado.</b> {reason}",
     "twoDevicesError": "Dois dispositivos responderam a este código, então nada foi conectado. Se você escaneou apenas uma vez, outra pessoa pode ter uma cópia. Gere um novo código.",
     "doneHeading": "Seu celular está conectado",
+    "doneLinkedHeading": "Seu celular está vinculado",
     "doneSubheading": "Ele entrou como você, sem criar outra pessoa.",
     "roomsListLabel": "Salas",
     "defaultRoomTitle": "Sala",
@@ -48,6 +49,7 @@
     "phoneShowsFourWords": "Meu celular mostra quatro palavras",
     "footNote": "Quem vir este código nos próximos cinco minutos pode tentar usá-lo. Não compartilhe capturas de tela.",
     "connectedNotice": "Seu celular está conectado.",
+    "linkedNotice": "Seu celular está vinculado. Ele poderá ler e enviar em uma sala quando o anfitrião da sala o listar.",
     "notAskedCode": "Seu celular ainda não pediu para entrar. Digite o código nele, toque em “Conectar este celular” e tente novamente.",
     "notAskedQr": "Seu celular ainda não pediu para entrar. Escaneie o código, toque em “Conectar este celular” nele e tente novamente.",
     "tooManyTries": "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
@@ -65,7 +67,10 @@
       "joined": "Conectado",
       "host": "Aguardando o anfitrião",
       "missing": "Seu celular ainda não pediu aqui",
-      "failed": "Não conectado"
+      "failed": "Não conectado",
+      "signing": "Vinculado, aguardando o dispositivo do anfitrião",
+      "confirm": "Vinculado, peça ao anfitrião para confirmar",
+      "pending": "Vinculado, ainda não listado"
     }
   },
   "landing": {
@@ -81,15 +86,17 @@
     "connectAction": "Conectar este celular",
     "expiredHeading": "O código expirou",
     "expiredBody": "Códigos funcionam uma única vez e duram cinco minutos. Nada foi compartilhado. No computador, escolha <b>Conectar seu celular</b> para gerar um novo código e escaneie novamente.",
-    "doneConnectedHeading": "Celular conectado",
+    "doneConnectedHeading": "Celular vinculado",
     "doneNotConnectedHeading": "Ainda não conectado",
-    "doneConnectedBody": "Você entrou como você mesmo neste celular.",
+    "doneConnectedBody": "Você entrou como você mesmo neste celular. Ele poderá ler e enviar em uma sala quando o anfitrião da sala o listar: a sala mostra quando. Se isso não mudar, peça ao anfitrião para escolher “{action}” para você na lista de membros.",
     "doneNotConnectedBody": "Seu computador não concluiu o vínculo deste celular. Nada foi compartilhado. Tente novamente no computador.",
     "openRoom": "Abrir {title}",
     "defaultRoom": "sua sala",
     "backHome": "Voltar ao Meshrooms",
     "connectingHeading": "Conectando…",
     "checkComputerHeading": "Confira seu computador",
+    "hostWaitHeading": "Aguardando o anfitrião",
+    "hostWaitBody": "Seu computador vinculou este celular. Nesta sala, o anfitrião aprova novos dispositivos: esta página continua verificando até ele aprovar, ou até a solicitação expirar.",
     "compareWords": "Seu computador deve mostrar estas quatro palavras. Se conferirem, toque em <b>Conferem, conectar</b> lá.",
     "wordsGroupLabel": "Quatro palavras para comparar com seu computador",
     "waitingLabel": "Aguardando seu computador",
@@ -102,20 +109,21 @@
     "roomState": {
       "asking": "Solicitando…",
       "asked": "Aguardando seu computador",
-      "joined": "Conectado",
+      "joined": "Vinculado",
       "host": "Aguardando o anfitrião",
       "failed": "Não conectado"
     },
     "notLinked": "Não vinculado pelo seu computador",
     "withdrawnReason": "Seu computador retirou esta solicitação.",
     "declinedReason": "O anfitrião recusou este dispositivo.",
-    "expiredReason": "A solicitação expirou."
+    "expiredReason": "A solicitação expirou.",
+    "requestFailed": "Esta sala não aceitou a solicitação deste celular. Tente novamente pelo seu computador."
   },
   "codeEntry": {
     "summary": "Conectar este celular com um código",
     "lead": "No computador, escolha <b>Conectar seu celular</b> e depois <b>Digitar um código</b>. Digite o código exibido.",
     "label": "Código do seu computador",
-    "placeholder": "XXXXX-XXXXX",
+    "placeholder": "XXXX-XXXX-XXXX-XXXX",
     "continue": "Continuar",
     "checking": "Verificando…",
     "reachError": "Não foi possível alcançar o Meshrooms. Tente novamente."
@@ -129,6 +137,7 @@
     "startButton": "Usar aplicativo para computador",
     "pairedHeading": "Pareado. Abra o Meshrooms neste computador.",
     "pairedBody": "Suas salas estão no aplicativo agora: abra-o pelo menu para usá-las lá.",
+    "pairedPendingBody": "O aplicativo está vinculado às suas salas. Ele poderá ler e enviar em uma sala quando o anfitrião da sala o listar: a lista abaixo mostra onde ele aguarda.",
     "expiredNotice": "Este pareamento expirou. Comece novamente com o aplicativo aberto.",
     "phrasePrompt": "Digite esta frase no aplicativo Meshrooms:",
     "phraseWordsLabel": "Frase de pareamento de quatro palavras",
@@ -146,7 +155,10 @@
       "joined": "Entrou",
       "host": "Aguardando o anfitrião aprovar",
       "missing": "O aplicativo ainda não pediu aqui",
-      "failed": "Não pareado"
+      "failed": "Não pareado",
+      "signing": "Vinculado, aguardando o dispositivo do anfitrião",
+      "confirm": "Vinculado, peça ao anfitrião para confirmar",
+      "pending": "Vinculado, ainda não listado"
     }
   },
   "history": {
@@ -164,9 +176,9 @@
     "title": "Use o Meshrooms neste computador",
     "titlePaired": "Meshrooms neste computador",
     "lead": "O Meshrooms funciona melhor com o aplicativo para computador. Ele mantém você nas suas salas sem nenhuma aba aberta, avisa quando alguém precisa de você e mantém conectados os seus agentes deste computador.",
-    "pairedLead": "Este navegador está pareado com o aplicativo. Uma sala em que você entrar aqui chega a ele com Adicionar ao Meshrooms, no cabeçalho da sala.",
-    "needsKey": "Este navegador foi pareado antes de o aplicativo poder adicionar salas com um clique. Pareie mais uma vez para ativar isso: o pareamento também traz as suas salas.",
-    "noAnswer": "O Meshrooms não respondeu. Se o aplicativo estiver fechado, abra-o e clique de novo em Adicionar ao Meshrooms. Se ele foi despareado ou reinstalado, pareie de novo abaixo.",
+    "pairedLead": "Este navegador está pareado com o aplicativo. Uma sala em que você entrar aqui chega a ele com Adicionar ao aplicativo, no menu da sala.",
+    "needsKey": "Este navegador precisa parear de novo com o aplicativo para computador antes de adicionar salas com um clique: ele foi pareado por uma versão anterior do Meshrooms, ou o aplicativo foi removido. Pareie mais uma vez para ativar isso: o pareamento também traz as suas salas.",
+    "noAnswer": "O Meshrooms não respondeu. Se o aplicativo estiver fechado, abra-o e clique de novo em Adicionar ao aplicativo. Se ele foi despareado ou reinstalado, pareie de novo abaixo.",
     "installHeading": "Instale o Meshrooms",
     "installHint": "Já instalou? Abra o aplicativo e pareie abaixo.",
     "downloadWindows": "Baixar para Windows",
@@ -179,5 +191,10 @@
     "noRooms": "Entre em uma sala ou crie uma antes: o pareamento traz as suas salas para o aplicativo.",
     "pairAgain": "Parear de novo",
     "close": "Fechar"
+  },
+  "listing": {
+    "signing": "Vinculado. Poderá ler e enviar quando o dispositivo do anfitrião o listar, o que acontece sozinho quando esse dispositivo estiver online.",
+    "confirm": "Vinculado, ainda não listado. Peça ao anfitrião da sala para escolher “{action}” para você na lista de membros.",
+    "pending": "Vinculado. Poderá ler e enviar quando o anfitrião da sala o listar. Se isso não mudar, peça ao anfitrião para escolher “{action}” para você na lista de membros."
   }
 }

@@ -131,35 +131,23 @@
   padding-block-start: var(--space-2);
 }
 
-.mr-work-thread__input {
-  inline-size: 100%;
-  min-block-size: 64px;
-  max-block-size: 160px;
-  padding-block: var(--space-2);
-  padding-inline: var(--space-3);
-  resize: vertical;
-  font-size: var(--text-label);
-  line-height: 1.45;
-}
-
-.mr-work-thread__controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
 .mr-work-thread__surface {
   flex: 1 1 auto;
   min-inline-size: 0;
 }
 
-.mr-work-thread__send {
-  flex-shrink: 0;
-  gap: var(--space-1);
-}
-
 .mr-work-thread__error {
   margin: 0;
+}
+
+/* On a phone the thread's reply box stays at the foot of the view, under the thumb, while the replies scroll above it. */
+:host-context(.mr-room-workspace.is-phone) .mr-work-thread__composer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: var(--z-raised);
+  margin-inline: calc(-1 * var(--space-6));
+  padding-block: var(--space-3);
+  padding-inline: var(--space-6);
+  border-block-start: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
 }

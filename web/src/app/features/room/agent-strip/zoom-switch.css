@@ -4,3 +4,13 @@
   flex-shrink: 0;
   margin-inline-start: auto;
 }
+
+.mr-zoom-switch__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-end: var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+}

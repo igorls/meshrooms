@@ -105,7 +105,8 @@ export type CanvasLivePortMessageLike =
     }
   | { readonly kind: 'clear-peer'; readonly sessionId: string };
 
-export type CanvasSessionStatus = 'loading' | 'waiting-epoch' | 'host-needs-update' | 'ready' | 'unavailable';
+/** `waiting-roster`: no document key yet because the host's roster does not list this device (see vfs-browser). */
+export type CanvasSessionStatus = 'loading' | 'waiting-epoch' | 'waiting-roster' | 'host-needs-update' | 'ready' | 'unavailable';
 
 /** Per-room P2P Canvas handle exposed lazily on `RoomSession.canvas` when Canvas is enabled. */
 export interface RoomSessionCanvas {
@@ -831,7 +832,8 @@ export function createBrowserCanvasSession(options: BrowserCanvasSessionOptions)
         if (!cur) return;
         if (wire.isCanvasHavePacket(packet, roomId)) {
           if (packet.deviceId !== peerId) return;
-          const opsPage = await cur.handleHave(packet);
+          // Round 10 (E6): the page leaves out what this device would refuse itself, judged as it judges what it takes.
+          const opsPage = await cur.handleHave(packet, peers.canvasSignerLookup(fromRelay));
           if (opsPage && !closed) peers.sendCanvasPacket(opsPage, [peerId]);
           return;
         }
@@ -1017,7 +1019,7 @@ export function createBrowserCanvasSession(options: BrowserCanvasSessionOptions)
         return undefined;
       }
       if (rt.engine.activeEpoch < 1) {
-        setStatus('waiting-epoch');
+        setStatus(rt.engine.epochState === 'waiting-for-roster' ? 'waiting-roster' : 'waiting-epoch');
         settleOpenEngine(undefined);
         return undefined;
       }
@@ -1067,7 +1069,7 @@ export function createBrowserCanvasSession(options: BrowserCanvasSessionOptions)
     const eng = await tryOpenEngine(true);
     if (!eng) {
       throw new Error(
-        sessionStatus === 'waiting-epoch'
+        sessionStatus === 'waiting-epoch' || sessionStatus === 'waiting-roster'
           ? 'VFS_EPOCH_UNINITIALIZED'
           : 'Room VFS runtime is unavailable for Canvas.',
       );

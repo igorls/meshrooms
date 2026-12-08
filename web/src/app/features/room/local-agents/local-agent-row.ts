@@ -9,6 +9,8 @@ import {
   output,
 } from '@angular/core';
 import { scrollIntoNearestContainer } from '../../../platform/scroll-into-container';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Button } from '../../../ui/button/button';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { LocalCopy } from './local-copy';
@@ -23,7 +25,7 @@ import { SessionsList } from './sessions-list';
 @Component({
   selector: 'li[mrLocalAgent]',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Button, InlineConfirm, SessionsList],
+  imports: [AgentMark, Button, InlineConfirm, SessionsList],
   templateUrl: './local-agent-row.html',
   styleUrl: './local-agent-row.css',
   host: {
@@ -66,6 +68,9 @@ export class LocalAgentRow {
     const r = this.here();
     return !!r && r.state !== 'closed' && r.state !== 'removed';
   });
+
+  /** The agent app's mark in the badge; null for a custom command. */
+  protected readonly mark = computed(() => agentMarkFor(this.agent().harness));
 
   protected readonly badgeLabel = computed(() => {
     const a = this.agent();

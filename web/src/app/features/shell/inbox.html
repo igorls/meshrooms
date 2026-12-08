@@ -15,9 +15,14 @@
   data-inbox
   (click)="toggle()"
 >
-  <svg mrIcon name="bell" [size]="18" [stroke]="1.8"></svg>
-  @if (total() > 0) {
-    <span class="mr-inbox__badge mr-tabular" aria-hidden="true">{{ badge() }}</span>
+  <span class="mr-inbox__icon">
+    <svg mrIcon name="bell" [size]="surface() === 'tab' ? 22 : 18" [stroke]="surface() === 'tab' ? 1.7 : 1.8"></svg>
+    @if (total() > 0) {
+      <span class="mr-inbox__badge mr-tabular" aria-hidden="true">{{ badge() }}</span>
+    }
+  </span>
+  @if (surface() === 'tab') {
+    <span class="mr-inbox__label" aria-hidden="true">{{ text().shell.needsYou }}</span>
   }
 </button>
 

@@ -27,7 +27,7 @@
   border-radius: var(--radius-dialog);
   background:
     radial-gradient(
-      440px 260px at 80% 12%,
+      var(--mast-glow, 440px 260px at 80% 12%),
       color-mix(in srgb, var(--invite-glow) 40%, transparent),
       transparent 72%
     ),
@@ -59,7 +59,7 @@
   inset-inline-end: var(--space-5);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-home__inbox {
     display: none;
   }
@@ -370,7 +370,7 @@
   gap: var(--space-1);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-home__foot {
     display: flex;
   }
@@ -381,7 +381,7 @@
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-home > mr-phone-code-entry {
     display: block;
   }
@@ -421,6 +421,48 @@
 @container home (max-width: 520px) {
   .mr-home__mesh {
     zoom: 0.76;
+  }
+}
+
+/* The phone layout: the masthead joins the navy header above it as one block, edge to edge (the shell says how far the
+   page's edges are), with the map small beside the title, so the rooms start within the first third of the screen. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-home {
+    gap: var(--space-5);
+  }
+
+  .mr-home__mast {
+    --mast-glow: 260px 150px at 78% 78%;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-3);
+    margin-block-start: calc(-1 * var(--space-6));
+    margin-inline: calc(-1 * var(--shell-pad-start, 0px)) calc(-1 * var(--shell-pad-end, 0px));
+    padding-inline: var(--shell-pad-start, var(--space-6)) 0;
+    border: 0;
+    border-radius: 0;
+    border-end-start-radius: var(--radius-sheet);
+    border-end-end-radius: var(--radius-sheet);
+    box-shadow: none;
+  }
+
+  .mr-home__mast::before {
+    mask-image: linear-gradient(90deg, transparent 30%, var(--color-rail) 80%);
+  }
+
+  .mr-home__mesh {
+    order: 0;
+    justify-self: end;
+    padding-block: 0;
+    zoom: 0.56;
+  }
+
+  .mr-home__intro {
+    padding-block: var(--space-3) var(--space-6);
+  }
+
+  /* The title says it on a phone; the line under it would wrap to three beside the map. */
+  .mr-home__subtitle {
+    display: none;
   }
 }
 

@@ -1,0 +1,27 @@
+:host {
+  display: block;
+  flex-shrink: 0;
+  min-inline-size: 0;
+}
+
+/* A flush band under the room header, like the strips below it, with its text on the room's gutter. */
+.mr-trust-notice.mr-notice {
+  border-radius: 0;
+  border-inline: 0;
+  border-block-start: 0;
+  padding-inline: var(--room-gutter);
+}
+
+/* The two hosts' fingerprints, one per line, in the tabular figures the device keys use elsewhere. */
+.mr-trust-notice__hosts {
+  display: flex;
+  flex-direction: column;
+  margin-block-start: var(--space-1);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-height: 500px) {
+  .mr-trust-notice.mr-notice {
+    padding-block: var(--space-2);
+  }
+}

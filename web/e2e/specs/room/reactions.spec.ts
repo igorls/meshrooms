@@ -39,10 +39,7 @@ test.describe('M2 reactions picker & live sync @F4 @mobile', () => {
     const guestMsg = guestTranscript.messageByText('React to this update');
     await expect(guestMsg).toBeVisible({ timeout: 15_000 });
 
-    await guestMsg.hover();
-    await guestTranscript.reactionPickerButton('React to this update').click({ force: true });
-    await expect(guestTranscript.reactionOptions().first()).toBeVisible({ timeout: 5_000 });
-    await guestTranscript.reactionOptions().first().click();
+    await guestTranscript.reactFirst('React to this update');
 
     await expect(guestTranscript.reactionChips('React to this update')).toHaveCount(1, {
       timeout: 10_000,

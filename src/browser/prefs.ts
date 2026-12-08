@@ -3,7 +3,7 @@
  * Kept framework-free, with the exact storage names and formats the earlier React UI wrote, so existing
  * browsers keep their preferences.
  */
-import { isPromptHarness, type PromptHarness } from './agent-prompt';
+import { isPromptHarness, type PromptHarness } from './prompt-harness';
 import type { DetailsTab, TimelineZoom } from './work-stream';
 
 export const ANNOUNCED_KEY = 'meshrooms:announced';
@@ -118,6 +118,18 @@ export function writeLocalePref(locale: string | null | undefined, storage: Stor
     if (!locale) storage?.removeItem(LOCALE_KEY);
     else storage?.setItem(LOCALE_KEY, locale);
   } catch { /* storage may be unavailable */ }
+}
+
+/**
+ * The name the person last gave in this browser, when creating a room or asking to join one. The page keeps it as JSON
+ * under this key; the hosted page's start reads it, so the name is still known after a reload.
+ */
+export const DISPLAY_NAME_KEY = 'meshrooms:pref:display-name';
+export function readDisplayName(storage: StorageRead | undefined = localStore()): string {
+  try {
+    const value: unknown = JSON.parse(storage?.getItem(DISPLAY_NAME_KEY) ?? 'null');
+    return typeof value === 'string' ? value.trim() : '';
+  } catch { return ''; }
 }
 
 export type ThemePref = 'light' | 'dark';

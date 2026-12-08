@@ -18,8 +18,7 @@ test.describe('The document editor @documents @mobile', () => {
     await expect(room.title()).toHaveText('Writing Room');
 
     if (phone) {
-      await room.actionsMenuTrigger().click();
-      await room.actionsMenu().getByRole('menuitem', { name: /^Documents/ }).click();
+      await room.viewTab('documents').click();
     } else {
       await page.locator('button[aria-controls="browser-documents"]').click();
     }

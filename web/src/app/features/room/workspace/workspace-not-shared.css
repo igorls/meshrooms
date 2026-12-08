@@ -1,0 +1,19 @@
+.mr-workspace-not-shared {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-9) var(--space-6);
+  padding-inline: var(--space-5);
+  text-align: center;
+}
+.mr-workspace-not-shared__title {
+  font-size: var(--text-title);
+  font-weight: 700;
+  color: var(--color-text);
+}
+.mr-workspace-not-shared__body {
+  max-inline-size: 34ch;
+  font-size: var(--text-label);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}

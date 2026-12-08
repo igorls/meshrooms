@@ -174,7 +174,13 @@ export class TaskDetail {
     return assigneeId ? this.personInfo(assigneeId) : null;
   });
 
-  protected readonly creatorView = computed(() => this.personInfo(this.task().createdBy));
+  /** Unknown when this device holds the task only from a later revision on (it joined after the task was created). */
+  protected readonly creatorView = computed(() => {
+    const createdBy = this.task().createdBy;
+    if (createdBy !== undefined) return this.personInfo(createdBy);
+    const name = this.t().thisWork.unknownCreator;
+    return { name, avatar: toMemberView(undefined, name, undefined) };
+  });
 
   protected readonly assignerView = computed(() => {
     const task = this.task();

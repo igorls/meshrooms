@@ -34,23 +34,7 @@ function childTexts(el: Element): string[] {
     .filter(Boolean);
 }
 
-function stubMatchMedia(): void {
-  if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-    Object.defineProperty(window, 'matchMedia', {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        dispatchEvent: () => false,
-      }),
-    });
-  }
+function stubDialogAndScroll(): void {
   if (typeof Element.prototype.scrollIntoView !== 'function') {
     Element.prototype.scrollIntoView = function scrollIntoView() {
       return undefined;
@@ -185,7 +169,7 @@ describe('M1 Shell components', () => {
 
   describe('Live Gate Board rail', () => {
     beforeEach(() => {
-      stubMatchMedia();
+      stubDialogAndScroll();
     });
 
     afterEach(() => {
@@ -214,7 +198,7 @@ describe('M1 Shell components', () => {
       expect(matchesRoomQuery('Core Team', '   ')).toBe(true);
     });
 
-    it('ranks rooms that need you first, with second-line status, monograms, tones and a draft pill', async () => {
+    it('keeps rooms in stable order with in-place attention state, second-line status, monograms, tones and tooltips', async () => {
       const fixture = TestBed.createComponent(RoomNav);
       fixture.componentRef.setInput('rooms', [
         { id: ROOM_A, title: 'Core Team' },
@@ -233,17 +217,18 @@ describe('M1 Shell components', () => {
 
       const el = fixture.nativeElement as HTMLElement;
       const headings = Array.from(el.querySelectorAll('.mr-room-nav__heading')).map(childTexts);
-      expect(headings).toEqual([['Needs you', '1'], ['Rooms', '3']]);
+      expect(headings).toEqual([['Your rooms', '1']]);
+      expect(el.querySelector('.mr-room-nav__divider')).toBeNull();
 
       const rooms = Array.from(el.querySelectorAll<HTMLAnchorElement>('a.mr-room-nav__room'));
       expect(rooms.map(a => a.querySelector('.mr-room-nav__label')?.textContent?.trim())).toEqual([
-        'Testing with Wren',
         'Core Team',
+        'Testing with Wren',
         'Launch checklist',
         'Quiet corner',
       ]);
-      expect(rooms.map(a => a.querySelector('.mr-room-nav__mono')?.textContent?.trim())).toEqual(['TW', 'CT', 'LC', 'QC']);
-      expect(rooms[0].querySelector('.mr-room-nav__mono')?.getAttribute('data-tone')).toBe(String(roomTone(ROOM_B)));
+      expect(rooms.map(a => a.querySelector('.mr-room-nav__mono')?.textContent?.trim())).toEqual(['CT', 'TW', 'LC', 'QC']);
+      expect(rooms[1].querySelector('.mr-room-nav__mono')?.getAttribute('data-tone')).toBe(String(roomTone(ROOM_B)));
       // In the wide rail the sign is the cap, lit for the open room and for rooms with something new; a quiet room's rests.
       const glyphs = rooms.map(a => a.querySelector('mr-room-glyph')!);
       expect(glyphs.every(g => !g.classList.contains('is-tile') && g.classList.contains('is-on-rail'))).toBe(true);
@@ -254,11 +239,14 @@ describe('M1 Shell components', () => {
       expect(glyphs.every(g => g.classList.contains('is-tile'))).toBe(true);
       fixture.componentRef.setInput('collapsed', false);
       await fixture.whenStable();
-      expect(rooms[0].classList).toContain('needs-you');
-      expect(rooms[0].querySelector('.mr-room-nav__status')?.textContent).toContain('1 join request · 2 for you');
       // The open room never counts as needing you, and quiet rooms stay on one line.
-      expect(rooms[1].getAttribute('aria-current')).toBe('page');
-      expect(rooms[1].querySelector('.mr-room-nav__status')).toBeNull();
+      expect(rooms[0].getAttribute('aria-current')).toBe('page');
+      expect(rooms[0].classList).not.toContain('needs-you');
+      expect(rooms[0].querySelector('.mr-room-nav__status')).toBeNull();
+      // Attention renders in place on ROOM_B without moving it above ROOM_A.
+      expect(rooms[1].classList).toContain('needs-you');
+      expect(rooms[1].querySelector('.mr-room-nav__status-text')?.textContent).toContain('1 join request · 2 for you');
+      expect(rooms[1].querySelector('mr-room-badges')?.textContent).toContain('1 waiting to join');
       expect(rooms[2].querySelector('.mr-room-nav__status')?.textContent).toContain('4 unread');
       expect(rooms[3].querySelector('.mr-room-nav__status')).toBeNull();
       expect(el.querySelector('.mr-room-nav__kbd')?.textContent).toContain('Ctrl+K');
@@ -268,16 +256,98 @@ describe('M1 Shell components', () => {
         .queryAll(By.css('a.mr-room-nav__room'))
         .map(row => row.injector.get(Tooltip).text());
       expect(tips).toEqual([
-        'Testing with Wren\n3 unread messages. 2 things here need you (mentions, replies, votes or finished tasks). 1 join request is waiting for you.',
         null,
+        'Testing with Wren\n3 unread messages. 2 things here need you (mentions, replies, votes or finished tasks). 1 join request is waiting for you.',
         'Launch checklist\n4 unread messages.',
         null,
       ]);
       expect(rooms.every(a => !a.hasAttribute('title'))).toBe(true);
 
+      const countTip = fixture.debugElement.query(By.css('.mr-room-nav__heading-count')).injector.get(Tooltip).text();
+      expect(countTip).toContain('Rooms where something waits for you');
+
       fixture.componentRef.setInput('counts', {});
       await fixture.whenStable();
-      expect(Array.from(el.querySelectorAll('.mr-room-nav__heading')).map(h => h.textContent?.trim())).toEqual(['Your rooms']);
+      expect(Array.from(el.querySelectorAll('.mr-room-nav__heading')).map(childTexts)).toEqual([['Your rooms']]);
+      expect(el.querySelector('.mr-room-nav__heading-count')).toBeNull();
+    });
+
+    it('never reorders sidebar rooms when mentions arrive, clear, or when switching to a room that needs you', async () => {
+      const store = TestBed.inject(RoomsStore);
+      store.applyRecent([
+        { id: ROOM_A, title: 'Core Team' },
+        { id: ROOM_B, title: 'Testing with Wren' },
+        { id: ROOM_C, title: 'Launch checklist' },
+        { id: ROOM_D, title: 'Quiet corner' },
+      ]);
+      const fixture = TestBed.createComponent(RoomsShell);
+      fixture.componentRef.setInput('joined', true);
+      fixture.componentRef.setInput('openRoomId', ROOM_A);
+      fixture.componentRef.setInput('roomTitle', 'Core Team');
+      await fixture.whenStable();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const expectedOrder = ['Core Team', 'Testing with Wren', 'Launch checklist', 'Quiet corner'];
+      const roomLabels = () =>
+        Array.from(el.querySelectorAll<HTMLAnchorElement>('a.mr-room-nav__room')).map(
+          a => a.querySelector('.mr-room-nav__label')?.textContent?.trim()
+        );
+      const roomLinks = () => Array.from(el.querySelectorAll<HTMLAnchorElement>('a.mr-room-nav__room'));
+
+      expect(roomLabels()).toEqual(expectedOrder);
+      expect(el.querySelectorAll('.mr-room-nav__heading').length).toBe(1);
+
+      // Mentions and a join request arrive in ROOM_C and ROOM_D while ROOM_A is open.
+      store.applyCounts({
+        [ROOM_C]: { unread: 5, mentions: 2 },
+        [ROOM_D]: { unread: 1, mentions: 0, waiting: [{ id: 'w1', name: 'Grace', kind: 'person' }] },
+      });
+      await fixture.whenStable();
+
+      expect(roomLabels()).toEqual(expectedOrder);
+      expect(el.querySelectorAll('.mr-room-nav__heading').length).toBe(1);
+      expect(el.querySelector('.mr-room-nav__heading-count')?.textContent?.trim()).toBe('2');
+      expect(roomLinks()[0].getAttribute('aria-current')).toBe('page');
+      expect(roomLinks()[2].classList).toContain('needs-you');
+      expect(roomLinks()[2].querySelector('.mr-room-nav__status-text')?.textContent).toContain('2 for you');
+      expect(roomLinks()[2].querySelector('mr-room-badges')?.textContent).toContain('2 mentions');
+      expect(roomLinks()[3].classList).toContain('needs-you');
+      expect(roomLinks()[3].querySelector('.mr-room-nav__status-text')?.textContent).toContain('1 join request');
+
+      // Opening ROOM_C clears its attention state in place without moving ROOM_C or any other room.
+      fixture.componentRef.setInput('openRoomId', ROOM_C);
+      fixture.componentRef.setInput('roomTitle', 'Launch checklist');
+      await fixture.whenStable();
+
+      expect(roomLabels()).toEqual(expectedOrder);
+      expect(el.querySelectorAll('.mr-room-nav__heading').length).toBe(1);
+      expect(el.querySelector('.mr-room-nav__heading-count')?.textContent?.trim()).toBe('1');
+      expect(roomLinks()[2].getAttribute('aria-current')).toBe('page');
+      expect(roomLinks()[2].classList).not.toContain('needs-you');
+      expect(roomLinks()[3].classList).toContain('needs-you');
+
+      // Clearing remaining mentions removes only the inline counter pill; every room keeps its index.
+      store.applyCounts({});
+      await fixture.whenStable();
+
+      expect(roomLabels()).toEqual(expectedOrder);
+      expect(el.querySelectorAll('.mr-room-nav__heading').length).toBe(1);
+      expect(el.querySelector('.mr-room-nav__heading-count')).toBeNull();
+      expect(roomLinks()[2].getAttribute('aria-current')).toBe('page');
+    });
+
+    it('names the current room link on reload before its title arrives', async () => {
+      const fixture = TestBed.createComponent(RoomsShell);
+      fixture.componentRef.setInput('joined', true);
+      fixture.componentRef.setInput('openRoomId', ROOM_A);
+      await fixture.whenStable();
+      const currentLink = () => (fixture.nativeElement as HTMLElement)
+        .querySelector<HTMLAnchorElement>('a.mr-room-nav__room[aria-current="page"]');
+      expect(currentLink()?.getAttribute('aria-label')).toBe('Current room');
+
+      fixture.componentRef.setInput('roomTitle', 'Attention Suite');
+      await fixture.whenStable();
+      expect(currentLink()?.getAttribute('aria-label')).toBe('Attention Suite');
     });
 
     it('keeps the room list in the rail when the open room failed to load (not joined)', async () => {
@@ -319,9 +389,12 @@ describe('M1 Shell components', () => {
 
       const event = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true });
       document.dispatchEvent(event);
-      await fixture.whenStable();
       expect(event.defaultPrevented).toBe(true);
-      expect(document.querySelectorAll('mr-room-jump-dialog').length).toBe(1);
+      // The switcher's code loads on the first press.
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('mr-room-jump-dialog').length).toBe(1);
+      });
+      await fixture.whenStable();
       const options = Array.from(document.querySelectorAll('mr-room-jump-dialog [role="option"]'));
       expect(options.map(o => o.querySelector('.mr-room-jump__title')?.textContent?.trim())).toEqual(['Core Team', 'Launch checklist']);
       expect(options[0].textContent).toContain('Current room');
@@ -338,7 +411,35 @@ describe('M1 Shell components', () => {
       expect(plain.defaultPrevented).toBe(false);
     });
 
-    it('opens the create-a-room dialog from the rail and the phone bar, once at a time', async () => {
+    it('lets Escape take a press back while the switcher loads, and keeps a second Ctrl+K from the browser', async () => {
+      TestBed.inject(RoomsStore).applyRecent([{ id: ROOM_A, title: 'Core Team' }]);
+      const fixture = TestBed.createComponent(RoomsShell);
+      fixture.componentRef.setInput('joined', true);
+      fixture.componentRef.setInput('openRoomId', ROOM_A);
+      await fixture.whenStable();
+      const shortcut = () => new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true });
+
+      // Pressed, then taken back with Escape before the code arrived: nothing opens.
+      document.dispatchEvent(shortcut());
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await import('./room-jump-dialog');
+      await Promise.resolve();
+      await fixture.whenStable();
+      expect(document.querySelector('mr-room-jump-dialog')).toBeNull();
+
+      // Pressed twice while it loads: the browser gets neither press, and the switcher opens once.
+      const first = shortcut();
+      document.dispatchEvent(first);
+      const second = shortcut();
+      document.dispatchEvent(second);
+      expect(first.defaultPrevented).toBe(true);
+      expect(second.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('mr-room-jump-dialog').length).toBe(1);
+      });
+    });
+
+    it('opens the create-a-room dialog from the rail and the phone header, once at a time', async () => {
       TestBed.inject(RoomsStore).applyRecent([{ id: ROOM_A, title: 'Core Team' }]);
       const fixture = TestBed.createComponent(RoomsShell);
       fixture.componentRef.setInput('joined', true);
@@ -350,13 +451,13 @@ describe('M1 Shell components', () => {
       expect(create.tagName).toBe('BUTTON');
       expect(create.getAttribute('aria-haspopup')).toBe('dialog');
 
-      // A second press while the form loads, or the phone bar's button, never stacks another dialog.
+      // A second press while the form loads, or the phone header's button, never stacks another dialog.
       create.click();
       create.click();
       await vi.waitFor(() => {
         expect(document.querySelectorAll('mr-create-room-dialog').length).toBe(1);
       });
-      el.querySelector<HTMLButtonElement>('.mr-mobile-rooms-bar__create')!.click();
+      el.querySelector<HTMLButtonElement>('.mr-shell__phone-actions [data-create-room]')!.click();
       await fixture.whenStable();
       expect(document.querySelectorAll('mr-create-room-dialog').length).toBe(1);
 

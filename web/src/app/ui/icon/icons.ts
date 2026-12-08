@@ -39,6 +39,12 @@ export const ICONS = {
   reply: { paths: ['M9 17 4 12l5-5', 'M20 18v-2a4 4 0 0 0-4-4H4'], mirrored: true },
   react: { paths: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M8 14s1.5 2 4 2 4-2 4-2', 'M9 9h.01', 'M15 9h.01'] },
   pin: { paths: ['M12 17v5', 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z'] },
+  eye: {
+    paths: [
+      'M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0',
+      'M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+    ],
+  },
   fold: { paths: ['M12 3v6', 'm9 6 3 3 3-3', 'M12 21v-6', 'm9 18 3-3 3 3', 'M4 12h16'] },
   edit: { paths: ['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z'] },
   download: { paths: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'] },
@@ -59,6 +65,10 @@ export const ICONS = {
   bell: { paths: ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'] },
   lock: { paths: ['M5 11h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'] },
   canvas: { paths: ['M3 3h8v8H3z', 'M13 3h8v5h-8z', 'M13 11h8v10h-8z', 'M3 14h8v7H3z'] },
+  /** The room sign's outline (the logo's cap, as `mr-room-glyph` fills it): a person's rooms, in the phone's tab bar. */
+  rooms: { paths: ['M3 11.8C3 6.4 7.5 3.7 12 3.7s9 2.7 9 8.1c0 1-2 1.3-5.9.9v6.9c-2.1 1-4.1 1-6.2 0v-6.9C5 13.1 3 12.8 3 11.8z'] },
+  /** A speech bubble: the conversation. */
+  chat: { paths: ['M4 5h16v11H9l-5 4z'] },
 } as const satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

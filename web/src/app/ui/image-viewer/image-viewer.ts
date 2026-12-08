@@ -4,9 +4,12 @@ import {
   ElementRef,
   afterNextRender,
   computed,
+  effect,
   inject,
-  signal,
+  linkedSignal,
+  untracked,
   viewChild,
+  type Signal,
 } from '@angular/core';
 import { VIEW_SIZES, formatBytes, imageViews, type ImageView } from '@domain/browser/attachments-view';
 import { Copy } from '../../platform/i18n/copy';
@@ -21,13 +24,27 @@ export interface ImageViewerItem {
   readonly size: number;
   readonly width?: number;
   readonly height?: number;
+  /** Who shared this image, where the images to step through come from more than one message. */
+  readonly author?: string;
+  /** The message the image came with: with `showMessageLabel`, the viewer offers to go to it. */
+  readonly messageId?: string;
+  /** What names the image across changes to a `live` gallery (its hash); the URL when absent. */
+  readonly key?: string;
 }
 
 export interface ImageViewerData extends ImageViewerItem {
-  /** The other images of the same message, in order, to step through; the viewer opens at `start`. */
+  /** The images to step through, in order (a message's, or a room's); the viewer opens at `start`. */
   readonly gallery?: readonly ImageViewerItem[];
+  /**
+   * The gallery as it stands now, for a list that changes while the viewer is open (a room's images): an image that
+   * leaves it can no longer be stepped to, the one shown gives way to its neighbour, and the viewer closes when none is
+   * left. Read in place of `gallery`.
+   */
+  readonly live?: Signal<readonly ImageViewerItem[]>;
   readonly start?: number;
   readonly author?: string;
+  /** Labels "Show message": the viewer closes with the shown image's `messageId` as its result. */
+  readonly showMessageLabel?: string;
   readonly fitLabel?: string;
   readonly widthLabel?: string;
   readonly actualLabel?: string;
@@ -35,6 +52,13 @@ export interface ImageViewerData extends ImageViewerItem {
   readonly closeLabel?: string;
   readonly scrollableLabel?: string;
 }
+
+/** What the viewer closed with: the message to go to, when "Show message" was chosen. */
+export interface ImageViewerResult {
+  readonly showMessage: string;
+}
+
+const keyOf = (item: ImageViewerItem): string => item.key ?? item.url;
 
 @Component({
   selector: 'mr-image-viewer',
@@ -49,31 +73,60 @@ export class ImageViewerDialog {
   private readonly copy = inject(Copy);
   protected readonly common = this.copy.select('common');
   protected readonly data = inject<ImageViewerData>(DIALOG_DATA);
-  private readonly ref = inject<DialogRef<void>>(DIALOG_REF);
+  private readonly ref = inject<DialogRef<ImageViewerResult>>(DIALOG_REF);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly stageEl = viewChild.required<ElementRef<HTMLElement>>('stageEl');
   private readonly closeBtn = viewChild.required<ElementRef<HTMLButtonElement>>('closeBtn');
 
-  /** The images to step through: the message's gallery, or just the one that was opened. */
-  protected readonly items: readonly ImageViewerItem[] =
-    this.data.gallery && this.data.gallery.length > 0 ? this.data.gallery : [this.data];
-  protected readonly index = signal(
-    Math.min(Math.max(this.data.start ?? 0, 0), this.items.length - 1)
-  );
-  protected readonly current = computed(() => this.items[this.index()]);
-  protected readonly many = this.items.length > 1;
-  /** Keyed by position, so the image element is made anew (and fades in) on every step. */
-  protected readonly shown = computed(() => [{ key: this.index(), item: this.current() }]);
+  /** The images to step through: the live list, the message's gallery, or just the one that was opened. */
+  protected readonly items = computed<readonly ImageViewerItem[]>(() => {
+    if (this.data.live) return this.data.live();
+    return this.data.gallery && this.data.gallery.length > 0 ? this.data.gallery : [this.data];
+  });
+  /**
+   * The position shown. When the list changes it follows the shown image; if that image left the list, the neighbour
+   * now in its place (or the last one) is shown instead.
+   */
+  protected readonly index = linkedSignal<readonly ImageViewerItem[], number>({
+    source: this.items,
+    computation: (items, previous) => {
+      const last = Math.max(items.length - 1, 0);
+      if (!previous) return Math.min(Math.max(this.data.start ?? 0, 0), last);
+      const was = previous.source[previous.value] as ImageViewerItem | undefined;
+      const found = was ? items.findIndex(item => keyOf(item) === keyOf(was)) : -1;
+      return found >= 0 ? found : Math.min(previous.value, last);
+    },
+  });
+  protected readonly current = computed(() => this.items()[this.index()] as ImageViewerItem | undefined);
+  private readonly currentKey = computed(() => {
+    const item = this.current();
+    return item ? keyOf(item) : '';
+  });
+  protected readonly many = computed(() => this.items().length > 1);
+  /** Keyed by position and image, so the image element is made anew (and fades in) on every change. */
+  protected readonly shown = computed(() => {
+    const item = this.current();
+    return item ? [{ key: `${String(this.index())}:${keyOf(item)}`, item }] : [];
+  });
 
-  private readonly natural = signal<{ width: number; height: number } | null>(
-    this.data.width && this.data.height
-      ? { width: this.data.width, height: this.data.height }
-      : null
-  );
+  /** The shown image's own size, from its reference until it loads; a different image starts again. */
+  private readonly natural = linkedSignal<string, { width: number; height: number } | null>({
+    source: this.currentKey,
+    computation: () => {
+      const item = untracked(this.current);
+      return item?.width && item.height ? { width: item.width, height: item.height } : null;
+    },
+  });
   private touchStart: { x: number; y: number } | null = null;
-  protected readonly views = signal<{ start: ImageView; other?: ImageView }>({ start: 'fit' });
-  protected readonly view = signal<ImageView>('fit');
+  protected readonly views = linkedSignal<string, { start: ImageView; other?: ImageView }>({
+    source: this.currentKey,
+    computation: () => ({ start: 'fit' }),
+  });
+  protected readonly view = linkedSignal<string, ImageView>({
+    source: this.currentKey,
+    computation: () => 'fit',
+  });
 
   protected readonly nextView = computed<ImageView | undefined>(() => {
     const v = this.views();
@@ -90,25 +143,31 @@ export class ImageViewerDialog {
   });
 
   protected readonly downloadLabel = computed(() => this.data.downloadLabel ?? 'Download');
+  /** "Show message", for an image that names its message. */
+  protected readonly showMessageLabel = computed(() =>
+    this.data.showMessageLabel && this.current()?.messageId ? this.data.showMessageLabel : null
+  );
   protected readonly closeLabel = computed(
     () => this.data.closeLabel ?? this.common().actions.close
   );
   protected readonly stageAriaLabel = computed(
-    () => this.data.scrollableLabel ?? this.current().name
+    () => this.data.scrollableLabel ?? this.current()?.name ?? ''
   );
   protected readonly previousLabel = computed(() => this.common().imageViewer.previous);
   protected readonly nextLabel = computed(() => this.common().imageViewer.next);
   protected readonly position = computed(() =>
     this.copy.format(this.common().imageViewer.position, {
       n: this.index() + 1,
-      total: this.items.length,
+      total: this.items().length,
     })
   );
 
   protected readonly metaLine = computed(() => {
     const item = this.current();
+    if (!item) return '';
     const parts: string[] = [];
-    if (this.data.author) parts.push(this.data.author);
+    const author = item.author ?? this.data.author;
+    if (author) parts.push(author);
     if (item.width && item.height) {
       parts.push(`${String(item.width)}\u00d7${String(item.height)}`);
     }
@@ -128,6 +187,11 @@ export class ImageViewerDialog {
   });
 
   constructor() {
+    // Every image left the list (retracted, or no longer held): nothing is left to show.
+    effect(() => {
+      if (this.items().length === 0) this.ref.close();
+    });
+
     afterNextRender(() => {
       this.closeBtn().nativeElement.focus({ preventScroll: true });
 
@@ -183,9 +247,10 @@ export class ImageViewerDialog {
 
   /** Steps to the previous (-1) or next (+1) image, wrapping at the ends. */
   protected step(delta: number): void {
-    if (!this.many) return;
-    const next = (this.index() + delta + this.items.length) % this.items.length;
-    const item = this.items[next];
+    const items = this.items();
+    if (items.length < 2) return;
+    const next = (this.index() + delta + items.length) % items.length;
+    const item = items[next];
     this.natural.set(item.width && item.height ? { width: item.width, height: item.height } : null);
     this.views.set({ start: 'fit' });
     this.view.set('fit');
@@ -195,7 +260,7 @@ export class ImageViewerDialog {
 
   /** Arrow keys step through the images, unless a zoomed image is there to be scrolled sideways. */
   protected onKey(event: KeyboardEvent): void {
-    if (!this.many || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+    if (!this.many() || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
     const stage = this.stageEl().nativeElement;
     if (stage.scrollWidth > stage.clientWidth + 1) return;
     const rtl = getComputedStyle(stage).direction === 'rtl';
@@ -214,7 +279,7 @@ export class ImageViewerDialog {
     const start = this.touchStart;
     this.touchStart = null;
     const t = event.changedTouches.item(0);
-    if (!start || !t || !this.many || this.view() !== 'fit') return;
+    if (!start || !t || !this.many() || this.view() !== 'fit') return;
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
     if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
@@ -229,5 +294,10 @@ export class ImageViewerDialog {
 
   protected close(): void {
     this.ref.close();
+  }
+
+  protected showMessage(): void {
+    const messageId = this.current()?.messageId;
+    if (messageId) this.ref.close({ showMessage: messageId });
   }
 }

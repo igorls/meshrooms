@@ -3,7 +3,9 @@ import { base64, deviceId, encode } from './protocol';
 import {
   RELAY_MAX_FRAME_BYTES,
   RELAY_PROTOCOL_VERSION,
+  RELAY_ENVELOPE_VERSION,
   SEALED_STATE_MAX_BYTES,
+  alteredLinkParameter,
   appendHostPin,
   decodeAgentKeySecret,
   decryptRelayEnvelope,
@@ -18,21 +20,19 @@ import {
   isValidRelayEnvelopeShape,
   parseHostPin,
   sealAgentState,
-  signDelegatedEntry,
   signEncBinding,
   signRoster,
   stripHostPinFromFragment,
   unsealAgentState,
-  verifyDelegatedRosterEntry,
   verifyEncBinding,
   verifyRelayEnvelopeSig,
-  verifyRoster,
   type AgentKeySecret,
   type RelayEnvelope,
   type RosterBody,
   type RosterEntry,
   type SignFn,
 } from './relay-crypto';
+import { signDelegatedEntry, signDeviceCapability, verifyDelegatedRosterEntry, verifyRoster } from './roster-crypto';
 import { fakeStorage, installFakeIndexedDB } from './test-indexeddb';
 import { decryptWithEncKey, deriveSharedSecret, identity, resetIdentityCache, signDeviceEncKey } from './storage';
 
@@ -94,6 +94,7 @@ async function makeRosterEntry(dev: TestDevice, room: string): Promise<RosterEnt
     enc: dev.encPub,
     encVersion: dev.encVersion,
     encSig,
+    cap: await signDeviceCapability(dev.sign, { room, deviceId: dev.id, enc: dev.encPub, encVersion: dev.encVersion, at: 1 }),
     memberId: dev.memberId,
     role: dev.role,
     ...(dev.operatorId ? { operatorId: dev.operatorId } : {}),
@@ -155,7 +156,7 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
       devices: [hostEntry, guestEntry], removed: [],
     };
     const v1 = await signRoster(v1Body, host.sign);
-    const res1 = await verifyRoster(v1, { roomId: room, expectedHostPin: host.id.slice(0, 16) });
+    const res1 = await verifyRoster(v1, { roomId: room, expectedHostPin: host.id.slice(0, 32) });
     expect(res1.ok).toBe(true);
 
     // Bob certifies his own companion device and his own agent.
@@ -180,7 +181,7 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
       devices: [hostEntry, guestEntry, phoneEntry, agentEntry], removed: [],
     };
     const v2 = await signRoster(v2Body, host.sign);
-    const res2 = await verifyRoster(v2, { roomId: room, previous: v1, expectedHostPin: host.id.slice(0, 16) });
+    const res2 = await verifyRoster(v2, { roomId: room, previous: v1, expectedHostPin: host.id.slice(0, 32) });
     expect(res2.ok).toBe(true);
   });
 
@@ -237,7 +238,7 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
     expect((await verifyRoster(badPrev, { roomId: room, previous: v2 })).ok).toBe(false);
 
     // Wrong host pin: refused.
-    const wrongPin = await verifyRoster(v1, { roomId: room, expectedHostPin: 'deadbeef00000000' });
+    const wrongPin = await verifyRoster(v1, { roomId: room, expectedHostPin: 'deadbeef'.repeat(4) });
     expect(wrongPin.ok).toBe(false);
 
     // Wrong room: refused.
@@ -327,7 +328,7 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
       v: 1, room, version: 1, prev: '', at: 1_700_000_001_000, host: oldHost.id,
       devices: [oldEntry, newEntry], removed: [],
     }, oldHost.sign);
-    expect((await verifyRoster(v1, { roomId: room, expectedHostPin: oldHost.id.slice(0, 16) })).ok).toBe(true);
+    expect((await verifyRoster(v1, { roomId: room, expectedHostPin: oldHost.id.slice(0, 32) })).ok).toBe(true);
 
     // Unauthorized hijack: newHost tries to sign v2 claiming host without oldHost signing it -> REFUSED.
     const v2Body: RosterBody = {
@@ -339,7 +340,7 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
 
     // Legitimate transfer: oldHost signs v2 naming newHost -> ACCEPTED (even with oldHost pin!).
     const validV2 = await signRoster(v2Body, oldHost.sign);
-    const res2 = await verifyRoster(validV2, { roomId: room, previous: v1, expectedHostPin: oldHost.id.slice(0, 16) });
+    const res2 = await verifyRoster(validV2, { roomId: room, previous: v1, expectedHostPin: oldHost.id.slice(0, 32) });
     expect(res2.ok).toBe(true);
     if (res2.ok) expect(res2.hostDeviceId).toBe(newHost.id);
 
@@ -353,34 +354,61 @@ describe('5.2 Host-signed monotonic roster and Section 8 #9 adversarial attacks'
 
     // New host signs v3 -> ACCEPTED.
     const validV3 = await signRoster(v3Body, newHost.sign);
-    const res3 = await verifyRoster(validV3, { roomId: room, previous: validV2, expectedHostPin: newHost.id.slice(0, 16) });
+    const res3 = await verifyRoster(validV3, { roomId: room, previous: validV2, expectedHostPin: newHost.id.slice(0, 32) });
     expect(res3.ok).toBe(true);
   });
 });
 
 describe('Host pin URL fragment helpers', () => {
-  const hostId = '0123456789abcdef' + 'a'.repeat(48);
+  const pin = '0123456789abcdef'.repeat(2), otherPin = 'fedcba9876543210'.repeat(2);
+  const hostId = pin + 'a'.repeat(32);
 
   test('appends, parses, replaces, and preserves existing invite tokens', () => {
     const pinnedRoom = appendHostPin('https://meshrooms.wormdb.dev/r/room1', hostId);
-    expect(pinnedRoom).toBe('https://meshrooms.wormdb.dev/r/room1#h=0123456789abcdef');
-    expect(parseHostPin(pinnedRoom)).toBe('0123456789abcdef');
+    expect(pinnedRoom).toBe(`https://meshrooms.wormdb.dev/r/room1#h=${pin}`);
+    expect(parseHostPin(pinnedRoom)).toBe(pin);
 
     const pinnedAgent = appendHostPin('https://meshrooms.wormdb.dev/r/room1#secretToken123', hostId);
-    expect(pinnedAgent).toBe('https://meshrooms.wormdb.dev/r/room1#secretToken123&h=0123456789abcdef');
-    expect(parseHostPin(pinnedAgent)).toBe('0123456789abcdef');
-    expect(stripHostPinFromFragment('#secretToken123&h=0123456789abcdef')).toBe('secretToken123');
+    expect(pinnedAgent).toBe(`https://meshrooms.wormdb.dev/r/room1#secretToken123&h=${pin}`);
+    expect(parseHostPin(pinnedAgent)).toBe(pin);
+    expect(stripHostPinFromFragment(`#secretToken123&h=${pin}`)).toBe('secretToken123');
 
     // Re-pinning replaces previous h= without duplicating.
-    const otherId = 'fedcba9876543210' + 'b'.repeat(48);
+    const otherId = otherPin + 'b'.repeat(32);
     const repinned = appendHostPin(pinnedAgent, otherId);
-    expect(repinned).toBe('https://meshrooms.wormdb.dev/r/room1#secretToken123&h=fedcba9876543210');
-    expect(parseHostPin(repinned)).toBe('fedcba9876543210');
+    expect(repinned).toBe(`https://meshrooms.wormdb.dev/r/room1#secretToken123&h=${otherPin}`);
+    expect(parseHostPin(repinned)).toBe(otherPin);
 
     expect(parseHostPin('https://meshrooms.wormdb.dev/r/room1')).toBeUndefined();
     expect(parseHostPin('https://meshrooms.wormdb.dev/r/room1#tokOnly')).toBeUndefined();
     expect(parseHostPin('#h=not-hex!')).toBeUndefined();
     expect(parseHostPin('#h=1234')).toBeUndefined();
+    expect(() => appendHostPin('https://meshrooms.wormdb.dev/r/room1', hostId, 16)).toThrow('Invalid host pin length');
+  });
+
+  test('a pin is 32 to 64 lowercase hex characters, at every hop; one cut short, in capitals, or repeated is an altered link', () => {
+    const key = 'K'.repeat(43);
+    expect(parseHostPin(`#h=${hostId}`)).toBe(hostId);
+    expect(alteredLinkParameter(`#k=${key}&h=${pin}`)).toBeUndefined();
+    expect(alteredLinkParameter('#tokOnly')).toBeUndefined();
+    for (const bad of [pin.slice(0, 8), pin.slice(0, 16), pin.slice(0, 31), pin.toUpperCase(), `${hostId}0`, `${pin.slice(0, 31)}g`, '']) {
+      expect(parseHostPin(`#h=${bad}`)).toBeUndefined();
+      expect(alteredLinkParameter(`#k=${key}&h=${bad}`)).toBe('h');
+    }
+    expect(alteredLinkParameter(`#h=${pin}&h=${pin}`)).toBe('h');
+    expect(alteredLinkParameter(`#h=${pin}&k=${key}&k=${key}`)).toBe('k');
+    expect(alteredLinkParameter(`#h=${pin}&k=${key.slice(1)}`)).toBe('k');
+  });
+
+  test('a roster check takes a pin only in that shape', async () => {
+    const host = await makeDevice({ memberId: 'host' });
+    const entry = await makeRosterEntry(host, 'pin-room');
+    const roster = await signRoster({ v: 1, room: 'pin-room', version: 1, prev: '', at: 1, host: host.id, devices: [entry], removed: [] }, host.sign);
+    expect((await verifyRoster(roster, { roomId: 'pin-room', expectedHostPin: host.id.slice(0, 32) })).ok).toBe(true);
+    expect((await verifyRoster(roster, { roomId: 'pin-room', expectedHostPin: host.id })).ok).toBe(true);
+    for (const bad of [host.id.slice(0, 8), host.id.slice(0, 16), host.id.slice(0, 32).toUpperCase(), ` ${host.id.slice(0, 32)}`]) {
+      expect(await verifyRoster(roster, { roomId: 'pin-room', expectedHostPin: bad })).toMatchObject({ ok: false, reason: 'Invalid expectedHostPin format' });
+    }
   });
 });
 
@@ -410,7 +438,7 @@ describe('5.3 Relay envelope E2EE, padding buckets, and Section 8 #10 adversaria
 
     // Both small packets land in the 1024-byte padding bucket -> identical ciphertext length!
     expect(env1.ct.length).toBe(env2.ct.length);
-    expect(env1.v).toBe(RELAY_PROTOCOL_VERSION);
+    expect(env1.v).toBe(RELAY_ENVELOPE_VERSION);
     expect(env1.wake).toEqual([carol.id]);
     expect(env1.hold).toBe(true);
 
@@ -577,6 +605,65 @@ describe('Relay envelope sender authentication (envelope signature)', () => {
     expect(isValidRelayEnvelopeShape({ ...env, sig: 'short' })).toBe(false);
   });
 
+  test('format 2: the sender\'s roster hash is signed, so it cannot be changed, added or removed, and a malformed one is refused', async () => {
+    const { alice, bobOpts, seal } = await setup();
+    const h = 'a'.repeat(64);
+    const env = await seal(alice, alice, { rosterHash: h });
+    expect(env.v).toBe(RELAY_ENVELOPE_VERSION);
+    expect(env.rh).toBe(h);
+    expect(await verifyRelayEnvelopeSig(env, alice.signPub)).toBe(true);
+    await expect(decryptRelayEnvelope(env, bobOpts(alice.signPub))).resolves.toBeDefined();
+    expect(await verifyRelayEnvelopeSig({ ...env, rh: 'b'.repeat(64) }, alice.signPub)).toBe(false);
+    await expect(decryptRelayEnvelope({ ...env, rh: 'b'.repeat(64) }, bobOpts(alice.signPub))).rejects.toThrow();
+    const { rh: _rh, ...stripped } = env;
+    expect(await verifyRelayEnvelopeSig(stripped as RelayEnvelope, alice.signPub)).toBe(false);
+    const plain = await seal(alice, alice);
+    expect(plain.rh).toBeUndefined();
+    expect(await verifyRelayEnvelopeSig({ ...plain, rh: h }, alice.signPub)).toBe(false);
+    expect(isValidRelayEnvelopeShape({ ...env, rh: 'XYZ' })).toBe(false);
+    expect(isValidRelayEnvelopeShape({ ...env, v: 1 })).toBe(false);
+    await expect(seal(alice, alice, { rosterHash: 'not-a-hash' })).rejects.toThrow(/rosterHash/);
+  });
+
+  test('the roster head is signed with the hash it belongs to: it cannot be changed, added or removed, and comes only with a hash', async () => {
+    const { alice, bobOpts, seal } = await setup();
+    const h = 'a'.repeat(64), head = 'H'.repeat(88);
+    const env = await seal(alice, alice, { rosterHash: h, rosterHead: head });
+    expect(env.rs).toBe(head);
+    expect(await verifyRelayEnvelopeSig(env, alice.signPub)).toBe(true);
+    await expect(decryptRelayEnvelope(env, bobOpts(alice.signPub))).resolves.toBeDefined();
+    expect(await verifyRelayEnvelopeSig({ ...env, rs: 'G'.repeat(88) }, alice.signPub)).toBe(false);
+    await expect(decryptRelayEnvelope({ ...env, rs: 'G'.repeat(88) }, bobOpts(alice.signPub))).rejects.toThrow();
+    const { rs: _rs, ...stripped } = env;
+    expect(await verifyRelayEnvelopeSig(stripped as RelayEnvelope, alice.signPub)).toBe(false);
+    const plain = await seal(alice, alice, { rosterHash: h });
+    expect(plain.rs).toBeUndefined();
+    expect(await verifyRelayEnvelopeSig({ ...plain, rs: head }, alice.signPub)).toBe(false);
+    expect(isValidRelayEnvelopeShape({ ...env, rs: 'short' })).toBe(false);
+    await expect(seal(alice, alice, { rosterHead: head })).rejects.toThrow(/rosterHead/);
+    await expect(seal(alice, alice, { rosterHash: h, rosterHead: 'short' })).rejects.toThrow(/rosterHead/);
+  });
+
+  test('the largest message (4,000 characters, four attachments, four offers) with the roster hash and head still fits the 32 KB wire cap, to every other device of a full room, each woken', async () => {
+    const { alice } = await setup();
+    // MAX_ROOM_DEVICES (server/browser/lobby.ts) is 48: 47 recipients, every one wakeable and named in `wake`.
+    const recipients: RosterEntry[] = [];
+    for (let i = 0; i < 47; i++) recipients.push(await makeRosterEntry(await makeDevice({ memberId: `m-${i}`, wakeable: true }), room));
+    const name = 'n'.repeat(120), uuid = () => crypto.randomUUID();
+    const body = {
+      kind: 'message', roomId: room, id: uuid(), deviceId: alice.id, memberId: uuid(), text: 't'.repeat(4000), at: Date.now(), visibility: 'members',
+      seq: 999_999, audienceUntil: Date.now(), replyTo: uuid(), threadId: `message:${uuid()}`, surface: 'needs-human', topicTag: 'a'.repeat(40),
+      attachments: Array.from({ length: 4 }, () => ({ id: uuid(), name, type: 'image/png', size: 10_000_000, sha256: 'a'.repeat(64), width: 10_000, height: 10_000 })),
+      offers: Array.from({ length: 4 }, () => ({ id: uuid(), name, type: 'x'.repeat(100), size: 1e12, pieceSize: 4_194_304, pieces: 238_419, manifest: 'a'.repeat(64) })),
+    };
+    const env = await encryptRelayEnvelope({ body, signature: 'S'.repeat(88) }, {
+      room, from: alice.id, sign: alice.sign, id: crypto.randomUUID(), seq: 1, rosterVersion: 999_999, rosterHash: 'a'.repeat(64), rosterHead: 'H'.repeat(88),
+      lane: 'primary', recipients, wake: recipients.map(r => r.id),
+    });
+    expect(env.rs).toHaveLength(88);
+    expect(new TextEncoder().encode(JSON.stringify(env)).byteLength).toBeLessThanOrEqual(RELAY_MAX_FRAME_BYTES);
+  });
+
   test('a signature does not depend on the key order of `to`, and encrypting without a signer is refused', async () => {
     const { alice, bobOpts, seal } = await setup();
     const env = await seal(alice, alice);
@@ -655,14 +742,14 @@ describe('6.3 & 6.4 Sealed agent state and MESHROOMS_AGENT_KEY', () => {
       signJwk,
       encJwk,
       encVersion: 1,
-      hostPin: '0123456789ABCDEF',
+      hostPin: '0123456789abcdef'.repeat(2),
     };
     const encoded = encodeAgentKeySecret(secret);
     const decoded = decodeAgentKeySecret(`  ${encoded}\n`);
     expect(decoded.origin).toBe('https://meshrooms.wormdb.dev');
     expect(decoded.roomId).toBe('room-xyz');
     expect(decoded.encVersion).toBe(1);
-    expect(decoded.hostPin).toBe('0123456789abcdef');
+    expect(decoded.hostPin).toBe('0123456789abcdef'.repeat(2));
     expect(decoded.signJwk.d).toBe(signJwk.d);
     expect(decoded.encJwk.d).toBe(encJwk.d);
 
@@ -673,6 +760,8 @@ describe('6.3 & 6.4 Sealed agent state and MESHROOMS_AGENT_KEY', () => {
     expect(() => encodeAgentKeySecret({ ...secret, encJwk: signJwk })).toThrow();
     expect(() => encodeAgentKeySecret({ ...secret, encVersion: 0 })).toThrow();
     expect(() => encodeAgentKeySecret({ ...secret, hostPin: 'not-hex!' })).toThrow();
+    expect(() => encodeAgentKeySecret({ ...secret, hostPin: '0123456789abcdef' })).toThrow();
+    expect(() => encodeAgentKeySecret({ ...secret, hostPin: '0123456789ABCDEF'.repeat(2) })).toThrow();
     expect(() => decodeAgentKeySecret('')).toThrow();
     expect(() => decodeAgentKeySecret('!!!not-base64!!!')).toThrow();
   });
@@ -682,6 +771,8 @@ describe('Browser storage.ts ECDH identity upgrade and decryption helpers', () =
   test('seamlessly upgrades a legacy stored Identity with non-exportable ECDH keys and decrypts relay envelopes', async () => {
     installFakeIndexedDB();
     const priorIdentity = fakeStorage.records.get('identity');
+    const priorAtLevel = fakeStorage.records.get('identity@1');
+    fakeStorage.records.delete('identity@1');
     resetIdentityCache();
     try {
       // Seed a legacy pre-relay identity record (ECDSA only, no encKeys).
@@ -697,6 +788,9 @@ describe('Browser storage.ts ECDH identity upgrade and decryption helpers', () =
       expect(upgraded.encPublicKey).toHaveLength(88);
       expect(upgraded.encPublicKey).not.toBe(legacyPub);
       expect(upgraded.encVersion).toBe(1);
+      // The keys moved under this release's capability level (storage.ts, identityRecord): the old record is gone.
+      expect(fakeStorage.records.has('identity')).toBe(false);
+      expect((fakeStorage.records.get('identity@1') as { id: string }).id).toBe(legacyId);
       expect(await verifyEncBinding(upgraded.publicKey, {
         room: '*',
         deviceId: upgraded.id,
@@ -750,6 +844,8 @@ describe('Browser storage.ts ECDH identity upgrade and decryption helpers', () =
     } finally {
       if (priorIdentity === undefined) fakeStorage.records.delete('identity');
       else fakeStorage.records.set('identity', priorIdentity);
+      if (priorAtLevel === undefined) fakeStorage.records.delete('identity@1');
+      else fakeStorage.records.set('identity@1', priorAtLevel);
       resetIdentityCache();
     }
   });

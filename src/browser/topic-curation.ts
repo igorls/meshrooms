@@ -10,6 +10,7 @@
  */
 import { isStrictUuid } from './roles';
 import { isValidTopicTag } from './work-topics';
+import { validStateAudience, type StateAudience } from './audience';
 
 export const CURATION_TARGET_KINDS = ['message', 'task', 'decision'] as const;
 export type CurationTargetKind = (typeof CURATION_TARGET_KINDS)[number];
@@ -55,7 +56,7 @@ export type TopicAssignBody = {
   topicTag: string | null;
   revision: number;
   reason?: string;
-};
+} & StateAudience;
 
 export type TopicMergeBody = {
   kind: 'topic-merge';
@@ -68,7 +69,7 @@ export type TopicMergeBody = {
   targetTopic: string;
   revision: number;
   reason?: string;
-};
+} & StateAudience;
 
 export type TopicUndoBody = {
   kind: 'topic-undo';
@@ -84,7 +85,7 @@ export type TopicUndoBody = {
   undoneOpId?: string;
   revision: number;
   reason?: string;
-};
+} & StateAudience;
 
 export type TopicCurationOpBody = TopicAssignBody | TopicMergeBody | TopicUndoBody;
 export type TopicCurationPacket = { body: TopicCurationOpBody; signature: string };
@@ -219,10 +220,10 @@ export function validCurationTargetId(targetKind: CurationTargetKind, targetId: 
 
 export const curationTargetKey = (targetKind: CurationTargetKind, targetId: string): string => `${targetKind}:${targetId}`;
 
-const TOPIC_ASSIGN_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'targetKind', 'targetId', 'topicTag', 'revision', 'reason']);
-const TOPIC_MERGE_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'sourceTopic', 'targetTopic', 'revision', 'reason']);
-const TOPIC_UNDO_ASSIGN_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'scope', 'targetKind', 'targetId', 'undoneOpId', 'revision', 'reason']);
-const TOPIC_UNDO_MERGE_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'scope', 'sourceTopic', 'undoneOpId', 'revision', 'reason']);
+const TOPIC_ASSIGN_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'targetKind', 'targetId', 'topicTag', 'revision', 'reason', 'visibility', 'audienceUntil', 'audienceRoster']);
+const TOPIC_MERGE_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'sourceTopic', 'targetTopic', 'revision', 'reason', 'visibility', 'audienceUntil', 'audienceRoster']);
+const TOPIC_UNDO_ASSIGN_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'scope', 'targetKind', 'targetId', 'undoneOpId', 'revision', 'reason', 'visibility', 'audienceUntil', 'audienceRoster']);
+const TOPIC_UNDO_MERGE_KEYS = new Set(['kind', 'roomId', 'id', 'deviceId', 'memberId', 'at', 'scope', 'sourceTopic', 'undoneOpId', 'revision', 'reason', 'visibility', 'audienceUntil', 'audienceRoster']);
 
 function onlyAllowedKeys(b: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   for (const key of Object.keys(b)) {
@@ -233,7 +234,7 @@ function onlyAllowedKeys(b: Record<string, unknown>, allowed: ReadonlySet<string
 
 function validCommon(b: Record<string, unknown>, roomId: string): boolean {
   return b.roomId === roomId && isStrictUuid(b.id) && isDeviceId(b.deviceId) && isStrictUuid(b.memberId)
-    && isTime(b.at) && isPosInt(b.revision, 1_000_000) && isReason(b.reason);
+    && isTime(b.at) && isPosInt(b.revision, 1_000_000) && isReason(b.reason) && validStateAudience(b);
 }
 
 export function validTopicAssignBody(body: unknown, roomId: string): body is TopicAssignBody {
@@ -939,8 +940,9 @@ export function curationRoomContextFrom(
     if (d.role === 'human') formerRoles.set(d.memberId, 'human');
     else if (!formerRoles.has(d.memberId)) formerRoles.set(d.memberId, 'agent');
   }
-  for (const f of status?.former ?? []) {
-    if (verifiedRoster && memberRoles.has(f.id)) continue;
+  // `former` names members without their devices, so nothing ties it to `roster.removed`: with a verified roster, a
+  // former member is only one whose device the roster names as removed (`formerDevices` above), never the service's word.
+  for (const f of verifiedRoster ? [] : status?.former ?? []) {
     if (f.role === 'human') formerRoles.set(f.id, 'human');
     else if (!formerRoles.has(f.id)) formerRoles.set(f.id, 'agent');
   }

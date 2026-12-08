@@ -106,6 +106,9 @@
 }
 
 .mr-message__harness {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   max-inline-size: 16rem;
   overflow: hidden;
   padding-inline: var(--space-2);
@@ -115,6 +118,15 @@
   font-size: var(--text-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mr-message__harness-mark {
+  flex-shrink: 0;
+}
+
+.mr-message__harness > bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mr-message__operator,
@@ -131,6 +143,40 @@
 .mr-message__topic-undo {
   font-size: var(--text-micro);
   color: var(--color-text-muted);
+}
+
+/* Hide: an agent's message unfolded in Humans & Outcomes folds back to its line. Always shown, touch included. */
+.mr-message__fold {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--color-accent-ink);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-message__fold:hover {
+  background: var(--color-accent-tint);
+}
+
+.mr-message__fold-chevron {
+  transition: translate var(--dur-quick) var(--ease-out);
+}
+
+.mr-message__fold:hover .mr-message__fold-chevron,
+.mr-message__fold:focus-visible .mr-message__fold-chevron {
+  translate: 0 -2px;
+}
+
+@media (pointer: coarse) {
+  .mr-message__fold::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((var(--target-min) - 100%) / -2));
+  }
 }
 
 /* P-28: Hover/focus action bar overlaid at inline-end so invisible actions never wrap on narrow viewports */
@@ -158,16 +204,15 @@
   pointer-events: auto;
 }
 
-@media (hover: none) {
-  .mr-message__actions {
-    position: static;
-    margin-inline-start: auto;
-    background: transparent;
-    border: 0;
-    padding: 0;
-    opacity: 1;
-    pointer-events: auto;
-  }
+/* On a touch screen the bar shows for the message last tapped, which takes focus, instead of standing on a line of its
+   own under every author. */
+:host(:focus) {
+  outline: none;
+}
+
+:host(:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 .mr-message__delete-btn {
@@ -277,7 +322,140 @@
   font-size: var(--text-micro);
 }
 
+/* The phone layout: the avatar rides the line with the name, and the text starts at the edge under it, so a 16px line
+   keeps its length on a narrow screen. The body's parts become the row's own, laid out in its two columns. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  :host {
+    grid-template-columns: 28px minmax(0, 1fr);
+    column-gap: var(--space-3);
+    align-items: center;
+    padding-block: var(--space-3) var(--space-2);
+    padding-inline: var(--space-2);
+  }
+
+  .mr-message__avatar {
+    padding-block-start: 0;
+    zoom: 0.824;
+  }
+
+  .mr-message__body {
+    display: contents;
+  }
+
+  .mr-message__body > * {
+    grid-column: 1 / -1;
+  }
+
+  .mr-message__body > .mr-message__header {
+    grid-column: 2;
+    margin-block-end: 0;
+  }
+
+  :host(.mr-message--continuation) .mr-message__avatar {
+    display: none;
+  }
+
+  :host(.mr-message--continuation) .mr-message__body > .mr-message__header {
+    grid-column: 1 / -1;
+  }
+
+  .mr-message__author {
+    font-size: var(--text-body);
+  }
+
+  .mr-message__text {
+    margin-block-start: var(--space-1);
+    line-height: 1.55;
+  }
+
+  :host(.mr-message--continuation) .mr-message__text {
+    margin-block-start: 0;
+  }
+}
+
+/* A touch screen: the row is dragged sideways to answer it and held to open its actions (message-gestures.ts), so its
+   bar of actions is not drawn over the line a tap landed on, and a held press selects no text. */
 @media (pointer: coarse) {
+  :host {
+    position: relative;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    translate: var(--swipe-x, 0);
+    transition:
+      background-color var(--dur-feedback) var(--ease-out),
+      translate var(--dur-base) var(--ease-out);
+  }
+
+  :host(.is-swiping) {
+    transition: background-color var(--dur-feedback) var(--ease-out);
+  }
+
+  :host(.is-held) {
+    background: var(--color-tint-hover);
+  }
+
+  /* The bar stays for assistive technology and for a keyboard (a screen reader's swipe reaches its buttons; a row
+     walked to with the keys shows it), drawn only once the keyboard's focus is on the row or inside the bar. */
+  .mr-message__actions {
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  :host(:focus-visible) .mr-message__actions,
+  .mr-message__actions:has(:focus-visible) {
+    inline-size: auto;
+    block-size: auto;
+    overflow: visible;
+    clip-path: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* The answer mark comes in from the edge the row leaves, and fills in once letting go will answer. */
+  :host(.is-swiping)::before {
+    content: '';
+    position: absolute;
+    inset-block-start: calc(50% - 16px);
+    inset-inline-start: -44px;
+    inline-size: 32px;
+    block-size: 32px;
+    border-radius: var(--radius-round);
+    background: var(--color-surface-switch);
+    transition:
+      background-color var(--dur-feedback) var(--ease-out),
+      scale var(--dur-quick) var(--ease-arrive);
+  }
+
+  :host(.is-swiping)::after {
+    content: '';
+    position: absolute;
+    inset-block-start: calc(50% - 9px);
+    inset-inline-start: -37px;
+    inline-size: 18px;
+    block-size: 18px;
+    background: var(--color-text-secondary);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 17 4 12l5-5M20 18v-2a4 4 0 0 0-4-4H4'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    transition: background-color var(--dur-feedback) var(--ease-out);
+  }
+
+  :host(.is-swipe-armed)::before {
+    background: var(--color-accent);
+    scale: 1.12;
+  }
+
+  :host(.is-swipe-armed)::after {
+    background: var(--color-text-on-accent);
+  }
+
+  :host(:dir(rtl))::after {
+    transform: scaleX(-1);
+  }
+
   .mr-message__reaction {
     min-inline-size: var(--target-min);
     justify-content: center;
@@ -293,7 +471,51 @@
 
 @media (prefers-reduced-motion: reduce) {
   :host,
-  .mr-message__actions {
+  .mr-message__actions,
+  :host(.is-swiping)::before,
+  :host(.is-swiping)::after {
     transition: none;
+  }
+}
+
+/* The sheet of a message's actions: reactions in one row of large keys, then the actions as rows. */
+.mr-message-sheet__reactions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-block: var(--space-1) var(--space-4);
+  padding-inline: var(--space-3);
+}
+
+.mr-message-sheet__emoji {
+  display: grid;
+  place-items: center;
+  block-size: 52px;
+  border-radius: var(--radius-surface);
+  background: var(--color-surface-soft);
+  font-size: var(--text-heading);
+  line-height: 1;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    scale var(--dur-feedback) var(--ease-out);
+}
+
+.mr-message-sheet__emoji:active {
+  background: var(--color-accent-tint);
+  scale: 0.92;
+}
+
+.mr-message-sheet__emoji:disabled {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-message-sheet__emoji {
+    transition: none;
+  }
+
+  .mr-message-sheet__emoji:active {
+    scale: none;
   }
 }

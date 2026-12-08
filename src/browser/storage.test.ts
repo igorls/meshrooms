@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDatabase, fakeStorage, installFakeIndexedDB } from './test-indexeddb';
-import { FenceError, StorageError, claimFence, identity, isPlainObject, onStorageProblem, persistStorage, read, readArray, readRecord, update, write } from './storage';
+import { FenceError, StorageError, claimFence, identity, identityRecord, isPlainObject, onStorageProblem, persistStorage, read, readArray, readRecord, resetIdentityCache, sign, signDeviceEncKey, update, write } from './storage';
+import { DEVICE_CAPABILITY_LEVEL } from './relay-crypto';
+import { signDeviceCapability, verifyDeviceCapability } from './roster-crypto';
+import { base64, deviceId } from './protocol';
 import { BrowserPeers } from './peers';
 import { taskBody } from './board';
 import { openDecision } from './decisions';
@@ -202,5 +205,112 @@ describe('IndexedDB read validation and sanitization (OPS-8)', () => {
     expect(loadedTasks.at(-1)).toHaveLength(1);
     expect(loadedDecisions.at(-1)).toHaveLength(1);
     await engine.close();
+  });
+});
+
+describe("this device's keys are kept under its capability level (B1)", () => {
+  const here = identityRecord(DEVICE_CAPABILITY_LEVEL), legacy = identityRecord(0);
+  /** An identity record as releases before capability statements wrote it. */
+  async function legacyIdentity() {
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const publicKey = base64(await crypto.subtle.exportKey('raw', keys.publicKey));
+    return { id: await deviceId(publicKey), publicKey, keys };
+  }
+  /** What an older release finds: it reads only the record without a level. */
+  const olderReader = () => read<{ id: string }>(legacy);
+  let saved: [unknown, unknown];
+  beforeEach(() => {
+    saved = [fakeStorage.records.get(legacy), fakeStorage.records.get(here)];
+    fakeStorage.records.delete(legacy); fakeStorage.records.delete(here);
+    resetIdentityCache();
+  });
+  const restore = () => {
+    for (const [key, value] of [[legacy, saved[0]], [here, saved[1]]] as const) {
+      if (value === undefined) fakeStorage.records.delete(key); else fakeStorage.records.set(key, value);
+    }
+    resetIdentityCache();
+  };
+
+  test('the keys move once, before anything is signed, and an older release then finds no identity', async () => {
+    try {
+      const old = await legacyIdentity();
+      fakeStorage.records.set(legacy, old);
+      const writes = fakeStorage.writes;
+      const binding = await signDeviceEncKey('room-b1');
+      const device = await identity();
+      expect(device.id).toBe(old.id);
+      expect(await olderReader()).toBeUndefined();
+      expect((fakeStorage.records.get(here) as { id: string }).id).toBe(old.id);
+      // The statement this device signs (roster-publish.ts, ownCapability) is its own, at this release's level.
+      const cap = await signDeviceCapability(sign, { room: 'room-b1', deviceId: device.id, enc: binding.enc, encVersion: binding.encVersion, at: 1 });
+      expect(cap.level).toBe(DEVICE_CAPABILITY_LEVEL);
+      expect(await verifyDeviceCapability(device.publicKey, { room: 'room-b1', deviceId: device.id, enc: binding.enc, encVersion: binding.encVersion }, cap)).toBe(true);
+      // Once: a later start reads the moved keys and writes nothing.
+      resetIdentityCache();
+      const settled = fakeStorage.writes;
+      expect(settled).toBeGreaterThan(writes);
+      expect((await identity()).id).toBe(old.id);
+      expect(fakeStorage.writes).toBe(settled);
+    } finally { restore(); }
+  });
+
+  test('a move cut short keeps the keys, and the next start finishes it', async () => {
+    try {
+      const old = await legacyIdentity();
+      fakeStorage.records.set(legacy, old);
+      // The new record cannot be written: nothing is signed, and the old record is untouched.
+      fakeStorage.failWith = 'AbortError';
+      await expect(signDeviceEncKey('room-b1')).rejects.toBeInstanceOf(StorageError);
+      expect(fakeStorage.records.get(legacy)).toBe(old);
+      expect(fakeStorage.records.has(here)).toBe(false);
+      fakeStorage.failWith = undefined;
+      // Cut short after the new record was written but before the old one went: both hold the keys.
+      fakeStorage.records.set(here, old);
+      expect((await identity()).id).toBe(old.id);
+      expect(await olderReader()).toBeUndefined();
+    } finally { restore(); }
+  });
+
+  test('a move cut short between writing the new record and removing the old one signs nothing, and the next start finishes it', async () => {
+    const failWith = Object.getOwnPropertyDescriptor(fakeStorage, 'failWith')!;
+    try {
+      const old = await legacyIdentity();
+      fakeStorage.records.set(legacy, old);
+      // The first write (the new record) lands; the next one (removing the old record) fails.
+      const start = fakeStorage.writes;
+      Object.defineProperty(fakeStorage, 'failWith', { configurable: true, get: () => (fakeStorage.writes > start ? 'AbortError' : undefined), set: () => {} });
+      await expect(sign({ statement: 1 })).rejects.toBeInstanceOf(StorageError);
+      // Both records hold the keys, and nothing was signed with them: the capability statement comes only after the move.
+      expect((fakeStorage.records.get(here) as { id: string }).id).toBe(old.id);
+      expect(fakeStorage.records.get(legacy)).toBe(old);
+      Object.defineProperty(fakeStorage, 'failWith', failWith);
+      fakeStorage.failWith = undefined;
+      resetIdentityCache();
+      // The next start finishes it before anything is signed: the older release then finds no identity.
+      const binding = await signDeviceEncKey('room-b1');
+      expect(await olderReader()).toBeUndefined();
+      const device = await identity();
+      expect(device.id).toBe(old.id);
+      const cap = await signDeviceCapability(sign, { room: 'room-b1', deviceId: device.id, enc: binding.enc, encVersion: binding.encVersion, at: 1 });
+      expect(await verifyDeviceCapability(device.publicKey, { room: 'room-b1', deviceId: device.id, enc: binding.enc, encVersion: binding.encVersion }, cap)).toBe(true);
+    } finally { Object.defineProperty(fakeStorage, 'failWith', failWith); fakeStorage.failWith = undefined; restore(); }
+  });
+
+  test('an identity an older release made after the move is its own, and is neither taken nor removed', async () => {
+    try {
+      const moved = await legacyIdentity(), madeByOlder = await legacyIdentity();
+      fakeStorage.records.set(here, moved);
+      fakeStorage.records.set(legacy, madeByOlder);
+      expect((await identity()).id).toBe(moved.id);
+      expect((await olderReader())?.id).toBe(madeByOlder.id);
+    } finally { restore(); }
+  });
+
+  test('a new device keeps its keys only under its level', async () => {
+    try {
+      const device = await identity();
+      expect(await olderReader()).toBeUndefined();
+      expect((fakeStorage.records.get(here) as { id: string }).id).toBe(device.id);
+    } finally { restore(); }
   });
 });

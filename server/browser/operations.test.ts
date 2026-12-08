@@ -1,13 +1,17 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
-import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED } from '../../src/browser/protocol';
+import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, deviceId, type Command, type JoinRequest } from '../../src/browser/protocol';
+import { APP_DEVICE_LABEL, pairingMessage } from '../../src/browser/pairing';
+import { deviceCodeRequest, newDeviceCodeAsk } from '../../src/browser/device-code';
 import { BrowserLobby } from './lobby';
 import { addressKey, browserHandler, RATE_KEYS, wideKey } from './http';
 import { browserConfig } from './config';
 import { mintInvite } from './invites';
-import { client, testOrigin as origin } from './test-client';
+import { currentProtocolHeader, admitPerson, client, testOrigin as origin, type TestClient } from './test-client';
 import type { Database } from 'bun:sqlite';
 
 const lookup = (handler: ReturnType<typeof browserHandler>, address: string) => handler(new Request(`${origin}/api/lobby/rooms/${crypto.randomUUID()}`), address);
@@ -93,7 +97,7 @@ test('SEC-3: room creation is bounded per IPv6 /48 across multiple /64s', async 
   const lobby = new BrowserLobby(':memory:', { origin, invites: 'off' });
   const handler = browserHandler(lobby, origin, '.', { createLimit: 1, log: () => {} });
   try {
-    const post = async (body: unknown, ip: string) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), ip);
+    const post = async (body: unknown, ip: string) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), ip);
     // 4 creations across 4 different /64s reach the /48 limit (4 * 1 = 4).
     for (let i = 1; i <= 4; i++) {
       const host = await client(lobby);
@@ -142,7 +146,7 @@ test('OPS-1: one JSON line per command and per 5xx, never with payloads, keys, c
   try {
     const { code } = mintInvite((lobby as unknown as { db: Database }).db, { uses: 1, days: 1 });
     const host = await client(lobby), room = crypto.randomUUID();
-    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.23');
+    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.23');
     const create = await host.signed('create', room, { title: 'Secret plans', name: 'Alex Private', label: 'Desktop', invite: code });
     expect((await post(create)).status).toBe(200);
     const status = await host.signed('status', room, { session: host.session });
@@ -162,7 +166,7 @@ test('OPS-1: one JSON line per command and per 5xx, never with payloads, keys, c
     // An unexpected failure: logged with its message and stack, answered with a request id and nothing more.
     lines.length = 0;
     const broken = browserHandler({ ...lobby, inviteRequired: false, execute: async () => { throw new Error('disk I/O error'); } } as unknown as BrowserLobby, origin, '.', { log: line => lines.push(line) });
-    const response = await broken(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(status) }), '198.51.100.23');
+    const response = await broken(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(status) }), '198.51.100.23');
     expect(response.status).toBe(500);
     const answer = await response.json();
     expect(answer.error).not.toContain('disk'); expect(answer.requestId).toMatch(/^[a-f0-9-]{8}$/);
@@ -180,7 +184,7 @@ test('OPS-1: tabs still polling a closed room do not write a log line per poll',
   const handler = browserHandler(lobby, origin, '.', { log: line => lines.push(line) });
   try {
     const host = await client(lobby), room = crypto.randomUUID();
-    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.23');
+    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.23');
     expect((await post(await host.signed('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' }))).status).toBe(200);
     expect((await post(await host.signed('close', room))).status).toBe(200);
     lines.length = 0;
@@ -197,7 +201,7 @@ test('SEC-3: retrying a create that already succeeded is not charged against the
   const handler = browserHandler(lobby, origin, '.', { createLimit: 1, log: () => {} });
   try {
     const host = await client(lobby);
-    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.23');
+    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.23');
     const create = await host.signed('create', crypto.randomUUID(), { title: 'Work', name: 'Alex', label: 'Desktop' });
     for (let i = 0; i < 3; i++) expect((await post(create)).status).toBe(200);
     // A new create is charged, as is a forged "retry" from another key under the same id.
@@ -213,7 +217,7 @@ test('SEC-3: creates that fail authentication do not use up the address\'s hourl
   const handler = browserHandler(lobby, origin, '.', { createLimit: 2, log: () => {} });
   try {
     const host = await client(lobby);
-    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.24');
+    const post = async (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.24');
     const create = async (invite: string) => host.signed('create', crypto.randomUUID(), { title: 'Work', name: 'Alex', label: 'Desktop', invite });
     // Anyone at this address can send these; none is counted.
     for (let i = 0; i < 5; i++) {
@@ -257,11 +261,22 @@ test('OPS-12 and configuration: HTTPS needs the trusted proxy; invites default o
   expect(() => browserConfig({ MESHROOMS_BROWSER_ORIGIN: 'http://meshrooms.example' })).toThrow('HTTPS origin');
 });
 
+test('SEC-4 configuration: TURN credentials last 15 minutes unless MESHROOMS_TURN_TTL_SECONDS says otherwise, within bounds', () => {
+  expect(browserConfig({}).turnTtlSeconds).toBe(900);
+  expect(browserConfig({ MESHROOMS_TURN_TTL_SECONDS: '' }).turnTtlSeconds).toBe(900);
+  expect(browserConfig({ MESHROOMS_TURN_TTL_SECONDS: '300' }).turnTtlSeconds).toBe(300);
+  expect(browserConfig({ MESHROOMS_TURN_TTL_SECONDS: '3600' }).turnTtlSeconds).toBe(3600);
+  expect(browserConfig({ MESHROOMS_TURN_TTL_SECONDS: '86400' }).turnTtlSeconds).toBe(86400);
+  for (const bad of ['299', '86401', '0', '-900', '900.5', 'soon']) {
+    expect(() => browserConfig({ MESHROOMS_TURN_TTL_SECONDS: bad })).toThrow('MESHROOMS_TURN_TTL_SECONDS');
+  }
+});
+
 test('SEC-3: creates sent at the same time each take a slot, so no more than the hourly limit get through', async () => {
   const lobby = new BrowserLobby(':memory:', { origin, invites: 'off' });
   const handler = browserHandler(lobby, origin, '.', { createLimit: 2, log: () => {} });
   try {
-    const post = (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.31');
+    const post = (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.31');
     const hosts = await Promise.all(Array.from({ length: 10 }, () => client(lobby)));
     const bodies = await Promise.all(hosts.map(host => host.signed('create', crypto.randomUUID(), { title: 'Work', name: 'Alex', label: 'Desktop' })));
     const statuses = await Promise.all(bodies.map(async body => (await post(body)).status));
@@ -274,7 +289,7 @@ test('SEC-3: invite codes sent at the same time are bounded by the hourly create
   const lobby = new BrowserLobby(':memory:', { origin, invites: 'required' });
   const handler = browserHandler(lobby, origin, '.', { createLimit: 2, log: () => {} });
   try {
-    const post = (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }), '198.51.100.32');
+    const post = (body: unknown) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(body) }), '198.51.100.32');
     const host = await client(lobby);
     const create = (invite: string) => host.signed('create', crypto.randomUUID(), { title: 'Work', name: 'Alex', label: 'Desktop', invite });
     // Unsigned creates, all at once: none keeps a slot.
@@ -341,12 +356,18 @@ test('OPS-6: health reports protocol versions and POST /api/lobby answers HTTP 4
       body: JSON.stringify(body),
     }), '198.51.100.55');
 
-    // Clients omitting the header stay accepted for backward compatibility.
+    // With the minimum above 1, a command that declares no version is from before the header: refused like version 1.
     const createBody = await host.signed('create', room, { title: 'Compat', name: 'Alex', label: 'Desktop' });
-    expect((await post(createBody)).status).toBe(200);
+    const missing = await post(createBody);
+    expect(missing.status).toBe(426);
+    expect(await missing.json()).toEqual({
+      error: 'This page or bridge is outdated. Reload the page or update the agent bridge to continue.',
+      code: UPGRADE_REQUIRED, minProtocolVersion: 2, protocolVersion: PROTOCOL_VERSION, revision: 'rev-ops6',
+    });
+    expect((await post(createBody, '2')).status).toBe(200);
 
-    // Outdated or invalid protocol headers receive HTTP 426 with UPGRADE_REQUIRED code and version metadata.
-    for (const bad of ['1', '0', '-1', '1.5', 'abc', '']) {
+    // Outdated or invalid protocol headers, or none, receive HTTP 426 with UPGRADE_REQUIRED code and version metadata.
+    for (const bad of [undefined, '1', '0', '-1', '1.5', 'abc', '']) {
       const res = await post(await host.signed('status', room, { session: host.session }), bad);
       expect(res.status).toBe(426);
       expect(await res.json()).toEqual({
@@ -368,4 +389,145 @@ test('OPS-6: health reports protocol versions and POST /api/lobby answers HTTP 4
     expect((await post(await host.signed('transfer-host', room, { memberId: samId }), '2')).status).toBe(200);
     expect(lines.map(l => JSON.parse(l)).map(e => [e.action, e.status])).toEqual([['transfer-host', 200]]);
   } finally { lobby.close(); }
+});
+
+test('OPS-6: while the minimum is 1, a command that declares no version is accepted', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    expect(lobby.minProtocolVersion).toBe(MIN_PROTOCOL_VERSION);
+    if (MIN_PROTOCOL_VERSION > 1) return; // raised: the case above covers it
+    const handler = browserHandler(lobby, origin, '.');
+    const host = await client(lobby), room = crypto.randomUUID();
+    const response = await handler(new Request(`${origin}/api/lobby`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify(await host.signed('create', room, { title: 'Compat', name: 'Alex', label: 'Desktop' })),
+    }), '198.51.100.57');
+    expect(response.status).toBe(200);
+  } finally { lobby.close(); }
+});
+
+test('OPS-6: a request filed under an older protocol is never admitted or linked once the minimum rises, and goes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-ops6-')), path = join(dir, 'lobby.sqlite');
+  // Filed while the service accepts version 1: the app's pairing and the tablet's device code declare 1, Pat's join
+  // declares nothing (a request saved before versions were kept counts as 1).
+  let lobby = new BrowserLobby(path, { origin, minProtocolVersion: 1 });
+  let handler = browserHandler(lobby, origin, '.');
+  // The devices talk to whichever service is running, across the restart.
+  const service = new Proxy({}, { get: (_, key) => { const value = Reflect.get(lobby, key); return typeof value === 'function' ? value.bind(lobby) : value; } }) as BrowserLobby;
+  const post = async (device: TestClient, action: Command['action'], room: string, payload: Record<string, unknown>, proto?: string, address = '198.51.100.58') => {
+    const response = await handler(new Request(`${origin}/api/lobby`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', ...(proto !== undefined ? { [PROTOCOL_HEADER]: proto } : {}) },
+      body: JSON.stringify(await device.signed(action, room, payload)),
+    }), address);
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const stored = (room: string) => (JSON.parse(((lobby as unknown as { db: Database }).db.query('SELECT body FROM rooms WHERE id=?').get(room) as { body: string }).body) as { requests: JoinRequest[] }).requests;
+  const secret = (n: Uint8Array) => Buffer.from(n).toString('base64url');
+  const proof = async (n: Uint8Array, room: string, device: TestClient, linker: TestClient) =>
+    createHmac('sha256', n).update(pairingMessage(room, device.publicKey, await deviceId(linker.publicKey))).digest('hex');
+  try {
+    const host = await client(service), room = crypto.randomUUID();
+    expect((await post(host, 'create', room, { title: 'Work', name: 'Alex', label: 'Desktop' }, '1')).status).toBe(200);
+    const sam = await admitPerson(service, host, room, 'Sam');
+    const app = await client(service), tablet = await client(service), pat = await client(service), n = crypto.getRandomValues(new Uint8Array(32));
+    expect((await post(app, 'request', room, { name: 'Companion device', label: APP_DEVICE_LABEL, kind: 'companion', pairing: await proof(n, room, app, sam) }, '1', '198.51.100.59')).status).toBe(200);
+    const code = await deviceCodeRequest(newDeviceCodeAsk(), room, tablet.publicKey);
+    expect((await post(tablet, 'request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion', ...code }, '1', '198.51.100.60')).status).toBe(200);
+    expect((await post(pat, 'request', room, { name: 'Pat', label: 'Laptop', kind: 'person' }, undefined, '198.51.100.61')).status).toBe(200);
+    const patRequest = (await host.status(room)).requests!.find(r => r.name === 'Pat')!;
+    const appId = await deviceId(app.publicKey), patId = await deviceId(pat.publicKey);
+    expect(stored(room).map(r => r.protocol)).toEqual([1, 1, undefined]);
+    // The version is the service's own record: shown to nobody.
+    expect(JSON.stringify(await host.status(room))).not.toContain('"protocol"');
+
+    // The service is updated and raises its minimum to 2.
+    lobby.close();
+    lobby = new BrowserLobby(path, { origin, minProtocolVersion: 2 });
+    handler = browserHandler(lobby, origin, '.');
+    // The host is not offered them, and a typed code is not matched against one.
+    expect((await host.status(room)).requests ?? []).toEqual([]);
+    expect((await post(sam, 'link', room, { codeRequests: true }, '2')).body.codeRequests).toEqual([]);
+
+    // The current browser's link by the pairing secret does not admit the device, and the request goes.
+    const linked = await post(sam, 'link', room, { pairing: secret(n) }, '2');
+    expect(linked).toMatchObject({ status: 409, body: { code: 'request-not-pending' } });
+    expect((await app.status(room)).memberId).toBeUndefined();
+    expect(stored(room).some(r => r.device.id === appId)).toBe(false);
+    // Its maker is told to update on its next call.
+    expect((await post(app, 'status', room, { session: app.session }, '1')).body.code).toBe(UPGRADE_REQUIRED);
+
+    // The host's admission of the join request is refused, and the request goes.
+    expect(await post(host, 'decide', room, { requestId: patRequest.id, admit: true }, '2')).toMatchObject({ status: 409, body: { code: 'request-not-pending' } });
+    expect((await pat.status(room)).memberId).toBeUndefined();
+    expect(stored(room).some(r => r.device.id === patId)).toBe(false);
+
+    // A link by the device code's lookup is refused the same way.
+    expect(await post(sam, 'link', room, { lookups: [code.lookup] }, '2')).toMatchObject({ status: 409, body: { code: 'request-not-pending' } });
+    expect((await tablet.status(room)).memberId).toBeUndefined();
+    expect(stored(room)).toEqual([]);
+
+    // The updated app asks again under the current version, and the same browser links it at once.
+    const m = crypto.getRandomValues(new Uint8Array(32));
+    expect((await post(app, 'request', room, { name: 'Companion device', label: APP_DEVICE_LABEL, kind: 'companion', pairing: await proof(m, room, app, sam) }, '2', '198.51.100.59')).status).toBe(200);
+    expect(await post(sam, 'link', room, { pairing: secret(m) }, '2')).toMatchObject({ status: 200, body: { admitted: true } });
+    expect((await app.status(room)).memberId).toBe((await sam.status(room)).memberId);
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('OPS-6: a request filed under an older protocol never counts against a current one, nor shows to its maker as waiting', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-ops6b-')), path = join(dir, 'lobby.sqlite');
+  let lobby = new BrowserLobby(path, { origin, minProtocolVersion: 1 });
+  let handler = browserHandler(lobby, origin, '.');
+  const service = new Proxy({}, { get: (_, key) => { const value = Reflect.get(lobby, key); return typeof value === 'function' ? value.bind(lobby) : value; } }) as BrowserLobby;
+  const post = async (device: TestClient, action: Command['action'], room: string, payload: Record<string, unknown>, proto: string, address = '198.51.100.58') => {
+    const response = await handler(new Request(`${origin}/api/lobby`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', [PROTOCOL_HEADER]: proto },
+      body: JSON.stringify(await device.signed(action, room, payload)),
+    }), address);
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const stored = (room: string) => (JSON.parse(((lobby as unknown as { db: Database }).db.query('SELECT body FROM rooms WHERE id=?').get(room) as { body: string }).body) as { requests: JoinRequest[] }).requests;
+  const proof = async (n: Uint8Array, room: string, device: TestClient, linker: TestClient) =>
+    createHmac('sha256', n).update(pairingMessage(room, device.publicKey, await deviceId(linker.publicKey))).digest('hex');
+  try {
+    const host = await client(service), room = crypto.randomUUID();
+    expect((await post(host, 'create', room, { title: 'Work', name: 'Alex', label: 'Desktop' }, '1')).status).toBe(200);
+    const sam = await admitPerson(service, host, room, 'Sam');
+    // Filed under version 1: an app answering the pairing secret N, and a tablet showing a device code.
+    const oldApp = await client(service), oldTablet = await client(service), n = crypto.getRandomValues(new Uint8Array(32));
+    expect((await post(oldApp, 'request', room, { name: 'Companion device', label: APP_DEVICE_LABEL, kind: 'companion', pairing: await proof(n, room, oldApp, sam) }, '1', '198.51.100.59')).status).toBe(200);
+    const oldCode = await deviceCodeRequest(newDeviceCodeAsk(), room, oldTablet.publicKey);
+    expect((await post(oldTablet, 'request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion', ...oldCode }, '1', '198.51.100.60')).status).toBe(200);
+    expect((await oldApp.status(room)).request?.state).toBe('pending');
+    expect((await oldTablet.status(room)).request?.state).toBe('pending');
+
+    lobby.close();
+    lobby = new BrowserLobby(path, { origin, minProtocolVersion: 2 });
+    handler = browserHandler(lobby, origin, '.');
+    // Its maker is not shown it as waiting: it is never completed.
+    expect((await oldApp.status(room)).request).toBeUndefined();
+    expect((await oldTablet.status(room)).request).toBeUndefined();
+
+    // Current requests: an app answering the same N, and a tablet with its own code.
+    const app = await client(service), tablet = await client(service);
+    expect((await post(app, 'request', room, { name: 'Companion device', label: APP_DEVICE_LABEL, kind: 'companion', pairing: await proof(n, room, app, sam) }, '2', '198.51.100.61')).status).toBe(200);
+    const code = await deviceCodeRequest(newDeviceCodeAsk(), room, tablet.publicKey);
+    expect((await post(tablet, 'request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion', ...code }, '2', '198.51.100.62')).status).toBe(200);
+    expect((await app.status(room)).request?.state).toBe('pending');
+    const [appId, tabletId, oldAppId] = await Promise.all([app, tablet, oldApp].map(d => deviceId(d.publicKey)));
+
+    // The link by N links the current app alone: the old request does not make it "more than one", and goes.
+    const linked = await post(sam, 'link', room, { pairing: Buffer.from(n).toString('base64url') }, '2');
+    expect(linked).toMatchObject({ status: 200, body: { admitted: true, linked: { id: appId } } });
+    expect((await app.status(room)).memberId).toBe((await sam.status(room)).memberId);
+    expect((await oldApp.status(room)).memberId).toBeUndefined();
+    expect(stored(room).some(r => r.device.id === oldAppId)).toBe(false);
+
+    // The same for a code's lookups: the old tablet's lookup sent alongside does not count, and its request goes.
+    const byCode = await post(sam, 'link', room, { lookups: [oldCode.lookup, code.lookup] }, '2');
+    expect(byCode).toMatchObject({ status: 200, body: { admitted: true, linked: { id: tabletId } } });
+    expect((await tablet.status(room)).memberId).toBe((await sam.status(room)).memberId);
+    expect((await oldTablet.status(room)).memberId).toBeUndefined();
+    expect(stored(room).map(r => [r.device.id, r.state])).toEqual([[appId, 'admitted'], [tabletId, 'admitted']]);
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
 });

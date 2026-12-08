@@ -246,6 +246,9 @@
   --radius-pill: 999px;
   --radius-round: 50%;
   --chrome-pad: 4px;
+  /* Phone bars (the tab bar under the app's pages, the header over a room): zero until the phone layout sets them. */
+  --tabbar-height: 0px;
+  --phone-header-height: 0px;
   --chrome-radius: 27px;
 
   /* Shadows */
@@ -281,9 +284,14 @@
   }
 }
 
-@media (max-width: 760px) {
+/* The phone layout. Reading text is 16px there, held at arm's length, not the 15px a desk screen gets; the room's
+   gutter tightens to give that text its line length; and the fixed bars have one height each. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :root {
-    --text-body: 0.875rem;
+    --text-body: 1rem;
+    --room-gutter: var(--space-6);
+    --tabbar-height: 56px;
+    --phone-header-height: 52px;
   }
 }
 

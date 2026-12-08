@@ -17,12 +17,21 @@
           {{ text().rows.agentBadge }}
         </span>
         @if (row().harnessLabel; as harness) {
-          <span class="mr-message__harness" [mrTooltip]="agentRoleTitle()"><bdi>{{ harness }}</bdi></span>
+          <span class="mr-message__harness" [mrTooltip]="agentRoleTitle()">
+            @if (harnessMark(); as brand) {
+              <svg mrAgentMark class="mr-message__harness-mark" [mark]="brand" [size]="12" />
+            }
+            <bdi>{{ harness }}</bdi>
+          </span>
         }
       }
 
       @if (forOperatorText(); as opText) {
         <span class="mr-message__operator mr-muted"><bdi>{{ opText }}</bdi></span>
+      }
+
+      @if (row().authorCompany; as company) {
+        <span mrCompanyBadge class="mr-message__company" [name]="company"></span>
       }
 
       @if (row().mine) {
@@ -34,6 +43,19 @@
       @if (shownTopic(); as tag) {
         <mr-topic-badge class="mr-message__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
       }
+    }
+
+    @if (collapsible()) {
+      <button
+        type="button"
+        class="mr-message__fold mr-focus-ring"
+        [attr.aria-label]="hideLabel()"
+        [attr.aria-expanded]="true"
+        (click)="collapse.emit(row().key)"
+      >
+        <span>{{ text().rows.agentLineHide }}</span>
+        <svg mrIcon class="mr-message__fold-chevron" name="chevron-up" [size]="14" />
+      </button>
     }
 
     @if (canUndoTopic()) {
@@ -112,6 +134,52 @@
       }
     </div>
   </header>
+
+  <!-- The same actions as a sheet, for a long press on a touch screen. It is built on the first press. -->
+  @if (sheetBuilt()) {
+    <ng-template
+      mrPopover
+      placement="below-start"
+      layer="global"
+      [origin]="host"
+      [open]="sheetOpen()"
+      (dismissed)="closeSheet()"
+    >
+      <div class="mr-popover-surface mr-message-sheet" role="group" [attr.aria-label]="text().rows.actionsLabel">
+        @if (canReply()) {
+          <div class="mr-message-sheet__reactions" role="group" [attr.aria-label]="text().rows.reactPickerLabel">
+            @for (emoji of sheetEmoji; track emoji) {
+              <button type="button" class="mr-message-sheet__emoji mr-focus-ring" [disabled]="busy()" (click)="onSheetReact(emoji)">
+                {{ emoji }}
+              </button>
+            }
+          </div>
+          <button type="button" class="mr-sheet-action" (click)="onSheetReply()">
+            <svg mrIcon name="reply" [size]="20" />
+            <span>{{ text().rows.replyAction }}</span>
+          </button>
+        }
+        @if (canStartThread()) {
+          <button type="button" class="mr-sheet-action" (click)="onSheetThread()">
+            <svg mrIcon name="chat" [size]="20" />
+            <span>{{ text().rows.threadAction }}</span>
+          </button>
+        }
+        @if (!row().retracted && row().text) {
+          <button type="button" class="mr-sheet-action" (click)="onSheetCopy()">
+            <svg mrIcon name="copy" [size]="20" />
+            <span>{{ text().rows.copyTextAction }}</span>
+          </button>
+        }
+        @if (row().mine && !row().retracted && admitted()) {
+          <button type="button" class="mr-sheet-action mr-sheet-action--danger" (click)="onSheetDelete()">
+            <svg mrIcon name="trash" [size]="20" />
+            <span>{{ text().rows.deleteAction }}</span>
+          </button>
+        }
+      </div>
+    </ng-template>
+  }
 
   @if (showThreadEyebrow()) {
     <div class="mr-message__thread-context">

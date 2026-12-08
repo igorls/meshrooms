@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import {
   CONTROL_LOG, CONTROLLERS_FILE, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, POLICY_FILE, REMOTE_PARTICIPANT, addController, cancelTurn, capReply, readControllers, readPolicy,
   changePolicy, policyAllowing, policyTrusting, readTurnReply, remoteOverview, removeController, runRemoteTurn, runTurnProgram, runningTurns, savePolicy, sweepPromptFiles, type AuditEntry, type RemoteDeps,
-  type TurnResult,
+  type TurnResult, SWITCH_FILE, readRemoteSwitch, remoteRoute, setRemoteSwitch,
 } from './remote-control';
 import { harnessScanner, type ScanDeps } from './detectors/harnesses';
 import { listingFixture, versionFixture } from './detectors/fixtures/hermes-fixtures';
@@ -14,6 +14,7 @@ import { sessionKey, sessionLedger } from './agent-watch';
 import { LOG_LIMIT } from './agent-daemon';
 import { saveHarnessPreference } from './harness-apps';
 import { localControlToken, readLocalApi, startLocalApi } from './local-api';
+import { MACHINES_FILE } from './control-machines';
 import { exportRawPublicKey, generateEncKeyPair, signEncBinding } from '../src/browser/relay-crypto';
 import { base64, deviceId, encode } from '../src/browser/protocol';
 import { testDirectory } from './test-directory';
@@ -95,6 +96,8 @@ await Bun.write(Bun.stdout, events.map(e => JSON.stringify(e)).join('\\n') + '\\
     env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexHome, AGY_CLI_HOME: agyCliDir, HERMES_HOME: join(root, 'hermes') } };
   const browser = await browserKeys();
   await addController(home, browser);
+  // The person turned remote control on in the app; the policy below is what each test sets.
+  setRemoteSwitch(home, true);
   const enable = (harnesses: string[] = ['claude', 'codex', 'hermes', 'agy'], trusted: string[] = []) => savePolicy(home, { enabled: true, harnesses, trusted });
   const prompt = (overrides: Record<string, unknown> = {}) => ({ requestId: uuid(), controller: browser.device, harness: 'claude', sessionId: ids.claude, text: 'Synthetic prompt', ...overrides });
   const runs = () => { try { return readFileSync(join(root, 'runs.log'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
@@ -578,9 +581,147 @@ test('the remote control commands take --harnesses as a flag, and say so when th
       env: { ...process.env, MESHROOMS_DAEMON_DIR: join(empty, 'daemon'), MESHROOMS_PERSON_HOME: join(empty, 'person'), MESHROOMS_AGENT_REGISTRY: join(empty, 'agents.json') }, timeout: 30_000 });
     return new TextDecoder().decode(proc.stdout) + new TextDecoder().decode(proc.stderr);
   };
-  for (const args of [['remote-status', '--harnesses'], ['remote-status'], ['remote-allow', '--allow', 'none'], ['remote-revoke', '--device', 'a'.repeat(64)]]) {
+  for (const args of [['remote-status', '--harnesses'], ['remote-status'], ['remote-allow', '--allow', 'none'], ['remote-revoke', '--device', 'a'.repeat(64)], ['remote-switch', '--on'], ['remote-switch', '--off']]) {
     const out = run(args);
     expect(out).not.toContain('Give a value');
     expect(out).toContain("daemon isn't running");
   }
+  // Read only, it needs no daemon and no proof: off on a computer with nothing enrolled, and the person folder isn't made.
+  expect(JSON.parse(run(['remote-switch']))).toMatchObject({ enabled: false, by: 'install' });
+  expect(existsSync(join(empty, 'person'))).toBe(false);
+  expect(run(['remote-switch', '--on', '--off'])).toContain('not both');
+  // Turning it on never happens on a bare command line: without the daemon (and the app's proof) nothing was written.
+  expect(existsSync(join(empty, 'person', SWITCH_FILE))).toBe(false);
+});
+
+/** A machine entry as machines.json keeps it (control-machines.ts readMachines): well formed, keys checked at enrolment. */
+const machineEntry = (device = 'c'.repeat(64)) => ({ device, sign: `${'A'.repeat(86)}==`, enc: `${'B'.repeat(86)}==`, encVersion: 1, encSig: `${'C'.repeat(86)}==`,
+  name: 'Other computer', platform: 'linux', origin: 'https://rooms.example', enrolledAt: 1 });
+
+test('the switch: off on a new install; on after the update only where a browser was already let in or a machine is controlled; decided once', async () => {
+  // A new install: nothing enrolled, so off, and written down at once.
+  const fresh = join(folder(), 'person');
+  mkdirSync(fresh, { recursive: true });
+  expect(readRemoteSwitch(fresh, 5)).toEqual({ enabled: false, by: 'install', changedAt: 5 });
+  expect(JSON.parse(readFileSync(join(fresh, SWITCH_FILE), 'utf8'))).toEqual({ version: 1, enabled: false, by: 'install', changedAt: 5 });
+  if (process.platform !== 'win32') expect(statSync(join(fresh, SWITCH_FILE)).mode & 0o777).toBe(0o600);
+  // A controller written in later (by hand: enrolment is refused while off) doesn't turn it on: only the app does.
+  await addController(fresh, await browserKeys());
+  expect(readRemoteSwitch(fresh).enabled).toBe(false);
+  // The update on a computer that had let a browser in: the person opted in by enrolling it, so it stays on.
+  const enrolled = join(folder(), 'person');
+  await addController(enrolled, await browserKeys());
+  expect(readRemoteSwitch(enrolled, 7)).toEqual({ enabled: true, by: 'upgrade', changedAt: 7 });
+  expect(readRemoteSwitch(enrolled, 9)).toEqual({ enabled: true, by: 'upgrade', changedAt: 7 });
+  // ...or that controls another computer of the person's.
+  const controlling = join(folder(), 'person');
+  mkdirSync(controlling, { recursive: true });
+  writeFileSync(join(controlling, MACHINES_FILE), JSON.stringify({ version: 1, machines: [machineEntry()] }));
+  expect(readRemoteSwitch(controlling)).toMatchObject({ enabled: true, by: 'upgrade' });
+  // A controllers file with nothing well formed in it is nothing enrolled: off.
+  const damaged = join(folder(), 'person');
+  mkdirSync(damaged, { recursive: true });
+  writeFileSync(join(damaged, CONTROLLERS_FILE), JSON.stringify({ version: 1, controllers: [{ device: 'not a device' }] }));
+  expect(readRemoteSwitch(damaged)).toMatchObject({ enabled: false, by: 'install' });
+  // No person folder yet: off, and the folder isn't made.
+  const none = join(folder(), 'person');
+  expect(readRemoteSwitch(none)).toMatchObject({ enabled: false, by: 'install' });
+  expect(existsSync(none)).toBe(false);
+  // A switch file that can't be read is off, and says so; the app's next change replaces it.
+  writeFileSync(join(enrolled, SWITCH_FILE), '{ not json');
+  expect(readRemoteSwitch(enrolled)).toMatchObject({ enabled: false, by: 'unreadable', problem: expect.stringMatching(/can't be read/) });
+  writeFileSync(join(enrolled, SWITCH_FILE), JSON.stringify({ version: 1, enabled: 'yes', by: 'app', changedAt: 1 }));
+  expect(readRemoteSwitch(enrolled).enabled).toBe(false);
+  expect(setRemoteSwitch(enrolled, true, 11)).toEqual({ enabled: true, by: 'app', changedAt: 11 });
+  expect(readRemoteSwitch(enrolled)).toEqual({ enabled: true, by: 'app', changedAt: 11 });
+  expect(() => setRemoteSwitch(enrolled, 'on')).toThrow(/true or false/);
+});
+
+test('the switch off refuses every remote turn before anything runs, whatever the policy, and turning it off stops the running ones', async () => {
+  const m = await machine();
+  m.enable(['claude'], [m.browser.device]);
+  setRemoteSwitch(m.home, false);
+  expect(failed(await runRemoteTurn(m.prompt(), m.deps))).toMatchObject({ code: 'disabled', message: expect.stringMatching(/^Remote control is off on this computer\. Turn it on in the Meshrooms desktop app/) });
+  expect(m.runs()).toEqual([]);
+  expect(m.audit().map(a => a.outcome)).toEqual(['disabled']);
+  // On again, a turn runs; off while it runs, it is cancelled and its process tree goes.
+  setRemoteSwitch(m.home, true);
+  const pids = sleeper(m);
+  const turn = runRemoteTurn(m.prompt(), m.deps);
+  expect(await until(() => pids().length === 2)).toBe(true);
+  setRemoteSwitch(m.home, false);
+  expect(failed(await turn)).toMatchObject({ code: 'cancelled', message: 'Remote control was turned off on this computer.' });
+  expect(runningTurns(m.home)).toEqual([]);
+}, 30_000);
+
+test('the switch off: a turn that waited is refused before it runs, even when the file changed outside the app', async () => {
+  const m = await machine();
+  m.enable(['claude']);
+  // Asked first; meanwhile the switch went off on disk without the app's route (which would have cancelled it).
+  const result = await runRemoteTurn(m.prompt(), { ...m.deps, askFirstUse: async () => {
+    writeFileSync(join(m.home, SWITCH_FILE), JSON.stringify({ version: 1, enabled: false, by: 'app', changedAt: 1 }));
+    return true;
+  } });
+  expect(failed(result)).toMatchObject({ code: 'disabled', message: 'Remote control was turned off on this computer.' });
+  expect(m.runs()).toEqual([]);
+});
+
+test('the app\'s routes while the switch is off: no enrolment reaches the socket, a turn is refused, and only the control token turns it on', async () => {
+  const m = await machine();
+  m.enable(['claude'], [m.browser.device]);
+  setRemoteSwitch(m.home, false);
+  let enrols = 0, refreshed = 0;
+  const machineSide = { enrol: async () => { enrols++; return {}; }, status: () => ({ enabled: false, connections: [] }), refresh: async () => { refreshed++; } };
+  const route = (path: string, method: string, body: Record<string, unknown> = {}, control = true) =>
+    remoteRoute(`/api/local/app/remote/${path}`, method, { home: m.home, control, body: async () => body, deps: m.deps, machine: machineSide });
+  // Enrolment: refused before the socket is asked, so no code or words are ever checked or kept.
+  await expect(route('enrol', 'POST', { secret: 'x' })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/^Remote control is off on this computer\./) });
+  expect(enrols).toBe(0);
+  // A prompt from the app's own route: refused, nothing runs.
+  expect((await route('turn', 'POST', m.prompt()))?.value).toMatchObject({ state: 'failed', code: 'disabled' });
+  expect(m.runs()).toEqual([]);
+  // The switch is the app's: the page's session token (control false) can neither read nor set it.
+  await expect(route('switch', 'POST', { enabled: true }, false)).rejects.toMatchObject({ status: 403 });
+  await expect(route('switch', 'GET', {}, false)).rejects.toMatchObject({ status: 403 });
+  expect(readRemoteSwitch(m.home).enabled).toBe(false);
+  await expect(route('switch', 'POST', { enabled: 'yes' })).rejects.toMatchObject({ status: 400 });
+  await expect(route('switch', 'POST', { enabled: true, harnesses: ['claude'] })).rejects.toMatchObject({ status: 400 });
+  await expect(route('switch', 'PUT', { enabled: true })).rejects.toMatchObject({ status: 405 });
+  expect(readRemoteSwitch(m.home).enabled).toBe(false);
+  // The app turns it on: the socket reads it again at once, and enrolment reaches it.
+  expect((await route('switch', 'POST', { enabled: true }))?.value).toMatchObject({ enabled: true, by: 'app' });
+  expect(refreshed).toBe(1);
+  expect((await route('switch', 'GET'))?.value).toMatchObject({ enabled: true });
+  await route('enrol', 'POST', {});
+  expect(enrols).toBe(1);
+  // The overview says whether it is on.
+  expect((await route('overview', 'GET'))?.value).toMatchObject({ remoteControl: { enabled: true, by: 'app' } });
+  await route('switch', 'POST', { enabled: false });
+  expect(refreshed).toBe(2);
+  expect((await route('overview', 'GET'))?.value).toMatchObject({ remoteControl: { enabled: false } });
+});
+
+test('through the local API the switch is the app\'s: the page, another origin and an unsigned request are refused', async () => {
+  const m = await machine(), daemon = join(m.root, 'daemon');
+  setRemoteSwitch(m.home, false);
+  const api = startLocalApi({ dir: daemon, home: m.home, port: 0, log: () => {}, remote: m.deps, machine: { enrol: async () => ({}), status: () => ({ connections: [] }) } });
+  cleanups.push(() => api.stop());
+  const base = `http://127.0.0.1:${api.port}`, token = localControlToken(readLocalApi(daemon)!.secret);
+  const turnOn = (headers: Record<string, string>) => fetch(`${base}/api/local/app/remote/switch`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+  const ticket = (await (await fetch(`${base}/api/local/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).json() as { ticket: string }).ticket;
+  const session = await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string };
+  // The local page, signed in.
+  expect(await (await turnOn({ Authorization: `Bearer ${session.token}`, Origin: base })).json()).toEqual({ error: 'This is for the Meshrooms app only.', code: 'control-token-required' });
+  // A hosted room page (another origin), even holding the control token, and a request with no credential.
+  expect((await turnOn({ Authorization: `Bearer ${token}`, Origin: 'https://rooms.example' })).status).toBe(403);
+  expect((await turnOn({ Authorization: `Bearer ${token}`, 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+  expect((await turnOn({})).status).toBe(403);
+  expect(readRemoteSwitch(m.home).enabled).toBe(false);
+  // The enrol route answers with its code while off.
+  const enrol = await fetch(`${base}/api/local/app/remote/enrol`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
+  expect(enrol.status).toBe(409);
+  expect(await enrol.json()).toMatchObject({ code: 'remote-control-off' });
+  // The app (its control token, no Origin) turns it on.
+  expect(await (await turnOn({ Authorization: `Bearer ${token}` })).json()).toMatchObject({ enabled: true, by: 'app' });
+  expect(readRemoteSwitch(m.home).enabled).toBe(true);
 });

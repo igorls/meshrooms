@@ -14,6 +14,16 @@
   }
 
   <header class="mr-agent-apps__mast">
+    <button
+      mrButton
+      class="mr-agent-apps__close"
+      type="button"
+      variant="close"
+      [attr.aria-label]="c.actions.close"
+      (click)="close()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
     <div class="mr-agent-apps__intro">
       <h1 class="mr-agent-apps__title">{{ copy.localMachine.title }}</h1>
       <p class="mr-agent-apps__sub">{{ copy.localMachine.subtitle }}</p>
@@ -64,6 +74,12 @@
     </div>
   }
 
+  @if (!listing() && available()) {
+    <div class="mr-agent-apps__loading" aria-busy="true">
+      <mr-skeleton [rows]="3" [estimate]="76" kind="list" />
+    </div>
+  }
+
   @if (listing(); as apps) {
     <mr-delivery-review
       part="review"
@@ -94,3 +110,9 @@
     />
   }
 </main>
+
+<!-- A phone-width window reaches the app's other pages from the tab bar, here as on the rooms page. It loads apart
+     from the page. -->
+@defer (on immediate) {
+  <mr-mobile-rooms-bar [standalone]="true" [isLocal]="true" />
+}

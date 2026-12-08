@@ -388,8 +388,13 @@ export class FileTransfers {
     // The upload slot is taken before the file is read, so requests beyond the limits never load files into memory.
     const busy = [...this.uploads.keys()].filter(k => k.startsWith(`${peer}:`) && k !== key).length >= UPLOADS_PER_PEER
       || (!previous && this.uploads.size >= UPLOADS_TOTAL);
+    // Who may have it (a message `peer` may see names it: peers.ts and browser-agent.ts `referenced`) is looked up only
+    // for a file this device holds, at a valid offset, with an upload slot free: a flood of asks for files it does not
+    // hold, or beyond the limits, costs no pass over its messages. That pass is one over the messages it keeps, which the
+    // room's message cap bounds; the bytes sent are the file's, at most its size, paced by the channel's buffer.
+    if (busy || !Number.isSafeInteger(offset) || (offset as number) < 0 || !this.o.store.has(sha)) { missing(); return; }
     const ref = this.o.referenced(sha, peer);
-    if (busy || !ref || !Number.isSafeInteger(offset) || (offset as number) < 0 || (offset as number) > ref.size || !this.o.store.has(sha)) { missing(); return; }
+    if (!ref || (offset as number) > ref.size) { missing(); return; }
     if (previous) { previous.cancelled = true; previous.wake?.(); }
     const upload: { cancelled: boolean; loading: boolean; wake?: () => void } = { cancelled: false, loading: true }; this.uploads.set(key, upload);
     try {

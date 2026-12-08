@@ -113,19 +113,37 @@
       (openTask)="openTask($event)"
     />
 
-    <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
-    <mr-join-requests
+    <mr-welcome-banner
+      [roomId]="id()"
       [isHost]="roomStore.isHost()"
-      [requests]="roomStore.requests()"
-      [members]="roomStore.members()"
-      [busy]="effectiveBusy()"
-      (decide)="decideJoin($event)"
+      [admitted]="roomStore.admitted() && !roomLost()"
+      [title]="displayTitle()"
+      [selfId]="roomStore.memberId()"
+      [selfName]="selfName()"
+      (invite)="openInvite('person')"
     />
+    <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
+    <!-- Loaded after the room: the trust notice speaks only while this device waits for the host or its roster is
+         stale or lost, and join requests reach only a host's devices. -->
+    @defer (on immediate) {
+      <mr-trust-notice [waiting]="roomStore.trust().waiting" [stale]="!!roomStore.trust().stale" [behind]="!!roomStore.trust().behind" [lost]="!!roomStore.trust().lost" [relink]="!!roomStore.trust().relink" [hostChanged]="roomStore.trust().hostChanged" [unpublished]="roomStore.trust().unpublished" [askDropped]="!!roomStore.trust().askDropped" [ignoredRoster]="!!roomStore.trust().ignoredRoster" />
+      <mr-join-requests
+        [isHost]="roomStore.isHost()"
+        [requests]="roomStore.requests()"
+        [members]="roomStore.members()"
+        [linkedRequests]="roomStore.trust().linkedRequests ?? []"
+        [offerShare]="offerShare()"
+        [attestedRequests]="roomStore.trust().attestedRequests ?? []"
+        [busy]="effectiveBusy()"
+        (decide)="decideJoin($event)"
+      />
+    }
 
     <div
       #workspaceEl
       class="mr-room-workspace"
       [class.is-panel-covering]="panelCovering()"
+      [class.is-phone]="layout.viewportCompact()"
       [class.is-panel-switching]="panelSwitching()"
     >
       <section
@@ -153,6 +171,22 @@
         <!-- Notices about the room's agents sit under the agent roster and only across the conversation, so a side panel
              starts right under the header. -->
         <mr-pause-banner />
+        <!-- Loaded after the room: it speaks only once an agent has been gone for a while. -->
+        @defer (on immediate) {
+          <mr-reach-notice
+            [roomId]="id()"
+            [agents]="sessionAgents()"
+            [selfId]="roomStore.memberId()"
+            [activities]="agentActivities()"
+            [now]="now()"
+            [lastWrote]="lastWrote()"
+            [connected]="roomStore.admitted() && !roomLost() && !shellConnectionProblem()"
+            (review)="showAgent($event)"
+            (gone)="tellUnreachable($event)"
+          />
+        } @error {
+          <mr-defer-error />
+        }
         <mr-bridge-notice
           [members]="roomStore.members()"
           [selfId]="roomStore.memberId()"
@@ -239,8 +273,8 @@
         ></div>
       }
 
-      <!-- While a panel's code loads the first time, an empty slot holds its place at its width, so the conversation
-           moves once, to where it ends up. -->
+      <!-- Until a panel's code has loaded the first time, an empty slot holds its place at its width (before the load
+           starts and while it runs), so the conversation moves once, to where it ends up. -->
       @defer (when (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') && paneI18nReady()) {
         @if (paneI18nReady()) {
           <mr-side-pane
@@ -249,6 +283,7 @@
             [avatarUrls]="avatarUrls()"
             [replyAuthorsByMember]="replyAuthorsByMember()"
             (connectAgent)="openInvite('agent')"
+            (replaceAgent)="openReplaceAgent($event)"
             (connectPhone)="openConnectPhone()"
             (openBoard)="openTaskBoardFromWork()"
             (openTask)="openTask($event)"
@@ -264,6 +299,7 @@
                 [selfName]="selfMember()?.name"
                 [active]="sidePanel.kind() === 'details' && (sidePanel.panel().tab ?? 'members') === 'members'"
                 [focusRequest]="localAgentFocusRequest()"
+                [offerShare]="offerShare()"
                 (openAgentApps)="openAgentApps()"
                 (notice)="onChildNotice($event)"
               />
@@ -286,6 +322,10 @@
         @if (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
+      } @loading {
+        @if (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
       } @error {
         <mr-defer-error />
       }
@@ -303,14 +343,27 @@
         @if (sidePanel.kind() === 'documents') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
+      } @loading {
+        @if (sidePanel.kind() === 'documents') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
       } @error {
         <mr-defer-error />
       }
 
-      @defer (when canvasAvailable && sidePanel.kind() === 'canvas') {
-        <mr-canvas-panel [roomId]="id()" (openMessage)="onOpenMessage($event)" />
-      } @error {
-        <mr-defer-error />
+      @if (sidePanel.kind() === 'canvas' && roomStore.trust().noWorkspace) {
+        <!-- Not shared with this device yet (history for newcomers off): no canvas is opened, the panel says so. -->
+        @defer (when paneI18nReady()) {
+          <mr-workspace-not-shared [framed]="true" (closed)="sidePanel.close()" />
+        } @error {
+          <mr-defer-error />
+        }
+      } @else {
+        @defer (when canvasAvailable && sidePanel.kind() === 'canvas') {
+          <mr-canvas-panel [roomId]="id()" (openMessage)="onOpenMessage($event)" />
+        } @error {
+          <mr-defer-error />
+        }
       }
 
       @defer (when sidePanel.kind() === 'decisions' && paneI18nReady()) {
@@ -322,6 +375,10 @@
           />
         }
       } @placeholder {
+        @if (sidePanel.kind() === 'decisions') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
+      } @loading {
         @if (sidePanel.kind() === 'decisions') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
@@ -340,6 +397,10 @@
           />
         }
       } @placeholder {
+        @if (sidePanel.kind() === 'tasks') {
+          <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
+        }
+      } @loading {
         @if (sidePanel.kind() === 'tasks') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }

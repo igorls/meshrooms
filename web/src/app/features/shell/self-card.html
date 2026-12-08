@@ -5,7 +5,7 @@
     <span class="mr-self-card__role">{{ caption() }}</span>
   </div>
   <div class="mr-self-card__actions">
-    @if (!isLocal() && (inRoom() || canConnectPhone())) {
+    @if (inRoom() || canConnectPhone()) {
       <button
         mrButton
         variant="icon"

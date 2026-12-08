@@ -26,9 +26,11 @@ import type {
 } from '../../../data-plane/canvas-contract';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
 import type { WorldRect } from '../../../data-plane/protocol.model';
+import { COARSE_POINTER } from '../../../platform/breakpoints';
 import { Frames } from '../../../platform/frames';
 import { Copy } from '../../../platform/i18n/copy';
 import { LayoutState } from '../../../platform/layout-state';
+import { mediaMatches, mediaQuery, onMediaChange } from '../../../platform/media-query';
 import { ThemeStore } from '../../../platform/theme-store';
 import { scheduleTimeout } from '../../../platform/timers';
 import { Visibility } from '../../../platform/visibility';
@@ -186,6 +188,7 @@ export class CanvasPanel {
     }
     if (status === 'host-needs-update') return s.hostNeedsUpdate;
     if (status === 'waiting-epoch') return s.waitingKey;
+    if (status === 'waiting-roster') return s.waitingRoster;
     if (status === 'unavailable') return s.unavailable;
     return s.loading;
   });
@@ -889,7 +892,7 @@ export class CanvasPanel {
       deviceBox && width > 0
         ? deviceBox.inlineSize / width
         : (win?.devicePixelRatio ?? 1);
-    const coarse = Boolean(win?.matchMedia('(pointer: coarse)').matches);
+    const coarse = mediaMatches(win, COARSE_POINTER);
     this.viewportWidth = width;
     this.viewportHeight = height;
     this.renderer?.resize({ width, height, dpr, coarse });
@@ -939,15 +942,13 @@ export class CanvasPanel {
     const armDprWatch = (): void => {
       dprCleanup?.();
       dprCleanup = null;
-      if (!win || typeof win.matchMedia !== 'function') return;
-      const mql = win.matchMedia(`(resolution: ${String(win.devicePixelRatio || 1)}dppx)`);
-      const onDprChange = (): void => {
+      const mql = mediaQuery(win, `(resolution: ${String(win?.devicePixelRatio || 1)}dppx)`);
+      if (!mql) return;
+      dprCleanup = onMediaChange(mql, () => {
         this.syncViewportSize(stage);
         this.scheduleFlush();
         armDprWatch();
-      };
-      mql.addEventListener('change', onDprChange);
-      dprCleanup = () => { mql.removeEventListener('change', onDprChange); };
+      });
     };
     armDprWatch();
 

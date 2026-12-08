@@ -1,0 +1,623 @@
+/**
+ * Host-signed rosters and delegated roster entries (Section 5.2): signing a certificate for a device the roster does not
+ * list yet, verifying one, and verifying a roster (its shape, its chain to the roster before, its host's signature, and
+ * every entry's key bindings, capability statements and certificates), and the host's split of its next roster by
+ * capability (splitByCapability). Kept apart from relay-crypto.ts, which holds the relay's encryption and
+ * signing, so that a room page loads these on first use (roster-check.ts, roster-publish.ts), out of its first page load.
+ */
+import { HOST_PIN } from './join-proof';
+import { deviceId, verify } from './protocol';
+import {
+  DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_TIME, RELAY_PROTOCOL_VERSION, canonicalJson, canonicalize, hasCapability, hashRosterBody,
+  importEncPublicKey, rosterHead, verifyEncBinding, type DeviceCapability, type MemberJoin,
+  type RemovedRosterEntry, type RosterBody, type RosterCert, type RosterCertBase, type RosterEntry, type SignFn, type SignedRoster,
+  type VerifyRosterOptions, type VerifyRosterResult,
+} from './relay-crypto';
+
+/**
+ * Whether a verified roster may be used: every device it lists carries a capability at or above the required level. A
+ * roster from a host on an older release lists devices without one; a device holding such a roster keeps it as the
+ * anchor its chain is checked against, but trusts no device by it (roster-trust.ts, TrustedDevices).
+ */
+export const rosterUsable = (roster: { body: { devices: readonly { cap?: DeviceCapability }[] } } | undefined): boolean =>
+  !!roster && roster.body.devices.every(d => hasCapability(d));
+
+/**
+ * The `at` a roster host signs, and a device its capability statement: its own clock, not the roster before's (a clock
+ * that ran ahead once does not stick), within the times a roster may carry.
+ */
+export const rosterSignedAt = (now: number): number => Math.max(1, Math.min(MAX_ROSTER_TIME, Math.floor(now)));
+
+/** Every device a roster knows: the ones it lists and the ones waiting for a capability (RosterBody.waiting). */
+export const rosterKnown = (body: Pick<RosterBody, 'devices' | 'waiting'>): RosterEntry[] => [...body.devices, ...(body.waiting ?? [])];
+
+/**
+ * A roster entry's admission time or a member's join or departure time: a positive whole number of milliseconds, before
+ * MAX_ROSTER_TIME (a time at it would leave no later time for the next admission).
+ */
+export const validAdmittedAt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < MAX_ROSTER_TIME;
+
+/**
+ * The newest admission or join time `body` carries (0 for none), waiting devices included: every device a later roster
+ * lists for the first time, and every member it records for the first time, takes a time after it, so the times form
+ * one strictly increasing sequence (admissionStepError). A roster's `at` is not part of it: a host clock that ran ahead
+ * once moves `at` back with the next roster, and the sequence carries on from the newest admission instead.
+ */
+export function admissionFloor(body: Pick<RosterBody, 'devices' | 'memberJoins' | 'waiting'>): number {
+  let floor = 0;
+  for (const d of rosterKnown(body)) if (d.admittedAt !== undefined && d.admittedAt > floor) floor = d.admittedAt;
+  for (const j of body.memberJoins ?? []) {
+    if (j.at > floor) floor = j.at;
+    if (j.left && j.left.at > floor) floor = j.left.at;
+  }
+  return floor;
+}
+
+const HEX_64 = /^[a-f0-9]{64}$/;
+const HEX_PIN = HOST_PIN;
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function delegatedCertPayload(room: string, entry: Omit<RosterEntry, 'cert'>, base?: RosterCertBase) {
+  return canonicalize({
+    kind: 'roster-cert',
+    room,
+    ...(base ? { base: { version: base.version, hash: base.hash } } : {}),
+    id: entry.id,
+    sign: entry.sign,
+    enc: entry.enc,
+    encVersion: entry.encVersion,
+    encSig: entry.encSig,
+    memberId: entry.memberId,
+    role: entry.role,
+    ...(entry.operatorId !== undefined ? { operatorId: entry.operatorId } : {}),
+    ...(entry.wakeable ? { wakeable: true as const } : {}),
+  });
+}
+
+export async function signDelegatedEntry(
+  signFn: SignFn,
+  room: string,
+  entry: Omit<RosterEntry, 'cert'>,
+  certifierDeviceId: string,
+  base?: RosterCertBase,
+): Promise<RosterCert> {
+  if (!room || !HEX_64.test(certifierDeviceId) || (base !== undefined && !isValidCertBase(base))) {
+    throw new Error('Invalid delegated roster entry signing arguments');
+  }
+  const { cert: _cert, ...withoutCert } = entry as RosterEntry;
+  const sig = await signFn(delegatedCertPayload(room, withoutCert, base));
+  return { by: certifierDeviceId, sig, ...(base ? { base: { version: base.version, hash: base.hash } } : {}) };
+}
+
+function isValidCertBase(base: unknown): base is RosterCertBase {
+  return isPlainObj(base) && typeof base.version === 'number' && Number.isSafeInteger(base.version) && base.version >= 1
+    && typeof base.hash === 'string' && HEX_64.test(base.hash) && Object.keys(base).length === 2;
+}
+
+export async function verifyDelegatedEntry(
+  certifierSignPubKey: string,
+  room: string,
+  entry: RosterEntry,
+): Promise<boolean> {
+  if (!entry.cert || typeof entry.cert.sig !== 'string' || entry.cert.sig.length !== 88) {
+    return false;
+  }
+  const { cert, ...withoutCert } = entry;
+  return verify(certifierSignPubKey, delegatedCertPayload(room, withoutCert, cert.base), cert.sig);
+}
+
+function isValidRosterEntryShape(entry: unknown): entry is RosterEntry {
+  if (!isPlainObj(entry)) return false;
+  if (typeof entry.id !== 'string' || !HEX_64.test(entry.id)) return false;
+  if (typeof entry.sign !== 'string' || entry.sign.length !== 88) return false;
+  if (typeof entry.enc !== 'string' || entry.enc.length !== 88) return false;
+  if (entry.enc === entry.sign) return false;
+  if (typeof entry.encVersion !== 'number' || !Number.isInteger(entry.encVersion) || entry.encVersion < 1) return false;
+  if (typeof entry.encSig !== 'string' || entry.encSig.length !== 88) return false;
+  if (typeof entry.memberId !== 'string' || entry.memberId.length === 0 || entry.memberId.length > 128) return false;
+  if (entry.role !== 'human' && entry.role !== 'agent') return false;
+  if (entry.operatorId !== undefined && (typeof entry.operatorId !== 'string' || entry.operatorId.length === 0)) return false;
+  if (entry.wakeable !== undefined && entry.wakeable !== true) return false;
+  if (entry.admittedAt !== undefined && !validAdmittedAt(entry.admittedAt)) return false;
+  if (entry.cap !== undefined && !validCapabilityShape(entry.cap)) return false;
+  if (entry.cert !== undefined) {
+    if (!isPlainObj(entry.cert)) return false;
+    if (typeof entry.cert.by !== 'string' || !HEX_64.test(entry.cert.by)) return false;
+    if (typeof entry.cert.sig !== 'string' || entry.cert.sig.length !== 88) return false;
+    if (entry.cert.base !== undefined && !isValidCertBase(entry.cert.base)) return false;
+  }
+  return true;
+}
+
+function isValidRemovedEntryShape(entry: unknown): entry is RemovedRosterEntry {
+  if (!isPlainObj(entry)) return false;
+  if (typeof entry.id !== 'string' || !HEX_64.test(entry.id)) return false;
+  if (typeof entry.at !== 'number' || !Number.isFinite(entry.at) || entry.at < 0) return false;
+  if (typeof entry.revoked !== 'boolean') return false;
+  if (entry.memberId !== undefined && (typeof entry.memberId !== 'string' || !entry.memberId || entry.memberId.length > 128)) return false;
+  if (entry.person !== undefined && (typeof entry.person !== 'boolean' || entry.memberId === undefined)) return false;
+  if (entry.cut !== undefined && entry.cut !== true) return false;
+  return true;
+}
+
+async function verifyEntryCrypto(entry: RosterEntry, room: string): Promise<string | undefined> {
+  const derivedId = await deviceId(entry.sign);
+  if (derivedId !== entry.id) return `Device ${entry.id} id does not match signing key`;
+  try {
+    await importEncPublicKey(entry.enc);
+  } catch {
+    return `Device ${entry.id} has invalid P-256 encryption key`;
+  }
+  const roomBound = await verifyEncBinding(
+    entry.sign,
+    { room, deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion },
+    entry.encSig,
+  );
+  if (!roomBound) {
+    // Allow browser-profile wildcard binding only if explicitly signed over room "*".
+    const profileBound = await verifyEncBinding(
+      entry.sign,
+      { room: '*', deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion },
+      entry.encSig,
+    );
+    if (!profileBound) return `Device ${entry.id} has invalid encSig`;
+  }
+  if (entry.cap !== undefined && !await verifyDeviceCapability(entry.sign, { room, deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion }, entry.cap)) {
+    return `Device ${entry.id} has an invalid capability statement`;
+  }
+  return undefined;
+}
+
+/**
+ * Who may certify `entry`: a human device listed by the host itself (not delegated), for a device of its own member or
+ * an agent it operates. An agent it operates stands under the agent's own member: never the operator's own, and never
+ * a member that `rosterDevices` show as a person or as another operator's agent (that would let an operator's device
+ * speak as someone else). With `hostMemberId` (the member of the roster's host device), any device of that member, the
+ * room's host, may also certify any device: it is the one that admits people to the room.
+ */
+function checkCertAuthority(entry: RosterEntry, certifier: RosterEntry, hostMemberId?: string, rosterDevices: readonly RosterEntry[] = []): string | undefined {
+  if (certifier.id === entry.id) return `Device ${entry.id} cannot self-certify`;
+  if (certifier.cert) return `Certifier ${certifier.id} is itself delegated (delegation chains forbidden)`;
+  if (certifier.role !== 'human') return `Certifier ${certifier.id} must be a human device`;
+  if (hostMemberId !== undefined && certifier.memberId === hostMemberId) return undefined;
+  if (entry.role === 'human') {
+    if (certifier.memberId !== entry.memberId) {
+      return `Certifier ${certifier.id} cannot certify companion for another member`;
+    }
+  } else {
+    if (!entry.operatorId || entry.operatorId !== certifier.memberId) {
+      return `Certifier ${certifier.id} is not the operator of agent ${entry.id}`;
+    }
+    if (entry.memberId === certifier.memberId) return `Agent ${entry.id} cannot stand under its operator's own member`;
+    if (rosterDevices.some(d => d.id !== entry.id && d.memberId === entry.memberId && (d.role !== 'agent' || d.operatorId !== entry.operatorId))) {
+      return `Agent ${entry.id} claims a member that is not an agent of its operator`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Validates a delegated roster entry against a previously verified host-signed roster (used when a device joins while
+ * the roster's host device is offline). The certifier must be a human device the roster itself lists (see
+ * checkCertAuthority: the host's own devices may certify anyone, other people their own devices and agents). A device
+ * the roster lists, or lists as removed, is never taken from a certificate. A certificate bound to a roster (`base`) is
+ * valid only against that roster; `requireBase` refuses one that is not bound to any.
+ */
+export async function verifyDelegatedRosterEntry(
+  entry: unknown,
+  roster: SignedRoster,
+  roomId: string,
+  options: { requireBase?: boolean; requiredCapability?: number } = {},
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (roster.body.room !== roomId) return { ok: false, reason: 'Roster room mismatch' };
+  if (!isValidRosterEntryShape(entry)) return { ok: false, reason: 'Invalid delegated roster entry shape' };
+  if (!entry.cert) return { ok: false, reason: 'Missing delegation certificate' };
+  // The certificate's signature does not cover an admission time (only the host gives one, in its roster).
+  if (entry.admittedAt !== undefined) return { ok: false, reason: 'A certificate carries no admission time' };
+  const base = entry.cert.base;
+  if (!base && options.requireBase) return { ok: false, reason: 'Delegated entry is not bound to a roster version' };
+  if (base && (base.version !== roster.body.version || base.hash !== await hashRosterBody(roster.body))) {
+    return { ok: false, reason: `Delegated entry was made for roster version ${base.version}, not ${roster.body.version}` };
+  }
+  const removedIds = new Set(roster.body.removed.map(r => r.id));
+  if (removedIds.has(entry.id)) return { ok: false, reason: 'Delegated device is removed' };
+  if (removedIds.has(entry.cert.by)) return { ok: false, reason: 'Certifier has been removed' };
+  if (rosterKnown(roster.body).some(d => d.id === entry.id)) return { ok: false, reason: 'Delegated device is already in the roster' };
+  const certifier = roster.body.devices.find(d => d.id === entry.cert!.by);
+  if (!certifier) return { ok: false, reason: 'Certifier is not in the verified roster' };
+  // A certificate counts only from a device whose entry in this host-signed roster carries a capability statement at the
+  // required level (DeviceCapability): a device on an older release (an old app, say, that a room service could talk
+  // into certifying the service's own key) certifies nothing. The level is the one the host signed into the entry, so a
+  // device cannot raise it in anyone's view by showing a newer statement to the room service: only the host's next
+  // roster can.
+  if (!hasCapability(certifier, options.requiredCapability)) return { ok: false, reason: 'Certifier has not shown a capability statement' };
+  const hostMemberId = roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
+  const authErr = checkCertAuthority(entry, certifier, hostMemberId, roster.body.devices);
+  if (authErr) return { ok: false, reason: authErr };
+  const cryptoErr = await verifyEntryCrypto(entry, roomId);
+  if (cryptoErr) return { ok: false, reason: cryptoErr };
+  const sigOk = await verifyDelegatedEntry(certifier.sign, roomId, entry);
+  if (!sigOk) return { ok: false, reason: 'Invalid delegation signature' };
+  return { ok: true };
+}
+
+/**
+ * Admission and join times across a step from `before`, the roster right before `body`, by relative rules only (no wall
+ * clock, and not the rosters' `at`). Once `before` carries admission times, every device `body` lists carries one, and
+ * every member `before` recorded is recorded again. With `floor`, the newest time `before` carries (admissionFloor): a
+ * device `before` lists keeps its time; any other device (new, or listed again after a removal) and any member `before`
+ * did not record has a time later than `floor`. Only consecutive rosters are compared: a device that missed versions
+ * verifies every roster in between (roster-check.ts, catchUpRoster), so these rules hold along the whole chain, and no
+ * roster that does not chain to the one it holds is ever compared with it. So neither a host (a new one after a transfer
+ * included) nor anyone it colludes with can give a device or a member a time from before the roster before, and a
+ * member's join time never changes while it has a device. While `before` carries no times, the first roster with times
+ * is taken on first use.
+ */
+function admissionStepError(body: RosterBody, before: RosterBody): string | undefined {
+  const beforeKnown = rosterKnown(before), bodyKnown = rosterKnown(body);
+  if (!beforeKnown.some(d => d.admittedAt !== undefined)) return undefined;
+  if (bodyKnown.some(d => d.admittedAt === undefined)) return 'Roster drops admission times';
+  const floor = admissionFloor(before);
+  const listed = new Map(beforeKnown.map(d => [d.id, d]));
+  for (const d of bodyKnown) {
+    const was = listed.get(d.id);
+    if (was?.admittedAt !== undefined && d.admittedAt === was.admittedAt) continue;
+    if (was) return `Roster changes the admission time of device ${d.id.slice(0, 8)}`;
+    if (d.admittedAt! <= floor) return `Roster gives device ${d.id.slice(0, 8)} an admission time from before it was listed`;
+  }
+  const joins = new Map((body.memberJoins ?? []).map(j => [j.id, j]));
+  const recorded = new Set<string>();
+  for (const was of before.memberJoins ?? []) {
+    recorded.add(was.id);
+    const now = joins.get(was.id);
+    if (!now) return 'Roster drops a member an earlier roster recorded';
+    const err = memberStepError(now, was, floor, body.version);
+    if (err) return err;
+  }
+  for (const [id, j] of joins) {
+    if (recorded.has(id)) continue;
+    if (j.at <= floor) return `Roster gives member ${id.slice(0, 8)} a join time from before it was listed`;
+    if (j.left) return `Roster records member ${id.slice(0, 8)} as departed before it was listed`;
+  }
+  return undefined;
+}
+
+/**
+ * One recorded member across a step from the roster before to `body` (admissionStepError), `floor` being the newest time
+ * the roster before carries. A member that still has a device keeps its join time. One left with none is recorded as
+ * departed by this roster, at a time after `floor`, with its join time unchanged; once departed, it stays so unchanged
+ * until a roster lists a device under its id again, which starts a new membership with a join time after `floor` (so
+ * after the departure).
+ */
+function memberStepError(now: MemberJoin, was: MemberJoin, floor: number, version: number): string | undefined {
+  const short = was.id.slice(0, 8);
+  // The workspace, once shared, stays shared while the membership lasts: there is no un-share (roster-workspace.ts).
+  if (was.workspace && !now.workspace && now.at === was.at) return `Roster takes the workspace from member ${short}`;
+  const sameLeft = !!now.left === !!was.left && (!now.left || (now.left.version === was.left!.version && now.left.at === was.left!.at));
+  if (now.at === was.at && sameLeft) return undefined;
+  if (!was.left) {
+    // Still a member: the time it joined stays; it may depart in this step, at a time after `floor`.
+    if (now.at === was.at && now.left && now.left.version === version && now.left.at > floor) return undefined;
+    return now.at === was.at ? `Roster records member ${short} as departed out of turn` : `Roster changes the join time of member ${short}`;
+  }
+  // Departed in the roster before: still departed (unchanged), or listed again as a new membership after the departure.
+  if (now.at <= floor) return `Roster lists member ${short} again with a join time from before it departed`;
+  if (now.left) return `Roster records member ${short} as departed out of turn`;
+  return undefined;
+}
+
+export async function verifyRoster(
+  signed: unknown,
+  options: VerifyRosterOptions,
+): Promise<VerifyRosterResult> {
+  if (!isPlainObj(signed) || !isPlainObj(signed.body) || typeof signed.signature !== 'string' || signed.signature.length !== 88) {
+    return { ok: false, reason: 'Malformed SignedRoster envelope' };
+  }
+  const body = signed.body as Record<string, unknown>;
+  // The head mark in the signed body says a head is there; without it the roster is legacy, taken only where `legacy`
+  // allows and never after a marked roster.
+  const marked = body.hv === 1;
+  if (marked ? typeof signed.head !== 'string' || signed.head.length !== 88
+    : body.hv !== undefined || signed.head !== undefined || !options.legacy || options.previous?.body.hv === 1) {
+    return { ok: false, reason: 'Roster has no head' };
+  }
+  if (body.v !== RELAY_PROTOCOL_VERSION) return { ok: false, reason: 'Unsupported roster version' };
+  if (typeof body.room !== 'string' || !body.room || body.room !== options.roomId) {
+    return { ok: false, reason: 'Roster room mismatch' };
+  }
+  if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 1) {
+    return { ok: false, reason: 'Invalid roster version number' };
+  }
+  if (typeof body.prev !== 'string') return { ok: false, reason: 'Invalid roster prev hash' };
+  if (body.version > 1 && !HEX_64.test(body.prev)) {
+    return { ok: false, reason: 'Roster version > 1 must carry a 64-hex prev hash' };
+  }
+  if (body.version === 1 && body.prev !== '' && !HEX_64.test(body.prev)) {
+    return { ok: false, reason: 'Invalid genesis roster prev field' };
+  }
+  if (typeof body.at !== 'number' || !Number.isFinite(body.at) || body.at <= 0 || body.at > MAX_ROSTER_TIME) {
+    return { ok: false, reason: 'Invalid roster timestamp' };
+  }
+  if (typeof body.host !== 'string' || !HEX_64.test(body.host)) {
+    return { ok: false, reason: 'Invalid roster host id' };
+  }
+  if (!Array.isArray(body.devices) || !Array.isArray(body.removed)) {
+    return { ok: false, reason: 'Roster devices and removed must be arrays' };
+  }
+  // History for newcomers (RosterBody.historyForNewcomers): present only when on.
+  if (body.historyForNewcomers !== undefined && body.historyForNewcomers !== true) {
+    return { ok: false, reason: 'Malformed roster history setting' };
+  }
+
+  const typedBody = body as unknown as RosterBody;
+  if (body.memberJoins !== undefined) {
+    const joins = body.memberJoins;
+    if (!Array.isArray(joins) || joins.length > MAX_ROSTER_MEMBERS) return { ok: false, reason: 'Malformed roster member join times' };
+    for (let i = 0; i < joins.length; i++) {
+      const j = joins[i];
+      if (!isPlainObj(j) || typeof j.id !== 'string' || j.id.length === 0 || j.id.length > 128 || !validAdmittedAt(j.at)
+        || (i > 0 && !((joins[i - 1] as MemberJoin).id < j.id))) {
+        return { ok: false, reason: 'Malformed roster member join times' };
+      }
+      if (j.left !== undefined && (!isPlainObj(j.left) || !Number.isSafeInteger(j.left.version) || (j.left.version as number) < 1
+        || (j.left.version as number) > (body.version as number) || !validAdmittedAt(j.left.at) || !((j.left.at as number) > j.at))) {
+        return { ok: false, reason: 'Malformed roster member departure' };
+      }
+      if (j.workspace !== undefined && j.workspace !== true) return { ok: false, reason: 'Malformed roster workspace share' };
+    }
+  }
+
+  if (options.minVersion !== undefined && typedBody.version < options.minVersion) {
+    return { ok: false, reason: `Roster rollback rejected: version ${typedBody.version} < minVersion ${options.minVersion}` };
+  }
+
+  const removedIds = new Set<string>();
+  for (const r of typedBody.removed) {
+    if (!isValidRemovedEntryShape(r)) return { ok: false, reason: 'Malformed removed roster entry' };
+    if (removedIds.has(r.id)) return { ok: false, reason: `Duplicate removed entry ${r.id}` };
+    removedIds.add(r.id);
+  }
+
+  const deviceMap = new Map<string, RosterEntry>();
+  for (const d of typedBody.devices) {
+    if (!isValidRosterEntryShape(d)) return { ok: false, reason: 'Malformed device roster entry' };
+    if (deviceMap.has(d.id)) return { ok: false, reason: `Duplicate device entry ${d.id}` };
+    if (removedIds.has(d.id)) return { ok: false, reason: `Device ${d.id} appears in both devices and removed` };
+    deviceMap.set(d.id, d);
+  }
+
+  // Admission times are all or nothing: a roster that carries one carries one for every device it lists, so the room
+  // service's time is never taken again for a device a roster with times lists without one (roster-stamp.ts).
+  if (body.waiting !== undefined) {
+    if (!Array.isArray(body.waiting)) return { ok: false, reason: 'Roster waiting devices must be an array' };
+    for (const d of body.waiting as unknown[]) {
+      if (!isValidRosterEntryShape(d) || d.cert) return { ok: false, reason: 'Malformed waiting roster entry' };
+      if (deviceMap.has(d.id) || removedIds.has(d.id)) return { ok: false, reason: `Device ${d.id} appears twice in the roster` };
+      deviceMap.set(d.id, d);
+    }
+  }
+  const known = rosterKnown(typedBody);
+  const timed = known.filter(d => d.admittedAt !== undefined).length;
+  if (timed !== 0 && timed !== known.length) return { ok: false, reason: 'Roster lists a device without an admission time' };
+  // Join times come with admission times: every listed member is recorded, joined no later than any device of its.
+  if (timed !== 0 && !typedBody.memberJoins) return { ok: false, reason: 'Roster carries admission times without member join times' };
+  if (timed === 0 && typedBody.memberJoins) return { ok: false, reason: 'Roster carries member join times without admission times' };
+  if (typedBody.memberJoins) {
+    const joins = new Map(typedBody.memberJoins.map(j => [j.id, j]));
+    const withDevice = new Set<string>();
+    // Waiting devices count: a member whose devices all wait for a capability has not departed.
+    for (const d of known) {
+      const j = joins.get(d.memberId);
+      if (!j) return { ok: false, reason: 'Roster member join times leave out a listed member' };
+      if (j.left) return { ok: false, reason: `Roster lists a device under member ${d.memberId.slice(0, 8)}, which it records as departed` };
+      if (j.at > d.admittedAt!) return { ok: false, reason: `Roster records member ${d.memberId.slice(0, 8)} as joining after its device was admitted` };
+      withDevice.add(d.memberId);
+    }
+    // A member with no device in the roster has departed, and the roster says when.
+    for (const j of typedBody.memberJoins) {
+      if (!j.left && !withDevice.has(j.id)) return { ok: false, reason: `Roster records member ${j.id.slice(0, 8)} with no device and no departure` };
+    }
+  }
+
+  const newHostEntry = typedBody.devices.find(d => d.id === typedBody.host);
+  if (!newHostEntry) {
+    return { ok: false, reason: 'Roster host is not present in devices' };
+  }
+  if (newHostEntry.cert) {
+    return { ok: false, reason: 'Roster host cannot be a delegated entry' };
+  }
+
+  let signerDeviceId = typedBody.host;
+  let signerPublicKey = newHostEntry.sign;
+
+  if (options.previous) {
+    const prevBody = options.previous.body;
+    if (prevBody.room !== options.roomId) {
+      return { ok: false, reason: 'Previous roster room mismatch' };
+    }
+    if (typedBody.version <= prevBody.version) {
+      return { ok: false, reason: `Roster rollback rejected: version ${typedBody.version} <= previous ${prevBody.version}` };
+    }
+    // Each roster follows the one before it: a chain has no gaps, so every version is verified against its predecessor.
+    if (typedBody.version !== prevBody.version + 1) {
+      return { ok: false, reason: `Roster version ${typedBody.version} does not follow previous ${prevBody.version}` };
+    }
+    const expectedPrevHash = await hashRosterBody(prevBody);
+    if (typedBody.prev !== expectedPrevHash) {
+      return { ok: false, reason: 'Roster prev hash does not match previous roster' };
+    }
+
+    const prevHostEntry = prevBody.devices.find(d => d.id === prevBody.host);
+    if (!prevHostEntry) {
+      return { ok: false, reason: 'Previous roster has no matching host device' };
+    }
+
+    const timesErr = admissionStepError(typedBody, prevBody);
+    if (timesErr) return { ok: false, reason: timesErr };
+
+    if (typedBody.host !== prevBody.host) {
+      // Host transfer step (N -> N+1): previous host signs version N+1 naming the new host; new host signs N+2+.
+      signerDeviceId = prevBody.host;
+      signerPublicKey = prevHostEntry.sign;
+      const oldHostInNew = deviceMap.get(prevBody.host);
+      if (oldHostInNew && oldHostInNew.sign !== prevHostEntry.sign) {
+        return { ok: false, reason: 'Previous host signing key changed during transfer' };
+      }
+    } else {
+      if (newHostEntry.sign !== prevHostEntry.sign) {
+        return { ok: false, reason: 'Host signing key mismatch with previous roster' };
+      }
+    }
+  }
+
+  if (options.expectedHostPin !== undefined) {
+    const pin = options.expectedHostPin;
+    if (!HEX_PIN.test(pin)) {
+      return { ok: false, reason: 'Invalid expectedHostPin format' };
+    }
+    if (!signerDeviceId.toLowerCase().startsWith(pin)) {
+      return { ok: false, reason: `Host pin mismatch: expected ${pin}, got ${signerDeviceId.slice(0, pin.length)}` };
+    }
+  }
+
+  // Verify host signature over canonical RosterBody before inspecting entries.
+  const hostSigOk = await verify(signerPublicKey, canonicalize(typedBody), signed.signature);
+  if (!hostSigOk) {
+    return { ok: false, reason: 'Invalid host signature on roster' };
+  }
+  // Its head, under the same key: what a device shows of the roster it holds (roster-trust.ts RosterClaim).
+  const hash = await hashRosterBody(typedBody);
+  if (marked && !await verify(signerPublicKey, rosterHead(options.roomId, typedBody.version, hash), signed.head as string)) {
+    return { ok: false, reason: 'Roster head does not match its body or signer' };
+  }
+
+  // Verify every device's id/sign/enc/encSig binding and any delegated cert.
+  const checks = options.entryChecks;
+  for (const entry of known) {
+    const entryKey = checks ? `${options.roomId}|${canonicalJson(entry)}` : '';
+    const cryptoErr = checks?.has(entryKey) ? checks.get(entryKey) : await verifyEntryCrypto(entry, options.roomId);
+    if (checks && !checks.has(entryKey)) { if (checks.size >= 4_096) checks.clear(); checks.set(entryKey, cryptoErr); }
+    if (cryptoErr) return { ok: false, reason: cryptoErr };
+
+    if (entry.cert) {
+      if (removedIds.has(entry.cert.by)) {
+        return { ok: false, reason: `Certifier ${entry.cert.by} is removed` };
+      }
+      const certifier = typedBody.devices.find(d => d.id === entry.cert!.by);
+      if (!certifier) {
+        return { ok: false, reason: `Certifier ${entry.cert.by} is not an admitted device in roster` };
+      }
+      const authErr = checkCertAuthority(entry, certifier, undefined, typedBody.devices);
+      if (authErr) return { ok: false, reason: authErr };
+      const certKey = checks ? `${entryKey}|cert|${certifier.sign}` : '';
+      const certOk = checks?.has(certKey) ? checks.get(certKey) === undefined : await verifyDelegatedEntry(certifier.sign, options.roomId, entry);
+      if (checks && !checks.has(certKey)) checks.set(certKey, certOk ? undefined : 'bad');
+      if (!certOk) {
+        return { ok: false, reason: `Invalid delegation signature for device ${entry.id}` };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    hostDeviceId: typedBody.host,
+    hostPublicKey: newHostEntry.sign,
+    hash,
+  };
+}
+
+// Device capability statements (relay-crypto.ts, DeviceCapability): signed by each device for its own key, checked by
+// every member. Here rather than in relay-crypto.ts, so that a room page loads them on first use (roster-check.ts).
+
+function capabilityPayload(input: CapabilityInput) {
+  return canonicalize({
+    kind: 'device-capability', room: input.room, deviceId: input.deviceId, enc: input.enc, encVersion: input.encVersion,
+    level: input.level, at: input.at,
+  });
+}
+export type CapabilityInput = { room: string; deviceId: string; enc: string; encVersion: number; level: number; at: number };
+export const validCapabilityShape = (cap: unknown): cap is DeviceCapability => isPlainObj(cap)
+  && typeof cap.level === 'number' && Number.isSafeInteger(cap.level) && cap.level >= 1 && cap.level <= 1_000_000
+  && typeof cap.at === 'number' && Number.isSafeInteger(cap.at) && cap.at > 0 && cap.at <= MAX_ROSTER_TIME
+  && typeof cap.sig === 'string' && cap.sig.length === 88;
+
+/** Signs this device's capability statement for `room` and its current encryption key (DeviceCapability). */
+export async function signDeviceCapability(signFn: SignFn, input: Omit<CapabilityInput, 'level'> & { level?: number }): Promise<DeviceCapability> {
+  const full = { ...input, level: input.level ?? DEVICE_CAPABILITY_LEVEL };
+  if (!full.room || !HEX_64.test(full.deviceId) || full.enc.length !== 88 || !Number.isInteger(full.encVersion) || full.encVersion < 1
+    || !Number.isSafeInteger(full.at) || full.at <= 0) throw new Error('Invalid device capability input');
+  return { level: full.level, at: full.at, sig: await signFn(capabilityPayload(full)) };
+}
+
+/**
+ * Whether `cap` is `signPubKey`'s device's statement for exactly this room, device and encryption key: a statement made
+ * for another room or device, for an earlier key, or edited to another level or time does not verify.
+ */
+export async function verifyDeviceCapability(
+  signPubKey: string,
+  input: { room: string; deviceId: string; enc: string; encVersion: number },
+  cap: unknown,
+): Promise<boolean> {
+  try {
+    if (!validCapabilityShape(cap) || typeof signPubKey !== 'string' || signPubKey.length !== 88) return false;
+    if (await deviceId(signPubKey) !== input.deviceId) return false;
+    return await verify(signPubKey, capabilityPayload({ ...input, level: cap.level, at: cap.at }), cap.sig);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The host's split of its next roster's entries by capability (relay-crypto.ts, DeviceCapability): each entry takes a
+ * valid statement for the device's current encryption key, the one `current` carries for it unless the entry's own or
+ * the device's record (`offered`, as the room service relays it) has a higher level, and `devices` are those at or
+ * above the required level (so a roster does not change with every statement a device signs); the rest are
+ * `waiting`, kept with their admission time and member so that presenting one later lists the device again without a
+ * new admission. Statements are checked against the device's own key: the room service can drop or replay one, which
+ * only ever leaves a device waiting, never lists one, and a statement for another room, device, key or a lower level
+ * than one already held does not count.
+ */
+export async function splitByCapability(
+  entries: readonly RosterEntry[],
+  input: {
+    roomId: string;
+    current?: SignedRoster;
+    offered: (id: string) => unknown;
+    cache?: Map<string, boolean>;
+  },
+): Promise<{ devices: RosterEntry[]; waiting: RosterEntry[] }> {
+  const before = new Map((input.current ? rosterKnown(input.current.body) : []).map(d => [d.id, d]));
+  const devices: RosterEntry[] = [], waiting: RosterEntry[] = [];
+  for (const entry of entries) {
+    const { cap: _ignored, ...bare } = entry;
+    let best: DeviceCapability | undefined;
+    for (const cap of [before.get(entry.id)?.cap, entry.cap, input.offered(entry.id)]) {
+      if (!cap || typeof cap !== 'object') continue;
+      const c = cap as DeviceCapability;
+      if (best && !(c.level > best.level)) continue;
+      const key = `${entry.id}|${entry.sign}|${entry.enc}|${entry.encVersion}|${c.level}|${c.at}|${c.sig}`;
+      let ok = input.cache?.get(key);
+      if (ok === undefined) {
+        ok = await verifyDeviceCapability(entry.sign, { room: input.roomId, deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion }, c);
+        if (input.cache) { if (input.cache.size >= 512) input.cache.clear(); input.cache.set(key, ok); }
+      }
+      if (ok) best = { level: c.level, at: c.at, sig: c.sig };
+    }
+    const out: RosterEntry = best ? { ...bare, cap: best } : bare;
+    (hasCapability(out) ? devices : waiting).push(out);
+  }
+  return { devices, waiting };
+}
+
+/**
+ * Whether `claim` (a version, a body hash and `s`, a roster head) was made by the key `hostKey`: the host of the roster
+ * the checking device holds. Only then does a device's claim to hold another roster count (roster-check.ts proveClaim).
+ */
+export async function verifyRosterHead(hostKey: string, roomId: string, claim: { v: number; h: string; s: string }): Promise<boolean> {
+  if (typeof claim.s !== 'string' || claim.s.length !== 88) return false;
+  try { return await verify(hostKey, rosterHead(roomId, claim.v, claim.h), claim.s); } catch { return false; }
+}

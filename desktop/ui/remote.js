@@ -1,6 +1,7 @@
-// The Remote control window (desktop/src-tauri/src/remote.rs): the harnesses remote prompts may reach here, and the
-// browsers that can control this computer, each with whether it may send prompts and a Remove that asks first. Every
-// change goes to the app, which hands it to the daemon. Everything from the app is shown as text, never as markup.
+// The Remote control window (desktop/src-tauri/src/remote.rs): remote control's switch (off until the person turns it on
+// here, and only here), the harnesses remote prompts may reach, and the browsers that can control this computer, each
+// with whether it may send prompts and a Remove that asks first. Every change goes to the app, which hands it to the
+// daemon. Everything from the app is shown as text, never as markup.
 //
 // Lists are rebuilt only when what they show changed (focus and clicks survive the refresh), and always from the app's
 // view, so a change that failed shows things as they are, not as clicked; the failure stays shown until the next change.
@@ -73,22 +74,29 @@ function browsers(view, locked) {
 function render(view) {
   // Nothing changes while a change runs, while what is shown can't be trusted to be current, or while the policy is unknown.
   const locked = view.busy || view.stale;
-  $('settings').hidden = !view.loaded || !view.harnessesLoaded || !view.policyKnown;
+  // The switch: as clicked while its change runs, then as the app read it.
+  $('switch-form').hidden = !view.loaded || !view.switchKnown;
+  if (!view.busy) $('switch').checked = view.on;
+  $('switch').disabled = locked;
+  // The harnesses matter only while it is on.
+  $('settings').hidden = !view.loaded || !view.on || !view.harnessesLoaded || !view.policyKnown;
   $('browsers-title').hidden = $('browsers').hidden = !view.loaded || !view.browsers.length;
   $('empty').hidden = !view.loaded || view.browsers.length > 0;
   $('problem').textContent = view.problem || localError || '';
-  $('off').hidden = !view.loaded || !view.policyKnown || !view.enabled;
+  $('off').hidden = !view.loaded || !view.on;
   $('off').disabled = locked;
   if (!view.loaded) return;
   $('lead').textContent = view.stale ? "Can't read this computer's remote control right now; what's below may be out of date."
+    : !view.switchKnown ? "Can't tell whether remote control is on here. Nothing here can be changed until it can be read."
+    : !view.on ? `${view.switchProblem ? `${view.switchProblem} ` : ''}Remote control is off: no browser can reach this computer's agents, and no new one can be let in.`
     : !view.policyKnown ? `${view.policyProblem} Nothing here can be changed until it can be read.`
     : view.enabled ? 'Remote control is on: the browsers below can send prompts to the harnesses ticked here, if you let them.'
-    : 'Remote control is off: no remote prompt runs on this computer. Tick a harness to turn it on.';
-  if (view.harnessesLoaded && view.policyKnown) harnesses(view, locked);
-  $('harnesses-note').textContent = view.enabled ? 'Untick them all, or press Turn off, to turn remote control off. Prompts running here stop at once.' : '';
+    : 'Remote control is on, but remote prompts reach no harness yet. Tick the ones they may reach.';
+  if (view.on && view.harnessesLoaded && view.policyKnown) harnesses(view, locked);
+  $('harnesses-note').textContent = view.enabled ? 'Untick them all to stop remote prompts here. Prompts running here stop at once.' : '';
   browsers(view, locked);
   const connected = view.connections.filter(c => c.state === 'ready').map(c => c.origin);
-  $('machine').textContent = !view.browsers.length || view.stale ? ''
+  $('machine').textContent = !view.browsers.length || view.stale || !view.on ? ''
     : view.machineProblem ? `This computer isn't reachable: ${view.machineProblem}`
     : !view.machineKnown ? "Can't tell whether this computer is connected."
     : connected.length ? `This computer is connected to ${connected.join(', ')}.` : 'This computer is connecting…';
@@ -107,7 +115,9 @@ async function change(command, args) {
 function allow() {
   change('remote_allow', { allow: [...document.querySelectorAll('#harnesses input:checked')].map(input => input.value) });
 }
-$('off').addEventListener('click', () => change('remote_allow', { allow: [] }));
+$('switch').addEventListener('change', () => change('remote_switch', { on: $('switch').checked }));
+// Turn off remote control: the switch, off. Remote turns running here stop, and the control connection closes.
+$('off').addEventListener('click', () => change('remote_switch', { on: false }));
 $('close').addEventListener('click', () => invoke('remote_close').catch(() => {}));
 refresh();
 setInterval(refresh, 1000);

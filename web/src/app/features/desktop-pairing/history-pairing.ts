@@ -12,6 +12,8 @@ import {
 } from '@angular/core';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { admittedListing, confirmDeviceLabel, deviceListing } from '../../state/room/device-listing';
+import { RoomStore } from '../../state/room/room-store';
 import { Button } from '../../ui/button/button';
 import { Disclosure } from '../../ui/disclosure/disclosure';
 import { Field } from '../../ui/field/field';
@@ -31,6 +33,9 @@ export class HistoryPairing {
   private readonly plane = inject(DATA_PLANE);
   private readonly copy = inject(DesktopPairingCopy);
   private readonly errorCopy = inject(ErrorCopy);
+  /** The room this is shown in, open here: its trust says when the device the code linked is listed. */
+  private readonly roomStore = inject(RoomStore, { optional: true });
+  private readonly confirmLabel = confirmDeviceLabel();
 
   readonly roomId = input.required<string>();
   readonly isLocal = input<boolean>(false);
@@ -44,7 +49,23 @@ export class HistoryPairing {
   private readonly codeInput = viewChild<ElementRef<HTMLInputElement>>('codeInput');
   protected readonly code = signal('');
   protected readonly submitting = signal(false);
-  protected readonly noticeMessage = signal<string | null>(null);
+  /** What the last code linked: the device, and whether the room service let it in (or it waits for the host). */
+  private readonly linked = signal<{ readonly device?: string; readonly admitted: boolean } | null>(null);
+  /**
+   * Approved only once the room's verified roster lists the device; until then, what it waits for: the host admitting
+   * its request (the room's host approves devices), the host's device signing the next list on its own, or the host's
+   * "Confirm their device". Follows the room, so no reload is needed, on either path.
+   */
+  protected readonly noticeMessage = computed(() => {
+    const done = this.linked();
+    if (!done) return null;
+    const t = this.text();
+    const store = this.roomStore;
+    const room = store ? { id: this.roomId(), trust: store.trust, devices: store.devices } : undefined;
+    const listing = done.admitted ? deviceListing(room, this.roomId(), done.device) : admittedListing(room, this.roomId(), done.device);
+    if (!listing) return t.history.confirmedNotice;
+    return listing === 'listed' ? t.history.approvedNotice : this.copy.format(t.listing[listing], { action: this.confirmLabel() });
+  });
   protected readonly errorMessage = signal<string | null>(null);
 
   protected readonly trimmedCode = computed(() => this.code().trim().toLowerCase());
@@ -60,7 +81,7 @@ export class HistoryPairing {
     const target = event.target as HTMLInputElement;
     this.code.set(target.value);
     if (this.errorMessage()) this.errorMessage.set(null);
-    if (this.noticeMessage()) this.noticeMessage.set(null);
+    if (this.linked()) this.linked.set(null);
   }
 
   protected async submit(event: Event): Promise<void> {
@@ -70,14 +91,16 @@ export class HistoryPairing {
 
     this.submitting.set(true);
     this.errorMessage.set(null);
-    this.noticeMessage.set(null);
+    this.linked.set(null);
     try {
-      await this.plane.command(this.roomId(), 'link', { code: cleaned });
+      const answer = await this.plane.command(this.roomId(), 'link', { code: cleaned }) as { admitted?: unknown; linked?: { id?: unknown } } | undefined;
       this.code.set('');
-      const h = this.text().history;
-      const msg = this.canSelfApprove() ? h.approvedNotice : h.confirmedNotice;
-      this.noticeMessage.set(msg);
-      this.approved.emit(msg);
+      const device = answer?.linked?.id;
+      this.linked.set({
+        ...(typeof device === 'string' ? { device } : {}),
+        admitted: typeof answer?.admitted === 'boolean' ? answer.admitted : this.canSelfApprove(),
+      });
+      this.approved.emit(this.noticeMessage() ?? '');
     } catch (err) {
       const msg = this.errorCopy.messageFor(err);
       this.errorMessage.set(msg);

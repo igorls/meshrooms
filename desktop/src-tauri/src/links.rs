@@ -1,9 +1,14 @@
 //! Untrusted deep links stop at a native window; nothing here acts on its own.
 //! `join` goes to join.rs: a room this computer is already in opens, and anything else waits for the person in the join
 //! window. `pair` opens the pairing window (pair.rs), where the person types the phrase their browser shows before
-//! anything happens. `control` opens the enrolment window (control.rs), where the person types the words their browser
-//! shows before that browser may control this computer's agents. `add` goes to add.rs: the bridge adds the room only when
-//! the link's MAC checks out under the sync key of this app's pairing, so a link from anywhere else gets nothing done.
+//! anything happens. `control` opens the enrolment window (control.rs), which shows a code of its own for the person to
+//! type in their browser, then takes the words the browser shows from it, before that browser may control this
+//! computer's agents. `pair` and `control` are refused before any window opens unless they name a room service this
+//! app's person already uses (`known_service`). `add` goes to add.rs: the bridge adds the room only when the link's MAC
+//! checks out under the sync key of this app's pairing, so a link from anywhere else gets nothing done.
+//! `open` is what a notification's Open button follows (notify.rs): it opens a room this computer is already in, or
+//! shows one of the app's own windows, which the tray does for anyone at this computer, and nothing else. The Remote
+//! control window is not one of them: no link raises it.
 //! Do not derive Debug/Serialize for requests or retain/log raw links: a pair link carries the browser's secret.
 
 use sha2::Digest;
@@ -16,6 +21,8 @@ const MAX_PAIR_LINK: usize = 4096;
 const MAX_CONTROL_LINK: usize = 4096;
 /// An add link: an origin, a room, a device id, a time and a MAC.
 const MAX_ADD_LINK: usize = 1024;
+/// An open link: a version and a room id, or a window's name.
+const MAX_OPEN_LINK: usize = 128;
 /// An enrolment link's name as it comes, before cleaning: the words bind it exactly, so it is bounded, not cut.
 const MAX_RAW_NAME: usize = 256;
 const MAX_ORIGIN: usize = 512;
@@ -24,7 +31,10 @@ pub const MAX_PAIR_ROOMS: usize = 64;
 pub const MAX_NAME: usize = 64;
 
 pub enum Request {
-    Join { origin: String, room: String },
+    /// From the hosted room page (src/browser/desktop-join.ts joinLink). `proof`: the room link's secret and host pin,
+    /// when the page was opened from a link that carried them; they go to `person join` on its stdin, never on a command
+    /// line, and are never logged or shown.
+    Join { origin: String, room: String, proof: LinkProof },
     /// From the person's browser (src/browser/pairing.ts). The secret and the sync key (v=3 links; none in v=2) go
     /// straight into the pending pairing, which wipes them when it ends; they are never logged, shown, or put on a command
     /// line.
@@ -32,8 +42,44 @@ pub enum Request {
     /// From the person's browser (src/browser/control-client.ts controlLink): it asks to control this computer's agents.
     /// The link wipes its secret when it is dropped.
     Control(crate::control::Link),
-    /// From the paired browser's Add to Meshrooms (src/browser/pairing.ts addLink): add one room, no window.
+    /// From the paired browser's Add to desktop app (src/browser/pairing.ts addLink): add one room, no window.
     Add(crate::add::Link),
+    /// From one of the app's own notifications (notify.rs open_link): what the notification was about.
+    Open(crate::notify::Target),
+}
+
+/// What a room link carries beyond its room (src/browser/join-proof.ts, relay-crypto.ts parseHostPin): `k`, the link's
+/// secret (43 base64url characters), and `h`, the pin of the room's host (32 to 64 lowercase hex characters). The same
+/// shapes as every other hop checks; a link with either in another shape, or either twice, is refused.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LinkProof {
+    pub key: Option<String>,
+    pub pin: Option<String>,
+}
+
+impl std::fmt::Debug for LinkProof {
+    /// Never the secret: only whether the link carried each part.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkProof").field("key", &self.key.is_some()).field("pin", &self.pin.is_some()).finish()
+    }
+}
+
+impl LinkProof {
+    /// The fragment `person join` reads on stdin (`k=…&h=…`), or nothing when the link carried neither.
+    pub fn fragment(&self) -> Option<String> {
+        let parts: Vec<String> = [self.key.as_ref().map(|k| format!("k={k}")), self.pin.as_ref().map(|h| format!("h={h}"))].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("&"))
+    }
+}
+
+/// A room link's secret: 43 base64url characters (src/browser/join-proof.ts JOIN_KEY).
+pub(crate) fn link_key(text: &str) -> bool {
+    text.len() == 43 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A host pin: 32 to 64 lowercase hex characters (src/browser/relay-crypto.ts HEX_PIN). Honest links carry 32.
+pub(crate) fn host_pin(text: &str) -> bool {
+    (32..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,7 +113,7 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
     // The Windows shell hands a registered scheme's link to its handler with a slash after the host: a browser's
     // `meshrooms://pair?…` arrives as `meshrooms://pair/?…`. That one slash, and nothing else, is the same link.
     let action = action.strip_suffix('/').unwrap_or(action);
-    if !matches!(action, "join" | "pair" | "control" | "add") || query.is_empty() || query.contains('#') {
+    if !matches!(action, "join" | "pair" | "control" | "add" | "open") || query.is_empty() || query.contains('#') {
         return Err(Invalid::Shape);
     }
     // Reject malformed escapes before the URL library's forgiving form decoder.
@@ -85,6 +131,27 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         } else {
             i += 1;
         }
+    }
+    if action == "open" {
+        if raw.len() > MAX_OPEN_LINK {
+            return Err(Invalid::Length);
+        }
+        // A room, or one of the app's windows by name: never both, and nothing a page could add to either. Not the Remote
+        // control window, whose switches let browsers prompt this computer's agents: only the tray and the app open it.
+        let room = query.split('&').any(|item| item.starts_with("room="));
+        let [version, what] = fields(query, ["v", if room { "room" } else { "window" }])?;
+        if version != "1" {
+            return Err(Invalid::Version);
+        }
+        use crate::notify::Target;
+        return Ok(Request::Open(match (room, what.as_str()) {
+            (true, id) if room_id(id) => Target::Room(what),
+            (true, _) => return Err(Invalid::Room),
+            (false, "review") => Target::Review,
+            (false, "approvals") => Target::Approvals,
+            (false, "home") => Target::Home,
+            (false, _) => return Err(Invalid::Query),
+        }));
     }
     if action == "pair" {
         if raw.len() > MAX_PAIR_LINK {
@@ -144,12 +211,14 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         if raw.len() > MAX_CONTROL_LINK {
             return Err(Invalid::Length);
         }
-        if query.split('&').any(|item| item.starts_with("v=") && item != "v=1") {
+        // v=2 only: a v=1 link's words came from the link alone, so the page that made it could show them
+        // (control-client.ts CONTROL_LINK_VERSION).
+        if query.split('&').any(|item| item.starts_with("v=") && item != "v=2") {
             return Err(Invalid::Version);
         }
         let [version, origin, name, device, sign, enc, enc_version, enc_sig, secret] =
             fields(query, ["v", "origin", "name", "device", "sign", "enc", "encVersion", "encSig", "secret"])?;
-        if version != "1" {
+        if version != "2" {
             return Err(Invalid::Version);
         }
         validate_origin(&origin)?;
@@ -199,12 +268,25 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
         }
         return Ok(Request::Add(crate::add::Link { origin, room, device, at, mac }));
     }
-    let [origin, room] = fields(query, ["origin", "room"])?;
+    // The link's secret and pin are optional, each at most once (`fields` refuses a repeated key).
+    let has = |key: &str| query.split('&').any(|item| item.split_once('=').is_some_and(|(k, _)| k == key));
+    let (origin, room, key, pin) = match (has("k"), has("h")) {
+        (false, false) => { let [o, r] = fields(query, ["origin", "room"])?; (o, r, None, None) }
+        (true, false) => { let [o, r, k] = fields(query, ["origin", "room", "k"])?; (o, r, Some(k), None) }
+        (false, true) => { let [o, r, h] = fields(query, ["origin", "room", "h"])?; (o, r, None, Some(h)) }
+        (true, true) => { let [o, r, k, h] = fields(query, ["origin", "room", "k", "h"])?; (o, r, Some(k), Some(h)) }
+    };
     validate_origin(&origin)?;
     if !room_id(&room) {
         return Err(Invalid::Room);
     }
-    Ok(Request::Join { origin, room })
+    if key.as_deref().is_some_and(|k| !link_key(k)) {
+        return Err(Invalid::Secret);
+    }
+    if pin.as_deref().is_some_and(|h| !host_pin(h)) {
+        return Err(Invalid::Key);
+    }
+    Ok(Request::Join { origin, room, proof: LinkProof { key, pin } })
 }
 
 /// Each of `keys` exactly once, nothing else. Keys must be literal, preventing encoded aliases and duplicate bypasses.
@@ -303,6 +385,42 @@ fn validate_origin(origin: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
+/// A loopback origin: a room service on this computer, which only development uses.
+fn loopback(origin: &str) -> bool {
+    Url::parse(origin).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
+
+/// Whether a `pair` or `control` link may open its window: its origin (canonical, as `parse` checked) is a room service
+/// this app's person already uses, compared exactly. `services` is what `person status` lists (server/person.ts
+/// knownServices: the public service's addresses, the paired one, the one new rooms are made on); the public addresses
+/// (join::PUBLIC_ROOM_SERVICES) count even when the bridge can't be asked. A loopback origin counts only in a development
+/// build (`dev`), whatever the list says. Anything else is refused before a window opens: a page can name any origin in a
+/// link, so a window that showed it would only be a well-made claim.
+pub fn known_service(origin: &str, services: &[String], dev: bool) -> bool {
+    if loopback(origin) {
+        return dev;
+    }
+    crate::join::PUBLIC_ROOM_SERVICES.contains(&origin) || services.iter().any(|known| known == origin)
+}
+
+/// `person status`'s services, for known_service; none when the bridge can't say (then only the public addresses count).
+pub fn services(app: &tauri::AppHandle) -> Vec<String> {
+    crate::cli(app, &["person", "status"])
+        .ok()
+        .and_then(|status| status["services"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).collect()))
+        .unwrap_or_default()
+}
+
+/// What a refused `pair` or `control` link says: plain, and nothing the link carried.
+pub const UNKNOWN_SERVICE: &str = "This link names a room service this app doesn't use. No action was taken.";
+
+/// The least time between two windows a `pair` or `control` link opens: a page firing links can't keep raising them.
+pub const WINDOW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a link-raised window's confirming button waits after it shows (and the window's JS again after it regains
+/// the focus), so a click or key meant for another window can't press it. As the Approvals window's SETTLE_MS.
+pub const ARMING: std::time::Duration = std::time::Duration::from_millis(1500);
+
 const QUEUED_LINKS: usize = 8;
 
 enum Incoming {
@@ -334,9 +452,10 @@ impl Dispatcher {
     pub fn new(app: tauri::AppHandle) -> Self {
         Self::worker(move |incoming| match incoming {
             Incoming::Valid(Request::Pair { origin, name, device, rooms, secret, sync }) => crate::pair::open(&app, origin, name, device, rooms, secret, sync),
-            Incoming::Valid(Request::Join { origin, room }) => crate::join::open(&app, origin, room),
+            Incoming::Valid(Request::Join { origin, room, proof }) => crate::join::open(&app, origin, room, proof),
             Incoming::Valid(Request::Control(link)) => crate::control::open(&app, link),
             Incoming::Valid(Request::Add(link)) => crate::add::run(&app, link),
+            Incoming::Valid(Request::Open(target)) => crate::notify::opened(&app, target),
             Incoming::Invalid => {
                 notice_limited(&app, "Unsupported or invalid Meshrooms link. No action was taken.");
             }
@@ -559,12 +678,42 @@ mod tests {
         }
     }
     #[test]
+    fn an_open_link_names_a_room_or_one_of_the_apps_windows_and_nothing_else() {
+        use crate::notify::{open_link, Target};
+        // What a notification's Open button carries parses back into the same target.
+        for target in [Target::Room(ROOM.into()), Target::Review, Target::Approvals, Target::Home] {
+            assert!(matches!(parse(&open_link(&target).unwrap()), Ok(Request::Open(parsed)) if parsed == target), "{target:?}");
+        }
+        // No link raises the Remote control window, whose switches let browsers prompt this computer's agents.
+        assert_eq!(open_link(&Target::Remote), None);
+        assert!(parse("meshrooms://open?v=1&window=remote").is_err());
+        assert!(parse("meshrooms://open/?v=1&window=remote").is_err());
+        // As the Windows shell hands it over, with a slash after the action.
+        assert!(matches!(parse(&format!("meshrooms://open/?v=1&room={ROOM}")), Ok(Request::Open(Target::Room(room))) if room == ROOM));
+        for bad in [
+            format!("meshrooms://open?room={ROOM}"),
+            format!("meshrooms://open?v=2&room={ROOM}"),
+            "meshrooms://open?v=1&room=../../etc".to_string(),
+            "meshrooms://open?v=1&room=00000000-0000-4000-8000-00000000000G".to_string(),
+            "meshrooms://open?v=1&window=settings".to_string(),
+            "meshrooms://open?v=1&window=review&window=approvals".to_string(),
+            format!("meshrooms://open?v=1&room={ROOM}&window=review"),
+            format!("meshrooms://open?v=1&room={ROOM}&origin=https://rooms.example"),
+            "meshrooms://open?v=1&url=https://example.com".to_string(),
+            format!("meshrooms://open?v=1&room={ROOM}{}", "&x=1".repeat(40)),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn join_is_typed() {
         let request = parse(&join("https://rooms.example")).expect("valid join");
         match &request {
-            Request::Join { origin, room } => {
+            Request::Join { origin, room, proof } => {
                 assert_eq!(origin, "https://rooms.example");
                 assert_eq!(room, ROOM);
+                assert_eq!(proof, &LinkProof::default());
             }
             _ => panic!("a join link is a join"),
         }
@@ -577,7 +726,7 @@ mod tests {
             ("http://127.0.0.1:4317", "http%3A%2F%2F127.0.0.1%3A4317"),
         ] {
             match parse(&format!("meshrooms://join?origin={encoded}&room={ROOM}")) {
-                Ok(Request::Join { origin: parsed, room }) => assert_eq!((parsed.as_str(), room.as_str()), (origin, ROOM)),
+                Ok(Request::Join { origin: parsed, room, .. }) => assert_eq!((parsed.as_str(), room.as_str()), (origin, ROOM)),
                 _ => panic!("{origin}"),
             }
         }
@@ -586,6 +735,43 @@ mod tests {
         assert_eq!(parse(&format!("meshrooms://join?origin=https%3A%2F%2Frooms.example&room={ROOM}&name=x")).err(), Some(Invalid::Query));
         assert_eq!(parse("meshrooms://join?origin=https%3A%2F%2Frooms.example&room=0000000A-0000-4000-8000-000000000001").err(), Some(Invalid::Room));
         assert_eq!(parse(&format!("meshrooms://join?origin=https%3A%2F%2Frooms.example%2F&room={ROOM}")).err(), Some(Invalid::Origin));
+    }
+    #[test]
+    fn a_join_link_keeps_the_room_links_secret_and_host_pin_and_refuses_them_in_any_other_shape() {
+        let key = "A".repeat(42) + "w";
+        let pin = "ab".repeat(16);
+        let base = format!("meshrooms://join?origin=https%3A%2F%2Frooms.example&room={ROOM}");
+        match parse(&format!("{base}&k={key}&h={pin}")) {
+            Ok(Request::Join { proof, .. }) => {
+                assert_eq!(proof, LinkProof { key: Some(key.clone()), pin: Some(pin.clone()) });
+                assert_eq!(proof.fragment().as_deref(), Some(format!("k={key}&h={pin}").as_str()));
+                // Never the secret in a debug print.
+                assert!(!format!("{proof:?}").contains(&key));
+            }
+            _ => panic!("a join link with its proof"),
+        }
+        // Either alone, in any order.
+        assert!(matches!(parse(&format!("meshrooms://join?h={pin}&room={ROOM}&origin=https%3A%2F%2Frooms.example")), Ok(Request::Join { proof: LinkProof { key: None, pin: Some(_) }, .. })));
+        assert!(matches!(parse(&format!("{base}&k={key}")), Ok(Request::Join { proof: LinkProof { key: Some(_), pin: None }, .. })));
+        assert!(matches!(parse(&format!("{base}&h={}", "c".repeat(64))), Ok(Request::Join { .. })));
+        for bad in [
+            format!("{base}&k={key}&k={key}"),
+            format!("{base}&h={pin}&h={pin}"),
+            format!("{base}&k={key}&h={pin}&h={}", "cd".repeat(16)),
+            format!("{base}&k="),
+            format!("{base}&h="),
+            format!("{base}&k={}", &key[1..]),
+            format!("{base}&k={key}x"),
+            format!("{base}&k={}", "A".repeat(42) + "%2B"),
+            format!("{base}&h={}", &pin[..16]),
+            format!("{base}&h={}", &pin[..31]),
+            format!("{base}&h={}", "AB".repeat(16)),
+            format!("{base}&h={}g", &pin[..31]),
+            format!("{base}&h={}", "a".repeat(65)),
+            format!("{base}&k={key}%26h%3D{pin}"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
     #[test]
     fn an_add_link_as_the_hosted_page_builds_it() {
@@ -813,7 +999,7 @@ mod tests {
     fn control_link(changes: &[(&str, Option<String>)]) -> String {
         let device = crate::control::hex(&sha2::Sha256::digest(crate::control::base64_bytes(SIGN).unwrap()));
         let mut fields: Vec<(&str, String)> = vec![
-            ("v", "1".into()), ("origin", "https://rooms.example".into()), ("name", "Laptop browser".into()), ("device", device),
+            ("v", "2".into()), ("origin", "https://rooms.example".into()), ("name", "Laptop browser".into()), ("device", device),
             ("sign", SIGN.into()), ("enc", SIGN.into()), ("encVersion", "1".into()), ("encSig", format!("{}==", "A".repeat(86))), ("secret", ZERO.into()),
         ];
         for (key, value) in changes {
@@ -844,7 +1030,9 @@ mod tests {
         assert_eq!(refused(&[("encSig", Some("AAAA".into()))]), Some(Invalid::Key));
         assert_eq!(refused(&[("encVersion", Some("0".into()))]), Some(Invalid::Key));
         assert_eq!(refused(&[("encVersion", Some("01".into()))]), Some(Invalid::Key));
-        assert_eq!(refused(&[("v", Some("2".into()))]), Some(Invalid::Version));
+        // v=1's words came from the link alone: refused, as any other version.
+        assert_eq!(refused(&[("v", Some("1".into()))]), Some(Invalid::Version));
+        assert_eq!(refused(&[("v", Some("3".into()))]), Some(Invalid::Version));
         assert_eq!(refused(&[("origin", Some("http://rooms.example".into()))]), Some(Invalid::Origin));
         assert_eq!(refused(&[("secret", Some("short".into()))]), Some(Invalid::Secret));
         assert_eq!(refused(&[("name", Some("x".repeat(300)))]), Some(Invalid::Name));
@@ -859,5 +1047,72 @@ mod tests {
             Ok(Request::Control(link)) => assert_eq!(link.name, "  Zoë  Laptop "),
             _ => panic!("a control link is a control link"),
         }
+    }
+
+    /// What `person status` lists for an app paired at a self-hosted service.
+    fn paired_at(origin: &str) -> Vec<String> {
+        vec!["https://meshrooms.ai".into(), "https://meshrooms.wormdb.dev".into(), origin.into()]
+    }
+    /// A pair or control link at `origin`, parsed, then checked as pair.rs and control.rs check it before a window opens.
+    fn opens(origin: &str, services: &[String], dev: bool) -> bool {
+        let control = parse(&control_link(&[("origin", Some(origin.into()))]));
+        let pair = parse(&with(&[("origin", Some(origin.into()))]));
+        assert_eq!(control.is_ok(), pair.is_ok(), "{origin}");
+        match control {
+            Ok(Request::Control(link)) => {
+                let opened = known_service(&link.origin, services, dev);
+                if let Ok(Request::Pair { origin: paired, .. }) = pair {
+                    assert_eq!(known_service(&paired, services, dev), opened, "{origin}");
+                }
+                opened
+            }
+            _ => false,
+        }
+    }
+    #[test]
+    fn pair_and_control_links_open_a_window_only_for_a_service_this_app_already_uses() {
+        let none: Vec<String> = Vec::new();
+        let paired = paired_at("https://rooms.example");
+        // The public service, by either address, even when the bridge can't say what else.
+        for official in crate::join::PUBLIC_ROOM_SERVICES {
+            assert!(opens(official, &none, false), "{official}");
+        }
+        // The paired (or configured) service, as `person status` lists it.
+        assert!(opens("https://rooms.example", &paired, false));
+        // Any other https origin a page names is refused, paired or not.
+        for (origin, services) in [("https://rooms.example", &none), ("https://evil.example", &paired), ("https://meshrooms-app.ai", &paired)] {
+            assert!(!opens(origin, services, false), "{origin}");
+        }
+        // Tricks on a known name: refused when parsed (not canonical) or not the same origin, never matched loosely.
+        for trick in [
+            "http://meshrooms.ai",                 // Plain http.
+            "https://meshrooms.ai@evil.example",   // Userinfo: the host is evil.example.
+            "https://meshrooms.ai:pw@evil.example",
+            "https://evil.example#@meshrooms.ai",
+            "https://meshrooms.ai.evil.example",   // A subdomain of another site.
+            "https://evil.example/meshrooms.ai",
+            "https://meshrooms.ai.",               // A trailing dot is another origin.
+            "https://meshrooms.ai:443",            // Not canonical.
+            "https://meshrooms.ai:8443",           // Another port is another origin.
+            "https://MESHROOMS.AI",                // Upper case: not canonical.
+            "https://Meshrooms.ai",
+            "https://xn--meshrooms-9ja.ai",        // Punycode look-alikes are other names.
+            "https://xn--mshrooms-z2a.ai",
+            "https://meshrooms.ai/",
+            "https://meshrooms.ai%2f@evil.example",
+        ] {
+            assert!(!opens(trick, &paired, false), "{trick}");
+            assert!(!opens(trick, &paired, true), "{trick} (development)");
+        }
+        // A look-alike with non-ASCII letters never even parses: links are ASCII only.
+        assert!(parse("meshrooms://control?v=2&origin=https://meshrооms.ai").is_err());
+        // Loopback: development builds only, whatever `person status` lists.
+        for local in ["http://127.0.0.1:4310", "http://localhost:4310", "http://[::1]:4310"] {
+            assert!(!opens(local, &paired_at(local), false), "{local}");
+            assert!(opens(local, &none, true), "{local}");
+        }
+        // Exact strings: a listed service never matches a longer or shorter one.
+        assert!(!known_service("https://rooms.example.org", &paired, false));
+        assert!(!known_service("https://ooms.example", &paired, false));
     }
 }

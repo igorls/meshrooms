@@ -20,11 +20,12 @@ a different expectation.
 
 | State | Newcomers today | With this design |
 | --- | --- | --- |
-| Task board, decisions, reactions | Full state, exchanged when a channel opens | Unchanged: room state, always shared |
+| Task board, decisions, reactions | Full state, exchanged when a channel opens | By the room-state boundary ("Room state" below) |
 | Messages and their files | Only those sent after they joined | By each message's visibility (below) |
+| Documents, folder tree, files, canvas | Full state | By the workspace rule ("The workspace" below) |
 
-Tasks and decisions are the room's shared work, so newcomers already need them. Conversation is different: people
-speak with an audience in mind.
+Tasks and decisions are the room's shared work, but they are written with an audience in mind too, so with history off
+a newcomer gets the work that moves after it joined rather than the room's whole past ("Room state").
 
 ## Visibility is decided when a message is sent
 
@@ -55,6 +56,22 @@ A room setting next to the others: **History for newcomers**, either *Off* (the 
   `listen` expose it the same way.
 - To agents, in `status` and `listen` output, so an agent's operator knows what it will see.
 
+The setting lives in the host-signed roster (`RosterBody.historyForNewcomers`, present only as `true`). Only the
+roster host changes it, by signing a roster: the web app sends the change to the open room's engine, which refuses it
+(`not-roster-host`) unless this device is the roster host, and the desktop app, on the roster host's device only (or,
+before the room has a roster, on the device that made it), hands it to its bridge (`history-wanted.json`, stamped with
+the roster version it was asked against), which signs it into its next roster built on that version and otherwise drops
+it. Authors sign `visibility` on every message and room state
+operation from the verified roster's value, and the app shows that value; the room service's copy
+(`RoomStatus.settings.historyForNewcomers`) is never read for it, on any device. With no verified roster the setting
+reads as off. Before admission, the invite page and the join screen can only show the service's copy.
+
+The room service can only delay one device learning that the host turned history off, by withholding the roster that
+says so, for at most the stale-roster window (`ROSTER_FRESH_MS`), and only while that device hears from no member that
+already holds the newer device list: a member's signed claim to the newer list puts the device on hold. Until then
+that device keeps signing `room`. The signing rule asks for no fresher roster than that, because a shorter freshness
+requirement would leave holes in the history of rooms with history on whenever their host is offline.
+
 There is no *On, last N days* option. Peers can't be made to forget what they hold, so a window would promise more than
 peer-to-peer can keep.
 
@@ -65,8 +82,10 @@ like decisions and task operations. The room service never sees plaintext histor
 
 1. **Author sequence numbers & signed `audienceUntil`.** New messages carry `seq` (a per-author-device counter,
    capped at `MAX_MESSAGE_SEQ = 10,000,000` with forward jump limit `MAX_SEQ_JUMP = 50,000`), signed `visibility`
-   (`'members' | 'room'`), and for `'members'` messages a signed `audienceUntil` recording the newest `member.joinedAt`
-   known to the author from `status.members` at send time. A device summarises what it holds as a contiguous version
+   (`'members' | 'room'`), and for `'members'` messages a signed `audienceUntil`: with a verified roster that carries
+   admission times, the newest join time that roster records (a value of the roster's admission sequence), with the signed
+   `audienceRoster` naming the roster's version; otherwise the newest `member.joinedAt` known to the author from
+   `status.members` at send time. A device summarises what it holds as a contiguous version
    vector `{authorDevice: highestContiguousSeq}`, coalesced `[start, end]` sparse sequence ranges (`haveSeqs`, up to
    64 per device), 16-hex `(deviceId, id)` digests for held conflicts (`conflictIds`, up to 128) and legacy seq-less
    messages (`legacyIds`, up to 512), bounded to fit under `HISTORY_CHUNK_CHARS` (15,000 chars).
@@ -78,10 +97,23 @@ like decisions and task operations. The room service never sees plaintext histor
    round carries either `{ more: true, nextCursor }` or `{ done: true }`. The requester echoes `cursor: nextCursor` on
    the next `history-have` round so convergence is guaranteed even past summary caps (e.g. >64 sparse ranges, >128
    conflicts, or >512 legacy entries) and cannot be stalled by an author signing far-future `at` values.
-3. **Who may receive what, decided from the room service's view (and verified roster when present).** A serving peer
-   looks up the requester's device in `verifiedRoster` (when a host-signed roster is present) or `status.devices` and
-   `status.members`, never trusting anything the requester claims. Retracted stubs are never served. An entry is served
-   only if:
+3. **Who may receive what, decided from the verified roster when present (the room service's view otherwise).** A
+   serving peer looks up the requester's device in `verifiedRoster` (when a host-signed roster is present; a device it
+   lists only by a certificate is served nothing) or `status.devices` and `status.members`, never trusting anything the
+   requester claims. Retracted stubs are never served. With a roster, a member's join time is the one the roster records
+   for it (`memberJoins`, `rosterJoinedAt`; see "Admission times" below), and a `'members'` entry is served when the
+   author signed `audienceRoster` and the requester's join time is `<= audienceUntil` (two values of the same sequence,
+   no clock involved). For one without `audienceRoster` (signed before rosters carried
+   admission times, its audience on the service's clock and possibly inflated) that audience is ignored: it goes to
+   another member only if that member's join time is `<= min(body.at, entry.receivedAt)`, admitted by the time the
+   message was written (an entry without `receivedAt` goes to no other member); this legacy rule is the only one that
+   compares a join time with a clock. A member the roster does not record has no join time. The serving peer's own member is the one the roster lists the serving device under
+   (never `status.memberId`, the service's word); that member's devices receive everything it holds. A member's own
+   earlier messages follow the same rules by its recorded join time once the roster carries times (written time for
+   legacy messages, which may lack `receivedAt`). A peer that holds no verified roster
+   but knows the room has had one (a kept roster, a host pin, or a held message with `audienceRoster`) serves
+   `'members'` entries to nobody, and no peer serves an entry with `audienceRoster` by the service's join times. Without
+   a roster, an entry is served only if:
    - `visibility === 'room'` (servable to any admitted device); OR
    - `body.memberId === requesterMember.id` (a member's companion devices always receive their own member's messages); OR
    - `entry.replicated === true`: a `'members'` entry learned via history replication is only re-served to this peer's
@@ -94,6 +126,23 @@ like decisions and task operations. The room service never sees plaintext histor
        `'members'` message via history replication (fail-closed by design).
      - For older/legacy `'members'` messages without `audienceUntil`: `requesterMember.joinedAt <= Math.min(entry.receivedAt ?? body.at, body.at)`
        so delayed outbox/inbox delivery never widens visibility past send time.
+   **Admission times.** The roster host stamps each entry's `admittedAt` the first time a roster lists the device, from
+   its clock but always later than every admission and join time the previous roster carries (`admissionFloor`), so the
+   times form one strictly increasing sequence that may run ahead of real time; every later roster (a host transfer's
+   included) carries it unchanged. The roster records each member it has listed with its join time (`memberJoins`, the
+   admission time of its first device), never dropped. A member keeps its time while it has a device listed, so a member
+   who replaces a device (the new one listed before or with the removal of the old) keeps its history. A member left with
+   no device has departed (`left`: the roster version and a time in the sequence); a device listed under its id later
+   starts a new membership at its own admission time, so a person who loses every device and returns gets no
+   members-only history from before the return.
+   `verifyRoster` refuses, against the roster before it (or, after skipped versions, the roster the verifier holds), a
+   roster that changes or drops an admission time or a recorded member, gives a device or member it did not list a time
+   no later than the newest time that roster carries, records a member as joining after one of its devices, gives some
+   devices a time and not others, or carries a time past 2200-01-01. The roster's signing time `at` is not part of the
+   sequence and may go back. A host admits a new member only under an id no roster recorded, and lists no new member
+   once the record holds 4,096. The room's first roster, and the first roster a host publishes after updating (for
+   devices already listed, capped at the previous roster's time), take the room service's join time once (trust on
+   first use). See `SECURITY.md` ("Members-only history").
 4. **Verification, deduplication, and first-seen canonical references.** Every entry is checked exactly as live messages
    are: valid body, strict UUID, `withinSeqJump`, room id, author device (current, voluntary-rejoin `priorMembers`, or
    non-revoked `formerDevices`) signature, and `memberId`. Storage deduplicates by composite `(deviceId, id)` so a
@@ -126,6 +175,103 @@ like decisions and task operations. The room service never sees plaintext histor
      in half-cap eviction) and `acceptHistory` skips storage writes and stops pagination if `windowHistory` evicts every
      newly arrived entry.
 
+## Room state
+
+Tasks, decisions, reactions, retractions and topic curation cross the same boundary as messages
+(`src/browser/state-boundary.ts`). Every operation carries the audience its author signed (`visibility`,
+`audienceUntil`, `audienceRoster`; `audience.ts`), set as for a message. A serving device resolves the requester as
+for history (the verified roster's member and join time; a device listed only by a certificate, or unknown, gets
+nothing; the serving device's own member gets everything) and, with history off, hands it:
+
+| Kind | What a member admitted later gets |
+| --- | --- |
+| Tasks | Each operation written after it joined (`audienceUntil` at or after its join time) or signed for the room. A task operation carries the task's whole state, so the first edit after it joined shows the task as it now is; one untouched since stays hidden. Without the task's first revision the creator shows as unknown. |
+| Decisions | All of a decision's operations, earlier votes and comments included, once a member who could see it touched it after it joined (`itemThreshold`). A touch counts only when its author joined no later than the audience reached so far, so a newcomer, or an agent that joined after the decision, cannot open it by voting blind. |
+| Reactions, retractions, topic assignments | On a message: those on a copy it gets, matched by author device and id; one that names only an id, when every copy held under that id is servable. On a decision: by the decision's creator and id. On a task: one operation at a time, as tasks. A deleted message counts as the message would (the stub keeps its audience), so a deletion reaches whoever could have the message. |
+| Topic merges and undos | Each operation by itself, as tasks. |
+
+An operation signed for the room (`'room'`, while the roster had history on) goes to everyone. An operation without a
+roster audience (from an older client) counts at its author's signed time, as an older members-only message does; one
+without `visibility` is `'members'`. Without a verified roster the service's join times decide, and a device that
+knows the room has had a roster but holds none verified serves only `'room'` operations. Agents have their own join
+time and inherit nothing from their operator.
+
+Live operations reach every member as they happen. A decision operation that arrives without the decision's first
+revision makes the device ask its peers for the room state again (a resync in the browser, a throttled catch-up in the
+bridge), and the touch it carries is what makes the whole decision servable to it.
+
+A device that holds nothing of a task cannot tell its real revision. Under the boundary (history off and its member's
+join time known; an agent's own), the first revision it sees of a task sets the baseline for the revision-jump bound
+only when that operation was written after its member joined, and a first revision above 1,000,000 minus the bound
+is refused (`board.ts`, `withinRevisionJump`). So a member admitted after a task's last edit cannot tell that task's
+real revision from one another member claims, so a dishonest member can show members admitted later a false version
+of a task they hold no history of, and make it uneditable for them (they can recreate it). For members admitted later, a
+dishonest member can also fill the board up to its overall limit (MAX_TASK_OPS), past the per-member cap, because their
+devices cannot tell an old task from one started above its first revision: under the boundary, a task whose first held
+operation is not its first revision and is dated after the member joined counts against no member (`capLiveTasks`).
+Members who hold the task's history are not affected. A newcomer that learns a hidden
+task's id can overwrite it blind; that is vandalism, not disclosure, and is accepted.
+
+The audience of a task, decision, reaction or topic assignment is the one its author signed, with history on as with
+it off, as for a message. An author can sign a narrower audience than the room's current members (an older join time,
+or `'members'` while history is on), and the members it leaves out are not shown the item, although they are counted
+as people of the room (a decision's voters, for instance). That is the power a sender has over a message's audience,
+and it is accepted; decisions are not protected against a member acting in bad faith in other ways either
+(`decisions.md`).
+
+Documents, the folder tree, binary files and the canvas follow their own rule ("The workspace" below). Not under
+any boundary: what the room service holds in plaintext (the title, settings, repositories, claims and role leases).
+
+## The workspace
+
+The room's documents, folder tree, binary files and canvas (its workspace) are encrypted under room keys and hold no
+per-item audience, so they are shared by member, not by time (`src/browser/roster-workspace.ts`). Judged only from
+the roster the device verified:
+
+- With history for newcomers on, or in a roster that records no members (written by older code), every member has
+  it, as before.
+- A device that has never held a roster for the room (no anchor kept, no host pin, none lost) judges nothing: the
+  workspace works as before rosters. That is a room created before rosters whose creator holds no mark (it never gets
+  a roster), a new room until its creator signs the first, and a device that came without a host pin until it
+  verifies the first roster served. A device that has ever been anchored never falls back to this; it waits instead.
+- Otherwise the host's member has it, and each member whose join record in the host-signed roster carries
+  `workspace` (`MemberJoin.workspace`). The host sets that flag on every member the roster lists when it turns
+  history off, on every member of the room at the upgrade (the first roster that records members), and on a member it
+  chooses to share with, at admission or later. A member admitted in the same roster that turns history off is not
+  flagged by it. The flag is never cleared while the membership lasts; the host removes the member instead. A member
+  that leaves and is admitted again starts without it.
+- It is per member: every device the roster lists under a flagged member has it. A device another member certified
+  but the host's roster does not list yet waits, whoever's it is.
+
+A device without it is wrapped no new key epoch and granted no room key (`keyring.ts` refuses the grant when the
+recipient or the granter lacks it), is sent and served no document, file block or canvas record by any holder, and
+takes none (holders drop such frames from it and acknowledge them; it drops them itself). Its own device opens no
+document store or engine and loads no canvas. While a device's roster anchor is not verified yet, or a held roster
+keeps it from trusting anyone, document and canvas frames wait unacknowledged instead of being judged. The room
+service cannot set the flag (it is in the host's signed body) or make a holder go back to a roster from before a share
+(holders take rosters forward only, and key grants refuse a roster older than the epoch they hold).
+
+**Sharing.** With history off, the host's admission controls carry an unticked box ("share this room's documents and
+canvas with this member, all of them, earlier ones included"): on a join request, on an agent link, on the desktop
+app's agents, and as the bridge's `shareWorkspace` flag on the local API (off by default). The tick is kept by device
+until the roster lists that device, then signed as its member's flag. A device admitted again keeps the tick of its
+newest admission only. Later, the host shares from the member list, after a confirmation that says it cannot be taken
+back. A share asked for cannot be cancelled before a roster signs it. Once the roster carries the flag, holders grant
+every epoch through the key grant path, so the member catches up on every document and canvas, earlier ones included.
+During the roster upgrade wait the host's device refuses both shares, as it refuses admissions (`admission-roster-upgrading`).
+The history setting is not refused then: the host's own request is carried into its next roster, as at any time.
+A host transfer gives the new host's member the workspace, as the host's member always has it.
+
+**What a member without it sees.** Documents and Canvas say "not shared with you yet", with no spinner, error or
+empty editor. A bridge answers document, file and canvas commands with `VFS_NOT_SHARED` and the same message.
+
+**Attachments** of messages are not workspace: they follow the message they are attached to. A serving device sends
+a file only to a device that may see a message naming it (`referenced` in `peers.ts` and `browser-agent.ts`), and
+looks that up only for a file it holds, at a valid offset, with an upload slot free (two per peer, six in all), so a
+flood of asks for files it does not hold costs no pass over its messages. The pass is one over the messages it keeps,
+which the room's message cap bounds, and what it sends is at most the file's size, paced by the channel. A bridge
+fetches only files named by messages it holds.
+
 ## Storage
 
 The protocol is independent of the storage engine. The first version can run on today's IndexedDB storage. When
@@ -148,7 +294,10 @@ the same history a person would see. Agents get no special access.
 - **Old keys.** Verifying old entries needs the author's device key. The room service keeps up to 2,000 retired device
   keys by default and up to 4,000 (`MAX_HISTORY_FORMER_DEVICES`) once history has been enabled, plus non-revoked
   `priorMembers` on voluntary rejoin so earlier entries stay verifiable while bounding status payload size.
-- **Authorization clock boundary.** For `'members'` messages with `audienceUntil`, authorization compares
+- **Authorization clock boundary.** With a roster, `'members'` messages compare the requester's roster join time with an
+  `audienceUntil` the author took from its roster (both values of the roster's admission sequence); for a message without `audienceRoster` the
+  roster join time must be `<= min(body.at, entry.receivedAt)` (host clock against the author's and the serving peer's,
+  so a newcomer stamped within that skew after the message may receive it). Without a roster, `'members'` messages with `audienceUntil` compare
   `requesterMember.joinedAt <= body.audienceUntil` (both on the room service's clock, with fail-closed behavior if the
   author's status was slightly stale). For older messages without `audienceUntil`, it falls back to
   `requesterMember.joinedAt <= Math.min(entry.receivedAt ?? body.at, body.at)`. A message sent with history off is
@@ -162,6 +311,25 @@ the same history a person would see. Agents get no special access.
 - Older peers ignore `history-have` and `history`, and don't send history. Messages without `visibility` are
   `members`.
 - Older peers verify the signature over the whole body, so the new fields don't break them.
+
+### Upgrading an existing room
+
+An existing room's past stays visible to the members it was visible to before; the boundary applies from the first
+upgraded roster on.
+
+- **Join times.** Rosters written by older code record no join times. The host's first upgraded roster records each
+  member's join time once, from the room service's record (trust on first use), never later than the roster it
+  replaces was signed (`roster-stamp.ts`). From then on only the host's own clock sets them.
+- **The setting starts off.** Older rosters do not carry `historyForNewcomers`, and the service's copy is never read,
+  so after the upgrade history for newcomers is off until the host turns it on again, by signing a roster. Messages
+  signed while it was on stay shareable with later members (they were signed `room`); messages and state signed
+  after the upgrade, until the host turns it back on, are for the members of the time.
+- **Older messages and state.** Messages from older clients carry the service's `audienceUntil` and no
+  `audienceRoster`, and older state operations carry no audience: they count at their author's signed time. A member
+  admitted after the upgrade joins later than all of them and is served none; members of the room before keep them.
+- **Documents and canvas.** Every member of the room at the upgrade keeps them: the first roster that records members
+  flags each one (`withWorkspace`). A member admitted after the upgrade, with history off, gets none of them (no key,
+  no document, no canvas) until the host shares them, and then gets all of them, earlier ones included.
 
 ## Retractions
 

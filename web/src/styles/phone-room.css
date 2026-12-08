@@ -1,0 +1,143 @@
+/* A room in the phone layout: the rules for the parts of the room page that are always on screen (its header, the
+   agent strip, Needs you). They are here, in the page's stylesheet, and not with those components, because the
+   components load in the room's first chunk, which has a size limit, and these rules are for phones only.
+
+   The room page marks its header and workspace `is-phone` in the phone layout. Each selector names its component's
+   element so it outranks the component's own rule for the same part (a header rule under `is-compact` counts four
+   classes, hence the doubled class below). */
+
+/* The header: one 52px row (back, the room's name and who is in it, the bell, Invite, the menu) under the status bar,
+   then the row of views. The name keeps to one line, so the row never grows. */
+mr-room-header.mr-room-header.is-compact.is-phone .mr-room-header__bar {
+  min-block-size: calc(var(--phone-header-height) + env(safe-area-inset-top, 0px));
+  padding-block: calc(var(--space-1) + env(safe-area-inset-top, 0px)) var(--space-1);
+  padding-inline: max(var(--space-2), env(safe-area-inset-left, 0px))
+    max(var(--space-4), env(safe-area-inset-right, 0px));
+  gap: var(--space-1);
+}
+
+mr-room-header.is-phone .mr-room-header__back {
+  justify-content: center;
+  min-inline-size: 40px;
+  min-block-size: 40px;
+  border-radius: var(--radius-round);
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+mr-room-header.is-phone .mr-room-header__back:active {
+  background: var(--color-surface-soft);
+}
+
+mr-room-header.mr-room-header.is-compact.is-phone .mr-room-header__title {
+  font-size: var(--text-title);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+}
+
+mr-room-header.is-phone .mr-room-header__subtitle {
+  margin-block-start: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+mr-room-header.mr-room-header.is-compact.is-phone .mr-room-header__actions {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: var(--space-3);
+}
+
+/* The name keeps to one line and gives up its tail. */
+mr-room-header.is-phone .mr-room-title__btn {
+  max-inline-size: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+mr-room-header.is-phone .mr-room-title__text {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The row of views' height, held while its code arrives, so the conversation does not jump. */
+.mr-room-header__views-slot {
+  block-size: var(--control-height);
+}
+
+/* A phone held sideways has the width for one row: the room's name and actions, then its views beside them. */
+@media (max-height: 500px) {
+  mr-room-header.is-phone {
+    display: flex;
+    align-items: center;
+  }
+
+  mr-room-header.mr-room-header.is-compact.is-phone .mr-room-header__bar {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    min-block-size: 44px;
+  }
+
+  mr-room-header.is-phone .mr-room-header__views {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+}
+
+/* The agent strip: one 40px row, the roster at the start and the stream's zoom at the end, tight to the gutter. */
+.mr-room-workspace.is-phone .mr-agent-strip {
+  min-block-size: 40px;
+  padding-block: var(--space-1);
+  padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+    max(var(--space-5), env(safe-area-inset-right, 0px));
+}
+
+/* What needs the person floats as one pill over the foot of the conversation, just above the message box and within
+   the thumb's reach, instead of holding a row of its own above the conversation. It comes after the conversation and
+   before the message box, whatever its place in the document. */
+.mr-room-workspace.is-phone > .mr-room-workspace__conversation > mr-needs-you {
+  position: relative;
+  z-index: var(--z-raised);
+  order: 1;
+  block-size: 0;
+}
+
+.mr-room-workspace.is-phone > .mr-room-workspace__conversation > mr-composer {
+  order: 2;
+}
+
+.mr-room-workspace.is-phone .mr-needs-you {
+  position: absolute;
+  inset-block-end: var(--space-3);
+  inset-inline: max(var(--space-5), env(safe-area-inset-left, 0px)) auto;
+  max-inline-size: calc(100% - var(--space-9) - var(--space-9));
+  padding-inline: var(--space-5) var(--space-1);
+  border: 1px solid var(--color-accent-pressed-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+  animation-name: mr-needs-you-float;
+}
+
+.mr-room-workspace.is-phone .mr-needs-you__inner {
+  min-block-size: var(--control-height);
+}
+
+@keyframes mr-needs-you-float {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-3)) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  mr-room-header.is-phone .mr-room-header__back {
+    transition: none;
+  }
+
+  .mr-room-workspace.is-phone .mr-needs-you {
+    animation: none;
+  }
+}

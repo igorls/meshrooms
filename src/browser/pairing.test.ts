@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { createHash, createHmac, hkdfSync } from 'node:crypto';
-import { PAIR_WORDS, decodeSecret, encodeSecret, newSecret, normalPhrase, pairLink, pairingName, pairingPhrase, pairingProof, pairingSas, offerSecret, offerLookup } from './pairing';
+import { createHash, createHmac, hkdfSync, pbkdf2Sync } from 'node:crypto';
+import { PAIR_WORDS } from './pair-word-list';
+import { decodeSecret, encodeSecret, newSecret, normalPhrase, pairBindKey, pairLink, pairingName, pairingPhrase, pairingProof, pairingSas, OFFER_ALPHABET, OFFER_CODE_BITS, OFFER_CODE_LENGTH, OFFER_ITERATIONS, OFFER_VERSION, newOfferCode, normalOfferCode } from './pairing';
+import { phoneKeys } from './phone-pairing';
+import { forgetOfferKeys, offerKeys, offerSecret, offerLookup } from './pairing-offer';
 
 // The phrase vectors are also in desktop/src-tauri/src/pair.rs: the browser and the app must show the same phrase.
 const ZERO = new Uint8Array(32), COUNT = Uint8Array.from({ length: 32 }, (_, i) => i);
@@ -61,9 +64,61 @@ describe('pairing convention', () => {
     expect(await pairingSas(newSecret(), key)).not.toBe(await pairingSas(secret, key));
     expect(await pairingSas(ZERO, key)).toBe(await pairingSas(ZERO, key));
   });
-  test('a typed code makes the secret and the lookup with HKDF-SHA256 (salt meshrooms-offer-v1, info secret or lookup)', async () => {
-    const derive = (code: string, info: string) => Buffer.from(hkdfSync('sha256', code, 'meshrooms-offer-v1', info, 32));
-    expect(Buffer.from(await offerSecret('ABCDE12345'))).toEqual(derive('ABCDE12345', 'secret'));
-    expect(await offerLookup('ABCDE12345')).toBe(derive('ABCDE12345', 'lookup').toString('hex'));
+  test('a typed code makes the secret and the lookup from one PBKDF2-SHA256 at 600,000 (salt meshrooms-offer-v3), then HMAC secret or lookup', async () => {
+    expect(OFFER_ITERATIONS).toBe(600_000);
+    const code = 'ABCD1234EFGH5678';
+    const master = pbkdf2Sync(code, 'meshrooms-offer-v3', 600_000, 32, 'sha256');
+    const derive = (info: string) => createHmac('sha256', master).update(info).digest();
+    expect(Buffer.from(await offerSecret(code))).toEqual(derive('secret'));
+    expect(await offerLookup(code)).toBe(derive('lookup').toString('hex'));
+    // Each caller gets its own copy of the secret, to wipe; forgetting the kept one changes nothing derived again.
+    const one = await offerKeys(code);
+    one.secret.fill(0);
+    expect(Buffer.from(await offerSecret(code))).toEqual(derive('secret'));
+    forgetOfferKeys();
+    expect(Buffer.from(await offerSecret(code))).toEqual(derive('secret'));
   });
+  test('a typed code holds 80 bits: 16 symbols of 32, each drawn uniformly; the space cannot shrink unnoticed', () => {
+    // The derivation is the same for every offer (nothing per offer can reach the phone first), so a table built once
+    // covers every code: the code's size is all that stands against it. Pinned here.
+    expect(new Set(OFFER_ALPHABET).size).toBe(32);
+    expect(OFFER_ALPHABET.length).toBe(32);
+    expect(OFFER_CODE_LENGTH).toBe(16);
+    expect(OFFER_CODE_BITS).toBe(80);
+    expect(BigInt(OFFER_ALPHABET.length) ** BigInt(OFFER_CODE_LENGTH)).toBe(2n ** 80n);
+    expect(OFFER_VERSION).toBe(3);
+    // Each symbol is a random byte's low five bits: every symbol shows up, and codes do not repeat.
+    const codes = Array.from({ length: 400 }, newOfferCode);
+    expect(new Set(codes).size).toBe(codes.length);
+    for (const code of codes) expect(normalOfferCode(code)).toBe(code);
+    expect(new Set(codes.join(''))).toEqual(new Set(OFFER_ALPHABET));
+  });
+  test('the earlier 50-bit code is refused: a current device derives nothing from it, so no lookup of one is ever filed', async () => {
+    // Round-2 review: one table over 2^50 codes inverted every lookup filed under the constant salt, and from the code
+    // came N and B. A ten-character code (or any shorter, or longer, than sixteen) is no code now.
+    const old = 'K7M2P9XQ4D';
+    expect(normalOfferCode(old)).toBeUndefined();
+    expect(normalOfferCode(`${old}K7M2P9`)).toBe(`${old}K7M2P9`);
+    for (const code of [old, 'K7M2P-9XQ4D', 'k7m2p9xq4d', `${old}K7M2P`, `${old}K7M2P9X`]) await expect(offerKeys(code)).rejects.toThrow('Invalid pairing code');
+    await expect(offerLookup(old)).rejects.toThrow('Invalid pairing code');
+    await expect(offerSecret(old)).rejects.toThrow('Invalid pairing code');
+  });
+  test('a phone link goes by L = HMAC(N, "meshrooms-phone-link-v1") and binds with B = HMAC(N, "meshrooms-phone-bind-v1"): neither gives the other away', async () => {
+    const n = newSecret();
+    const keys = await phoneKeys(n);
+    expect(keys.link).toBe(encodeSecret(createHmac('sha256', n).update('meshrooms-phone-link-v1').digest()));
+    expect(keys.bind).toBe(encodeSecret(createHmac('sha256', n).update('meshrooms-phone-bind-v1').digest()));
+    expect(keys.link).not.toBe(keys.bind);
+    expect(keys.link).not.toBe(encodeSecret(n));
+    expect((await phoneKeys(newSecret())).bind).not.toBe(keys.bind);
+  });
+});
+
+test('the key a pairing binds the app\'s key with is HMAC(K, "meshrooms-pair-bind-v1:" + room), one per room and sync key', async () => {
+  const k = newSecret(), room = crypto.randomUUID();
+  const bind = await pairBindKey(k, room);
+  expect(bind).toBe(encodeSecret(createHmac('sha256', k).update(`meshrooms-pair-bind-v1:${room}`).digest()));
+  expect(bind).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(await pairBindKey(k, crypto.randomUUID())).not.toBe(bind);
+  expect(await pairBindKey(newSecret(), room)).not.toBe(bind);
 });

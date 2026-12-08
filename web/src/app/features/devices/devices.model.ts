@@ -1,7 +1,7 @@
 import type { TranslationNamespaces } from '@angular-translation-service/core';
 import type { ControlPeer } from '@domain/browser/control-client';
 import type { LocalAgentsApi } from '../../data-plane/protocol.model';
-import type { EnrolledMachineRecord, RemoteTurnRecord } from '../../state/devices/control-storage';
+import type { MachineRecord, RemoteTurnRecord } from '../../state/devices/control-storage';
 import type { MachineHello } from '../../state/devices/devices-store';
 import type { SessionRoomLink } from '../../state/local/session-rooms';
 
@@ -30,7 +30,7 @@ export interface EnrolDialogData {
 }
 
 export interface DeviceCardView {
-  readonly record: EnrolledMachineRecord;
+  readonly record: MachineRecord;
   readonly peer: ControlPeer | undefined;
   readonly hello: MachineHello | undefined;
   readonly online: boolean;

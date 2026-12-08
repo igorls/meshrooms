@@ -42,10 +42,12 @@ export class InviteDialogPageObject {
     await this.agentPanel().locator('button[type="submit"]').click();
     const card = this.agentPanel().locator('mr-prompt-card');
     await card.waitFor({ state: 'visible' });
+    // The card shows a preview cut at 140 characters (ending in …) until it is expanded: take the whole prompt, as a
+    // person does, so its link keeps the secret after the token (`#<token>&k=<link secret>&h=<host pin>`).
     const expand = card.locator('.mr-prompt-card__body button').first();
     if (await expand.isVisible()) {
       await expand.click();
-      await card.locator('.mr-prompt-card__code', { hasText: '#' }).waitFor({ state: 'visible' });
+      await card.locator('.mr-prompt-card__code').filter({ hasNotText: '…' }).waitFor({ state: 'visible' });
     }
     return (await card.locator('.mr-prompt-card__code').textContent()) ?? '';
   }

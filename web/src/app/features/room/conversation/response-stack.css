@@ -109,6 +109,11 @@
   font-weight: 700;
 }
 
+.mr-stack-card__pin-mark {
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.125em;
+}
+
 .mr-stack-card__pin-snippet {
   flex: 1 1 auto;
   min-inline-size: 0;

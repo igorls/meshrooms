@@ -34,6 +34,10 @@
   font-size: var(--text-micro);
 }
 
+.mr-local-agent__mark {
+  flex-shrink: 0;
+}
+
 .mr-local-agent__status {
   display: grid;
   gap: var(--space-1);

@@ -104,9 +104,17 @@ openssl rand -hex 32
 - In the room service as `MESHROOMS_TURN_SECRET`, in its environment file (ours is `/etc/meshrooms/browser.env`,
   mode 0640). Never serve it to browsers.
 
-The room service gives each device a credential valid for one hour: the username is `<expiry>:<device id>`, and the
-password is the base64 HMAC-SHA1 of that username under the secret. coturn checks it with the same secret, so there
-are no user accounts and nothing long-lived to leak.
+The room service gives each room a credential in every status it serves to the room's devices: the username is
+`<expiry>:<room id>`, and the password is the base64 HMAC-SHA1 of that username under the secret. coturn checks it
+with the same secret, so there are no user accounts and nothing long-lived to leak. One username per room, not per
+device, lets `user-quota` bound a room however many devices join it.
+
+The credential works for new allocations for 15 minutes (`MESHROOMS_TURN_TTL_SECONDS`, 300 to 86400), rounded up to
+a step of a third of that, at most ten minutes (five at the default), so a room keeps one username meanwhile; it is bound to the room, not to a member, so the lifetime
+is how long a member who was removed can still allocate on the room's relay. coturn checks the expiry when an
+allocation is made, and an allocation made in time keeps refreshing after it, so a long call is not cut off. Clients
+take the newest credential from each status for every new connection. Keep the TURN host's clock in sync with the
+room service's: a credential is checked against coturn's clock.
 
 ### What the configuration enforces, and why
 

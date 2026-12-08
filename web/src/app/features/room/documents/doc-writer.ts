@@ -1,6 +1,8 @@
+import { Clipboard } from '@angular/cdk/clipboard';
 import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -14,13 +16,15 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { Clock } from '../../../platform/clock';
 import { Frames } from '../../../platform/frames';
 import { Button } from '../../../ui/button/button';
+import { Icon } from '../../../ui/icon/icon';
 import { SegmentedToggle, type SegmentedToggleOption } from '../../../ui/segmented-toggle/segmented-toggle';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 import { PaneCopy } from '../side-pane/shared/shared';
 import { splitCodeLines } from './document-formats';
-import { DocumentViewer, type HtmlDisplayMode } from './document-viewer';
+import { DocumentViewer, type DisplayMode } from './document-viewer';
 import { docPathParts, type DocFormat } from './documents-path';
 import {
   caretPosition,
@@ -33,6 +37,9 @@ import {
 } from './markdown-commands';
 
 export type WriterMode = 'view' | 'split' | 'edit';
+
+/** What the sheet's one switch picks: a writer mode, or for an interactive HTML document, Preview or Source in View. */
+type WriterChoice = WriterMode | DisplayMode;
 
 export interface Caret {
   readonly start: number;
@@ -58,7 +65,8 @@ const GLYPHS = {
   rule: { paths: ['M3 12h18', 'M3 9v6', 'M21 9v6'] },
   expand: { paths: ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'] },
   collapse: { paths: ['M4 14h6v6', 'M20 10h-6V4', 'M14 10l7-7', 'M3 21l7-7'] },
-} satisfies Record<MdCommand | 'expand' | 'collapse', { paths: readonly string[]; mirrored?: boolean }>;
+  wrap: { paths: ['M3 6h18', 'M3 12h15a3 3 0 1 1 0 6h-4', 'm16 16-2 2 2 2', 'M3 18h7'], mirrored: true },
+} satisfies Record<MdCommand | 'expand' | 'collapse' | 'wrap', { paths: readonly string[]; mirrored?: boolean }>;
 
 interface FormatTool {
   readonly command: MdCommand;
@@ -75,17 +83,21 @@ const TOOLS: readonly (readonly FormatTool[])[] = [
 
 const SHORTCUTS: Partial<Record<string, MdCommand>> = { b: 'bold', i: 'italic', e: 'code', k: 'link' };
 
+/** How long Copy reads Copied. */
+const COPIED_MS = 2_500;
+
 /** About how many words a minute a person reads a document. */
 const READING_PACE = 220;
 
 /**
- * The document sheet: View / Edit segmented toggle (plus Split when wide for Markdown), rich format viewer,
+ * The document sheet: one segmented switch (View / Edit, plus Split when wide for Markdown; Preview / Source / Edit for
+ * HTML and SVG) with Copy and Open wide at its end, rich format viewer,
  * formatting toolbar & shortcuts for Markdown editing, and status footer. Preserves unsaved draft and textarea
  * undo stack seamlessly when toggling between View and Edit.
  */
 @Component({
   selector: 'mr-doc-writer',
-  imports: [Button, DocumentViewer, SegmentedToggle, NgTemplateOutlet, Tooltip],
+  imports: [Button, DocumentViewer, Icon, SegmentedToggle, NgTemplateOutlet, Tooltip],
   templateUrl: './doc-writer.html',
   styleUrl: './doc-writer.css',
   host: { '(keydown)': 'onHostKeydown($event)' },
@@ -95,6 +107,8 @@ export class DocWriter {
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly frames = inject(Frames);
+  private readonly clipboard = inject(Clipboard);
+  private readonly clock = inject(Clock);
   protected readonly t = this.paneCopy.text;
 
   readonly text = input.required<string>();
@@ -110,7 +124,8 @@ export class DocWriter {
   readonly mode = model<WriterMode>('view');
   /** Whether the host projects an interactive `[mrHtmlViewer]` slot into the HTML viewer. */
   readonly hasHtmlViewer = input(false);
-  readonly htmlMode = model<HtmlDisplayMode>('preview');
+  /** Preview or Source, for a document that has both (an interactive HTML artifact, an SVG picture). */
+  readonly display = model<DisplayMode>('preview');
 
   readonly edited = output<string>();
   readonly saveRequested = output();
@@ -134,12 +149,45 @@ export class DocWriter {
     return mode === 'split' && (!this.wide() || !this.markdown()) ? 'edit' : mode;
   });
 
-  protected readonly modeOptions = computed<readonly SegmentedToggleOption<WriterMode>[]>(() => {
+  /** A document drawn from its source (an interactive HTML artifact, an SVG picture) can be read either way. */
+  protected readonly twoViews = computed(() => this.hasHtmlViewer() || this.format() === 'svg');
+
+  /** The switch's position: a document with two views reads Preview or Source rather than View. */
+  protected readonly choice = computed<WriterChoice>(() => {
+    const view = this.shown();
+    return view === 'view' && this.twoViews() ? this.display() : view;
+  });
+
+  /**
+   * One switch for the whole sheet. A document with two ways to view it has them beside Edit (Preview · Source · Edit)
+   * instead of a second switch under the first.
+   */
+  protected readonly modeOptions = computed<readonly SegmentedToggleOption<WriterChoice>[]>(() => {
     const w = this.t().documents.writer;
-    const options: SegmentedToggleOption<WriterMode>[] = [{ value: 'view', label: w.viewMode }];
+    if (this.twoViews()) {
+      const v = this.t().documents.viewer;
+      const svg = this.format() === 'svg';
+      return [
+        { value: 'preview', label: svg ? v.svgPreview : v.htmlPreview },
+        { value: 'source', label: svg ? v.svgSource : v.htmlSource },
+        { value: 'edit', label: w.edit },
+      ];
+    }
+    const options: SegmentedToggleOption<WriterChoice>[] = [{ value: 'view', label: w.viewMode }];
     if (this.wide() && this.markdown()) options.push({ value: 'split', label: w.split });
     options.push({ value: 'edit', label: w.edit });
     return options;
+  });
+
+  /** Long code lines wrap instead of scrolling sideways (kept while the document is open, across modes). */
+  protected readonly wrap = signal(false);
+
+  /** Whether the sheet shows line-numbered source, where Wrap lines applies. */
+  protected readonly codeShown = computed(() => {
+    if (this.shown() !== 'view') return false;
+    if (this.twoViews()) return this.display() === 'source';
+    const fmt = this.format();
+    return fmt !== 'markdown' && fmt !== 'json' && fmt !== 'csv' && fmt !== 'tsv';
   });
 
   /** In Split view, follow typing a frame behind so rapid keystrokes redraw once; View mode renders immediately. */
@@ -147,6 +195,14 @@ export class DocWriter {
   protected readonly viewedText = computed(() =>
     this.shown() === 'split' ? (this.splitPreviewText() ?? this.text()) : this.text()
   );
+
+  /** Until when Copy reads Copied (a clock second), after the text went to the clipboard. */
+  private readonly copiedUntil = signal<number | null>(null);
+  private releaseClock: (() => void) | null = null;
+  protected readonly isCopied = computed(() => {
+    const until = this.copiedUntil();
+    return until !== null && this.clock.second() < until;
+  });
 
   private readonly at = signal<Caret>({ start: 0, end: 0 });
   protected readonly words = computed(() => wordCount(this.text()));
@@ -210,6 +266,17 @@ export class DocWriter {
         this.splitPreviewText.set(text);
       }));
     });
+    effect(() => {
+      if (!this.isCopied() && this.releaseClock) {
+        this.copiedUntil.set(null);
+        this.releaseClock();
+        this.releaseClock = null;
+      }
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.releaseClock?.();
+      this.releaseClock = null;
+    });
     afterNextRender(() => {
       const caret = this.caret();
       if (!caret) return;
@@ -229,6 +296,13 @@ export class DocWriter {
       return;
     }
     this.field().nativeElement.focus({ preventScroll: true });
+  }
+
+  /** Copies the document's exact text (the draft, in Edit), whichever way it is showing. */
+  protected copyText(): void {
+    if (!this.clipboard.copy(this.text())) return;
+    this.releaseClock ??= this.clock.acquireSecond();
+    this.copiedUntil.set(this.clock.second() + COPIED_MS);
   }
 
   protected formatText(template: string, params: Record<string, string | number>): string {
@@ -260,9 +334,14 @@ export class DocWriter {
     this.caretChange.emit(caret);
   }
 
-  protected setMode(mode: WriterMode): void {
-    this.mode.set(mode);
-    if (mode !== 'view') afterNextRender(() => { this.focus(); }, { injector: this.injector });
+  protected setMode(choice: WriterChoice): void {
+    if (choice === 'preview' || choice === 'source') {
+      this.display.set(choice);
+      this.mode.set('view');
+      return;
+    }
+    this.mode.set(choice);
+    if (choice !== 'view') afterNextRender(() => { this.focus(); }, { injector: this.injector });
   }
 
   protected run(command: MdCommand): void {

@@ -176,7 +176,7 @@
   color: var(--color-rail-secondary);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-tab-switch__list--cards .mr-tab-switch__tab {
     justify-content: center;
     min-block-size: var(--control-height-compact);
@@ -218,7 +218,7 @@
 }
 
 /* A phone's card tabs keep their compact height; the touch area reaches past it to the full target. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   @media (pointer: coarse) {
     .mr-tab-switch__list--cards .mr-tab-switch__tab::after {
       content: '';

@@ -4,25 +4,25 @@
  * connected before the npm package. Agents run an exact version (bunx caches a bare package name for up to a day), and
  * after connect the installed launcher: bun "~/.meshrooms/bin/meshrooms.js" <command>.
  *
- *   bunx @wormdb/meshrooms@<version> connect '<https://host/agent/<room>#<token>>'
- *   bunx @wormdb/meshrooms@<version> listen --room <room> [--wait-seconds 30] [--from-start]   (continues where the last listen stopped)
- *   bunx @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> [--text '<text>'] [--attach <file>]... [--reply-to <message id>] [--topic <tag>]
- *   bunx @wormdb/meshrooms@<version> attachment --room <room> --id <attachment id> [--out <file or dir>] [--wait-seconds 30]
- *   bunx @wormdb/meshrooms@<version> tasks --room <room>
- *   bunx @wormdb/meshrooms@<version> task-add --room <room> --request-id <uuid> --title '<title>' [--notes '<notes>'] [--assignee me|<member id>] [--topic <tag>]
- *   bunx @wormdb/meshrooms@<version> task-update --room <room> --request-id <uuid> --task <task id> [--status todo|doing|review|done] [--assignee me|none|<member id>] [--topic <tag>|none]
- *   bunx @wormdb/meshrooms@<version> task-remove --room <room> --request-id <uuid> --task <task id>
- *   bunx @wormdb/meshrooms@<version> react --room <room> --request-id <uuid> --message <message id> --emoji <emoji>
- *   bunx @wormdb/meshrooms@<version> claim --room <room> --message <message id> [--release]
- *   bunx @wormdb/meshrooms@<version> status --room <room> [--note '<what you are doing>' | --note '']
- *   bunx @wormdb/meshrooms@<version> profile --room <room> [--harness '<harness>'] [--model '<model>'] [--reasoning-effort EFFORT] [--service-tier TIER] | --clear
- *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --option '<a>' --option '<b>'... [--ask-agents all|<names>] [--closes 30m] [--topic <tag>]
- *   bunx @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --mode plan-review --plan-file plan.md [--topic <tag>]
- *   bunx @wormdb/meshrooms@<version> decision-wait --room <room> --decision <id> [--wait-seconds 600]
- *   bunx @wormdb/meshrooms@<version> decisions --room <room> [--all]
- *   bunx @wormdb/meshrooms@<version> vote --room <room> --request-id <uuid> --decision <id> --option <option id>|none [--comment '<why>']
- *   bunx @wormdb/meshrooms@<version> stop --room <room>
- *   bunx @wormdb/meshrooms@<version> version
+ *   bun x @wormdb/meshrooms@<version> connect '<https://host/agent/<room>#<token>&k=…&h=…>'
+ *   bun x @wormdb/meshrooms@<version> listen --room <room> [--wait-seconds 30] [--from-start]   (continues where the last listen stopped)
+ *   bun x @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> [--text '<text>'] [--attach <file>]... [--reply-to <message id>] [--topic <tag>]
+ *   bun x @wormdb/meshrooms@<version> attachment --room <room> --id <attachment id> [--out <file or dir>] [--wait-seconds 30]
+ *   bun x @wormdb/meshrooms@<version> tasks --room <room>
+ *   bun x @wormdb/meshrooms@<version> task-add --room <room> --request-id <uuid> --title '<title>' [--notes '<notes>'] [--assignee me|<member id>] [--topic <tag>]
+ *   bun x @wormdb/meshrooms@<version> task-update --room <room> --request-id <uuid> --task <task id> [--status todo|doing|review|done] [--assignee me|none|<member id>] [--topic <tag>|none]
+ *   bun x @wormdb/meshrooms@<version> task-remove --room <room> --request-id <uuid> --task <task id>
+ *   bun x @wormdb/meshrooms@<version> react --room <room> --request-id <uuid> --message <message id> --emoji <emoji>
+ *   bun x @wormdb/meshrooms@<version> claim --room <room> --message <message id> [--release]
+ *   bun x @wormdb/meshrooms@<version> status --room <room> [--note '<what you are doing>' | --note '']
+ *   bun x @wormdb/meshrooms@<version> profile --room <room> [--harness '<harness>'] [--model '<model>'] [--reasoning-effort EFFORT] [--service-tier TIER] | --clear
+ *   bun x @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --option '<a>' --option '<b>'... [--ask-agents all|<names>] [--closes 30m] [--topic <tag>]
+ *   bun x @wormdb/meshrooms@<version> ask --room <room> --request-id <uuid> --question '<question>' --mode plan-review --plan-file plan.md [--topic <tag>]
+ *   bun x @wormdb/meshrooms@<version> decision-wait --room <room> --decision <id> [--wait-seconds 600]
+ *   bun x @wormdb/meshrooms@<version> decisions --room <room> [--all]
+ *   bun x @wormdb/meshrooms@<version> vote --room <room> --request-id <uuid> --decision <id> --option <option id>|none [--comment '<why>']
+ *   bun x @wormdb/meshrooms@<version> stop --room <room>
+ *   bun x @wormdb/meshrooms@<version> version
  *
  * Needs only Bun. State (device key, messages) stays in ~/.meshrooms/agents unless
  * MESHROOMS_AGENT_HOME is set. That folder holds one agent per room, so several agents on one machine need one folder
@@ -37,8 +37,9 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { MCP_TOOLS, serveMcp } from './mcp';
 import { GROK_DEFAULTS, grokKeepalive, grokPing, grokSetup, grokWake, grokWakeGuard, grokWebhookFile, normalizeKey, readGrokWebhook, webhookUrlProblem } from './grok-bot';
 import { watchDesktop } from './desktop-watch';
-import { defaultCodexDelivery, harnessPreferences } from './harness-apps';
-import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readRunnerVfsEnabled, readVfsConfig, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, parseConnectLink, peekWork, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
+import { harnessPreferences } from './harness-apps';
+import { CODEX_DESKTOP_FALLBACK, CODEX_DESKTOP_FLAG, CODEX_DESKTOP_RISK, codexDeliveryChoice, deliveredConfig, deliveryFacts, desktopChosen, desktopUnchosen } from './codex-delivery';
+import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readJson, readRoomHosts, readRunnerVfsEnabled, readVfsConfig, rememberRoomHost, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, roomClosedAnswer, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, attachmentsBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, needsRelink, parseConnectLink, parseRoomUrl, peekWork, recordReanchorPin, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
 import {
   OPERATOR_REQUEST_DEFAULT_TTL_MS,
   OPERATOR_REQUEST_MAX_TTL_MS,
@@ -53,8 +54,8 @@ import { createPauseGrace, type PauseGrace, type PausedBetween } from './pause-c
 import { isAgentRole, type AgentRole } from '../src/browser/roles';
 import { isCurationTargetKind, parseTopicUndoKey, validCurationTargetId, type CurationTargetKind, type CurationUndoScope } from '../src/browser/topic-curation';
 import {
-  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, retryTimedOut, type RunSync, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
-  wakeReadDenies, type WakeContext,
+  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DSH_READ_RISK, DSH_RISK_FLAG, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, retryTimedOut, type RunSync, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
+  wakeReadDenies, type WakeContext, appendNoFollow,
   newestCodexThread, newestClaudeSession, sessionLedger, readSessionLedger, sessionLedgerFile, runIdentity, replyKey, replyRequestId, type WorkItem, sessionKey, wakeDir, wakeLedger, writeFresh, WATCH_CONFIG, WATCH_RUN, codexThread, WATCH_LOG, WATCH_PID, WATCH_PROMPT, WATCH_STATE, emptyState, harnessInvocation,
   launcherPath, locateProgram, wakePath, readHarnessOutput, requestIds, resolveProgram, runProgram, splitTemplate, watchLogger, watchLoop, watchPrompt,
   type Harness, type WatchConfig, type WatchState, WATCH_LOCK, agentHomesFile, knownAgentHomes,
@@ -62,41 +63,55 @@ import {
 import {
   DAEMON_LOCK, DAEMON_LOG, adoptAgentHome, DAEMON_OUT, DAEMON_TIMING, LEGACY_OFF, ROOM_RETIRED, ROOM_STOPPED, RUNNER_LOG, StartSkipped, WATCHER_LOG, createSupervisor, daemonDir, daemonSupervises, readBinding,
   readDaemonRecord, rotateLog, runningDaemon, locksDir, disableBinding, authorizeBinding, bindingFence, migrateLegacyBinding, withProcessLog, BUN_NO_ENV_FILE, bridgeEnv, writeDaemonRecord, type DaemonRecord, type Handle, type Released, type RoomRef, type SupervisorDeps,
+  daemonRoomOf, recordedVersion, replacementWait, signalIfIdle, type Replacement,
 } from './agent-daemon';
 import { loginItemManager } from './startup';
 import { mayAgentSpeak } from '../src/collab';
 import { terminalSafe } from './terminal-text';
+import { describeWakeOn, parseWakeOn } from './wake-policy';
+import { MAX_WAKE_CONTEXT_BYTES, MAX_WAKE_CONTEXT_LINES, MIN_WAKE_CONTEXT_BYTES, WAKE_CONTEXT_FILE, WAKE_READS_FILE, WAKE_READ_COMMANDS,
+  contextBytes, contextDelimiter, contextLines, wakeContextText } from './wake-context';
+import { NEEDS_OWNER_CLEAR, WAKE_NEEDS_OWNER, clearNeedsOwnerCommand, needsOwnerDeps, needsOwnerStatus, openSignalOf, readNeedsOwnerSignal, wakeNeedsOwnerCommand } from './wake-needs-owner';
 import { running, tryLock } from './locks';
 import { RUNNER_EXIT, claimRunner, deviceKey, findRunners, parsePsTable, runnerShouldStop, readRegistry, type RunnerClaim } from './runner-guard';
 export { tryLock };
 import {
-  DEFAULT_MAX_WAIT_HOURS, DEFAULT_PICKUP_MINUTES, LIVE_LOCK, LIVE_TIMING, attachLive, beatLive, beginHeadless, endHeadless, headlessStarted, liveGate, liveHold, liveListen, liveReport, pinClaudeSession, recordedSessionFor,
+  DEFAULT_MAX_WAIT_HOURS, DEFAULT_PICKUP_MINUTES, LIVE_LOCK, LIVE_TIMING, attachLive, beatLive, beginHeadless, endHeadless, headlessStarted, liveGate, liveHold, liveListen, liveReport, markSessionGone, pinClaudeSession, recordedSessionFor,
   pickupLive, readLease, readWokenSeen, recentClaudeSessions, releaseLive, sessionHarness, sessionProblem, wokenRuns, writeWokenSeen, type AdmissionState, type LeaseIdentity, type LiveDeps, type LiveLease, type SessionHarness, type SliceResult,
 } from './agent-live';
+import { findSessionProcess, type SessionProcess } from './session-process';
 import { hermesBindingProblem, hermesBindingSnippet, hermesConfigPath, readMcpServerArgs, roomToolsetName } from './hermes-binding';
 import { issueLinkFrom } from '../src/browser/board';
+import { HOST_PIN, joinProof } from '../src/browser/join-proof';
+import { alteredLinkParameter, type SignedRoster } from '../src/browser/relay-crypto';
+import { rosterJoinedAt } from '../src/browser/history-roster';
 import { addRoom, cancelPairing, createRoom, defaultRoomService, initPerson, joinRoom, listedAgents, pairRooms, personAgent, personHome, personIdentityFile, personRooms, personStatus, roomSummary, roomTitles, unpairCheck, unpairPerson } from './person';
 import { MachineControl } from './control-socket';
-import { POLICY_FILE, REMOTE_HARNESSES, checkPolicy, defaultPolicy, machineRemoteDeps, readControllers, type readPolicy } from './remote-control';
+import { POLICY_FILE, REMOTE_HARNESSES, checkPolicy, defaultPolicy, machineRemoteDeps, readControllers, readRemoteSwitch, type readPolicy } from './remote-control';
 import { appRequest, localControlToken, readLocalApi, requestBrowserLink, startLocalApi } from './local-api';
-import { notifyLevel, setNotifyLevel } from './notifications';
+import { notifyLevel, notifyPrefs, notifySettings, pauseNotifications, setNotifyLevel } from './notifications';
+import { pauseUntil } from '../src/browser/notify-catalog';
 import type { AgentServices } from './local-agents';
 import { IDENTITY_MARKER, MODEL, createIdentity, nameProblem, dropAgentHomes, identityHome, identityRoomFolders, listIdentities, readApprovals, readIdentities, requestIdentity, startingSessions, type AgentDeps } from './agents';
 import { claudeSessionFolder, freshAgySession, freshClaudeSession, freshCodexThread, hermesIdFresh, harnessScanner, newestAgySession, plainText } from './detectors/harnesses';
 import { runAgyHookCli, writeAgyWakeHooks } from './agy-confinement';
+import { parseCliArgs } from './cli-args';
+
+export { parseCliArgs };
 import { detectHermes, runHermesCommand } from './detectors/hermes';
 import { localUi } from './local-ui';
 import { claimIssueTask, createIssue, issueDraft, issueRepository, openIssueOnce, releaseIssueTask, runGh, sameIssue } from './github-issues';
 
 export { parseConnectLink };
-import { AGENT_RUNTIME_FIELDS, agentRuntimeLabelError, cleanAgentRuntimeLabel, type AgentRuntimeProfile } from '../src/browser/protocol';
+import { AGENT_RUNTIME_FIELDS, agentRuntimeLabelError, cleanAgentRuntimeLabel, WAKE_FROM, type AgentRuntimeProfile, type WakeFrom } from '../src/browser/protocol';
 import { bridgeOutdated, bridgeUpdateCommand } from '../src/browser/versions';
 import { REACTION_EMOJI, isReactionEmoji } from '../src/browser/reactions';
 import { normalizeTopicTag } from '../src/browser/work-topics';
 import { buildAuditTrail, exportAuditCsv, exportAuditJsonl } from '../src/browser/audit-trail';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { sniff } from './attachments';
-import { BRIDGE_VERSION, BridgeTooOld, MIN_BUN_VERSION, binDir, bunTooOld, bunxCommand, checkBridgeVersion, compareVersions, installBridge, isVersion, runningBundle } from './agent-install';
+import { BRIDGE_VERSION, BridgeTooOld, MIN_BUN_VERSION, binDir, bunTooOld, bunXCommand, checkBridgeVersion, compareVersions, installBridge, isVersion, runningBundle } from './agent-install';
+import { CONFINEMENT_LINE, WAKE_CONFINE, WAKE_UNCONFINE, confine, confinedInvocation, describeConfinement, prepareWake, protectedRoot, unconfine, wakeRuntime, type ConfinementOs } from './wake-confinement';
 
 /** Structured CLI error carrying a machine-readable `code` and/or HTTP `status` for callers parsing stderr JSON. */
 export class CliError extends Error {
@@ -252,22 +267,6 @@ function reportWokenRuns(agent: BrowserAgent) {
   return { wokenRuns: woken };
 }
 
-export function parseCliArgs(argv: string[]) {
-  const [command = 'help', ...rest] = argv; const values: Record<string, string> = {}; const positional: string[] = []; const attach: string[] = []; const options: string[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    if (['--clear', '--all', '--withdraw', '--outcome', '--needs-human', '--from-start', '--peek', '--last', '--json', '--until-addressed', '--check', '--anyway', '--approvals', '--ping', '--relay-once', '--release', '--reap', '--include-deleted', '--include-archived', '--include-messages', '--include-proofs', '--force', '--create-only', '--no-vfs', '--vfs', '--no-canvas', '--harnesses', '--on', '--off', '--dry-run', '--group'].includes(rest[i])) values[rest[i]] = 'true';
-    else if (rest[i] === '--canvas' && !command.startsWith('canvas-')) values['--canvas'] = 'true';
-    else if (rest[i] === '--summary' && command === 'canvas-read') values['--summary'] = 'true';
-    else if (rest[i] === '--multi' && command === 'ask') values['--multi'] = 'true';
-    else if ((rest[i] === '--allow-reply' || rest[i] === '--no-wait' || rest[i] === '--wait') && command === 'ask-operator') values[rest[i]] = 'true';
-    else if (rest[i] === '--allow-tools') { if (rest[i + 1] === undefined) throw new Error('Give a tool rule for --allow-tools.'); options.push(rest[++i]); }
-    else if (rest[i] === '--attach') { if (rest[i + 1] === undefined) throw new Error('Give a file path for --attach.'); attach.push(rest[++i]); }
-    else if (rest[i] === '--option' && command === 'ask') { if (rest[i + 1] === undefined) throw new Error('Give a label for --option.'); options.push(rest[++i]); }
-    else if (rest[i].startsWith('--')) { if (rest[i + 1] === undefined) throw new Error(`Give a value for ${rest[i]}.`); values[rest[i]] = rest[++i]; }
-    else positional.push(rest[i]);
-  }
-  return { command, values, positional, attach, options };
-}
 
 /** Normalizes and validates a CLI `--topic` flag; `"none"` clears (`null`) when `allowNone` is true (`task-update`) and omits (`undefined`) otherwise. */
 export function parseTopicFlag(raw: string | undefined, allowNone = false): string | null | undefined {
@@ -833,14 +832,14 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   if (!HARNESSES.includes(harness)) throw new Error('Use --harness claude, codex, hermes, agy, dsh, or exec.');
   const preference = harness === 'dsh' ? { enabled: true } : harnessPreferences(personHome())[harness];
   if (!preference.enabled) throw new Error('Enable this integration in Agent apps before making a new binding.');
-  const codexDelivery = harness === 'codex' ? values['--codex-delivery'] ?? preference.codexDelivery ?? defaultCodexDelivery() : undefined;
-  if (values['--codex-delivery'] !== undefined && harness !== 'codex') throw new Error('--codex-delivery is for Codex.');
-  if (codexDelivery !== undefined && !['desktop', 'headless'].includes(codexDelivery)) throw new Error('Use --codex-delivery desktop or headless.');
+  for (const flag of ['--codex-delivery', CODEX_DESKTOP_FLAG]) if (values[flag] !== undefined && harness !== 'codex') throw new Error(`${flag} is for Codex.`);
+  // Headless unless the operator chose desktop delivery, which is not sandboxed, for this binding by name (codex-delivery.ts).
+  const delivery = harness === 'codex' ? codexDeliveryChoice(values, preference) : undefined, codexDelivery = delivery?.delivery;
   const desktop = codexDelivery === 'desktop';
-  if (desktop && process.platform === 'win32') throw new Error('Codex desktop delivery is not yet supported on Windows. Pass --codex-delivery headless (or switch Codex delivery to headless in Agent apps).');
   const command = values['--command'], model = values['--model'], program = values['--harness-bin'], profile = values['--profile'], last = values['--last'] !== undefined;
   if (profile !== undefined && harness !== 'dsh') throw new Error('--profile is for --harness dsh.');
   if (profile !== undefined && !DSH_PROFILE_NAME.test(profile)) throw new Error('Use --profile with a DeepSeek Harness profile name (letters, digits, ., _, -; up to 64 characters).');
+  if (values[DSH_RISK_FLAG] !== undefined && harness !== 'dsh') throw new Error(`${DSH_RISK_FLAG} is for --harness dsh.`);
   // Codex, Hermes and Antigravity resume the session connect --session recorded for that harness when watch names none
   // (Codex/Antigravity: and no --cwd, which is for --last). Claude Code's default is worked out below, with the busy-folder check.
   const recordedDefault = values['--session'] === undefined && !last && (harness === 'hermes' || ((harness === 'codex' || harness === 'agy') && values['--cwd'] === undefined))
@@ -873,6 +872,16 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   // Credential-like variables of the watcher's environment that a wake may have; the rest are withheld (wakeEnv).
   const passEnv = values['--pass-env'] === undefined ? [] : [...new Set(values['--pass-env'].split(',').map(name => name.trim()).filter(Boolean))];
   if (values['--pass-env'] !== undefined && (!passEnv.length || passEnv.some(name => !ENV_NAME.test(name)))) throw new Error('Use --pass-env with the names of environment variables, separated by commas, e.g. --pass-env GH_TOKEN.');
+  // Which work wakes the harness; without it (or with `all`), everything that addresses the agent, as always.
+  const wakeOn = values['--wake-on'] === undefined ? undefined : parseWakeOn(values['--wake-on']);
+  // The wake context file (wake-context.ts): how many messages before the trigger (0 turns it off) and its size cap.
+  const contextFlag = (key: string, min: number, max: number) => {
+    if (values[key] === undefined) return undefined;
+    const n = Number(values[key]);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Use ${key} between ${min} and ${max}.`);
+    return n;
+  };
+  const wakeContextLines = contextFlag('--wake-context-lines', 0, MAX_WAKE_CONTEXT_LINES), wakeContextBytes = contextFlag('--wake-context-bytes', MIN_WAKE_CONTEXT_BYTES, MAX_WAKE_CONTEXT_BYTES);
   if (program !== undefined && (harness === 'exec' || !existsSync(resolve(program)))) throw new Error(harness === 'exec' ? '--harness-bin is for claude, codex, hermes, agy, and dsh; exec runs your --command.' : `--harness-bin ${program} doesn't exist.`);
   if (harness === 'dsh' && model !== undefined) throw new Error('--model is not supported for --harness dsh: DeepSeek Harness takes its model from the chosen --profile (or ~/.dsh/settings.yaml).');
   if (model !== undefined && !MODEL.test(model)) throw new Error('Use --model with a model id, e.g. --model sonnet.');
@@ -912,7 +921,10 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
     const problem = hermesToolsProblem(listing, HERMES_EXPECTED_TOOLS, serverName);
     if (problem) throw new Error(`${problem}. Register it first: \`hermes mcp add ${serverName} ...\` pointing at \`meshrooms mcp --room ${values['--room']}\`, and pass --agent-home ${agentHome}.`);
   }
-  const warnings: string[] = [];
+  // DeepSeek Harness can't deny a read, so its wakes can read the agent's key and the operator's credentials: bound only
+  // when the operator says, by name, that they accept that (after the other checks, so a mistyped option is named first).
+  if (harness === 'dsh' && values[DSH_RISK_FLAG] === undefined) throw new Error(`${DSH_READ_RISK} To bind it anyway, run the same command with ${DSH_RISK_FLAG}.`);
+  const warnings: string[] = delivery?.note ? [delivery.note] : [];
   let pinned: string | undefined = session;
   // A bare --continue resumes whichever Claude Code session in the folder ran last. The session connect recorded is
   // used instead; without one, a folder with several recent sessions is refused rather than guessed at.
@@ -963,16 +975,19 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   const config: WatchConfig = { roomId: agent.roomId, harness, generation: randomUUID(),
     // Codex and Antigravity resume by id from the room's wake folder; DSH runs from the room folder so workspace-write fences writes there.
     cwd: desktop ? thread?.cwd ?? cwd : harness === 'codex' || harness === 'agy' ? wakeDir({ roomDir }) : harness === 'dsh' ? roomDir : cwd,
-    ...(codexDelivery ? { codexDelivery: codexDelivery as 'desktop' | 'headless' } : {}),
-    ...(pinned ? { session: pinned } : {}), ...(harnessProgram ? { program: harnessProgram } : {}), ...(dshProfile ? { profile: dshProfile } : {}), ...(command !== undefined ? { command } : {}), ...(model ? { model } : {}),
+    ...(codexDelivery ? { codexDelivery } : {}), ...(delivery?.unsandboxedDesktop ? { unsandboxedDesktop: true as const } : {}),
+    ...(pinned ? { session: pinned } : {}), ...(harnessProgram ? { program: harnessProgram } : {}), ...(dshProfile ? { profile: dshProfile, unconfinedReads: true as const } : {}), ...(command !== undefined ? { command } : {}), ...(model ? { model } : {}),
     maxWakesPerHour: count('--max-wakes-per-hour', DEFAULT_MAX_WAKES_PER_HOUR, 120), maxAgentWakesPerHour: count('--max-agent-wakes-per-hour', DEFAULT_MAX_AGENT_WAKES_PER_HOUR, 240),
     // `hermes` only: a wake is bounded by turns and by wall-clock, so a confused run cannot spin.
     // The toolset is PER ROOM: one shared name cannot tell two rooms apart, so with two watchers on a
     // machine a wake could be confined to the wrong room's server. See hermes-binding.ts.
     ...(harness === 'hermes' ? { maxTurns: count('--max-turns', DEFAULT_HERMES_MAX_TURNS, 200), runBudgetSeconds: count('--run-budget', DEFAULT_HERMES_RUN_BUDGET_SECONDS, 3600), toolset: roomToolsetName(agent.roomId) } : {}),
     runTimeoutMinutes: count('--run-timeout-minutes', DEFAULT_RUN_TIMEOUT_MINUTES, 240),
-    ...(claudeSettings.length ? { claudeSettings: claudeSettings as ClaudeSettingSource[] } : {}), ...(passEnv.length ? { passEnv } : {}),
+    ...(claudeSettings.length ? { claudeSettings: claudeSettings as ClaudeSettingSource[] } : {}), ...(passEnv.length ? { passEnv } : {}), ...(wakeOn ? { wakeOn } : {}),
+    ...(wakeContextLines !== undefined ? { wakeContextLines } : {}), ...(wakeContextBytes !== undefined ? { wakeContextBytes } : {}),
     ...bindingVfsFields,
+    // Opt-in: a wake may raise the needs-owner signal (wake-needs-owner.ts) only when the operator binds with this.
+    ...(values['--needs-owner'] !== undefined ? { needsOwner: true as const } : {}),
     allowTools, launcher: launcherPath(target.script), agentHome, binDir: binDir(), roomDir };
   // THE BINDING CHECK AT START, so a misconfigured room fails in the operator's terminal instead of on
   // the first wake. Same check as the per-wake one in the run callback; here it just fails earlier and
@@ -1005,6 +1020,13 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   }
   // Codex's sandbox can only make existing folders writable.
   for (const sub of WAKE_WRITABLE) mkdirSync(join(roomDir, sub), { recursive: true, mode: 0o700 });
+  // On Windows the operating system keeps every spawned wake out of the bridge's folders, whatever path spelling a tool
+  // call uses (wake-confinement.ts). Where that can't be set up, or the harness can't work under it, the binding says
+  // so and keeps the harness's own rules and the read rules alone. Desktop delivery spawns no wake.
+  if (osConfined(config)) {
+    config.confinement = confine(confinementInput(config), await confinementOs(), { selfChecked });
+    if (config.confinement.kind === 'rules') warnings.push(`Wakes of this binding have best-effort read rules only, not the operating system's confinement: ${config.confinement.reason}.`);
+  }
   // Every agent folder a watcher runs for is recorded, so other agents' wakes can be kept out of it, and so the daemon
   // looks after it. A failed write only narrows that; it must never leave the previous watcher stopped and no new one started.
   try { recordAgentHome(agentHome); } catch (error) { warnings.push(`Couldn't record this agent folder for other agents' wakes to avoid: ${error instanceof Error ? error.message : String(error)}`); }
@@ -1043,6 +1065,8 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
     if (swap === 'busy') throw new Error("Another process is starting or stopping this room's watcher; run watch again in a moment.");
     pid = swap;
   }
+  if (dshProfile) console.error(`meshrooms: warning: ${DSH_READ_RISK}`);
+  if (desktop) console.error(`meshrooms: warning: ${CODEX_DESKTOP_RISK}`);
   const roomHarness = boundHarnessLabel(harness, codexDelivery);
   const harnessReport = roomHarness ? await reportBoundHarness(agent, roomHarness) : undefined;
   const claude = invocation.args, list = (flag: string) => { const at = claude.indexOf(flag); const rest = claude.slice(at + 1); const end = rest.findIndex(a => a.startsWith('--')); return at < 0 ? [] : end < 0 ? rest : rest.slice(0, end); };
@@ -1053,19 +1077,21 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
     previously: !before ? 'unbound' : before.enabled ? 'on' : `off${before.offReason ? ` (${before.offReason})` : ''}`,
     ...(changed && Object.keys(changed).length ? { changed } : {}),
     ...(changed?.session ? { rebound: `session ${changed.session.from ?? '(most recent)'} -> ${changed.session.to ?? '(most recent)'}` } : {}),
-    harness, ...(harnessReport === 'reported' || harnessReport === 'queued' ? { roomHarness, roomHarnessState: harnessReport } : {}), ...(dshProfile ? { profile: dshProfile } : {}), workingFolder: config.cwd,
+    harness, ...(harnessReport === 'reported' || harnessReport === 'queued' ? { roomHarness, roomHarnessState: harnessReport } : {}), ...(dshProfile ? { profile: dshProfile, risk: DSH_READ_RISK } : {}), workingFolder: config.cwd,
     session: pinned ?? (harness === 'exec' ? 'as your command says' : harness === 'dsh' ? 'fresh session per wake' : `the most recent in ${cwd}`), ...(sessionFrom ? { sessionFrom } : {}),
-    maxWakesPerHour: config.maxWakesPerHour, maxAgentWakesPerHour: config.maxAgentWakesPerHour,
+    maxWakesPerHour: config.maxWakesPerHour, maxAgentWakesPerHour: config.maxAgentWakesPerHour, wakeOn: describeWakeOn(config.wakeOn),
+    needsOwner: config.needsOwner ? 'on: a wake may hand you work only you can do (wake-needs-owner); you get a private request' : 'off',
     ...(thread ? { thread: { client: thread.originator ?? null, codexVersion: thread.cliVersion ?? null, folder: thread.cwd ?? null } } : {}),
-    ...(harness === 'codex' ? { delivery: codexDelivery, note: desktop ? 'Room events arrive in this existing desktop chat during work. Its model, tools and approval settings stay in charge.' : 'This binding uses a separate CLI wake; it waits while another writer owns the chat.' } : {}),
+    ...(harness === 'codex' ? { delivery: codexDelivery, ...(desktop ? { risk: CODEX_DESKTOP_RISK } : {}), note: desktop ? 'Room events arrive in this existing desktop chat during work. Its model, tools and approval settings stay in charge.' : 'This binding uses a separate CLI wake; it waits while another writer owns the chat.' } : {}),
     ...(warnings.length ? { warnings } : {}),
+    ...(osConfined(config) ? { confinement: describeConfinement(config.confinement) } : {}),
     permissions: harness === 'claude' ? { permissionMode: 'dontAsk', allowedTools: list('--allowedTools'), disallowedTools: list('--disallowedTools'), mcpServers: claude.includes('--strict-mcp-config') ? 'none' : 'yours',
         yourSettings: config.claudeSettings?.length ? config.claudeSettings : 'none', passEnv: config.passEnv ?? [] }
-      : desktop ? { note: 'The existing desktop chat keeps its own permissions and approval flow. Room messages arrive as external tool data.' }
+      : desktop ? { sandboxed: false, note: 'The existing desktop chat keeps its own permissions and approval flow. Room messages arrive as external tool data.' }
       : harness === 'codex' ? { profile: CODEX_PROFILE, builtOn: wakeContext(config).codexExtends, approvals: 'never', network: false, webSearch: 'disabled', mcpServers: 'off', disabled: CODEX_DISABLED,
         writable: WAKE_WRITABLE.map(sub => join(roomDir, sub)), unreadable: wakeContext(config).denyRead.map(d => d.path) }
       : harness === 'agy' ? { permissionMode: 'request-review', preToolHook: join(wakeDir(config), '.agents', 'hooks.json'), allowedTools: ['run_command (bridge wake subcommands for this room only)', 'view_file (room wake folder only)'], slashCommands: 'disabled', passEnv: config.passEnv ?? [] }
-      : harness === 'dsh' ? { profile: dshProfile, workspace: roomDir, writes: 'fenced to the room folder by the profile sandbox (workspace-write)', reads: 'unrestricted in v1 (room identity.json and operator files remain readable)', approvals: 'per profile (headless fails closed on ask; use approval policy never in a dedicated wake profile)', passEnv: config.passEnv ?? [] }
+      : harness === 'dsh' ? { profile: dshProfile, workspace: roomDir, writes: 'fenced to the room folder by the profile sandbox (workspace-write)', reads: `unrestricted, accepted with ${DSH_RISK_FLAG} (the room's identity.json and the operator's files are readable)`, approvals: 'per profile (headless fails closed on ask; use approval policy never in a dedicated wake profile)', passEnv: config.passEnv ?? [] }
       : { note: 'exec runs your command as it is: its permissions are its own. The bridge still limits what it can do during a wake.' },
     log: join(agent.dir, WATCH_LOG),
     next: [`Check on it: ${bridgeCli(target)} watch-status --room ${agent.roomId}`, `Stop it: ${bridgeCli(target)} watch-stop --room ${agent.roomId}`] };
@@ -1200,8 +1226,9 @@ export async function bootstrapSession(agent: BrowserAgent, input: { harness: 'c
   const inherited = wakeEnv(process.env, input.harness).env, pathKey = Object.keys(inherited).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
   const env = { ...inherited, [pathKey]: wakePath(config.program, inherited[pathKey]), MESHROOMS_AGENT_HOME: agentHome, MESHROOMS_WAKE_ROOM: agent.roomId, MESHROOMS_WAKE_DIR: wake,
     MESHROOMS_ROOM: agent.roomId, MESHROOMS_PROMPT_FILE: promptFile, MESHROOMS_VFS: vfsEnabled ? '1' : '0' };
+  const run = confinedRun(config, { ...invocation, args: newSessionArgs(input.harness, invocation.args, hermesName) }, osConfined(config) ? await confinementOs() : undefined);
   const started = Date.now();
-  const result = await runProgram({ ...invocation, args: newSessionArgs(input.harness, invocation.args, hermesName) }, { cwd: wake, env, timeoutMs, output: join(roomDir, 'bootstrap') });
+  const result = await runProgram(run, { cwd: wake, env, timeoutMs, output: join(roomDir, 'bootstrap') });
   const read = readHarnessOutput(input.harness, result.stdout, result.stderr, result.exitCode, config.toolset, undefined, vfsEnabled);
   const failed = () => new Error(`The new ${input.harness} session did not start: ${read.error ? terminalSafe(read.error) : result.timedOut ? 'it ran past its time' : result.error ?? `it exited with ${result.exitCode}`}.`);
   // The id bound is one this run made, never one it merely printed: a model can print any id, an older session's too.
@@ -1479,7 +1506,8 @@ function parentPid(raw: string | undefined) {
   if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Use --parent with the pid of the process the runner should not outlive.');
   return pid;
 }
-export type RunnerDeps = { check: (origin: string, purpose: string) => Promise<unknown>; bridge: (agent: BrowserAgent, extra: { shouldStop: () => { reason: string; code: 4 | 6 | 8 } | undefined; vfsEnabled?: boolean }) => Promise<unknown>;
+export type RunnerDeps = { check: (origin: string, purpose: string) => Promise<unknown>;
+  bridge: (agent: BrowserAgent, extra: { shouldStop: () => { reason: string; code: 4 | 6 | 8 } | undefined; sessionGone?: () => number | undefined; vfsEnabled?: boolean }) => Promise<unknown>;
   claim?: (agent: BrowserAgent) => Promise<RunnerClaim> | RunnerClaim; exit: (code: number) => void; log: (line: string) => void; parentAlive?: (pid: number) => boolean };
 /**
  * The runner's lock on its folder and device (see runner-guard): refused while another live runner holds either, taken over
@@ -1510,9 +1538,13 @@ export async function runRunner(agent: BrowserAgent, deps: RunnerDeps = defaultR
   // Once, however the runner ends. Before an exit, which ends the process, so a `finally` after it would never run.
   let freed = false;
   const free = () => { if (!freed && claim?.ok) { freed = true; claim.release(); } };
+  // An agent's runner also watches the session a live listen handed work to (a person's device has no such session).
+  // It asks from its one-second tick, so it never waits long for the lease's lock: a busy lock is asked again next time.
+  const live = agent.person || !agent.dir ? undefined : { ...liveDeps(agent.dir, agent), lock: <T>(work: () => T) => withLiveLock(agent.dir, work, 250) };
   try {
     await deps.bridge(agent, {
       shouldStop: () => claim?.ok ? runnerShouldStop(claim, options.parent, alive) : undefined,
+      ...(live ? { sessionGone: () => markSessionGone(agent.dir, live) } : {}),
       ...(options.vfsEnabled !== undefined ? { vfsEnabled: options.vfsEnabled } : {}),
     });
   } catch (error) {
@@ -1588,19 +1620,106 @@ export function answeredItems(agent: BrowserAgent, items: WorkItem[], since: num
  * ignores the skip list, lands on the message's existing id instead of becoming a second message; and the offered items
  * already answered, to skip.
  */
-export function wakePrompt(config: Pick<WatchConfig, 'roomId' | 'launcher' | 'harness' | 'roomDir' | 'vfsEnabled' | 'noVfs' | 'noVfsExplicit'>, memberId: string, key: Uint8Array, offer?: { items: WorkItem[]; answered: string[] }, delimiter = heredocMarker(), vfsEnabled = config.vfsEnabled !== undefined ? config.vfsEnabled : (bindingExplicitlyDisablesVfs(config) ? false : DEFAULT_VFS_ENABLED)) {
+export function wakePrompt(config: Pick<WatchConfig, 'roomId' | 'launcher' | 'harness' | 'roomDir' | 'vfsEnabled' | 'noVfs' | 'noVfsExplicit'> & Partial<Pick<WatchConfig, 'needsOwner'>>, memberId: string, key: Uint8Array, offer?: { items: WorkItem[]; answered: string[] }, delimiter = heredocMarker(), vfsEnabled = config.vfsEnabled !== undefined ? config.vfsEnabled : (bindingExplicitlyDisablesVfs(config) ? false : DEFAULT_VFS_ENABLED), contextFile?: string) {
   const answered = new Set(offer?.answered ?? []);
   const replies = (offer?.items ?? []).filter(item => item.kind === 'message')
     .map(item => ({ message: item.id, requestId: replyRequestId(key, config.roomId, memberId, item.id) }));
   return watchPrompt({ roomId: config.roomId, launcher: config.launcher, harness: config.harness, requestIds: requestIds(), wakeDir: wakeDir(config), delimiter,
-    replies, answered: [...answered], vfsEnabled });
+    replies, answered: [...answered], vfsEnabled, ...(contextFile ? { contextFile } : {}), ...(config.needsOwner ? { needsOwner: true } : {}) });
 }
+/**
+ * Harnesses that resume a session across wakes: what the agent's last listen returned is in that session, so the wake
+ * context doesn't go back past it. The others start fresh each wake (dsh, exec as far as the watcher knows).
+ */
+const RESUMES_SESSION = new Set(['claude', 'codex', 'agy']);
+/**
+ * When this agent was admitted to the room, as the wake context's boundary: with a verified roster kept, the join time
+ * (history-sync.ts, rosterJoinedAt) of the member the newest such roster lists this device under, or undefined when that
+ * roster does not list this device or records no join time for its member (no earlier context then). The room service's
+ * member and `joinedAt` (members.json) are used only in a room where this agent holds no verified roster, the same
+ * choice history replication makes when it serves a member (history-sync.ts, servePolicy), so the room service can
+ * neither name an earlier member as this agent's nor move the boundary earlier for an agent that holds one.
+ *
+ * The member's time, not its device's: the room's history follows the member. History replication serves a device by
+ * its member's join time, and "Replace agent" keeps the member's id and join time for the device that takes the place
+ * (lobby.ts, handOff; the roster keeps the member's time across a same-step replacement), so a replacement is given
+ * what its predecessor was.
+ */
+export function wakeContextAdmission(agent: Pick<BrowserAgent, 'members' | 'rosterHistory' | 'deviceId'>): number | undefined {
+  let roster: SignedRoster | undefined;
+  // Read strictly: kept rosters that cannot be read give no earlier context, never the room service's join time.
+  try { roster = agent.rosterHistory({ strict: true }).at(-1); } catch { return undefined; }
+  let joinedAt: number | undefined;
+  if (roster) {
+    const self = agent.deviceId();
+    const entry = self ? roster.body.devices.find(d => d.id === self) : undefined;
+    if (!entry) return undefined;
+    joinedAt = rosterJoinedAt(roster, entry.memberId);
+  } else {
+    const { memberId, members } = agent.members();
+    if (!memberId) return undefined;
+    joinedAt = members.find(m => m.id === memberId)?.joinedAt;
+  }
+  return typeof joinedAt === 'number' && Number.isFinite(joinedAt) && joinedAt > 0 ? joinedAt : undefined;
+}
+/**
+ * Writes the wake context (wake-context.ts) for this offer into the wake folder and returns its path, or undefined when
+ * there is none: turned off (lines 0), a Hermes wake (no file tools to read it with), nothing found, or it couldn't be built.
+ * A file an earlier wake left is removed first, so a wake without one never reads another wake's.
+ */
+export function writeWakeContext(agent: BrowserAgent, config: Pick<WatchConfig, 'roomId' | 'harness' | 'roomDir' | 'wakeContextLines' | 'wakeContextBytes'>,
+  offer: { items: WorkItem[] } | undefined, log?: (line: string) => void) {
+  const file = join(wakeDir(config), WAKE_CONTEXT_FILE);
+  try { unlinkSync(file); } catch { /* None there. */ }
+  const lines = contextLines(config);
+  if (lines <= 0 || config.harness === 'hermes' || !offer?.items.length) return undefined;
+  try {
+    const view = agent.view(), ids = (kind: WorkItem['kind']) => offer.items.filter(i => i.kind === kind).map(i => i.id);
+    const wanted = new Set(ids('decision')), curation = agent.topicCurationState();
+    const admittedAt = wakeContextAdmission(agent);
+    const text = wakeContextText({ roomId: config.roomId, messages: view.messages, participants: view.participants, tasks: view.tasks,
+      trigger: { messages: ids('message'), tasks: ids('task'), decisions: [...wanted] },
+      decisions: agent.decisions().filter(d => wanted.has(d.id)).map(d => describeDecision(agent, d, curation)),
+      ...(RESUMES_SESSION.has(config.harness) && agent.listenCursor()?.after ? { since: agent.listenCursor()!.after } : {}),
+      ...(admittedAt !== undefined ? { admittedAt } : {}),
+      lines, bytes: contextBytes(config), delimiter: contextDelimiter() });
+    if (!text) return undefined;
+    writeFresh(file, text);
+    return file;
+  } catch (err) {
+    log?.(`no wake context this time: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+/** The room reads a wake made through the bridge (WAKE_READS_FILE in its wake folder), counted by command, for the run log. */
+/** The wake writes that file, so the watcher reads only a plain file there, at most this much, and counts only known commands. */
+const WAKE_READS_MAX_BYTES = 1_000_000;
+export function wakeReads(wake: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const file = join(wake, WAKE_READS_FILE);
+  let raw = '';
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > WAKE_READS_MAX_BYTES) return counts;
+    raw = readFileSync(file, 'utf8');
+  } catch { return counts; }
+  for (const line of raw.split('\n')) {
+    try {
+      const { command, fromStart } = JSON.parse(line);
+      if (typeof command === 'string' && (WAKE_READ_COMMANDS as readonly string[]).includes(command)) { const key = fromStart === true ? `${command} --from-start` : command; counts[key] = (counts[key] ?? 0) + 1; }
+    } catch { /* A torn line. */ }
+  }
+  return counts;
+}
+/** The wake policy of the room's binding while wakes are on (the watcher's own), else none: what `listen --peek` applies. */
+const boundWakeOn = (agent: Pick<BrowserAgent, 'dir'>) => { const binding = readBinding(agent.dir); return binding?.enabled ? binding.config.wakeOn : undefined; };
 /** `watch-run`: the watcher process itself. */
 async function runWatch(agent: BrowserAgent) {
   // The same reading of the binding as the daemon's: on, and exactly what `watch` authorised, or this watcher doesn't run.
   const binding = readBinding(agent.dir);
   if (!binding?.enabled) throw new Error(`Wakes are off for this room${binding?.offReason ? ` (${binding.offReason})` : ''}; run watch to turn them on.`);
-  const roomId = agent.roomId, config: WatchConfig = binding.config;
+  // A Codex binding that names desktop delivery its operator never chose runs headless (codex-delivery.ts).
+  const roomId = agent.roomId, config: WatchConfig = deliveredConfig(binding.config);
   // Checked again before every wake: once the binding is off or not the one this watcher runs, it stops and wakes nothing.
   const fence = bindingFence(agent.dir, binding.stamp);
 
@@ -1609,8 +1728,11 @@ async function runWatch(agent: BrowserAgent) {
   const log = watchLogger(join(agent.dir, WATCH_LOG)), promptFile = join(agent.dir, WATCH_PROMPT), wake = wakeDir(config);
   for (const sub of WAKE_WRITABLE) mkdirSync(join(agent.dir, sub), { recursive: true, mode: 0o700 });
   writeWatchState(agent.dir, { ...readWatchState(agent.dir), pid: process.pid, version: BRIDGE_VERSION, startedAt: Date.now(), stoppedAt: undefined });
-  log(`watcher ${BRIDGE_VERSION} started (pid ${process.pid}): harness ${config.harness} in ${config.cwd}, at most ${config.maxWakesPerHour} wakes per hour here and ${config.maxAgentWakesPerHour} in all rooms`);
-  let ready = false, waitingLogged = false, envLogged = false;
+  if (config !== binding.config) log(`notice: ${CODEX_DESKTOP_FALLBACK}`);
+  log(`watcher ${BRIDGE_VERSION} started (pid ${process.pid}): harness ${config.harness} in ${config.cwd}, at most ${config.maxWakesPerHour} wakes per hour here and ${config.maxAgentWakesPerHour} in all rooms, waking on ${describeWakeOn(config.wakeOn)}`);
+  let ready = false, waitingLogged = false, envLogged = false, rulesNoted = false;
+  // Windows: the calls the drift check and the confined start need (none on other systems).
+  const windowsWake = osConfined(config), confinement = windowsWake ? await confinementOs() : undefined;
   const checkRunner = watcherRunnerCheck(agent, log);
   if (config.harness === 'codex' && config.codexDelivery === 'desktop') {
     const ledger = sessionLedger(locksDir(), sessionKey(config), roomId, { alive: running, holdMs: 60_000, ownedMs: 5_000, freshMs: 30_000, generation: config.generation });
@@ -1669,7 +1791,8 @@ async function runWatch(agent: BrowserAgent) {
       if (start === 'waiting' && !waitingLogged) { log('waiting to be admitted and to receive the room\'s history before watching'); waitingLogged = true; }
       return ready = start !== 'waiting';
     },
-    peek: () => peekWork(agent),
+    // Narrowed by the binding's wake policy: what it leaves out wakes nothing and stays for the agent's next listen.
+    peek: () => peekWork(agent, config.wakeOn),
     cursor: () => JSON.stringify(agent.listenCursor() ?? null),
     restoreCursor: saved => { const cursor = JSON.parse(saved); if (cursor) agent.saveListenCursor(cursor); },
     ownActions: () => ownActions(agent),
@@ -1704,18 +1827,32 @@ async function runWatch(agent: BrowserAgent) {
         ? { ...config, vfsEnabled: true, noVfs: undefined, noVfsExplicit: undefined }
         : { ...config, vfsEnabled: false, noVfs: true, noVfsExplicit: true };
       if (config.harness === 'agy') writeAgyWakeHooks(wake, { launcher: config.launcher, roomId, delimiter, vfsEnabled });
-      const prompt = wakePrompt(runConfig, agent.members().memberId ?? '', key, offer, delimiter, vfsEnabled);
+      const contextFile = writeWakeContext(agent, runConfig, offer, log);
+      const prompt = wakePrompt(runConfig, agent.members().memberId ?? '', key, offer, delimiter, vfsEnabled, contextFile);
       writeFresh(promptFile, prompt);
       // The run is recorded with its mark and start time, so a process that later gets its pid is never taken for it.
       const onStart = (pid: number) => started(pid, { fingerprint, started: processInfo(pid)?.started });
       const context = wakeContext(runConfig, reason => { if (!envLogged) { log(reason); envLogged = true; } });
-      const invocation = harnessInvocation(runConfig, prompt, promptFile, undefined, context);
+      let invocation = harnessInvocation(runConfig, prompt, promptFile, undefined, context);
+      if (windowsWake) {
+        // Checked before every wake, with the wake's own token: if it could read the agent's key or anything else in
+        // the protected folders now, it does not run, and the binding pauses until the operator binds again.
+        const gate = prepareWake(config.confinement, confinementInput(config), invocation,
+          { os: confinement, launcher: config.launcher, note: text => { if (!rulesNoted) { log(text); rulesNoted = true; } } });
+        if ('drift' in gate) { log(`the wake did not run: its Windows confinement no longer holds (${gate.drift}). Bind again to apply it again.`); return { exitCode: null, error: gate.drift, confinementDrift: gate.drift }; }
+        invocation = gate.invocation;
+      }
       const wakeRunEnv = { ...env, MESHROOMS_VFS: vfsEnabled ? '1' : '0' };
       const result = await runProgram(invocation, { cwd: invocation.cwd ?? config.cwd, env: wakeRunEnv, timeoutMs: runTimeoutMs, output: join(agent.dir, WATCH_RUN), onStart });
       // The log keeps the tail (what a person reads); the confinement check is handed the WHOLE stdout
       // — `result.tools` — because a long run would otherwise push an early tool_use out of the tail.
       const read = readHarnessOutput(config.harness, result.stdout, result.stderr, result.exitCode, config.toolset ?? HERMES_TOOLSET, result.tools, vfsEnabled);
       if (read.summary) log(`harness said: ${read.summary}`);
+      // How much the wake read the room through the bridge, so a wake context's saving shows in the log (#352).
+      { const reads = wakeReads(wake); log(`room reads this wake${contextFile ? ' (with wake context)' : ''}: ${Object.entries(reads).map(([c, n]) => `${c} ${n}`).join(', ') || 'none'}`); }
+      // A needs-owner signal the wake left in its folder, checked again here as untrusted input (wake-needs-owner.ts).
+      const owner = readNeedsOwnerSignal(wake);
+      if (owner.problem) log(`not raised: ${owner.problem}`);
       if (result.exitCode !== 0 || read.error || result.error) log(`harness output (end):\n${`${result.stderr}\n${result.stdout}`.trim().slice(-2_000)}`);
       // After a wake that FAILED, re-run the tools-present connect ONCE. The failure a start-time check
       // cannot foresee is the server breaking later: unregistered, moved, or erroring on connect.
@@ -1737,7 +1874,7 @@ async function runWatch(agent: BrowserAgent) {
           log(`after a failed wake, the '${serverName}' server could not be tested: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      return { exitCode: result.exitCode, timedOut: result.timedOut, ...read, ...(result.error ? { error: result.error } : {}) };
+      return { exitCode: result.exitCode, timedOut: result.timedOut, ...read, ...(result.error ? { error: result.error } : {}), ...(owner.signal ? { needsOwner: owner.signal } : {}) };
     },
     // While it runs, the watcher owns the runner: it starts one that stopped and replaces one that stopped answering or
     // is stuck (the same test listen uses), and leaves a closed room alone. A wake's listen never restarts it.
@@ -1753,6 +1890,7 @@ async function runWatch(agent: BrowserAgent) {
     fenced: () => fence(),
     ownMessages: () => { const me = agent.members().memberId; return me ? agent.messages().filter(m => m.packet.body.memberId === me).map(({ packet: { body } }) => ({ id: body.id, ...(body.replyTo ? { replyTo: body.replyTo } : {}) })) : []; },
     readState: () => readWatchState(agent.dir), writeState: state => writeWatchState(agent.dir, state),
+    needsOwner: needsOwnerDeps(agent, config.agentHome),
     stopped: () => !current(),
     // The agent's own session listening live (listen --until-addressed) owns the mailbox: no headless wake beside it.
     live: {
@@ -1781,7 +1919,7 @@ function handleOf(child: ChildProcess): Handle {
  * repairRunner never defers (daemonRuns: false).
  */
 function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['heartbeat'], pause: PauseGrace = createPauseGrace()): SupervisorDeps {
-  let target: RunnerTarget | undefined;
+  let target: RunnerTarget | undefined, launcherFailedUntil = 0;
   const which = () => target ??= runnerTarget();
   const agents = new Map<string, { stamp: string; agent: BrowserAgent }>();
   const stampOf = (dir: string) => { try { const s = statSync(join(dir, 'room.json')); return `${s.mtimeMs}:${s.size}`; } catch { return ''; } };
@@ -1820,11 +1958,24 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
       return { stamp, stopped: existsSync(join(room.dir, ROOM_STOPPED)), ...still, ...(closed ? { closed } : {}), ...(removedSince !== undefined ? { removedSince } : {}),
         ...(trouble ? { trouble } : {}), ...(binding ? { binding } : {}) };
     },
-    repairRunner: (room, broken, onStart) => {
+    repairRunner: (room, broken, onStart, replaceOutdated) => {
       const agent = agentOf(room);
+      // The runner the supervisor let be replaced for its version, as the last look (under the runner lock) found it.
+      let forVersion: number | undefined;
       return repairRunner({ ...runnerRepairs(agent, { purpose: 'daemon', inWake: false, watcherRuns: () => false, daemonRuns: () => false, broken, target: which(),
         log: line => log(`room ${room.roomId}: ${line}`), beforeStart: () => stillWanted(agent), onChild: child => onStart(handleOf(child)) }),
-        runner: () => lookRunner(agent, which(), 0, pause.pausedBetween) });
+        runner: () => {
+          // A runner on another version is replaced only when the supervisor says so (older, idle, not tried yet).
+          const found = lookRunner(agent, which(), 0, pause.pausedBetween);
+          forVersion = undefined;
+          if (!found?.outdated || !replaceOutdated) return found;
+          if (replaceOutdated(found.pid)) { forVersion = found.pid; return found; }
+          const { outdated: _, ...kept } = found;
+          return kept;
+        },
+        // Its stop checks once more, right at the signal and under the live lease lock, that nothing uses it now.
+        stop: pid => stopRunner(agent.roomId, pid, forVersion !== pid ? stopDeps(room.dir)
+          : { ...stopDeps(room.dir), kill: (target, stillSame) => signalIfIdle(room.dir, 'runner', liveDeps(room.dir, agent), () => killTree(target, 5_000, killDeps, stillSame)) }, runVerb(room)) });
     },
     stopRunner: async room => {
       const outcome = await withRunnerLock(room.dir, async () => {
@@ -1855,7 +2006,19 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
       });
       return result === 'busy' ? undefined : result;
     },
-    stopWatcher: async (room, pid, handle) => {
+    stopWatcher: async (room, pid, handle, forVersion) => {
+      if (forVersion) {
+        // A replacement for the launcher's version: under the watch lock, the watcher it means (the one it holds, or the
+        // one its command line still proves), signalled only if no wake began meanwhile (signalIfIdle).
+        const live = liveDeps(room.dir, agentOf(room));
+        await withWatchLock(room.dir, async () => {
+          if (handle ? handle.exit : watcherAlive(room) !== pid) return;
+          signalIfIdle(room.dir, 'watcher', live, () => { try { process.kill(pid); } catch { /* Gone meanwhile. */ } });
+          for (let i = 0; i < 100 && !handle?.exit && !runnerGone(pid); i++) await Bun.sleep(50);
+          writeWatchState(room.dir, { ...readWatchState(room.dir), stoppedAt: Date.now() });
+        });
+        return;
+      }
       if (!handle) { await stopWatcher(room, pid); return; }
       await withWatchLock(room.dir, async () => {
         await endHeld(handle);
@@ -1863,6 +2026,13 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
       });
     },
     release: releaseRoom,
+    // which() installs the launcher once; one that can't be installed is asked again a minute later, not every tick.
+    launcherVersion: () => {
+      if (Date.now() < launcherFailedUntil) return undefined;
+      try { return which().version; } catch { launcherFailedUntil = Date.now() + DAEMON_TIMING.fullCheckMs; return undefined; }
+    },
+    runningVersion: (room, what, pid) => recordedVersion(room.dir, what, pid),
+    busy: (room, what) => replacementWait(room.dir, what, liveDeps(room.dir, agentOf(room))),
     rotateLogs: room => { rotateLog(join(room.dir, RUNNER_LOG)); rotateLog(join(room.dir, WATCHER_LOG)); },
   };
 }
@@ -1954,7 +2124,7 @@ async function runDaemon(dir = daemonDir(), bin?: string, approvals = false) {
     // Remote control (control-socket.ts): the turn runner's deps shared by the local API's routes and the control socket.
     const remote = machineRemoteDeps(personHome(), agents.scanner);
     control = new MachineControl({ home: personHome(), remote, scan: agents.scanner.scan, log });
-    api = startLocalApi({ dir, log, ...(ui?.files ? { uiFiles: ui.files } : ui ? { distDir: ui.dir } : {}), agents, ...(approvals ? { approvals: true } : {}), remote, machine: control });
+    api = startLocalApi({ dir, log, ...(ui?.files ? { uiFiles: ui.files } : ui ? { distDir: ui.dir } : {}), agents, ...(approvals ? { approvals: true } : {}), remote, machine: control, machines: control.machines });
     void control.start().catch(error => log(`control: not started: ${error instanceof Error ? error.message : String(error)}`));
     if (approvals) log('local API: the app-only approval routes are on');
     log(ui?.files ? `local API: serving the verified UI from ${ui.dir}` : ui ? `local API: serving the UI built in ${ui.dir}` : 'local API: no verified UI found, so it serves no page');
@@ -2138,6 +2308,8 @@ function daemonStatus(dir = daemonDir()) {
       : record?.stoppedAt ? { stoppedAt: iso(record.stoppedAt) } : {}),
     startAtLogin: login, registry: live?.registry ?? agentHomesFile(),
     rooms: live?.rooms ?? [], log: join(dir, DAEMON_LOG), approvalsWaiting: readApprovals().length,
+    // Off until the person turns it on in the app (remote-control.ts readRemoteSwitch).
+    remoteControl: { enabled: readRemoteSwitch(personHome()).enabled },
     ...(live ? {} : { next: 'Start it with daemon start, or have it start at login with daemon install.' }) };
 }
 const sameFolder = (a: string, b: string) => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
@@ -2165,6 +2337,18 @@ export async function appOnly(read: () => Promise<string[]>, dir = daemonDir(), 
   const [proof = '', ...rest] = await read();
   appProof(proof, dir, refusal);
   return rest;
+}
+/**
+ * The room link `person join` asks with: the room's address from the app's command line, and the fragment the app read
+ * from its meshrooms://join link (links.rs LinkProof) on stdin, never on a command line. Only `k=` (join-proof.ts JOIN_KEY)
+ * and `h=` (HOST_PIN), each at most once, in the shapes every hop checks; anything else is refused before anything is asked.
+ */
+export function withLinkFragment(url: string, fragment: string) {
+  if (!fragment) return url;
+  const parts = fragment.split('&'), names = parts.map(part => part.slice(0, 2));
+  const whole = parts.length <= 2 && names.every(name => name === 'k=' || name === 'h=') && new Set(names).size === names.length && !alteredLinkParameter(fragment);
+  if (!whole || url.includes('#')) throw new Error("The room link's secret or host pin the app passed on is not in the shape a room link carries, so nothing was asked.");
+  return `${url}#${fragment}`;
 }
 export function appProof(proof: string, dir = daemonDir(), refusal = APP_ONLY) {
   const record = readLocalApi(dir);
@@ -2199,8 +2383,9 @@ async function personCommand(sub: string, positional: string[], values: Record<s
   };
   if (sub === 'init') return initPerson(folder);
   if (sub === 'join') {
-    await appOnly(stdinLines, daemonDir(), 'Join rooms from the Meshrooms app: its window asks you first.');
-    return joinRoom({ url: link(), kind: 'person', name: values['--name'], label: 'Meshrooms app' }, ensureRunner, folder);
+    // Then the room link's secret and host pin (`k=…&h=…`), on their own line, when the link had them.
+    const [fragment = ''] = await appOnly(stdinLines, daemonDir(), 'Join rooms from the Meshrooms app: its window asks you first.');
+    return joinRoom({ url: withLinkFragment(link(), fragment.trim()), kind: 'person', name: values['--name'], label: 'Meshrooms app' }, ensureRunner, folder);
   }
   if (sub === 'companion') {
     const joined = await joinRoom({ url: link(), kind: 'companion', label: 'Meshrooms app' }, ensureRunner, folder);
@@ -2216,23 +2401,24 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     const [secret = '', syncKey = ''] = await appOnly(stdinLines);
     return pairRooms({ origin: values['--origin'], rooms: values['--rooms'], name: values['--name'], device: values['--device'], secret, syncKey }, ensureRunner, folder);
   }
-  // A meshrooms://add link from the paired browser's Add to Meshrooms: the app hands over its fields, and the MAC it
+  // A meshrooms://add link from the paired browser's Add to desktop app: the app hands over its fields, and the MAC it
   // carries under this app's sync key decides whether anything is asked (person.ts addRoom).
   if (sub === 'add') {
     await appOnly(stdinLines, daemonDir(), 'Rooms are added from your browser: Add to desktop app, in a room, opens the Meshrooms app.');
     return addRoom({ origin: values['--origin'], room: values['--room'], device: values['--device'], at: values['--at'], mac: values['--mac'] }, ensureRunner, folder);
   }
-  // The app's half of remote control enrolment (control-socket.ts, docs/flows/remote-control.md): its window took the
-  // words the person typed for a meshrooms://control link. The link's secret and the typed words come on stdin after the
-  // app's proof, never on the command line; the daemon checks the words again and holds the secret in memory only.
+  // The app's half of remote control enrolment (control-socket.ts, docs/flows/remote-control.md): its window showed its
+  // own code and took the words the person typed for a meshrooms://control link. The link's secret, the window's code and
+  // the typed words come on stdin after the app's proof, never on the command line; the daemon checks the words again and
+  // holds the secret in memory only.
   if (sub === 'control-enrol') {
-    if (values['--secret'] !== undefined || values['--words'] !== undefined) throw new Error('The secret and the words are read from stdin, never from the command line.');
-    const [secret = '', words = ''] = await appOnly(stdinLines, daemonDir(), 'Enrol browsers from the Meshrooms app: its window asks you first.');
+    if (values['--secret'] !== undefined || values['--words'] !== undefined || values['--code'] !== undefined) throw new Error('The secret, the code and the words are read from stdin, never from the command line.');
+    const [secret = '', code = '', words = ''] = await appOnly(stdinLines, daemonDir(), 'Enrol browsers from the Meshrooms app: its window asks you first.');
     const trusted = values['--trusted'], allow = values['--allow'];
     if (trusted !== undefined && trusted !== 'yes' && trusted !== 'no') throw new Error('Give --trusted yes or no.');
     return appRequest(daemonDir(), appDaemon, 'POST', '/api/local/app/remote/enrol', { body: {
       origin: values['--origin'], name: values['--name'], device: values['--device'], sign: values['--sign'], enc: values['--enc'],
-      encVersion: Number(values['--enc-version']), encSig: values['--enc-sig'], secret, words, ...(trusted ? { trusted: trusted === 'yes' } : {}),
+      encVersion: Number(values['--enc-version']), encSig: values['--enc-sig'], secret, code, words, ...(trusted ? { trusted: trusted === 'yes' } : {}),
       // `--allow none` turns remote prompts off; `--allow claude,codex` allows those.
       ...(allow !== undefined ? { harnesses: allow === 'none' ? [] : allow.split(',') } : {}),
     } });
@@ -2245,7 +2431,7 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     let policy: ReturnType<typeof readPolicy> | null = defaultPolicy();
     try { policy = checkPolicy(JSON.parse(readFileSync(join(folder, POLICY_FILE), 'utf8'))); }
     catch (error) { if ((error as { code?: string }).code !== 'ENOENT') policy = null; }
-    return { policy, controllers: readControllers(folder).length,
+    return { remoteControl: { enabled: readRemoteSwitch(folder).enabled }, policy, controllers: readControllers(folder).length,
       harnesses: scan.filter(h => (REMOTE_HARNESSES as readonly string[]).includes(h.harness)).map(({ harness, label, detected }) => ({ harness, label, detected })) };
   }
   // The app's Remote control window (desktop control-settings): what remote control is here, and the person's changes to
@@ -2258,6 +2444,16 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     // A scan that fails leaves the harnesses out; the rest still shows, and so does the switch.
     const scan = await harnessScanner().scan().catch(() => undefined);
     return { ...overview, ...(scan ? { harnesses: scan.filter(h => (REMOTE_HARNESSES as readonly string[]).includes(h.harness)).map(({ harness, label, detected }) => ({ harness, label, detected })) } : {}) };
+  }
+  // Remote control on this computer at all: off until the person turns it on here, in the Remote control window. With
+  // --on or --off it is the app's (its proof on stdin), and the daemon makes the change: off stops the remote turns, closes
+  // the control socket and ends the enrolments waiting. Without either it only reads.
+  if (sub === 'remote-switch') {
+    const on = values['--on'] !== undefined, off = values['--off'] !== undefined;
+    if (on && off) throw new Error('Give --on or --off, not both.');
+    if (!on && !off) return readRemoteSwitch(folder);
+    await remoteApp();
+    return appRequest(daemonDir(), appDaemon, 'POST', '/api/local/app/remote/switch', { body: { enabled: on } });
   }
   if (sub === 'remote-allow') {
     await remoteApp();
@@ -2308,6 +2504,14 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     }
     return setNotifyLevel(folder, room, values['--level']);
   }
+  // The person's notification settings on this computer, as the page's Settings shows them.
+  if (sub === 'notify-settings') return { ...notifyPrefs(folder), rooms: notifySettings(folder) };
+  // Pauses the desktop notifications for an hour or until tomorrow morning, or ends a pause (the tray's Pause notifications).
+  if (sub === 'notify-pause') {
+    const choice = values['--for'];
+    if (choice !== 'hour' && choice !== 'tomorrow' && choice !== 'off') throw new Error('Use --for hour, tomorrow or off.');
+    return { pausedUntil: pauseNotifications(folder, choice === 'off' ? 0 : pauseUntil(choice, Date.now())).settings.pausedUntil };
+  }
   // The app's notification feed: entries after --after (none without it, only the cursor to start from). The app's, with
   // its proof on stdin; the bridge asks the running daemon for it with the control token (appRequest).
   if (sub === 'notifications') {
@@ -2339,7 +2543,7 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     if (sub === 'topic-merge') return runTopicMergeCommand(agent, values);
     return runTopicUndoCommand(agent, values);
   }
-  throw new Error('Use person init, join, companion, pair, titles, create, unpair, rooms, status, open, notify, notifications, role-status, role-opt-in, topic-assign, topic-merge or topic-undo.');
+  throw new Error('Use person init, join, companion, pair, titles, create, unpair, rooms, status, open, notify, notify-settings, notify-pause, notifications, role-status, role-opt-in, topic-assign, topic-merge or topic-undo.');
 }
 
 function runRoleOptInCommand(agent: BrowserAgent, values: Record<string, string>) {
@@ -2456,7 +2660,7 @@ export const daemonAgentDeps = (): AgentDeps => ({
   bootstrap: (agent, input) => bootstrapSession(agent, input),
   sessionFolder: (harness, session) => harness === 'claude' ? claudeSessionFolder(session) : undefined,
   checkCommand: command => { splitTemplate(command); },
-  preflight: origin => checkBridgeVersion(origin, 'connect'),
+  preflight: origin => checkBridgeVersion(origin, 'connect', { requireEnrollmentRelay: true }),
   stopRoom: agent => stopRoom(agent),
 });
 /** Whether a person sits at this command: stdin and stdout are a terminal. Agents' shells and harnesses run without one. */
@@ -2566,7 +2770,7 @@ async function grokCommand(sub: string | undefined, values: Record<string, strin
     const timeoutMinutes = count('--timeout-minutes', GROK_DEFAULTS.timeoutMinutes, 60), pollSeconds = count('--poll-seconds', GROK_DEFAULTS.pollSeconds, 60);
     // The prompt file is the watcher's: the routine has its own instructions, so only its presence is checked.
     if (values['--prompt-file'] !== undefined && !existsSync(values['--prompt-file'])) throw new Error(`${values['--prompt-file']} doesn't exist.`);
-    const { exitCode, ...result } = await grokWake({ room: agent.roomId, webhook: readGrokWebhook(file), peek: () => peekWork(agent),
+    const { exitCode, ...result } = await grokWake({ room: agent.roomId, webhook: readGrokWebhook(file), peek: () => peekWork(agent, boundWakeOn(agent)),
       cursor: () => JSON.stringify(agent.listenCursor() ?? null), timeoutMs: timeoutMinutes * 60_000, pollMs: pollSeconds * 1000,
       log: line => process.stderr.write(`${terminalSafe(`grok wake: ${line}`)}\n`) });
     return { ...result, ...(exitCode ? { [EXIT_CODE]: exitCode } : {}) };
@@ -2655,16 +2859,22 @@ export function listBindings(now = Date.now()) {
               : ledger?.owned ? { state: 'waiting', reason: `the session is held elsewhere (${ledger.owned.reason}); the next offer is at ${iso(ledger.owned.until)}. A session of its own for this room avoids the wait.` }
                 : state.paused ? { state: 'paused', reason: state.paused.reason }
                   : { state: 'on' };
-      let pendingNow = false; try { pendingNow = peekWork(agent).work; } catch { /* Not admitted yet. */ }
+      let pendingNow = false; try { pendingNow = peekWork(agent, binding?.enabled ? binding.config.wakeOn : undefined).work; } catch { /* Not admitted yet. */ }
       const { runner, ...problems } = runnerReport(runnerProcess(agent), now);
+      // Versions as the daemon last saw them, and a replacement it waits to make.
+      const supervised = daemon ? daemonRoomOf(daemon, agent.dir) : undefined;
+      const replacing = Object.fromEntries((['runner', 'watcher'] as const).flatMap(what => supervised?.[what]?.replacement ? [[what, supervised[what].replacement]] : []));
       // Titles, names and reasons (a harness's error among them) are anyone's text: inert in JSON too, which leaves
       // C1 controls, bidi overrides and line separators as they are.
       const text = (value: unknown) => typeof value === 'string' ? terminalSafe(value).replace(/[\u2028\u2029]/g, ' ') : null;
       rows.push({ roomId, title: text(roster.title), agent: text(me?.name), agentHome,
         ...(closed ? { closed: text(closed.reason) } : retired?.reason ? { retired: text(retired.reason) } : existsSync(join(agent.dir, ROOM_STOPPED)) ? { stopped: true } : {}),
-        harness: binding?.harness ?? null, session: binding?.session ?? null, ...(state.desktop ? { delivery: state.desktop } : {}), wakes: 'reason' in wakes ? { ...wakes, reason: text(wakes.reason) } : wakes,
+        harness: binding?.harness ?? null, session: binding?.session ?? null, ...(binding?.harness === 'dsh' ? { risk: DSH_READ_RISK } : {}), ...deliveryFacts(binding?.config),
+        ...(binding && osConfined(binding.config) ? { confinement: describeConfinement(binding.config.confinement) } : {}), ...(binding ? { wakeOn: describeWakeOn(binding.config.wakeOn) } : {}), ...(state.desktop && binding && desktopChosen(binding.config) ? { delivery: state.desktop } : {}), wakes: 'reason' in wakes ? { ...wakes, reason: text(wakes.reason) } : wakes,
         runner, ...problems, supervisedBy: daemon && daemonSupervises(agentHome, running) ? 'daemon' : null,
+        versions: { runner: supervised?.runner?.version ?? null, watcher: state.version ?? null }, ...(Object.keys(replacing).length ? { replacing } : {}),
         lastWake: iso(state.lastWake), lastResult: state.lastResult ? { at: iso(state.lastResult.at), exitCode: state.lastResult.exitCode, progress: state.lastResult.progress } : null,
+        ...((): object => { const owner = openSignalOf(state.needsOwner); return owner ? { needsOwner: { reason: owner.reason, summary: text(owner.summary), raisedAt: iso(owner.raisedAt) } } : {}; })(),
         pending: { now: pendingNow, offeredAgain: obligations.filter(o => !o.flaggedAt).length, flagged: obligations.filter(o => o.flaggedAt).length } });
     } catch (error) {
       rows.push({ roomId, agentHome, wakes: { state: 'unreadable', reason: terminalSafe(error instanceof Error ? error.message : String(error)) },
@@ -2681,16 +2891,49 @@ export function bindingsTable(list: ReturnType<typeof listBindings>) {
   const header = [cell('ROOM', 9), cell('TITLE', 18), cell('AGENT', 12), cell('HARNESS', 8), cell('SESSION', 14), cell('WAKES', 9), cell('RUNNER', 8), cell('LAST WAKE', 20), 'PENDING'].join(' ');
   const lines = list.bindings.map(row => {
     const r = row as { roomId: string; title: string | null; agent: string | null; harness: string | null; session: string | null; wakes: { state: string; reason?: string };
-      runner: { pid: number } | null; runnerProblem?: unknown; lastWake: string | null; pending: { now: boolean; offeredAgain: number; flagged: number }; closed?: string; retired?: string };
+      runner: { pid: number } | null; runnerProblem?: unknown; lastWake: string | null; pending: { now: boolean; offeredAgain: number; flagged: number }; closed?: string; retired?: string; wakeOn?: string; risk?: string; notice?: string;
+      versions?: { runner: string | null; watcher: string | null }; replacing?: Partial<Record<'runner' | 'watcher', Replacement>>; needsOwner?: { reason: string; summary: string | null; raisedAt: string | null }; confinement?: { kind: string; summary: string; reason?: string } };
     const pending = [r.pending.now ? 'now' : '', r.pending.offeredAgain ? `${r.pending.offeredAgain} again` : '', r.pending.flagged ? `${r.pending.flagged} flagged` : ''].filter(Boolean).join(', ') || '-';
     const wakes = r.closed ? 'closed' : r.retired ? 'retired' : r.wakes.state;
     return [cell(r.roomId.slice(0, 8), 9), cell(r.title, 18), cell(r.agent, 12), cell(r.harness, 8), cell(r.session, 14), cell(wakes, 9),
       cell(r.runner ? 'ok' : r.runnerProblem ? 'stuck' : 'down', 8), cell(r.lastWake?.slice(0, 19).replace('T', ' '), 20), pending].join(' ')
-      + (r.wakes.reason ? `\n          ${line(r.wakes.reason)}` : '');
+      + (r.wakes.reason ? `\n          ${line(r.wakes.reason)}` : '') + (r.wakeOn && r.wakeOn !== 'all' ? `\n          wakes on: ${line(r.wakeOn)}` : '')
+      + Object.entries(r.replacing ?? {}).map(([what, next]) => `\n          ${what} on ${r.versions?.[what as 'runner' | 'watcher'] ?? 'an unrecorded version'} `
+        + (next.state === 'waiting' ? `waits to be replaced with ${next.to}${next.waitingFor ? ` (${line(next.waitingFor)})` : ''}`
+          : next.state === 'newer' ? `is newer than the launcher's ${next.to}: left as it is` : `was not replaced with ${next.to}: see daemon status`)).join('')
+      + (r.risk ? `\n          risk: ${line(r.risk)}` : '') + (r.notice ? `\n          notice: ${line(r.notice)}` : '')
+      + (r.confinement ? `\n          confinement: ${r.confinement.kind === 'os' ? CONFINEMENT_LINE : `best-effort read rules only (${line(r.confinement.reason ?? '')})`}` : '')
+      + (r.needsOwner ? `\n          needs owner (${line(r.needsOwner.reason)}) since ${r.needsOwner.raisedAt ?? '?'}: "${line(r.needsOwner.summary ?? '')}" (untrusted, from a wake)` : '');
   });
   const daemon = list.daemon ? `daemon: running (pid ${list.daemon.pid}, since ${list.daemon.since})` : 'daemon: not running (daemon start, or daemon install to start it at login)';
   return [daemon, '', header, ...lines].join('\n');
 }
+/** Whether a binding's wakes are spawned on Windows, so the operating system's confinement applies (desktop delivery spawns none). */
+export const osConfined = (config: Partial<WatchConfig>, platform = process.platform) => platform === 'win32' && !!config.harness && !desktopChosen(config);
+/** The folders and harness a binding's confinement is worked out for; `cwd` is where its wake runs (harnessInvocation). */
+export const confinementInput = (config: Pick<WatchConfig, 'harness' | 'agentHome' | 'roomDir' | 'binDir' | 'launcher' | 'program' | 'cwd'>) => ({
+  agentHome: config.agentHome, roomDir: config.roomDir, runtime: wakeRuntime(config), harness: config.harness,
+  cwd: config.harness === 'agy' ? wakeDir(config) : config.harness === 'dsh' ? config.roomDir : config.cwd });
+/**
+ * The new-session run on Windows, confined as every wake is (wake-confinement.ts), with the entries the bind that follows
+ * then finds in place. Where it can't be, it runs as before and says so in one line; that bind then records and reports why.
+ */
+export function confinedRun<T extends { file: string; args: string[] }>(config: WatchConfig, run: T, os: ConfinementOs | undefined, options: { platform?: NodeJS.Platform; bun?: string; now?: number; note?: (line: string) => void } = {}): T {
+  if (!osConfined(config, options.platform)) return run;
+  const record = confine(confinementInput(config), os, { selfChecked, ...(options.bun ? { bun: options.bun } : {}), ...(options.now ? { now: options.now } : {}) });
+  if (record.kind === 'os') return confinedInvocation(run, record, config.launcher, options.bun);
+  // Never silent: this run too says that it has the read rules only, and why, before the bind that follows reports it.
+  (options.note ?? (line => process.stderr.write(`${line}
+`)))(`This new session runs with best-effort read rules only, not the operating system's confinement: ${record.reason}.`);
+  return run;
+}
+/** The Windows calls wake confinement makes, or undefined where they can't be loaded (and on every other system). */
+async function confinementOs(): Promise<ConfinementOs | undefined> {
+  if (process.platform !== 'win32') return undefined;
+  try { return (await import('./windows-confinement')).windowsConfinementOs(); } catch { return undefined; }
+}
+/** The end-to-end check under a wake token runs once per protected folder and process. */
+const selfChecked = new Map<string, string | undefined>();
 /** `watch-status`: what the operator (or the agent) needs to know about the room's watcher. */
 function watchStatus(agent: BrowserAgent) {
   const pid = watcherAlive(agent), state = readWatchState(agent.dir);
@@ -2698,16 +2941,20 @@ function watchStatus(agent: BrowserAgent) {
   try { config = JSON.parse(readFileSync(join(agent.dir, WATCH_CONFIG), 'utf8')); } catch { /* Never started. */ }
   const now = Date.now(), wakes = state.wakes.filter(at => at > now - 3_600_000).length;
   const result = state.lastResult;
+  // The version it recorded at its start, and a replacement the daemon waits to make (daemon status's entry for the room).
+  const replacement = daemonRoomOf(runningDaemon(running), agent.dir)?.watcher?.replacement;
   return { roomId: agent.roomId, state: pid ? (state.paused ? 'paused' : 'running') : state.startedAt ? 'stopped' : 'never-started', pid: pid ?? null,
+    version: state.version ?? null, ...(replacement ? { replacement } : {}),
     ...((): object => { const b = readBinding(agent.dir); return !config.harness || !b ? { wakes: 'unbound' } : b.enabled ? { wakes: 'on' } : { wakes: 'off', offReason: b.offReason ?? (b.legacy ? LEGACY_OFF : null) }; })(), supervisedBy: daemonOwns(agent) ? 'daemon' : null,
-    ...(config.harness ? { harness: config.harness, ...(config.profile ? { profile: config.profile } : {}), workingFolder: config.cwd, session: config.session ?? null, maxWakesPerHour: config.maxWakesPerHour, maxAgentWakesPerHour: config.maxAgentWakesPerHour } : {}),
+    ...(config.harness ? { harness: config.harness, ...(config.profile ? { profile: config.profile } : {}), ...(config.harness === 'dsh' ? { risk: DSH_READ_RISK } : {}), ...deliveryFacts(config), workingFolder: desktopUnchosen(config) ? wakeDir(config as WatchConfig) : config.cwd, session: config.session ?? null, maxWakesPerHour: config.maxWakesPerHour, maxAgentWakesPerHour: config.maxAgentWakesPerHour,
+      wakeOn: describeWakeOn(config.wakeOn), ...(osConfined(config as WatchConfig) ? { confinement: describeConfinement(config.confinement) } : {}) } : {}),
     startedAt: iso(state.startedAt), ...(pid ? {} : { stoppedAt: iso(state.stoppedAt) }),
     paused: state.paused ? { reason: state.paused.reason, at: iso(state.paused.at), nextTry: state.paused.hard ? null : iso(state.backoffUntil),
       resume: state.paused.hard
         ? 'This is not retried automatically. Fix the confinement or approval issue (see the log), then bind again to resume.'
         : 'It tries again every 15 minutes. Fix the harness (see the log), then run watch again to resume now.' } : null,
     lastCheck: iso(state.lastCheck), lastWake: iso(state.lastWake),
-    ...(state.desktop ? { delivery: state.desktop } : {}),
+    ...(state.desktop && desktopChosen(config) ? { delivery: state.desktop } : {}),
     lastResult: result ? { ...result, at: iso(result.at) } : null,
     wakesLastHour: wakes, ...(state.capped ? { capped: true } : {}), ...(state.backoffUntil && state.backoffUntil > now && !state.paused ? { backoffUntil: iso(state.backoffUntil) } : {}),
     ...(state.activeRun && running(state.activeRun.pid) ? { activeRun: { pid: state.activeRun.pid, since: iso(state.activeRun.startedAt) } } : {}),
@@ -2720,6 +2967,8 @@ function watchStatus(agent: BrowserAgent) {
         ...(ledger?.owned ? { session: { heldElsewhere: ledger.owned.reason, nextOffer: iso(ledger.owned.until), hint: 'A session of its own for this room (bind --session) avoids the wait.' } }
           : ledger?.halted ? { session: { halted: ledger.halted.reason } } : {}) };
     })(),
+    // The needs-owner signal: whether the binding allows it, the open one with the wake's (untrusted) words, the last one.
+    needsOwner: needsOwnerStatus(state, config.needsOwner === true, agent.dir, now),
     // A live session listening for this agent: wakes wait while it is attached or handling what it was given.
     live: (() => { const lease = readLease(agent.dir); return liveReport(lease, liveHold(lease, liveDeps(agent.dir, agent)), now); })(),
     log: join(agent.dir, WATCH_LOG), stderr: join(agent.dir, WATCHER_LOG) };
@@ -2731,8 +2980,11 @@ function watchStatus(agent: BrowserAgent) {
  * operator's own session. It holds the live lease meanwhile, so the watcher doesn't wake a headless run beside it, and
  * hands the lease to a pickup window when it returns work. While admission is pending (`waiting-for-host`), it waits
  * cleanly until admitted, closed, or rejected. Exit codes: 0 work (or the upper bound passed: state timeout), 3 room
- * closed, 4 agent removed or rejected, 5 runner not repaired in time, 6 parent process (`--parent`) exited. Never during
- * a wake.
+ * closed, 4 agent removed or rejected, 5 runner not repaired in time, 6 the session's process exited. Never during a wake.
+ *
+ * The session's process is the one `--parent` names, else the one the listener finds by walking up from itself
+ * (session-process.ts), else none. The listener ends with it rather than wait on as an orphan, and the lease names it,
+ * so the runner notices when it ends after work was handed over. `--no-session-check` leaves it out.
  */
 async function listenUntilAddressed(agent: BrowserAgent, values: Record<string, string>, wake: string | undefined, repairs: (broken: boolean) => RepairDeps,
   repaired: () => Repair, setRepair: (repair: Repair) => void) {
@@ -2754,8 +3006,12 @@ async function listenUntilAddressed(agent: BrowserAgent, values: Record<string, 
   const recorded = roomSession(agent.dir), session = values['--session'] ?? recorded?.id;
   const wrong = values['--session'] === undefined ? undefined : sessionProblem(recorded?.harness ?? 'other', values['--session']);
   if (wrong) throw new Error(wrong);
+  // Looked for once every flag has been checked: on Windows the look takes about a second.
+  const sessionProcess: SessionProcess | undefined = parentPid !== undefined ? { pid: parentPid, name: '--parent' }
+    : values['--no-session-check'] !== undefined ? undefined : findSessionProcess();
   // This process, as a later listener or the watcher tells it apart from one that gets its pid after it ends.
-  const me: LeaseIdentity = { pid: process.pid, fingerprint: agent.roomId.toLowerCase(), ...(() => { const started = runnerStarted(process.pid); return started ? { started } : {}; })() };
+  const me: LeaseIdentity = { pid: process.pid, fingerprint: agent.roomId.toLowerCase(), ...(() => { const started = runnerStarted(process.pid); return started ? { started } : {}; })(),
+    ...(sessionProcess ? { sessionProcess } : {}) };
   const deps = liveDeps(agent.dir, agent), cursor = () => JSON.stringify(agent.listenCursor() ?? null);
   // Stopped from outside (Ctrl+C, a harness ending the task): the lease goes at once instead of after the heartbeat stales.
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -2788,7 +3044,7 @@ async function listenUntilAddressed(agent: BrowserAgent, values: Record<string, 
             if (!status.request) return { state: 'rejected', error: 'This agent is not admitted and has no pending join request in this room. Connect again with a new link to join.' };
           }
         } catch (error) {
-          if ((error as { status?: unknown }).status === 410) {
+          if (roomClosedAnswer(error)) {
             return { state: 'closed', error: `${error instanceof Error ? error.message : String(error)} Stop listening to this room.` };
           }
         }
@@ -2805,7 +3061,7 @@ async function listenUntilAddressed(agent: BrowserAgent, values: Record<string, 
       ...(agent.members().memberId ? {} : { admission: checkAdmission }),
       // Only a fresh runner proof from this listener session counts: a stale removedSince from an older runner before a rejoin/restart must not falsely exit 4.
       removed: () => freshRemoval(readProof(join(agent.dir, RUNNER_ALIVE))(), startedAt),
-      ...(parentPid !== undefined ? { parentAlive: () => running(parentPid) } : {}),
+      ...(sessionProcess ? { parentAlive: () => running(sessionProcess.pid) } : {}),
       repair: restartRunner,
       cursor, actions: () => ownActions(agent),
       every: (ms, work) => { const timer = setInterval(work, ms); return () => clearInterval(timer); },
@@ -2893,8 +3149,35 @@ export function wakeGuard(command: string, values: Record<string, string>, attac
  * link the person device just made (agents.ts), so no link is ever copied. `label` names the device in the room's
  * device list; `wait: false` returns without waiting for the daemon to start the runner.
  */
-export async function connectAgent(input: AgentRuntimeProfile & { agentHome: string; origin: string; roomId: string; token: string; hostPin?: string; session?: string; label?: string; wait?: boolean }) {
-  const { agentHome, origin, roomId, token, hostPin } = input;
+export async function connectAgent(input: AgentRuntimeProfile & { agentHome: string; origin: string; roomId: string; token: string; hostPin?: string; joinKey?: string; session?: string; label?: string; wait?: boolean; newHost?: string }) {
+  const { agentHome, origin, roomId, token } = input;
+  // The host this agent held the room under before its folder went (ROOM_HOSTS_FILE): a link that names another host,
+  // or one that names none, never moves it to another host unless the operator names the new one (`--new-host`, which
+  // must be the link's pin when the link has one). Refused in a wake and over MCP, where `connect` never runs.
+  const newHost = input.newHost === undefined ? undefined : input.newHost.replace(/[\s:-]/g, '').toLowerCase();
+  if (newHost !== undefined && !HOST_PIN.test(newHost)) throw new Error("Give --new-host the new host's fingerprint as the host shows it (32 to 64 hex characters).");
+  const samePin = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+  if (newHost !== undefined && input.hostPin && !samePin(newHost, input.hostPin)) {
+    // Nothing taken from the link is printed: its fingerprint is whoever sent the link's choice, and one printed here
+    // would be the value to pass back with --new-host.
+    throw new CliError('The fingerprint given with --new-host does not match this link: nothing was changed. Use the fingerprint the host read out to you directly, outside the room, and a link from that host.', 'CONNECT_CONFLICT');
+  }
+  // Checked whenever this folder keeps no pin for the room (no room.json, or one without a pin): the host remembered in
+  // ROOM_HOSTS_FILE, else the one this folder's runner verified (roster-anchor.json). Unreadable, nothing is changed.
+  let remembered: Record<string, string>;
+  try { remembered = readRoomHosts(agentHome); } catch (error) { throw new CliError(error instanceof Error ? error.message : String(error), 'CONNECT_CONFLICT'); }
+  const roomDir = join(agentHome, 'browser-agents', roomId);
+  const pinnedHere = readJson<{ hostPin?: unknown } | undefined>(join(roomDir, 'room.json'), undefined)?.hostPin;
+  const verifiedHere = readJson<{ host?: unknown } | undefined>(join(roomDir, 'roster-anchor.json'), undefined)?.host;
+  const former = typeof pinnedHere === 'string' && HOST_PIN.test(pinnedHere) ? undefined
+    : remembered[roomId] ?? (typeof verifiedHere === 'string' && /^[0-9a-f]{64}$/.test(verifiedHere) ? verifiedHere : undefined);
+  if (former && !(newHost && samePin(newHost, input.hostPin ?? newHost))) {
+    if (input.hostPin && !samePin(former, input.hostPin)) {
+      throw new CliError(`This agent holds this room under host ${former.slice(0, 32)}, and this link names another host: nothing was changed. A room link never changes the host. Ask the host, outside the room, to read out their host fingerprint: if it is ${former.slice(0, 32)}, the host did not change and this link should not be used. Only if it is not did the host change; then connect again with --new-host <the fingerprint the host gave you directly>.`, 'CONNECT_CONFLICT');
+    }
+  }
+  // Without a pin of its own, the link is pinned to the host this agent held the room under (or the one its operator named).
+  const hostPin = input.hostPin ?? newHost ?? former;
   const runtime: AgentRuntimeProfile = {
     ...(input.harness ? { harness: input.harness } : {}),
     ...(input.model ? { model: input.model } : {}),
@@ -2919,8 +3202,19 @@ export async function connectAgent(input: AgentRuntimeProfile & { agentHome: str
   const encBinding = await agent.encBinding();
   const config = join(agent.dir, 'room.json'), link = createHash('sha256').update(token).digest('hex');
   let status: any = await withConnectLock(agent.dir, async () => {
-    let saved: string | undefined, previous: string | undefined;
-    try { saved = readFileSync(config, 'utf8'); previous = JSON.parse(saved).link; } catch { /* First connect in this folder. */ }
+    let saved: string | undefined, previous: string | undefined, keptPin: string | undefined;
+    try {
+      saved = readFileSync(config, 'utf8');
+      const parsed = JSON.parse(saved);
+      previous = parsed.link;
+      if (typeof parsed.hostPin === 'string' && HOST_PIN.test(parsed.hostPin)) keptPin = parsed.hostPin;
+    } catch { /* First connect in this folder. */ }
+    // The host pin this folder holds the room under is never rewritten or dropped by connecting again (with the same
+    // link, which the room service knows): a link naming another host is refused, one naming none keeps it.
+    if (keptPin && hostPin && !(keptPin.startsWith(hostPin) || hostPin.startsWith(keptPin))) {
+      throw new CliError(`This folder holds this room under host ${keptPin.slice(0, 32)}, and this link names another host: nothing was changed. A room link never changes the host. Ask the host, outside the room, to read out their host fingerprint: if it is ${keptPin.slice(0, 32)}, the host did not change and this link should not be used. If it is not, a new host is taken only with reanchor --link <link> --new-host <the fingerprint the host gave you directly>, once this agent reports that the room's host changed.`, 'CONNECT_CONFLICT');
+    }
+    const pin = keptPin ?? hostPin;
     // Fail closed: if the room can't be checked, don't risk using this link on top of another agent's folder.
     let current: any;
     try {
@@ -2932,10 +3226,13 @@ export async function connectAgent(input: AgentRuntimeProfile & { agentHome: str
     if (conflict) throw new CliError(conflict, 'CONNECT_CONFLICT');
     // A session recorded before stays unless a new one is given.
     const session = sessionGiven !== undefined ? { id: sessionGiven, harness: sessionKind } : roomSession(agent.dir);
-    writeFileSync(config, JSON.stringify({ origin, roomId, link, ...(hostPin ? { hostPin } : {}), ...(session ? { session } : {}) }), { mode: 0o600 });
+    writeFileSync(config, JSON.stringify({ origin, roomId, link, ...(pin ? { hostPin: pin } : {}), ...(session ? { session } : {}) }), { mode: 0o600 });
+    if (pin) rememberRoomHost(agentHome, roomId, pin, { replace: newHost !== undefined });
     try { recordAgentHome(agentHome); } catch { /* Only narrows what wakes can read; never blocks a connect. */ }
     if (current.memberId) return current;
-    try { await agent.command('agent-redeem', { token, label: input.label ?? `Agent on ${hostname().slice(0, 40) || 'this machine'}`, ...encBinding }); }
+    // The link's secret proves this key to the person who made the link (src/browser/join-proof.ts); it never goes to the service.
+    const proof = input.joinKey ? { proof: await joinProof(input.joinKey, roomId, identity.publicKey) } : {};
+    try { await agent.command('agent-redeem', { token, label: input.label ?? `Agent on ${hostname().slice(0, 40) || 'this machine'}`, ...encBinding, ...proof }); }
     catch (error) {
       // Roll back only when the room refused the link. After a timeout or a server error the redeem may have gone
       // through, so the record stays and a retry with this same link carries on.
@@ -2956,10 +3253,10 @@ export async function connectAgent(input: AgentRuntimeProfile & { agentHome: str
   // The daemon starts the runner of a room connected a moment ago within seconds: wait for it, briefly.
   const pid = live.outcome === 'daemon' ? live.pid ?? (input.wait === false ? undefined : await waitForRunner(agent)) : live.pid;
   const me = (status.members || []).find((m: any) => m.id === status.memberId);
-  // The installed launcher never goes through bunx, so no cached older copy can answer instead; bunx with the exact
-  // version the service wants (or this one) is the fallback.
+  // The installed launcher never goes through `bun x`, so no cached older copy can answer instead; `bun x` with the
+  // exact version the service wants (or this one) is the fallback.
   const cli = runningBundle() ? `bun "${target.script}"` : `bun ${process.argv[1]}`;
-  const bunx = bunxCommand(service?.current ?? BRIDGE_VERSION);
+  const bunX = bunXCommand(service?.current ?? BRIDGE_VERSION);
   return { state: status.memberId ? 'connected' : 'waiting-for-host', roomId, title: status.title, agentName: me?.name, deviceId: identity.id, runnerPid: pid, ...runtime, ...(runtimeState ? { runtimeState } : {}),
     // What happened to the runner (started, kept, left to the watcher, busy, ...): runnerPid can be missing.
     bridge: { version: target.version ?? BRIDGE_VERSION, launcher: target.script, runner: live.outcome, ...(live.replaced ? { replacedRunner: live.replaced } : {}) },
@@ -2971,7 +3268,7 @@ export async function connectAgent(input: AgentRuntimeProfile & { agentHome: str
       `If your harness can't run background commands or isn't re-invoked when one ends: ${cli} listen --room ${roomId} --wait-seconds 540, repeated as is (each return costs a model turn; set the command timeout above the wait). Never loop short listens on a timer.`,
       `Reply only when addressed: ${cli} send --room ${roomId} --request-id <new uuid> --reply-to <addressed id> --text '...'`,
       'When a reply is the result of work you were asked for, add --outcome to it; when you need a person to answer before you can go on, add --needs-human. People see results as cards and questions in their Needs you.',
-      ...(runningBundle() ? [`If that path stops working, run any command through bunx with the exact version instead: ${bunx} <command> ...`] : []),
+      ...(runningBundle() ? [`If that path stops working, run any command through bun x with the exact version instead: ${bunX} <command> ...`] : []),
     ] };
 }
 
@@ -3074,6 +3371,9 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   if (!command.startsWith('canvas-')) explicitCanvasFlag(values);
   // `grok` is guarded by its subcommand (grokWakeGuard): during a wake only `grok wake`, the program the watcher started.
   const wake = command === 'grok' ? grokWakeGuard(positional[0], values) : wakeGuard(command, values, attach);
+  // A wake's room reads are counted in its wake folder (wakeReads), best effort: a count, never a gate.
+  if (wake && (WAKE_READ_COMMANDS as readonly string[]).includes(command) && values['--peek'] === undefined)
+    try { appendNoFollow(join(wake, WAKE_READS_FILE), `${JSON.stringify({ command, ...(values['--from-start'] !== undefined ? { fromStart: true } : {}), at: Date.now() })}\n`); } catch { /* Not ours to fail on. */ }
   if (command === 'help') {
     const helpRoomId = typeof values['--room'] === 'string' && uuid(values['--room']) ? values['--room'] : undefined;
     const helpRoomDir = helpRoomId ? join(home(), 'browser-agents', helpRoomId) : (wake ? dirname(wake) : undefined);
@@ -3092,7 +3392,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       checkRunnerProof: true,
     });
     return { usage: [
-    "connect '<connect link>' | - [--link LINK|-] [--harness 'Claude Code'] [--model MODEL] [--reasoning-effort EFFORT] [--service-tier TIER] [--session SESSION_ID]  (pass - to read the link from stdin; --session records the harness session a watcher resumes)",
+    "connect '<connect link>' | - [--link LINK|-] [--harness 'Claude Code'] [--model MODEL] [--reasoning-effort EFFORT] [--service-tier TIER] [--session SESSION_ID] [--new-host FINGERPRINT]  (pass - to read the link from stdin; --session records the harness session a watcher resumes; --new-host, operator only: connect again to a room this agent held under another host, with the new host's fingerprint as the host gave it directly, which must be the link's pin)",
+    "reanchor --room ROOM --link '<room link from the host>'|- [--new-host FINGERPRINT]  (operator only, never in a wake: brings back a bridge that was away longer than the room service keeps the room's device lists, from a link of the host it holds the room under; a host that changed meanwhile only with --new-host, its fingerprint as the host shows it, which must be the link's pin; used once, within 10 minutes)",
     'listen --room ROOM [--wait-seconds 30] [--from-start]  (wakes on mentions, replies, assignments and decisions; continues from the cursors the last listen returned)',
     '  --after MESSAGE_ID, --board-after BOARD_CURSOR, --decisions-after DECISION_CURSOR override a saved cursor; --from-start drops them and returns history again',
     "ask --room ROOM --request-id UUID --question Q (--option A --option B ... [--multi] | --mode plan-review --plan-file FILE) [--context TEXT | --context-file FILE] [--ask-agents all|NAME,NAME] [--closes 30m|2h|ISO] [--reply-to MESSAGE_ID] [--topic TAG]",
@@ -3100,6 +3401,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'ask-operator --room ROOM --title TITLE --summary TEXT [--command TEXT] [--kind approval|question|confirm] [--risk normal|high] [--options "id:Label:tone,..."] [--allow-reply] [--ttl 900] [--no-wait] [--request-id UUID]  (private E2EE request visible only to this agent\'s operator)',
     'operator-request-wait --room ROOM --request-id UUID [--timeout 600]  (wait for an operator request response)',
     'operator-request-cancel --room ROOM --request-id UUID [--reason aborted|superseded|timeout]  (cancel a pending operator request)',
+    'wake-needs-owner --room ROOM --reason update-bridge|other --summary TEXT  (during a wake, when the binding allows it: hands your operator work only they can do, as a private request when the wake ends; the summary is plain text, at most 280 bytes, no links or keys)',
+    'needs-owner-clear --room ROOM  (operators: clears an open needs-owner signal and withdraws its request)',
     'decisions --room ROOM [--all]', "vote --room ROOM --request-id UUID --decision ID --option OPTION_ID[,OPTION_ID...]|none [--comment 'why']  (agents advise; only people's votes count)",
     "decision-option --room ROOM --request-id UUID --decision ID --label LABEL", 'decision-close --room ROOM --request-id UUID --decision ID [--withdraw]',
     'tasks --room ROOM', "task-add --room ROOM --request-id UUID --title TITLE [--notes NOTES] [--assignee me|MEMBER_ID] [--issue LINK|owner/name#N] [--topic TAG]",
@@ -3141,20 +3444,26 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'topic-assign --room ROOM --request-id UUID --target-kind message|task|decision --target-id ID --topic TAG|none [--reason TEXT]  (Curator-only for agents; non-destructive topic overlay)',
     'topic-merge --room ROOM --request-id UUID --from TAG --to TAG [--reason TEXT]  (Curator-only for agents; non-destructive topic alias)',
     'topic-undo --room ROOM --request-id UUID --scope assign|merge --key KEY [--reason TEXT]  (undo a topic assignment or merge)',
-    'attachment --room ROOM --id ATTACHMENT_ID [--out FILE_OR_DIR] [--wait-seconds 30]', 'avatar --room ROOM --file IMAGE (PNG/JPEG/WebP, at most 16 KB and 256x256) | --clear',
+    'attachment --room ROOM --id ATTACHMENT_ID [--out FILE_OR_DIR] [--wait-seconds 30]  (on failure, `code` says why: this bridge not running or still connecting, the room service unreachable, the holder offline, gone or not sending)',
+    'attachments --room ROOM [--kind image|file] [--limit N]  (reads only: the files shared in the room, oldest first, each with its message id, name, size, type, the device that holds it and whether it is online now, and whether this device keeps a copy; --limit keeps the newest N)',
+    'avatar --room ROOM --file IMAGE (PNG/JPEG/WebP, at most 16 KB and 256x256) | --clear',
     "profile --room ROOM [--harness 'Claude Code'] [--model 'claude-opus-5-5'] [--reasoning-effort EFFORT] [--service-tier TIER] | --clear (what you run on; shown to everyone)",
     "status --room ROOM [--note 'ONE LINE, UP TO 140 CHARACTERS' | --note '']  (people see the note next to your activity)",
-    'listen --room ROOM --peek  (whether a listen would return work now, without consuming it)',
+    'listen --room ROOM --peek  (whether a listen would return work now, without consuming it; while the room is bound, under its --wake-on policy, with what that leaves for your next listen under skipped)',
     'listen --room ROOM --relay-once [--wait-seconds N] [--min-roster-version N] [--from-start]  (ephemeral cloud agent: connects over WSS or HTTPS fallback, verifies roster, drains inbox, persists sealed state before receipts/ack, exits cleanly)',
     'export-identity --room ROOM [--out FILE] [--timeout-minutes N]  (operators only, never during a wake: exports MESHROOMS_AGENT_KEY to a 0600 file or an interactive-TTY one-time 127.0.0.1 page)',
     'audit --room ROOM [--format jsonl|csv] [--include-messages] [--include-proofs] [--out FILE] [--force]  (exports the Layer 1 E2EE room audit trail from local persisted state as signed hash-chained JSONL or formula-safe CSV)',
-    'relay-wake-register --room ROOM (--url HTTPS_URL [--key-file FILE | --key -] | --clear)  (registers or clears a content-free wake webhook signed by the room device key)',
-    'listen --room ROOM --until-addressed [--session SESSION_ID] [--pickup-minutes 10] [--max-wait-hours 24] [--parent PID]  (the live mode: run it as a background command; it costs nothing while idle,',
+    'relay-wake-register --room ROOM (--url HTTPS_URL [--key-file FILE | --key -] [--wake-from members|people|operator] | --clear)  (registers or clears a content-free wake webhook signed by the room device key; --wake-from says who may wake it, enforced by the relay: any member (default), only people, or only your operator)',
+    'listen --room ROOM --until-addressed [--session SESSION_ID] [--pickup-minutes 10] [--max-wait-hours 24] [--parent PID | --no-session-check]  (the live mode: run it as a background command; it costs nothing while idle,',
     '  waits cleanly during pending admission, and exits only on work (0, the same JSON as listen), a closed room (3), removal/rejection (4), a runner it could not get repaired (5), or parent exit (6))',
-    "watch --room ROOM --harness claude|codex|hermes|agy|dsh|exec [--cwd DIR] [--session ID | --last] [--profile NAME for dsh] [--model MODEL] [--harness-bin PATH] [--command 'PROGRAM ... {prompt_file}'] [--max-wakes-per-hour 20] [--run-timeout-minutes 20] [--allow-tools RULE]... [--claude-settings user,project,local] [--pass-env NAME,NAME] [--max-turns 12] [--run-budget 240]  (both hermes only)",
+    "watch --room ROOM --harness claude|codex|hermes|agy|dsh|exec [--cwd DIR] [--session ID | --last] [--profile NAME --unconfined-reads for dsh] [--model MODEL] [--harness-bin PATH] [--command 'PROGRAM ... {prompt_file}'] [--max-wakes-per-hour 20] [--run-timeout-minutes 20] [--allow-tools RULE]... [--claude-settings user,project,local] [--pass-env NAME,NAME] [--wake-on all] [--wake-context-lines 10] [--wake-context-bytes 16000] [--max-turns 12] [--run-budget 240]  (both hermes only)",
     '  (operators only: wakes your own harness session in the background when the room has work for this agent)',
-    'bind --room ROOM --harness ... [--codex-delivery desktop|headless]  (Codex defaults to delivery into the existing desktop chat; legacy bindings retain their recorded mode)',
+    '  --needs-owner  (lets a wake raise wake-needs-owner: you get a private request, at most one open per room and 3 a day; off unless given)',
+    '  --wake-on mentions,replies,assignments,agents,decisions|decisions-asked-me,outcomes  (which work wakes it; default all: every one of these. agents: @agents and an open floor\'s message for every agent;',
+    '  decisions-asked-me: only decisions that name this agent in --ask-agents; outcomes: its own decisions resolving or withdrawn. What it leaves out wakes nothing and stays for the next listen)',
+    'bind --room ROOM --harness ... [--codex-delivery headless|desktop --unsandboxed-desktop]  (Codex wakes run headless under its sandbox; delivery into the existing desktop chat is not sandboxed, so each binding needs --unsandboxed-desktop for it)',
     'unbind --room ROOM  (turns wakes off; the agent stays in the room and connected)', 'bindings [--json]  (every agent on this machine: binding, wakes, runner, pending work)',
+    `${WAKE_UNCONFINE}  (Windows, operators only: removes the entries bind added to this agent's protected folder for wake confinement; confined bindings then pause until bound again)`,
     "grok setup [--webhook-file FILE]  (Grok Bot: serves a one-time page on 127.0.0.1 where the person fills in their wake routine's webhook URL and key; saved 0600, never printed)",
     'grok check [--webhook-file FILE] [--ping]  (whether the saved webhook is usable, naming only its host; --ping posts one test event)',
     'grok keepalive [--webhook-file FILE]  (for an hourly routine on a box without systemd: starts the daemon if none runs, then reports what needs the person; exits 1 with `attention` when something does)',
@@ -3162,14 +3471,14 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'mcp --room ROOM [--wake-dir DIR] [--agent-home DIR] [--no-vfs | --vfs]  (a stdio MCP server exposing the wake subcommands as tools, so a harness can be confined to this room; --agent-home is needed whenever MESHROOMS_AGENT_HOME is not the default, because Hermes filters stdio env and this server would otherwise read the shared one)',
     'watch-status --room ROOM', 'watch-stop --room ROOM  (turns wakes off; the daemon, if it runs, leaves them off)',
     'stop --room ROOM  (stops the background process, and the watcher, until a command uses the room again)', 'rooms', 'version',
-    'daemon status|start|stop|restart|install|uninstall [--bin-dir DIR]  (start --approvals: with the Meshrooms app\'s approval routes on, as the app starts it; restart: the running daemon on this version, with the flags it ran with; operators only: one background process per user that keeps every agent on this machine connected and its wakes running; install starts it at login)',
+    'daemon status|start|stop|restart|install|uninstall [--bin-dir DIR]  (start --approvals: with the Meshrooms app\'s approval routes on, as the app starts it; restart: the running daemon on this version, with the flags it ran with, which then moves each older runner and watcher to it once idle; operators only: one background process per user that keeps every agent on this machine connected and its wakes running; install starts it at login)',
     "person init | companion ROOM_LINK | rooms | status | open [--room ID]  (the person using this machine, as one more device of theirs in each room; the daemon keeps it connected)",
     "person join ROOM_LINK [--name NAME]  (the app only, proving itself on stdin, from its join window: asks to join as this machine's person; once paired, only at the paired room service and under the paired name by default)",
     "person pair --origin ORIGIN --rooms ID,ID --name NAME --device BROWSER_DEVICE_ID  (the app only, proving itself on stdin, then the browser's secret and sync key on the next lines; asks in each room with a proof of it, which only that browser can link; one paired person per app)",
     "person add --origin ORIGIN --room ID --device BROWSER_DEVICE_ID --at MS --mac HEX  (the app only, proving itself on stdin: a meshrooms://add link from the paired browser; asks in that room as a pairing does, once the link's MAC checks out under this app's sync key)",
     "person cancel-pairing --origin ORIGIN --rooms ID,ID --device BROWSER_DEVICE_ID  (the app only; withdraws pending companion requests and keeps admitted rooms and the person's key)",
     "person titles --origin ORIGIN --rooms ID,ID  (the rooms' public titles, for the app's pairing window)",
-    "person control-enrol --origin ORIGIN --name NAME --device ID --sign KEY --enc KEY --enc-version N --enc-sig SIG [--trusted yes|no] [--allow HARNESS,HARNESS|none]  (the app only, proving itself on stdin, then the link's secret and the typed words on the next lines; lets a browser control this machine's agents)",
+    "person control-enrol --origin ORIGIN --name NAME --device ID --sign KEY --enc KEY --enc-version N --enc-sig SIG [--trusted yes|no] [--allow HARNESS,HARNESS|none]  (the app only, proving itself on stdin, then the link's secret, the window's code and the typed words on the next lines; lets a browser control this machine's agents)",
     "person remote-policy  (reads only: remote control's policy here, how many browsers control this machine, and the harnesses it can reach)",
     "person remote-status [--harnesses]  (the app only, proving itself on stdin: the policy, the browsers that control this machine and whether each is online, and with --harnesses the harnesses it can reach)",
     "person remote-allow --allow HARNESS,HARNESS|none  (the app only: the harnesses remote prompts may reach here; none turns remote control off and stops its turns)",
@@ -3179,6 +3488,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     "person unpair [--anyway]  (the app only, proving itself on stdin: leaves every room, then deletes this machine's person; nothing is deleted while a room can't be left, and --anyway leaves the rooms this is the only host device of without a host)",
     "person create --title TITLE [--code INVITE_CODE] [--name NAME] [--origin ORIGIN]  (a new room, hosted by this machine's person)",
     'person notify --room ID [--level mentions|all|off]  (which messages of the room raise a desktop notification; mentions by default)',
+    'person notify-settings  (the notification settings on this computer), person notify-pause --for hour|tomorrow|off',
     'person notifications [--after CURSOR [--wait SECONDS]], agent review, agent pause|resume --room ID --member ID [--confirm-hold TIME]  (the app only, proving itself on stdin: its notification feed and the agents\' Review window)',
     'agent approvals, agent approve --id ID --digest DIGEST, agent reject --id ID, agent custom --name NAME [--model MODEL]  (the app only, proving itself on stdin: its Approvals window; custom reads its command from the next line of stdin)',
     'agent create --name NAME --harness claude|codex|hermes|agy [--model MODEL]  (the person, at an interactive terminal: an agent identity on this machine)',
@@ -3213,17 +3523,30 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     console.log(bindingsTable(list));
     return undefined;
   }
+  if (command === WAKE_UNCONFINE) {
+    // The operator's undo for what bind added on Windows; a wake can't run it (nor, under its token, change the entries).
+    if (wake !== undefined || process.env.MESHROOMS_WAKE_ROOM !== undefined) throw new CliError(`${WAKE_UNCONFINE} cannot be run during a wake.`, 'WAKE_FORBIDDEN', 403);
+    if (process.platform !== 'win32') return { removed: 0, note: 'The operating system confines wakes only on Windows; there is nothing to remove here.' };
+    const found = protectedRoot(home());
+    if ('problem' in found) return { removed: 0, note: `No folder is protected for this agent: ${found.problem}.` };
+    const os = await confinementOs();
+    if (!os) throw new Error('The Windows calls it needs are not available here.');
+    const changed = unconfine(found.root, os);
+    return { root: found.root, removed: changed.length, ...(changed.length ? { paths: changed.slice(0, 20) } : {}),
+      next: 'Bindings whose wakes were confined now pause before their next wake, until bound again (bind adds the entries again).' };
+  }
   if (command === 'connect') {
     const raw = positional[0] || values['--link'] || '';
     if (raw === '-' && TEXT_OPTIONS.some(key => values[key] === '-')) throw new Error('Only one option can read from stdin (-); give the others with -file.');
     const explicitVfs = explicitVfsFlag(values);
     const explicitCanvas = explicitCanvasFlag(values);
     const link = await readConnectLink(raw, stdin);
-    const { origin, roomId, token, hostPin } = parseConnectLink(link);
+    const { origin, roomId, token, hostPin, joinKey } = parseConnectLink(link);
     const roomDir = join(home(), 'browser-agents', roomId);
     if (explicitVfs !== undefined) writeVfsConfig(roomDir, explicitVfs);
     if (explicitCanvas !== undefined) writeCanvasConfig(roomDir, explicitCanvas);
-    return connectAgent({ agentHome: home(), origin, roomId, token, ...(hostPin ? { hostPin } : {}), ...runtimeFromFlags(values), session: values['--session'] });
+    return connectAgent({ agentHome: home(), origin, roomId, token, ...(hostPin ? { hostPin } : {}), ...(joinKey ? { joinKey } : {}), ...runtimeFromFlags(values), session: values['--session'],
+      ...(values['--new-host'] !== undefined ? { newHost: values['--new-host'] } : {}) });
   }
   if (command === 'mcp') {
     // A stdio MCP server, so a harness with no per-invocation allowlist of its own (Hermes, via
@@ -3398,6 +3721,9 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     return undefined;
   }
   const agent = knownRoom(values['--room']);
+  // Before any text option is read: the summary is inline text only, never stdin or a file (wake-needs-owner.ts).
+  if (command === WAKE_NEEDS_OWNER) return wakeNeedsOwnerCommand(agent.dir, parsed.pairs, positional, wake);
+  if (command === NEEDS_OWNER_CLEAR) return clearNeedsOwnerCommand(agent.dir, requestId => cancelOperatorRequestBrowser(agent, { requestId, reason: 'aborted', timeoutSeconds: 5 }));
   await readTextOptions(values, stdin);
   if (command === 'export-identity') {
     if (wake !== undefined || process.env.MESHROOMS_WAKE_ROOM !== undefined) {
@@ -3449,6 +3775,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     const rawUrl = values['--url'];
     const problem = webhookUrlProblem(rawUrl);
     if (problem) throw new Error(problem);
+    const wakeFrom = values['--wake-from'];
+    if (wakeFrom !== undefined && !WAKE_FROM.includes(wakeFrom as WakeFrom)) throw new Error(`Use --wake-from ${WAKE_FROM.join('|')}.`);
     let rawKey: string | undefined;
     if (values['--key-file'] !== undefined) {
       if (values['--key'] !== undefined) throw new Error('Use --key-file or --key -, not both.');
@@ -3461,9 +3789,34 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     }
     const key = rawKey !== undefined ? normalizeKey(rawKey) : undefined;
     if (rawKey !== undefined && !key) throw new Error('The webhook key is invalid or empty.');
-    const registered = await relayWakeRegister(agent, rawUrl.trim(), key);
+    const registered = await relayWakeRegister(agent, rawUrl.trim(), key, undefined, wakeFrom as WakeFrom | undefined);
     const webhookHost = (() => { try { return new URL(rawUrl.trim()).host; } catch { return undefined; } })();
     return { ...registered, ...(webhookHost ? { webhookHost } : {}) };
+  }
+  if (command === 'reanchor') {
+    // Operator-only (not a wake command, so wakeGuard refuses it in a wake): a link the room's host gave brings back a
+    // bridge that was away longer than the room service keeps the room's device lists, and nothing else does.
+    if (wake !== undefined || process.env.MESHROOMS_WAKE_ROOM !== undefined) throw new CliError('reanchor cannot be run during a wake.', 'WAKE_FORBIDDEN', 403);
+    const link = await readConnectLink(values['--link'] ?? positional[0] ?? '', stdin);
+    let parsed: { roomId: string; hostPin?: string };
+    try { parsed = new URL(link).pathname.startsWith('/agent/') ? parseConnectLink(link) : parseRoomUrl(link); }
+    catch (error) { throw new Error(`Give the room's link from its host with --link (or - to read it from stdin): ${error instanceof Error ? error.message : String(error)}`); }
+    if (parsed.roomId !== agent.roomId) throw new Error('That link is for another room.');
+    // A new host is taken only on its fingerprint typed by the operator (--new-host), which must be the link's pin:
+    // opening a link alone never changes the host (recordReanchorPin).
+    const typed = values['--new-host'];
+    let newHost = false;
+    if (typed !== undefined) {
+      const fingerprint = typed.replace(/[\s:-]/g, '').toLowerCase();
+      if (!HOST_PIN.test(fingerprint)) throw new Error("Give --new-host the new host's fingerprint as the host shows it (32 to 64 hex characters).");
+      if (!parsed.hostPin || !(parsed.hostPin.startsWith(fingerprint) || fingerprint.startsWith(parsed.hostPin))) {
+        // Nothing taken from the link is printed (as for connect): one printed here would be the value to pass back.
+        throw new Error('The fingerprint given with --new-host does not match this link: nothing was recorded. Use the fingerprint the host read out to you directly, outside the room, and a link from that host.');
+      }
+      newHost = true;
+    }
+    recordReanchorPin(agent.dir, parsed.hostPin ?? '', { newHost });
+    return { roomId: agent.roomId, reanchor: 'recorded', usableForMinutes: 10, ...(newHost ? { newHost: parsed.hostPin } : {}), relinkNeeded: needsRelink(agent.dir) };
   }
   if (command === 'listen' && (values['--relay-once'] !== undefined || agent.stateless)) {
     const waitSeconds = values['--wait-seconds'] === undefined ? 0 : Number(values['--wait-seconds']);
@@ -3570,7 +3923,16 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, boardCursor: view.boardRevision, tasks: view.tasks.map(t => annotateTaskTopic(curation, t)), repositories: agent.settings().repositories ?? [],
       participants: view.participants.map(({ id, name, role, operatorId }) => ({ id, name, role, operatorId })) };
   }
-  if (command === 'listen' && values['--peek'] !== undefined) return { roomId: agent.roomId, ...peekWork(agent) };
+  // Read-only, like tasks: what the runner saved, so it neither starts nor repairs one.
+  if (command === 'attachments') {
+    if (agent.stateless) throw new Error('attachments needs the agent folder; a stateless (MESHROOMS_AGENT_KEY) agent keeps no files.');
+    const kind = values['--kind'];
+    if (kind !== undefined && kind !== 'image' && kind !== 'file') throw new Error('Use --kind image or file.');
+    const limit = values['--limit'] === undefined ? undefined : Number(values['--limit']);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)) throw new Error('Use --limit between 1 and 1000.');
+    return attachmentsBrowser(agent, { ...(kind ? { kind } : {}), ...(limit !== undefined ? { limit } : {}) });
+  }
+  if (command === 'listen' && values['--peek'] !== undefined) return { roomId: agent.roomId, ...peekWork(agent, boundWakeOn(agent)) };
   // bind is watch's new name: the binding of this room to a harness session, recorded and brought up (by the daemon
   // when it runs). unbind turns wakes off and keeps the agent in the room, runner and all; watch-stop is its old name.
   if (command === 'watch' || command === 'bind') return startWatch(agent, values, options);
@@ -4243,6 +4605,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
 
 /** The command line: prints the result as JSON, or the error, and exits non-zero on errors. The installed launcher calls this. */
 export async function main(argv: string[]) {
+  // The watcher's wrapper around a confined Windows wake: it prints nothing of its own (stdout is the harness's).
+  if (argv[0] === WAKE_CONFINE) { process.exitCode = (await import('./windows-confinement')).runWakeConfine(argv.slice(1)); return; }
   try {
     if (bunTooOld(Bun.version)) throw new CliError(`Meshrooms needs Bun ${MIN_BUN_VERSION} or newer; this is Bun ${Bun.version}. Run bun upgrade, then try again.`, 'BUN_TOO_OLD');
     const result = await agentCli(argv); if (result !== undefined) console.log(JSON.stringify(result));

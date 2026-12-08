@@ -60,7 +60,7 @@
   color: var(--color-error-text);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host {
     padding-block: var(--space-2) max(var(--space-3), env(safe-area-inset-bottom, 0px));
     padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
@@ -103,4 +103,15 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
+
+/* On a phone the line under the box is kept for when it has something to say (a draft that could not be saved, files a
+   reload would lose, a connection that is down, nobody else here yet): connected and quiet, it gives its height to the
+   conversation. */
+:host-context(.mr-room-workspace.is-phone) .mr-composer__footer.is-quiet {
+  display: none;
+}
+
+:host-context(.mr-room-workspace.is-phone) {
+  padding-block-start: var(--space-3);
 }

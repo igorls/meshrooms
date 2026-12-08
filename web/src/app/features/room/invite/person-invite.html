@@ -19,10 +19,16 @@
           [value]="shareUrl()"
           (focus)="selectAll(urlInput)"
         />
+        @if (canShare) {
+          <button type="button" mrButton variant="primary" data-share-link (click)="shareLink()">
+            <svg mrIcon name="share" [size]="16" />
+            {{ p.shareLink }}
+          </button>
+        }
         <button
           type="button"
           mrButton
-          [variant]="copiedState() ? 'secondary' : 'primary'"
+          [variant]="copiedState() || canShare ? 'secondary' : 'primary'"
           (click)="copyLink(urlInput)"
         >
           @if (copiedState()) {

@@ -21,7 +21,10 @@ test.describe('M3 Decisions panel & cards @F18 @F30 @mobile @i18n @cross', () =>
     await room.openDecisions();
 
     await expect(decisions.panel()).toBeVisible();
-    await expect(decisions.closeButton().locator('svg')).toHaveCount(1);
+    // A phone's panel is left through the row of room views, so it draws no close button of its own.
+    if (!isMobile) {
+      await expect(decisions.closeButton().locator('svg')).toHaveCount(1);
+    }
 
     await expectAccessible(page);
 

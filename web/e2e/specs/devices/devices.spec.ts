@@ -1,6 +1,5 @@
-import { expect, test as base } from '../../fixtures/test';
+import { expect, test } from '../../fixtures/test';
 import { expectAccessible } from '../../fixtures/a11y';
-import { startCoordinator, type CoordinatorHandle } from '../../fixtures/coordinator';
 import { startDaemon } from '../../fixtures/daemon';
 import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow } from '../../fixtures/layout';
@@ -9,18 +8,6 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { ShellPage } from '../../pages/shell.page';
-
-const test = base.extend<object, { relayCoordinator: CoordinatorHandle }>({
-  relayCoordinator: [
-    async ({}, use, workerInfo) => {
-      const port = 4620 + workerInfo.workerIndex * 10;
-      const coord = await startCoordinator({ port, relay: true });
-      await use(coord);
-      await coord.stop();
-    },
-    { scope: 'worker' },
-  ],
-});
 
 test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
   test('renders hosted /devices with deep link, enrolment dialog, custom mr-select, and light + dark accessibility', async ({ page, relayCoordinator }) => {
@@ -42,10 +29,14 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
     // Light mode accessibility
     await expectAccessible(page);
 
-    // Enrol dialog opens via DialogService and shows 5 words + meshrooms://control link
+    // Enrol dialog opens via DialogService with a meshrooms://control link; its five words show only once the code the
+    // Meshrooms app on the other computer shows is typed here.
     await devices.openEnrolDialog();
+    await expect(devices.enrolWords).toHaveCount(0);
+    await devices.enrolDialog.locator('input.mr-enrol__code').fill('acorn actor adapt agent');
+    await devices.enrolDialog.getByRole('button', { name: 'Show the words' }).click();
     await expect(devices.enrolWords).toHaveCount(5);
-    await expect(devices.enrolCopyInput).toHaveValue(/^meshrooms:\/\/control\?v=1/);
+    await expect(devices.enrolCopyInput).toHaveValue(/^meshrooms:\/\/control\?v=2/);
 
     await devices.enrolDialog.getByRole('button', { name: 'Done' }).click();
     await expect(devices.enrolDialog).toBeHidden();
@@ -134,7 +125,7 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
     await guards.assertClean();
   });
 
-  test('the desktop page keeps agent apps on their own page, and /devices leads there', async ({ page }) => {
+  test("the desktop page keeps agent apps on their own page, and has Devices for the person's other computers", async ({ page }) => {
     const daemon = await startDaemon();
     try {
       const guards = await attachGuards(page, daemon.origin);
@@ -154,10 +145,11 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
         await expect(sessions).toHaveAttribute('open', '');
       }
 
-      // The desktop page has no machines to control: /devices leads to the agent apps
+      // The desktop page controls the person's other computers too, through its person device
       await page.goto(`${daemon.origin}/devices`);
-      await expect(page).toHaveURL(/\/agent-apps$/);
-      await expect(apps.heading).toHaveText('Agent apps');
+      await expect(page).toHaveURL(/\/devices$/);
+      await expect(page.getByRole('heading', { level: 1, name: 'Devices' })).toBeVisible();
+      await expect(page).toHaveTitle('Devices · Meshrooms');
 
       await expectAccessible(page);
       await expectNoHorizontalOverflow(page);

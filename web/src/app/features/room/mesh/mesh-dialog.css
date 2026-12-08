@@ -48,7 +48,7 @@
   min-block-size: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-mesh-dialog__head {
     padding-block: var(--space-6) var(--space-1);
     padding-inline: var(--space-6);
@@ -57,5 +57,12 @@
   .mr-mesh-dialog__switch {
     order: 4;
     flex: 1 0 100%;
+  }
+}
+
+/* On a phone the sheet stands tall from the start, so the map is not drawn in a strip above an empty half. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-mesh-dialog {
+    min-block-size: min(76dvh, calc(var(--vvh, 100dvh) - var(--space-9)));
   }
 }

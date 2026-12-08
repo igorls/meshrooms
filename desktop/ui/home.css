@@ -9,7 +9,7 @@
 }
 
 .home { --live: #358573; display: block; overflow-y: auto; font-family: 'Manrope Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
-.home main { width: 100%; max-width: 36rem; margin: 0 auto; padding: 18px 26px 12px; text-align: left; }
+.home main { width: 100%; max-width: 36rem; margin: 0 auto; padding: 16px 26px 12px; text-align: left; }
 
 /* Windows title bar, drawn by the page (home.rs `frame`): a drag strip with the system's caption buttons, sticky so they
    stay reachable while the window scrolls. The brand header below is draggable too and replaces the system title. */
@@ -35,7 +35,7 @@
 
 /* status card — paper on canvas, like the room surface; the green ring is state, not decoration */
 .home-status {
-  margin: 14px 0 12px; padding: 13px 16px 12px;
+  margin: 12px 0 10px; padding: 13px 16px 12px;
   border: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
   border-radius: 12px; background: color-mix(in srgb, var(--text) 4%, transparent);
 }
@@ -72,7 +72,7 @@
 .home-browser-note { margin: 8px 0 4px; font-size: 11.5px; text-align: center; }
 
 /* rooms */
-.home-rooms { margin: 12px 0 2px; }
+.home-rooms { margin: 10px 0 2px; }
 .home .home-rooms h2 { margin: 0 0 8px; font-size: 10.5px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
 /* the list scrolls, so it would clip a row's focus ring; 5px of padding (3px outline + 2px offset) keeps it whole, and
    one more at the top covers a hovered row's 1px lift */
@@ -98,15 +98,16 @@
 #rooms-hint strong { color: var(--text); font-weight: 600; }
 
 /* tool cards */
-.home-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
-.home-tools button { text-align: left; font-size: 13px; font-weight: 700; letter-spacing: -.01em; background: color-mix(in srgb, var(--muted) 6%, transparent); transition: transform .14s, border-color .14s; }
+/* three across, so the controls take one row and the normal view fits its window without scrolling */
+.home-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+.home-tools button { text-align: left; padding: 10px 12px; font-size: 13px; font-weight: 700; letter-spacing: -.01em; background: color-mix(in srgb, var(--muted) 6%, transparent); transition: transform .14s, border-color .14s; }
 .home-tools button:hover:enabled { transform: translateY(-1px); border-color: color-mix(in srgb, var(--muted) 45%, transparent); background: color-mix(in srgb, var(--muted) 11%, transparent); }
 .home-tools span { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 4px; line-height: 1.4; }
 .home-tools .has-waiting { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .home-tools .has-waiting span { color: var(--accent); font-weight: 600; }
 
 /* settings */
-.home-settings { border-top: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); padding-top: 12px; }
+.home-settings { border-top: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); padding-top: 10px; }
 .home-login { display: flex; gap: 12px; align-items: center; cursor: pointer; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--muted) 28%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--text) 4%, transparent); font-size: 13px; font-weight: 650; }
 .home-login input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; flex-shrink: 0; }
 .home-login small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 400; margin-top: 2px; }
@@ -118,6 +119,8 @@
 .home-service button { border: 0; padding: 4px 0; font-size: 12px; color: var(--muted); }
 .home .home-service button:hover:enabled { background: transparent; color: var(--text); text-decoration: underline; }
 .home-activity { min-height: 16px; margin-top: 8px; font-size: 12px; text-align: center; }
+/* no blank line held open while nothing is happening; the element stays in the page so its text is still announced */
+.home-activity:empty { min-height: 0; margin-top: 0; }
 .home-problem { padding: 10px 12px; border-left: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--danger); font-size: 13px; overflow-wrap: anywhere; margin-bottom: 14px; border-radius: 0 8px 8px 0; }
 
 .home footer { border-top: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); margin-top: 6px; padding-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.6; text-align: center; }
@@ -129,4 +132,5 @@
   .home-room.has-mentions .home-room-count { color: #12141d; }
 }
 @media (prefers-reduced-motion: reduce) { .home button, .home-arrow { transition: none; } }
+@media (max-width: 479px) { .home-tools { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 420px) { .home main { padding: 20px; } .home-tools { grid-template-columns: 1fr; } }

@@ -158,10 +158,25 @@
   gap: var(--space-1);
 }
 
+/* The adviser's mark stays beside the first line, however long the advice runs under it. */
 .mr-decision-card__advice-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2);
+}
+
+.mr-decision-card__advice-item > mr-avatar {
+  flex: none;
+  margin-block-start: 1px;
+}
+
+/* A phone's column is narrow: the advice list keeps to a size that reads as a note under the question. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-decision-card__advice-list {
+    gap: var(--space-3);
+    font-size: var(--text-ui);
+    line-height: 1.5;
+  }
 }
 
 .mr-decision-card__reasons {

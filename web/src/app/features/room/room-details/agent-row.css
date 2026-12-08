@@ -109,6 +109,24 @@
   white-space: nowrap;
 }
 
+/* The runtime line leads with the agent app's mark; the text after it is what truncates. */
+.mr-agent-row__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.mr-agent-row__mark {
+  flex-shrink: 0;
+}
+
+.mr-agent-row__meta-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mr-agent-row__detail,
 .mr-agent-row__wakes {
   display: inline-flex;

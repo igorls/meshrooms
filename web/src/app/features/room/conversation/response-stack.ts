@@ -3,6 +3,8 @@ import type { BrowserMember } from '@domain/browser/protocol';
 import type { PinnedActionKind, StackPreviewView, TimelineRowView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor, type AgentMarkId } from '../../../ui/agent-mark/agent-marks';
 import { AvatarStack } from '../../../ui/avatar-stack/avatar-stack';
 import { Button } from '../../../ui/button/button';
 import { splitHighlightSpans, type HighlightSpan } from '../../../ui/markdown/markdown';
@@ -16,6 +18,8 @@ interface PinnedActionEntry {
   readonly kind: PinnedActionKind;
   readonly messageKey: string;
   readonly authorName: string;
+  /** The author's agent app mark; null when the app is unknown. */
+  readonly mark: AgentMarkId | null;
   readonly badgeLabel: string;
   readonly openAria: string;
   readonly spans: readonly HighlightSpan[];
@@ -26,7 +30,7 @@ export const STACK_INLINE_CHIPS_MAX = 3;
 
 @Component({
   selector: 'mr-response-stack',
-  imports: [AvatarStack, Button, TimeAgo, Tooltip],
+  imports: [AgentMark, AvatarStack, Button, TimeAgo, Tooltip],
   templateUrl: './response-stack.html',
   styleUrl: './response-stack.css',
 })
@@ -68,11 +72,13 @@ export class ResponseStackRow {
   protected readonly pinnedEntries = computed<readonly PinnedActionEntry[]>(() => {
     const query = this.highlightQuery();
     const fallback = this.text().rows.formerMember;
+    const harnessOf = new Map(this.members().map(m => [m.id, m.harness]));
     return this.row().pinnedActions.map(pin => ({
       key: `${pin.messageKey}:${pin.kind}`,
       kind: pin.kind,
       messageKey: pin.messageKey,
       authorName: pin.authorName || fallback,
+      mark: agentMarkFor(harnessOf.get(pin.memberId)),
       badgeLabel: this.pinBadgeLabel(pin.kind),
       openAria: this.pinOpenAria(pin.authorName),
       spans: splitHighlightSpans(pin.snippet, query),

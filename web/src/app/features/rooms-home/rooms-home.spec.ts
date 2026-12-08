@@ -7,25 +7,6 @@ import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { RoomsHome } from './rooms-home';
 
 describe('RoomsHome', () => {
-  beforeEach(() => {
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   it('boots cleanly and leads with the rooms; language and appearance are in Settings', async () => {
     const plane: DataPlane = {
       isLocal: false,

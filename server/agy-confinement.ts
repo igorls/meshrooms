@@ -5,9 +5,10 @@
  * so Meshrooms writes `<wakeDir>/.agents/hooks.json` before every wake pointing back to this bridge's
  * `agy-hook` subcommand. Under default `permission_mode: "request-review"`, the hook:
  * - returns `{ "decision": "auto_approve" }` ONLY for:
- *   1. `run_command` executing `bun "<launcher>" <wake-subcommand> ... --room <roomId>` (with no shell
- *      chaining, pipes, redirections, variable expansion or substitutions; optional exact per-wake
- *      single-quoted heredoc `<<'<delimiter>'` for stdin text), and
+ *   1. `run_command` executing `bun "<launcher>" <wake-subcommand> ... --room <roomId>` (built only from characters
+ *      no shell gives a meaning, so it splits into the same words in a POSIX shell, PowerShell and cmd.exe; free
+ *      text inline only as plain ASCII; optional exact per-wake single-quoted heredoc `<<'<delimiter>'` for stdin
+ *      text, which PowerShell and cmd.exe refuse to parse at all, so its body never runs there), and
  *   2. `view_file` reading a file strictly inside `wakeDir` (excluding `.agents/`).
  * - returns `{ "decision": "deny", "reason": "..." }` for EVERY other tool or argument shape.
  *
@@ -17,6 +18,8 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { AGY_ALLOWED_TOOLS, WAKE_COMMANDS, launcherPath, nonAgyRoomTools, wakeCommands, writeFresh } from './agent-watch';
 import { DEFAULT_VFS_ENABLED } from './browser-agent';
+import { parseCliArgs } from './cli-args';
+import { WAKE_NEEDS_OWNER, needsOwnerArgsProblem } from './wake-needs-owner';
 
 export { AGY_ALLOWED_TOOLS, nonAgyRoomTools };
 
@@ -80,44 +83,94 @@ export function insideAgyWakeDir(target: string, wakeDir: string, allowRoot = fa
 }
 
 /**
- * Splits a single shell command line into words while forbidding every shell metacharacter,
- * operator, expansion, substitution, glob or redirection.
+ * Characters PowerShell reads as something other than what they look like (its tokenizer's character traits): the
+ * typographic single quotes end a '...' string and the typographic double quotes a "..." string, and the en dash, em
+ * dash and horizontal bar start a parameter or an operator as `-` does. Named only for a clearer refusal: none of them
+ * is in the allowed sets below, so they are refused anyway.
  */
-function tokenizeSafeCommand(line: string, platform = process.platform): string[] | { error: string } {
-  const words: string[] = [];
-  let word = '', quote: "'" | '"' | null = null, started = false;
-  const forbiddenUnquoted = /[;&|<>`$(){}*?[\]~\\#\r\n\0]/;
-  const forbiddenDouble = /[`$\\\r\n\0]/;
-  const forbiddenSingle = /[\r\n\0]/;
-  for (let i = 0; i < line.length; i++) {
+const POWERSHELL_LOOKALIKES = /[‘’‚‛“”„–—―]/;
+/** What an unquoted word may contain: plain ASCII that no shell (POSIX, PowerShell, cmd.exe) gives a meaning. */
+const BARE = /^[A-Za-z0-9_./:=+-]$/;
+/**
+ * What quoted text may contain, in either quote: letters, marks and digits of any script (no shell gives them a meaning),
+ * the space, and ASCII punctuation that is inert inside quotes in every shell. Never: `$` and backticks (expansion in
+ * POSIX shells and PowerShell), `%` and `!` (cmd.exe expands them even inside quotes), `\` (an escape before a quote; see
+ * the Windows exception below), quotes of any kind, and control, format and separator characters.
+ *
+ * `~` is allowed anywhere in the string: Windows reports many paths by their 8.3 short names (`C:\PROGRA~1`, a profile
+ * folder as `RUNNER~1`), and a folder name may hold one. No shell expands a quoted one, a leading one included: a POSIX
+ * shell expands only an
+ * unquoted `~`, PowerShell's tilde expansion for native programs takes only a bare word, and cmd.exe gives `~` a meaning
+ * only after `%`, which stays refused. The shell tests run each of them on such commands. A bare `~` stays refused.
+ */
+const QUOTED = /^[\p{L}\p{M}\p{N} .,:?'()_/+=@#[\]~-]$/u;
+/**
+ * Free text passed inline (`--text "..."` rather than on stdin): plain ASCII letters, digits, the space and inert
+ * punctuation only. Anything richer goes through the wake heredoc.
+ */
+const INLINE_TEXT = /^[A-Za-z0-9 .,:?'()_/+=@#-]+$/;
+const INLINE_TEXT_HELP = "Inline text may hold only ASCII letters, digits, spaces and . , : ? ' ( ) _ / + = @ # -; send anything else on stdin with the wake heredoc (--text - <<'<marker>').";
+
+type SafeWord = { value: string; quoted: boolean };
+
+/**
+ * Splits one command line into words, accepting only lines that every shell the command may run in (a POSIX shell,
+ * PowerShell, or cmd.exe on Windows, where Antigravity's shell is configurable) splits into exactly these words and
+ * nothing else: no statement separator, operator, expansion, substitution, glob, redirection or comment in any of them.
+ * It works by allowing, not by refusing: a character outside the allowed set for where it stands is refused, so a
+ * character a shell treats specially that this list never heard of fails closed.
+ *
+ * - Words are separated by ASCII spaces and tabs only (PowerShell also splits on other Unicode spaces).
+ * - A word is either bare (BARE characters, not starting with `=`, which zsh expands), or one quoted string, or
+ *   `--flag=` followed by one quoted string. A quote can't start or end in the middle of a word, so no two readings of
+ *   where a string ends (PowerShell's `''` escape, adjacent strings) can differ.
+ * - Quoted text holds QUOTED characters only, and is never empty (Windows PowerShell drops an empty argument, which
+ *   shifts the ones after it).
+ * - On Windows only double quotes: cmd.exe doesn't treat single quotes as quotes, so a single-quoted string would be
+ *   split at its spaces there. A backslash is allowed inside double quotes there (paths), except before a quote,
+ *   another backslash or the end of the string, where a POSIX shell or a program's argument parser reads it as an escape.
+ */
+export function splitWakeCommand(line: string, platform = process.platform): SafeWord[] | { error: string } {
+  const lookalike = POWERSHELL_LOOKALIKES.exec(line);
+  if (lookalike) return { error: `Typographic quotes and dashes (here U+${lookalike[0].charCodeAt(0).toString(16).toUpperCase()}) are not allowed in wake commands: PowerShell reads them as quotes or dashes. Use plain ASCII.` };
+  const words: SafeWord[] = [];
+  for (let i = 0; i < line.length;) {
     const ch = line[i];
-    if (quote === "'") {
-      if (ch === "'") { quote = null; continue; }
-      if (forbiddenSingle.test(ch)) return { error: 'Control characters are not allowed in wake commands.' };
-      word += ch;
+    if (ch === ' ' || ch === '\t') { i++; continue; }
+    let value = '';
+    while (i < line.length && BARE.test(line[i])) value += line[i++];
+    const next = line[i];
+    if (next === undefined || next === ' ' || next === '\t') {
+      if (value.startsWith('=')) return { error: 'A word may not start with = in wake commands.' };
+      words.push({ value, quoted: false });
       continue;
     }
-    if (quote === '"') {
-      if (ch === '"') { quote = null; continue; }
+    if (next !== '"' && next !== "'") {
+      return { error: /[\x00-\x1F\x7F]/.test(next) ? 'Control characters are not allowed in wake commands.' : `Shell operator or metacharacter '${next}' is not allowed in wake commands.` };
+    }
+    if (value && !/^--[A-Za-z0-9-]+=$/.test(value)) return { error: 'A quote may start only a word or the value of a --flag= in wake commands.' };
+    if (next === "'" && platform === 'win32') return { error: 'On Windows, quote with double quotes: cmd.exe does not treat single quotes as quotes.' };
+    const close = line.indexOf(next, i + 1);
+    if (close < 0) return { error: 'Unclosed quote in wake command.' };
+    const text = line.slice(i + 1, close);
+    if (!text) return { error: 'Empty quoted strings are not allowed in wake commands.' };
+    const chars = Array.from(text);
+    for (let j = 0; j < chars.length; j++) {
+      const c = chars[j];
       // A Windows path is full of backslashes (the prompt names the wake folder in its native spelling), and none of
-      // Windows' shells treats one as an escape inside double quotes. A Bourne-style shell would, before a quote or
-      // another backslash, so those two stay refused: no quote can then end early in one reading and not in the other.
-      if (ch === '\\' && platform === 'win32' && i + 1 < line.length && line[i + 1] !== '"' && line[i + 1] !== '\\') { word += ch; continue; }
-      if (forbiddenDouble.test(ch)) return { error: 'Shell expansion and escape characters are not allowed in wake commands.' };
-      word += ch;
-      continue;
+      // Windows' shells treats one as an escape inside double quotes. A POSIX shell would before a quote or another
+      // backslash, and a program's argument parser before a quote, so those stay refused, as does one that ends the string.
+      if (c === '\\' && next === '"' && platform === 'win32' && j + 1 < chars.length && chars[j + 1] !== '\\') continue;
+      if (!QUOTED.test(c)) {
+        return { error: /[\x00-\x1F\x7F]/.test(c) ? 'Control characters are not allowed in wake commands.'
+          : c === '$' || c === '`' || c === '\\' ? 'Shell expansion and escape characters are not allowed in wake commands.'
+            : `The character U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')} is not allowed inside quotes in wake commands.` };
+      }
     }
-    if (ch === "'" || ch === '"') { quote = ch; started = true; continue; }
-    if (ch === ' ' || ch === '\t') {
-      if (started) { words.push(word); word = ''; started = false; }
-      continue;
-    }
-    if (forbiddenUnquoted.test(ch)) return { error: `Shell operator or metacharacter '${ch}' is not allowed in wake commands.` };
-    word += ch;
-    started = true;
+    i = close + 1;
+    if (i < line.length && line[i] !== ' ' && line[i] !== '\t') return { error: 'A quoted string must end its word in wake commands.' };
+    words.push({ value: value + text, quoted: true });
   }
-  if (quote !== null) return { error: 'Unclosed quote in wake command.' };
-  if (started) words.push(word);
   return words;
 }
 
@@ -155,12 +208,14 @@ export function checkAgyCommand(commandLine: string, policy: AgyHookPolicy, cwd?
     usedHeredoc = true;
   }
 
-  const tokens = tokenizeSafeCommand(header, platform);
-  if (!Array.isArray(tokens)) return { ok: false, reason: tokens.error };
-  if (tokens.length < 3) return { ok: false, reason: 'Only Meshrooms bridge wake subcommands are allowed.' };
+  const words = splitWakeCommand(header, platform);
+  if (!Array.isArray(words)) return { ok: false, reason: words.error };
+  if (words.length < 3) return { ok: false, reason: 'Only Meshrooms bridge wake subcommands are allowed.' };
 
+  const tokens = words.map(word => word.value);
   const [prog, script, subcommand, ...rest] = tokens;
-  if (prog !== 'bun' && prog !== 'bun.exe') return { ok: false, reason: 'Only bun running the Meshrooms launcher is allowed.' };
+  // Bare: a quoted string where a command goes is an expression to PowerShell, not a command.
+  if ((prog !== 'bun' && prog !== 'bun.exe') || words[0].quoted) return { ok: false, reason: 'Only bun running the Meshrooms launcher is allowed.' };
   if (launcherPath(script) !== launcherPath(policy.launcher)) return { ok: false, reason: 'Only the configured Meshrooms launcher path is allowed.' };
   const vfsOn = policy.vfsEnabled ?? DEFAULT_VFS_ENABLED;
   const allowedSubcommands = vfsOn ? WAKE_SUBCOMMANDS : new Set<string>(wakeCommands(false));
@@ -178,56 +233,39 @@ export function checkAgyCommand(commandLine: string, policy: AgyHookPolicy, cwd?
     return { ok: true };
   }
 
+  // The bridge's own parser pairs each flag with its value, so this check reads the arguments exactly as the bridge
+  // will (a flag takes the next word whatever it is; there is no --flag=value form; the last of a repeated flag wins).
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try { parsed = parseCliArgs([subcommand, ...rest]); } catch (error) { return { ok: false, reason: error instanceof Error ? error.message : 'Malformed wake command.' }; }
+  if (parsed.positional.length) return { ok: false, reason: `Wake commands take only --flags; '${parsed.positional[0]}' is not one.` };
   let seenRoom = false;
   let readsStdin = false;
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i];
-    if (arg === '--room') {
-      const value = rest[++i];
-      if (!value || value.toLowerCase() !== policy.roomId.toLowerCase()) {
-        return { ok: false, reason: 'Wake commands may only act on this room.' };
-      }
+  const seen = new Set<string>();
+  for (const [flag, value] of parsed.pairs) {
+    if (flag.includes('=')) return { ok: false, reason: `The bridge has no ${flag.slice(0, flag.indexOf('='))}=value form: pass the value as the next word.` };
+    // A flag given twice is read once by the bridge (the last) and every time here: refused, so both read the same.
+    if (seen.has(flag) && flag !== '--attach') return { ok: false, reason: `${flag} may be given only once in a wake command.` };
+    seen.add(flag);
+    // A value that looks like a flag is one the bridge would take as a value: never what an agent means.
+    if (value.startsWith('--')) return { ok: false, reason: `${flag} needs a value, not another flag (${value}).` };
+    if (flag === '--room') {
+      if (value.toLowerCase() !== policy.roomId.toLowerCase()) return { ok: false, reason: 'Wake commands may only act on this room.' };
       seenRoom = true;
-      continue;
-    }
-    if (arg.startsWith('--room=')) {
-      const value = arg.slice('--room='.length);
-      if (value.toLowerCase() !== policy.roomId.toLowerCase()) {
-        return { ok: false, reason: 'Wake commands may only act on this room.' };
-      }
-      seenRoom = true;
-      continue;
-    }
-    if (STDIN_FLAGS.has(arg) && rest[i + 1] === '-') {
-      readsStdin = true;
-      i++;
-      continue;
-    }
-    if (isPathFlag(arg)) {
-      const value = rest[++i];
-      if (!value || !insideAgyWakeDir(value, policy.wakeDir, false)) {
-        return { ok: false, reason: `Paths passed to ${arg} must stay inside the room wake folder.` };
-      }
-      continue;
-    }
-    const eqIdx = arg.indexOf('=');
-    if (eqIdx > 2 && arg.startsWith('--')) {
-      const flag = arg.slice(0, eqIdx);
-      const value = arg.slice(eqIdx + 1);
-      if (STDIN_FLAGS.has(flag) && value === '-') {
-        readsStdin = true;
-        continue;
-      }
-      if (isPathFlag(flag)) {
-        if (!value || !insideAgyWakeDir(value, policy.wakeDir, false)) {
-          return { ok: false, reason: `Paths passed to ${flag} must stay inside the room wake folder.` };
-        }
-        continue;
-      }
+    } else if (STDIN_FLAGS.has(flag)) {
+      if (value === '-') readsStdin = true;
+      else if (!INLINE_TEXT.test(value)) return { ok: false, reason: `${flag}: ${INLINE_TEXT_HELP}` };
+    } else if (isPathFlag(flag) && !insideAgyWakeDir(value, policy.wakeDir, false)) {
+      return { ok: false, reason: `Paths passed to ${flag} must stay inside the room wake folder.` };
     }
   }
 
   if (!seenRoom) return { ok: false, reason: 'Wake commands must specify --room for this room.' };
+  // The needs-owner signal takes exactly its three flags, its enumerated reason and a bounded plain summary, inline only.
+  if (subcommand === WAKE_NEEDS_OWNER) {
+    if (usedHeredoc) return { ok: false, reason: `${WAKE_NEEDS_OWNER} takes its summary inline, not on stdin.` };
+    const problem = needsOwnerArgsProblem(parsed.pairs, parsed.positional);
+    if (problem) return { ok: false, reason: problem };
+  }
   if (usedHeredoc && !readsStdin) return { ok: false, reason: 'Heredoc input is only allowed with a stdin option such as --text -.' };
   return { ok: true };
 }
@@ -287,7 +325,12 @@ export function evaluateAgyHook(input: unknown, policy: AgyHookPolicy): AgyHookD
 
 /** Quotes one argument safely for the shell Antigravity uses to run command hooks. */
 function hookShellArg(value: string, platform = process.platform): string {
-  if (platform === 'win32') return `"${value.replace(/"/g, '\\"')}"`;
+  // Antigravity hands hook commands to cmd.exe as written. Inside double quotes cmd.exe still expands %VAR% (and !VAR!
+  // with delayed expansion), and has no escape for a quote, so a path holding any of them is refused, not quoted.
+  if (platform === 'win32') {
+    if (/["%!\x00-\x1F\x7F]/.test(value)) throw new Error(`Can't pass ${JSON.stringify(value)} to an Antigravity hook: cmd.exe would read its " % or ! characters.`);
+    return `"${value}"`;
+  }
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 

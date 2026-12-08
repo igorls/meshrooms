@@ -27,7 +27,7 @@ import { PaneCopy } from '../side-pane/shared/shared';
 import type { OpenDocument } from './documents-panel';
 import { vfsCode, vfsProblem } from './documents-errors';
 import { DocumentDiff } from './document-diff';
-import type { HtmlDisplayMode } from './document-viewer';
+import type { DisplayMode } from './document-viewer';
 import { docFormat, docPathParts } from './documents-path';
 import { DocWriter, type Caret, type WriterMode } from './doc-writer';
 import {
@@ -97,7 +97,7 @@ export class DocumentEditor {
   /** Open over the room instead of in the panel; View by default for existing documents, Edit for new ones. */
   protected readonly wide = signal(false);
   protected readonly mode = signal<WriterMode>('view');
-  protected readonly htmlMode = signal<HtmlDisplayMode>('preview');
+  protected readonly display = signal<DisplayMode>('preview');
   protected readonly artifactExpanded = signal(false);
   /** Preserved Run approval for the open HTML artifact across View/Edit switches and exact-byte draft saves. */
   protected readonly approvedArtifact = signal<ArtifactApprovalState | null>(null);
@@ -240,7 +240,7 @@ export class DocumentEditor {
     this.confirmLeave.set(false);
     this.comparing.set(null);
     this.historyOpen.set(false);
-    this.htmlMode.set('preview');
+    this.display.set('preview');
     this.artifactExpanded.set(false);
     this.approvedArtifact.set(null);
     this.caret = null;

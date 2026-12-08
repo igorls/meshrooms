@@ -1,6 +1,8 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import type { AgentAppEntry, CodexDelivery } from '@domain/browser/agent-app-listing';
 import type { SessionRoomLink } from '../../state/local/session-rooms';
+import { AgentMark } from '../../ui/agent-mark/agent-mark';
+import type { AgentMarkId } from '../../ui/agent-mark/agent-marks';
 import { CheckboxRow } from '../../ui/checkbox-row/checkbox-row';
 import { Disclosure } from '../../ui/disclosure/disclosure';
 import { Icon } from '../../ui/icon/icon';
@@ -26,7 +28,7 @@ interface SessionRow {
  */
 @Component({
   selector: 'mr-agent-app-card',
-  imports: [CheckboxRow, Disclosure, Icon, Notice, Select, TimeAgo],
+  imports: [AgentMark, CheckboxRow, Disclosure, Icon, Notice, Select, TimeAgo],
   templateUrl: './agent-app-card.html',
   styleUrl: './agent-app-card.css',
 })
@@ -70,19 +72,10 @@ export class AgentAppCard {
     return entry.id !== 'exec' && !!entry.scan?.detected && entry.scan.sessionsAvailable;
   });
 
-  protected readonly glyph = computed(() => {
-    switch (this.app().id) {
-      case 'codex':
-        return 'C';
-      case 'claude':
-        return '✳';
-      case 'hermes':
-        return 'H';
-      case 'agy':
-        return 'A';
-      case 'exec':
-        return '›_';
-    }
+  /** The app's brand mark; null for the custom command, which keeps its text glyph. */
+  protected readonly mark = computed<AgentMarkId | null>(() => {
+    const id = this.app().id;
+    return id === 'exec' ? null : id;
   });
 
   protected readonly statusLabel = computed(() => {
@@ -144,7 +137,7 @@ export class AgentAppCard {
     this.configure.emit({
       id: entry.id,
       enabled,
-      ...(entry.id === 'codex' ? { codexDelivery: entry.codexDelivery ?? 'desktop' } : {}),
+      ...(entry.id === 'codex' ? { codexDelivery: entry.codexDelivery ?? 'headless' } : {}),
     });
   }
 

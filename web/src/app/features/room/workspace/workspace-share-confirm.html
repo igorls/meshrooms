@@ -1,0 +1,8 @@
+<mr-inline-confirm
+  [message]="message()"
+  [confirmLabel]="t().roomDetails.members.shareWorkspace"
+  [busy]="busy()"
+  tone="default"
+  (confirmed)="confirmed.emit()"
+  (cancelled)="cancelled.emit()"
+/>

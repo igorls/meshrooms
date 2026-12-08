@@ -1,4 +1,6 @@
 import type { ReactionEmoji } from '@domain/browser/reactions';
+import { REDUCED_MOTION } from '../../platform/breakpoints';
+import { mediaMatches } from '../../platform/media-query';
 
 /** Rides in this chunk so a transcript with nothing to land never loads it. */
 export { Sight } from '../../platform/sight';
@@ -120,7 +122,7 @@ export function playReactionLanding(scene: ReactionLandingScene): void {
   const doc = host.ownerDocument;
   if (typeof host.animate !== 'function' || doc.hidden) return;
 
-  const reduced = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches ?? false;
+  const reduced = mediaMatches(doc.defaultView, REDUCED_MOTION);
   const box = host.getBoundingClientRect();
   const slot = scene.emojiEl.getBoundingClientRect();
   const geometry: Geometry = {

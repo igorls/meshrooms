@@ -1,0 +1,128 @@
+@let t = text().newAgent;
+
+<form class="mr-new-agent" (submit)="submit($event)">
+  <header class="mr-dialog-header mr-new-agent__header">
+    <div class="mr-new-agent__heading">
+      <span class="mr-new-agent__badge" aria-hidden="true">
+        @if (current(); as app) {
+          @if (app.mark; as brand) {
+            <svg mrAgentMark [mark]="brand" [size]="22" />
+          } @else {
+            <svg mrIcon name="terminal" [size]="20" />
+          }
+        } @else {
+          <svg mrIcon name="people" [size]="20" />
+        }
+      </span>
+      <div class="mr-stack-tight">
+        <h2 class="mr-dialog-title" [id]="titleId">{{ t.title }}</h2>
+        <p class="mr-new-agent__lead mr-muted">{{ t.lead }}</p>
+      </div>
+    </div>
+    <button
+      mrButton
+      variant="close"
+      type="button"
+      [attr.aria-label]="common().actions.close"
+      (mousedown)="keepFocus($event)"
+      (click)="close()"
+    >
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  <div class="mr-dialog-body mr-new-agent__body">
+    <div class="mr-stack-tight">
+      <span class="mr-eyebrow" id="mr-new-agent-app-label">{{ t.appLabel }}</span>
+
+      @if (searching()) {
+        <p class="mr-new-agent__searching mr-muted" role="status">{{ t.appSearching }}</p>
+      } @else {
+        <div
+          ngListbox
+          orientation="horizontal"
+          focusMode="roving"
+          selectionMode="follow"
+          class="mr-new-agent__apps"
+          aria-labelledby="mr-new-agent-app-label"
+          [value]="selected()"
+          (valueChange)="onPick($event)"
+        >
+          @for (choice of choices(); track choice.id) {
+            <div
+              ngOption
+              class="mr-new-agent__app"
+              [value]="choice.id"
+              [label]="choice.label"
+              [disabled]="choice.disabled"
+              [class.is-selected]="choice.id === harness()"
+              [class.is-disabled]="choice.disabled"
+            >
+              <span class="mr-new-agent__app-mark" aria-hidden="true">
+                @if (choice.mark; as brand) {
+                  <svg mrAgentMark [mark]="brand" [size]="20" />
+                } @else {
+                  <svg mrIcon name="terminal" [size]="18" />
+                }
+              </span>
+              <span class="mr-new-agent__app-text">
+                <span class="mr-new-agent__app-name">{{ choice.label }}</span>
+                <span class="mr-new-agent__app-status">{{ choice.status }}</span>
+              </span>
+              <span class="mr-new-agent__app-check" aria-hidden="true">
+                <svg mrIcon name="check" [size]="12" [stroke]="2.6" />
+              </span>
+            </div>
+          }
+        </div>
+        @if (!hasSelectable()) {
+          <p mrNotice tone="info">{{ t.noUsableApps }}</p>
+        }
+      }
+    </div>
+
+    <mr-field [label]="t.nameLabel" [hint]="nameHint()">
+      <input
+        class="mr-field-control"
+        type="text"
+        name="agent-name"
+        [value]="name()"
+        (input)="onNameInput($event)"
+        [placeholder]="suggestedName() || t.namePlaceholder"
+        maxlength="40"
+        autocomplete="off"
+      />
+    </mr-field>
+
+    <mr-field [label]="t.modelLabel" [hint]="t.modelHint">
+      <input
+        class="mr-field-control"
+        type="text"
+        name="agent-model"
+        [value]="model()"
+        (input)="onModelInput($event)"
+        [placeholder]="t.modelPlaceholder"
+        autocomplete="off"
+      />
+    </mr-field>
+
+    @if (errorMessage(); as err) {
+      <p mrNotice tone="error" live="alert">{{ err }}</p>
+    }
+  </div>
+
+  <footer class="mr-dialog-footer">
+    <button mrButton type="button" variant="secondary" (click)="close()">
+      {{ common().actions.cancel }}
+    </button>
+    <button
+      mrButton
+      type="submit"
+      variant="primary"
+      [busy]="creating()"
+      [disabled]="!canSubmit()"
+    >
+      {{ creating() ? t.creating : t.create }}
+    </button>
+  </footer>
+</form>

@@ -251,3 +251,18 @@
     outline-offset: -2px;
   }
 }
+
+/* As a phone's sheet the panel is the sheet: full width, under the grabber, and at least a third of the screen tall so
+   an empty list does not read as a sliver. */
+:host-context(.mr-popover-pane--sheet) .mr-inbox__panel {
+  inline-size: 100%;
+  /* Its rows run edge to edge and pad themselves. */
+  padding-inline: 0;
+  min-block-size: 36dvh;
+  padding-block-start: var(--space-6);
+}
+
+:host-context(.mr-popover-pane--sheet) .mr-inbox__head {
+  position: static;
+  padding-block-start: var(--space-3);
+}

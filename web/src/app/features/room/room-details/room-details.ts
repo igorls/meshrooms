@@ -10,6 +10,7 @@ import {
   output,
   viewChild,
 } from '@angular/core';
+import type { BrowserMember } from '@domain/browser/protocol';
 import type { DetailsTab } from '@domain/browser/work-stream';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { PaneCopy } from '../side-pane/shared/shared';
@@ -19,7 +20,6 @@ import { RulesTab } from './rules-tab';
 import { SharedTab, type SharedMessageSource } from './shared-tab';
 import { YouTab } from './you-tab';
 
-export { AgentRename } from './agent-rename';
 export { AgentRow, type AgentWorkDetail, type ReplyAuthorLink } from './agent-row';
 export { FloorControl } from './floor-control';
 export { MembersTab } from './members-tab';
@@ -66,6 +66,7 @@ export class RoomDetails {
 
   readonly tabChanged = output<DetailsTab>();
   readonly connectAgent = output();
+  readonly replaceAgent = output<BrowserMember>();
   readonly connectPhone = output();
   readonly desktopPairingActiveChange = output<boolean>();
   readonly openTask = output<string>();

@@ -59,7 +59,7 @@ test.describe('Room documents in the desktop app @documents @F34', () => {
       await guest.page.goto(`${coordinator.origin}/r/${roomId}`);
       await new LobbyPage(guest.page).requestJoin('Grace');
       await expect(desk.requestRow('Grace')).toBeVisible({ timeout: 20_000 });
-      await desk.admitButton('Grace').click();
+      await desk.admitSharing('Grace');
       await expect(new RoomPageObject(guest.page).title()).toHaveText('Desktop Docs', { timeout: 20_000 });
       await new ComposerPage(guest.page).sendMessage('ready');
       await expect(new TranscriptPage(page).messageByText('ready')).toBeVisible({ timeout: 30_000 });

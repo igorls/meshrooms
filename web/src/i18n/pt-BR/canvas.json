@@ -16,6 +16,7 @@
   "status": {
     "loading": "Abrindo canvas…",
     "waitingKey": "Aguardando o anfitrião da sala ativar o armazenamento compartilhado…",
+    "waitingRoster": "Aguardando o anfitrião da sala confirmar este dispositivo. O Canvas abre assim que o dispositivo do anfitrião estiver online.",
     "hostNeedsUpdate": "O anfitrião precisa atualizar para usar o Canvas",
     "peersWithoutCanvas": {
       "one": "{n} pessoa nesta sala ainda não pode ver o Canvas.",

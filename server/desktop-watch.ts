@@ -97,7 +97,10 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
           deps.log('the live session left the work its listen returned unhandled; it is offered to desktop delivery');
         }
       }
-      if ((!saved || saved.state === 'accepted') && !peekWork(agent).work) {
+      // A pending delivery of another binding is replaced by a new one (desktopDeliveryStep), which this binding's wake
+      // policy decides on, like having none. One of this binding's own was filtered when it was made: it is retried as is.
+      const replaced = saved?.state === 'pending' && (saved.threadId !== config.session || saved.generation !== config.generation);
+      if ((!saved || saved.state === 'accepted' || replaced) && !peekWork(agent, config.wakeOn).work) {
         if (state.desktop?.state === 'blocked' || state.desktop?.state === 'pending') { state.halted = undefined; state.desktop = { state: 'waiting', at: now }; save(); }
         deps.withdraw(); await sleep(1_000); continue;
       }
@@ -120,6 +123,8 @@ export async function watchDesktop(agent: BrowserAgent, config: WatchConfig, dep
           commit: (next, expected) => { agent.saveListenCursor(next, expected); }, current: deps.current, now: deps.now, send,
           beforeSend: () => { const at = deps.now(); state.wakes.push(at); state.lastWake = at; budget.add(at); save(); },
           snapshot: async id => {
+            // Every new delivery is one this binding's wake policy wakes for; what it leaves out stays for the next listen.
+            if (!peekWork(agent, config.wakeOn).work) return;
             const { plan } = listenPlan(agent);
             const snapshot = listenSnapshot(agent, plan, true);
             if (!snapshot || !(snapshot.result.addressed.length || snapshot.result.tasks.length || snapshot.decided)) return;

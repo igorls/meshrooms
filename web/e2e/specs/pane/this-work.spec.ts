@@ -45,7 +45,10 @@ test.describe('M3 This work pane @F18 @F22 @F24 @mobile @i18n @cross', () => {
     await expect(work.workRow('Audit M3 side pane')).toBeFocused();
 
     if (testInfo.project.name.includes('mobile')) {
-      await expect(work.coveringBackButton()).toBeVisible();
+      // On a phone the row of room views leads back to the conversation, in place of the pane's own link.
+      await expect(work.coveringBackButton()).toBeHidden();
+      await expect(room.viewTab('work')).toHaveAttribute('aria-selected', 'true');
+      await expect(room.viewTab('chat')).toBeVisible();
       await expectNoHorizontalOverflow(page);
     }
 

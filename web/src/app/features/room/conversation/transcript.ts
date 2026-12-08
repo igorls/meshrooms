@@ -14,6 +14,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { agentActivities } from '@domain/browser/agent-presence';
 import { MAX_TIME } from '@domain/browser/board';
 import type { ReactionEmoji } from '@domain/browser/reactions';
 import type { Task } from '@domain/collab';
@@ -23,6 +24,7 @@ import { DATA_PLANE } from '../../../data-plane/data-plane';
 import type { DataEvent, MessageRowView, TimelineRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
+import { Clock } from '../../../platform/clock';
 import { BoardStore } from '../../../state/room/board-store';
 import { FilesStore } from '../../../state/room/files-store';
 import { PresenceStore } from '../../../state/room/presence-store';
@@ -31,6 +33,8 @@ import { TimelineStore } from '../../../state/room/timeline-store';
 import { Button } from '../../../ui/button/button';
 import { EmptyMushrooms } from '../../../ui/empty-mushrooms/empty-mushrooms';
 import { EmptyState } from '../../../ui/empty-state/empty-state';
+import { LayoutState } from '../../../platform/layout-state';
+import { Delays } from '../../../platform/delays';
 import { Timeline } from '../../../ui/timeline/timeline';
 import { TimelineRowTemplate } from '../../../ui/timeline/timeline-row-template';
 import { ClaimNoteRow } from './claim-note';
@@ -44,11 +48,21 @@ import { OutcomeCard } from './outcome-card';
 import { AgentLine } from './agent-line';
 import { RenameLineRow } from './rename-line';
 import { RoomRenameLine } from './room-rename-line';
+import { HandoffLine } from './handoff-line';
 import { ResponseStackRow } from './response-stack';
 import { RoomAvatarUrls } from './room-avatar-urls';
 import { TaskLineRow } from './task-line';
 import { ThreadPauseNoteRow } from './thread-pause-note';
 import { UnreadDivider } from './unread-divider';
+
+/**
+ * How long a message takes to open out of its line, and to fold back into it. Long enough to be seen as motion: with
+ * a sharp ease-out at 260 ms the height was nearly all spent in the first two frames and read as a jump.
+ */
+const UNFOLD_MS = 380;
+const FOLD_MS = 300;
+/** Starts and ends gently (standard ease-in-out), so the growth is visible all the way. */
+const FOLD_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
 
 export interface TranscriptRowEntry {
   readonly key: string;
@@ -65,6 +79,7 @@ function estimateRowHeight(row: TimelineRowView): number {
     case 'task-line':
       return row.threadSummary && row.threadSummary.count > 0 ? 62 : 30;
     case 'room-rename-line':
+    case 'handoff-line':
       return 40;
     case 'rename-line':
     case 'history-note':
@@ -105,6 +120,7 @@ function estimateRowHeight(row: TimelineRowView): number {
     TaskLineRow,
     RenameLineRow,
     RoomRenameLine,
+    HandoffLine,
     AgentLine,
     DecisionRow,
     ResponseStackRow,
@@ -127,6 +143,7 @@ export class Transcript {
   private readonly plane = inject(DATA_PLANE);
   private readonly copy = inject(Copy);
   private readonly errorCopy = inject(ErrorCopy);
+  private readonly clock = inject(Clock);
   private readonly roomStore = inject(RoomStore);
   private readonly timelineStore = inject(TimelineStore);
   private readonly presenceStore = inject(PresenceStore);
@@ -174,6 +191,49 @@ export class Transcript {
   protected readonly files = this.filesStore.files;
   protected readonly evictedShas = this.filesStore.evicted;
   protected readonly tasks = computed<readonly Task[]>(() => this.boardStore?.tasks() ?? []);
+  protected readonly workingAgents = computed(() => {
+    const agents = this.members().filter(member => member.role === 'agent');
+    const activities = agentActivities(
+      agents,
+      this.roomStore.devices(),
+      this.presenceStore.connected(),
+      this.presenceStore.activity(),
+      this.clock.minute()
+    );
+    const rows = this.computedRows().entries.map(entry => entry.row());
+    const messagePositions = new Map<string, number>();
+    const replyPositions = new Map<string, Map<string, number>>();
+    const recordReply = (memberId: string, requestId: string, index: number): void => {
+      let positions = replyPositions.get(memberId);
+      if (!positions) {
+        positions = new Map();
+        replyPositions.set(memberId, positions);
+      }
+      positions.set(requestId, index);
+    };
+    rows.forEach((row, index) => {
+      if (row.kind === 'message') {
+        if (!row.retracted) messagePositions.set(row.id, index);
+        if (row.authorRole === 'agent' && !row.retracted && row.replyTo) {
+          recordReply(row.memberId, row.replyTo.id, index);
+        }
+      } else if (row.kind === 'stack' && row.liveCount > 0) {
+        for (const author of row.authors) {
+          recordReply(author.memberId, row.anchorId, index);
+        }
+      }
+    });
+
+    return agents.filter(agent => {
+      const activity = activities.get(agent.id);
+      if (activity?.state !== 'working' || activity.quiet !== undefined) return false;
+      return (activity.on.messages ?? []).some(messageId => {
+        const requestPosition = messagePositions.get(messageId);
+        const replyPosition = replyPositions.get(agent.id)?.get(messageId);
+        return requestPosition !== undefined && (replyPosition ?? -1) < requestPosition;
+      });
+    });
+  });
   protected readonly highlightKey = this.timelineStore.highlightKey;
   protected readonly findQuery = this.timelineStore.findQuery;
 
@@ -185,20 +245,29 @@ export class Transcript {
     return curated ? this.pendingUndoKeys().has(`${curated.scope}:${curated.key}`) : false;
   }
 
+  /** The row folded or unfolded last, so only that one plays the open or close motion. */
+  protected readonly toggledKey = signal<string | null>(null);
+
   /**
-   * Whether an agent's message reads as one line here: in Humans & Outcomes only, never an outcome or a question for a
-   * person (they are why the view exists), never one for the viewer, a match of Find, or one the viewer unfolded.
+   * Whether an agent's message can read as one line here: in Humans & Outcomes only, never an outcome or a question for
+   * a person (they are why the view exists), never one for the viewer or a match of Find.
    */
-  protected folded(r: MessageRowView): boolean {
+  protected foldable(r: MessageRowView): boolean {
     if (r.authorRole !== 'agent' || r.retracted || r.forYou) return false;
     if (r.surface === 'outcome' || r.surface === 'needs-human') return false;
     if (this.timelineStore.currentView().zoom !== 'focused') return false;
-    if (this.highlightKey() === r.key || this.findQuery()) return false;
-    return !this.unfolded().has(r.key);
+    return !(this.highlightKey() === r.key || this.findQuery());
+  }
+
+  /** Whether it reads as one line now: foldable, and not unfolded by the viewer. */
+  protected folded(r: MessageRowView): boolean {
+    return this.foldable(r) && !this.unfolded().has(r.key);
   }
 
   /** Unfolds a message and moves focus to it, so a keyboard reader continues from what Show opened. */
-  protected unfold(target: { readonly key: string; readonly domId: string }): void {
+  protected unfold(target: { readonly key: string; readonly domId: string; readonly fromHeight: number }): void {
+    this.lineHeights.set(target.key, target.fromHeight);
+    this.timeline().holdInPlace(target.key, UNFOLD_MS + 500);
     this.unfolded.update(keys => new Set(keys).add(target.key));
     afterNextRender(
       () => {
@@ -206,10 +275,78 @@ export class Transcript {
         if (!el) return;
         if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
         el.focus({ preventScroll: true });
+        // The message grows out of its line, pushing the rows below down; the timeline holds its top still.
+        void this.animateHeight(el, target.fromHeight, el.getBoundingClientRect().height);
       },
       { injector: this.injector }
     );
   }
+
+  private readonly layout = inject(LayoutState);
+  /** Each unfolded message's line height, so it folds back to the height it opened from. */
+  private readonly lineHeights = new Map<string, number>();
+  /** Messages shrinking back to their line: a second Hide while it runs does nothing. */
+  private readonly folding = new Set<string>();
+  private readonly delays = inject(Delays);
+  private cancelToggled: (() => void) | undefined;
+
+  /** Marks the row that plays the motion, for as long as the motion lasts (it would replay on scrolling back in). */
+  private markToggled(key: string): void {
+    this.toggledKey.set(key);
+    this.cancelToggled?.();
+    this.cancelToggled = this.delays.after(600, () => {
+      this.toggledKey.set(null);
+    });
+  }
+
+  /** Animates an element's height, clipped, and resolves when it ends (at once under reduced motion). */
+  private animateHeight(el: HTMLElement, from: number, to: number): Promise<void> {
+    if (this.layout.reducedMotion() || Math.abs(to - from) < 2 || typeof el.animate !== 'function') {
+      return Promise.resolve();
+    }
+    const run = el.animate(
+      [
+        { blockSize: `${String(from)}px`, overflow: 'hidden', opacity: from < to ? 0.55 : 1 },
+        { blockSize: `${String(to)}px`, overflow: 'hidden', opacity: from < to ? 1 : 0.55 },
+      ],
+      { duration: from < to ? UNFOLD_MS : FOLD_MS, easing: FOLD_EASING, fill: from > to ? 'forwards' : 'none' }
+    );
+    return run.finished.then(
+      () => undefined,
+      () => undefined
+    );
+  }
+
+  /**
+   * Folds an unfolded message back to its line: it shrinks to the line's height, then the line takes its place and
+   * focus goes to the line's Show, where the reader left off.
+   */
+  protected refold(key: string, messageId: string): void {
+    if (this.folding.has(key)) return;
+    const article = this.doc.querySelector<HTMLElement>(`article[data-anchor-msg="${CSS.escape(messageId)}"]`);
+    const to = this.lineHeights.get(key) ?? 32;
+    this.folding.add(key);
+    this.timeline().holdInPlace(key, FOLD_MS + 500);
+    const shrink = article ? this.animateHeight(article, article.getBoundingClientRect().height, to) : Promise.resolve();
+    void shrink.then(() => {
+      this.folding.delete(key);
+      this.timeline().holdInPlace(key);
+      this.unfolded.update(keys => {
+        const next = new Set(keys);
+        next.delete(key);
+        return next;
+      });
+      this.markToggled(key);
+      afterNextRender(
+        () => {
+          const line = this.doc.querySelector(`.mr-agent-line[data-anchor-msg="${CSS.escape(messageId)}"]`);
+          line?.querySelector<HTMLElement>('.mr-agent-line__show')?.focus({ preventScroll: true });
+        },
+        { injector: this.injector }
+      );
+    });
+  }
+
   protected readonly atLiveEnd = this.timelineStore.atLiveEnd;
   protected readonly loadingOlder = this.timelineStore.loadingOlder;
   protected readonly windowState = this.timelineStore.window;
@@ -308,6 +445,10 @@ export class Transcript {
     const count = Math.max(1, this.pillCount());
     return this.copy.plural(this.text().conversation.newMessagesPill, count);
   });
+
+  protected replyStatus(name: string): string {
+    return this.copy.format(this.text().conversation.agentReplying, { name });
+  }
 
   constructor() {
     this.destroyRef.onDestroy(

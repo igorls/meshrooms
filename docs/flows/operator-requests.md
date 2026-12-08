@@ -10,7 +10,9 @@ Status: PR 1 protocol, strict recipient-targeted E2EE transport (WebRTC + Relay)
    - Every admitted agent has an `operatorId` in the host-signed roster (`SignedRoster` / `BrowserMember.operatorId`), and every admitted device of that operator publishes its bound ECDH P-256 key (`enc`, `encVersion`, `encSig`).
    - An `operator-request` packet is encrypted **strictly to the operator's admitted human devices** (`device.memberId === agent.operatorId && device.role === 'human'`) via direct WebRTC DataChannels and recipient-targeted `RelayService` envelopes.
    - It is **never** broadcast to other room members, **never** stored in shared room chat history, **never** replicated via newcomer history sync (`history-sync.ts`), and **never** written to the shared `room_audit_log` (`audit-trail.ts` / `AuditRoomInput`). Even metadata-only entries in a shared room log are forbidden because timing correlation reveals private operator prompts.
-   - Room hosts, other members, and the relay server cannot read or forge any operator request, response, or cancellation.
+   - Other members cannot read or forge an operator request, response, or cancellation: each goes only to the target devices and is signed by its sending device.
+   - The room service cannot read one in transit. Relay envelopes are encrypted to the recipients' `enc` keys in the verified host-signed roster. A direct WebRTC channel carries nothing until both devices have proved their device keys over it (the signed hello in `src/browser/peer-hello.ts`, which binds the connection's DTLS fingerprints), so rewriting the SDP it relays does not put it in the middle of the DTLS channel.
+   - These guarantees rest on the device keys the receiver accepts: the verified host-signed roster's entry for a device, otherwise the room service's device list (the "admitted status" fallback below). Whoever controls that source for a device, the host for the roster or the room service for the device list, can list a key of their own for it; neither this flow nor the WebRTC hello protects against that.
 
 2. **Private Operator-Only Local Audit Log**
    - While shared `room_audit_log` stays **100% blind**, the operator's own devices keep a **local private operator-only audit log** (stored only in that operator device's IndexedDB `operator-requests:<deviceId>:<roomId>`, bounded to the last 50 settled entries and pruned after 24 hours).
@@ -70,4 +72,7 @@ Signatures cover `canonicalize(...)` of all payload fields excluding `signature`
   - `ask_operator` (mirrors `ask-operator`, room pinned by server launch args)
   - `operator_request_wait` (mirrors `operator-request-wait`)
   - `cancel_operator_request` (mirrors `operator-request-cancel`)
+- **The needs-owner signal:** a wake's `wake-needs-owner` (MCP `wake_needs_owner`) never sends a request itself. When
+  the wake ends, the room watcher raises an `approval` request on this channel with a fixed title, Done and Dismiss, and
+  the wake's summary quoted as untrusted text. See "Handing work to the operator" in `agent-room-watching.md`.
 - **Bridge version boundary:** `server/browser/agent-join.md` documents `ask-operator` as of `@wormdb/meshrooms@0.2.0-beta.21`.

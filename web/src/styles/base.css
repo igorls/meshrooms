@@ -43,6 +43,17 @@
   color: inherit;
 }
 
+/* A touch screen's fields are typed in at 16px, whatever their component asks for: iOS Safari zooms the whole page
+   into any field with smaller text, and does not zoom back out. The placeholder is the same size, so the first
+   keystroke moves nothing. */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='hidden']),
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    font-size: var(--text-input-phone) !important;
+  }
+}
+
 :where(button) {
   background: none;
   border: 0;

@@ -67,10 +67,12 @@
           [class.is-active]="decisionsOpen()"
           [attr.aria-expanded]="decisionsOpen()"
           aria-controls="browser-decisions"
+          [mrTooltip]="text().header.decisions"
+          mrTooltipAria="none"
           (click)="togglePanel('decisions')"
         >
           <svg mrIcon name="vote" [size]="16"></svg>
-          <span>{{ text().header.decisions }}</span>
+          <span class="mr-room-header__panel-label">{{ text().header.decisions }}</span>
           @if (openDecisions() > 0) {
             <span class="mr-room-header__count mr-tabular">{{ openDecisions() }}</span>
           }
@@ -83,10 +85,12 @@
           [class.is-active]="tasksOpen()"
           [attr.aria-expanded]="tasksOpen()"
           aria-controls="task-board"
+          [mrTooltip]="text().header.tasks"
+          mrTooltipAria="none"
           (click)="togglePanel('tasks')"
         >
           <svg mrIcon name="tasks" [size]="16"></svg>
-          <span>{{ text().header.tasks }}</span>
+          <span class="mr-room-header__panel-label">{{ text().header.tasks }}</span>
           @if (openTasks() > 0) {
             <span class="mr-room-header__count mr-tabular">{{ openTasks() }}</span>
           }
@@ -100,10 +104,12 @@
             [class.is-active]="documentsOpen()"
             [attr.aria-expanded]="documentsOpen()"
             aria-controls="browser-documents"
+            [mrTooltip]="text().header.documents"
+            mrTooltipAria="none"
             (click)="togglePanel('documents')"
           >
             <svg mrIcon name="file" [size]="16"></svg>
-            <span>{{ text().header.documents }}</span>
+            <span class="mr-room-header__panel-label">{{ text().header.documents }}</span>
           </button>
         }
 
@@ -115,10 +121,12 @@
             [class.is-active]="canvasOpen()"
             [attr.aria-expanded]="canvasOpen()"
             aria-controls="browser-canvas"
+            [mrTooltip]="text().header.canvas"
+            mrTooltipAria="none"
             (click)="togglePanel('canvas')"
           >
             <svg mrIcon name="canvas" [size]="16"></svg>
-            <span>{{ text().header.canvas }}</span>
+            <span class="mr-room-header__panel-label">{{ text().header.canvas }}</span>
           </button>
         }
 
@@ -143,7 +151,7 @@
     }
 
     <mr-inbox
-      [class.mr-inbox--bar]="!compact()"
+      class="mr-inbox--header"
       [roomId]="roomId()"
       [roomTitle]="title()"
       (openMessage)="openMessage.emit($event)"
@@ -170,31 +178,69 @@
     </button>
 
     <!-- The phone's menu holds every room action; the wide one only what the bar leaves out (phone, mesh, desktop app). -->
-    @if (compact() || hasMoreActions()) {
-      @defer (on immediate) {
-        <mr-room-actions-menu
-          [wide]="!compact()"
-          [roomId]="roomId()"
-          [isLocal]="isLocal()"
-          [appPaired]="appPaired()"
-          [appInRoom]="appInRoom()"
-          [addingToApp]="addingToApp()"
-          [agentsCount]="agentsCount()"
-          [openDecisions]="openDecisions()"
-          [openTasks]="openTasks()"
-          [workOpen]="workOpen()"
-          [decisionsOpen]="decisionsOpen()"
-          [tasksOpen]="tasksOpen()"
-          [documentsAvailable]="documentsAvailable()"
-          [documentsOpen]="documentsOpen()"
-          [canvasAvailable]="canvasAvailable()"
-          [canvasOpen]="canvasOpen()"
-          [detailsOpen]="detailsOpen()"
-          (actionPicked)="onMenuAction($event)"
-        />
-      } @error {
-        <mr-defer-error />
-      }
+    @defer (on immediate) {
+      <mr-room-actions-menu
+        #actionsMenu
+        [wide]="!compact()"
+        [views]="phone()"
+        [roomId]="roomId()"
+        [isLocal]="isLocal()"
+        [appPaired]="appPaired()"
+        [appInRoom]="appInRoom()"
+        [addingToApp]="addingToApp()"
+        [agentsCount]="agentsCount()"
+        [openDecisions]="openDecisions()"
+        [openTasks]="openTasks()"
+        [workOpen]="workOpen()"
+        [decisionsOpen]="decisionsOpen()"
+        [tasksOpen]="tasksOpen()"
+        [documentsAvailable]="documentsAvailable()"
+        [documentsOpen]="documentsOpen()"
+        [canvasAvailable]="canvasAvailable()"
+        [canvasOpen]="canvasOpen()"
+        [detailsOpen]="detailsOpen()"
+        (actionPicked)="onMenuAction($event)"
+      />
+    } @placeholder {
+      <!-- The menu's button while the menu's code arrives: drawn and named as it is, so the bar does not move. A press
+           here opens the menu once it has arrived, and the focus stays on the button. -->
+      <button
+        mrButton
+        [variant]="compact() ? 'secondary' : 'quiet'"
+        size="compact"
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        [attr.aria-label]="text().header.roomActions"
+        [mrTooltip]="text().header.roomActions"
+        (focus)="onMenuSlotFocus()"
+        (blur)="onMenuSlotBlur($event)"
+        (click)="onMenuSlotPress($event)"
+      >
+        <svg mrIcon name="more" [size]="18" [stroke]="2.6"></svg>
+      </button>
+    } @error {
+      <mr-defer-error />
     }
   </div>
 </header>
+
+<!-- A phone shows one view of the room at a time (the conversation, or a panel over it): they are picked from this row. -->
+@if (phone()) {
+  @defer (on immediate) {
+    <mr-room-views
+      #views
+      class="mr-room-header__views"
+      [labels]="text().header"
+      [openTasks]="openTasks()"
+      [openDecisions]="openDecisions()"
+      [documents]="documentsAvailable()"
+      [canvas]="canvasAvailable()"
+    />
+  } @placeholder {
+    <!-- The row's height, held while its code arrives, so the conversation does not jump. -->
+    <div class="mr-room-header__views mr-room-header__views-slot" aria-hidden="true"></div>
+  } @error {
+    <mr-defer-error />
+  }
+}

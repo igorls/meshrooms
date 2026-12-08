@@ -1,5 +1,6 @@
 :host {
   display: block;
+  contain: layout style;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
@@ -152,5 +153,33 @@
 @media (prefers-reduced-motion: reduce) {
   :host {
     transition: none;
+  }
+}
+
+/* The phone layout: a card's title reads at the size of the conversation, and its step forward (Start, Send to review,
+   Done) is a button with an edge, sized for a thumb, not a word at the end of the line. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-task-card__top {
+    align-items: center;
+  }
+
+  .mr-task-card__title {
+    font-size: var(--text-ui);
+    line-height: 1.4;
+  }
+
+  .mr-task-card__advance {
+    min-block-size: 36px;
+    padding-inline: var(--space-5);
+    border: 1px solid var(--color-accent-pressed-line);
+    border-radius: var(--radius-pill);
+    background: var(--color-accent-soft);
+    color: var(--color-accent-ink);
+    font-size: var(--text-label);
+    font-weight: 700;
+  }
+
+  .mr-task-card__meta {
+    font-size: var(--text-meta);
   }
 }

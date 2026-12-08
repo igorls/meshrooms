@@ -66,6 +66,7 @@ import { BunFileVfsStore } from './persistence/vfs-bunfile.ts';
 import { WormDbFfiVfsStore } from './persistence/vfs-wormdb.ts';
 import {
   VFS_RPC_DEFAULT_DIFF_CONTEXT_LINES,
+  WAITING_FOR_ROSTER_MESSAGE,
   VFS_RPC_DEFAULT_DIFF_MAX_BYTES,
   VFS_RPC_DEFAULT_HISTORY_LIMIT,
   VFS_RPC_DEFAULT_READ_LIMIT,
@@ -109,6 +110,7 @@ export type OpenBridgeVfsRuntimeOptions = {
   roomId: string;
   selfMemberId: string;
   selfDeviceId: string;
+  selfSignPublicKey?: string;
   selfRole?: VfsActorRole;
   /** Device ECDH private key (`CryptoKey` or `JsonWebKey` from `identity.encPrivateJwk`). */
   selfEncPrivateKey?: CryptoKey | JsonWebKey;
@@ -1008,6 +1010,7 @@ export async function openBridgeVfsRuntime(
       store: roomStore,
       selfMemberId: options.selfMemberId,
       selfDeviceId: options.selfDeviceId,
+      selfSignPublicKey: options.selfSignPublicKey,
       selfRole: options.selfRole ?? 'agent',
       selfEncPrivateKey: encPrivateKey,
       selfEncVersion: options.selfEncVersion ?? 1,
@@ -1442,7 +1445,7 @@ export async function openBridgeVfsRuntime(
 
         case 'vfs-state': {
           await flushChangeFeedPersist();
-          const data: VfsStateReplyData = { roomId: options.roomId, epoch: engine.keyring.activeEpoch, cursor: persistentCursor };
+          const data: VfsStateReplyData = { roomId: options.roomId, epoch: engine.keyring.activeEpoch, cursor: persistentCursor, epochState: engine.epochState };
           return { ok: true, id: req.id, op: req.op, status: 200, data };
         }
 
@@ -2094,7 +2097,13 @@ export async function openBridgeVfsRuntime(
         }
       }
     } catch (err) {
-      return mapVfsRpcError(req.id, req.op, err);
+      const reply = mapVfsRpcError(req.id, req.op, err);
+      // No document key because the room's host-signed member list leaves this device out, not because the host has
+      // not set documents up: say so.
+      if (reply.code === 'VFS_EPOCH_UNINITIALIZED' && engine.epochState === 'waiting-for-roster') {
+        return { ...reply, error: WAITING_FOR_ROSTER_MESSAGE, details: { ...(reply.details ?? {}), epochState: 'waiting-for-roster' } };
+      }
+      return reply;
     }
   };
 

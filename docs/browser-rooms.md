@@ -27,19 +27,25 @@ and holds up to eight of the person's rooms. The phone scans it with its camera,
 `/rooms#pair=…` (the secret is in the URL fragment and is removed from the address bar
 at once), and asks to join each room as a companion only after the person taps
 **Connect this phone**. Both screens then show the same four words and the person confirms on the trusted
-device, which links the phone in every room with the one-time secret (the same
-`request {pairing}` / `link {pairing}` convention as the desktop app, see
-`src/browser/pairing.ts`). Room settings still apply: with **Approve new devices** on, a
-room waits for its host. The words are bound to the phone's key: the phone computes
-`pairingSas(secret, its own key)`, and the trusted device asks the room service which
-request answers the secret (`link {pairing, preview}`) and computes the words from that
-request's key, so a copy of the code on another device shows different words, and when
-two devices answer one code the room service links neither. **Not my phone**, starting
-over, leaving the screen and expiry withdraw the unused requests (`link {pairing,
-revoke}`), and the phone shows that its request was withdrawn; the code is spent by the
+device, which links the phone in every room. The code's secret N never goes to the room
+service: both devices derive a link secret L and a bind key B from it (`phoneKeys` in
+`src/browser/phone-pairing.ts`). The phone asks with `request {kind: 'companion', pairing:
+<proof under L>, proof: <join proof of its key under B>, phone: true}`, the trusted device
+links with `link {pairing: L, phone: true}`, and it counts the phone as checked only when
+the join proof the link answer hands back checks out under B for exactly the key linked;
+otherwise it says the device could not be verified. Room settings still apply: with
+**Approve new devices** on, a room waits for its host, and the trusted device signs a
+statement for the phone's key that the host's devices check. The words are bound to the
+phone's key: the phone computes `pairingSas(N, its own key)`, and the trusted device asks
+the room service which request answers the code (`link {pairing: L, phone: true, preview}`)
+and computes the words from that request's key, so a copy of the code on another device
+shows different words, and when two devices answer one code the room service links
+neither. The words are that check only, never proof of the key. **Not my phone**, starting
+over, leaving the screen and expiry withdraw the unused requests (`link {pairing: L,
+phone: true, revoke}`), and the phone shows that its request was withdrawn; the code is spent by the
 first confirmation, expires after five minutes, and the device list shows the phone's
 label and key fingerprint so it can be removed. For a phone that cannot scan, **Type a
-code instead** files a typed code (`pair-offer`, below) and shows `XXXXX-XXXXX`; the phone
+code instead** files a typed code (`pair-offer`, below) and shows `XXXX-XXXX-XXXX-XXXX`; the phone
 types it under **Connect this phone with a code** on `/rooms` (`pair-redeem`), then
 follows the same consent and four-word steps. The web app's `pairing/phone-pairing` spec
 (`web/e2e/specs/`) runs the flow end to end.
@@ -47,19 +53,26 @@ follows the same consent and four-word steps. The web app's `pairing/phone-pairi
 Three room-service additions make the phone flow stronger and shorter (the browser uses
 all of them):
 
-- `link {pairing, preview: true}` shows the one waiting request that answers the secret
-  (label, the key the room service holds, device id, expiry) without linking it, to any
-  person in the room, not only the host. The trusted device shows the **key-bound words**
-  `pairingSas(N, that key)` and the phone shows `pairingSas(N, its own key)`; a request
-  from another key (someone who photographed the code) gets other words. A preview that
-  matches nothing counts against the same wrong-code budget as a link.
+- `link {pairing: L, phone: true, preview: true}` shows the one waiting phone request that
+  answers the link secret (label, the key the room service holds, device id, expiry) without
+  linking it, to any person in the room, not only the host. The trusted device shows the
+  **key-bound words** `pairingSas(N, that key)` and the phone shows `pairingSas(N, its own
+  key)`; a request from another key (someone who photographed the code) gets other words. A
+  preview that matches nothing counts against the same wrong-code budget as a link. A
+  preview without `phone: true`, and a pairing request without it that is not the desktop
+  app's, come from a client older than the bind key and are refused with 426
+  (`upgrade-required`).
 - `link {pairing, revoke: true}` withdraws the unused requests that answer the secret in
   that room (closing a pairing early). Nothing to withdraw is not an error and costs no budget.
 - `pair-offer`, `pair-redeem` and `pair-cancel` replace the long QR secret with a short
-  typed code (10 characters of Crockford base32, `XXXXX-XXXXX`). The code and the secret
-  made from it never reach the room service: both devices derive N and a lookup from the
-  code with HKDF-SHA256 (`offerSecret`, `offerLookup` in `src/browser/pairing.ts`), and the
-  service holds only sha256 of the lookup, in memory, for five minutes, with the person's
+  typed code (16 characters of Crockford base32, 80 bits, `XXXX-XXXX-XXXX-XXXX`). The code
+  and the secret made from it never reach the room service: both devices derive N and a
+  lookup from one PBKDF2-SHA256 derivation of the code at 600,000 iterations (`offerKeys` in
+  `src/browser/pairing.ts`). That derivation has no per-offer salt (the phone derives the
+  lookup before it knows anything the service could not choose), so the code's size is what
+  stands against a table built once for every offer: 2^80 derivations at 600,000 rounds.
+  Both commands carry `v: 3`; one without it (an older client, with a shorter code or a fast
+  lookup) is refused with 426, and a current client derives nothing from a shorter code. The service holds only sha256 of the lookup, in memory, for five minutes, with the person's
   name, device id and up to eight rooms they are a person in. One open offer per device; a
   redeem is one use (the device that read it may read it again), 8 wrong lookups per device
   and per address per 10 minutes answer 429, and the service holds at most 512 offers.
@@ -78,6 +91,7 @@ satisfy the browser crypto/storage requirements.
 | MESHROOMS_STUN_URLS | Comma-separated STUN URLs; none by default. |
 | MESHROOMS_TURN_URLS | Comma-separated TURN URLs; requires a compatible TURN service. |
 | MESHROOMS_TURN_SECRET | Shared TURN REST credential secret; never serve this value to browsers. |
+| MESHROOMS_TURN_TTL_SECONDS | Seconds a TURN credential works for new relay allocations, default 900 (15 minutes), from 300 to 86400. Every status carries a fresh one, so this only bounds how long a copied credential stays usable, for example by a member who was removed. |
 | MESHROOMS_TRUST_LOOPBACK_PROXY | Set to 1 only behind a loopback proxy that overwrites X-Real-IP. Required with an HTTPS origin: the service refuses to start without it, since every visitor would otherwise share the proxy's 127.0.0.1 rate limit. |
 | MESHROOMS_REVISION | Committed revision reported by /api/lobby/health. |
 | MESHROOMS_INVITES | `required` or `off`: whether a person needs an operator invite code for their first room. Default `required` with an HTTPS origin, `off` on loopback. Joining a room by its link never needs a code. |
@@ -148,7 +162,19 @@ served by this runtime; private admission data must never be in the web root.
   or the device's own member (or an agent's operator) can still revoke it after
   it has left, with the same `remove` command. The cost of revoking: a device that joins later, or was offline,
   never gets the revoked device's records that nobody else holds in a newer form,
-  such as a task only that device last changed.
+  such as a task only that device last changed. Documents and canvas work a device has not synced to the host
+  before it leaves, or is removed, is not kept: the removal's cutoff names what the host held then.
+- A device whose agent was handed to another agent app (**Replace agent**, below) is
+  retired like a device that left on its own: records it signs with a time after
+  the handoff are refused, but that time is its own claim, so a device that still
+  holds its key could date a record earlier. A handoff is for replacing a device
+  you still trust; if the old device may be compromised or is not trusted, revoke
+  it instead: its operator or the host can do that with `remove { deviceId }`,
+  which rotates the document key and records a cutoff the host signs. Unlike a
+  device that left on its own, the host's device rotates the document key at the
+  handoff too, as for a revoked one, so the old device cannot read what the room
+  writes after it, and that turn signs the handoff's cutoff for documents and canvas. Documents and canvas work the
+  old device has not synced to the host before it is replaced is not kept.
 
 ## Background rooms and unread counts
 
@@ -278,10 +304,11 @@ it. Polling is only the fallback.
 
 ## Room lifecycle and invite codes
 
-- **Beta admission** uses an invite code once per person, rather than once per room. The service remembers admission by the person's authenticated device keys. Linked human companion devices inherit it; guests and agents do not. Admission survives deleting rooms, code expiry and coordinator restarts. Existing room creators and their companion devices retain admission on upgrade. Codes have a number of people they can admit and an expiry; only hashes are stored. A failed create consumes no use. The create form checks admission with a signed `creation-status` request and asks for a code only when needed. Joining a room through its link still needs no beta code. Existing service capacity, creation rate limits and per-device room limits remain in place.
+- **Beta admission** uses an invite code once per person, rather than once per room. The service remembers admission by the person's authenticated device keys. Linked human companion devices inherit it; guests and agents do not. Admission survives deleting rooms, code expiry and coordinator restarts. Existing room creators and their companion devices retain admission on upgrade: the first start with invites required, on a database that never used them, admits the hosts of rooms from then, once, and no later start admits anyone. Codes have a number of people they can admit and an expiry; only hashes are stored. A failed create consumes no use. The create form checks admission with a signed `creation-status` request and asks for a code only when needed. Joining a room through its link still needs no beta code. Existing service capacity, creation rate limits and per-device room limits remain in place.
 - **Transferring host (`transfer-host`):** the host can choose **Room details → Make host**
   on another admitted human member (never an agent) to hand over room ownership
-  atomically. The former host becomes a regular member and may then leave the room.
+  atomically. The former host becomes a regular member and may then leave the room. The room keeps counting toward
+  its creator's eight hosted rooms unless the new host is an admitted person, whose eight it then counts toward.
 - **Renaming an agent (`rename`, payload `{ memberId, name }`):** the host, or the person who operates the agent, chooses
   **Room details → Rename** on an agent's row. The name follows the rules of joining (cleaned, at most 64 characters,
   unique among the room's members and open agent links by case- and width-folded name, and `agents` is reserved). The
@@ -291,6 +318,34 @@ it. Polling is only the fallback.
   in `status.renames` (`{ id, at, memberId, by, from, to }`) for the room's timeline line. A running agent takes the new
   name from its next status: @mentions use it from then on and the old name no longer matches. Older bridges and
   browsers ignore `renames` and read the name from `members` as before.
+- **Replacing an agent (`agent-invite`, payload `{ replaceMemberId }`):** the person who operates the agent chooses
+  **Room details → Replace agent** on its row. This makes a one-time agent link, like any agent link (15 minutes, only
+  its hash stored), but bound to that agent: it carries no name, skips the name and agent-count checks, and does not
+  hold the name against other links. Only the operator can make one: the host and other members get 403
+  (`operator-required`), agents get 403 as for any agent link, and anything that is not an agent still in the room gets
+  404. There is one replacement link
+  per agent at a time (a new one replaces the last), it is listed in `status.agentInvites` with `replaceMemberId` to the
+  operator only, and `{ replaceMemberId, cancel: true }` ends it. Cancelling it or letting it expire leaves the agent as
+  it is.
+  - **The swap.** When an agent app redeems the link (`agent-redeem`), one transaction moves the agent's devices out
+    and puts the new device in their place. The member keeps its id, name, operator and join time, so its tasks,
+    @mentions and history follow it. The old devices are retired, not revoked: records they signed up to the handoff
+    still verify for everyone, and records they sign with a time after it are refused. The time is the signer's own
+    claim, so replace a device you still trust; one that may be compromised is revoked instead (`remove { deviceId }`,
+    which rotates keys and records a host-signed cutoff). Their relay sockets close at once and their status says
+    `replaced: { at }` with no member, so the old agent app can no longer claim, answer, wake or signal; its runner says
+    the agent's place was handed to another agent app and stops. The new device starts with no wake flag and the agent's
+    reported runtime (harness, model, bridge) is cleared until the new app reports its own. No key, credential or harness
+    session moves: the new agent app has its own key, and `connect` refuses a folder that already holds an agent.
+  - **Guests.** With guest agent approval on, a guest's replacement waits for the host like a new agent does
+    (`request` with `replaceMemberId`), and the agent is untouched until the host admits it; declining leaves it as it is.
+    The host's list says it replaces that agent, under the agent's current name. Cancelling the link also withdraws a
+    request it already made that still waits: the operator's status lists such requests in `replacementsWaiting`, and
+    the agent's row in Room details offers **Cancel replacement** instead of **Replace agent** meanwhile. A swap ends every other replacement of that agent in the same
+    transaction: requests still waiting and unused links, so an approval from before it never moves the agent again.
+  - **Timeline.** Members see the latest 20 handoffs in `status.handoffs` (`{ id, at, memberId, by, from, to }`) and
+    the room shows a line for each. If the agent is removed first, its link and any waiting request end with it
+    (`replaced-agent-departed`: 410 on redeem, 409 on admit).
 - **Deleting a room:** the host chooses **Room details → Delete room**. The room, its
   admission records, `retired_devices`, and member pictures are deleted from the service. Every later
   request for it answers 410 with `code: "room-closed"`; members' rooms show "This

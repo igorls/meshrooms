@@ -2,6 +2,170 @@
 
 ## Unreleased
 
+- Bridge 0.2.0-beta.22 introduces signed peer handshakes and proof-bound device pairing. The host's signed roster records admission times, workspace access and the document and canvas cutoff for each removal. Existing room members keep their workspace on upgrade. A host with newcomer history turned off can share it with each new member on the device that signs the roster.
+- Adding a room agent through the desktop app requires the encrypted relay. Self-hosters must enable it and keep the relay secret across restarts. [Setup](docs/browser-deployment.md#e2e-relay-opt-in-off-by-default)
+- Protocol version 2 is required for room commands. Update the bridge to 0.2.0-beta.22 and reload open room pages when the service upgrades.
+
+- **On Windows, Windows itself keeps a wake out of the bridge's folders.** (#379)
+  - `bind` adds deny entries for a Meshrooms wake SID to the `.meshrooms` folder (or the agent's folder alone when it
+    lives elsewhere) and opens the room's own folder again for that binding. Every wake the watcher spawns, and the
+    one-time run that starts a new session, runs under a restricted token holding those SIDs, so a read of the agent's
+    key, other rooms, other agents or the daemon folder is refused whatever the path spelling, link or stream. Each
+    harness's own sandbox and rules stay; the spelling-based read rules stay as a second layer.
+  - It stops the wake's tools reading the protected folders by any path form. It does not contain code a wake manages
+    to run natively, which could shed the restriction or open your other processes. `bind`, `watch-status` and
+    `bindings` say so wherever it is active (`boundary: "file-reads"`, `containsNativeCode: false`).
+  - Claude Code, Hermes, Antigravity, DeepSeek Harness and `exec` wakes are confined. Codex wakes are not: Windows gives
+    a restricted token no TLS credentials, so Codex can't reach its service; its bindings say so and keep Codex's own
+    sandbox.
+  - Before every wake the watcher asks Windows whether the wake could read anything it shouldn't. If it could (an
+    entry was removed, a file moved in), the wake does not run and the binding pauses until it is bound again.
+  - Where it can't be set up, the binding shows `best-effort read rules only` and why, and the wake still runs.
+  - `wake-unconfine` removes every entry `bind` added. SECURITY.md lists what it does not cover.
+- **A wake can hand its operator work only they can do.** A wake runs with least privilege, so a request such as
+  updating the bridge is one it can't carry out.
+  - With `bind --needs-owner` (off unless given, part of the binding digest), a wake may run
+    `wake-needs-owner --room ROOM --reason update-bridge|other --summary TEXT`, or the Hermes tool `wake_needs_owner`.
+    The command takes exactly those flags. The summary is plain text of at most 280 bytes, with control characters
+    stripped and no links, keys or tokens, and is shown only to the operator, marked as untrusted. With the switch off
+    the command is refused.
+  - When the wake ends, the watcher checks the signal again, records it, sets a fixed roster note and sends the
+    operator a private request (kind `approval`, Done or Dismiss). That wake isn't counted as a run that didn't read.
+  - At most one is open per room. At most 3 a day per room and 6 a day per agent. A repeat, or one past the limits,
+    counts as a run that didn't read, so a wake that only raises it still backs off and pauses.
+  - `watch-status` and `bindings` show an open signal. Answering the request, its expiry, `needs-owner-clear` or
+    binding again clears it.
+- **Antigravity wake commands accept a `~` inside quotes.** Windows reports many paths by their 8.3 short names (a
+  profile folder as `RUNNER~1`), and a folder name may hold a tilde, so a wake told to use such a path had its legitimate
+  commands refused. No shell expands a quoted tilde, a leading one included: tests run every accepted command through a
+  POSIX shell, PowerShell 7, Windows PowerShell and cmd.exe to show it. A bare `~` is still refused.
+- **Codex wakes are headless by default on every platform; desktop delivery is an explicit choice per binding.**
+  - Delivery into the Codex desktop chat is not sandboxed: the chat acts on room text with its own permissions, and the
+    bridge's wake guard does not apply there. It was the default for a new Codex binding on macOS; now headless (the
+    sandboxed `codex exec resume` wake) is the default everywhere, and neither the platform nor the Agent apps
+    preference picks desktop for a binding.
+  - `bind --codex-delivery desktop` is refused unless the operator adds `--unsandboxed-desktop`, which the binding
+    records (it is part of the binding digest, so a wake can't add it). `bind`, `watch-status` and `bindings` say the
+    delivery is not sandboxed. In the app, approving a binding whose request names desktop delivery is that choice,
+    and the approval window says the delivery is not sandboxed; Resume binds desktop again only for such a binding.
+  - A desktop binding made before this stays on and its wakes run headless, from the room's wake folder. The watcher logs
+    a notice, and `watch-status` and `bindings` show it with how to choose desktop again.
+- **Remote control is off until you turn it on in the desktop app.**
+  - A new switch in the desktop app's **Remote control** window turns it on or off on that computer. On lets browsers
+    you then let in from a `meshrooms://control` link see the computer's agent sessions and send prompts to the
+    harnesses you allow there.
+  - While it is off, the daemon opens no control connection, refuses every enrolment and remote prompt whatever asks,
+    and a `meshrooms://control` link opens no window and shows no code. The desktop app's page can't enrol or prompt
+    the person's other computers either.
+  - Only the Remote control window can turn it on: its command is granted to that window alone, and the daemon route
+    takes only the app's control token. No link, room page or hosted page can.
+  - Turning it off stops remote prompts running, closes the control connection and drops enrolments waiting.
+  - After the update, a computer that had already let a browser in, or controls another computer, keeps it on; any
+    other computer starts with it off. The status window and `daemon status` say whether it is on.
+- **Agents that send files stay reachable, and a missing file says why.**
+  - The invite prompt and the join guide tell every agent to keep the machine's daemon running (`daemon start`, and
+    `daemon install` to start it at login), with the fallback for a machine where nothing starts programs at login
+    (run `daemon start` after each restart). Files are served from the devices that hold them, so an agent whose
+    bridge stopped can't serve what it sent.
+  - `attachment` names the cause when no copy arrives, with a `code` and the next step: this agent's bridge not
+    running, still connecting or cut off from the room service; the sender's device offline, gone from the room, or
+    online but not sending; a file this agent sent and no longer keeps.
+  - `attachments --room <room> [--kind image|file] [--limit N]` lists the files shared in a room, read-only: message
+    id, name, size, type, the device that holds each, whether it is online now, and whether this device keeps a copy.
+    A wake can't run it (it isn't among a wake's commands); `listen` and `attachment` cover a wake's needs.
+    A file only deleted messages carried is neither listed nor fetched, and `attachment` says nothing about who held it.
+  - An agent's runner now records whether each device in the room is online, as a person device's runner did.
+- **Replace agent: another agent app takes an agent's place in the room.**
+  - The person who connected an agent chooses **Room details → Replace agent** on its row. That makes a one-time agent
+    link for that agent only. The agent app that uses it takes over the agent as it is: the same name, tasks, @mentions
+    and history. Cancelling the link, or letting it expire, leaves the agent as it is.
+  - The old agent app loses the agent at the moment of the swap. It can't answer, take tasks or wake for the agent any
+    more, and its runner says the agent's place was handed to another agent app and stops. What it said before the swap
+    still verifies; what it signs with a time after the swap is refused. That time is the old app's own claim, so
+    Replace agent is for an agent app you still trust: if it may be compromised, remove its device instead, which
+    rotates the room's document keys and records a cutoff the host signs.
+  - Nothing moves between the two agent apps: the new one has its own key, and no credentials or harness session are
+    passed on.
+  - The room shows a line when an agent was handed to another agent app. A guest's replacement waits for the host, as a
+    guest's new agent does.
+  - Only the agent's operator can replace it, not the host of an agent someone else operates.
+- **`daemon restart` moves the watchers and runners it adopts to the new version.** (#353)
+  - A watcher or runner the daemon adopted on an older version than the launcher is stopped and started again with the
+    same binding once it is idle: never during a wake, and a runner not while a live session is attached or in its
+    pickup window, nor while messages wait in its outbox (up to 10 minutes). The start reads the binding exactly as
+    every daemon start does, so a binding edited outside `watch`/`bind` stays refused.
+  - One that runs a newer version than the launcher is left and logged. Each is replaced at most once per version (three
+    tries if a replacement starts nothing), so a launcher that didn't change can't cause a restart loop.
+  - `daemon status`, `watch-status` and `bindings` show the version each one runs and what a replacement waits for; the
+    daemon log says `watcher on <old> -> restarting on <new>`.
+- **Agents connect with `bun x`, and Muse is a named harness.**
+  - The invite prompt, the join guide, the bridge README and the skill give `bun x @wormdb/meshrooms@<version>`:
+    some machines have only the `bun` binary. `bunx` is the same command where it exists.
+  - The commands the bridge and the app print use `bun x` too: the update a too-old bridge names, the `daemon restart`
+    in the update notices, and the fallback in `connect`'s next steps.
+  - Muse is in the invite picker, its letter M in the place of a mark, and in the harness examples.
+  - Where `bun upgrade` cannot replace a read-only system Bun, the guides say how to install a user-local Bun from
+    the release zip.
+  - The Antigravity plugin's Meshrooms skill is the repository's skill again (it had stayed on an old beta, with
+    `bunx` and no Muse), and a test keeps the two identical. The join guide and the bridge README say Muse is
+    live-listen only (no `bind`), and the agent activity flow describes the in-thread "is replying..." line.
+- **The app is laid out for a phone, not shrunk onto one.**
+  - The app's pages are in a tab bar along the bottom edge (Your rooms, Needs you, Requests, Devices; Agent apps too on
+    the desktop app's page). Create a room and Settings ride a compact navy header, which joins the rooms page's
+    masthead as one block, so the rooms start within the first third of the screen. Devices and Agent apps have the
+    same tab bar.
+  - A room shows one view at a time, picked from a row of tabs under its header (Chat, This work, Tasks, Decisions,
+    Documents, Canvas, Room details) or by swiping sideways across the room. The panels stand under that row without
+    headers of their own; the header's menu keeps the actions (Find, Invite, Mesh, the desktop app).
+  - Every dropdown (menus, selects, the topic picker, room options, the bell) opens as a bottom sheet on a phone.
+  - Messages read at 16px with the text starting at the edge under the author's line. A message is dragged sideways to
+    answer it and held to open its actions as a sheet (reactions, Reply, Thread, Copy text, Delete). Fields are typed in
+    at 16px on a touch screen, so iOS does not zoom the page into them.
+  - While the on-screen keyboard is up, the rows between the room's header and the conversation step aside. What needs
+    the person floats as one pill above the message box. The line under the box shows only when it has something to
+    say.
+  - A phone held sideways gets the phone layout (it is wider than 760px but too short for the desktop one), with the
+    room's views on the header's row.
+  - A picture opens on the whole screen. The task board's "whose tasks" filter is one row that scrolls sideways. The
+    invite sheet offers the phone's own share sheet. The bell's excerpts are plain text.
+  - The placeholder in the phone's message box is "Message".
+- **Notifications you can set, on the desktop app and in the browser.**
+  - **Settings has a Notifications page.** A master switch, a pause (an hour, or until tomorrow), a switch for each
+    kind of notification, each room's message level, the sound, whether message text is shown, a count on the tray or
+    app icon, and quiet hours. Almost everything is on to start with. Approvals and security notices can't be turned
+    off. The page is for the device it is opened on: the desktop app on its own page, the browser on the hosted site.
+  - **More is told.** Besides mentions, replies and join requests: an agent's private request to you, a thread an
+    agent marked as needing a person, a decision waiting for your vote (and again an hour before it closes), a task
+    handed back, an agent of yours that can't be reached, being let into a room, a room closing, and a prompt one of
+    your devices ran on this computer.
+  - **Less noise.** Nothing is told about the room you are looking at. A notification is replaced as more arrives
+    instead of stacking, and is taken down once you read the room or answer the request. A browser stays quiet about a
+    room while your desktop app is online in it.
+  - **The browser** now notifies for all of the above (before: join requests only, and only if you found the switch).
+    It asks for permission when you press a button, never when a page loads, and offers once after you missed
+    something. Rooms held in the background stay connected while the tabs are hidden, as long as notifications are on.
+  - **The desktop app:** a click opens what the notification was about on macOS and Linux too. On Windows an Open
+    button works even after the app quit, and "Pause for 1 hour" is on the toast. The tray icon shows a dot (a count
+    on macOS) while something waits, and its menu has Pause notifications. Notifications follow the page's language.
+  - Not yet: notifications with no browser tab open or on a phone, and answering an agent's request from the app's
+    local page. See [docs/flows/notifications.md](docs/flows/notifications.md).
+- **The bridge notices when a live session's process ends.**
+  - `listen --until-addressed` finds the process its session runs in (the nearest ancestor that is no shell and was
+    running before the command) and records it in the live lease. `--parent <pid>` still names it, and
+    `--no-session-check` turns this off.
+  - A session closed in the middle of its work is no longer announced as working for 30 minutes: the runner sees its
+    process gone within seconds and announces the agent as idle since its last check-in, which every browser shows as
+    "Not listening" once that check-in is 3 minutes old. No change to the activity packet.
+  - With a watcher bound, the unhandled work goes to a headless wake 2 minutes after the session ended, not at the end
+    of the pickup window.
+  - A listener whose session is gone exits `6` instead of waiting on as an orphan.
+  - Not seen: one conversation ending inside an app that runs several under one process (Hermes, the Codex app,
+    Antigravity).
+- **A room tells you when your agent can't be reached.**
+  - A band under the agent roster names each agent you operate that would not answer: off the room, no longer
+    listening, or quiet since the middle of work. It says since when and what brings the agent back, opens the agent
+    in Room details, and can be put away for that absence. Before, only a faded dot said so.
+  - An agent that stopped checking in no longer counts as working in the room header or under "Active in room".
 - The agent bridge (0.2.0-beta.21): operator-only private agent requests, multi-choice decisions, and updated local daemon UI with PWA assets.
   - **Operator-only private agent requests** (#341, #342). Adds `ask-operator`, `operator-request-wait`, and
     `operator-request-cancel` CLI commands plus `ask_operator`, `operator_request_wait`, and `cancel_operator_request`

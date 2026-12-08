@@ -7,6 +7,7 @@
  *
  * `seq` from the reserved shape is left out until per-device sequence numbers exist (HIST-1).
  */
+import { validStateAudience, type StateAudience } from './audience';
 
 export type RetractBody = {
   kind: 'retract';
@@ -19,7 +20,7 @@ export type RetractBody = {
   /** Optional target author device & per-device `seq` so newcomers/late joiners distinguish deletions from missing gaps. */
   targetDeviceId?: string;
   seq?: number;
-};
+} & StateAudience;
 export type RetractPacket = { body: RetractBody; signature: string };
 export type RetractionSync = { kind: 'retractions'; roomId: string; ops: RetractPacket[] };
 
@@ -41,7 +42,8 @@ export function validRetractBody(body: unknown, roomId: string): body is Retract
   return b.kind === 'retract' && b.roomId === roomId && isId(b.id) && isDevice(b.deviceId) && isId(b.memberId) && isId(b.target)
     && Number.isSafeInteger(b.at) && b.at > 0 && b.at <= 8_640_000_000_000_000
     && (b.targetDeviceId === undefined || isDevice(b.targetDeviceId))
-    && (b.seq === undefined || (typeof b.seq === 'number' && Number.isSafeInteger(b.seq) && b.seq >= 1 && b.seq <= 10_000_000));
+    && (b.seq === undefined || (typeof b.seq === 'number' && Number.isSafeInteger(b.seq) && b.seq >= 1 && b.seq <= 10_000_000))
+    && validStateAudience(b as unknown as Record<string, unknown>);
 }
 
 /**

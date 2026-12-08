@@ -121,7 +121,7 @@
   font-size: var(--text-meta);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-person-invite__body,
   .mr-person-invite__foot {
     padding-inline: var(--space-6);
@@ -129,5 +129,21 @@
 
   .mr-person-invite__input-row {
     flex-direction: column;
+  }
+}
+
+/* A phone's sheet keeps its foot to the one button: the note on what the link looks like is for a wide dialog, and
+   Done takes the width so it is under the thumb. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-person-invite__foot-note {
+    display: none;
+  }
+
+  .mr-person-invite__foot {
+    padding-block: var(--space-4) var(--space-5);
+  }
+
+  .mr-person-invite__foot > button {
+    flex: 1 1 auto;
   }
 }

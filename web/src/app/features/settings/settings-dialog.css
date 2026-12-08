@@ -5,6 +5,12 @@
   max-block-size: inherit;
 }
 
+/* The page switcher stays put while the page under it scrolls. */
+.mr-settings__pages {
+  flex-shrink: 0;
+  padding: 0 var(--space-7) var(--space-5);
+}
+
 .mr-settings {
   display: flex;
   flex-direction: column;

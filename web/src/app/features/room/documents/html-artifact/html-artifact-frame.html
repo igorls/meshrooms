@@ -32,86 +32,92 @@
     ></span>
   }
 
-  <header class="mr-art__bar" role="toolbar" [attr.aria-label]="frameTitle()">
-    <span class="mr-art__badge" data-artifact-badge>
-      <svg mrIcon name="shield" [size]="14"></svg>
-      <span>{{ sandboxBadgeText() }}</span>
-    </span>
+  <!-- Before Run the gate card already says what the frame may read; the strip shows only when it has controls. -->
+  @let canExpand = expandable() || isExpanded;
+  @if (isRunning || canExpand) {
+    <header class="mr-art__bar" role="toolbar" [attr.aria-label]="frameTitle()">
+      <span class="mr-art__badge" data-artifact-badge [attr.title]="sandboxBadgeText()">
+        <svg mrIcon name="shield" [size]="14"></svg>
+        <span class="mr-art__badge-text">{{ sandboxBadgeText() }}</span>
+      </span>
 
-    <div class="mr-art__controls">
-      @if (isRunning) {
-        <button
-          mrButton
-          variant="quiet"
-          size="compact"
-          type="button"
-          data-artifact-refresh
-          [attr.aria-label]="t.refresh"
-          [mrTooltip]="t.refresh" mrTooltipAria="none"
-          (click)="refresh()"
-        >
-          <svg
-            class="mr-art__glyph"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+      <div class="mr-art__controls">
+        @if (isRunning) {
+          <button
+            mrButton
+            variant="quiet"
+            size="compact"
+            type="button"
+            data-artifact-refresh
+            [attr.aria-label]="t.refresh"
+            [mrTooltip]="t.refresh" mrTooltipAria="none"
+            (click)="refresh()"
           >
-            @for (d of glyphs.refresh; track $index) {
-              <svg:path [attr.d]="d" />
-            }
-          </svg>
-          <span class="mr-art__btn-label">{{ t.refresh }}</span>
-        </button>
+            <svg
+              class="mr-art__glyph"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              @for (d of glyphs.refresh; track $index) {
+                <svg:path [attr.d]="d" />
+              }
+            </svg>
+            <span class="mr-art__btn-label">{{ t.refresh }}</span>
+          </button>
 
-        <button
-          mrButton
-          variant="quiet"
-          size="compact"
-          type="button"
-          data-artifact-stop
-          [attr.aria-label]="t.stop"
-          [mrTooltip]="t.stop" mrTooltipAria="none"
-          (click)="stop()"
-        >
-          <svg mrIcon name="stop" [size]="14"></svg>
-          <span class="mr-art__btn-label">{{ t.stop }}</span>
-        </button>
-      }
+          <button
+            mrButton
+            variant="quiet"
+            size="compact"
+            type="button"
+            data-artifact-stop
+            [attr.aria-label]="t.stop"
+            [mrTooltip]="t.stop" mrTooltipAria="none"
+            (click)="stop()"
+          >
+            <svg mrIcon name="stop" [size]="14"></svg>
+            <span class="mr-art__btn-label">{{ t.stop }}</span>
+          </button>
+        }
 
-      <button
-        #expandBtn
-        mrButton
-        variant="quiet"
-        size="compact"
-        type="button"
-        data-artifact-expand
-        [attr.aria-pressed]="isExpanded"
-        [attr.aria-label]="isExpanded ? t.collapse : t.expand"
-        [mrTooltip]="isExpanded ? t.collapse : t.expand" mrTooltipAria="none"
-        (click)="toggleExpanded()"
-      >
-        <svg
-          class="mr-art__glyph"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          @for (d of (isExpanded ? glyphs.collapse : glyphs.expand); track $index) {
-            <svg:path [attr.d]="d" />
-          }
-        </svg>
-        <span class="mr-art__btn-label">{{ isExpanded ? t.collapse : t.expand }}</span>
-      </button>
-    </div>
-  </header>
+        @if (canExpand) {
+          <button
+            #expandBtn
+            mrButton
+            variant="quiet"
+            size="compact"
+            type="button"
+            data-artifact-expand
+            [attr.aria-pressed]="isExpanded"
+            [attr.aria-label]="isExpanded ? t.collapse : t.expand"
+            [mrTooltip]="isExpanded ? t.collapse : t.expand" mrTooltipAria="none"
+            (click)="toggleExpanded()"
+          >
+            <svg
+              class="mr-art__glyph"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              @for (d of (isExpanded ? glyphs.collapse : glyphs.expand); track $index) {
+                <svg:path [attr.d]="d" />
+              }
+            </svg>
+            <span class="mr-art__btn-label">{{ isExpanded ? t.collapse : t.expand }}</span>
+          </button>
+        }
+      </div>
+    </header>
+  }
 
   @if (lastError(); as err) {
     <div class="mr-art__error-wrap" data-artifact-error>

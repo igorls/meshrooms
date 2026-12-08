@@ -1,4 +1,3 @@
-import { DOCUMENT } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -15,12 +14,10 @@ import {
 } from '@angular/core';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
 import { Button } from '../../../ui/button/button';
-import { CheckboxRow } from '../../../ui/checkbox-row/checkbox-row';
 import { Disclosure } from '../../../ui/disclosure/disclosure';
 import { Icon } from '../../../ui/icon/icon';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { Avatar } from '../../../ui/avatar/avatar';
-import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { ROOM_ID } from '../../../state/room/room-context';
 import { RoomStore } from '../../../state/room/room-store';
@@ -28,7 +25,7 @@ import { RoomCommands } from '../../../state/rooms/room-commands';
 import { HistoryPairing } from '../../desktop-pairing/desktop-pairing';
 import { LocalePicker, RoomTonePicker, ThemePicker } from '../../shell/shell';
 import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
-import { compressAvatarFile } from './avatar-upload';
+import { LoadFailure } from '../../../boot/load-failure';
 import { NotificationLevel } from './notification-level';
 
 @Component({
@@ -36,7 +33,6 @@ import { NotificationLevel } from './notification-level';
   imports: [
     Avatar,
     Button,
-    CheckboxRow,
     Disclosure,
     HistoryPairing,
     Icon,
@@ -55,12 +51,11 @@ import { NotificationLevel } from './notification-level';
 export class YouTab {
   private readonly plane = inject(DATA_PLANE);
   private readonly paneCopy = inject(PaneCopy);
-  private readonly doc = inject(DOCUMENT);
   private readonly injector = inject(Injector);
-  private readonly prefs = inject(PrefsStore, { optional: true });
   private readonly roomStore = inject(RoomStore, { optional: true });
   private readonly presenceStore = inject(PresenceStore, { optional: true });
   private readonly commands = inject(RoomCommands, { optional: true });
+  private readonly loadFailure = inject(LoadFailure);
   private readonly roomIdToken = inject(ROOM_ID, { optional: true }) ?? '';
 
   protected readonly t = this.paneCopy.text;
@@ -82,10 +77,6 @@ export class YouTab {
   protected readonly desktopDisclosureOpen = signal(false);
   protected readonly confirmingLeave = signal(false);
   protected readonly actionBusy = signal(false);
-  protected readonly joinNotifyEnabled = computed(
-    () => this.prefs?.hostJoinNotifications() ?? false
-  );
-  protected readonly notifyPermission = signal<'default' | 'granted' | 'denied'>('default');
 
   protected readonly roomId = computed(() => this.roomIdInput() ?? this.roomIdToken);
   protected readonly isDesktopBridge = computed(() => this.plane.isLocal);
@@ -123,12 +114,6 @@ export class YouTab {
     return id ? this.members().filter(m => m.role === 'agent' && m.operatorId === id).length : 0;
   });
 
-  protected readonly browserNotifySupported = computed(() => {
-    if (this.plane.isLocal) return false;
-    const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
-    return !!win && 'Notification' in win;
-  });
-
   protected readonly canSelfApproveDevices = computed(
     () => this.isHost() || !(this.settings()?.hostApprovesDevices ?? false)
   );
@@ -142,11 +127,6 @@ export class YouTab {
   });
 
   constructor() {
-    const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
-    if (win?.Notification) {
-      this.notifyPermission.set(win.Notification.permission);
-    }
-
     let firstSync = true;
     effect(() => {
       const open = this.desktopDisclosureOpen();
@@ -170,7 +150,13 @@ export class YouTab {
     inputEl.value = '';
     if (!file || !this.selfId()) return;
     await this.runAction(async () => {
-      const avatar = await compressAvatarFile(file, this.t().roomDetails.you);
+      // The picture's code loads only when one is picked; if it cannot be fetched, the page says so.
+      const helper = await import('./avatar-upload').catch((error: unknown) => {
+        this.loadFailure.fromChunk(error);
+        return null;
+      });
+      if (!helper) return;
+      const avatar = await helper.compressAvatarFile(file, this.t().roomDetails.you);
       await this.commands?.run(this.roomId(), 'profile', { avatar });
       this.emitNotice(this.t().roomDetails.members.pictureUpdated);
     });
@@ -181,28 +167,6 @@ export class YouTab {
       await this.commands?.run(this.roomId(), 'profile', { avatar: null });
       this.emitNotice(this.t().roomDetails.members.pictureRemoved);
     });
-  }
-
-  protected async onJoinNotifyToggle(checked: boolean): Promise<void> {
-    const win = this.doc.defaultView as (Window & { Notification?: typeof Notification }) | null;
-    if (!win?.Notification) return;
-    if (checked && win.Notification.permission !== 'granted') {
-      let result: NotificationPermission = 'denied';
-      try {
-        result = await win.Notification.requestPermission();
-      } catch {
-        result = 'denied';
-      }
-      this.notifyPermission.set(result);
-      if (result !== 'granted') {
-        this.prefs?.setHostJoinNotifications(false);
-        return;
-      }
-    }
-    this.prefs?.setHostJoinNotifications(checked);
-    if (checked) {
-      this.emitNotice(this.t().roomDetails.you.browserNotificationsEnabled);
-    }
   }
 
   protected openCodeLink(): void {

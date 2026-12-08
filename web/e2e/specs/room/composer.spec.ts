@@ -5,8 +5,11 @@ import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { ComposerPage } from '../../pages/composer.page';
 import { LobbyPage } from '../../pages/lobby.page';
+import { RoomDetailsPage } from '../../pages/room-details.page';
 import { RoomPageObject } from '../../pages/room.page';
+import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
+import { PROTOCOL_VERSION } from '@domain/browser/protocol';
 
 async function createHistoryEnabledRoom(origin: string, roomTitle: string) {
   const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
@@ -34,7 +37,7 @@ async function createHistoryEnabledRoom(origin: string, roomTitle: string) {
       headers: {
         Origin: origin,
         'Content-Type': 'application/json',
-        'X-Meshrooms-Protocol': '1',
+        'X-Meshrooms-Protocol': String(PROTOCOL_VERSION),
         'X-Real-IP': '198.51.100.242',
       },
       body: JSON.stringify({ command: cmd, publicKey, signature: sig }),
@@ -85,10 +88,9 @@ test.describe('M2 composer, compact compose menu, decision form & visibility not
     await scripted.admitPending();
     await expect(room.title()).toHaveText('Composer Lab', { timeout: 15_000 });
 
-    await expect(composer.visibilityNote()).toContainText(
-      isPtBr ? /Novos membros verão isto/i : /New members will see this/i,
-      { timeout: 10_000 }
-    );
+    // The room service says history for newcomers is on, but only the host-signed roster sets it (this scripted host
+    // publishes none), so the composer never tells Ada that new members will see what she sends.
+    await expect(composer.visibilityNote()).toHaveCount(0);
 
     const input = composer.input();
     await input.click();
@@ -131,6 +133,35 @@ test.describe('M2 composer, compact compose menu, decision form & visibility not
     await expect(card).toContainText(isPtBr ? /1 de \d+ pessoas? vot/i : /1 of \d+ people voted/i);
 
     await expectAccessible(page);
+    await guards.assertClean();
+  });
+
+  // On a room service with the relay, as in production: the host signs the room's roster there.
+  test('the host turns history for newcomers on in Rules: its roster carries it, and the composer says new members will see what is sent', async ({
+    page,
+    relayCoordinator: coordinator,
+  }) => {
+    const guards = await attachGuards(page, coordinator.origin);
+    const home = new RoomsHomePage(page);
+    const room = new RoomPageObject(page);
+    const details = new RoomDetailsPage(page);
+    const composer = new ComposerPage(page);
+
+    await home.goto(coordinator.origin);
+    await home.createRoom('Ada', 'History Lab');
+    await expect(room.title()).toHaveText('History Lab', { timeout: 15_000 });
+    // Off in a new room: the composer says nothing about who will see.
+    await expect(composer.visibilityNote()).toHaveCount(0);
+
+    await room.openDetails();
+    await details.tab('Rules').click();
+    const setting = details.root().locator('label', { hasText: /^(?:History for newcomers|Histórico para recém-chegados)/ });
+    await setting.click();
+    await room.closePanel();
+
+    // Shown once the host has signed a roster that carries the setting (the room service's copy never decides it).
+    await expect(composer.visibilityNote()).toHaveCount(1, { timeout: 15_000 });
+    await expect(composer.visibilityNote()).toHaveText(/New members will see this|Novos membros verão isto/);
     await guards.assertClean();
   });
 });

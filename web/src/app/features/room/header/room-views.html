@@ -1,0 +1,20 @@
+<div class="mr-room-views mr-scroll-x" role="tablist" [attr.aria-label]="labels().views">
+  @for (view of views(); track view.id) {
+    <button
+      type="button"
+      role="tab"
+      class="mr-room-views__tab"
+      [class.is-active]="view.id === active()"
+      [attr.aria-selected]="view.id === active()"
+      [attr.tabindex]="view.id === active() ? 0 : -1"
+      [attr.data-view]="view.id"
+      (click)="show(view.id)"
+      (keydown)="onKeydown($event)"
+    >
+      <span class="mr-room-views__label">{{ view.label }}</span>
+      @if (view.count > 0) {
+        <span class="mr-room-views__count mr-tabular">{{ view.count }}</span>
+      }
+    </button>
+  }
+</div>

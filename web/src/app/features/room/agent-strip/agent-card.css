@@ -18,6 +18,22 @@
   flex-shrink: 0;
 }
 
+/* The agent's app, on the corner opposite its status dot. */
+.mr-agent-card__app {
+  position: absolute;
+  inset-inline-end: -3px;
+  inset-block-start: -3px;
+  display: grid;
+  place-items: center;
+  inline-size: 15px;
+  block-size: 15px;
+  border: 1px solid var(--color-secret-soft);
+  border-radius: var(--radius-round);
+  background: var(--color-surface);
+  color: var(--color-text);
+  pointer-events: none;
+}
+
 .mr-agent-card__dot {
   position: absolute;
   inset-inline-end: -2px;

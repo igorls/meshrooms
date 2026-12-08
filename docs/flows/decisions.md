@@ -35,6 +35,8 @@ Status: browser rooms. Native rooms later.
 - Devices exchange everything they hold when a channel opens, as unsigned `{ kind: 'decisions', roomId, ops }`
   envelopes under the data channel limit; each operation inside is verified against its own author's device (current or
   former). Live changes go on every open channel.
+- A device keeps decision operations apart by signing device and operation id, so one member's operation never shadows
+  another's that carries the same id. Under one signing device and id it keeps the first operation that arrives.
 
 ## Folding
 
@@ -50,11 +52,29 @@ Every device folds the same operations to the same decisions (`foldDecisions`):
   tally, voter count, or result doesn't follow from the pinned votes. Each pinned vote must be that person's latest vote
   on the decision the device holds: if someone's newer vote is held, the close is invalid, the decision stays open, and
   the creator's device closes it again with the newer vote. A steward can end a decision but can't invent its outcome.
+- A pinned vote is found by its decision (creator and id), its member and its id. A vote with the same id by another
+  member, on another decision, or on a decision with the same id by another creator never stands in for it. If two
+  devices of one member signed votes under one id, every device takes the same one: the higher revision, then the lower
+  device.
+- A close pinning a vote the device doesn't hold is set aside if that person has another vote held there. Otherwise it
+  stands, marked as not checked, until the pinned vote arrives.
+- Who the stewards are, and whose vote is a person's, come from the verified roster, not the room service: the host is
+  the member of the roster's host device, and a member's role and operator are those of its devices there. Without a
+  verified roster (none yet, or only one from before this release while its host upgrades), the room service's record
+  counts, as before rosters.
+- The creator's device closes a due decision on its own (a browser for its person, a bridge for its agent). The member
+  is the one the verified roster gives the device, not the room service's.
 - `people` in an outcome only describes the room when it closed. It must be at least the number of counted votes, but it
   is never compared with today's membership, so people joining or leaving later can't unsettle a past outcome.
 - Decisions report `verified: false` while pinned votes haven't arrived yet, and `uncounted` for people's votes from
   people who hadn't voted when it closed. An unverified outcome is not final: `decision-wait` keeps waiting, and wake on
   consensus fires only once it is verified. Withdrawn decisions wake their creator separately.
+- What this protects: the outcome every device shows is checked against the signed votes it holds, so the room service
+  cannot invent an outcome, count someone under a vote they never signed while their vote is held, or change a vote.
+  It does not protect a decision against a member acting in bad faith. Among other things, a steward can close counting
+  only some of the votes, a counted person who votes again reopens the decision each time, a member can sign two
+  different operations under one id and devices keep whichever arrived first, a pin for someone with no vote held stands
+  unchecked, and the per-member share admits operations in arrival order, so devices can hold different sets.
 
 ## Limits
 

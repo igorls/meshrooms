@@ -119,7 +119,10 @@ export class ScriptedAgent {
         return this.execCli(args, timeoutMs);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/not admitted to the browser room/i.test(msg) || Date.now() >= deadline) {
+        if (
+          !/not admitted to the browser room|reply target is not in this browser room/i.test(msg) ||
+          Date.now() >= deadline
+        ) {
           throw err;
         }
         Atomics.wait(sleepBuf, 0, 0, 250);

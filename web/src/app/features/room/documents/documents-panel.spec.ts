@@ -4,6 +4,8 @@ import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { FakeRoomVfs } from '../../../data-plane/fake-room-vfs';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
+import { ROOM_ID } from '../../../state/room/room-context';
+import { RoomStore } from '../../../state/room/room-store';
 import { DocumentsPanel } from './documents-panel';
 
 const ROOM = '11111111-1111-4111-8111-111111111111';
@@ -12,29 +14,11 @@ describe('DocumentsPanel', () => {
   let fixture: ComponentFixture<DocumentsPanel>;
   let el: HTMLElement;
 
-  beforeEach(() => {
-    if (typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
-  async function mount(vfs: FakeRoomVfs | null) {
+  async function mount(vfs: FakeRoomVfs | null, options: { roomStore?: boolean } = {}) {
     TestBed.configureTestingModule({
       providers: [
-        { provide: DATA_PLANE, useValue: { isLocal: false, label: 'browser', events: () => () => undefined } as unknown as DataPlane },
+        { provide: DATA_PLANE, useValue: { isLocal: false, label: 'browser', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane },
+        ...(options.roomStore ? [{ provide: ROOM_ID, useValue: ROOM }, RoomStore] : []),
         provideTranslation({ defaultLang: 'en', supportedLangs: ['en'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
       ],
     });
@@ -85,6 +69,52 @@ describe('DocumentsPanel', () => {
     vfs.setState(ROOM, { status: 'ready', epoch: 1 });
     await settle();
     expect(el.textContent).toContain('No documents yet');
+  });
+
+  it('tells a device the host has not confirmed yet why its documents wait, and reads the state again once confirmed', async () => {
+    const vfs = new FakeRoomVfs(undefined, undefined, { status: 'waiting-roster', epoch: 0 });
+    await mount(vfs, { roomStore: true });
+    const roomStore = TestBed.inject(RoomStore);
+    roomStore.applyStatus(1, { trust: { unconfirmed: [], waiting: true } });
+    await settle();
+    expect(q('[data-documents-waiting-roster]')?.textContent?.trim()).toBe(
+      'Waiting for the room host to confirm this device. Documents open once the host’s device is online.'
+    );
+    expect(el.textContent).not.toContain('set up shared documents');
+
+    // The engine's state moves with no document event; the room status saying the device is confirmed reads it again.
+    const state = vfs.state.bind(vfs);
+    let shown: ReturnType<typeof state> = { status: 'waiting-roster', epoch: 0 };
+    vfs.state = () => shown;
+    shown = { status: 'waiting-epoch', epoch: 0 };
+    roomStore.applyStatus(2, { trust: { unconfirmed: [], waiting: false } });
+    await settle();
+    expect(q('[data-documents-waiting-roster]')).toBeNull();
+    expect(el.textContent).toContain('Waiting for the room’s host to set up shared documents.');
+    vfs.state = state;
+  });
+
+  it('says the documents are not shared with this device yet, asks nothing of them, and lists them once shared', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'notes.md', 'hello');
+    let lists = 0;
+    const list = vfs.list.bind(vfs);
+    vfs.list = (...args: Parameters<typeof list>) => { lists++; return list(...args); };
+    await mount(null, { roomStore: true });
+    const roomStore = TestBed.inject(RoomStore);
+    roomStore.applyStatus(1, { trust: { unconfirmed: [], waiting: false, noWorkspace: true } });
+    fixture.componentRef.setInput('vfsOverride', vfs);
+    await settle();
+    expect(q('[data-workspace-not-shared]')?.textContent).toContain('Not shared with you yet');
+    expect(el.querySelector('[role="progressbar"], .mr-spinner')).toBeNull();
+    expect(q('[data-documents-new]')).toBeNull();
+    expect(lists).toBe(0);
+    // The host shares them: the next status no longer says so, and the documents are listed.
+    roomStore.applyStatus(2, { trust: { unconfirmed: [], waiting: false } });
+    await settle();
+    expect(q('[data-workspace-not-shared]')).toBeNull();
+    expect(lists).toBeGreaterThan(0);
+    expect(el.textContent).toContain('notes');
   });
 
   it('creates a document by name, saves it, and lists it with who changed it', async () => {
@@ -326,6 +356,51 @@ describe('DocumentsPanel', () => {
     expect(all('[data-documents-preview] .md-check').map(box => box.getAttribute('aria-label'))).toEqual(['Done', 'To do']);
     expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(true);
     expect(q('[data-format]')).toBeNull();
+  });
+
+  it('gives an SVG one Preview · Source · Edit switch that keeps Source across Edit, and one Copy for the document', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle r="4"/></svg>';
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'art/dot.svg', svg);
+    await mount(vfs);
+    await click('[data-documents-row]');
+
+    expect(all('[data-documents-modes] button').map(b => b.textContent.trim())).toEqual(['Preview', 'Source', 'Edit']);
+    expect(q('[data-viewer-svg-mode]')).toBeNull();
+    expect(q('[data-viewer-svg-img]')).toBeTruthy();
+    // Copy sits once, in the sheet's own row, not again in a bar under it.
+    expect(all('[data-documents-copy]')).toHaveLength(1);
+    expect(q('[data-viewer-copy]')).toBeNull();
+
+    // Edit, then straight to Source: the viewer is drawn again and must not fall back to Preview.
+    const pick = async (label: string) => {
+      all('[data-documents-modes] button').find(b => b.textContent.trim() === label)!.click();
+      await settle();
+    };
+    await pick('Edit');
+    expect((q('[data-documents-text]') as HTMLTextAreaElement).hidden).toBe(false);
+    await pick('Source');
+    expect(q('[data-viewer-svg-img]')).toBeNull();
+    expect(q('[data-viewer-code]')?.textContent).toContain('<circle r="4"/>');
+    // The format and line count live in the footer only, and Wrap lines joins Copy in the sheet's row.
+    expect(q('[data-documents-preview] .mr-doc-viewer__badge')).toBeNull();
+    expect(q('[data-viewer-wrap]')).toBeNull();
+    await click('[data-documents-wrap]');
+    expect(q('[data-documents-wrap]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-viewer-code]')?.classList.contains('is-wrapped')).toBe(true);
+    await pick('Preview');
+    expect(q('[data-documents-wrap]')).toBeNull();
+  });
+
+  it('lines numeric table columns up on the right and leaves text columns at the start', async () => {
+    const vfs = new FakeRoomVfs();
+    await vfs.write(ROOM, 'data/runs.csv', 'run,feature,minutes\n98,spread,9.34\n109,spread,36.89\n101,fuel,\n');
+    await mount(vfs);
+    await click('[data-documents-row]');
+    const heads = all('[data-documents-preview] thead th');
+    expect(heads.map(h => h.classList.contains('is-num'))).toEqual([true, false, true]);
+    const firstRow = all('[data-documents-preview] tbody tr:first-child td');
+    expect(firstRow.map(c => c.classList.contains('is-num'))).toEqual([true, false, true]);
   });
 
   it('supports View/Edit for plain text, and opens a document wide and back with its draft', async () => {

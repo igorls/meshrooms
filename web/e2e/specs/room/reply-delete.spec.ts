@@ -40,8 +40,7 @@ test.describe('M2 reply quote jump & inline delete retract @F4 @F5 @mobile', () 
     const guestParent = guestTranscript.messageByText('Original parent message');
     await expect(guestParent).toBeVisible({ timeout: 15_000 });
 
-    await guestParent.hover();
-    await guestTranscript.replyAction('Original parent message').click({ force: true });
+    await guestTranscript.reply('Original parent message');
     await expect(guestComposer.replyDraft()).toContainText('Ada');
     await guestComposer.sendMessage('Following up on parent');
 
@@ -52,9 +51,7 @@ test.describe('M2 reply quote jump & inline delete retract @F4 @F5 @mobile', () 
       /mr-message--highlighted/
     );
 
-    const hostParent = hostTranscript.messageByText('Original parent message').first();
-    await hostParent.hover();
-    await hostTranscript.deleteAction('Original parent message').click({ force: true });
+    await hostTranscript.startDelete('Original parent message');
     await expect(hostTranscript.confirmDeleteButton()).toBeVisible();
     await hostTranscript.confirmDeleteButton().click();
 

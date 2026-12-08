@@ -22,15 +22,13 @@ import {
   isVfsDocLogObjKind,
 } from './constants';
 import { parseVfsEnvelopeHeader, sha256Hex, utf8Bytes } from './envelope';
-import {
-  isValidKeyEpochHeaderShape,
-  isValidKeyGrantPacketShape,
-  isValidKeyWrapChunkShape,
-  type VfsCreateKeyGrantPacketsOptions,
-  type VfsKeyEpochHeader,
-  type VfsKeyGrantPacket as KeyringVfsKeyGrantPacket,
-  type VfsKeyWrapChunk,
-  type VfsKeyring,
+import { isValidKeyEpochHeaderShape, isValidKeyGrantPacketShape, isValidKeyWrapChunkShape } from './key-shapes';
+import type {
+  VfsCreateKeyGrantPacketsOptions,
+  VfsKeyEpochHeader,
+  VfsKeyGrantPacket as KeyringVfsKeyGrantPacket,
+  VfsKeyWrapChunk,
+  VfsKeyring,
 } from './keyring';
 
 export { VFS_KEY_PACKET_MAX_BYTES } from './constants';
@@ -57,6 +55,11 @@ export const VFS_HAVE_MAX_SEQ_RANGES_DEVICES = 64;
 export const VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE = 64;
 /** Hard max equivocation digests in `VfsHavePacket.conflictIds`. */
 export const VFS_HAVE_MAX_CONFLICT_IDS = 128;
+/**
+ * Round 12: at most this many epochs below its latest that a have says it lacks (a key broadcast it missed). Past it the
+ * sender lists those most likely to hold back records first and asks for the rest in later rounds, as these arrive.
+ */
+export const VFS_HAVE_MAX_MISSING_EPOCHS = 16;
 /** Hard max CIDs advertised/requested in `VfsBlockWantPacket` / `VfsBlockHavePacket`. */
 export const VFS_BLOCK_MAX_CIDS = 128;
 /**
@@ -128,6 +131,11 @@ export type VfsHavePacket = {
   cursor?: string;
   nodeId?: string;
   conflictIds?: string[];
+  /**
+   * Round 12: epochs below `latestEpoch` this device does not hold (`<= VFS_HAVE_MAX_MISSING_EPOCHS`, strictly ascending).
+   * The answer carries each one's header with the original wrap chunks that hold a wrap for this device, if any.
+   */
+  missingEpochs?: number[];
 };
 
 /** Bounded page of replicated VFS records (`<= 14,000 B` UTF-8 JSON, `<= 64` records/page). */
@@ -565,6 +573,15 @@ export function isVfsHavePacket(value: unknown, roomId?: string): value is VfsHa
     if (!Array.isArray(value.conflictIds) || value.conflictIds.length > VFS_HAVE_MAX_CONFLICT_IDS) return false;
     for (const digest of value.conflictIds) {
       if (typeof digest !== 'string' || !HEX_16.test(digest)) return false;
+    }
+  }
+  if (value.missingEpochs !== undefined) {
+    if (!Array.isArray(value.missingEpochs) || value.missingEpochs.length === 0
+      || value.missingEpochs.length > VFS_HAVE_MAX_MISSING_EPOCHS) return false;
+    let prevEpoch = 0;
+    for (const e of value.missingEpochs) {
+      if (typeof e !== 'number' || !Number.isInteger(e) || e <= prevEpoch || e >= value.latestEpoch) return false;
+      prevEpoch = e;
     }
   }
   if (jsonUtf8Bytes(value) > VFS_OPS_MAX_BYTES) return false;

@@ -10,7 +10,9 @@ import { Copy } from '../../../platform/i18n/copy';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
-import { AgentCta, BridgeNotice, ExpiryNotice, JoinRequests, PauseBanner } from './notices';
+import { JoinRequests } from './join-requests';
+import { AgentCta, BridgeNotice, ExpiryNotice, PauseBanner } from './notices';
+import { TrustNotice } from './trust-notice';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
 
@@ -162,6 +164,215 @@ describe('Room notices', () => {
     expect(fixture.nativeElement.textContent?.trim()).toBe('');
   });
 
+  it('renders TrustNotice only while this device waits to be listed, naming the members list’s own action', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+
+    fixture.componentRef.setInput('waiting', true);
+    await TestBed.inject(TranslationService).ensureNamespaces(['pane']);
+    await fixture.whenStable();
+    const el = (fixture.nativeElement as HTMLElement).querySelector('[data-trust-notice]');
+    expect(el?.getAttribute('role')).toBe('status');
+    // The label is the members list's string itself: the notice and the menu can never name the action differently.
+    const label = TestBed.inject(Copy).select('pane')().roomDetails.members.confirmDevice;
+    expect(label).toBe('Confirm their device');
+    expect(el?.textContent?.trim()).toBe(
+      `This device is linked. It can read and send once the room’s host lists it. If this does not change, ask the host to choose “${label}” for you in the members list.`
+    );
+
+    fixture.componentRef.setInput('waiting', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
+  it('renders TrustNotice while the room roster is stale, saying everything is held, and clears when it is renewed', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('stale', true);
+    await fixture.whenStable();
+    const el = (fixture.nativeElement as HTMLElement).querySelector('[data-trust-notice="stale"]');
+    expect(el?.getAttribute('role')).toBe('status');
+    expect(el?.textContent?.trim()).toBe(
+      'This device hasn’t had a renewed device list from the room’s host for over a week, so it sends nothing and takes nothing new from other devices. Messages wait here and go out once a newer list arrives. Check your connection; if this goes on, the host’s device may be offline.'
+    );
+
+    fixture.componentRef.setInput('stale', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
+  it('renders TrustNotice while another device holds a newer roster the service has not delivered, after stale and before waiting', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('behind', true);
+    fixture.componentRef.setInput('waiting', true);
+    await fixture.whenStable();
+    let lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('behind');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'Another device in this room has a newer device list than this one, and the room service hasn’t delivered it here. Until it does, this device sends nothing and takes nothing new from other devices; messages wait here, and it keeps trying.'
+    );
+
+    fixture.componentRef.setInput('stale', true);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('stale');
+
+    fixture.componentRef.setInput('stale', false);
+    fixture.componentRef.setInput('behind', false);
+    fixture.componentRef.setInput('waiting', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
+  it('renders TrustNotice on the host while the room service does not accept the device lists it signed, after lost and before stale', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('unpublished', 'retrying');
+    fixture.componentRef.setInput('waiting', true);
+    await fixture.whenStable();
+    let lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('unpublished');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'The room service isn’t accepting this room’s device list from this device, the room’s host, so the other members haven’t received the latest change. This device keeps sending it.'
+    );
+
+    fixture.componentRef.setInput('unpublished', 'full');
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('unpublished-full');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'The room service hasn’t accepted this room’s device list from this device, the room’s host, for many changes in a row, so the other members haven’t received them. This device keeps sending them, and makes no more changes to the list until the service accepts them.'
+    );
+
+    fixture.componentRef.setInput('lost', true);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('lost');
+
+    fixture.componentRef.setInput('lost', false);
+    fixture.componentRef.setInput('unpublished', undefined);
+    fixture.componentRef.setInput('waiting', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
+  it('renders TrustNotice on the host that ignored a device list it did not sign as an information line, after every hold', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('ignoredRoster', true);
+    await fixture.whenStable();
+    let lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('ignored-roster');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'The room service showed a device list for this room that this device didn’t sign. This device hosts the room, so it ignored that list and goes on hosting as before. Nothing is needed from you.'
+    );
+
+    fixture.componentRef.setInput('unpublished', 'retrying');
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('unpublished');
+
+    fixture.componentRef.setInput('unpublished', undefined);
+    fixture.componentRef.setInput('ignoredRoster', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
+  it('renders TrustNotice when this device must open a room link from the host to take the current device list, after lost and before the rest', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('relink', true);
+    fixture.componentRef.setInput('unpublished', 'retrying');
+    fixture.componentRef.setInput('stale', true);
+    await fixture.whenStable();
+    let lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('relink');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'This device was away longer than the room service keeps the room’s device lists, so it can’t check the current one against the one it has. Open a fresh room link from the host to bring it up to date.'
+    );
+
+    fixture.componentRef.setInput('lost', true);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('lost');
+
+    fixture.componentRef.setInput('lost', false);
+    fixture.componentRef.setInput('relink', false);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('unpublished');
+  });
+
+  it('renders TrustNotice when the room host changed while this device was away, with the host it knows, the current list’s and the link’s, after lost and before relink', async () => {
+    const anchored = 'ab'.repeat(32), served = 'cd'.repeat(32), link = 'ef'.repeat(16);
+    const group = (id: string) => (id.slice(0, 32).match(/.{4}/g) ?? []).join(' ');
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('hostChanged', { anchored, served });
+    fixture.componentRef.setInput('relink', true);
+    await fixture.whenStable();
+    let lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('host-changed');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    const text = () => lines[0]?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    // The service can cause this (a claimed gap and a roster a key of its own signed): the page asks the person to check
+    // with the host directly, and never presents rejoining as the fix.
+    expect(text()).toContain('The room service is presenting a different host for this room than the one this device trusts');
+    expect(text()).toContain('Ask the host outside this room');
+    expect(text()).toContain('A new invite is safe only if the fingerprint the host gave you directly matches the one the invite names');
+    expect(text()).not.toContain('join again');
+    expect(text()).toContain(`Host this device trusts: ${group(anchored)}`);
+    // Round 9: the host the service presents is not shown: an invite from whoever presents it would match it.
+    expect(text()).not.toContain(group(served));
+    expect(text()).not.toContain('Host the room link you opened names');
+
+    fixture.componentRef.setInput('hostChanged', { anchored, served, link });
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(text()).toContain(`Host the room link you opened names: ${group(link)}`);
+
+    fixture.componentRef.setInput('lost', true);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('lost');
+    fixture.componentRef.setInput('lost', false);
+    fixture.componentRef.setInput('hostChanged', undefined);
+    await fixture.whenStable();
+    lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('relink');
+  });
+
+  it('renders TrustNotice when this device lost the room roster, before any other trust line, and clears when it verifies one again', async () => {
+    const fixture = TestBed.createComponent(TrustNotice);
+    fixture.componentRef.setInput('lost', true);
+    fixture.componentRef.setInput('waiting', true);
+    fixture.componentRef.setInput('stale', true);
+    fixture.componentRef.setInput('behind', true);
+    await fixture.whenStable();
+    const lines = (fixture.nativeElement as HTMLElement).querySelectorAll('[data-trust-notice]');
+    expect(lines.length).toBe(1);
+    expect(lines[0]?.getAttribute('data-trust-notice')).toBe('lost');
+    expect(lines[0]?.getAttribute('role')).toBe('status');
+    expect(lines[0]?.textContent?.trim()).toBe(
+      'This device can no longer verify the room’s device list, so it sends nothing and takes nothing from other devices. To rejoin, open a fresh invite link from the host.'
+    );
+
+    fixture.componentRef.setInput('lost', false);
+    fixture.componentRef.setInput('waiting', false);
+    fixture.componentRef.setInput('stale', false);
+    fixture.componentRef.setInput('behind', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent?.trim()).toBe('');
+  });
+
   it('dismisses AgentCta persistently per room and emits connectAgent', async () => {
     const prefs = TestBed.inject(PrefsStore);
     prefs.writeLocalPref('agent-cta-dismissed:room-cta', false);
@@ -243,7 +454,7 @@ describe('Room notices', () => {
     // Only this person's agents on an older bridge; one that never reported isn't guessed at.
     expect(root.querySelector('.mr-bridge-notice__title')?.textContent?.trim()).toBe('Your agents Wren and Codex run an older Meshrooms bridge');
     expect(root.querySelector('.mr-bridge-notice__body')?.textContent).toContain('0.2.0-beta.16 and 0.2.0-beta.17');
-    expect((root.querySelector('input') as HTMLInputElement).value).toBe('bunx @wormdb/meshrooms@0.2.0-beta.18 daemon restart');
+    expect((root.querySelector('input') as HTMLInputElement).value).toBe('bun x @wormdb/meshrooms@0.2.0-beta.18 daemon restart');
 
     // Someone else in the room sees nothing of it.
     fixture.componentRef.setInput('selfId', 'm-3');
@@ -277,24 +488,110 @@ describe('Room notices', () => {
         kind: 'person',
         name: 'Grace',
         requestedAt: Date.now(),
-        device: { id: 'dev-grace-123', label: 'Chrome on Linux' },
+        device: { id: 'dev-grace-123', label: 'Chrome on Linux', publicKey: 'grace-key' },
       },
     ]);
     await fixture.whenStable();
 
-    const decisions: Array<{ requestId: string; admit: boolean; block?: boolean }> = [];
+    const decisions: Array<{ requestId: string; admit: boolean; block?: boolean; expectKey?: string }> = [];
     fixture.componentInstance.decide.subscribe(d => decisions.push(d));
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Grace');
     expect(el.textContent).toContain('Chrome on Linux');
 
-    const buttons = Array.from(el.querySelectorAll('button'));
-    buttons[2].click();
-    buttons[1].click();
+    const button = (label: string) =>
+      Array.from(el.querySelectorAll('button')).find(b => b.textContent?.trim() === label)!;
+    button('Admit').click();
+    button('Decline & block').click();
     expect(decisions).toEqual([
-      { requestId: 'req-1', admit: true },
+      // Admitting carries the key whose fingerprint was shown: the host's device vouches only for it.
+      { requestId: 'req-1', admit: true, expectKey: 'grace-key' },
       { requestId: 'req-1', admit: false, block: true },
     ]);
+  });
+
+  it('with history off, offers the host an unticked share of the documents and canvas on a new member, sent only when ticked', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', true);
+    fixture.componentRef.setInput('offerShare', true);
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    const device = (id: string) => ({ id, label: 'Chrome on Linux', publicKey: `${id}-key` });
+    fixture.componentRef.setInput('requests', [
+      { id: 'req-1', kind: 'person', name: 'Grace', requestedAt: Date.now(), device: device('dev-grace') },
+      // Another device of a member already in: no share box (the member has it or not already).
+      { id: 'req-2', kind: 'person', name: 'Ada', requestedAt: Date.now(), device: device('dev-ada-2'), linkedMemberId: 'm-1' },
+    ]);
+    await fixture.whenStable();
+    const decisions: unknown[] = [];
+    fixture.componentInstance.decide.subscribe(d => decisions.push(d));
+    const el = fixture.nativeElement as HTMLElement;
+    const boxes = el.querySelectorAll<HTMLInputElement>('.mr-room-requests__share input[type="checkbox"]');
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]!.checked).toBe(false);
+    expect(el.textContent).toContain('earlier ones included');
+    const admitGrace = () => el.querySelectorAll('.mr-room-requests__row')[0]!.querySelectorAll('button')[2] as HTMLButtonElement;
+    admitGrace().click();
+    boxes[0]!.click();
+    await fixture.whenStable();
+    admitGrace().click();
+    expect(decisions).toEqual([
+      { requestId: 'req-1', admit: true, expectKey: 'dev-grace-key' },
+      { requestId: 'req-1', admit: true, expectKey: 'dev-grace-key', shareWorkspace: true },
+    ]);
+  });
+
+  it('shows the host that an agent request replaces an agent already in the room, not a new one', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', true);
+    fixture.componentRef.setInput('members', [
+      { id: 'm-1', name: 'Ada', role: 'human' },
+      { id: 'm-2', name: 'Sam', role: 'human' },
+      { id: 'a-1', name: 'Release Coordinator', role: 'agent', operatorId: 'm-2' },
+    ]);
+    fixture.componentRef.setInput('requests', [
+      {
+        id: 'req-2',
+        kind: 'agent',
+        name: 'Deploy Coordinator',
+        state: 'pending',
+        expiresAt: Date.now() + 60_000,
+        operatorId: 'm-2',
+        replaceMemberId: 'a-1',
+        device: { id: 'dev-agent-456', label: 'Agent on build-02' },
+      },
+    ]);
+    await fixture.whenStable();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    // The agent's current name, and what admitting does: replace its agent app, operated by Sam.
+    expect(text).toContain('Release Coordinator');
+    expect(text).toContain('Replaces the agent app behind Release Coordinator · operated by Sam');
+    expect(text).not.toContain('Deploy Coordinator');
+  });
+
+  it('shows a companion as confirmed only when a statement from its member checked out on this device; otherwise as unconfirmed, with its key', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', true);
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    const companion = (id: string, key: string) => ({
+      id, kind: 'companion', name: 'Companion device', state: 'pending', expiresAt: Date.now() + 60_000, linkedMemberId: 'm-1',
+      device: { id: `dev-${id}`, label: 'Phone', publicKey: key },
+    });
+    fixture.componentRef.setInput('requests', [companion('req-a', 'real-key'), companion('req-b', 'planted-key')]);
+    fixture.componentRef.setInput('attestedRequests', ['req-a']);
+    await fixture.whenStable();
+    const rows = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('.mr-room-requests__row'));
+    expect(rows[0]!.textContent).toContain('Confirmed companion device');
+    expect(rows[1]!.textContent).not.toContain('Confirmed companion device');
+    expect(rows[1]!.textContent).toContain("Says it is this person's device, unconfirmed. Check the key with them before you admit it.");
+    // The service's link alone confirms nothing: with no statement checked, neither row is confirmed.
+    fixture.componentRef.setInput('attestedRequests', []);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Confirmed companion device');
+    // Admitting the unconfirmed one carries the key whose fingerprint was shown.
+    const decisions: unknown[] = [];
+    fixture.componentInstance.decide.subscribe(d => decisions.push(d));
+    (Array.from(rows[1]!.querySelectorAll('button')).at(-1) as HTMLButtonElement).click();
+    expect(decisions).toEqual([{ requestId: 'req-b', admit: true, expectKey: 'planted-key' }]);
   });
 });

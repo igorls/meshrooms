@@ -4,6 +4,7 @@ import { validRepository } from './protocol';
 import { domainError } from './errors';
 import { newestPerMember } from './markers';
 import { isValidTopicTag } from './work-topics';
+import { validStateAudience, type StateAudience } from './audience';
 
 /**
  * Browser-room task board. The room service never sees tasks: each change is a signed operation carrying the task's
@@ -26,7 +27,7 @@ export type TaskBody = {
   issue?: string;
   /** Optional nested topic tag (`a/b/c`); absent when untagged. */
   topicTag?: string;
-};
+} & StateAudience;
 export type TaskPacket = { body: TaskBody; signature: string };
 /** Unsigned envelope for exchanging a board; every operation inside is verified against its own author's device. */
 export type BoardSync = { kind: 'board'; roomId: string; ops: TaskPacket[] };
@@ -125,7 +126,7 @@ export function validTaskBody(b: any, roomId: string): b is TaskBody {
     && WIRE_STATUSES.includes(b.status)
     && (b.assigneeId === null || id(b.assigneeId)) && (b.removed === undefined || b.removed === true)
     && (b.issue === undefined || validIssueLink(b.issue))
-    && (b.topicTag === undefined || isValidTopicTag(b.topicTag));
+    && (b.topicTag === undefined || isValidTopicTag(b.topicTag)) && validStateAudience(b);
 }
 
 /**
@@ -191,7 +192,9 @@ export function foldBoard(ops: TaskBody[]): Task[] {
       ...(last.assigneeId ? { assigneeId: last.assigneeId, assignedBy: assigned.memberId, assignedRevision: assigned.revision } : {}),
       ...(finished ? { finished: record(finished) } : {}),
       ...(submitted ? { submitted: record(submitted) } : {}),
-      createdBy: steps[0].memberId, updatedBy: last.memberId, updatedAt: new Date(Math.min(last.at, MAX_TIME)).toISOString(), revision: last.revision, createdAt: steps[0].at });
+      // Who created it is known only from its first revision: a member admitted later may hold a task from a later one on
+      // (state-boundary.ts), and its first holder there is not its creator.
+      ...(steps[0].revision === 1 ? { createdBy: steps[0].memberId } : {}), updatedBy: last.memberId, updatedAt: new Date(Math.min(last.at, MAX_TIME)).toISOString(), revision: last.revision, createdAt: steps[0].at });
   }
   return tasks.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)).map(({ createdAt: _, ...task }) => task);
 }
@@ -295,14 +298,31 @@ export const MAX_LIVE_TASKS_PER_MEMBER = 200;
  */
 export const MAX_REVISION_JUMP = 1000;
 
-/** The incoming operations whose revisions stay contiguous or within MAX_REVISION_JUMP of the pre-batch baseline. */
-export function withinRevisionJump<T extends { body: TaskBody }>(held: TaskBody[], incoming: T[]): T[] {
+/** The highest revision a task this device holds nothing of may start from under a newcomer boundary (withinRevisionJump). */
+export const MAX_FIRST_SEEN_REVISION = 1_000_000 - MAX_REVISION_JUMP;
+
+/**
+ * The incoming operations whose revisions stay contiguous or within MAX_REVISION_JUMP of the pre-batch baseline: the
+ * highest revision held for the task, or 0 for a task this device holds nothing of.
+ *
+ * `boundaryFrom`: this device's member is under the newcomer boundary (state-boundary.ts): history for newcomers is off
+ * in its verified roster and the roster records its join time, given here. It is handed a task only from the operations
+ * written since it joined, which may start far past revision 1, so a task it holds nothing of takes as its baseline the
+ * lowest incoming revision dated at or after that time and at most MAX_FIRST_SEEN_REVISION, less one. An operation dated
+ * before the member joined was not held back by the boundary and sets no baseline; nor does one so near the cap that the
+ * task could not be edited after it. Every other device keeps the baseline 0.
+ */
+export function withinRevisionJump<T extends { body: TaskBody }>(held: TaskBody[], incoming: T[], options: { boundaryFrom?: number } = {}): T[] {
   const baseHighest = new Map<string, number>();
   for (const op of held) baseHighest.set(op.taskId, Math.max(baseHighest.get(op.taskId) ?? 0, op.revision));
+  const firstSeen = new Map<string, number>();
+  for (const { body: b } of incoming) {
+    if (b.at >= (options.boundaryFrom ?? Infinity) && b.revision <= MAX_FIRST_SEEN_REVISION) firstSeen.set(b.taskId, Math.min(firstSeen.get(b.taskId) ?? b.revision, b.revision));
+  }
   const highest = new Map(baseHighest);
   const accepted = new Set<T>();
   for (const op of [...incoming].sort((a, b) => compare(a.body, b.body))) {
-    const base = baseHighest.get(op.body.taskId) ?? 0;
+    const base = baseHighest.get(op.body.taskId) ?? (firstSeen.get(op.body.taskId) ?? 1) - 1;
     const current = highest.get(op.body.taskId) ?? 0;
     if (op.body.revision > current + 1 && op.body.revision > base + MAX_REVISION_JUMP) continue;
     highest.set(op.body.taskId, Math.max(current, op.body.revision)); accepted.add(op);
@@ -318,12 +338,19 @@ export function withinRevisionJump<T extends { body: TaskBody }>(held: TaskBody[
  * and a task kept from a larger set is kept from every smaller one: a device that dropped a task gets it back from the
  * next exchange if it is among its member's oldest after all. Anyone may remove any task, so whoever signs a task's
  * first step gains nothing a removal wouldn't give them. Removed tasks don't count (MAX_REMOVALS_PER_MEMBER bounds them).
+ *
+ * Under a newcomer boundary (`boundaryFrom`, as withinRevisionJump takes it), a task whose first held step is not its
+ * first revision and is dated at or after the boundary counts against nobody: a member admitted after the task was
+ * created holds it from a later edit, whose signer is not its creator. Only MAX_TASK_OPS bounds those. On every other
+ * device, and for every other task, the task counts against whoever signed its first held step.
  */
-export function capLiveTasks<T extends { body: TaskBody }>(ops: T[], cap = MAX_LIVE_TASKS_PER_MEMBER): T[] {
+export function capLiveTasks<T extends { body: TaskBody }>(ops: T[], options: { boundaryFrom?: number; cap?: number } = {}): T[] {
+  const cap = options.cap ?? MAX_LIVE_TASKS_PER_MEMBER;
   const byMember = new Map<string, { taskId: string; first: TaskBody }[]>();
   for (const [taskId, list] of group(ops.map(op => op.body))) {
     if (list.some(op => op.removed)) continue;
     const first = chain(list)[0], tasks = byMember.get(first.memberId);
+    if (first.revision > 1 && first.at >= (options.boundaryFrom ?? Infinity)) continue;
     if (tasks) tasks.push({ taskId, first }); else byMember.set(first.memberId, [{ taskId, first }]);
   }
   const dropped = new Set<string>();
@@ -337,7 +364,7 @@ export function capLiveTasks<T extends { body: TaskBody }>(ops: T[], cap = MAX_L
 
 /** Whether `body`, signed by this device, leaves its member within MAX_LIVE_TASKS_PER_MEMBER on the board `held`. */
 export function mayAddTask(held: TaskBody[], body: TaskBody, cap = MAX_LIVE_TASKS_PER_MEMBER): boolean {
-  return capLiveTasks([...held, body].map(b => ({ body: b })), cap).some(op => op.body === body);
+  return capLiveTasks([...held, body].map(b => ({ body: b })), { cap }).some(op => op.body === body);
 }
 
 /**

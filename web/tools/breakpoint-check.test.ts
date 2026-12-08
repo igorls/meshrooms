@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT } from '../src/app/platform/breakpoints';
 
 const webRoot = resolve(import.meta.dir, '..');
 const srcRoot = join(webRoot, 'src');
@@ -34,7 +35,8 @@ describe('CSS @media and @container breakpoints', () => {
     }
     expect(bpQueries.size).toBeGreaterThanOrEqual(4);
 
-    const allowedContainerWidths = ['600px', '520px', '700px'];
+    const componentQueries = new Set<string>([ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT]);
+    const sharedContainerWidth = /^(?:[\w-]+\s+)?\((?:max-width: |width < )(?:520|600|700)px\)$/;
     const cssFiles = walkCss(srcRoot);
     const errors: string[] = [];
 
@@ -48,7 +50,7 @@ describe('CSS @media and @container breakpoints', () => {
       }
       for (const m of css.matchAll(/@container\s+([^{]+)\{/g)) {
         const cond = m[1].replace(/\s+/g, ' ').trim();
-        if (!allowedContainerWidths.some(w => cond.includes(w))) {
+        if (!sharedContainerWidth.test(cond) && !componentQueries.has(cond)) {
           errors.push(`${file}: disallowed @container condition "${cond}"`);
         }
       }

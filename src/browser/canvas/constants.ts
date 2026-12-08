@@ -155,6 +155,12 @@ export const CANVAS_UNDO_STACK_MAX = 100;
 export const CANVAS_PENDING_MAX_PER_DEVICE = 64;
 export const CANVAS_PENDING_MAX_GLOBAL = 512;
 export const CANVAS_PENDING_TTL_MS = 5 * 60 * 1000;
+/**
+ * Round 12: records waiting for a removal's cutoff have budgets of their own, apart from the ones above (lamport gaps),
+ * so removed devices cannot evict a listed member's waiting records: 64 per member, 512 in all.
+ */
+export const CANVAS_CUTOFF_PENDING_MAX_PER_MEMBER = 64;
+export const CANVAS_CUTOFF_PENDING_MAX_GLOBAL = 512;
 
 export const CANVAS_LIVE_RELAY_FRAMES_PER_MIN = 12;
 export const CANVAS_LIVE_EPOCH_GRACE_MS = 10_000;

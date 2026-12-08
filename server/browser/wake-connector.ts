@@ -5,10 +5,17 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
+import { DEFAULT_WAKE_FROM, WAKE_FROM, type WakeFrom } from '../../src/browser/protocol';
+
+export { DEFAULT_WAKE_FROM, WAKE_FROM, type WakeFrom };
 
 /** Hourly wake caps per Section 6.1 and adversarial review (#139). */
 export const WAKE_ROOM_HOURLY_CAP = 20;
 export const WAKE_AGENT_HOURLY_CAP = 30;
+/**
+ * Wakes one sender may cause in a room an hour. The relay counts a person's devices and the agents they operate as one
+ * sender, and keeps this at half the room's cap, so no one member can use up the room's wakes for everyone else.
+ */
 export const WAKE_SENDER_HOURLY_CAP = 10;
 export const WAKE_RETRY_DELAY_MS = 5_000;
 export const WAKE_MAX_RETRY_AFTER_MS = 60_000;
@@ -530,10 +537,14 @@ export class WakeConnector {
         ct BLOB NOT NULL,
         tag BLOB NOT NULL,
         updated_at INTEGER NOT NULL,
+        wake_from TEXT NOT NULL DEFAULT 'members',
         UNIQUE(room_id, device_id)
       );
       CREATE INDEX IF NOT EXISTS wake_registrations_room ON wake_registrations(room_id);
     `);
+    // Registrations from before `wake_from` keep the behaviour they were made under: any member may wake.
+    const columns = this.db.query('PRAGMA table_info(wake_registrations)').all() as { name: string }[];
+    if (!columns.some(c => c.name === 'wake_from')) this.db.exec(`ALTER TABLE wake_registrations ADD COLUMN wake_from TEXT NOT NULL DEFAULT '${DEFAULT_WAKE_FROM}'`);
   }
 
   close() {
@@ -561,14 +572,21 @@ export class WakeConnector {
     return JSON.parse(plaintext) as DecryptedRegistration;
   }
 
-  /** Registers or updates a device's wake webhook, encrypting `{ url, key, provider }` at rest under the server key. */
+  /**
+   * Registers or updates a device's wake webhook, encrypting `{ url, key, provider }` at rest under the server key.
+   * `wakeFrom` (who may wake it) is kept beside it in the clear: it is a setting, not a secret. Left out, an update
+   * keeps the policy already stored (so a client that only refreshes its URL or key, or one from before the setting,
+   * never widens it), and a new registration gets the default, `members`.
+   */
   register(
     roomId: string,
     deviceId: string,
     url: string,
     key: string,
     provider?: WakeProvider,
-  ): { inboxId: string; provider: WakeProvider } {
+    wakeFrom?: WakeFrom,
+  ): { inboxId: string; provider: WakeProvider; wakeFrom: WakeFrom } {
+    if (wakeFrom !== undefined && !WAKE_FROM.includes(wakeFrom)) throw new WakeValidationError(`Choose who may wake this agent: ${WAKE_FROM.join(', ')}.`);
     const parsed = validateWebhookUrl(url, {
       allowLoopbackHttp: this.allowLoopbackHttp,
       hostAllowlist: this.hostAllowlist,
@@ -578,18 +596,29 @@ export class WakeConnector {
       throw new WakeValidationError('Enter a valid wake bearer key.');
     }
     const existing = this.db.query(
-      'SELECT inbox_id FROM wake_registrations WHERE room_id = ? AND device_id = ?',
-    ).get(roomId, deviceId) as { inbox_id: string } | null;
+      'SELECT inbox_id, wake_from FROM wake_registrations WHERE room_id = ? AND device_id = ?',
+    ).get(roomId, deviceId) as { inbox_id: string; wake_from: string } | null;
     const inboxId = existing?.inbox_id ?? randomBytes(16).toString('hex');
+    // The provider is not kept: it describes the URL, so a new URL brings its own (stated, or read from the URL).
+    const stored = existing?.wake_from;
+    const policy = wakeFrom ?? stored ?? DEFAULT_WAKE_FROM;
     const { iv, ct, tag } = this.encryptSecret(roomId, deviceId, inboxId, {
       url: parsed.toString(),
       key,
       provider: resolvedProvider,
     });
     this.db.query(
-      'INSERT OR REPLACE INTO wake_registrations (inbox_id, room_id, device_id, iv, ct, tag, updated_at) VALUES (?,?,?,?,?,?,?)',
-    ).run(inboxId, roomId, deviceId, iv, ct, tag, this.now());
-    return { inboxId, provider: resolvedProvider };
+      'INSERT OR REPLACE INTO wake_registrations (inbox_id, room_id, device_id, iv, ct, tag, updated_at, wake_from) VALUES (?,?,?,?,?,?,?,?)',
+    ).run(inboxId, roomId, deviceId, iv, ct, tag, this.now(), policy);
+    return { inboxId, provider: resolvedProvider, wakeFrom: WAKE_FROM.includes(policy as WakeFrom) ? policy as WakeFrom : 'operator' };
+  }
+
+  /** Who may wake a registered device (see WakeFrom), or undefined when it has no registration. */
+  wakeFrom(roomId: string, deviceId: string): WakeFrom | undefined {
+    const row = this.db.query('SELECT wake_from FROM wake_registrations WHERE room_id = ? AND device_id = ?').get(roomId, deviceId) as { wake_from: string } | null;
+    if (!row) return undefined;
+    // Anything this release doesn't know is read as the narrowest choice.
+    return WAKE_FROM.includes(row.wake_from as WakeFrom) ? row.wake_from as WakeFrom : 'operator';
   }
 
   /** Deletes a device's wake registration and clears its coalescing state. */
@@ -670,7 +699,8 @@ export class WakeConnector {
   }
 
   /**
-   * Dispatches a content-free webhook wake for `(roomId, deviceId)` triggered by `senderId`, enforcing coalescing,
+   * Dispatches a content-free webhook wake for `(roomId, deviceId)` triggered by `senderId` (the key the sender's budget
+   * is counted under: the relay passes the member accountable for the sending device), enforcing coalescing,
    * room/agent/sender hourly caps, fail-closed allowlist policy, pinned-IP socket egress (anti-DNS-rebinding),
    * provider-specific adapters (`generic` / `claude-code`), and `Retry-After`-aware retries (429 / 5xx).
    */

@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   ElementRef,
   Injector,
@@ -44,8 +45,10 @@ export interface TaskTopicEvent {
   imports: [Avatar, Button, Icon, Select, TimeAgo, IssueChip, TaskIssue, TopicBadge, TopicPicker],
   templateUrl: './task-card.html',
   styleUrl: './task-card.css',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'mr-task-card',
+    '[class.is-expanded]': 'expanded()',
     '[class.is-highlighted]': 'highlighted()',
     '[class.is-done]': 'task().status === "done"',
   },
@@ -101,10 +104,15 @@ export class TaskCard {
     return id ? this.members().find(m => m.id === id) : undefined;
   });
 
+  private readonly assigneeAvatarUrl = computed(() => {
+    const member = this.assigneeMember();
+    return member ? this.avatarUrls()[member.id] : undefined;
+  });
+
   protected readonly assigneeAvatar = computed<MemberView | null>(() => {
     const member = this.assigneeMember();
     if (!member) return null;
-    return toMemberView(member, this.t().thisWork.formerMember, this.avatarUrls()[member.id]);
+    return toMemberView(member, this.t().thisWork.formerMember, this.assigneeAvatarUrl());
   });
 
   protected readonly assigneeLabel = computed(() => {
@@ -168,7 +176,7 @@ export class TaskCard {
 
   protected readonly historyPrefix = computed(() =>
     this.paneCopy.format(this.t().board.taskHistory, {
-      creator: this.nameOf(this.task().createdBy),
+      creator: this.creatorName(),
       updater: this.nameOf(this.task().updatedBy),
     })
   );
@@ -237,6 +245,12 @@ export class TaskCard {
   protected remove(): void {
     if (this.locked()) return;
     this.taskRemoved.emit(this.task());
+  }
+
+  /** Unknown when this device holds the task only from a later revision on (it joined after the task was created). */
+  private creatorName(): string {
+    const createdBy = this.task().createdBy;
+    return createdBy === undefined ? this.t().thisWork.unknownCreator : this.nameOf(createdBy);
   }
 
   private nameOf(memberId: string): string {

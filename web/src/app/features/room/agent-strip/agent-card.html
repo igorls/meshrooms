@@ -1,5 +1,8 @@
 <span class="mr-agent-card__avatar">
   <mr-avatar [member]="card().member" [size]="compact() ? 'xs' : 'sm'" />
+  @if (card().mark; as brand) {
+    <span class="mr-agent-card__app"><svg mrAgentMark [mark]="brand" [size]="compact() ? 9 : 11" /></span>
+  }
   <span mrStatusDot state="working" class="mr-agent-card__dot"></span>
 </span>
 <span class="mr-agent-card__text">

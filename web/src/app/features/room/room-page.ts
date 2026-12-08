@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
   afterEveryRender,
   afterNextRender,
   computed,
@@ -16,10 +17,11 @@ import {
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
+import { agentActivities } from '@domain/browser/agent-presence';
 import { BOARD_DEFAULT, BOARD_MIN, BOARD_STEP, boardLimits } from '@domain/browser/panel';
 import { APP_DEVICE_LABEL } from '@domain/browser/pairing';
 import { deviceLabel } from '@domain/browser/phone-pairing';
-import { deviceFingerprint } from '@domain/browser/protocol';
+import { deviceFingerprint, type BrowserMember } from '@domain/browser/protocol';
 import { parseThreadId } from '@domain/browser/work-threads';
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { DeferError } from '../../boot/defer-error';
@@ -27,24 +29,28 @@ import type { LeaveRoomCheck } from '../../boot/leave-room-guard';
 import { LoadFailure } from '../../boot/load-failure';
 import { TabTitle } from '../../boot/tab-title';
 import { DATA_PLANE } from '../../data-plane/data-plane';
+import { Clock } from '../../platform/clock';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { errorCodeOf } from '@domain/browser/errors';
 import { LayoutState } from '../../platform/layout-state';
 import { LocalAgentsStore } from '../../state/local/local-agents-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
+import { forgetRoomLink } from '../../state/prefs/room-link-pref';
 import { SidePanelStore, type SidePanelKind } from '../../state/prefs/side-panel-store';
 import { AttentionStore } from '../../state/room/attention-store';
 import { BoardStore } from '../../state/room/board-store';
 import { DecisionsStore } from '../../state/room/decisions-store';
 import { FilesStore } from '../../state/room/files-store';
 import { PresenceStore } from '../../state/room/presence-store';
+import { admittedListing } from '../../state/room/device-listing';
 import { RoomStore } from '../../state/room/room-store';
 import { ThreadStore } from '../../state/room/thread-store';
 import { TimelineStore } from '../../state/room/timeline-store';
 import { TopicStore } from '../../state/room/topic-store';
 import { RoomCommands } from '../../state/rooms/room-commands';
 import { RoomSessions } from '../../state/rooms/room-sessions';
+import { NotifyWatch } from '../../state/notify/notify-watch';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import type { MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
@@ -57,6 +63,7 @@ import { AgentStrip, type AgentMessageSummary } from './agent-strip/agent-strip'
 import { ResizeHandle } from '../../ui/resize-handle/resize-handle';
 import { TaskBoard } from './board/board';
 import { CanvasPanel } from './canvas/canvas';
+import { WorkspaceNotShared } from './workspace/workspace-not-shared';
 import { Composer } from './composer/composer';
 import { Conversation } from './conversation/conversation';
 import { RoomAvatarUrls } from './conversation/room-avatar-urls';
@@ -65,14 +72,12 @@ import { DocumentsPanel } from './documents/documents';
 import { RoomHeader } from './header/room-header';
 import { LocalAgents, type LocalAgentFocusRequest } from './local-agents/local-agents';
 import { NeedsYou } from './needs-you/needs-you';
-import {
-  AgentCta,
-  BridgeNotice,
-  ExpiryNotice,
-  JoinRequests,
-  PauseBanner,
-  type JoinRequestDecision,
-} from './notices/notices';
+import { panelPush, type PanelPush } from './panel-push';
+import { AgentCta, BridgeNotice, ExpiryNotice, PauseBanner, WelcomeBanner } from './notices/notices';
+// Imported from their own files, not the notices barrel: the room page loads them in a @defer block.
+import { JoinRequests, type JoinRequestDecision } from './notices/join-requests';
+import { TrustNotice } from './notices/trust-notice';
+import { ReachNotice } from './notices/reach-notice';
 import type { ReplyAuthorLink } from './room-details/room-details';
 import { SidePane } from './side-pane/side-pane';
 import { AwayStrip, TopicBar, TopicTree } from './topics/topics';
@@ -100,10 +105,13 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     Conversation,
     Composer,
     ExpiryNotice,
+    TrustNotice,
     PauseBanner,
     AgentCta,
     BridgeNotice,
+    ReachNotice,
     JoinRequests,
+    WelcomeBanner,
     AgentStrip,
     NeedsYou,
     AwayStrip,
@@ -113,6 +121,7 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     DecisionsPanel,
     DocumentsPanel,
     CanvasPanel,
+    WorkspaceNotShared,
     TaskBoard,
     ResizeHandle,
     LocalAgents,
@@ -142,6 +151,9 @@ export class RoomPage implements LeaveRoomCheck {
   private readonly i18n = inject(TranslationService);
 
   private readonly workspaceEl = viewChild<ElementRef<HTMLElement>>('workspaceEl');
+  private readonly injector = inject(Injector);
+  private panelPush: PanelPush | undefined;
+  private readonly header = viewChild(RoomHeader);
 
   protected readonly replyToId = signal<string | null>(null);
   protected readonly jumpLatestTick = signal(0);
@@ -164,6 +176,7 @@ export class RoomPage implements LeaveRoomCheck {
   private readonly destroyRef = inject(DestroyRef);
   private readonly plane = inject(DATA_PLANE);
   private readonly dialogs = inject(DialogService);
+  private readonly clock = inject(Clock);
   private readonly copy = inject(Copy);
   private readonly paneText = this.copy.select('pane');
   private readonly errorCopy = inject(ErrorCopy);
@@ -176,6 +189,7 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly prefs = inject(PrefsStore);
   protected readonly sidePanel = inject(SidePanelStore);
   protected readonly rooms = inject(RoomsStore);
+  private readonly notifyWatch = inject(NotifyWatch);
   protected readonly commands = inject(RoomCommands);
   protected readonly sessions = inject(RoomSessions);
 
@@ -208,6 +222,33 @@ export class RoomPage implements LeaveRoomCheck {
     if (!this.canvasAvailable && this.sidePanel.kind() === 'canvas') {
       untracked(() => { this.sidePanel.closeWithoutSaving(); });
     }
+  });
+  /**
+   * The desktop app's device an Add to desktop app linked here: the room page says it is added only once the room's
+   * verified roster lists it (state/room/device-listing.ts admittedListing), not on the room service's answer.
+   */
+  private readonly appLinked = signal<{ readonly room: string; readonly device: string } | null>(null);
+  private readonly followAppLinked = effect(() => {
+    const linked = this.appLinked();
+    if (!linked) return;
+    if (this.id() !== linked.room) {
+      untracked(() => { this.appLinked.set(null); });
+      return;
+    }
+    const room = { id: linked.room, trust: this.roomStore.trust, devices: this.roomStore.devices };
+    // Listed, and as this person's device: the app was linked as their companion. With a verified roster, its own entry
+    // says whose device it is (trust.ownDevices); only a room with no roster at all has nothing but the service's lists.
+    if (admittedListing(room, linked.room, linked.device) !== 'listed') return;
+    const trust = this.roomStore.trust(), me = this.roomStore.memberId();
+    const mine = trust.host !== undefined
+      ? !!trust.ownDevices?.includes(linked.device)
+      : !!me && this.roomStore.devices().some(d => d.id === linked.device && d.memberId === me);
+    if (!mine) return;
+    const added = this.text().header.addedToApp;
+    untracked(() => {
+      this.appLinked.set(null);
+      this.roomStore.setNotice(added);
+    });
   });
   protected readonly boardMin = BOARD_MIN;
   protected readonly boardStep = BOARD_STEP;
@@ -335,38 +376,59 @@ export class RoomPage implements LeaveRoomCheck {
     this.railAgents().filter(agent => agent.working).length
   );
 
-  /** The rail's "Active in room" card: resolves each agent's device activity (falling back to member id in synthetic specs). */
+  /**
+   * Each agent's activity as this device sees it. The rail, the header's count and the reach notice all go by it, so an
+   * agent that stopped checking in is never counted as working in one place and flagged in another.
+   */
+  protected readonly now = this.clock.minute;
+
+  protected readonly agentActivities = computed(() =>
+    agentActivities(
+      this.agentsList(),
+      this.roomStore.devices(),
+      this.presenceStore.connected(),
+      this.presenceStore.activity(),
+      this.now()
+    )
+  );
+
+  /** The agents whose own session has to be there for them to answer: not those the room service can wake. */
+  protected readonly sessionAgents = computed(() => {
+    const wakeable = new Set(this.roomStore.devices().filter(d => d.wakeable).map(d => d.memberId));
+    return this.agentsList().filter(agent => !wakeable.has(agent.id));
+  });
+
+  /** The rail's "Active in room" card: the agents working now, each with its own note. */
   protected readonly railAgents = computed<readonly RailAgent[]>(() => {
-    const activity = new Map(Object.entries(this.presenceStore.activity()));
-    const devicesByMember = new Map<string, string[]>();
-    for (const dev of this.roomStore.devices()) {
-      const list = devicesByMember.get(dev.memberId) ?? [];
-      list.push(dev.id);
-      devicesByMember.set(dev.memberId, list);
-    }
+    const activities = this.agentActivities();
     return this.agentsList().map(agent => {
-      const devIds = devicesByMember.get(agent.id) ?? [];
-      const records = devIds
-        .map(id => activity.get(id))
-        .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec));
-      const direct = activity.get(agent.id);
-      if (direct) records.push(direct);
-      const workingAct = records.find(rec => rec.state === 'working');
-      const working = Boolean(workingAct);
+      const a = activities.get(agent.id);
+      const working = a?.state === 'working' && a.quiet === undefined;
       return {
         id: agent.id,
         name: agent.name,
         working,
-        ...(workingAct?.note ? { note: workingAct.note } : {}),
+        ...(working && a.note ? { note: a.note } : {}),
       };
     });
   });
+
+  /** The host, with history for newcomers off, ticks per admission whether the member gets the documents and canvas. */
+  protected readonly offerShare = computed(
+    () => this.roomStore.hasStatus() && this.roomStore.canOfferWorkspace()
+  );
 
   protected readonly historyForNewcomers = computed(() =>
     this.roomStore.hasStatus()
       ? this.roomStore.settings().historyForNewcomers
       : this.initialHistoryForNewcomers()
   );
+
+  /** The person's own name in this room, for the welcome banner to offer to change. */
+  protected readonly selfName = computed(() => {
+    const memberId = this.roomStore.memberId();
+    return (memberId && this.roomStore.members().find(m => m.id === memberId)?.name) ?? '';
+  });
 
   protected readonly selfIsHuman = computed(() => {
     const memberId = this.roomStore.memberId();
@@ -415,6 +477,15 @@ export class RoomPage implements LeaveRoomCheck {
           replyToMemberId: row.replyTo?.authorMemberId ?? null,
         });
       }
+    }
+    return out;
+  });
+
+  /** When each member last wrote, among the messages loaded. */
+  protected readonly lastWrote = computed<Readonly<Record<string, number>>>(() => {
+    const out: Record<string, number> = {};
+    for (const message of this.messageSummaries()) {
+      out[message.memberId] = Math.max(Object.hasOwn(out, message.memberId) ? out[message.memberId] : 0, message.at);
     }
     return out;
   });
@@ -487,13 +558,12 @@ export class RoomPage implements LeaveRoomCheck {
   });
 
   /**
-   * Below the side-by-side width, an open panel takes the conversation's place. On a phone, room details stays the
-   * full-screen sheet it is, over the room's banners too.
+   * Below the side-by-side width, an open panel takes the conversation's place. On a phone that includes This work and
+   * Room details: every panel is a view of the room, under the header and its row of views.
    */
   protected readonly panelCovering = computed(() => {
     const kind = this.sidePanel.kind();
-    if (this.layout.paneBeside() || kind === 'none') return false;
-    return !(this.layout.viewportCompact() && (kind === 'work' || kind === 'details'));
+    return !this.layout.paneBeside() && kind !== 'none';
   });
 
   /**
@@ -528,6 +598,11 @@ export class RoomPage implements LeaveRoomCheck {
 
     effect(() => {
       this.timelineStore.setViewerId(this.roomStore.memberId());
+    });
+
+    // Once this device is in the room, the tab no longer keeps the secret and pin of the link it joined with.
+    effect(() => {
+      if (this.roomStore.admitted()) forgetRoomLink(untracked(() => this.id()));
     });
 
     // A row of the bell pointed here from another room: show what it named, once the room is on the page.
@@ -579,6 +654,56 @@ export class RoomPage implements LeaveRoomCheck {
       onCleanup(this.layout.observeWidth(el, width => {
         this.workspaceWidth.set(width);
       }));
+    });
+
+    // A panel opening or closing beside the conversation moves the conversation's edge with it (panel-push.ts).
+    // Going from one panel to another leaves the conversation where it is, and below the side-by-side width a panel
+    // covers the conversation instead of sitting beside it.
+    effect(onCleanup => {
+      const el = this.workspaceEl()?.nativeElement;
+      if (!el) return;
+      const push = panelPush(el);
+      this.panelPush = push;
+      onCleanup(() => {
+        push.dispose();
+        if (this.panelPush === push) this.panelPush = undefined;
+      });
+    });
+
+    let shownKind: SidePanelKind | undefined;
+    effect(() => {
+      const kind = this.sidePanel.kind();
+      const before = shownKind;
+      shownKind = kind;
+      if (before === undefined || before === kind) return;
+      if (before !== 'none' && kind !== 'none') return;
+      if (!untracked(() => this.layout.paneBeside())) return;
+      const settle = this.panelPush?.measure();
+      if (settle) afterNextRender({ read: settle }, { injector: this.injector });
+    });
+
+    // On a phone a sideways swipe across the room shows the view beside the one on screen.
+    effect(onCleanup => {
+      const el = this.workspaceEl()?.nativeElement;
+      if (!el || !this.layout.viewportCompact()) return;
+      // The gesture's code arrives only where the phone layout is on screen.
+      let detach: (() => void) | undefined;
+      let gone = false;
+      void import('./header/view-swipe').then(
+        ({ attachViewSwipe }) => {
+          if (gone) return;
+          detach = attachViewSwipe(el, by => {
+            this.header()?.stepView(by);
+          });
+        },
+        (err: unknown) => {
+          this.loadFailure.fromChunk(err);
+        }
+      );
+      onCleanup(() => {
+        gone = true;
+        detach?.();
+      });
     });
 
     afterNextRender(() => {
@@ -662,6 +787,8 @@ export class RoomPage implements LeaveRoomCheck {
   protected async onCancelJoin(requestId: string): Promise<void> {
     try {
       await this.commands.cancelJoin(this.id(), requestId);
+      // An abandoned invite: a reload no longer carries the link's secret and pin (entry-context.ts RoomLink).
+      forgetRoomLink(this.id());
       this.joinRequestSent.set(false);
       this.roomStore.setNotice(this.text().lobby.requestCanceled);
     } catch {
@@ -675,18 +802,29 @@ export class RoomPage implements LeaveRoomCheck {
         this.id(),
         decision.requestId,
         decision.admit,
-        Boolean(decision.block)
+        Boolean(decision.block),
+        decision.expectKey,
+        decision.shareWorkspace === true
       );
     } catch {
       // Captured in RoomCommands.error and displayed in BannerStack.
     }
   }
 
-  protected openInvite(tab: 'person' | 'agent'): void {
+  /** Room details → Replace agent: the invite dialog, making a link that hands this agent's place to another agent app. */
+  protected openReplaceAgent(member: BrowserMember): void {
+    this.openInvite('agent', { memberId: member.id, name: member.name });
+  }
+
+  protected openInvite(tab: 'person' | 'agent', replace?: { readonly memberId: string; readonly name: string }): void {
     const roomId = this.id();
     const roomOrigin = this.plane.roomOrigin(roomId);
-    const shareUrl = `${roomOrigin}/r/${roomId}`;
-    const device = this.roomStore.deviceId();
+    // The room link carries this device's link secret and the host's pin (BrowserPeers.inviteFragment), which the
+    // room service never sees: a request made with it proves its key to the host.
+    const trust = this.roomStore.trust();
+    const shareUrl = `${roomOrigin}/r/${roomId}${trust.invite ? `#${trust.invite}` : ''}`;
+    const hostPin = trust.host && /^[0-9a-f]{64}$/.test(trust.host) ? trust.host.slice(0, 32) : undefined;
+    const device = this.phoneDevice();
     const ns = ['invite', ...(this.isLocal ? ['local'] : [])] as const;
 
     void Promise.all([this.i18n.ensureNamespaces([...ns]), import('./invite/invite-dialog')])
@@ -701,12 +839,14 @@ export class RoomPage implements LeaveRoomCheck {
           host: this.roomStore.isHost(),
           viewerMemberId: this.roomStore.memberId(),
           agentVersion: this.rooms.health()?.currentAgentVersion ?? '',
+          ...(hostPin ? { hostPin } : {}),
           initialTab: tab,
+          ...(replace ? { replace } : {}),
           store: this.roomStore,
           onOpenLocalAgents: () => {
             this.sidePanel.openDetails('members');
           },
-          ...(!this.isLocal && device
+          ...(device
             ? {
                 onConnectPhone: () => {
                   this.openConnectPhone();
@@ -723,9 +863,17 @@ export class RoomPage implements LeaveRoomCheck {
       });
   }
 
+  /**
+   * The device a phone pairs with from this room: this browser's, or in the app the person device's (the room's own id
+   * there, else the one the app's health names). Empty until known.
+   */
+  protected readonly phoneDevice = computed(() => {
+    const own = this.roomStore.deviceId();
+    return own && own !== 'local' ? own : this.rooms.pairingDevice();
+  });
+
   protected openConnectPhone(): void {
-    if (this.isLocal) return;
-    const device = this.roomStore.deviceId();
+    const device = this.phoneDevice();
     if (!device) return;
     const recent = this.rooms.recent();
     const rooms = recent.length > 0 ? recent : [{ id: this.id(), title: this.displayTitle() }];
@@ -745,6 +893,7 @@ export class RoomPage implements LeaveRoomCheck {
                 },
               }
             : {}),
+          openRoom: { id: this.id(), trust: this.roomStore.trust, devices: this.roomStore.devices },
           onUseCode: () => {
             this.sidePanel.openDetails('you');
           },
@@ -856,6 +1005,21 @@ export class RoomPage implements LeaveRoomCheck {
     this.timelineStore.setZoom(zoom);
   }
 
+  /** Room details on its people and agents; on the computer that runs the agent, with the agent's own controls in view. */
+  /** The reach notice's agents, told outside the page too while the person is not looking at it. */
+  protected tellUnreachable(names: readonly string[]): void {
+    this.notifyWatch.reach(this.id(), names.map(name => ({ name })));
+  }
+
+  protected showAgent(memberId: string): void {
+    const roomId = this.id();
+    const local = this.localAgentsStore
+      ?.agents()
+      .find(agent => agent.rooms.some(room => room.roomId === roomId && room.memberId === memberId));
+    if (local) this.openLocalSessions(local.id);
+    else this.sidePanel.openDetails('members');
+  }
+
   protected openLocalSessions(memberId: string): void {
     this.sidePanel.openDetails('members');
     this.localAgentFocusRequest.set({ id: memberId, at: Date.now() });
@@ -871,7 +1035,7 @@ export class RoomPage implements LeaveRoomCheck {
 
   /**
    * Whether the paired app is in this room: another device of this person here carries the app's label. Until the room's
-   * status is known it counts as in, so the header does not flash Add to Meshrooms.
+   * status is known it counts as in, so the header does not flash Add to desktop app.
    */
   protected readonly appInRoom = computed(() => {
     const me = this.roomStore.memberId(), self = this.roomStore.deviceId();
@@ -882,16 +1046,19 @@ export class RoomPage implements LeaveRoomCheck {
   /** The desktop app's dialog: why to use it, its installer, and pairing this browser with it. */
   protected openDesktopApp(data: DesktopPairingDialogData = {}): void {
     void this.i18n.ensureNamespaces(['pairing']).then(() => {
-      openDesktopPairingDialog(this.dialogs, data);
+      openDesktopPairingDialog(this.dialogs, { ...data, openRoom: { id: this.id(), trust: this.roomStore.trust, devices: this.roomStore.devices } });
     });
   }
 
   /**
-   * Add to Meshrooms: with the sync key of this browser's pairing, one press adds the room to the app. A pairing from
-   * before sync keys (or from another browser device) left none, so the desktop app's dialog opens to pair again, which
-   * adds this room and the rest and leaves the key; so does an add the app never answered.
+   * Add to desktop app: with the sync key of this browser's pairing, one press adds the room to the app. A pairing from
+   * before this browser pinned the app's key (or from another browser device) leaves none usable, and removing the app
+   * deletes it, so the desktop app's dialog opens to pair again, which adds this room and the rest and leaves the key;
+   * so does an add the app never answered.
    */
   protected async addToApp(): Promise<void> {
+    // As this browser keeps it now: removing the app's device (or a pairing in another tab) may have changed it.
+    this.prefs.refreshPaired();
     const sync = this.prefs.desktopSync(), room = this.id(), h = this.text().header;
     if (!sync || sync.device !== this.roomStore.deviceId()) {
       this.openDesktopApp({ reason: 'needs-key' });
@@ -899,8 +1066,16 @@ export class RoomPage implements LeaveRoomCheck {
     }
     const outcome = await this.desktopAdd.add(room, sync);
     if (!outcome || this.id() !== room) return;
-    if (outcome.kind === 'added') this.roomStore.setNotice(h.addedToApp);
-    else if (outcome.kind === 'host') this.roomStore.setNotice(h.addedToAppHostApproves);
+    if (outcome.kind === 'added') {
+      // Linked: said as added once the room's verified roster lists the app (followAppLinked), at once if it does already.
+      this.roomStore.setNotice(h.addedToAppLinked);
+      this.appLinked.set({ room, device: outcome.device });
+    }
+    else if (outcome.kind === 'host') {
+      // Waiting for the host: said as added once the verified roster lists the app as this person's (followAppLinked).
+      this.roomStore.setNotice(h.addedToAppHostApproves);
+      this.appLinked.set({ room, device: outcome.device });
+    }
     else if (outcome.kind === 'no-answer') this.openDesktopApp({ reason: 'no-answer' });
     else if (outcome.kind === 'rate-limited') this.roomStore.setNotice(h.addToAppRateLimited);
     else this.roomStore.setNotice(outcome.message);

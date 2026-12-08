@@ -19,14 +19,25 @@ tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 serde_json = "1"
 sha2 = "0.10"
+# The remote control window's code (control.rs): the OS's randomness. Already in the tree through Tauri, at this version.
+getrandom = "0.3"
 tauri-plugin-updater = "2"
 
-# Windows: toasts with a click callback, which the notification plugin has none of on desktop. Already in the tree
-# through the plugin's notify-rust, at the same version.
+# Notifications are shown by the app itself (notify.rs): the notification plugin's have no click callback, no tag to
+# replace or take one down by, and no buttons. Each system's library is already in the tree through the plugin.
+# Windows: the toast API itself, at the version tauri-winrt-notification uses.
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications"] }
 # The Run key, read and written in UTF-16 (login/windows.rs). Already in the tree through Tauri, at the same version.
 winreg = "0.55"
+
+# Linux: D-Bus notifications with a default action for the click (notify_linux.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4.18"
+
+# macOS: a notification that waits for its click (notify_macos.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6.15"
 
 [profile.release]
 lto = true

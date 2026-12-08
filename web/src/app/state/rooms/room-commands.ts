@@ -56,8 +56,9 @@ export class RoomCommands {
     return this.run(roomId, 'cancel', { requestId });
   }
 
-  decideJoin(roomId: string, requestId: string, admit: boolean, block?: boolean): Promise<Record<string, unknown>> {
-    return this.run(roomId, 'decide', { requestId, admit, ...(block ? { block: true } : {}) });
+  /** `expectKey`: the key the request was shown with; it stays on this device (source.ts), which vouches only for it. */
+  decideJoin(roomId: string, requestId: string, admit: boolean, block?: boolean, expectKey?: string, shareWorkspace = false): Promise<Record<string, unknown>> {
+    return this.run(roomId, 'decide', { requestId, admit, ...(block ? { block: true } : {}), ...(expectKey ? { expectKey } : {}), ...(shareWorkspace && admit ? { shareWorkspace: true } : {}) });
   }
 
   updateSettings(roomId: string, change: Partial<RoomSettings> & { readonly title?: string }): Promise<Record<string, unknown>> {
@@ -78,6 +79,11 @@ export class RoomCommands {
 
   removeMember(roomId: string, memberId: string): Promise<Record<string, unknown>> {
     return this.run(roomId, 'remove', { memberId });
+  }
+
+  /** Shares the room's documents and canvas with a member, earlier ones included; it cannot be taken back. */
+  shareWorkspace(roomId: string, memberId: string): Promise<Record<string, unknown>> {
+    return this.run(roomId, 'share-workspace', { memberId });
   }
 
   transferHost(roomId: string, memberId: string): Promise<Record<string, unknown>> {

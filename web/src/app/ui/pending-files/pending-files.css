@@ -102,7 +102,7 @@
   background: var(--color-agent);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-pending-file {
     max-inline-size: 100%;
   }

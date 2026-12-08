@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { authorizeBinding, daemonDir } from './agent-daemon';
 import { WATCH_CONFIG, WATCH_STATE } from './agent-watch';
@@ -7,11 +7,16 @@ import { AGENTS_FILE, fileApproval, identityHome } from './agents';
 import { PERSON_STATUS_FILE, personStatusOf } from './browser-agent';
 import { localControlToken, readLocalApi, startLocalApi } from './local-api';
 import {
-  CAP_PER_MINUTE, COALESCE_MS, NOTIFY_FILE, NotificationWatch, Notifier, PREVIEW_POINTS, compose, notifyLevel, plainLine, preview, setNotifyLevel, type NotifyItem,
+  CAP_PER_MINUTE, COALESCE_MS, NOTIFY_FILE, NotificationWatch, Notifier, PREVIEW_POINTS, URGENT_COALESCE_MS, compose, isNotice, notifyLevel, notifyPrefs, pauseNotifications, plainLine, preview, saveNotifyPrefs, setNotifyLevel,
+  type FeedEntry, type NotifyItem, type NotifyPrefs,
 } from './notifications';
-import { initPerson, recordPersonRoom } from './person';
+import { initPerson, markReadUpTo, recordPersonRoom } from './person';
+import { notifyWords } from './notify-text';
+import { defaultNotifySettings, inQuietHours, normalizeNotifySettings, notifyAllows, pauseUntil } from '../src/browser/notify-catalog';
 import { testDirectory } from './test-directory';
 
+/** The notifications of a read of the feed, without its withdrawals. */
+const notices = (read: { notifications: FeedEntry[] }) => read.notifications.filter(isNotice);
 const cleanups: (() => void)[] = [];
 const until = async <T>(look: () => T | undefined | false, ms = 5_000) => {
   for (const by = Date.now() + ms; Date.now() < by; await Bun.sleep(25)) { const seen = look(); if (seen) return seen; }
@@ -52,7 +57,7 @@ test('one entry per room per 30 s: the first goes at once, what follows is merge
   // Another room is its own: it goes at once.
   notifier.add(mention('@Robin elsewhere', other, 'Ops'));
   read = notifier.since(read.cursor);
-  expect(read.notifications.map(n => n.title)).toEqual(['Ops']);
+  expect(notices(read).map(n => n.title)).toEqual(['Ops']);
   // The window ends: one entry for what came, with counts.
   time.at(1_000_000 + COALESCE_MS - 1); notifier.flush();
   expect(notifier.since(read.cursor).notifications).toEqual([]);
@@ -61,7 +66,7 @@ test('one entry per room per 30 s: the first goes at once, what follows is merge
   expect(read.notifications).toEqual([expect.objectContaining({ title: 'Launch', body: '2 new mentions and 1 reply to you in Launch', count: 3, target: { kind: 'room', roomId } })]);
   // A quiet room is ready again after its window: the next one goes at once.
   time.tick(COALESCE_MS); notifier.add(mention('@Robin later'));
-  expect(notifier.since(read.cursor).notifications.map(n => n.body)).toEqual(['Alex mentioned you: @Robin later']);
+  expect(notices(notifier.since(read.cursor)).map(n => n.body)).toEqual(['Alex mentioned you: @Robin later']);
 });
 
 test('at most ten entries a minute across all rooms; the rest wait, merged, and go as the minute allows', () => {
@@ -78,8 +83,8 @@ test('at most ten entries a minute across all rooms; the rest wait, merged, and 
   read = notifier.since(read.cursor);
   // The minute passed: the four rooms that never got one go first (they waited longest), each merged.
   expect(read.notifications).toHaveLength(CAP_PER_MINUTE);
-  expect(read.notifications.slice(0, 4).map(n => n.target)).toEqual(rooms.slice(10).map(roomId => ({ kind: 'room', roomId })));
-  expect(read.notifications[0].body).toBe(`2 new mentions in Room ${rooms[10].slice(0, 4)}`);
+  expect(notices(read).slice(0, 4).map(n => n.target)).toEqual(rooms.slice(10).map(roomId => ({ kind: 'room', roomId })));
+  expect(notices(read)[0].body).toBe(`2 new mentions in Room ${rooms[10].slice(0, 4)}`);
   // Never more than the cap in any minute.
   time.tick(1_000); notifier.flush();
   expect(notifier.since(read.cursor).notifications).toHaveLength(0);
@@ -153,7 +158,7 @@ test('messages: a mention or a reply to the person notifies; plain ones only in 
   room.add(room.message(wren, 'Looks good', { replyTo: room.mine.packet.body.id }));
   feed.poll();
   read = watch.notifier.since(read.cursor);
-  expect(read.notifications.map(n => n.body)).toEqual(['Wren replied: Looks good']);
+  expect(notices(read).map(n => n.body)).toEqual(['Wren replied: Looks good']);
   // All messages, then off: the person's own setting, in the person folder.
   expect(notifyLevel(room.home, roomId)).toBe('mentions');
   setNotifyLevel(room.home, roomId, 'all');
@@ -161,7 +166,7 @@ test('messages: a mention or a reply to the person notifies; plain ones only in 
   room.add(room.message(alex, 'plain news'));
   feed.poll();
   read = watch.notifier.since(read.cursor);
-  expect(read.notifications.map(n => n.body)).toEqual(['Alex: plain news']);
+  expect(notices(read).map(n => n.body)).toEqual(['Alex: plain news']);
   setNotifyLevel(room.home, roomId, 'off');
   time.tick(COALESCE_MS);
   room.add(room.message(alex, '@Robin are you there?'));
@@ -189,12 +194,13 @@ test('someone waiting for the person as host notifies once per request, a guest\
   status([{ id: sam, kind: 'person', name: 'Sam', state: 'pending' }, { id: bot, kind: 'agent', name: 'Helper', state: 'pending' }]);
   watch.poll();
   read = watch.notifier.since(read.cursor);
-  expect(read.notifications.map(n => n.body)).toEqual(['Helper, an agent, is waiting to join.']);
+  expect(notices(read).map(n => n.body)).toEqual(['Helper, an agent, is waiting to join.']);
   // In a room the person doesn't host, requests are the host's business.
   time.tick(COALESCE_MS);
   status([{ id: crypto.randomUUID(), kind: 'person', name: 'Kim', state: 'pending' }], alex);
   watch.poll();
-  expect(watch.notifier.since(read.cursor).notifications).toEqual([]);
+  // Nothing new is told, and what was told about this room's door is taken down: nobody waits for this person there now.
+  expect(watch.notifier.since(read.cursor).notifications).toEqual([{ seq: expect.any(Number), at: expect.any(String), withdraw: `join:${roomId}` }]);
 });
 
 /** An identity of the person's in the room, bound to a new exec session, its folder as the daemon would leave it. */
@@ -223,7 +229,7 @@ test('an agent the person operates that its watcher pauses at an approval wall o
   writeFileSync(join(wrenAgent.dir, WATCH_STATE), JSON.stringify({ wakes: [], noProgress: 0, paused: { reason: 'the wake stopped for an approval with no one to answer', at: 2, hard: true } }));
   for (let i = 0; i < 5; i++) watch.poll();
   const read = watch.notifier.since(start);
-  expect(read.notifications).toEqual([{ seq: 1, at: expect.any(String), title: 'Wren needs attention', count: 1, target: { kind: 'review' },
+  expect(read.notifications).toEqual([{ seq: 1, at: expect.any(String), kind: 'agent-stopped', tier: 'urgent', tag: 'agents', silent: false, title: 'Wren needs attention', count: 1, target: { kind: 'review' },
     body: 'It stopped for an approval in Launch: the wake stopped for an approval with no one to answer' }]);
   // Still paused: no news.
   for (let i = 0; i < 10; i++) { time.tick(COALESCE_MS); watch.poll(); }
@@ -255,7 +261,7 @@ test('the feed long-polls: a wait ends at the next entry, or empty at its time; 
   await Bun.sleep(20);
   expect(notifier.waiting).toBe(1);
   notifier.add(mention('@Robin now'));
-  expect((await waiting).notifications.map(n => n.body)).toEqual(['Alex mentioned you: @Robin now']);
+  expect(notices(await waiting).map(n => n.body)).toEqual(['Alex mentioned you: @Robin now']);
   const cursor = notifier.since(start).cursor;
   const began = Date.now();
   expect(await notifier.wait(cursor, 100)).toEqual({ cursor, notifications: [] });
@@ -307,4 +313,268 @@ test('the feed is the app\'s: the control token reads it, the page is refused; t
   expect(await (await fetch(`${base}/api/local/rooms/${roomId}/notify`, { headers: page })).json()).toEqual({ roomId, level: 'all' });
   expect((await fetch(`${base}/api/local/rooms/${roomId}/notify`, { method: 'POST', headers: { ...page, 'Content-Type': 'application/json' }, body: JSON.stringify({ level: 'x' }) })).status).toBe(400);
   expect((await fetch(`${base}/api/local/rooms/${other}/notify`, { headers: page })).status).toBe(404);
+});
+
+// ---- The person's settings, tags and withdrawals, and the kinds the digest and the agents add (notify-catalog.ts) ----
+
+const settingsWith = (patch: Partial<NotifyPrefs['settings']>): NotifyPrefs['settings'] => ({ ...defaultNotifySettings(), ...patch });
+const reply = (text: string, room = roomId, title = 'Launch'): NotifyItem => ({ kind: 'reply', roomId: room, room: title, sender: 'Wren', text });
+
+test('the person\'s settings decide what is told: a kind off, everything off, a pause and quiet hours drop it; locked kinds always go', () => {
+  // Noon, local time: outside the default quiet hours.
+  const time = clock(new Date(2026, 0, 5, 12, 0).getTime()), prefs: NotifyPrefs = { settings: defaultNotifySettings(), locale: 'en' };
+  const notifier = new Notifier(time.now, () => prefs);
+  let cursor = notifier.since('').cursor;
+  const told = () => { const read = notifier.since(cursor); cursor = read.cursor; return notices(read).map(n => n.body); };
+  const next = () => { time.tick(COALESCE_MS); notifier.flush(); };
+  prefs.settings = settingsWith({ kinds: { mention: false } });
+  notifier.add(mention('@Robin look'));
+  expect(told()).toEqual([]);
+  notifier.add(reply('Done'));
+  expect(told()).toEqual(['Wren replied: Done']);
+  // Everything off: only what guards the computer is told.
+  next(); prefs.settings = settingsWith({ enabled: false });
+  notifier.add(reply('Again'));
+  notifier.add({ kind: 'request', roomId, room: 'Launch', name: 'Sam', agent: false });
+  notifier.add({ kind: 'approval', approval: 'identity', name: 'Fern' });
+  expect(told()).toEqual(['An agent asks for a new agent, Fern. Approve or reject it in the Meshrooms app.']);
+  // Paused: dropped, never kept for when the pause ends.
+  next(); prefs.settings = settingsWith({ pausedUntil: time.now() + 60_000 });
+  notifier.add(reply('While paused'));
+  notifier.add({ kind: 'agent', roomId, room: 'Launch', agent: 'Wren', state: 'untrusted' });
+  expect(told()).toEqual(['It stopped waking: its binding was changed outside Meshrooms, in Launch.']);
+  time.tick(120_000); notifier.flush();
+  expect(told()).toEqual([]);
+  // Quiet hours past midnight: 23:00 and 06:00 are inside, noon is not.
+  prefs.settings = settingsWith({ quiet: { enabled: true, from: 22 * 60, to: 7 * 60 } });
+  for (const [hour, expected] of [[23, []], [6, []], [12, ['Wren replied: At this hour']]] as const) {
+    time.at(new Date(2026, 0, 6, hour, 0).getTime()); notifier.flush();
+    notifier.add(reply('At this hour', other, 'Ops'));
+    expect(told()).toEqual([...expected]);
+    time.tick(COALESCE_MS); notifier.flush();
+  }
+  expect(inQuietHours({ enabled: true, from: 9 * 60, to: 17 * 60 }, 12 * 60)).toBe(true);
+  expect(inQuietHours({ enabled: true, from: 9 * 60, to: 17 * 60 }, 17 * 60)).toBe(false);
+  expect(inQuietHours({ enabled: false, from: 0, to: 0 }, 0)).toBe(false);
+  // What a page sends is cleaned: unknown values fall back, and a locked kind can't be turned off.
+  expect(normalizeNotifySettings({ enabled: 'no', sound: 'loud', kinds: { approval: false, 'agent-security': false, mention: false, message: false, nonsense: true }, quiet: { enabled: true, from: 99999, to: 30 }, pausedUntil: -5 }))
+    .toEqual({ ...defaultNotifySettings(), kinds: { mention: false }, quiet: { enabled: true, from: 22 * 60, to: 30 } });
+  expect(notifyAllows(settingsWith({ enabled: false }), 'approval', time.now())).toBe(true);
+  expect(new Date(pauseUntil('tomorrow', new Date(2026, 0, 5, 23, 30).getTime())).getHours()).toBe(8);
+});
+
+test('sound, previews and language: urgent ones ring when only those may, nothing is quoted with previews off, and the text follows the page\'s language', () => {
+  const time = clock(new Date(2026, 0, 5, 12, 0).getTime()), prefs: NotifyPrefs = { settings: defaultNotifySettings(), locale: 'en' };
+  const notifier = new Notifier(time.now, () => prefs), start = notifier.since('').cursor;
+  notifier.add(mention('@Robin look'));
+  notifier.add({ kind: 'test' });
+  prefs.settings = settingsWith({ sound: 'urgent' });
+  notifier.add(mention('@Robin look', other, 'Ops'));
+  notifier.add({ kind: 'request', roomId, room: 'Launch', name: 'Sam', agent: false });
+  notifier.add({ kind: 'remote' });
+  expect(notices(notifier.since(start)).map(n => [n.kind, n.tier, n.tag, n.silent])).toEqual([
+    ['mention', 'for-you', `room:${roomId}`, false], ['test', 'for-you', 'test', false], ['mention', 'for-you', `room:${other}`, true],
+    ['join-request', 'urgent', `join:${roomId}`, false], ['remote-control', 'info', 'remote', true],
+  ]);
+  const said = (item: NotifyItem, previews = true, locale: 'en' | 'pt-BR' = 'en') => compose([item], { [item.kind]: 1 }, 1, notifyWords(locale), previews).body;
+  expect(said(mention('@Robin the plan is in /home/jane/plan.md'), false)).toBe('Alex mentioned you.');
+  expect(said(reply('Done'), false)).toBe('Wren replied to you.');
+  expect(said({ kind: 'message', roomId, room: 'Launch', sender: 'Alex', text: 'news' }, false)).toBe('Alex sent a message.');
+  expect(said({ kind: 'ask', roomId, room: 'Launch', agent: 'Wren', title: 'Deploy to production?', high: true })).toBe('Wren asks you, and marks it high risk: Deploy to production?');
+  expect(said({ kind: 'ask', roomId, room: 'Launch', agent: 'Wren', title: 'Deploy to production?', high: false }, false)).toBe('Wren asks you.');
+  expect(said({ kind: 'decision', roomId, room: 'Launch', question: 'Ship on Friday?' })).toBe('A decision needs your vote: Ship on Friday?');
+  expect(said({ kind: 'decision', roomId, room: 'Launch', question: 'Ship on Friday?', closingIn: 45 })).toBe('A decision closes in 45 minutes and needs your vote: Ship on Friday?');
+  expect(said({ kind: 'task', roomId, room: 'Launch', name: 'Wren', title: 'Write the release notes' })).toBe('Wren handed in a task: Write the release notes');
+  expect(said({ kind: 'reach', roomId, room: 'Launch', agent: 'Wren', why: 'not-listening' })).toBe('Wren can\'t be reached: its session stopped listening.');
+  expect(said({ kind: 'admitted', roomId, room: 'Launch' })).toBe('You were let in.');
+  expect(said({ kind: 'removed', roomId, room: 'Launch' })).toBe('You were removed from this room.');
+  expect(said({ kind: 'joined', roomId, room: 'Launch', name: 'Kim', agent: false })).toBe('Kim joined.');
+  expect(said({ kind: 'decided', roomId, room: 'Launch', question: 'Ship on Friday?' })).toBe('A decision closed: Ship on Friday?');
+  expect(said(mention('@Robin veja o plano'), true, 'pt-BR')).toBe('Alex mencionou você: @Robin veja o plano');
+  expect(said({ kind: 'request', roomId, room: 'Launch', name: '', agent: false }, true, 'pt-BR')).toBe('Alguém pediu para entrar.');
+  // A room's merged entry counts what the digest added too.
+  expect(compose([mention('a'), { kind: 'decision', roomId, room: 'Launch', question: 'q' }], { mention: 2, 'needs-person': 1, decision: 1, task: 1 }, 5).body)
+    .toBe('2 new mentions, 1 thread needs a person, 1 decision to vote on and 1 task handed in in Launch');
+  expect(compose([mention('a')], { mention: 2, reply: 1 }, 3, notifyWords('pt-BR')).body).toBe('2 novas menções e 1 resposta para você em Launch');
+});
+
+test('urgent entries wait five seconds, not thirty, and are not held back by the minute\'s cap', () => {
+  const time = clock(new Date(2026, 0, 5, 12, 0).getTime()), notifier = new Notifier(time.now), start = notifier.since('').cursor;
+  for (let i = 0; i < CAP_PER_MINUTE + 3; i++) notifier.add(mention('@Robin', crypto.randomUUID(), `Room ${i}`));
+  let read = notifier.since(start);
+  expect(read.notifications).toHaveLength(CAP_PER_MINUTE);
+  // The cap is reached, and someone knocks: told at once.
+  notifier.add({ kind: 'request', roomId, room: 'Launch', name: 'Sam', agent: false });
+  read = notifier.since(read.cursor);
+  expect(notices(read).map(n => n.body)).toEqual(['Sam asked to join.']);
+  notifier.add({ kind: 'request', roomId, room: 'Launch', name: 'Kim', agent: false });
+  notifier.add({ kind: 'request', roomId, room: 'Launch', name: 'Lee', agent: false });
+  time.tick(URGENT_COALESCE_MS - 1); notifier.flush();
+  expect(notifier.since(read.cursor).notifications).toEqual([]);
+  time.tick(1); notifier.flush();
+  expect(notices(notifier.since(read.cursor)).map(n => [n.body, n.tag])).toEqual([['2 waiting to join in Launch', `join:${roomId}`]]);
+});
+
+test('a withdrawal takes down what a tag told, once, and drops what still waited there', () => {
+  const time = clock(), notifier = new Notifier(time.now), start = notifier.since('').cursor;
+  notifier.withdraw(`room:${roomId}`);
+  expect(notifier.since(start).notifications).toEqual([]);
+  notifier.add(mention('@Robin one'));
+  notifier.add(mention('@Robin two'));
+  notifier.withdraw(`room:${roomId}`);
+  notifier.withdraw(`room:${roomId}`);
+  const read = notifier.since(start);
+  expect(read.notifications.map(n => isNotice(n) ? n.body : n.withdraw)).toEqual(['Alex mentioned you: @Robin one', `room:${roomId}`]);
+  // The second mention waited for the window; the person read the room meanwhile, so it is never told.
+  time.tick(COALESCE_MS); notifier.flush();
+  expect(notifier.since(read.cursor).notifications).toEqual([]);
+});
+
+test('an agent\'s private request to the person notifies while it waits, also one waiting at the start, and is taken down once settled', async () => {
+  const room = await hostedRoom(), now = Date.now(), time = clock(now);
+  const ask = (title: string, risk = 'normal') => ({ kind: 'operator-request' as const, roomId, requestId: crypto.randomUUID(), agentMemberId: wren, agentDeviceId: 'b'.repeat(64), operatorId: me,
+    requestKind: 'approval' as const, risk: risk as 'normal' | 'high', title, summary: 'Runs the migration.', options: [{ id: 'yes', label: 'Approve' }, { id: 'no', label: 'Reject' }], at: now, expiresAt: now + 15 * 60_000, signature: 'x' });
+  const store = room.agent.operatorRequestStore(now), first = ask('Deploy to production?');
+  expect(store.receiveRequest(first, now).changed).toBe(true);
+  room.agent.saveOperatorRequestStore(store, now);
+  const watch = new NotificationWatch(room.home, time.now), start = watch.notifier.since('').cursor;
+  watch.poll();
+  let read = watch.notifier.since(start);
+  expect(read.notifications).toEqual([expect.objectContaining({ kind: 'agent-request', tier: 'urgent', tag: `ask:${roomId}`, title: 'Launch', body: 'Wren asks you: Deploy to production?', target: { kind: 'room', roomId } })]);
+  watch.poll();
+  expect(watch.notifier.since(read.cursor).notifications).toEqual([]);
+  // The agent gives up: nothing waits any more.
+  expect(store.receiveCancel({ kind: 'operator-request-cancel', roomId, requestId: first.requestId, agentDeviceId: 'b'.repeat(64), reason: 'aborted', at: now + 1, signature: 'x' }, now + 1).changed).toBe(true);
+  room.agent.saveOperatorRequestStore(store, now + 1);
+  watch.poll();
+  read = watch.notifier.since(read.cursor);
+  expect(read.notifications).toEqual([expect.objectContaining({ withdraw: `ask:${roomId}` })]);
+  // One that expires unanswered is taken down too, with no change to the file.
+  store.receiveRequest(ask('Drop the old table?', 'high'), now + 2);
+  room.agent.saveOperatorRequestStore(store, now + 2);
+  time.tick(URGENT_COALESCE_MS); watch.poll();
+  read = watch.notifier.since(read.cursor);
+  expect(notices(read).map(n => n.body)).toEqual(['Wren asks you, and marks it high risk: Drop the old table?']);
+  time.tick(16 * 60_000); watch.poll();
+  expect(watch.notifier.since(read.cursor).notifications).toEqual([expect.objectContaining({ withdraw: `ask:${roomId}` })]);
+});
+
+test('a thread that needs a person notifies from the room\'s digest; nothing is told about the room in front, and reading the room takes its notification down', async () => {
+  const room = await hostedRoom(), time = clock(Date.now()), watch = new NotificationWatch(room.home, time.now);
+  const { EventFeed } = await import('./local-api');
+  const feed = new EventFeed(room.home);
+  feed.onEvent(event => watch.event(event));
+  feed.poll(); watch.poll();
+  const start = watch.notifier.since('').cursor;
+  const settle = () => { feed.poll(); time.tick(1_000); watch.poll(); };
+  const call = room.message(wren, 'Which database should I use?', { surface: 'needs-human', threadId: crypto.randomUUID() });
+  room.add(call);
+  settle();
+  let read = watch.notifier.since(start);
+  expect(read.notifications).toEqual([expect.objectContaining({ kind: 'needs-person', tier: 'for-you', tag: `room:${roomId}`, body: 'Wren needs a person: Which database should I use?' })]);
+  // One that also mentions the person was told as it arrived: once, as a mention.
+  time.tick(COALESCE_MS);
+  room.add(room.message(wren, '@Robin and which region?', { surface: 'needs-human', threadId: crypto.randomUUID() }));
+  settle();
+  read = watch.notifier.since(read.cursor);
+  expect(notices(read).map(n => n.body)).toEqual(['Wren mentioned you: @Robin and which region?']);
+  // The page shows this room in front: nothing about it, a mention included. It says so again every 20 s; once it stops, news is told again.
+  time.tick(COALESCE_MS);
+  watch.viewing('page', roomId);
+  room.add(room.message(alex, '@Robin are you there?'), room.message(wren, 'And the cache?', { surface: 'needs-human', threadId: crypto.randomUUID() }));
+  settle();
+  expect(notices(watch.notifier.since(read.cursor))).toEqual([]);
+  watch.viewing('page', null);
+  const last = room.message(alex, '@Robin now you are away');
+  room.add(last);
+  settle();
+  read = watch.notifier.since(read.cursor);
+  expect(notices(read).map(n => n.body)).toEqual(['Alex mentioned you: @Robin now you are away']);
+  // The person reads the room to its end: its notification comes down.
+  markReadUpTo(room.agent, (last.packet.body as { id: string }).id);
+  settle();
+  expect(watch.notifier.since(read.cursor).notifications).toEqual([expect.objectContaining({ withdraw: `room:${roomId}` })]);
+});
+
+test('someone joining is told only when the person asked for it; a prompt run from another device is; an agent off the room is told once it has stayed off', async () => {
+  const room = await hostedRoom(), time = clock(Date.now()), watch = new NotificationWatch(room.home, time.now);
+  const { EventFeed } = await import('./local-api');
+  const feed = new EventFeed(room.home);
+  feed.onEvent(event => watch.event(event));
+  const device = 'c'.repeat(64);
+  const roster = (extra: unknown[] = []) => writeFileSync(join(room.agent.dir, 'members.json'), JSON.stringify({ memberId: me, ownerId: me, title: 'Launch', members: [
+    { id: alex, name: 'Alex', role: 'human' }, { id: me, name: 'Robin', role: 'human' }, { id: wren, name: 'Wren', role: 'agent', operatorId: me }, ...extra], devices: [] }));
+  const status = (connected: string[]) => {
+    writeFileSync(join(room.agent.dir, 'runner-alive.json'), JSON.stringify({ at: time.now() }));
+    writeFileSync(join(room.agent.dir, PERSON_STATUS_FILE), JSON.stringify({ ...personStatusOf({ roomId, title: 'Launch', epoch: 'e', hostOnline: true, memberId: me, ownerId: me, deviceId: 'b'.repeat(64),
+      devices: [{ id: device, memberId: wren, role: 'agent', label: 'Wren', publicKey: 'k' }] as never }, connected, {}) }));
+  };
+  writeFileSync(join(room.home, 'control.log'), `${JSON.stringify({ outcome: 'done' })}\n`);
+  status([device]);
+  feed.poll(); watch.poll();
+  let read = { cursor: watch.notifier.since('').cursor, notifications: [] as FeedEntry[] };
+  const told = () => { read = watch.notifier.since(read.cursor); return notices(read).map(n => n.body); };
+  const polls = (n = 5) => { for (let i = 0; i < n; i++) { feed.poll(); time.tick(1_000); status(connected); watch.poll(); } };
+  let connected = [device];
+  // Kim joins: off by default.
+  const kim = { id: crypto.randomUUID(), name: 'Kim', role: 'human' };
+  roster([kim]);
+  polls();
+  expect(told()).toEqual([]);
+  saveNotifyPrefs(room.home, { settings: settingsWith({ kinds: { 'member-joined': true } }) });
+  roster([kim, { id: crypto.randomUUID(), name: 'Lee', role: 'human' }]);
+  polls();
+  expect(told()).toEqual(['Lee joined.']);
+  // One of the person's other devices runs a prompt here.
+  appendFileSync(join(room.home, 'control.log'), `${JSON.stringify({ outcome: 'running' })}\n${JSON.stringify({ outcome: 'done' })}\n`);
+  polls();
+  expect(told()).toEqual(['One of your devices ran a prompt on this computer.']);
+  // Wren drops off the room: a reconnect says nothing; thirty seconds off does, once.
+  connected = [];
+  polls(10);
+  expect(told()).toEqual([]);
+  polls(25);
+  expect(told()).toEqual(['Wren can\'t be reached: it is off the room.']);
+  polls(40);
+  expect(told()).toEqual([]);
+  // Back, and its notification comes down.
+  connected = [device];
+  polls();
+  expect(watch.notifier.since(read.cursor).notifications).toEqual([expect.objectContaining({ withdraw: `reach:${roomId}` })]);
+});
+
+test('the settings are the page\'s to read and save; a test goes through the feed; the feed tells the app what it needs of them', async () => {
+  const room = await hostedRoom(), daemon = join(room.dir, 'daemon');
+  const api = startLocalApi({ dir: daemon, home: room.home, port: 0, log: () => {} });
+  cleanups.push(() => api.stop());
+  const base = `http://127.0.0.1:${api.port}`, control = { Authorization: `Bearer ${localControlToken(readLocalApi(daemon)!.secret)}` };
+  const { ticket } = await (await fetch(`${base}/api/local/ticket`, { method: 'POST', headers: control })).json() as { ticket: string };
+  const { token } = await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string };
+  const page = { Authorization: `Bearer ${token}`, Origin: base, 'Content-Type': 'application/json' };
+  const post = async (path: string, json: unknown) => { const r = await fetch(`${base}${path}`, { method: 'POST', headers: page, body: JSON.stringify(json) }); return { status: r.status, body: await r.json() as Record<string, unknown> }; };
+  expect(await (await fetch(`${base}/api/local/notify`, { headers: page })).json()).toEqual({ settings: defaultNotifySettings(), locale: 'en', rooms: {}, available: true });
+  const saved = await post('/api/local/notify', { settings: { ...defaultNotifySettings(), sound: 'none', kinds: { approval: false, mention: false } }, locale: 'pt-BR' });
+  expect(saved).toEqual({ status: 200, body: { settings: settingsWith({ sound: 'none', kinds: { mention: false } }), locale: 'pt-BR', rooms: {} } });
+  expect(notifyPrefs(room.home)).toEqual({ settings: settingsWith({ sound: 'none', kinds: { mention: false } }), locale: 'pt-BR' });
+  expect((await post('/api/local/notify', { settings: 'all' })).status).toBe(400);
+  // A room's level lives in the same file and survives a save of the switches, as the switches survive it.
+  await post(`/api/local/rooms/${roomId}/notify`, { level: 'all' });
+  expect((await post('/api/local/notify', { locale: 'en' })).body).toMatchObject({ locale: 'en', rooms: { [roomId]: 'all' }, settings: { sound: 'none' } });
+  // The feed, with what the app goes by.
+  const first = await (await fetch(`${base}/api/local/notifications`, { headers: control })).json() as { cursor: string; prefs: unknown };
+  expect(first.prefs).toEqual({ locale: 'en', enabled: true, held: false, pausedUntil: 0, badge: true, silent: true, kinds: { 'agents-live': true, update: true, service: true } });
+  expect(await post('/api/local/notify/test', {})).toEqual({ status: 200, body: { sent: true } });
+  const next = await (await fetch(`${base}/api/local/notifications?after=${first.cursor}`, { headers: control })).json() as { notifications: Record<string, unknown>[] };
+  expect(next.notifications).toEqual([expect.objectContaining({ kind: 'test', tag: 'test', title: 'Notifications are on', silent: true, target: { kind: 'home' } })]);
+  // The room in front: the mention is not told while the page says it shows the room.
+  expect((await post('/api/local/notify/viewing', { roomId })).status).toBe(200);
+  room.add(room.message(alex, '@Robin the release is ready'));
+  api.feed.poll(); api.notifications.poll();
+  const quiet = await (await fetch(`${base}/api/local/notifications?after=${first.cursor}`, { headers: control })).json() as { notifications: unknown[] };
+  expect(quiet.notifications).toHaveLength(1);
+  // A pause from the tray, as the app sees it.
+  const until = pauseNotifications(room.home, Date.now() + 60_000).settings.pausedUntil;
+  const paused = await (await fetch(`${base}/api/local/notifications`, { headers: control })).json() as { prefs: { held: boolean; pausedUntil: number } };
+  expect(paused.prefs).toMatchObject({ held: true, pausedUntil: until });
+  expect(pauseNotifications(room.home, 0).settings.pausedUntil).toBe(0);
 });

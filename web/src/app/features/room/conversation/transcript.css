@@ -19,6 +19,15 @@
   min-height: 0;
 }
 
+.mr-transcript__working {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+}
+
 .mr-transcript__empty {
   position: absolute;
   inset: 0;

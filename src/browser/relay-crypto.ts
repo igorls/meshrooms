@@ -1,6 +1,9 @@
 import { deviceId, verify } from './protocol';
+import { HOST_PIN, JOIN_KEY } from './join-proof';
 
 export const RELAY_PROTOCOL_VERSION = 1 as const;
+/** The relay envelope's format: 2 signs the sender's roster hash (`rh`) and the host's head over it (`rs`) beside its version. */
+export const RELAY_ENVELOPE_VERSION = 2 as const;
 export const RELAY_MAX_FRAME_BYTES = 32 * 1024;
 /**
  * Size-padding buckets (in bytes). The largest bucket is capped internally to
@@ -11,7 +14,7 @@ export const RELAY_PADDING_BUCKETS = [1024, 4096, 16384, 32768] as const;
 /** Maximum padded plaintext size (21 KB -> ~28.7 KB base64) leaving >4 KB for metadata & wraps inside 32 KB. */
 export const RELAY_MAX_PADDED_PLAINTEXT_BYTES = 21 * 1024;
 export const SEALED_STATE_MAX_BYTES = 256 * 1024;
-export const HOST_PIN_LENGTH = 16;
+export const HOST_PIN_LENGTH = 32;
 
 export type SignFn = (value: unknown) => Promise<string>;
 
@@ -25,14 +28,77 @@ export type RosterEntry = {
   role: 'human' | 'agent';
   operatorId?: string;
   wakeable?: true;
-  cert?: { by: string; sig: string };
+  /**
+   * When the host first listed the device: a value in the room's admission sequence, which the host takes from its clock
+   * (ms since epoch) but always later than every admission and join time the roster before carries, so it is strictly
+   * increasing and may run ahead of real time (roster-stamp.ts, stampAdmissions). Set the first time a roster lists the
+   * device and carried unchanged in every later roster: a verifier holding the roster before refuses one that changes or
+   * drops it (verifyRoster). The genesis roster and the first roster that carries admission times take the room
+   * service's time once. It orders devices and is kept for audit; members-only history uses the member's recorded join
+   * time instead (RosterBody.memberJoins). Rosters from before admission times have none, and peers from before them
+   * ignore it. A certificate carries none.
+   */
+  admittedAt?: number;
+  /**
+   * The device's own signed statement that it runs code with this release's checks (signDeviceCapability), copied by the
+   * host from the device's record. Neither the host nor the room service can make one for a device. A roster entry
+   * without one at or above REQUIRED_DEVICE_CAPABILITY is not trusted with anything (roster-crypto.ts rosterUsable, roster-trust.ts).
+   */
+  cap?: DeviceCapability;
+  cert?: RosterCert;
 };
 
+/**
+ * A device's signed statement of the protocol level its code runs (`level`), bound to the room, its device id and its
+ * current encryption key and version, and signed at `at` on its own clock (the host keeps the newest it has seen).
+ * It says the device has run code at that level, not what it runs now: a modified client can sign one and not honour it.
+ */
+export type DeviceCapability = { level: number; at: number; sig: string };
+/** The level this release's code runs and signs. */
+export const DEVICE_CAPABILITY_LEVEL = 1;
+/**
+ * The level a roster device must have signed to be trusted with anything (relay envelopes, document keys, history, peer
+ * channels). A constant of the code, never something the room service advertises.
+ */
+export const REQUIRED_DEVICE_CAPABILITY = 1;
+
+/**
+ * Largest time a roster may carry, as its `at`, an admission time or a join time: 2200-01-01. Far enough ahead that a
+ * host clock reading years ahead still leaves the admission sequence room for any number of later admissions (each needs
+ * only one more millisecond), and far enough below the largest date that no value can stop the sequence.
+ */
+export const MAX_ROSTER_TIME = 7_258_118_400_000;
+
+/**
+ * A device's certification by another device (`by`). `base`, when present, is the verified host-signed roster the
+ * certifier held when it signed (its version and body hash), and is covered by `sig`: such a certificate is valid only
+ * against that exact roster, so it lapses as soon as the host publishes the next one (see verifyDelegatedRosterEntry).
+ */
+export type RosterCert = { by: string; sig: string; base?: RosterCertBase };
+export type RosterCertBase = { version: number; hash: string };
+
+/**
+ * A device a roster names as removed. From this roster format on, the host signs the member the device stood under
+ * (`memberId`, from the roster that listed it) and whether that member's device was a person's (`person`): a device
+ * no kept roster lists any more is attributed by these, never by the room service's former-device records. Older
+ * entries carry neither, and such a device's content is then attributed to no member.
+ */
 export type RemovedRosterEntry = {
   id: string;
   at: number;
   revoked: boolean;
+  memberId?: string;
+  person?: boolean;
+  /**
+   * Round 10: the host signs a document and canvas cutoff for this removal in the key turn it makes for it. A holder
+   * that has not received that turn yet holds the device's records it cannot judge as pending; a removal without it
+   * (from before) had none for certain.
+   */
+  cut?: true;
 };
+/** The member fields of a removed entry for the device `listed` (its entry in the roster before the removal), if any. */
+export const removedMemberOf = (listed: { memberId: string; role: 'human' | 'agent' } | undefined): Pick<RemovedRosterEntry, 'memberId' | 'person'> =>
+  listed ? { memberId: listed.memberId, person: listed.role === 'human' } : {};
 
 export type RosterBody = {
   v: 1;
@@ -43,22 +109,85 @@ export type RosterBody = {
   host: string;
   devices: RosterEntry[];
   removed: RemovedRosterEntry[];
+  /**
+   * Every member a roster of this room has listed a device under, with the member's join time: the admission time of
+   * its first device, in the same sequence. Sorted by id, present exactly when the roster carries admission times, and
+   * carried forward by every later roster, a member whose devices were all removed included (verifyRoster refuses a
+   * roster that drops one). Members-only history uses this time (history-sync.ts, rosterJoinedAt).
+   *
+   * A member keeps its time while it has a device in the roster: a person who replaces a device, with the new one listed
+   * before or in the same roster as the old one goes, keeps their history. A member left with no device has departed:
+   * the roster that stops listing its last device records when (`left`), and a device listed under that member id later
+   * starts a new membership, joining at its own admission time (after the departure), whatever proof or binding brought
+   * it in. So a newcomer the room service presents as a departed member's device gets nothing from before it was
+   * admitted, and a person who loses every device and comes back gets no members-only history from before their return.
+   * A host admits a new member only under an id none of these is (roster-trust.ts, bindingHolds). Rosters from before
+   * this field have none; peers from before it ignore it.
+   */
+  memberJoins?: MemberJoin[];
+  /**
+   * Devices the host knows and would list but that have not shown a capability at the required level (an older release):
+   * not trusted with anything, and kept here, admission time and member included, so that once the device presents one
+   * the host lists it again under the same time without a new admission, and a new host after a transfer carries them.
+   * Never certificates. Rosters from before this field have none; peers from before it ignore it.
+   */
+  waiting?: RosterEntry[];
+  /**
+   * The room's history for newcomers, set by the host and by nobody else: present (`true`) when it is on. Authors sign
+   * each message's and each room state operation's `visibility` from the verified roster's value, and serving devices
+   * read it from there only, never from the room service's copy of the room's settings (state-boundary.ts,
+   * historyForNewcomers). A host transfer carries it unchanged.
+   */
+  historyForNewcomers?: true;
+  /**
+   * The head mark: 1 on every roster signed with a head (signRoster), under the host's signature with the rest, so the
+   * room service cannot strip a head the body says is there. Absent on rosters signed before heads (legacy rosters).
+   */
+  hv?: 1;
 };
+
+/**
+ * A member a roster recorded (RosterBody.memberJoins): its join time, and for a member with no device in the roster,
+ * when it departed: the version of the roster that first left it with none, and a time in the admission sequence after
+ * its join time (admissionFloor counts it, so whatever is admitted later comes after it).
+ */
+/**
+ * A member the roster records (RosterBody.memberJoins). `workspace`: the host shared the room's workspace (documents,
+ * files, the folder tree and the canvas) with this member, so it has it even with history for newcomers off
+ * (roster-workspace.ts). Present only when set; never cleared while the membership lasts.
+ */
+export type MemberJoin = { id: string; at: number; left?: { version: number; at: number }; workspace?: true };
+
+/** Most members a roster records in `memberJoins`. A host keeps a new member out once it is full (roster-stamp.ts). */
+export const MAX_ROSTER_MEMBERS = 4096;
 
 export type SignedRoster = {
   body: RosterBody;
   signature: string;
+  /**
+   * The roster's head (rosterHead): the key that signs the roster signs its room, version and body hash too, so a device
+   * can show which roster it holds (roster-trust.ts RosterClaim) with a statement only the host's key can make. Present
+   * exactly when the body carries the head mark (`hv`); a legacy roster has none (roster-crypto.ts verifyRoster).
+   */
+  head?: string;
 };
+
+/** What a roster's head signs: its room, version and body hash, separated from every other signed value. */
+export const rosterHead = (roomId: string, v: number, h: string) => ({ t: 'roster-head', roomId, v, h });
 
 export type RelayLane = 'primary' | 'file';
 
 export type RelayEnvelope = {
-  v: 1;
+  v: typeof RELAY_ENVELOPE_VERSION;
   room: string;
   from: string;
   id: string;
   seq: number;
+  /** The version of the roster the sender holds, and (`rh`) the hash of its body: signed, so receivers can tell they are behind or forked (roster-trust.ts judgeClaim). */
   roster: number;
+  rh?: string;
+  /** The head of that roster (SignedRoster.head), which proves the claim was the host's: signed with the envelope too. */
+  rs?: string;
   lane: RelayLane;
   epk: string;
   to: Record<string, string>;
@@ -95,6 +224,17 @@ export type VerifyRosterOptions = {
   expectedHostPin?: string;
   previous?: SignedRoster;
   minVersion?: number;
+  /**
+   * Remembers which entries' key bindings and certificates checked out, so a chain of rosters that repeat their entries
+   * (a catch-up through many versions, roster-check.ts catchUpRoster) checks each entry once. Only verdicts on the
+   * entry's own signatures are kept; everything that depends on the roster around it is checked every time.
+   */
+  entryChecks?: Map<string, string | undefined>;
+  /**
+   * Whether a legacy roster (no head mark, no head) may be taken here: only as the kept anchor on resume and as a
+   * catch-up step before the chain's first marked roster, never after a marked `previous` (no way back).
+   */
+  legacy?: boolean;
 };
 
 export type VerifyRosterResult =
@@ -107,6 +247,10 @@ export type EncryptEnvelopeOptions = {
   id: string;
   seq: number;
   rosterVersion: number;
+  /** The hash of the body of the roster the sender holds (hashRosterBody), when it holds one. */
+  rosterHash?: string;
+  /** That roster's head (SignedRoster.head). */
+  rosterHead?: string;
   lane: RelayLane;
   recipients: readonly RosterEntry[];
   wake?: string[];
@@ -142,7 +286,7 @@ export type SealedStateContext = {
 export type StateSecretInput = CryptoKey | JsonWebKey | Uint8Array;
 
 const HEX_64 = /^[a-f0-9]{64}$/;
-const HEX_PIN = /^[0-9a-fA-F]{8,64}$/;
+const HEX_PIN = HOST_PIN;
 const BASE64_STD = /^[A-Za-z0-9+/]*={0,2}$/;
 const SEALED_STATE_VERSION = 1;
 const SEALED_STATE_IV_BYTES = 12;
@@ -320,297 +464,24 @@ export async function verifyEncBinding(
 // 5.2 Host-signed roster & delegated certification
 // ---------------------------------------------------------------------------
 
-function delegatedCertPayload(room: string, entry: Omit<RosterEntry, 'cert'>) {
-  return canonicalize({
-    kind: 'roster-cert',
-    room,
-    id: entry.id,
-    sign: entry.sign,
-    enc: entry.enc,
-    encVersion: entry.encVersion,
-    encSig: entry.encSig,
-    memberId: entry.memberId,
-    role: entry.role,
-    ...(entry.operatorId !== undefined ? { operatorId: entry.operatorId } : {}),
-    ...(entry.wakeable ? { wakeable: true as const } : {}),
-  });
-}
-
-export async function signDelegatedEntry(
-  signFn: SignFn,
-  room: string,
-  entry: Omit<RosterEntry, 'cert'>,
-  certifierDeviceId: string,
-): Promise<{ by: string; sig: string }> {
-  if (!room || !HEX_64.test(certifierDeviceId)) {
-    throw new Error('Invalid delegated roster entry signing arguments');
-  }
-  const sig = await signFn(delegatedCertPayload(room, entry));
-  return { by: certifierDeviceId, sig };
-}
-
-export async function verifyDelegatedEntry(
-  certifierSignPubKey: string,
-  room: string,
-  entry: RosterEntry,
-): Promise<boolean> {
-  if (!entry.cert || typeof entry.cert.sig !== 'string' || entry.cert.sig.length !== 88) {
-    return false;
-  }
-  const { cert: _cert, ...withoutCert } = entry;
-  return verify(certifierSignPubKey, delegatedCertPayload(room, withoutCert), entry.cert.sig);
-}
-
 export async function hashRosterBody(body: RosterBody): Promise<string> {
   return sha256Hex(canonicalEncode(body));
 }
 
+/** Signs a roster, its head mark and its head (rosterHead) with the same key: the host's, or the host before it for a handoff. */
 export async function signRoster(body: RosterBody, signFn: SignFn): Promise<SignedRoster> {
-  const canonicalBody = canonicalize(body);
+  const canonicalBody = canonicalize({ ...body, hv: 1 as const });
   const signature = await signFn(canonicalBody);
-  return { body: canonicalBody, signature };
+  const head = await signFn(rosterHead(canonicalBody.room, canonicalBody.version, await hashRosterBody(canonicalBody)));
+  return { body: canonicalBody, signature, head };
 }
 
-function isValidRosterEntryShape(entry: unknown): entry is RosterEntry {
-  if (!isPlainObj(entry)) return false;
-  if (typeof entry.id !== 'string' || !HEX_64.test(entry.id)) return false;
-  if (typeof entry.sign !== 'string' || entry.sign.length !== 88) return false;
-  if (typeof entry.enc !== 'string' || entry.enc.length !== 88) return false;
-  if (entry.enc === entry.sign) return false;
-  if (typeof entry.encVersion !== 'number' || !Number.isInteger(entry.encVersion) || entry.encVersion < 1) return false;
-  if (typeof entry.encSig !== 'string' || entry.encSig.length !== 88) return false;
-  if (typeof entry.memberId !== 'string' || entry.memberId.length === 0 || entry.memberId.length > 128) return false;
-  if (entry.role !== 'human' && entry.role !== 'agent') return false;
-  if (entry.operatorId !== undefined && (typeof entry.operatorId !== 'string' || entry.operatorId.length === 0)) return false;
-  if (entry.wakeable !== undefined && entry.wakeable !== true) return false;
-  if (entry.cert !== undefined) {
-    if (!isPlainObj(entry.cert)) return false;
-    if (typeof entry.cert.by !== 'string' || !HEX_64.test(entry.cert.by)) return false;
-    if (typeof entry.cert.sig !== 'string' || entry.cert.sig.length !== 88) return false;
-  }
-  return true;
-}
-
-function isValidRemovedEntryShape(entry: unknown): entry is RemovedRosterEntry {
-  if (!isPlainObj(entry)) return false;
-  if (typeof entry.id !== 'string' || !HEX_64.test(entry.id)) return false;
-  if (typeof entry.at !== 'number' || !Number.isFinite(entry.at) || entry.at < 0) return false;
-  if (typeof entry.revoked !== 'boolean') return false;
-  return true;
-}
-
-async function verifyEntryCrypto(entry: RosterEntry, room: string): Promise<string | undefined> {
-  const derivedId = await deviceId(entry.sign);
-  if (derivedId !== entry.id) return `Device ${entry.id} id does not match signing key`;
-  try {
-    await importEncPublicKey(entry.enc);
-  } catch {
-    return `Device ${entry.id} has invalid P-256 encryption key`;
-  }
-  const roomBound = await verifyEncBinding(
-    entry.sign,
-    { room, deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion },
-    entry.encSig,
-  );
-  if (!roomBound) {
-    // Allow browser-profile wildcard binding only if explicitly signed over room "*".
-    const profileBound = await verifyEncBinding(
-      entry.sign,
-      { room: '*', deviceId: entry.id, enc: entry.enc, encVersion: entry.encVersion },
-      entry.encSig,
-    );
-    if (!profileBound) return `Device ${entry.id} has invalid encSig`;
-  }
-  return undefined;
-}
-
-function checkCertAuthority(entry: RosterEntry, certifier: RosterEntry): string | undefined {
-  if (certifier.id === entry.id) return `Device ${entry.id} cannot self-certify`;
-  if (certifier.cert) return `Certifier ${certifier.id} is itself delegated (delegation chains forbidden)`;
-  if (certifier.role !== 'human') return `Certifier ${certifier.id} must be a human device`;
-  if (entry.role === 'human') {
-    if (certifier.memberId !== entry.memberId) {
-      return `Certifier ${certifier.id} cannot certify companion for another member`;
-    }
-  } else {
-    if (!entry.operatorId || entry.operatorId !== certifier.memberId) {
-      return `Certifier ${certifier.id} is not the operator of agent ${entry.id}`;
-    }
-  }
-  return undefined;
-}
-
-/**
- * Validates a delegated roster entry against a previously verified host-signed roster
- * (used when a companion or agent joins while the host is temporarily offline).
- */
-export async function verifyDelegatedRosterEntry(
-  entry: unknown,
-  roster: SignedRoster,
-  roomId: string,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
-  if (roster.body.room !== roomId) return { ok: false, reason: 'Roster room mismatch' };
-  if (!isValidRosterEntryShape(entry)) return { ok: false, reason: 'Invalid delegated roster entry shape' };
-  if (!entry.cert) return { ok: false, reason: 'Missing delegation certificate' };
-  const removedIds = new Set(roster.body.removed.map(r => r.id));
-  if (removedIds.has(entry.id)) return { ok: false, reason: 'Delegated device is removed' };
-  if (removedIds.has(entry.cert.by)) return { ok: false, reason: 'Certifier has been removed' };
-  const certifier = roster.body.devices.find(d => d.id === entry.cert!.by);
-  if (!certifier) return { ok: false, reason: 'Certifier is not in the verified roster' };
-  const authErr = checkCertAuthority(entry, certifier);
-  if (authErr) return { ok: false, reason: authErr };
-  const cryptoErr = await verifyEntryCrypto(entry, roomId);
-  if (cryptoErr) return { ok: false, reason: cryptoErr };
-  const sigOk = await verifyDelegatedEntry(certifier.sign, roomId, entry);
-  if (!sigOk) return { ok: false, reason: 'Invalid delegation signature' };
-  return { ok: true };
-}
-
-export async function verifyRoster(
-  signed: unknown,
-  options: VerifyRosterOptions,
-): Promise<VerifyRosterResult> {
-  if (!isPlainObj(signed) || !isPlainObj(signed.body) || typeof signed.signature !== 'string' || signed.signature.length !== 88) {
-    return { ok: false, reason: 'Malformed SignedRoster envelope' };
-  }
-  const body = signed.body as Record<string, unknown>;
-  if (body.v !== RELAY_PROTOCOL_VERSION) return { ok: false, reason: 'Unsupported roster version' };
-  if (typeof body.room !== 'string' || !body.room || body.room !== options.roomId) {
-    return { ok: false, reason: 'Roster room mismatch' };
-  }
-  if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 1) {
-    return { ok: false, reason: 'Invalid roster version number' };
-  }
-  if (typeof body.prev !== 'string') return { ok: false, reason: 'Invalid roster prev hash' };
-  if (body.version > 1 && !HEX_64.test(body.prev)) {
-    return { ok: false, reason: 'Roster version > 1 must carry a 64-hex prev hash' };
-  }
-  if (body.version === 1 && body.prev !== '' && !HEX_64.test(body.prev)) {
-    return { ok: false, reason: 'Invalid genesis roster prev field' };
-  }
-  if (typeof body.at !== 'number' || !Number.isFinite(body.at) || body.at <= 0) {
-    return { ok: false, reason: 'Invalid roster timestamp' };
-  }
-  if (typeof body.host !== 'string' || !HEX_64.test(body.host)) {
-    return { ok: false, reason: 'Invalid roster host id' };
-  }
-  if (!Array.isArray(body.devices) || !Array.isArray(body.removed)) {
-    return { ok: false, reason: 'Roster devices and removed must be arrays' };
-  }
-
-  const typedBody = body as unknown as RosterBody;
-
-  if (options.minVersion !== undefined && typedBody.version < options.minVersion) {
-    return { ok: false, reason: `Roster rollback rejected: version ${typedBody.version} < minVersion ${options.minVersion}` };
-  }
-
-  const removedIds = new Set<string>();
-  for (const r of typedBody.removed) {
-    if (!isValidRemovedEntryShape(r)) return { ok: false, reason: 'Malformed removed roster entry' };
-    if (removedIds.has(r.id)) return { ok: false, reason: `Duplicate removed entry ${r.id}` };
-    removedIds.add(r.id);
-  }
-
-  const deviceMap = new Map<string, RosterEntry>();
-  for (const d of typedBody.devices) {
-    if (!isValidRosterEntryShape(d)) return { ok: false, reason: 'Malformed device roster entry' };
-    if (deviceMap.has(d.id)) return { ok: false, reason: `Duplicate device entry ${d.id}` };
-    if (removedIds.has(d.id)) return { ok: false, reason: `Device ${d.id} appears in both devices and removed` };
-    deviceMap.set(d.id, d);
-  }
-
-  const newHostEntry = deviceMap.get(typedBody.host);
-  if (!newHostEntry) {
-    return { ok: false, reason: 'Roster host is not present in devices' };
-  }
-  if (newHostEntry.cert) {
-    return { ok: false, reason: 'Roster host cannot be a delegated entry' };
-  }
-
-  let signerDeviceId = typedBody.host;
-  let signerPublicKey = newHostEntry.sign;
-
-  if (options.previous) {
-    const prevBody = options.previous.body;
-    if (prevBody.room !== options.roomId) {
-      return { ok: false, reason: 'Previous roster room mismatch' };
-    }
-    if (typedBody.version <= prevBody.version) {
-      return { ok: false, reason: `Roster rollback rejected: version ${typedBody.version} <= previous ${prevBody.version}` };
-    }
-    const expectedPrevHash = await hashRosterBody(prevBody);
-    if (typedBody.prev !== expectedPrevHash) {
-      return { ok: false, reason: 'Roster prev hash does not match previous roster' };
-    }
-
-    const prevHostEntry = prevBody.devices.find(d => d.id === prevBody.host);
-    if (!prevHostEntry) {
-      return { ok: false, reason: 'Previous roster has no matching host device' };
-    }
-
-    if (typedBody.host !== prevBody.host) {
-      // Host transfer step (N -> N+1): previous host signs version N+1 naming the new host; new host signs N+2+.
-      signerDeviceId = prevBody.host;
-      signerPublicKey = prevHostEntry.sign;
-      const oldHostInNew = deviceMap.get(prevBody.host);
-      if (oldHostInNew && oldHostInNew.sign !== prevHostEntry.sign) {
-        return { ok: false, reason: 'Previous host signing key changed during transfer' };
-      }
-    } else {
-      if (newHostEntry.sign !== prevHostEntry.sign) {
-        return { ok: false, reason: 'Host signing key mismatch with previous roster' };
-      }
-    }
-  }
-
-  if (options.expectedHostPin !== undefined) {
-    const pin = options.expectedHostPin.trim().toLowerCase();
-    if (!HEX_PIN.test(pin)) {
-      return { ok: false, reason: 'Invalid expectedHostPin format' };
-    }
-    if (!signerDeviceId.toLowerCase().startsWith(pin)) {
-      return { ok: false, reason: `Host pin mismatch: expected ${pin}, got ${signerDeviceId.slice(0, pin.length)}` };
-    }
-  }
-
-  // Verify host signature over canonical RosterBody before inspecting entries.
-  const hostSigOk = await verify(signerPublicKey, canonicalize(typedBody), signed.signature);
-  if (!hostSigOk) {
-    return { ok: false, reason: 'Invalid host signature on roster' };
-  }
-
-  // Verify every device's id/sign/enc/encSig binding and any delegated cert.
-  for (const entry of typedBody.devices) {
-    const cryptoErr = await verifyEntryCrypto(entry, options.roomId);
-    if (cryptoErr) return { ok: false, reason: cryptoErr };
-
-    if (entry.cert) {
-      if (removedIds.has(entry.cert.by)) {
-        return { ok: false, reason: `Certifier ${entry.cert.by} is removed` };
-      }
-      const certifier = deviceMap.get(entry.cert.by);
-      if (!certifier) {
-        return { ok: false, reason: `Certifier ${entry.cert.by} is not an admitted device in roster` };
-      }
-      const authErr = checkCertAuthority(entry, certifier);
-      if (authErr) return { ok: false, reason: authErr };
-      const certOk = await verifyDelegatedEntry(certifier.sign, options.roomId, entry);
-      if (!certOk) {
-        return { ok: false, reason: `Invalid delegation signature for device ${entry.id}` };
-      }
-    }
-  }
-
-  return {
-    ok: true,
-    hostDeviceId: typedBody.host,
-    hostPublicKey: newHostEntry.sign,
-    hash: await hashRosterBody(typedBody),
-  };
-}
+/** Whether a verified roster entry carries a capability at or above `required` (its signature was checked with the roster). */
+export const hasCapability = (entry: { cap?: DeviceCapability } | undefined, required = REQUIRED_DEVICE_CAPABILITY): boolean =>
+  !!entry?.cap && entry.cap.level >= required;
 
 // ---------------------------------------------------------------------------
-// Host-key URL fragment pin helpers (#h=<16-hex>)
+// Host-key URL fragment pin helpers (#h=<32 to 64 lowercase hex>)
 // ---------------------------------------------------------------------------
 
 export function parseHostPin(urlOrFragment: string): string | undefined {
@@ -618,9 +489,25 @@ export function parseHostPin(urlOrFragment: string): string | undefined {
   const hashIndex = urlOrFragment.indexOf('#');
   const fragment = hashIndex >= 0 ? urlOrFragment.slice(hashIndex + 1) : urlOrFragment;
   if (!fragment) return undefined;
+  // A repeated or malformed `h=` is no pin at all (see alteredLinkParameter: link parsers refuse such a link outright).
+  if (alteredLinkParameter(fragment) === 'h') return undefined;
   for (const part of fragment.split('&')) {
-    const match = /^h=([0-9a-fA-F]{8,64})$/.exec(part);
-    if (match) return match[1].toLowerCase();
+    if (part.startsWith('h=')) return part.slice(2);
+  }
+  return undefined;
+}
+
+/**
+ * The parameter (`h` or `k`) a link fragment holds more than once or in a shape no link carries (`h` not HOST_PIN, `k`
+ * not JOIN_KEY), if any: such a link was altered (a value made to carry an `&h=` of its own, a pin cut short), and is
+ * refused rather than read first-wins, last-wins, or as no pin.
+ */
+export function alteredLinkParameter(urlOrFragment: string): 'h' | 'k' | undefined {
+  const at = urlOrFragment.indexOf('#');
+  const parts = (at >= 0 ? urlOrFragment.slice(at + 1) : urlOrFragment).split('&');
+  for (const [name, shape] of [['h', HOST_PIN], ['k', JOIN_KEY]] as const) {
+    const values = parts.filter(part => part.startsWith(`${name}=`)).map(part => part.slice(2));
+    if (values.length > 1 || values.some(value => !shape.test(value))) return name;
   }
   return undefined;
 }
@@ -635,11 +522,11 @@ export function stripHostPinFromFragment(fragment: string): string {
 }
 
 export function appendHostPin(url: string, hostDeviceId: string, pinLength = HOST_PIN_LENGTH): string {
-  if (!Number.isInteger(pinLength) || pinLength < 8 || pinLength > 64) {
+  if (!Number.isInteger(pinLength) || pinLength < 32 || pinLength > 64) {
     throw new Error('Invalid host pin length');
   }
   const cleanId = hostDeviceId.trim().toLowerCase();
-  if (!/^[0-9a-f]{8,64}$/.test(cleanId) || cleanId.length < pinLength) {
+  if (!/^[0-9a-f]{32,64}$/.test(cleanId) || cleanId.length < pinLength) {
     throw new Error('Invalid hostDeviceId for host pin');
   }
   const pin = cleanId.slice(0, pinLength);
@@ -659,12 +546,14 @@ export const RELAY_ENVELOPE_ID_PATTERN = /^[\x21-\x7e]{1,128}$/;
 
 export function isValidRelayEnvelopeShape(value: unknown): value is RelayEnvelope {
   if (!isPlainObj(value)) return false;
-  if (value.v !== RELAY_PROTOCOL_VERSION) return false;
+  if (value.v !== RELAY_ENVELOPE_VERSION) return false;
   if (typeof value.room !== 'string' || value.room.length === 0 || value.room.length > 128) return false;
   if (typeof value.from !== 'string' || value.from.length === 0 || value.from.length > 128) return false;
   if (typeof value.id !== 'string' || !RELAY_ENVELOPE_ID_PATTERN.test(value.id)) return false;
   if (typeof value.seq !== 'number' || !Number.isInteger(value.seq) || value.seq < 1) return false;
   if (typeof value.roster !== 'number' || !Number.isInteger(value.roster) || value.roster < 1) return false;
+  if (value.rh !== undefined && (typeof value.rh !== 'string' || !HEX_64.test(value.rh))) return false;
+  if (value.rs !== undefined && (typeof value.rs !== 'string' || value.rs.length !== 88)) return false;
   if (value.lane !== 'primary' && value.lane !== 'file') return false;
   if (typeof value.epk !== 'string' || value.epk.length !== 88) return false;
   if (!isPlainObj(value.to)) return false;
@@ -697,6 +586,8 @@ export function relayEnvelopeSigPayload(env: Omit<RelayEnvelope, 'sig'>): Record
     id: env.id,
     seq: env.seq,
     roster: env.roster,
+    ...(env.rh !== undefined ? { rh: env.rh } : {}),
+    ...(env.rs !== undefined ? { rs: env.rs } : {}),
     lane: env.lane,
     epk: env.epk,
     // Sorted so the signed bytes never depend on JSON key order after a hop through a server.
@@ -715,7 +606,7 @@ export function verifyRelayEnvelopeSig(env: RelayEnvelope, senderSignKey: string
 }
 
 export function envelopeAad(
-  env: Pick<RelayEnvelope, 'v' | 'room' | 'from' | 'id' | 'seq' | 'roster' | 'lane' | 'to' | 'wake' | 'hold'>,
+  env: Pick<RelayEnvelope, 'v' | 'room' | 'from' | 'id' | 'seq' | 'roster' | 'rh' | 'rs' | 'lane' | 'to' | 'wake' | 'hold'>,
 ): Uint8Array<ArrayBuffer> {
   const payload: Record<string, unknown> = {
     v: env.v,
@@ -727,6 +618,8 @@ export function envelopeAad(
     lane: env.lane,
     recipients: Object.keys(env.to).sort(),
   };
+  if (env.rh !== undefined) payload.rh = env.rh;
+  if (env.rs !== undefined) payload.rs = env.rs;
   if (env.wake !== undefined) payload.wake = env.wake;
   if (env.hold !== undefined) payload.hold = env.hold;
   return canonicalEncode(payload);
@@ -787,12 +680,14 @@ export async function encryptRelayEnvelope(
   plaintextPacket: unknown,
   options: EncryptEnvelopeOptions,
 ): Promise<RelayEnvelope> {
-  const { room, from, id, seq, rosterVersion, lane, recipients, wake, hold, sign } = options;
+  const { room, from, id, seq, rosterVersion, rosterHash, rosterHead: head, lane, recipients, wake, hold, sign } = options;
   if (typeof sign !== 'function') throw new Error('Relay envelopes must be signed by the sender');
   if (!room || !from || !id) throw new Error('Missing required relay envelope routing fields');
   if (!RELAY_ENVELOPE_ID_PATTERN.test(id)) throw new Error('Relay envelope id must be 1..128 printable ASCII characters');
   if (!Number.isInteger(seq) || seq < 1) throw new Error('Relay envelope seq must be a positive integer');
   if (!Number.isInteger(rosterVersion) || rosterVersion < 1) throw new Error('Relay envelope rosterVersion must be a positive integer');
+  if (rosterHash !== undefined && !HEX_64.test(rosterHash)) throw new Error('Relay envelope rosterHash must be a roster body hash');
+  if (head !== undefined && (!rosterHash || head.length !== 88)) throw new Error('Invalid relay envelope rosterHead');
   if (lane !== 'primary' && lane !== 'file') throw new Error('Invalid relay lane');
   if (!recipients.length) throw new Error('Relay envelope requires at least one recipient');
 
@@ -833,12 +728,14 @@ export async function encryptRelayEnvelope(
 
   const cleanWake = wake && wake.length > 0 ? [...wake] : undefined;
   const header = {
-    v: RELAY_PROTOCOL_VERSION,
+    v: RELAY_ENVELOPE_VERSION,
     room,
     from,
     id,
     seq,
     roster: rosterVersion,
+    ...(rosterHash ? { rh: rosterHash } : {}),
+    ...(head ? { rs: head } : {}),
     lane,
     to,
     ...(cleanWake ? { wake: cleanWake } : {}),
@@ -1128,7 +1025,7 @@ function validateAgentKeySecret(value: unknown): AgentKeySecret {
     if (typeof value.hostPin !== 'string' || !HEX_PIN.test(value.hostPin)) {
       throw new Error('Invalid MESHROOMS_AGENT_KEY hostPin');
     }
-    hostPin = value.hostPin.toLowerCase();
+    hostPin = value.hostPin;
   }
   return {
     origin: value.origin,

@@ -18,8 +18,6 @@ import {
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { STORAGE_PREFIXES } from './storage-names';
 
-const HOST_JOIN_NOTIFICATIONS_KEY = 'host-join-notifications';
-
 @Service()
 export class PrefsStore {
   private readonly _railCollapsed = signal<boolean>(readRailCollapsed());
@@ -31,9 +29,6 @@ export class PrefsStore {
   private readonly _desktopSync = signal<DesktopSync | undefined>(desktopSync());
   private readonly _announced = signal<ReadonlySet<string>>(readAnnouncedRequests());
   private readonly _attentionSeenRev = signal(0);
-  private readonly _hostJoinNotifications = signal<boolean>(
-    this.readLocalPref(HOST_JOIN_NOTIFICATIONS_KEY) === true
-  );
 
   readonly railCollapsed = this._railCollapsed.asReadonly();
   readonly boardWidth = this._boardWidth.asReadonly();
@@ -41,11 +36,9 @@ export class PrefsStore {
   readonly inviteHarness = this._inviteHarness.asReadonly();
   readonly timelineZoom = this._timelineZoom.asReadonly();
   readonly paired = this._paired.asReadonly();
-  /** The sync key Add to Meshrooms uses (desktop-join.ts), once a pairing left one. */
+  /** The sync key Add to desktop app uses (desktop-join.ts), once a pairing left one. */
   readonly desktopSync = this._desktopSync.asReadonly();
   readonly announced = this._announced.asReadonly();
-  /** Opt-in browser-wide alerts for incoming join requests in hosted rooms. */
-  readonly hostJoinNotifications = this._hostJoinNotifications.asReadonly();
   /** Moves whenever a seen mark is set, here or in another tab: what reads `loadAttentionSeen` reads it again. */
   readonly attentionSeenRev = this._attentionSeenRev.asReadonly();
 
@@ -99,11 +92,6 @@ export class PrefsStore {
     for (const id of ids) next.add(id);
     this._announced.set(next);
     saveAnnouncedRequests(next);
-  }
-
-  setHostJoinNotifications(enabled: boolean): void {
-    this._hostJoinNotifications.set(enabled);
-    this.writeLocalPref(HOST_JOIN_NOTIFICATIONS_KEY, enabled);
   }
 
   readLocalPref(key: string): unknown {

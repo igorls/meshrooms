@@ -252,7 +252,7 @@ pub fn item(entry: &Value) -> Option<Value> {
             }
             let mut rows = vec![("Agent", agent), ("Agent id", agent_id), ("Model", model), ("Room", room), ("Room id", room_id), ("Harness", harness_shown),
                 ("Session", title), ("Folder label", folder), ("Working folder", cwd), ("Session id", session)];
-            if harness == "codex" { rows.push(("Delivery", if desktop { "Into this desktop chat during work; its tools and approval settings apply." } else { "A separate, confined CLI wake." }.to_string())); }
+            if harness == "codex" { rows.push(("Delivery", if desktop { "Into this desktop chat during work. Not sandboxed: the chat's own tools and approval settings apply to room messages." } else { "A separate, confined CLI wake." }.to_string())); }
             ("bind-existing", "Bind an agent to an existing session", rows, BIND_PROVENANCE)
         }
         _ => return None,
@@ -791,6 +791,7 @@ mod tests {
         assert_eq!(row(&shown, "Working folder"), "The existing chat's working folder");
         assert_eq!(row(&shown, "Model"), "The existing chat's model");
         assert!(row(&shown, "Delivery").contains("approval settings apply"));
+        assert!(row(&shown, "Delivery").contains("Not sandboxed"));
         assert_eq!(shown["canApprove"], true);
         entry["codexDelivery"] = json!("unknown");
         assert_eq!(item(&entry).unwrap()["canApprove"], false);

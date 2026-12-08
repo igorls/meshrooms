@@ -17,6 +17,7 @@ import {
   type VoteBody,
 } from '@domain/browser/decisions';
 import type { ForYou } from '@domain/browser/attention';
+import { companyOf } from '@domain/browser/company';
 import type { AttachmentRef } from '@domain/browser/files';
 import { shownText as attachmentShownText, type AttachmentRef as ShownAttachment } from '@domain/browser/files';
 import { offerText, type DirectOffer } from '@domain/browser/direct';
@@ -35,6 +36,7 @@ import {
 import type { SavedMessage } from '@domain/browser/peers';
 import {
   DEFAULT_ROOM_SETTINGS,
+  type AgentHandoff,
   type BrowserMember,
   type RenameNotice,
   type RoomRenameNotice,
@@ -69,10 +71,12 @@ import {
 import {
   MAX_STACK_PINS,
   STACK_WINDOW_MS,
+  isHandoff,
   transcriptItemAt,
   type PinnedActionItem,
   type PinnedActionKind,
   type ResponseStack,
+  type RoomNotice,
   type StreamEntry,
   type TranscriptItem,
 } from '@domain/browser/work-stream';
@@ -136,6 +140,8 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_SUMMARY_MAP: ReadonlyMap<string, ThreadSummaryView> = new Map();
 const EMPTY_CONTEXT_MAP: ReadonlyMap<string, ThreadContextView> = new Map();
 
+const NO_TRUST_NOTES: StatusParts['trust'] = { unconfirmed: [], waiting: false };
+
 export function statusPartsOf(status: RoomStatus): StatusParts {
   const settings = status.settings ?? DEFAULT_ROOM_SETTINGS;
   return {
@@ -152,13 +158,18 @@ export function statusPartsOf(status: RoomStatus): StatusParts {
     formerDevices: status.formerDevices ?? [],
     renames: status.renames ?? [],
     roomRenames: status.roomRenames ?? [],
+    handoffs: status.handoffs ?? [],
     settings,
-    historyForNewcomers: status.settings?.historyForNewcomers ?? status.historyForNewcomers ?? false,
+    // The verified roster's value (BrowserPeers.prepareStatus), never the room service's top-level copy.
+    historyForNewcomers: status.settings?.historyForNewcomers ?? false,
     repositories: status.repositories ?? [],
     claims: status.claims ?? [],
     roleLeases: status.roleLeases ?? [],
     roleOptIns: status.roleOptIns ?? [],
     agentInvites: status.agentInvites ?? [],
+    replacementsWaiting: status.replacementsWaiting ?? [],
+    // Made by this device (or the app's runner) whole, never taken from the service: passed on as it is.
+    trust: status.trust ? { ...status.trust, waiting: !!status.trust.waiting } : NO_TRUST_NOTES,
     expiresAt: status.expiresAt,
     relayUrl: status.relayUrl,
   };
@@ -1276,7 +1287,7 @@ type TimelineSlot =
   | {
       readonly kind: 'rename-line';
       readonly key: string;
-      readonly rename: RenameNotice | RoomRenameNotice;
+      readonly rename: RoomNotice;
     }
   | {
       readonly kind: 'decision';
@@ -1519,10 +1530,14 @@ export class TimelineProjector {
   private prevMessagesForStream: readonly SavedMessage[] = [];
   private prevTaskEventsForStream: readonly TaskEvent[] = [];
   private prevDecisionsForStream: readonly Decision[] = [];
-  private prevRenamesForStream: readonly (RenameNotice | RoomRenameNotice)[] = [];
+  private prevRenamesForStream: readonly RoomNotice[] = [];
   /** Members' and the room's renames, as one list that keeps its identity while neither changes (the stream cache asks). */
-  private renamesIn: readonly [readonly RenameNotice[] | undefined, readonly RoomRenameNotice[] | undefined] = [undefined, undefined];
-  private renamesOut: readonly (RenameNotice | RoomRenameNotice)[] = [];
+  private renamesIn: readonly [
+    readonly RenameNotice[] | undefined,
+    readonly RoomRenameNotice[] | undefined,
+    readonly AgentHandoff[] | undefined,
+  ] = [undefined, undefined, undefined];
+  private renamesOut: readonly RoomNotice[] = [];
   private prevZoomForStream: TimelineView['zoom'] | undefined = undefined;
   private prevMembersForStream: readonly BrowserMember[] = [];
   private prevViewerForStream: string | undefined = undefined;
@@ -1992,12 +2007,16 @@ export class TimelineProjector {
 
   private allRenames(
     members: readonly RenameNotice[] | undefined,
-    room: readonly RoomRenameNotice[] | undefined
-  ): readonly (RenameNotice | RoomRenameNotice)[] {
-    const [prevMembers, prevRoom] = this.renamesIn;
-    if (members === prevMembers && room === prevRoom) return this.renamesOut;
-    this.renamesIn = [members, room];
-    this.renamesOut = room?.length ? [...(members ?? []), ...room] : members ?? [];
+    room: readonly RoomRenameNotice[] | undefined,
+    handoffs: readonly AgentHandoff[] | undefined
+  ): readonly RoomNotice[] {
+    const [prevMembers, prevRoom, prevHandoffs] = this.renamesIn;
+    if (members === prevMembers && room === prevRoom && handoffs === prevHandoffs) return this.renamesOut;
+    this.renamesIn = [members, room, handoffs];
+    this.renamesOut =
+      room?.length || handoffs?.length
+        ? [...(members ?? []), ...(room ?? []), ...(handoffs ?? [])]
+        : members ?? [];
     return this.renamesOut;
   }
 
@@ -2005,7 +2024,7 @@ export class TimelineProjector {
     messages: readonly SavedMessage[],
     taskEvents: readonly TaskEvent[],
     decisions: readonly Decision[],
-    renames: readonly (RenameNotice | RoomRenameNotice)[],
+    renames: readonly RoomNotice[],
     zoom: TimelineView['zoom'],
     members: readonly BrowserMember[],
     viewerId: string | undefined,
@@ -2257,7 +2276,7 @@ export class TimelineProjector {
     const ownerId = status?.ownerId;
     const selfDeviceId = status?.deviceId;
     const formerDevices = status?.formerDevices ?? [];
-    const renames = this.allRenames(status?.renames, status?.roomRenames);
+    const renames = this.allRenames(status?.renames, status?.roomRenames, status?.handoffs);
     const settings = status?.settings ?? DEFAULT_ROOM_SETTINGS;
     const claims = status?.claims ?? [];
     const repos = status?.repositories;
@@ -3109,6 +3128,7 @@ export class TimelineProjector {
         operatorName: operator?.name ?? null,
         runtimeLabel: runtimeLabelOf(member),
         harnessLabel: member?.role === 'agent' && member.harness ? member.harness : null,
+        authorCompany: companyOf(member, ctx.memberMap)?.name ?? null,
         at: body.at,
         text: shown,
         blocks,
@@ -3437,6 +3457,21 @@ export class TimelineProjector {
 
         case 'rename-line': {
           const r = slot.rename;
+          if (isHandoff(r)) {
+            const by = ctx.memberMap.get(r.by);
+            return {
+              kind: 'handoff-line',
+              key: slot.key,
+              noticeId: r.id,
+              memberId: r.memberId,
+              memberName: ctx.memberMap.get(r.memberId)?.name ?? null,
+              byName: by?.name ?? null,
+              byKnown: by !== undefined,
+              byIsSelf: !!viewerId && r.by === viewerId,
+              at: r.at,
+              estimate: 40,
+            };
+          }
           if (!('memberId' in r)) {
             const by = ctx.memberMap.get(r.by);
             return {

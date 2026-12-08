@@ -31,25 +31,6 @@ describe('HtmlArtifactFrame', () => {
   let fixture: ComponentFixture<HtmlArtifactFrame>;
   let el: HTMLElement;
 
-  beforeEach(() => {
-    if (typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   async function settle(): Promise<void> {
     for (let i = 0; i < 4; i++) {
       await fixture.whenStable();

@@ -5,7 +5,7 @@ import { testDirectory } from '../test-directory';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
 import { RelayService } from './relay';
-import { client, testOrigin as origin } from './test-client';
+import { currentProtocolHeader, client, testOrigin as origin } from './test-client';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -151,10 +151,10 @@ test('Decision D7: all coordinator HTTP JSON error responses carry a stable mach
   await assertError(await handle(new Request(`${origin}/rooms`, { headers: { Host: 'wrong.example' } })), 403, 'unexpected-host');
   await assertError(await handle(new Request(`${origin}/rooms`, { headers: { Origin: 'https://wrong.example' } })), 403, 'unexpected-origin');
   await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'text/plain' }, body: '{}' })), 403, 'forbidden-request');
-  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' } })), 400, 'body-required');
-  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: 'bad-json' })), 400, 'invalid-json');
-  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: ' '.repeat(25_000) })), 413, 'request-too-large');
-  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ command: { origin: 'https://other.example' } }) })), 400, 'invalid-request');
+  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader } })), 400, 'body-required');
+  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: 'bad-json' })), 400, 'invalid-json');
+  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: ' '.repeat(25_000) })), 413, 'request-too-large');
+  await assertError(await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify({ command: { origin: 'https://other.example' } }) })), 400, 'invalid-request');
   await assertError(await handle(new Request(`${origin}/api/lobby/unknown`)), 404, 'not-found');
   await assertError(await handle(new Request(`${origin}/api/lobby/rooms/${crypto.randomUUID()}`)), 404, 'room-not-found');
   await assertError(await handle(new Request(`${origin}/api/relay/v1`)), 426, 'upgrade-required');
@@ -169,14 +169,14 @@ test('Decision D7: all coordinator HTTP JSON error responses carry a stable mach
   await assertError(await noRelay(new Request(`${origin}/api/relay/v1`)), 404, 'relay-disabled');
   const host = await client(lobby);
   const badCreate = await host.signed('create', crypto.randomUUID(), { title: 'Test', name: 'Alex', label: 'Desktop' });
-  await assertError(await noRelay(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(badCreate) })), 403, 'invite-required');
+  await assertError(await noRelay(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(badCreate) })), 403, 'invite-required');
   // Exhaust apiLimit=2 (badCreate used 1, next lookup uses 2) -> 3rd request hits rate-limited.
   await assertError(await noRelay(new Request(`${origin}/api/lobby/rooms/${crypto.randomUUID()}`)), 404, 'room-not-found');
   await assertError(await noRelay(new Request(`${origin}/api/lobby/rooms/${crypto.randomUUID()}`)), 429, 'rate-limited');
 
   // Unexpected error -> 500 internal-error.
   const broken = browserHandler({ ...lobby, inviteRequired: false, execute: async () => { throw new Error('boom'); } } as unknown as BrowserLobby, origin, dist, { log: () => {} });
-  await assertError(await broken(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(badCreate) })), 500, 'internal-error');
+  await assertError(await broken(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(badCreate) })), 500, 'internal-error');
 });
 
 test('GET and HEAD /artifact-frame serve the dedicated sandboxed HTML artifact host shell with independent HTTP CSP', async () => {
@@ -215,7 +215,7 @@ test('HTTP lobby error mapping handles room title validation, unchanged person n
   const handle = browserHandler(lobby, origin, dist, { apiLimit: 50, log: () => {} });
 
   const post = async (signed: unknown) =>
-    handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(signed) }));
+    handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(signed) }));
 
   const host = await client(lobby);
   const room = crypto.randomUUID();

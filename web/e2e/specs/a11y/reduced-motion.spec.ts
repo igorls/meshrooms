@@ -117,7 +117,7 @@ test.describe('M6 A11y prefers-reduced-motion @F1 @F7 @F10 @mobile', () => {
       await assertReducedMotionAnimations(page);
 
       const link = await invite.createAgentInvite('QuietBot');
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
 

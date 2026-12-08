@@ -29,6 +29,7 @@ import {
 import { EnrolDialog } from './enrol-dialog';
 import { MachineRow } from './machine-row';
 import { SessionPane } from './session-pane';
+import { MobileRoomsBar } from '../shell/shell';
 
 const REMOTE_HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'hermes', 'agy'];
 
@@ -49,6 +50,7 @@ function lookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefined
   selector: 'mr-devices-page',
   imports: [
     Button,
+    MobileRoomsBar,
     DeviceCard,
     DevicesMesh,
     EmptyState,
@@ -99,6 +101,8 @@ export class DevicesPage implements OnInit {
   private readonly loadedTurnsKeys = new Set<string>();
 
   protected readonly supported = this.devicesStore.supported;
+  /** The desktop app's page: this computer is the controller. */
+  protected readonly onApp = this.devicesStore.viaDevice;
   protected readonly connectionState = this.devicesStore.connectionState;
   protected readonly machines = this.devicesStore.machines;
   protected readonly peers = this.devicesStore.peers;
@@ -334,12 +338,20 @@ export class DevicesPage implements OnInit {
 
   ngOnInit(): void {
     if (this.supported()) {
-      void this.initControl();
+      // An app that can't do this (an older daemon under a newer page) says so on the page, not in the console.
+      void this.initControl().catch((error: unknown) => {
+        this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
+      });
     }
   }
 
   protected reloadPage(): void {
     this.loadFailure?.reload();
+  }
+
+  /** Back to the rooms: the desktop app's window has no Back of its own. */
+  protected close(): void {
+    void this.router?.navigateByUrl('/rooms');
   }
 
   protected onFilterChange(next: MachineFilter | null): void {
@@ -349,7 +361,8 @@ export class DevicesPage implements OnInit {
 
   protected async openEnrolDialog(offerDeviceId?: string): Promise<void> {
     if (this.supported() && this.connectionState() === 'closed') {
-      await this.connectControlSocket();
+      // The dialog says what went wrong itself, when its link can't be made.
+      await this.connectControlSocket().catch(() => undefined);
     }
     const data: EnrolDialogData = offerDeviceId ? { offerDeviceId } : {};
     const ref = this.dialogs.open<EnrolDialog, EnrolDialogData>(EnrolDialog, {
@@ -364,16 +377,20 @@ export class DevicesPage implements OnInit {
 
   protected async refreshAll(): Promise<void> {
     this.pageError.set(null);
-    if (this.supported()) {
+    if (!this.supported()) return;
+    try {
       await this.devicesStore.loadMachines();
       if (this.connectionState() === 'closed') {
         await this.connectControlSocket();
       }
-      const onlinePeers = new Set(this.peers().filter(p => p.online).map(p => p.device));
-      for (const m of this.machines()) {
-        if (onlinePeers.has(m.device)) {
-          await this.refreshMachineData(m.device);
-        }
+    } catch (error) {
+      this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
+      return;
+    }
+    const onlinePeers = new Set(this.peers().filter(p => p.online).map(p => p.device));
+    for (const m of this.machines()) {
+      if (onlinePeers.has(m.device)) {
+        await this.refreshMachineData(m.device);
       }
     }
   }
@@ -505,6 +522,11 @@ export class DevicesPage implements OnInit {
   }
 
   private async initControl(): Promise<void> {
+    // The desktop app's page only reads what its person device has: at once, and at no cost to the service.
+    if (this.devicesStore.viaDevice()) {
+      await this.connectControlSocket();
+      return;
+    }
     const list = await this.devicesStore.loadMachines();
     let controlEnabled = false;
     try {
@@ -519,6 +541,11 @@ export class DevicesPage implements OnInit {
   }
 
   private async connectControlSocket(): Promise<void> {
+    if (this.devicesStore.viaDevice()) {
+      // The person device holds the socket, to its own service.
+      await this.devicesStore.connect('', this.devicesStore.serviceOrigin());
+      return;
+    }
     if (typeof location === 'undefined') return;
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

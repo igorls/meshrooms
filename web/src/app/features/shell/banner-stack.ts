@@ -35,6 +35,8 @@ export class BannerStack {
   protected readonly loadFailure = inject(LoadFailure);
 
   protected readonly text = this.copy.select('common');
+  /** The notifications prompt's own copy: loaded by whoever raises it (state/notify/notify-watch.ts). */
+  protected readonly notifyText = this.copy.select('notify');
 
   readonly isLocal = input<boolean>(false);
   readonly errorMessage = input<string | null>(null);
@@ -51,10 +53,14 @@ export class BannerStack {
   readonly counts = input<Readonly<Record<string, UnreadCount>>>({});
   readonly recent = input<readonly BannerRoomRef[]>([]);
   readonly openRoomId = input<string | null>(null);
+  /** Something for the person arrived unseen and the browser was never asked: offer notifications, with a press. */
+  readonly notifyPrompt = input<boolean>(false);
 
   readonly dismissError = output();
   readonly dismissNotice = output();
   readonly retryConnection = output();
+  readonly turnOnNotifications = output();
+  readonly dismissNotifyPrompt = output();
 
   private readonly joinAlerts = signal<readonly JoinAlertItem[]>([]);
   private readonly noticeDismissed = signal(false);

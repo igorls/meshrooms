@@ -159,7 +159,7 @@ export type CanvasLivePortMessage =
   | { readonly kind: 'hands'; readonly hands: readonly CanvasAgentHand[] }
   | { readonly kind: 'clear-peer'; readonly sessionId: string };
 
-export type CanvasAdapterStatus = 'loading' | 'waiting-epoch' | 'host-needs-update' | 'ready' | 'unavailable';
+export type CanvasAdapterStatus = 'loading' | 'waiting-epoch' | 'waiting-roster' | 'host-needs-update' | 'ready' | 'unavailable';
 
 /**
  * Pure reactive persistence & sync contract for the Canvas UI.

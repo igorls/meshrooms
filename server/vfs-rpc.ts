@@ -483,12 +483,27 @@ export type VfsMutationRpcInput =
 
 export type { VfsEpochState };
 
+/**
+ * What a document command answers while `epochState` is `'waiting-for-roster'`: the room has no document key for this
+ * device yet because the room's host-signed member list does not include it, not because documents are not set up.
+ */
+export const WAITING_FOR_ROSTER_MESSAGE =
+  'This device is in the room, but the room\'s host-signed member list does not include it yet. Members share documents '
+  + 'and their keys with it once the host\'s device, or a device that may vouch for it, is online.';
+
 export type VfsListReplyData = {
   roomId: string;
   vfsCursor: number;
   docs: VfsDocSummary[];
   activeEpoch: number;
-  /** Additive diagnostic readiness state (`'ready' | 'waiting-for-host' | 'waiting-for-key-grant'`). */
+  /**
+   * Additive diagnostic readiness state:
+   * - `'ready'`: this device holds the room's document key.
+   * - `'waiting-for-host'`: no document key exists in the room yet; the host's device sets documents up.
+   * - `'waiting-for-key-grant'`: documents exist; a member online gives this device the key.
+   * - `'waiting-for-roster'`: this device is in the room, but the room's host-signed member list does not include it
+   *   yet; members serve documents and keys once the host's device, or a device that may vouch for it, is online.
+   */
   epochState?: VfsEpochState;
   /** Included when an authorized peer/header advertised an epoch newer than `activeEpoch`. */
   highestObservedEpoch?: number;
@@ -552,7 +567,7 @@ export type VfsRevertReplyData = Omit<VfsRevertResult, 'outbound'> & {
   restored?: boolean;
 };
 export type VfsDeleteReplyData = Omit<VfsDeleteResult, 'outbound'>;
-export type VfsStateReplyData = { roomId: string; epoch: number; cursor: number };
+export type VfsStateReplyData = { roomId: string; epoch: number; cursor: number; /** Additive: why documents are not ready yet (see VfsEpochState). */ epochState?: VfsEpochState };
 export type VfsDocReplyData = VfsReadDocResult;
 export type VfsUpsertReplyData = Omit<VfsWriteResult, 'outbound'>;
 export type VfsRemoveReplyData = Omit<VfsDeleteResult, 'outbound'>;
@@ -578,6 +593,7 @@ export type VfsRpcReplyDataByOp = {
 export type VfsRpcErrorCode =
   | VfsErrorCode
   | 'VFS_DISABLED'
+  | 'VFS_NOT_SHARED'
   | 'VFS_UNAUTHORIZED'
   | 'VFS_FLOOR_BLOCKED'
   | 'VFS_BASE_REV_REQUIRED'

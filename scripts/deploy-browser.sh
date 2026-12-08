@@ -124,7 +124,7 @@ Steps:
             require health ok + revision, /rooms serving this release's app (<mr-root>, its main script,
             byte for byte), /r/<id>, an asset, the agent bundle and its hash, and a 403 for a foreign Host; stop it
       (prepare also takes the host's deploy lease for $full and requires nginx -t to pass)
-   6. host, detached: verified admission backup, record rollback targets, warn on nginx/systemd
+   6. host, detached: install the nightly backup unit and run it as a verified backup, record rollback targets, warn on nginx/systemd
             drift, swap both symlinks atomically, restart meshrooms-browser (and meshrooms-admin if active), require local health
             and /rooms serving this release's app
    7. here: require $ORIGIN/api/lobby/health revision == $full, /rooms, / and the agent hash, and that $ORIGIN/rooms is

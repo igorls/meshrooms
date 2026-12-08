@@ -23,7 +23,7 @@ import type { RecentRoom } from './background';
 import type { UnreadCount, Waiting } from './unread';
 import type { AttentionDigest } from './attention';
 import type { BrowserDevice, RoomStatus } from './protocol';
-import type { HarnessScan, LocalAgent, LocalAgents, MessageNotificationLevel, RoomAction, RoomEvents, RoomNotifications, RoomSession, RoomSource, SessionListing } from './source';
+import type { HarnessScan, LocalAgent, LocalAgents, LocalControl, LocalControlView, LocalNotifySettings, MessageNotificationLevel, RoomAction, RoomEvents, RoomNotifications, RoomSession, RoomSource, SessionListing } from './source';
 import { localRoomVfs } from './local-room-vfs';
 
 const TOKEN_KEY = 'meshrooms:local-session';
@@ -38,7 +38,11 @@ type View = {
   topicCurationMembers?: { id: string; role: 'human' | 'agent' }[]; topicCurationFormer?: { id: string; role?: 'human' | 'agent' }[];
   files: Record<string, { held: boolean; transfer?: FileView['transfer'] }>; read: { id?: string; at: number };
 };
-type LocalEvent = { type: 'message' | 'members' | 'room' | 'vfs'; roomId: string } | { type: 'rooms'; roomIds: string[] };
+type LocalEvent =
+  | { type: 'message' | 'members' | 'room' | 'vfs'; roomId: string }
+  | { type: 'status'; roomId: string; waitingChanged?: boolean }
+  | { type: 'rooms'; roomIds: string[] };
+type LocalRoomStatus = { roomId: string; title: string | null; state: View['state']; reason?: string; status: PersonStatus | null };
 export type ApiFailure = Error & { status?: number };
 
 function storedToken() { try { return sessionStorage.getItem(TOKEN_KEY) ?? undefined; } catch { return undefined; } }
@@ -49,6 +53,10 @@ export class LocalSource implements RoomSource {
   readonly notifications: RoomNotifications = {
     read: async roomId => (await this.call<{ level: MessageNotificationLevel }>(`/api/local/rooms/${roomId}/notify`)).level,
     save: async (roomId, level) => (await this.call<{ level: MessageNotificationLevel }>(`/api/local/rooms/${roomId}/notify`, { method: 'POST', json: { level } })).level,
+    settings: () => this.call<LocalNotifySettings>('/api/local/notify'),
+    saveSettings: input => this.call<LocalNotifySettings>('/api/local/notify', { method: 'POST', json: input }),
+    test: async () => { await this.call('/api/local/notify/test', { method: 'POST', json: {} }); },
+    viewing: async roomId => { await this.call('/api/local/notify/viewing', { method: 'POST', json: { roomId } }); },
   };
   /** The agent routes of the local API (server/local-agents.ts), with this page's session token. */
   readonly agents: LocalAgents = {
@@ -62,12 +70,45 @@ export class LocalSource implements RoomSource {
     create: async input => (await this.call<{ agent: LocalAgent }>('/api/local/agents', { method: 'POST', json: input })).agent,
     remove: async id => { await this.call(`/api/local/agents/${id}`, { method: 'DELETE' }); },
     // The person device makes the agent link and the daemon redeems it: a round trip or two to the room service.
-    putIntoRoom: (roomId, identity) => this.call(`/api/local/rooms/${roomId}/agents`, { method: 'POST', json: { identity }, timeout: 60_000 }),
+    putIntoRoom: (roomId, identity, shareWorkspace) => this.call(`/api/local/rooms/${roomId}/agents`, { method: 'POST', json: { identity, ...(shareWorkspace ? { shareWorkspace: true } : {}) }, timeout: 60_000 }),
     bind: async (roomId, member, session) => {
       try { return await this.call<{ state: 'bound' | 'starting' }>(`/api/local/rooms/${roomId}/agents/${member}/bind`, { method: 'POST', json: { session }, timeout: 60_000 }); }
       catch (error) { if ((error as { approval?: string }).approval === 'pending') return { approval: 'pending' as const }; throw error; }
     },
     unbind: (roomId, member) => this.call(`/api/local/rooms/${roomId}/agents/${member}/unbind`, { method: 'POST', json: {}, timeout: 60_000 }),
+  };
+  /** The person's other computers (server/control-machines.ts): the person device is their controller, this page its screen. */
+  readonly control: LocalControl = {
+    view: () => this.call<LocalControlView>('/api/local/control'),
+    watch: on => {
+      const stop = new AbortController(), { signal } = stop;
+      void (async () => {
+        let cursor: string | undefined;
+        while (!signal.aborted) {
+          try {
+            // The first read doesn't wait. After it, a long poll: its timeout is longer than the wait it asks for, so the answer always arrives first.
+            const wait = cursor ? 25 : 0;
+            const answer = await this.call<{ cursor: string; view: LocalControlView; packets: { from: string; packet: unknown }[] }>(
+              `/api/local/control/events?${new URLSearchParams({ ...(cursor ? { after: cursor } : {}), wait: String(wait) })}`,
+              { signal: AbortSignal.any([signal, AbortSignal.timeout((wait + 15) * 1000)]) });
+            if (stop.signal.aborted) return;
+            cursor = answer.cursor;
+            on.change(answer.view, answer.packets);
+          } catch {
+            if (stop.signal.aborted) return;
+            on.failed();
+            await new Promise(resolve => setTimeout(resolve, 2000));
+          }
+        }
+      })();
+      return () => stop.abort();
+    },
+    enrol: name => this.call('/api/local/control/enrolment', { method: 'POST', json: { name }, timeout: 30_000 }),
+    enrolWords: code => this.call('/api/local/control/enrolment/words', { method: 'POST', json: { code }, timeout: 30_000 }),
+    cancelEnrol: async () => { await this.call('/api/local/control/enrolment', { method: 'DELETE' }); },
+    // The person device seals it and waits for the service to take it.
+    send: async (to, packet) => { await this.call('/api/local/control/send', { method: 'POST', json: { to, packet }, timeout: 30_000 }); },
+    remove: async device => { await this.call(`/api/local/control/machines/${device}`, { method: 'DELETE' }); },
   };
   private token = storedToken();
   private signIn?: Promise<void>;
@@ -174,8 +215,9 @@ export class LocalSource implements RoomSource {
   }
   /** Whether the room service new rooms are made on asks for an invite code, and its current agent bridge (the person device asks it). */
   async health() {
-    const service = await this.call<{ origin: string; inviteRequired?: boolean; currentAgentVersion?: string }>('/api/local/service');
-    return { roomService: service.origin, ...(service.inviteRequired === true ? { inviteRequired: true } : {}),
+    const service = await this.call<{ origin: string; deviceId?: string; inviteRequired?: boolean; currentAgentVersion?: string }>('/api/local/service');
+    return { roomService: service.origin, ...(typeof service.deviceId === 'string' ? { deviceId: service.deviceId } : {}),
+      ...(service.inviteRequired === true ? { inviteRequired: true } : {}),
       ...(typeof service.currentAgentVersion === 'string' ? { currentAgentVersion: service.currentAgentVersion } : {}) };
   }
   async room(roomId: string) {
@@ -251,8 +293,8 @@ export class LocalSource implements RoomSource {
     // Any room's change can change its badge: the list is read again, at most every 300 ms.
     // While hidden, defer non-message/room-list ticks until the tab is visible again.
     const stop = this.subscribe((list, reset) => {
-      if (!reset && list.every(e => e.type === 'vfs')) return;
-      const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms');
+      if (!reset && list.every(e => e.type === 'vfs' || (e.type === 'status' && !e.waitingChanged))) return;
+      const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms' || (e.type === 'status' && e.waitingChanged));
       if (!urgent && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         dirtyWhileHidden = true;
         return;
@@ -379,7 +421,7 @@ export class LocalSource implements RoomSource {
       }
       return Object.fromEntries(files);
     };
-    const status = (view: View): RoomStatus | undefined => {
+    const status = (view: Pick<View, 'state' | 'title' | 'status'>): RoomStatus | undefined => {
       const s = view.status;
       if (view.state === 'joined') {
         if (!s?.memberId) return undefined;
@@ -392,21 +434,73 @@ export class LocalSource implements RoomSource {
       return { roomId, title: view.title ?? s?.title ?? '', epoch: '', hostOnline: !!s?.hostOnline, deviceId: s?.deviceId ?? '',
         ...(request ? { request } : {}) };
     };
+    // The ETag of the last view that was published whole: only then may a 304 stand for it. `viewEpoch` moves when
+    // the page's own state changes beyond the view (an older page loaded), so a read already under way keeps no ETag.
+    let lastViewEtag: string | undefined, viewEpoch = 0;
+    // Status reads and view reads both carry the room's status (activity, connections, members, requests) and can
+    // answer out of order. Each takes a number when it asks; an answer older than the status already shown leaves the
+    // status as it is (a view still shows the rest of what it brought).
+    let statusAsked = 0, statusShown = 0;
+    let lastConnected: string[] = [];
+    const fetchView = async (): Promise<{ view: View; etag?: string } | undefined> => {
+      await this.signIn;
+      if (!this.token) throw domainError('local-session-expired', SIGN_IN, { status: 401 });
+      let response: Response;
+      try {
+        response = await fetch(`${base}/view`, {
+          signal: AbortSignal.timeout(15_000),
+          headers: { Authorization: `Bearer ${this.token}`, ...(lastViewEtag ? { 'If-None-Match': lastViewEtag } : {}) },
+        });
+      } catch {
+        throw domainError('local-daemon-unreachable', 'Meshrooms on this computer does not answer. Check that the app is running.');
+      }
+      if (response.status === 401) {
+        this.token = undefined; try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* Not kept. */ }
+        const error = domainError('local-session-expired', SIGN_IN, { status: 401 });
+        for (const listener of [...this.listeners]) listener.failed?.(error);
+        throw error;
+      }
+      if (response.status === 304) {
+        // Like a late success, a late "unchanged" must not clear the sign-in notice another request raised.
+        if (!this.token) throw domainError('local-session-expired', SIGN_IN, { status: 401 });
+        return undefined;
+      }
+      const result = await response.json().catch(() => ({})) as View & { error?: string; code?: unknown };
+      if (!response.ok) {
+        const code = typeof result.code === 'string' ? result.code : ('local-request-failed' satisfies DomainErrorCode);
+        throw Object.assign(new Error(result.error || 'Meshrooms on this computer could not do that.'), { status: response.status, code });
+      }
+      if (!this.token) throw domainError('local-session-expired', SIGN_IN, { status: 401 });
+      // Until this view is published whole, nothing stands for it: a read that stops early is read in full next time.
+      lastViewEtag = undefined;
+      return { view: result, etag: response.headers.get('etag') ?? undefined };
+    };
     const readOnce = async () => {
       if (disposed || closed) return;
       try {
-        const view = await this.call<View>(`${base}/view`);
+        const epoch = viewEpoch, asked = ++statusAsked;
+        const fetched = await fetchView();
         if (disposed) return;
+        // Unchanged since the last view published whole, which cleared the notice: whatever showed since (a dropped
+        // connection) has passed, unless a newer status read has spoken since.
+        if (!fetched) {
+          if (!first && asked > statusShown) events.network('');
+          return;
+        }
+        const { view } = fetched;
         if (view.state === 'closed') {
           closed = true; revokeAllFiles(); this.revokeRoomAvatars(roomId);
           events.closed(view.reason || 'The host closed this room.');
           void this.forget(roomId).then(rooms => { if (!disposed) events.recent(rooms); });
           resolveDone(); return;
         }
-        const next = status(view);
-        if (!next) { events.network('Meshrooms on this computer is still connecting to this room.'); return; }
-        events.status(next);
-        events.network('');
+        const next = status(view), fresh = asked > statusShown;
+        if (fresh) {
+          statusShown = asked;
+          if (!next) { events.network('Meshrooms on this computer is still connecting to this room.'); return; }
+          events.status(next);
+          events.network('');
+        }
         // When the sliding window advances past the end of `older`, merge any displaced messages from `current` into
         // `older` so the conversation stays contiguous; if the window jumped completely past `current`, reset to avoid a gap.
         const viewKeys = new Set(view.messages.map(v => messageKey(v.packet.body.deviceId, v.packet.body.id)));
@@ -428,7 +522,8 @@ export class LocalSource implements RoomSource {
         // Only the newest window brings arrivals: an older page loaded on request is history, never announced as new.
         const added = first ? undefined : view.messages.filter(m => !shown.has(messageKey(m.packet.body.deviceId, m.packet.body.id))).at(-1);
         shown = new Set(messages.map(m => messageKey(m.packet.body.deviceId, m.packet.body.id))); current = messages;
-        events.messages(messages, view.status?.connected ?? [], added);
+        if (fresh) lastConnected = view.status?.connected ?? [];
+        events.messages(messages, lastConnected, added);
         events.board(foldBoard(view.taskOps), view.taskOps);
         events.decisions(view.decisionOps);
         events.reactions(view.reactions);
@@ -453,7 +548,7 @@ export class LocalSource implements RoomSource {
         }
         pruneFiles(referencedShas());
         events.files(mergeFiles(view.files));
-        events.activity(view.status?.activity ?? {});
+        if (fresh) events.activity(view.status?.activity ?? {});
         if (first) {
           first = false;
           // The person device's read position, as the hosted page keeps its own: the last message read.
@@ -461,6 +556,7 @@ export class LocalSource implements RoomSource {
           lastRead = position.id;
           events.position({ ...(position.id ? { id: position.id } : {}), at: Date.now() });
         }
+        if (epoch === viewEpoch) lastViewEtag = fetched.etag;
       } catch (error) {
         if (!disposed) events.network((error as Error).message, (error as ApiFailure).status === 401);
       }
@@ -472,12 +568,46 @@ export class LocalSource implements RoomSource {
       return reading = (async () => { do { again = false; await readOnce(); } while (again && !disposed); })().finally(() => { reading = undefined; });
     };
     const soon = () => { clearTimeout(timer); timer = setTimeout(() => void read(), 120); };
+    let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    const readStatus = async () => {
+      if (disposed || closed) return;
+      const asked = ++statusAsked;
+      try {
+        const nextView = await this.call<LocalRoomStatus>(`${base}/status`);
+        if (disposed || closed) return;
+        if (nextView.state === 'closed') {
+          closed = true; revokeAllFiles(); this.revokeRoomAvatars(roomId);
+          events.closed(nextView.reason || 'The host closed this room.');
+          void this.forget(roomId).then(rooms => { if (!disposed) events.recent(rooms); });
+          resolveDone(); return;
+        }
+        if (asked < statusShown) return;
+        statusShown = asked;
+        const next = status(nextView);
+        if (!next) { events.network('Meshrooms on this computer is still connecting to this room.'); return; }
+        events.status(next);
+        events.network('');
+        events.activity(nextView.status?.activity ?? {});
+        const connected = nextView.status?.connected ?? [], moved = connected.join(',') !== lastConnected.join(',');
+        lastConnected = connected;
+        if (!first && moved) events.messages(current, connected);
+      } catch (error) {
+        if (!disposed) events.network((error as Error).message, (error as ApiFailure).status === 401);
+      }
+    };
+    const soonStatus = () => { clearTimeout(statusTimer); statusTimer = setTimeout(() => void readStatus(), 120); };
     let stopEvents: () => void = () => {};
     let dirtyWhileHidden = false;
+    let statusDirtyWhileHidden = false;
     const onVisible = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && dirtyWhileHidden && !disposed) {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible' || disposed) return;
+      if (dirtyWhileHidden) {
         dirtyWhileHidden = false;
+        statusDirtyWhileHidden = false;
         soon();
+      } else if (statusDirtyWhileHidden) {
+        statusDirtyWhileHidden = false;
+        soonStatus();
       }
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
@@ -486,6 +616,7 @@ export class LocalSource implements RoomSource {
       if (disposed) return;
       disposed = true;
       clearTimeout(timer);
+      clearTimeout(statusTimer);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       stopEvents();
       vfs.dispose();
@@ -576,6 +707,8 @@ export class LocalSource implements RoomSource {
         if (disposed) return false;
         older = [...page.messages, ...older]; more = page.more;
         if (page.files) events.files(mergeFiles(page.files));
+        // The newest window is likely unchanged, but the older page is only shown once it is read whole: no 304 for it.
+        lastViewEtag = undefined; viewEpoch++;
         await read();
         return more;
       },
@@ -612,11 +745,16 @@ export class LocalSource implements RoomSource {
     stopEvents = this.subscribe((list, reset) => {
       // The documents are read on their own: their change is no reason to read the room's view again.
       if (reset || list.some(e => e.type === 'vfs' && e.roomId === roomId)) vfs.refresh(reset);
-      if (!(reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId && e.type !== 'vfs')))) return;
+      const needsFullView = reset || list.some(e => e.type === 'rooms' || ('roomId' in e && e.roomId === roomId && e.type !== 'vfs' && e.type !== 'status'));
+      const needsStatus = !needsFullView && list.some(e => e.type === 'status' && e.roomId === roomId);
+      if (!needsFullView && !needsStatus) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        dirtyWhileHidden = true;
-      } else {
+        if (needsFullView) dirtyWhileHidden = true;
+        else statusDirtyWhileHidden = true;
+      } else if (needsFullView) {
         soon();
+      } else {
+        soonStatus();
       }
     },
       error => { if (!disposed) events.network(error.message, error.status === 401); });

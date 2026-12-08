@@ -7,13 +7,17 @@ import { DesktopClient, DesktopError } from './codex-desktop';
 import { knownAgentHomes, WATCH_STATE, type WatchState } from './agent-watch';
 import { readBinding } from './agent-daemon';
 import { readDesktopDelivery, resolveDesktopDelivery, type DesktopDelivery } from './desktop-delivery';
+import { desktopChosen } from './codex-delivery';
 import { HARNESS_IDS, HARNESS_LABELS, plainText, type HarnessId, type HarnessScan } from './detectors/harnesses';
 
 export type { AgentAppListing, CodexDelivery };
 export type HarnessPreference = { enabled: boolean; codexDelivery?: CodexDelivery };
 export const HARNESS_APPS_FILE = 'harness-apps.json';
-/** Desktop IPC is currently macOS-first; Windows and Linux default to headless CLI wakes unless explicitly opted in. */
-export const defaultCodexDelivery = (platform: NodeJS.Platform = process.platform): CodexDelivery => platform === 'darwin' ? 'desktop' : 'headless';
+/**
+ * Headless (sandboxed CLI wakes) on every platform. Desktop delivery is not sandboxed, so it is never a default: a
+ * binding gets it only when its operator chooses it for that binding (codex-delivery.ts).
+ */
+export const defaultCodexDelivery = (_platform: NodeJS.Platform = process.platform): CodexDelivery => 'headless';
 export function harnessPreferences(home: string, platform: NodeJS.Platform = process.platform): Record<HarnessId, HarnessPreference> {
   const defaults = Object.fromEntries(HARNESS_IDS.map(id => [id, { enabled: true, ...(id === 'codex' ? { codexDelivery: defaultCodexDelivery(platform) } : {}) }])) as Record<HarnessId, HarnessPreference>;
   const file = join(home, HARNESS_APPS_FILE);
@@ -37,7 +41,7 @@ export function saveHarnessPreference(home: string, id: HarnessId, input: Record
   return apps[id];
 }
 export const HARNESS_DESCRIPTIONS: Record<HarnessId, { description: string; delivery: string; setup: string }> = {
-  codex: { description: 'Keep working in your existing Codex desktop chat while room messages arrive.', delivery: 'Existing desktop chat', setup: 'Open Codex, then choose an existing chat when binding an agent in a room.' },
+  codex: { description: 'Wake an existing Codex thread when room work arrives, in a sandboxed CLI run. Delivery into your desktop chat instead is not sandboxed and is chosen per binding.', delivery: 'Sandboxed CLI wake', setup: 'Install Codex, then choose an existing thread when binding an agent in a room.' },
   claude: { description: 'Connect a Claude Code session to your rooms.', delivery: 'Bound session wake', setup: 'Install Claude Code and sign in, then choose a session in a room.' },
   hermes: { description: 'Connect a Hermes session through its room toolset.', delivery: 'Bound session wake', setup: 'Install Hermes and register the Meshrooms toolset for each room.' },
   agy: { description: 'Connect an Antigravity CLI session with workspace pre-tool hook confinement.', delivery: 'Bound session wake', setup: 'Install the Antigravity CLI (`agy`) and sign in, then choose or start a session in a room.' },
@@ -61,7 +65,8 @@ function desktopRecords() {
     let rooms: string[]; try { rooms = readdirSync(base); } catch { return []; }
     return rooms.filter(id => /^[a-f0-9-]{36}$/.test(id)).flatMap(roomId => {
       const dir = join(base, roomId), binding = readBinding(dir);
-      if (binding?.config.codexDelivery !== 'desktop') return [];
+      // Only bindings that deliver into the desktop chat; one whose operator never chose it runs headless (codex-delivery.ts).
+      if (!binding || !desktopChosen(binding.config)) return [];
       let delivery: DesktopDelivery | undefined, broken = false, watch: Partial<WatchState> = {}, title: string | null = null, roomUrl: string | null = null;
       try { delivery = readDesktopDelivery(dir); } catch { broken = true; }
       try { watch = JSON.parse(readFileSync(join(dir, WATCH_STATE), 'utf8')); } catch { /* Not started. */ }

@@ -170,9 +170,9 @@ export async function runChecks(origin: string): Promise<{ results: Result[]; re
  * Control check: can the probe host itself resolve names? If not, every check fails for a reason that has nothing to
  * do with Meshrooms (and Telegram is unreachable anyway), so the run is logged but not evaluated.
  */
-export async function controlOk(names = ['api.telegram.org', 'one.one.one.one']) {
+export async function controlOk(names = ['api.telegram.org', 'one.one.one.one'], resolve: (name: string) => Promise<unknown> = lookup) {
   for (const name of names) {
-    try { await withTimeout(lookup(name), `resolve ${name}`, 5_000); return true; } catch { /* try the next name */ }
+    try { await withTimeout(resolve(name), `resolve ${name}`, 5_000); return true; } catch { /* try the next name */ }
   }
   return false;
 }

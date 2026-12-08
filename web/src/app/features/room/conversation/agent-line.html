@@ -1,7 +1,12 @@
-<div class="mr-agent-line" [attr.data-anchor-msg]="row().id">
+<div class="mr-agent-line" [class.mr-agent-line--settling]="settling()" [attr.data-anchor-msg]="row().id">
   <mr-avatar class="mr-agent-line__avatar" [member]="member()" size="xs" />
   <p class="mr-agent-line__text">
-    <strong class="mr-agent-line__author"><bdi>{{ author() }}</bdi></strong>
+    <strong class="mr-agent-line__author">
+      @if (harnessMark(); as brand) {
+        <svg mrAgentMark class="mr-agent-line__mark" [mark]="brand" [size]="12" />
+      }
+      <bdi>{{ author() }}</bdi>
+    </strong>
     @if (forOperator()) {
       <span class="mr-agent-line__for mr-muted"><bdi>{{ forOperator() }}</bdi></span>
     }
@@ -30,8 +35,10 @@
     type="button"
     class="mr-agent-line__show mr-focus-ring"
     [attr.aria-label]="showLabel()"
-    (click)="onShow()"
+    [attr.aria-expanded]="false"
+    (click)="onShow(); $event.stopPropagation()"
   >
-    {{ text().rows.agentLineShow }}
+    <span>{{ text().rows.agentLineShow }}</span>
+    <svg mrIcon class="mr-agent-line__chevron" name="chevron-down" [size]="14" />
   </button>
 </div>

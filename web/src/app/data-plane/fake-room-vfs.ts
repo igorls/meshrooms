@@ -241,7 +241,7 @@ export class FakeRoomVfs implements RoomVfsApi {
 
   private writable(roomId: string): void {
     const state = this.room(roomId).state;
-    if (state.status === 'waiting-epoch' || state.epoch < 1) throw vfsError('VFS_EPOCH_UNINITIALIZED', 'The room\'s documents are not set up yet.');
+    if (state.status === 'waiting-epoch' || state.status === 'waiting-roster' || state.epoch < 1) throw vfsError('VFS_EPOCH_UNINITIALIZED', 'The room\'s documents are not set up yet.');
     if (state.status !== 'ready') throw vfsError('VFS_STORAGE_CLOSED', state.error ?? 'The room\'s documents are not available.');
   }
 

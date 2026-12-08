@@ -3,37 +3,48 @@
  * service's `/api/control/v1`, and what it does with the requests its controllers send. The machine is the person's
  * device (identity.json in the person folder): its signing key, and its encryption key bound to every room.
  *
- * - **Connections:** one per service its controllers enrolled from (controllers.json), linking exactly them. None while
- *   it has no controller, so a machine nobody enrolled isn't on the service at all. The list is read again every
- *   CONTROLLERS_POLL_MS, and at once after an enrolment.
+ * - **The switch:** remote control is off until the person turns it on in the desktop app (remote-control.ts
+ *   readRemoteSwitch). While it is off this socket has no connection at all, waits on no enrolment, refuses enrol(), and
+ *   answers any request that still arrives `disabled`; turning it off closes what was open and drops what waited.
+ * - **Connections:** one per service its controllers enrolled from (controllers.json) or its own machines are on
+ *   (control-machines.ts), linking exactly them. None while it has neither, so a machine nobody enrolled, which controls
+ *   nothing, isn't on the service at all. The lists and the switch are read again every CONTROLLERS_POLL_MS, and at once
+ *   after an enrolment or a change of the switch.
+ * - **Two roles, one socket:** a service gives a device one socket, so this one also carries the person's control of
+ *   their other computers (`machines`, the controller's side). A frame says which role it is for by the domain it
+ *   names: this device's own domain is a controller's request, the sender's domain is a reply from a machine this
+ *   device controls. Two desktop apps can so control each other.
  * - **Requests:** only from a controller on the list (the client drops every other sender before decrypting), each with
  *   a uuid, `at` and `expiresAt` at most CONTROL_REQUEST_TTL_MS apart. An expired one, one from the future, or one seen
  *   before is not run. At most MAX_IN_FLIGHT at once per controller.
- *   - `hello`: the machine, its harnesses, the policy and whether this controller is trusted. Answered even while remote
- *     control is off, so the web app can say so.
+ *   - `hello`: the machine, its harnesses, the policy and whether this controller is trusted. Answered while the policy
+ *     allows no harness, so the web app can say so (never while the switch is off: then nothing is answered but `disabled`).
  *   - `sessions {harness}`: the harness's listing, while remote control is on and allows the harness.
  *   - `prompt {harness, sessionId, text}`: runRemoteTurn, which checks everything again; answered `running` once the
  *     harness starts, then with the result. A controller the person didn't trust needs the first-use question, which
  *     this machine can't ask yet: it is told so.
  *   - `cancel {turnId}`: its own turns only.
- * - **Enrolment:** the app calls enrol() once the person typed the words the browser shows (controlWords). The
- *   controller is added, and the machine answers the browser with `enrolled` (its keys, an HMAC under the link's
- *   secret) as soon as the browser is online and links it back, for ENROL_WAIT_MS at most. The secret lives only in memory
- *   until then.
+ * - **Enrolment:** the app calls enrol() once the person typed the words the browser shows (controlWords), which are
+ *   bound to the link and to the code the app's window showed. Only a link from a service this person already uses
+ *   (knownServices) is taken. The controller is added, and the machine answers the browser with `enrolled` (its keys,
+ *   an HMAC under the link's secret) as soon as the browser is online and links it back, for ENROL_WAIT_MS at most. The
+ *   secret lives only in memory until then.
  */
 import { hostname } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CONTROL_REQUEST_TTL_MS, ControlClient, controlWords, enrolMac, type ControlKeys, type ControlPeer, type ControlSelf, type ControlState,
+  CONTROL_REQUEST_TTL_MS, ControlClient, controlCode, controlWords, enrolMac, type ControlKeys, type ControlPeer, type ControlSelf, type ControlState,
 } from '../src/browser/control-client';
 import { controlRoom, encode } from '../src/browser/protocol';
 import { decodeSecret, normalPhrase } from '../src/browser/pairing';
 import { importEncPrivateJwk, verifyEncBinding } from '../src/browser/relay-crypto';
 import type { HarnessScan } from './detectors/harnesses';
-import { PERSON_IDENTITY } from './person';
+import { PERSON_IDENTITY, defaultRoomService, knownServices } from './person';
+import { readIdentityKeys } from './identity-keys';
+import { RemoteMachines } from './control-machines';
 import {
-  CONTROLLERS_FILE, addController, cancelTurn, checkPolicy, readControllers, readPolicy, readPolicyStrict, removeController, runRemoteTurn, runningTurns, savePolicy,
+  CONTROLLERS_FILE, REMOTE_OFF, addController, cancelTurn, checkPolicy, readControllers, readPolicy, readPolicyStrict, remoteEnabled, removeController, runRemoteTurn, runningTurns, savePolicy,
   type Controller, type RemoteDeps, type RemotePolicy,
 } from './remote-control';
 import { plainText } from './detectors/harnesses';
@@ -69,6 +80,8 @@ export type MachineControlDeps = {
   machine?: { name: string; platform: string };
   backoff?: { minMs: number; maxMs: number; refusedMs: number };
   pollMs?: number;
+  /** The service a machine this device controls is enrolled on (default: where the person's rooms are made). */
+  service?: () => string;
 };
 type Identity = { self: ControlSelf; enc: string; encSig: string };
 type Enrolling = { secret: Uint8Array; until: number; sentAt: number };
@@ -76,7 +89,10 @@ type Enrolling = { secret: Uint8Array; until: number; sentAt: number };
 /** The person's keys for remote control, or why there are none. */
 async function machineIdentity(home: string): Promise<Identity | string> {
   let raw: any;
-  try { raw = JSON.parse(readFileSync(join(home, PERSON_IDENTITY), 'utf8')); } catch { return 'This machine has no person yet.'; }
+  if (!existsSync(join(home, PERSON_IDENTITY))) return 'This machine has no person yet.';
+  // Through identity-keys.ts: keys an older release kept are moved first, and a newer release's are not used.
+  // A newer release's keys are not used here either (NewerKeysError): they read as unreadable.
+  try { raw = readIdentityKeys(join(home, PERSON_IDENTITY)); } catch { return "The person's keys on this machine can't be read."; }
   if (typeof raw?.id !== 'string' || typeof raw.publicKey !== 'string' || !raw.privateJwk || !raw.encPrivateJwk || typeof raw.encPublicKey !== 'string'
     || !Number.isSafeInteger(raw.encVersion) || typeof raw.encSig !== 'string') return 'The person on this machine has no encryption key yet: join a room first.';
   // Bound to its signing key for every room, as the browser will check.
@@ -110,10 +126,30 @@ export class MachineControl {
   private readonly outbox = new Map<string, Promise<unknown>>();
   private poll?: ReturnType<typeof setInterval>;
   private started = false;
+  /** The controller's side: the other computers this device controls, over the same sockets. */
+  readonly machines: RemoteMachines;
 
   constructor(deps: MachineControlDeps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
+    this.machines = new RemoteMachines({
+      home: deps.home, log: deps.log, now: this.now, service: deps.service ?? (() => defaultRoomService(deps.home)), enabled: () => remoteEnabled(deps.home),
+      transport: {
+        identity: async () => {
+          const loaded = this.identity ?? await machineIdentity(deps.home);
+          if (typeof loaded === 'string') throw Object.assign(new Error(loaded), { status: 409, code: 'control-no-identity' });
+          return this.identity = loaded;
+        },
+        send: async (origin, to, packet, keys) => {
+          const entry = this.clients.get(origin);
+          if (!entry) throw Object.assign(new Error("This computer isn't connected to that machine's service yet."), { code: 'control-offline' });
+          // In the machine's domain, not this device's own.
+          await entry.client.send(to, packet, keys, controlRoom(to));
+        },
+        sync: async () => { if (!this.started) return; try { await this.reconcile(true); } catch (error) { this.deps.log(`control: ${oneLine(error)}`); } },
+        askPeers: origin => this.clients.get(origin)?.client.askPeers(),
+      },
+    });
   }
 
   async start() {
@@ -130,12 +166,13 @@ export class MachineControl {
     this.clients.clear();
     for (const pending of this.enrolling.values()) pending.secret.fill(0);
     this.enrolling.clear();
+    this.machines.stop();
   }
 
-  /** What the app shows: the machine's id, each connection's state and peers, and how many enrolments wait. */
+  /** What the app shows: whether remote control is on, the machine's id, each connection's state and peers, and how many enrolments wait. */
   status() {
     return {
-      device: this.identity?.self.id ?? null, ...(this.problem ? { problem: this.problem } : {}),
+      enabled: remoteEnabled(this.deps.home), device: this.identity?.self.id ?? null, ...(this.problem ? { problem: this.problem } : {}),
       connections: [...this.clients].map(([origin, entry]) => ({ origin, state: entry.state, peers: entry.peers })),
       enrolling: this.enrolling.size,
     };
@@ -146,24 +183,28 @@ export class MachineControl {
     if (!this.started) return;
     try { await this.reconcile(); } catch (error) { this.deps.log(`control: ${oneLine(error)}`); }
   }
-  private async reconcile() {
+  private async reconcile(relink = false) {
+    // Off: no controller is linked or heard, no enrolment waits, and every connection closes (origins is empty).
+    const on = remoteEnabled(this.deps.home);
     let text = '';
-    try { text = readFileSync(join(this.deps.home, CONTROLLERS_FILE), 'utf8'); } catch { /* None yet. */ }
-    const changed = text !== this.controllersText;
+    if (on) try { text = readFileSync(join(this.deps.home, CONTROLLERS_FILE), 'utf8'); } catch { /* None yet. */ }
+    const changed = relink || text !== this.controllersText;
     this.controllersText = text;
-    this.controllers = readControllers(this.deps.home);
-    for (const [device, pending] of this.enrolling) if (pending.until <= this.now() || !this.controllers.some(c => c.device === device)) { pending.secret.fill(0); this.enrolling.delete(device); }
+    this.controllers = on ? readControllers(this.deps.home) : [];
+    for (const [device, pending] of this.enrolling) if (!on || pending.until <= this.now() || !this.controllers.some(c => c.device === device)) { pending.secret.fill(0); this.enrolling.delete(device); }
+    if (!on) this.machines.switchedOff();
+    // The services its controllers enrolled from, and those the machines it controls are on.
+    const origins = new Set(on ? [...this.controllers.map(c => c.origin), ...this.machines.origins()] : []);
     // Loaded even with no controller, so the app can show which device this machine is.
     if (!this.identity) {
       const loaded = await machineIdentity(this.deps.home);
       if (typeof loaded === 'string') {
-        if (this.controllers.length && loaded !== this.problem) this.deps.log(`control: not connecting: ${loaded}`);
+        if (origins.size && loaded !== this.problem) this.deps.log(`control: not connecting: ${loaded}`);
         this.problem = loaded;
       } else { this.identity = loaded; this.problem = undefined; }
     }
-    if (!this.controllers.length || !this.identity) { for (const { client } of this.clients.values()) client.stop(); this.clients.clear(); return; }
-    const origins = new Set(this.controllers.map(c => c.origin));
-    for (const [origin, { client }] of this.clients) if (!origins.has(origin)) { client.stop(); this.clients.delete(origin); }
+    for (const [origin, { client }] of this.clients) if (!origins.has(origin) || !this.identity) { client.stop(); this.clients.delete(origin); this.machines.closed(origin); }
+    if (!this.identity) return;
     for (const origin of origins) {
       const known = this.clients.get(origin);
       if (known) { if (changed) known.client.relink(); continue; }
@@ -174,17 +215,28 @@ export class MachineControl {
   private connect(origin: string) {
     const identity = this.identity!;
     const entry = { client: undefined as unknown as ControlClient, state: 'connecting' as ControlState, peers: [] as ControlPeer[] };
+    const own = controlRoom(identity.self.id);
+    // A frame in the sender's own domain comes from a machine this device controls; anything else is a controller's.
+    const fromMachine = (device: string, room?: string) => room !== own && room === controlRoom(device);
     entry.client = new ControlClient({
       url: `${origin.replace(/^http/, 'ws')}/api/control/v1`, origin, self: identity.self,
-      links: () => this.controllers.filter(c => c.origin === origin).map(c => c.device),
-      keysOf: device => { const c = this.controllers.find(x => x.device === device && x.origin === origin); return c && keysOf(c); },
-      // A machine's traffic, both ways, is in its own domain.
-      domain: () => controlRoom(identity.self.id),
-      onPacket: (from, packet) => { void this.request(origin, from, packet); },
-      onPeers: peers => { entry.peers = peers; this.answerEnrolments(origin, peers); },
+      // Its controllers first: they are never the ones left out when the two lists together pass the service's 64.
+      links: () => [...new Set([...this.controllers.filter(c => c.origin === origin).map(c => c.device), ...this.machines.links(origin)])].slice(0, 64),
+      keysOf: (device, room) => {
+        if (fromMachine(device, room)) return this.machines.keysOf(device, origin);
+        const c = this.controllers.find(x => x.device === device && x.origin === origin);
+        return c && keysOf(c);
+      },
+      // A machine's traffic, both ways, is in its own domain: this device's as the machine, the other's as its controller.
+      domain: (peer, room) => fromMachine(peer, room) ? controlRoom(peer) : own,
+      onPacket: (from, packet, room) => { if (fromMachine(from, room)) this.machines.reply(origin, from, packet); else void this.request(origin, from, packet); },
+      // Only a machine answering this device's own enrolment is unknown and still heard; every other stranger is dropped there.
+      onUnknown: envelope => { if (fromMachine(envelope.from, envelope.room)) this.machines.unknown(origin, envelope); },
+      onPeers: (peers, offers) => { entry.peers = peers; this.answerEnrolments(origin, peers); this.machines.peersChanged(origin, peers, offers); },
       onState: (state, detail) => {
         if (state !== entry.state) this.deps.log(`control: ${origin} ${state}${detail?.code ? ` (${detail.code})` : ''}`);
         entry.state = state;
+        this.machines.stateChanged(origin, state);
       },
       ...(this.deps.WebSocket ? { WebSocket: this.deps.WebSocket } : {}), ...(this.deps.backoff ? { backoff: this.deps.backoff } : {}), now: this.now,
     });
@@ -199,6 +251,7 @@ export class MachineControl {
   async enrol(input: Record<string, unknown>) {
     const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
     if (!this.started) throw bad("Remote control isn't running in this daemon yet. Try again in a moment.", 503);
+    if (!remoteEnabled(this.deps.home)) throw bad(REMOTE_OFF, 409);
     const secret = decodeSecret(input.secret);
     if (!secret) throw bad('Give the secret from the link (32 bytes, base64url).');
     try {
@@ -207,9 +260,16 @@ export class MachineControl {
         throw bad('Give the link as it is: its origin, name, device and keys.');
       if (input.trusted !== undefined && typeof input.trusted !== 'boolean') throw bad('Set trusted to true or false.');
       if (input.harnesses !== undefined && !(Array.isArray(input.harnesses) && input.harnesses.every(h => typeof h === 'string'))) throw bad('List the harnesses remote prompts may reach.');
-      // The words bind the service, the name, the device and the key the link carries: none of them changed on the way.
-      if (typeof input.words !== 'string' || normalPhrase(input.words) !== await controlWords(secret, { origin, name, device, sign }))
-        throw bad("Those words don't match the link: check the words your browser shows.");
+      // Only a service this person already uses: an origin a page put in a link is never one by itself.
+      if (!knownServices(this.deps.home, this.deps.service).includes(origin))
+        throw bad("This link names a room service this computer doesn't use, so no browser from it can be let in.", 403);
+      // The code the app's window showed, made there when it opened: the page that made the link never saw it.
+      const code = controlCode(input.code);
+      if (!code) throw bad('Give the code the app showed (four words).');
+      // The words bind the service, the name, the device, the key the link carries and the app's code: a page that
+      // made the link can show them only if the person copied the code into it, and nothing changed on the way.
+      if (typeof input.words !== 'string' || normalPhrase(input.words) !== await controlWords(secret, { origin, name, device, sign }, code))
+        throw bad("Those words don't match the link and this computer's code: check the words your browser shows.");
       const loaded = this.identity ?? await machineIdentity(this.deps.home);
       if (typeof loaded === 'string') throw bad(loaded, 409);
       this.identity = loaded;
@@ -275,7 +335,7 @@ export class MachineControl {
 
   /** The controller as the file says now: one removed a moment ago is answered nothing, whatever the last poll saw. */
   private current(device: string, origin: string) {
-    return readControllers(this.deps.home).find(c => c.device === device && c.origin === origin);
+    return remoteEnabled(this.deps.home) ? readControllers(this.deps.home).find(c => c.device === device && c.origin === origin) : undefined;
   }
 
   private async request(origin: string, from: string, packet: any) {
@@ -315,6 +375,8 @@ export class MachineControl {
   }
 
   private async answer(from: string, controller: Controller, packet: any, reply: (body: Record<string, unknown>) => Promise<unknown>): Promise<Record<string, unknown>> {
+    // Turned off since the request arrived: nothing runs, whatever it asks.
+    if (!remoteEnabled(this.deps.home)) return failure('disabled', REMOTE_OFF);
     const policy = readPolicy(this.deps.home);
     switch (packet.op) {
       case 'hello': {
@@ -323,7 +385,7 @@ export class MachineControl {
           policy: { enabled: policy.enabled, harnesses: policy.harnesses }, trusted: policy.trusted.includes(from) };
       }
       case 'sessions': {
-        if (!policy.enabled) return failure('disabled', 'Remote control is off on this machine. Turn it on in the Meshrooms app there.');
+        if (!policy.enabled) return failure('disabled', 'Remote prompts reach no harness on this machine. Tick one in the Meshrooms app there.');
         if (typeof packet.harness !== 'string' || !policy.harnesses.includes(packet.harness as never)) return failure('not-allowed', 'That harness is not allowed on this machine.');
         const listing = await this.deps.remote.scanner.sessions(packet.harness as never);
         return { ok: true, harness: listing.harness, sessionsAvailable: listing.sessionsAvailable, ...(listing.reason ? { reason: listing.reason } : {}), sessions: listing.sessions, truncated: listing.truncated };

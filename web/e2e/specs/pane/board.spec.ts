@@ -38,7 +38,11 @@ test.describe('M3 Task board, mr-select filters, Done fold, and ResizeHandle @F2
 
     await expectAccessible(page);
 
-    await board.closeButton().click();
+    if (isMobile) {
+      await room.closePanel();
+    } else {
+      await board.closeButton().click();
+    }
     await expect(board.root()).toBeHidden();
     if (!isMobile) {
       await expect(room.tasksToggle()).toBeFocused();

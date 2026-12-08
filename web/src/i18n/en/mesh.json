@@ -85,14 +85,17 @@
       "done": "Done"
     },
     "zoom": {
+      "viewLabel": "View",
       "toolbarLabel": "Conversation view",
       "groupLabel": "Conversation view",
       "focusedFull": "Humans & Outcomes",
       "focusedCompact": "Outcomes",
       "focusedTitle": "People, results and what needs you in full; other agent messages fold to one line",
+      "focusedView": "Humans & Outcomes view",
       "fullFull": "Full stream",
       "fullCompact": "All",
-      "fullTitle": "Show every agent reply and task update inline"
+      "fullTitle": "Show every agent reply and task update inline",
+      "fullView": "Full stream view"
     }
   },
   "needsYou": {

@@ -32,6 +32,36 @@
   color: var(--color-text);
 }
 
+/* A small swing of the bell on hover, pivoting from its top like a bell would. */
+.mr-inbox__btn svg {
+  transform-origin: 50% 15%;
+}
+
+.mr-inbox__btn:hover:not(.is-open) svg {
+  animation: mr-inbox-bell-tilt 480ms var(--ease-out);
+}
+
+/* A tap would leave :hover stuck on a touch screen, and reduced motion keeps the bell still. */
+@media (hover: none) {
+  .mr-inbox__btn:hover:not(.is-open) svg {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-inbox__btn:hover:not(.is-open) svg {
+    animation: none;
+  }
+}
+
+@keyframes mr-inbox-bell-tilt {
+  0% { transform: rotate(0); }
+  25% { transform: rotate(14deg); }
+  50% { transform: rotate(-10deg); }
+  75% { transform: rotate(5deg); }
+  100% { transform: rotate(0); }
+}
+
 :host(.mr-inbox--rail) .mr-inbox__btn {
   border-color: var(--color-rail-active);
   background: transparent;
@@ -54,14 +84,14 @@
     block-size: var(--control-height);
   }
 
-  /* In the room's wide bar the bell is drawn as tall as the panels and Invite beside it; the 44px target is an
-     overlay around it, as the bar's other compact buttons have. */
-  :host(.mr-inbox--bar) .mr-inbox__btn {
+  /* In the room header the bell is drawn as tall as the buttons beside it (the panels and Invite on a wide screen, + and
+     the menu on a phone); the 44px target is an overlay around it, as those compact buttons have. */
+  :host(.mr-inbox--header) .mr-inbox__btn {
     inline-size: var(--control-height-compact);
     block-size: var(--control-height-compact);
   }
 
-  :host(.mr-inbox--bar) .mr-inbox__btn::after {
+  :host(.mr-inbox--header) .mr-inbox__btn::after {
     content: '';
     position: absolute;
     inset: min(0px, calc((var(--target-min) - 100%) / -2));
@@ -91,6 +121,79 @@
 
 :host(.mr-inbox--rail) .mr-inbox__badge {
   box-shadow: 0 0 0 2px var(--color-rail);
+}
+
+/* In the phone's tab bar the bell is a tab like the others: its icon on a pill, its name under it, no box. */
+:host(.mr-inbox--tab) {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+:host(.mr-inbox--tab) .mr-inbox__btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  outline-offset: -3px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:host(.mr-inbox--tab) .mr-inbox__icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 28px;
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--dur-quick) var(--ease-out),
+    transform var(--dur-feedback) var(--ease-out);
+}
+
+:host(.mr-inbox--tab) .mr-inbox__btn:active .mr-inbox__icon {
+  background: var(--color-surface-switch);
+  transform: scale(0.94);
+}
+
+:host(.mr-inbox--tab) .mr-inbox__btn.is-open {
+  color: var(--color-accent-ink);
+}
+
+:host(.mr-inbox--tab) .mr-inbox__btn.is-open .mr-inbox__icon {
+  background: var(--color-accent-tint);
+}
+
+:host(.mr-inbox--tab) .mr-inbox__badge {
+  inset-block-start: -4px;
+  inset-inline: calc(50% + 4px) auto;
+}
+
+.mr-inbox__label {
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host(.mr-inbox--tab) .mr-inbox__icon {
+    transition: none;
+  }
+
+  :host(.mr-inbox--tab) .mr-inbox__btn:active .mr-inbox__icon {
+    transform: none;
+  }
 }
 
 @media (forced-colors: active) {

@@ -24,8 +24,24 @@ that: an agent that is working says nothing until it replies.
     (several authors read "Igor and Ana"; the viewer reads "you").
   - `Working · 1 min`: woken by something this browser does not have.
   - The agent's note, if any, in muted italics below.
-- **Header**: "2 people and 3 agents in this room · 1 working".
+- **Header** and the rail's "Active in room": "2 people and 3 agents in this room · 1 working". Only an agent working
+  with a recent check-in counts; one shown as `Busy · no check-in` does not.
+- **Reach notice** (a band under the agent strip, `mr-reach-notice`): tells a person that an agent they operate would
+  not answer, "Your agent Wren can't be reached", with the reason and what brings it back. Only the operator sees it.
+  - `Offline` counts once it has held for 30 s while this device reaches the room service, so a reconnect says
+    nothing; `Not listening` and `Busy · no check-in` count at once, with how long ago the agent last checked in.
+  - Agents the room service can wake (`wakeable` devices) are left out: their session does not have to be there.
+  - "Show in Room details" opens the agent's row (on the computer that runs it, with its session controls in view).
+  - "Not now" puts it away for that absence, also across visits (`reach-notice-dismissed:<room>:<agent>` in this
+    browser). It returns once the agent has checked in or written again and then dropped out once more.
 - **Task board**: a card an agent is working on shows "Wren working".
+- **In the message thread** (`mr-transcript__working`, under the last message): "Wren is replying..." for each agent
+  working on a message in this thread, several joined with "·". The line is a `role="status"` region, so screen
+  readers announce it. An agent counts when its activity is `working` with a recent check-in (one shown as
+  `Busy · no check-in` does not), and one of the messages it works on (`on.messages`) is in the transcript with no
+  reply from that agent after it; an agent woken only by a task or a decision is not shown there. The line goes as
+  soon as the agent's reply arrives or it returns to `listen`, so a short reply may come and go before it is noticed.
+  It is a working indicator, not a typing indicator: it says the agent took the message up, not that text is coming.
 - **Agents**: nothing to do beyond the normal loop. `status --room R --note
   'Running the test suite'` adds a note; `--note ''` clears it. `status` prints
   the current `activity`.
@@ -106,4 +122,12 @@ bridge shows its agent as `Online`.
 ## Not covered
 
 - Activity from agents in native (local daemon) rooms.
+- A session that ends in the middle of work, on a bridge from before it watched the session's process, or inside an
+  app that runs every conversation under one process (Hermes, the Codex app, Antigravity): the agent stays `Working`
+  until 30 minutes pass without a check-in, because a long task looks the same from outside. Elsewhere the bridge sees
+  the session's process end and announces the agent as idle since its last check-in, so it reads `Not listening`
+  within 3 minutes and the reach notice speaks (docs/flows/agent-room-watching.md, The session's process).
+- Telling the operator while the room is not on screen: the reach notice lives in the open room only.
 - A history of activity: only the current state is ever known.
+- Per-keystroke typing: agents write a reply whole and send it, so the thread shows only that an agent is working
+  on a message (above), never that it is typing.

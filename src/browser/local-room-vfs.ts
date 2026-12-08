@@ -78,10 +78,12 @@ export function localRoomVfs(roomId: string, call: LocalApiCall, timers: LocalRo
     }
   };
   const readState = async () => {
-    const answer = await call<{ epoch: number; cursor: number }>(`${base}/state`);
+    const answer = await call<{ epoch: number; cursor: number; epochState?: string }>(`${base}/state`);
     if (disposed) return;
     cursor ??= answer.cursor;
-    setState({ status: answer.epoch >= 1 ? 'ready' : 'waiting-epoch', epoch: answer.epoch });
+    // A service that says why there is no key yet can tell a device the host has not confirmed from a room with none.
+    const waiting = answer.epochState === 'waiting-for-roster' ? 'waiting-roster' : 'waiting-epoch';
+    setState({ status: answer.epoch >= 1 ? 'ready' : waiting, epoch: answer.epoch });
   };
   /** The changes since the cursor, told in order; the state again when they can move it. */
   const catchUp = async (reset: boolean) => {

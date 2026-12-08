@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { linkCandidates } from '../../src/browser/device-code';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -174,8 +175,8 @@ test('operator rooms list and retire work beside the running service', async () 
   } finally { operator.close(); lobby.close(); dir.cleanup(); }
 });
 
-test('SEC-4: TURN credentials name the room, stay stable for a while, last at least an hour, and need two devices', async () => {
-  const now = Date.UTC(2026, 8, 29, 12, 0, 7);
+test('SEC-4: TURN credentials name the room, stay stable for a while, last 15 to 20 minutes, and need two devices', async () => {
+  let now = Date.UTC(2026, 8, 29, 12, 0, 7);
   const lobby = new BrowserLobby(':memory:', { origin, now: () => now, stunUrls: ['stun:turn.example:3478'], turnUrls: ['turn:turn.example:3478'], turnSecret: 'secret' });
   try {
     const host = await client(lobby, () => now), room = crypto.randomUUID();
@@ -187,10 +188,40 @@ test('SEC-4: TURN credentials name the room, stay stable for a while, last at le
     expect(hostTurn).toEqual(samTurn); // one username per room, not per device
     const [expiry, scope] = String(hostTurn.username).split(':');
     expect(scope).toBe(room);
-    expect(Number(expiry) * 1000 - now).toBeGreaterThanOrEqual(3600_000);
-    expect(Number(expiry) * 1000 - now).toBeLessThan(3600_000 + 600_000);
+    // A copied credential stops working for new allocations within 20 minutes (a removed member's, say).
+    expect(Number(expiry) * 1000 - now).toBeGreaterThanOrEqual(900_000);
+    expect(Number(expiry) * 1000 - now).toBeLessThan(900_000 + 300_000);
     expect(hostTurn.credential).toBe(createHmac('sha1', 'secret').update(String(hostTurn.username)).digest('base64'));
+    // The username holds within a five-minute step, then moves on.
+    now += 60_000;
+    expect((await host.status(room)).iceServers![1]).toEqual(hostTurn);
+    now += 300_000;
+    expect((await host.status(room)).iceServers![1].username).not.toBe(hostTurn.username);
+    // A device that reconnects after the first credential expired is handed a fresh one, valid for a full lifetime.
+    now = Number(expiry) * 1000 + 1000;
+    const fresh = (await sam.status(room)).iceServers![1];
+    const [freshExpiry, freshScope] = String(fresh.username).split(':');
+    expect(freshScope).toBe(room);
+    expect(Number(freshExpiry) * 1000 - now).toBeGreaterThanOrEqual(900_000);
+    expect(fresh.credential).toBe(createHmac('sha1', 'secret').update(String(fresh.username)).digest('base64'));
   } finally { lobby.close(); }
+});
+
+test('SEC-4: an operator sets the TURN credential lifetime; the step stays at most ten minutes', async () => {
+  for (const [ttl, step] of [[3600, 600], [300, 100]] as const) {
+    const now = Date.UTC(2026, 8, 29, 12, 0, 7);
+    const lobby = new BrowserLobby(':memory:', { origin, now: () => now, turnUrls: ['turn:turn.example:3478'], turnSecret: 'secret', turnTtlSeconds: ttl });
+    try {
+      const host = await client(lobby, () => now), room = crypto.randomUUID();
+      await create(host, room);
+      await admitPerson(lobby, host, room, 'Sam', () => now);
+      const turn = (await host.status(room)).iceServers![0];
+      const expiry = Number(String(turn.username).split(':')[0]);
+      expect(expiry % step).toBe(0);
+      expect(expiry * 1000 - now).toBeGreaterThanOrEqual(ttl * 1000);
+      expect(expiry * 1000 - now).toBeLessThan((ttl + step) * 1000);
+    } finally { lobby.close(); }
+  }
 });
 
 test('the agent bridge stops when its room is closed, instead of retrying', async () => {
@@ -201,7 +232,7 @@ test('the agent bridge stops when its room is closed, instead of retrying', asyn
     agent.command = async () => {
       calls++;
       // A passing outage is retried; a closed room is final.
-      throw Object.assign(new Error(calls === 1 ? 'Cannot reach the room service.' : 'This room was closed by its host.'), { status: calls === 1 ? 503 : 410 });
+      throw Object.assign(new Error(calls === 1 ? 'Cannot reach the room service.' : 'This room was closed by its host.'), calls === 1 ? { status: 503 } : { status: 410, code: 'room-closed' });
     };
     await expect(runBridge(agent, line => lines.push(line))).rejects.toThrow('closed by its host');
     expect(calls).toBe(2);
@@ -403,8 +434,9 @@ test('legacy DBs backfill room metadata once; create, status, link and warm rest
       // Link a new companion in room2 and exercise link + status + create + publicRoom + listRooms + getRoomSummary.
       const comp2 = await client(lobby, () => now);
       await comp2.send('request', room2, { kind: 'companion', name: 'Alex', label: 'Tablet' });
-      const code = (await comp2.status(room2)).request!.code;
-      await lobby.execute(await host.signed('link', room2, { code }));
+      const code = (await comp2.status(room2)).request!.code!;
+      const listed = await lobby.execute(await host.signed('link', room2, { codeRequests: true })) as { codeRequests?: unknown };
+      await lobby.execute(await host.signed('link', room2, { lookups: (await linkCandidates(code, room2, listed.codeRequests, now))!.lookups }));
       await lobby.execute(await host.signed('status', room2, { session: host.session }));
       expect(lobby.publicRoom(room2)).toEqual({ roomId: room2, title: 'Legacy 2', historyForNewcomers: false });
       expect(listRooms(db)).toHaveLength(8);
@@ -554,6 +586,11 @@ test('SYNC-8 & COL-4: retired_devices is unbounded past 256 churned entries, cle
     expect((await host.status(room)).formerDevices!.some(d => d.id === agentDevId)).toBe(true);
     const { token: t2 } = await host.send('agent-invite', room, { name: 'Wren' }) as { token: string };
     await agent.send('agent-redeem', room, { token: t2, label: 'Bridge' });
+    // The host removed it, so it was revoked: it comes back only by the host's decision, and stays former until then.
+    const waiting = await host.status(room);
+    expect(waiting.devices!.some(d => d.id === agentDevId)).toBe(false);
+    expect(waiting.formerDevices!.some(d => d.id === agentDevId && d.revoked)).toBe(true);
+    await host.send('decide', room, { requestId: waiting.requests!.find(r => r.device.id === agentDevId)!.id, admit: true });
     const afterAgentRejoin = await host.status(room);
     expect(afterAgentRejoin.devices!.some(d => d.id === agentDevId)).toBe(true);
     expect(afterAgentRejoin.formerDevices!.some(d => d.id === agentDevId)).toBe(false);

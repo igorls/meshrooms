@@ -1,6 +1,6 @@
 <header class="mr-dialog-header mr-image-viewer__bar">
   <div class="mr-image-viewer__title-wrap">
-    <h2 class="mr-dialog-title mr-truncate" id="mr-image-viewer-title">{{ current().name }}</h2>
+    <h2 class="mr-dialog-title mr-truncate" id="mr-image-viewer-title">{{ current()?.name }}</h2>
     <p class="mr-image-viewer__meta mr-muted mr-tabular">{{ metaLine() }}</p>
   </div>
   <div class="mr-image-viewer__actions">
@@ -17,17 +17,32 @@
         <span class="mr-image-viewer__action-label">{{ toggleLabel() }}</span>
       </button>
     }
-    <a
-      mrButton
-      variant="secondary"
-      size="compact"
-      class="mr-image-viewer__download"
-      [href]="current().url"
-      [attr.download]="current().name"
-    >
-      <svg mrIcon name="download" [size]="16" />
-      <span class="mr-image-viewer__action-label">{{ downloadLabel() }}</span>
-    </a>
+    @if (showMessageLabel(); as label) {
+      <button
+        mrButton
+        variant="secondary"
+        size="compact"
+        type="button"
+        class="mr-image-viewer__show-message"
+        (click)="showMessage()"
+      >
+        <svg mrIcon name="chat" [size]="16" />
+        <span class="mr-image-viewer__action-label">{{ label }}</span>
+      </button>
+    }
+    @if (current(); as item) {
+      <a
+        mrButton
+        variant="secondary"
+        size="compact"
+        class="mr-image-viewer__download"
+        [href]="item.url"
+        [attr.download]="item.name"
+      >
+        <svg mrIcon name="download" [size]="16" />
+        <span class="mr-image-viewer__action-label">{{ downloadLabel() }}</span>
+      </a>
+    }
     <button
       #closeBtn
       mrButton
@@ -64,7 +79,7 @@
         />
       }
     </div>
-    @if (many) {
+    @if (many()) {
       <button
         type="button"
         class="mr-image-viewer__step mr-image-viewer__step--prev"

@@ -58,7 +58,9 @@
   min-inline-size: 0;
 }
 
-.mr-composer-core__files:empty {
+/* No row for the attachments until there is one: an empty or hidden list would still cost the phone grid its row gap. */
+.mr-composer-core__files:empty,
+.mr-composer-core__files:not(:has(> :not([hidden]))) {
   display: none;
 }
 
@@ -77,7 +79,7 @@
   margin-block-start: var(--space-3);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-composer-core__form {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
@@ -85,18 +87,58 @@
       'tools text send';
     align-items: end;
     column-gap: var(--space-1);
-    row-gap: var(--space-2);
+    /* The attachments row carries its own gap below, so the empty row costs nothing. */
+    row-gap: 0;
     padding: var(--chrome-pad);
     border-radius: var(--chrome-radius);
   }
 
+  /* A lifted field, not a hole in the page: a touch above the page in both themes, its line brightening on focus with
+     a soft ring. */
+  .mr-composer-core__form {
+    background: var(--color-surface-2);
+    transition:
+      border-color var(--dur-feedback) var(--ease-out),
+      box-shadow var(--dur-feedback) var(--ease-out);
+  }
+
+  .mr-composer-core__form:focus-within {
+    box-shadow: 0 0 0 3px var(--color-accent-tint);
+  }
+
+  /* At rest it is one pill: tools, the prompt, Send. Writing (the box focused, or a draft in it), the text takes the
+     whole width and the tools step down to a row of their own, Send at its end, so the words never share their line
+     with buttons. */
+  .mr-composer-core__form:is(:focus-within, .is-filled) {
+    grid-template-areas:
+      'files files files'
+      'text text text'
+      'tools . send';
+    border-radius: var(--radius-sheet);
+  }
+
+  .mr-composer-core__form:is(:focus-within, .is-filled) .mr-composer-core__input {
+    padding-inline: var(--space-4);
+  }
+
+  /* Exactly one 44px line (11 + 22 + 11), so a single line never scrolls by a rounding error; up to six lines, then it
+     scrolls with a thin themed bar. */
   .mr-composer-core__input {
     min-block-size: var(--control-height);
-    max-block-size: calc(1.4em * 5 + 22px);
+    max-block-size: calc(22px * 6 + 22px);
     padding-block: 11px;
     padding-inline: var(--space-3);
     font-size: var(--text-input-phone);
-    line-height: 1.4;
+    line-height: 22px;
+    overflow-y: hidden;
+    caret-color: var(--color-accent);
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-scrollbar-thumb) transparent;
+  }
+
+  .mr-composer-core__input::placeholder {
+    color: var(--color-text-placeholder);
+    opacity: 1;
   }
 
   .mr-composer-core__tools,
@@ -104,25 +146,68 @@
     margin-block-start: 0;
   }
 
+  .mr-composer-core__files {
+    margin-block-end: var(--space-2);
+  }
+
+  /* The discs and marks inside the pill carry their own air; the desktop's 10px gap would push the text away. */
+  .mr-composer-core__tools {
+    gap: 0;
+  }
+
   .mr-composer-core__send-label {
     display: none;
   }
 
-  /* The phone composer is a pill (radius 27px around a 4px pad): its buttons are circles of the inner radius, so they
-     sit inside the curve. Square 32px buttons at its ends poked out of the rounded corners. */
+  /* Round buttons share the pill's centre: a 44px target whose visible 36px disc (the background clipped to the
+     content box) leaves 9px to the edge, so the 18px disc and the 27px pill curve together. */
   .mr-composer-core__send {
     inline-size: var(--control-height);
     min-inline-size: var(--control-height);
     block-size: var(--control-height);
     min-block-size: var(--control-height);
-    padding: 0;
+    padding: var(--space-1);
     justify-content: center;
+    border: 0;
     border-radius: var(--radius-round);
+    background: var(--color-accent) content-box;
+    color: var(--color-text-on-accent);
+    transition:
+      background-color var(--dur-feedback) var(--ease-out),
+      color var(--dur-feedback) var(--ease-out),
+      transform 180ms var(--ease-out);
+  }
+
+  .mr-composer-core__send:hover:not(:disabled) {
+    background: var(--color-accent-hover) content-box;
+  }
+
+  .mr-composer-core__send:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
+  /* Nothing to send yet: a quiet disc, not a faded blue one that reads as broken. It turns blue as you type. */
+  .mr-composer-core__send:disabled:not([aria-busy='true']) {
+    opacity: 1;
+    background: var(--color-surface-switch) content-box;
+    color: var(--color-text-muted);
+    padding: calc(var(--space-1) + 2px);
+  }
+
+  .mr-composer-core__send[aria-busy='true'] {
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mr-composer-core__form {
+  .mr-composer-core__form,
+  .mr-composer-core__send {
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-composer-core__send {
+    border: 1px solid ButtonText;
   }
 }

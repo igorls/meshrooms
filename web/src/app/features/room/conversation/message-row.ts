@@ -1,7 +1,10 @@
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
+  DestroyRef,
+  ElementRef,
   Signal,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -12,21 +15,27 @@ import {
   untracked,
 } from '@angular/core';
 import type { BrowserMember } from '@domain/browser/protocol';
-import type { ReactionEmoji } from '@domain/browser/reactions';
+import { REACTION_EMOJI, type ReactionEmoji } from '@domain/browser/reactions';
 import { formatMessageThreadId, shortThreadLabel } from '@domain/browser/work-threads';
 import type { Task } from '@domain/collab';
 import type { Participant } from '@domain/room';
 import type { FilesDelta, ReactionChipView, TimelineRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { Formatters } from '../../../platform/i18n/formatters';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Attachments } from '../../../ui/attachments/attachments';
 import { DirectOffers } from '../direct/direct';
 import { DeferError } from '../../../boot/defer-error';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
 import { buildAttachmentViews } from './attachment-views';
+import { attachMessageGestures } from './message-gestures';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
+import { CompanyBadge } from '../../../ui/company-badge/company-badge';
 import { Button } from '../../../ui/button/button';
+import { Icon } from '../../../ui/icon/icon';
+import { Popover } from '../../../ui/popover/popover';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { Markdown } from '../../../ui/markdown/markdown';
 import { ReactionSeen } from '../../../state/prefs/reaction-seen';
@@ -54,7 +63,7 @@ interface ReactionButtonView {
 
 @Component({
   selector: 'article[mrMessageRow]',
-  imports: [Avatar, Button, DeferError, InlineConfirm, Markdown, Attachments, DirectOffers, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge, Tooltip],
+  imports: [AgentMark, Avatar, Button, CompanyBadge, DeferError, Icon, InlineConfirm, Markdown, Attachments, DirectOffers, Popover, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './message-row.html',
   styleUrl: './message-row.css',
   host: {
@@ -64,6 +73,10 @@ interface ReactionButtonView {
     '[class.mr-message--agent]': 'row().authorRole === "agent"',
     '[class.mr-message--highlighted]': 'highlighted()',
     '[class.is-action-active]': 'pickerOpen() || confirmingDelete()',
+    '[class.is-held]': 'sheetOpen()',
+    '(contextmenu)': 'onContextMenu($event)',
+    // Focusable without joining the tab order: a tap on a touch screen focuses the message, which shows its actions.
+    tabindex: '-1',
     '[attr.id]': 'domId()',
     '[attr.data-anchor-msg]': 'row().id',
     '[attr.aria-label]': 'articleAriaLabel()',
@@ -73,6 +86,7 @@ interface ReactionButtonView {
 })
 export class MessageRow {
   private readonly doc = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly copy = inject(Copy);
   private readonly formatters = inject(Formatters);
   private readonly avatarUrls = inject(RoomAvatarUrls, { optional: true });
@@ -102,6 +116,8 @@ export class MessageRow {
   readonly evicted = input<ReadonlySet<string>>(new Set());
   readonly tasks = input<readonly Task[]>([]);
   readonly undoPending = input<boolean>(false);
+  /** An agent's message unfolded from its one line in Humans & Outcomes: it shows Hide, to fold it back. */
+  readonly collapsible = input<boolean>(false);
 
   readonly reply = output<string>();
   readonly react = output<{ readonly messageId: string; readonly emoji: ReactionEmoji }>();
@@ -112,9 +128,18 @@ export class MessageRow {
   readonly openTask = output<string>();
   readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
   readonly interactionChange = output<boolean>();
+  /** Fold the message back to its one line (only when collapsible). */
+  readonly collapse = output<string>();
 
   protected readonly pickerOpen = signal(false);
   protected readonly confirmingDelete = signal(false);
+
+  /** The message's actions as a sheet, opened by a long press on a touch screen. Built on the first press, not per row. */
+  protected readonly sheetBuilt = signal(false);
+  protected readonly sheetOpen = signal(false);
+  protected readonly sheetEmoji = REACTION_EMOJI;
+  protected readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private lastTouchAt = 0;
 
   private readonly acquiredAvatarUrl = signal<Signal<string | null> | null>(null);
 
@@ -130,6 +155,10 @@ export class MessageRow {
     return r.authorKnown && r.authorName ? r.authorName : this.text().rows.formerMember;
   });
 
+  protected readonly hideLabel = computed(() =>
+    this.copy.format(this.text().rows.agentLineHideAria, { author: this.authorLabel() })
+  );
+
   protected readonly operatorLabel = computed(() => {
     const r = this.row();
     if (r.authorRole !== 'agent' || !r.operatorId) return null;
@@ -143,6 +172,9 @@ export class MessageRow {
     const op = this.operatorLabel();
     return op ? this.copy.format(this.text().rows.forOperator, { operator: op }) : '';
   });
+
+  /** The agent app's mark beside its name, when the app is one Meshrooms knows. */
+  protected readonly harnessMark = computed(() => agentMarkFor(this.row().harnessLabel));
 
   protected readonly agentRoleTitle = computed(() => {
     const rt = this.row().runtimeLabel;
@@ -354,8 +386,36 @@ export class MessageRow {
       });
     });
 
+    afterNextRender(() => {
+      const row = this.host.nativeElement;
+      const stamp = (): void => {
+        this.lastTouchAt = performance.now();
+      };
+      row.addEventListener('touchstart', stamp, { passive: true });
+      const detach = attachMessageGestures(row, {
+        swipe: (offset, armed) => {
+          row.style.setProperty('--swipe-x', `${String(Math.round(offset))}px`);
+          row.classList.add('is-swiping');
+          if (armed && !row.classList.contains('is-swipe-armed')) this.buzz(8);
+          row.classList.toggle('is-swipe-armed', armed);
+        },
+        swipeEnd: commit => {
+          row.classList.remove('is-swiping', 'is-swipe-armed');
+          row.style.removeProperty('--swipe-x');
+          if (commit && this.canReply()) this.reply.emit(this.row().id);
+        },
+        longPress: () => {
+          this.openSheet();
+        },
+      });
+      this.destroyRef.onDestroy(() => {
+        row.removeEventListener('touchstart', stamp);
+        detach();
+      });
+    });
+
     effect(() => {
-      const active = this.pickerOpen() || this.confirmingDelete();
+      const active = this.pickerOpen() || this.confirmingDelete() || this.sheetOpen();
       untracked(() => {
         this.interactionChange.emit(active);
       });
@@ -404,6 +464,63 @@ export class MessageRow {
     const row = this.row();
     const others = landed.filter(o => !o.self).map(o => o.memberId);
     this.reactionSeen.mark(this.roomId(), row.id, row.at, emoji, others);
+  }
+
+  /** Whether this message can be answered at all: it stands, it is the room's copy, and the viewer is in the room. */
+  protected readonly canReply = computed(() => {
+    const r = this.row();
+    return !r.retracted && r.isCanonical && this.admitted();
+  });
+
+  /** A long press: the actions rise as a sheet. Nothing opens for a message that offers no action. */
+  private openSheet(): void {
+    const r = this.row();
+    if (r.retracted && !r.mine) return;
+    this.buzz(10);
+    this.sheetBuilt.set(true);
+    this.sheetOpen.set(true);
+  }
+
+  /** A touch screen's own long-press menu would cover the sheet this row opens for the same press. */
+  protected onContextMenu(event: Event): void {
+    if (performance.now() - this.lastTouchAt < 1500) event.preventDefault();
+  }
+
+  protected closeSheet(): void {
+    this.sheetOpen.set(false);
+  }
+
+  protected onSheetReact(emoji: ReactionEmoji): void {
+    this.sheetOpen.set(false);
+    this.react.emit({ messageId: this.row().id, emoji });
+  }
+
+  protected onSheetReply(): void {
+    this.sheetOpen.set(false);
+    this.reply.emit(this.row().id);
+  }
+
+  protected onSheetThread(): void {
+    this.sheetOpen.set(false);
+    this.onStartThread();
+  }
+
+  protected onSheetCopy(): void {
+    this.sheetOpen.set(false);
+    const nav = this.doc.defaultView?.navigator;
+    // No clipboard outside a secure context: the action then does nothing rather than throw.
+    if (nav && 'clipboard' in nav) void nav.clipboard.writeText(this.row().text).catch(() => undefined);
+  }
+
+  /** A short tap from the phone's motor where it has one (not iOS Safari): the gesture took. */
+  private buzz(ms: number): void {
+    const nav = this.doc.defaultView?.navigator;
+    if (nav && 'vibrate' in nav) nav.vibrate(ms);
+  }
+
+  protected onSheetDelete(): void {
+    this.sheetOpen.set(false);
+    this.confirmingDelete.set(true);
   }
 
   protected toggleDeleteConfirm(): void {

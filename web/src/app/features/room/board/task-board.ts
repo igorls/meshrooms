@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   ElementRef,
@@ -27,6 +28,7 @@ import {
   type TaskFilter,
   type TaskStatus,
 } from '@domain/collab';
+import { LayoutState } from '../../../platform/layout-state';
 import { WIDE_BOARD_PX } from '../../../platform/breakpoints';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { BoardStore } from '../../../state/room/board-store';
@@ -64,6 +66,7 @@ interface ColumnView {
   imports: [Button, Icon, Notice, SegmentedToggle, Select, TaskCard],
   templateUrl: './task-board.html',
   styleUrl: './task-board.css',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'mr-task-board',
     '[class.is-wide]': 'isWide()',
@@ -74,6 +77,8 @@ export class TaskBoard {
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
   private readonly paneCopy = inject(PaneCopy);
+  /** The phone layout: whose tasks to show is one scrolling row there, not a block of wrapped rows. */
+  protected readonly phone = inject(LayoutState).viewportCompact;
   private readonly prefs = inject(PrefsStore, { optional: true });
   private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly roomStore = inject(RoomStore, { optional: true });
@@ -82,6 +87,7 @@ export class TaskBoard {
 
   protected readonly t = this.paneCopy.text;
   protected readonly common = this.paneCopy.common;
+  protected readonly noWorking: readonly string[] = [];
 
   readonly tasks = input<readonly Task[] | null>(null);
   readonly members = input<readonly BrowserMember[] | null>(null);
@@ -338,8 +344,9 @@ export class TaskBoard {
       const el = this.hostEl.nativeElement;
       const win = el.ownerDocument.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
       if (!win?.ResizeObserver) return;
-      const measure = () => {
-        this.isWide.set(el.offsetWidth >= WIDE_BOARD_PX);
+      const measure = (entries?: readonly ResizeObserverEntry[]) => {
+        const inlineSize = entries?.[0]?.borderBoxSize?.[0]?.inlineSize ?? el.offsetWidth;
+        this.isWide.set(inlineSize >= WIDE_BOARD_PX);
       };
       measure();
       const observer = new win.ResizeObserver(measure);

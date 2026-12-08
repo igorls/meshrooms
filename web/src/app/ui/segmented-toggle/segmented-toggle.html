@@ -25,6 +25,8 @@
         [attr.data-tone]="item.option.tone ?? null"
         [attr.aria-pressed]="item.selected"
         [disabled]="!!item.option.disabled"
+        [mrTooltip]="item.option.tooltip"
+        mrTooltipPlacement="bottom"
         (click)="select(item.option.value)"
       >
         {{ item.option.label }}

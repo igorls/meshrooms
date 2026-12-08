@@ -108,7 +108,7 @@ function hero(t: Copy): string {
   return `<section class="hero" id="top">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1><span class="h1-line">${h.title.lead}</span> <span class="h1-line">${h.title.join} <span class="accent">${h.title.accent}</span></span> <span class="h1-line">${h.title.tail}</span></h1>
+          <h1><span class="h1-line">${h.title.lead}</span> <span class="h1-line"><span class="accent">${h.title.accent}</span></span> <span class="h1-line">${h.title.tail}</span></h1>
           <p class="lede">${h.lede}</p>
           <div class="actions">
             <a class="btn btn-primary" href="${LINKS.newRoom}"><span>${h.primary}</span>${ARROW}</a>

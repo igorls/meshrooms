@@ -268,7 +268,7 @@
   line-height: 1.45;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-op-inbox {
     padding: var(--space-5);
     max-block-size: 88dvh;

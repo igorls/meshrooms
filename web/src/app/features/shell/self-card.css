@@ -130,7 +130,7 @@
   animation: mr-rail-reveal calc(var(--dur-layout) * 0.7) var(--ease-out) calc(var(--dur-layout) * 0.3) both;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host {
     display: none;
   }

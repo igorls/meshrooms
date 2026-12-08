@@ -5,9 +5,13 @@
 //! final Pair hands the browser's secret to the bridge, on stdin (`person pair`), which asks to join each room with a
 //! proof bound to this machine's key and the browser's device; the person then confirms in that browser.
 //!
-//! The controls of machine-daemon.md, threat 1: the phrase is typed here, never filled in for the person; one pairing
-//! waits at a time, and a second link is refused while it does; a pairing waits 15 minutes at most; five wrong phrases
-//! end it; the app pairs with one person (the bridge refuses another browser until the app is unpaired, from this window).
+//! The controls of machine-daemon.md, threat 1: the phrase is typed here, never filled in for the person; a link opens
+//! the window only when it names a room service this app's person already uses (links::known_service: the public
+//! service, the paired one, the one new rooms are made on), and any other is refused before a window opens; one pairing
+//! waits at a time, and a second link is refused while it does; a new window opens at most every links::WINDOW_EVERY;
+//! Next and the final Pair wait links::ARMING after their step shows; a pairing waits 15 minutes at most; five wrong
+//! phrases end it; the app pairs with one person (the bridge refuses another browser until the app is unpaired, from
+//! this window).
 //! The secret lives only in the pending pairing, and is zeroed as soon as it is handed over, rejected, or ends. It is
 //! never logged, shown, or put on a command line; the phrase never goes to the window either.
 
@@ -125,6 +129,8 @@ pub struct Pending {
     sync: Option<[u8; 32]>,
     phrase: String,
     opened: Instant,
+    /// When the step the person is on showed: its button waits links::ARMING from then.
+    shown: Instant,
     wrong: u32,
     pub stage: Stage,
     /// Each room's title (once known) and state, by room id.
@@ -152,6 +158,10 @@ pub enum Refused {
     Ended,
     /// Nothing is waiting for this step.
     Nothing,
+    /// Pressed before the step had shown for links::ARMING: a click meant for something else.
+    Early,
+    /// A window opened for a link less than links::WINDOW_EVERY ago.
+    TooSoon,
 }
 
 /// What a confirmed pairing hands the bridge: the command, and its stdin (the secret, wiped by the caller once sent).
@@ -212,6 +222,8 @@ pub struct Pairing {
     pending: Option<Pending>,
     unpair: Option<Unpair>,
     next: u64,
+    /// When a link last opened the window: the next waits links::WINDOW_EVERY (admit).
+    last_window: Option<Instant>,
 }
 
 impl Pairing {
@@ -231,7 +243,20 @@ impl Pairing {
         }
     }
 
-    /// A pairing link arrived. Refused while another one waits or runs; one that ended (or expired) is replaced.
+    /// Whether a link may open the window now, asked before anything else is read for it: nothing waits or runs, and no
+    /// link opened the window in the last links::WINDOW_EVERY.
+    pub fn admit(&self, now: Instant) -> Result<(), Refused> {
+        if self.live(now) {
+            return Err(Refused::Busy);
+        }
+        if self.last_window.is_some_and(|at| now.duration_since(at) < crate::links::WINDOW_EVERY) {
+            return Err(Refused::TooSoon);
+        }
+        Ok(())
+    }
+
+    /// A pairing link arrived, from a known service (the caller checked it, after admit). Refused while another one
+    /// waits or runs; one that ended (or expired) is replaced.
     pub fn offer(&mut self, origin: String, name: String, device: String, rooms: Vec<String>, mut secret: [u8; 32], mut sync: Option<[u8; 32]>, now: Instant) -> Result<u64, Refused> {
         if self.live(now) {
             wipe(&mut secret);
@@ -242,9 +267,10 @@ impl Pairing {
         }
         self.unpair = None;
         self.next += 1;
+        self.last_window = Some(now);
         let phrase = phrase(&secret);
         let progress = rooms.iter().map(|room| (room.clone(), None, "waiting".to_string())).collect();
-        self.pending = Some(Pending { id: self.next, origin, name, device, rooms, secret, sync, phrase, opened: now, wrong: 0, stage: Stage::Asking, progress, titled: false });
+        self.pending = Some(Pending { id: self.next, origin, name, device, rooms, secret, sync, phrase, opened: now, shown: now, wrong: 0, stage: Stage::Asking, progress, titled: false });
         wipe(&mut secret);
         if let Some(sync) = &mut sync {
             wipe(sync);
@@ -274,6 +300,9 @@ impl Pairing {
     /// the rooms' titles (the caller fetches them: the pairing's id, origin and rooms) and the final Pair.
     pub fn verify(&mut self, typed: &str, now: Instant) -> Result<(u64, String, Vec<String>), Refused> {
         let pending = self.at(Stage::Asking, now)?;
+        if now.duration_since(pending.shown) < crate::links::ARMING {
+            return Err(Refused::Early);
+        }
         if normal(typed) != pending.phrase {
             pending.wrong += 1;
             if pending.wrong >= MAX_WRONG {
@@ -284,6 +313,7 @@ impl Pairing {
         }
         pending.phrase.clear();
         pending.stage = Stage::Reviewing;
+        pending.shown = now;
         Ok((pending.id, pending.origin.clone(), pending.rooms.clone()))
     }
 
@@ -301,6 +331,9 @@ impl Pairing {
         // Never before the rooms were listed for the person to see.
         if !pending.titled {
             return Err(Refused::Nothing);
+        }
+        if now.duration_since(pending.shown) < crate::links::ARMING {
+            return Err(Refused::Early);
         }
         // Sized once, so no copy of either key is left behind in a buffer that grew.
         let mut input = Vec::with_capacity(2 * 44);
@@ -479,7 +512,9 @@ impl Pairing {
         } else {
             p.progress.iter().map(|(room, title, state)| json!({ "title": title.clone().unwrap_or_else(|| format!("Room {}", &room[..8])), "known": title.is_some(), "state": state })).collect()
         };
-        json!({ "stage": stage, "name": p.name, "origin": p.origin, "roomCount": p.rooms.len(), "wrong": p.wrong, "left": MAX_WRONG - p.wrong, "rooms": rooms, "titled": p.titled, "problem": problem })
+        // How long until the step's button may be pressed, for the window to wait the same (it also waits again on focus).
+        let arming = crate::links::ARMING.saturating_sub(now.duration_since(p.shown)).as_millis() as u64;
+        json!({ "id": p.id, "stage": stage, "name": p.name, "origin": p.origin, "roomCount": p.rooms.len(), "wrong": p.wrong, "left": MAX_WRONG - p.wrong, "rooms": rooms, "titled": p.titled, "problem": problem, "armingMs": arming })
     }
 }
 
@@ -525,20 +560,51 @@ fn trace(what: &str) {
 #[cfg(not(debug_assertions))]
 fn trace(_: &str) {}
 
-/// A pairing link arrived (links.rs): its window opens, or, while another pairing waits, a notice says so.
-pub fn open(app: &AppHandle, origin: String, name: String, device: String, rooms: Vec<String>, secret: [u8; 32], sync: Option<[u8; 32]>) {
+/// A pairing link arrived (links.rs). Its window opens only when nothing else waits in it, no link opened it in the last
+/// links::WINDOW_EVERY, and the link names a room service this app's person already uses; otherwise a notice says so, at
+/// most once per links::NOTICE_EVERY, and the secret is wiped.
+pub fn open(app: &AppHandle, origin: String, name: String, device: String, rooms: Vec<String>, mut secret: [u8; 32], mut sync: Option<[u8; 32]>) {
+    let wipe_both = |secret: &mut [u8; 32], sync: &mut Option<[u8; 32]>| {
+        wipe(secret);
+        if let Some(sync) = sync {
+            wipe(sync);
+        }
+    };
+    let admitted = state(app).admit(Instant::now());
+    if let Err(refused) = admitted {
+        wipe_both(&mut secret, &mut sync);
+        return busy(app, refused);
+    }
+    // Before any window: a page can put any origin in a link.
+    if !crate::links::known_service(&origin, &crate::links::services(app), cfg!(debug_assertions)) {
+        trace("refused a link to a room service this app doesn't use");
+        wipe_both(&mut secret, &mut sync);
+        crate::links::notice_limited(app, crate::links::UNKNOWN_SERVICE);
+        return;
+    }
     let offered = state(app).offer(origin, name, device, rooms, secret, sync, Instant::now());
+    // The pairing took copies (or wiped them, refused): none stays here.
+    wipe_both(&mut secret, &mut sync);
     match offered {
         Ok(_) => {
             trace("asking");
             show(app);
         }
-        Err(_) => {
-            trace("refused a second pairing while one is pending");
-            crate::links::notice_limited(app, "Another pairing is already waiting. Finish or reject it in its window first; this link was ignored.");
-            if let Some(window) = app.get_webview_window(WINDOW) {
-                let _ = window.set_focus();
-            }
+        Err(refused) => busy(app, refused),
+    }
+}
+
+/// A link refused because something waits in the window, or a link opened it a moment ago. The window comes forward
+/// only with the notice, so a page firing links can't keep taking the focus.
+fn busy(app: &AppHandle, refused: Refused) {
+    trace("refused a pairing link while the window is busy or just opened");
+    let detail = match refused {
+        Refused::TooSoon => "A pairing was asked for a moment ago. Wait a few seconds and try again; this link was ignored.",
+        _ => "Another pairing is already waiting. Finish or reject it in its window first; this link was ignored.",
+    };
+    if crate::links::notice_limited(app, detail) && refused == Refused::Busy {
+        if let Some(window) = app.get_webview_window(WINDOW) {
+            let _ = window.set_focus();
         }
     }
 }
@@ -581,6 +647,8 @@ fn refusal(refused: Refused) -> String {
         Refused::Expired => "This pairing expired. Start again from your browser.".into(),
         Refused::Busy => "A pairing is under way. Wait for it to finish.".into(),
         Refused::Nothing => "Nothing is waiting for this.".into(),
+        Refused::Early => "Wait a moment, then press it again.".into(),
+        Refused::TooSoon => "Wait a few seconds, then start again from your browser.".into(),
     }
 }
 
@@ -765,6 +833,7 @@ pub fn pair_open(window: WebviewWindow) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::links::ARMING;
 
     const ROOM: &str = "00000000-0000-4000-8000-000000000001";
     const ROOM2: &str = "00000000-0000-4000-8000-000000000002";
@@ -781,9 +850,9 @@ mod tests {
         let sync: [u8; 32] = [7; 32];
         let id = pairing.offer("https://rooms.example".into(), "Robin".into(), "b".repeat(64), vec![ROOM.into()], count(), Some(sync), now).unwrap();
         assert!(!pairing.view(now).to_string().contains(&encode(&sync)), "the window never sees the sync key");
-        pairing.verify("smoke raven whale hotel", now).unwrap();
+        pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(id, &json!({ "rooms": [{ "roomId": ROOM, "title": "Launch" }] }));
-        let handover = pairing.confirm(now).unwrap();
+        let handover = pairing.confirm(now + ARMING * 2).unwrap();
         assert_eq!(handover.input, format!("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\n{}\n", encode(&sync)).into_bytes());
         assert!(!handover.args.join(" ").contains(&encode(&sync)), "the sync key is never on the command line");
         let pending = pairing.pending.as_ref().unwrap();
@@ -809,9 +878,9 @@ mod tests {
         assert_eq!(pairing.opened_room(), None);
         let id = offer(&mut pairing, count(), now).unwrap();
         assert_eq!(pairing.opened_room(), None);
-        pairing.verify("smoke raven whale hotel", now).unwrap();
+        pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(id, &json!({}));
-        pairing.confirm(now).unwrap();
+        pairing.confirm(now + ARMING * 2).unwrap();
         pairing.sent(id, Ok(json!({ "rooms": [{ "roomId": ROOM, "state": "failed" }, { "roomId": ROOM2, "state": "waiting" }] })));
         assert_eq!(pairing.opened_room(), None);
         pairing.progress(id, &json!([{ "roomId": ROOM2, "state": "joined" }]));
@@ -822,9 +891,9 @@ mod tests {
     fn waiting_pairing_can_be_cancelled_and_a_new_link_opens_immediately() {
         let (mut pairing, now) = (Pairing::default(), Instant::now());
         let id = offer(&mut pairing, count(), now).unwrap();
-        pairing.verify("smoke raven whale hotel", now).unwrap();
+        pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(id, &json!({}));
-        pairing.confirm(now).unwrap();
+        pairing.confirm(now + ARMING * 2).unwrap();
         assert_eq!(pairing.start_cancel().err(), Some(Refused::Nothing), "sending must finish before cancelling");
         pairing.sent(id, Ok(json!({ "rooms": [{ "roomId": ROOM, "state": "waiting" }] })));
         let (cancel_id, args) = pairing.start_cancel().unwrap();
@@ -845,9 +914,9 @@ mod tests {
     fn cancellation_failure_offers_a_retry_instead_of_claiming_success() {
         let (mut pairing, now) = (Pairing::default(), Instant::now());
         let id = offer(&mut pairing, count(), now).unwrap();
-        pairing.verify("smoke raven whale hotel", now).unwrap();
+        pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(id, &json!({}));
-        pairing.confirm(now).unwrap();
+        pairing.confirm(now + ARMING * 2).unwrap();
         pairing.sent(id, Ok(json!({})));
         pairing.start_cancel().unwrap();
         pairing.cancelled(id, Ok(json!({ "cancelled": false })));
@@ -865,22 +934,22 @@ mod tests {
         assert!(pairing.matches("Smoke Raven Whale Hotel", now));
         // The window learns the claim (who and where), never the phrase or the secret, and no rooms yet.
         let shown = pairing.view(now).to_string();
-        assert!(shown.contains("Robin") && shown.contains("https://rooms.example") && shown.contains("\"roomCount\":2") && shown.contains("\"rooms\":[]"));
+        assert!(shown.contains("\"id\":") && shown.contains("Robin") && shown.contains("https://rooms.example") && shown.contains("\"roomCount\":2") && shown.contains("\"rooms\":[]"));
         assert!(!shown.contains("smoke") && !shown.contains("AAECAw"));
         // Nothing is handed over before the phrase matched.
-        assert_eq!(pairing.confirm(now).err(), Some(Refused::Nothing));
-        assert_eq!(pairing.verify("smoke raven whale lake", now).err(), Some(Refused::Wrong { left: MAX_WRONG - 1 }));
-        let (verified, origin, rooms) = pairing.verify("smoke raven whale hotel", now).unwrap();
+        assert_eq!(pairing.confirm(now + ARMING * 2).err(), Some(Refused::Nothing));
+        assert_eq!(pairing.verify("smoke raven whale lake", now + ARMING).err(), Some(Refused::Wrong { left: MAX_WRONG - 1 }));
+        let (verified, origin, rooms) = pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         assert_eq!((verified, origin.as_str(), rooms.len()), (id, "https://rooms.example", 2));
         assert_eq!(pairing.view(now)["titled"], false, "the final Pair waits for the titles");
-        assert_eq!(pairing.confirm(now).err(), Some(Refused::Nothing));
+        assert_eq!(pairing.confirm(now + ARMING * 2).err(), Some(Refused::Nothing));
         // Reviewing: the rooms' public titles, as plain capped text, before the final Pair.
         pairing.titles(id, &json!({ "rooms": [{ "roomId": ROOM, "title": "Launch\u{202E} plan" }, { "roomId": ROOM2, "title": null }] }));
         let view = pairing.view(now);
         assert_eq!(view["stage"], "reviewing");
         assert_eq!(view["titled"], true);
         assert_eq!(view["rooms"], json!([{ "title": "Launch plan", "known": true, "state": "waiting" }, { "title": "Room 00000000", "known": false, "state": "waiting" }]));
-        let handover = pairing.confirm(now).unwrap();
+        let handover = pairing.confirm(now + ARMING * 2).unwrap();
         assert_eq!(handover.id, id);
         assert_eq!(handover.input, b"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\n");
         let args = handover.args.join(" ");
@@ -891,8 +960,38 @@ mod tests {
         assert_eq!(pending.secret, [0; 32]);
         assert!(pending.phrase.is_empty());
         assert_eq!(pending.stage, Stage::Sending);
-        assert_eq!(pairing.verify("smoke raven whale hotel", now).err(), Some(Refused::Nothing));
-        assert_eq!(pairing.confirm(now).err(), Some(Refused::Nothing));
+        assert_eq!(pairing.verify("smoke raven whale hotel", now + ARMING).err(), Some(Refused::Nothing));
+        assert_eq!(pairing.confirm(now + ARMING * 2).err(), Some(Refused::Nothing));
+    }
+
+    #[test]
+    fn the_buttons_wait_after_their_step_shows_and_links_open_the_window_once_per_interval() {
+        let (mut pairing, now) = (Pairing::default(), Instant::now());
+        assert_eq!(pairing.admit(now), Ok(()));
+        let id = offer(&mut pairing, count(), now).unwrap();
+        assert_eq!(pairing.view(now)["armingMs"], ARMING.as_millis() as u64);
+        // Next, pressed as the window shows: refused, and not counted as a wrong phrase.
+        assert_eq!(pairing.verify("smoke raven whale hotel", now).err(), Some(Refused::Early));
+        assert_eq!(pairing.view(now)["left"], MAX_WRONG);
+        pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
+        pairing.titles(id, &json!({}));
+        // The final Pair waits again once the rooms show.
+        assert_eq!(pairing.confirm(now + ARMING).err(), Some(Refused::Early));
+        assert!(pairing.confirm(now + ARMING * 2).is_ok());
+        // Rejecting doesn't invite the next window at once.
+        let mut pairing = Pairing::default();
+        offer(&mut pairing, count(), now).unwrap();
+        assert_eq!(pairing.admit(now), Err(Refused::Busy));
+        pairing.reject();
+        assert_eq!(pairing.admit(now + crate::links::WINDOW_EVERY / 2), Err(Refused::TooSoon));
+        assert_eq!(pairing.admit(now + crate::links::WINDOW_EVERY), Ok(()));
+    }
+
+    #[test]
+    fn the_pairing_window_waits_before_its_buttons() {
+        let js = include_str!("../../ui/pair.js");
+        assert!(js.contains("armingMs") && js.contains("addEventListener('focus'"));
+        assert!(js.contains(&format!("ARMING_MS = {}", ARMING.as_millis())));
     }
 
     #[test]
@@ -900,11 +999,11 @@ mod tests {
         let (mut pairing, now) = (Pairing::default(), Instant::now());
         offer(&mut pairing, count(), now).unwrap();
         for left in (1..MAX_WRONG).rev() {
-            assert_eq!(pairing.verify("acorn acorn acorn acorn", now).err(), Some(Refused::Wrong { left }));
+            assert_eq!(pairing.verify("acorn acorn acorn acorn", now + ARMING).err(), Some(Refused::Wrong { left }));
         }
-        assert_eq!(pairing.verify("acorn acorn acorn acorn", now).err(), Some(Refused::Ended));
+        assert_eq!(pairing.verify("acorn acorn acorn acorn", now + ARMING).err(), Some(Refused::Ended));
         assert!(pairing.pending.is_none());
-        assert_eq!(pairing.verify("smoke raven whale hotel", now).err(), Some(Refused::Nothing));
+        assert_eq!(pairing.verify("smoke raven whale hotel", now + ARMING).err(), Some(Refused::Nothing));
     }
 
     #[test]
@@ -914,11 +1013,11 @@ mod tests {
         assert_eq!(offer(&mut pairing, [7; 32], now).err(), Some(Refused::Busy));
         // The first one is untouched by the refused one.
         assert!(pairing.matches("smoke raven whale hotel", now));
-        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now).unwrap();
+        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(verified, &json!({}));
         assert_eq!(offer(&mut pairing, [7; 32], now).err(), Some(Refused::Busy));
         // Under way, still busy; finished, replaced.
-        let handover = pairing.confirm(now).unwrap();
+        let handover = pairing.confirm(now + ARMING * 2).unwrap();
         assert_eq!(offer(&mut pairing, [7; 32], now).err(), Some(Refused::Busy));
         pairing.sent(handover.id, Ok(json!({ "rooms": [{ "roomId": ROOM, "state": "waiting", "title": "Launch" }, { "roomId": ROOM2, "state": "failed" }] })));
         assert_eq!(pairing.pending.as_ref().unwrap().stage, Stage::Waiting);
@@ -943,9 +1042,9 @@ mod tests {
     fn a_pairing_the_browser_never_confirms_ends_so_the_next_link_is_not_refused() {
         let (mut pairing, now) = (Pairing::default(), Instant::now());
         offer(&mut pairing, count(), now).unwrap();
-        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now).unwrap();
+        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(verified, &json!({}));
-        let handover = pairing.confirm(now).unwrap();
+        let handover = pairing.confirm(now + ARMING * 2).unwrap();
         pairing.sent(handover.id, Ok(json!({ "rooms": [{ "roomId": ROOM, "state": "waiting" }, { "roomId": ROOM2, "state": "waiting" }] })));
         assert!(pairing.waiting(handover.id));
         assert_eq!(offer(&mut pairing, [7; 32], now).err(), Some(Refused::Busy));
@@ -959,9 +1058,9 @@ mod tests {
     fn a_failed_handover_says_why_and_ends() {
         let (mut pairing, now) = (Pairing::default(), Instant::now());
         offer(&mut pairing, count(), now).unwrap();
-        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now).unwrap();
+        let (verified, _, _) = pairing.verify("smoke raven whale hotel", now + ARMING).unwrap();
         pairing.titles(verified, &json!({}));
-        let handover = pairing.confirm(now).unwrap();
+        let handover = pairing.confirm(now + ARMING * 2).unwrap();
         pairing.sent(handover.id, Err("This app is paired with Alex at https://rooms.example. Unpair it first in the app.".into()));
         assert_eq!(pairing.view(now)["problem"], "This app is paired with Alex at https://rooms.example. Unpair it first in the app.");
         assert!(!pairing.waiting(handover.id));
@@ -1030,7 +1129,7 @@ mod tests {
         let later = now + PENDING_FOR - Duration::from_secs(60);
         let (id, _, _) = pairing.verify("smoke raven whale hotel", later).unwrap();
         pairing.titles(id, &json!({}));
-        let handover = pairing.confirm(later).unwrap();
+        let handover = pairing.confirm(later + ARMING).unwrap();
         assert_eq!(handover.until, now + PENDING_FOR, "the progress reader stops 15 minutes after the link, not after Pair");
         pairing.sent(id, Ok(json!({ "rooms": [{ "roomId": ROOM, "state": "waiting" }] })));
         assert_eq!(offer(&mut pairing, [7; 32], later).err(), Some(Refused::Busy));

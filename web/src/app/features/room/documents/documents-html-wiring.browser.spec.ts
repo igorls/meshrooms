@@ -113,7 +113,7 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
       expect(el.querySelector('[data-artifact-updated-at]')?.textContent).toContain('Last updated');
 
       // 2. Toggle Source to inspect raw HTML safely without clicking Run, then return to Preview.
-      const sourceBtn = [...el.querySelectorAll<HTMLButtonElement>('[data-viewer-html-mode] button')].find(
+      const sourceBtn = [...el.querySelectorAll<HTMLButtonElement>('[data-documents-modes] button')].find(
         b => b.textContent.trim() === 'Source'
       )!;
       sourceBtn.click();
@@ -121,7 +121,7 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
       expect(el.querySelector('[data-viewer-code]')?.textContent).toContain('<h1>Live Sales</h1>');
       expect(msgs).toHaveLength(0);
 
-      const previewBtn = [...el.querySelectorAll<HTMLButtonElement>('[data-viewer-html-mode] button')].find(
+      const previewBtn = [...el.querySelectorAll<HTMLButtonElement>('[data-documents-modes] button')].find(
         b => b.textContent.trim() === 'Preview'
       )!;
       previewBtn.click();

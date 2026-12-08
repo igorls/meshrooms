@@ -146,7 +146,7 @@ code {
   font-weight: 650;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .md-table th {
     white-space: nowrap;
   }
@@ -299,4 +299,22 @@ button.md-task-ref[data-stage='done'] .md-task-ref__stage {
 
 .md-heading[data-level='3'] {
   font-size: var(--md-h3, inherit);
+}
+
+/* A phone's line is short: each level of a list steps in less, so a nested point keeps most of the width, and a quote
+   is set off by its rule alone, not by the browser's margins on both sides. A checklist keeps the full step: its box
+   sits in the bullet's place. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  ul,
+  ol {
+    padding-inline-start: 1.15em;
+  }
+
+  ul:has(> .md-task) {
+    padding-inline-start: 1.5em;
+  }
+
+  blockquote {
+    margin-inline: 0;
+  }
 }

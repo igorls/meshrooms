@@ -147,7 +147,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-invite-dialog__mast {
     padding-block-end: var(--space-5);
   }

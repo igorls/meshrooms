@@ -46,7 +46,7 @@
       {{ firstJoinedRoom() ? l.doneConnectedHeading : l.doneNotConnectedHeading }}
     </h1>
     <p class="mr-muted">
-      {{ firstJoinedRoom() ? l.doneConnectedBody : l.doneNotConnectedBody }}
+      {{ firstJoinedRoom() ? connectedBody() : l.doneNotConnectedBody }}
     </p>
     <ul class="mr-phone-landing__rooms" [attr.aria-label]="l.roomsListLabel" aria-live="polite">
       @for (room of rooms(); track room.id) {
@@ -75,9 +75,16 @@
   } @else {
     <div [attr.aria-busy]="stage() === 'asking' ? 'true' : null" class="mr-stack">
       <h1 id="phone-landing-title" class="mr-phone-landing__title">
-        {{ stage() === 'asking' ? l.connectingHeading : l.checkComputerHeading }}
+        {{ stage() === 'asking' ? l.connectingHeading : hostWait() ? l.hostWaitHeading : l.checkComputerHeading }}
       </h1>
-      @if (stage() === 'waiting') {
+      @if (stage() === 'waiting' && hostWait()) {
+        <p>{{ l.hostWaitBody }}</p>
+        <p class="mr-phone-landing__wait mr-muted" data-host-wait>
+          <span mrSpinner aria-hidden="true"></span>
+          {{ l.roomState.host }} · {{ l.expiresIn }}
+          <b><time mrCountdown [until]="waitUntil()"></time></b>
+        </p>
+      } @else if (stage() === 'waiting') {
         <p>
           <span mrRichText [text]="l.compareWords"></span>
         </p>
@@ -85,7 +92,7 @@
         <p class="mr-phone-landing__wait mr-muted">
           <span mrSpinner aria-hidden="true"></span>
           {{ l.waitingLabel }} · {{ l.expiresIn }}
-          <b><time mrCountdown [until]="deadline()"></time></b>
+          <b><time mrCountdown [until]="waitUntil()"></time></b>
           @if (keyLabelText()) {
             <span> · {{ keyLabelText() }}</span>
           }
@@ -96,10 +103,17 @@
           <li [class]="'mr-phone-landing__room is-' + room.state">
             <span>{{ room.title ?? l.defaultRoomItem }}</span>
             <small class="mr-muted">{{ roomStatusText(room, false) }}</small>
+            @if (room.state === 'joined') {
+              <a mrButton variant="link" size="compact" [routerLink]="['/r', room.id]">
+                {{ l.openRoomShort }}
+              </a>
+            }
           </li>
         }
       </ul>
-      <p class="mr-muted">{{ l.mismatchNote }}</p>
+      @if (!hostWait()) {
+        <p class="mr-muted">{{ l.mismatchNote }}</p>
+      }
       <div class="mr-phone-landing__actions">
         <button mrButton variant="secondary" type="button" (click)="cancel()">
           {{ common().actions.cancel }}

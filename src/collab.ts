@@ -69,7 +69,8 @@ export type Task = {
   finished?: { by: string; at: string; revision: number };
   /** For a task in review: who handed it in, when, and the revision that did, read the same way as `finished`. */
   submitted?: { by: string; at: string; revision: number };
-  createdBy: string;
+  /** Absent when the device holds the task only from a later revision on (a member admitted after it was created). */
+  createdBy?: string;
   updatedBy: string;
   updatedAt: string;
   revision: number;
@@ -407,6 +408,28 @@ export function wakes(room: RoomView, message: Message, agentId: string): boolea
     return namedAddressees(room, message, guardTrace(room).byId).includes(agentId);
   }
   return addresses(message, agentId, room.messages);
+}
+
+/**
+ * Why a message wakes an agent, under exactly `wakes`' rules (empty when it doesn't): it replies to the agent, names it
+ * (`@Name`), or went to every agent (`broadcast`: `@agents`, or the open floor's message that names nobody). A message
+ * can be several. `@agents` counts only where `wakes` lets its sender reach every agent: never an agent's message in a
+ * people-and-agents room, which wakes only the agents it names or replies to. Without names in the view, `@Name` can't
+ * be told from `@agents`, so a mention counts as both.
+ */
+export function wakeReasons(room: RoomView, message: Message, agentId: string): ('reply' | 'mention' | 'broadcast')[] {
+  if (!wakes(room, message, agentId)) return [];
+  if (needsClaim(room, message)) return ['broadcast'];
+  const reasons: ('reply' | 'mention' | 'broadcast')[] = [];
+  if (message.replyTo && resolveMessageById(room.messages, message.replyTo)?.authorId === agentId) reasons.push('reply');
+  const named = room.participants.every(p => typeof p.name === 'string') ? room.participants as Pick<Participant, 'id' | 'name' | 'role'>[] : undefined;
+  if (!named) return message.mentions?.includes(agentId) ? [...reasons, 'mention', 'broadcast'] : reasons;
+  if (mentionedIds(message.text, named, { broadcast: false }).includes(agentId)) reasons.push('mention');
+  const agentPath = (room.floor ?? DEFAULT_FLOOR) === 'people-and-agents' && roleOf(room, message.authorId) !== 'human';
+  // `@agents` by the room's own mention rules: an agent no name can match stands in, and only `@agents` reaches it.
+  const probe = '\u0000agents';
+  if (!agentPath && mentionedIds(message.text, [...named, { id: probe, name: '\u0000', role: 'agent' }]).includes(probe)) reasons.push('broadcast');
+  return reasons;
 }
 
 /**

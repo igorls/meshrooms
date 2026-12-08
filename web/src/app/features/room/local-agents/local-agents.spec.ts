@@ -154,6 +154,11 @@ describe('mr-local-agents', () => {
     await Promise.resolve();
     await fixture.whenStable();
 
+    // The agent's app is named in its badge, after its mark
+    const badge = (fixture.nativeElement as HTMLElement).querySelector('.mr-local-agent__badge');
+    expect(badge?.querySelector('svg[data-agent-mark]')?.getAttribute('data-agent-mark')).toBe('claude');
+    expect(badge?.textContent).toContain('Claude Code');
+
     const stopBtn = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(b =>
       b.textContent?.includes('Stop waking')
     );

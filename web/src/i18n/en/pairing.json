@@ -30,6 +30,7 @@
     "unusableError": "<b>This code can’t be used.</b> {reason}",
     "twoDevicesError": "Two devices answered this code, so nothing was connected. If you only scanned it once, someone else may have a copy. Make a new code.",
     "doneHeading": "Your phone is connected",
+    "doneLinkedHeading": "Your phone is linked",
     "doneSubheading": "It joined as you, not as a new person.",
     "roomsListLabel": "Rooms",
     "defaultRoomTitle": "Room",
@@ -48,6 +49,7 @@
     "phoneShowsFourWords": "My phone shows four words",
     "footNote": "Anyone who sees this code in the next five minutes could try to use it. Don’t share a screenshot.",
     "connectedNotice": "Your phone is connected.",
+    "linkedNotice": "Your phone is linked. It can read and send in a room once the room’s host lists it.",
     "notAskedCode": "Your phone hasn’t asked to join yet. Type the code on it and tap “Connect this phone”, then try again.",
     "notAskedQr": "Your phone hasn’t asked to join yet. Scan the code, tap “Connect this phone” on it, then try again.",
     "tooManyTries": "Too many tries. Wait a few minutes, then try again.",
@@ -65,7 +67,10 @@
       "joined": "Connected",
       "host": "Waiting for the host",
       "missing": "Your phone hasn’t asked here yet",
-      "failed": "Not connected"
+      "failed": "Not connected",
+      "signing": "Linked, waiting for the host’s device",
+      "confirm": "Linked, ask the host to confirm it",
+      "pending": "Linked, not listed yet"
     }
   },
   "landing": {
@@ -81,15 +86,17 @@
     "connectAction": "Connect this phone",
     "expiredHeading": "The code expired",
     "expiredBody": "Codes work once and last five minutes. Nothing was shared. On your computer, choose <b>Connect your phone</b> for a new one, and scan it again.",
-    "doneConnectedHeading": "Phone connected",
+    "doneConnectedHeading": "Phone linked",
     "doneNotConnectedHeading": "Not connected yet",
-    "doneConnectedBody": "You’re in as yourself on this phone.",
+    "doneConnectedBody": "You’re in as yourself on this phone. It can read and send in a room once the room’s host lists it: the room shows when. If it does not change, ask the host to choose “{action}” for you in the members list.",
     "doneNotConnectedBody": "Your computer didn’t finish linking this phone. Nothing was shared. Try again from your computer.",
     "openRoom": "Open {title}",
     "defaultRoom": "your room",
     "backHome": "Back to Meshrooms",
     "connectingHeading": "Connecting…",
     "checkComputerHeading": "Check your computer",
+    "hostWaitHeading": "Waiting for the host",
+    "hostWaitBody": "Your computer linked this phone. This room’s host approves new devices: this page keeps checking until they admit it, or until the request expires.",
     "compareWords": "Your computer should show these four words. If it does, tap <b>They match, connect</b> there.",
     "wordsGroupLabel": "Four words to compare with your computer",
     "waitingLabel": "Waiting for your computer",
@@ -102,20 +109,21 @@
     "roomState": {
       "asking": "Asking…",
       "asked": "Waiting for your computer",
-      "joined": "Connected",
+      "joined": "Linked",
       "host": "Waiting for the host",
       "failed": "Not connected"
     },
     "notLinked": "Not linked from your computer",
     "withdrawnReason": "Your computer withdrew this request.",
     "declinedReason": "The host declined this device.",
-    "expiredReason": "The request expired."
+    "expiredReason": "The request expired.",
+    "requestFailed": "This room did not take the request from this phone. Try again from your computer."
   },
   "codeEntry": {
     "summary": "Connect this phone with a code",
     "lead": "On your computer, choose <b>Connect your phone</b>, then <b>Type a code instead</b>. Type what it shows.",
     "label": "Code from your computer",
-    "placeholder": "XXXXX-XXXXX",
+    "placeholder": "XXXX-XXXX-XXXX-XXXX",
     "continue": "Continue",
     "checking": "Checking…",
     "reachError": "Couldn’t reach Meshrooms. Try again."
@@ -128,6 +136,7 @@
     "startButton": "Use the desktop app",
     "pairedHeading": "Paired. Open Meshrooms on this computer.",
     "pairedBody": "Your rooms are in the app now: open it from its menu to use them there.",
+    "pairedPendingBody": "The app is linked to your rooms. It can read and send in a room once the room’s host lists it: the list below shows where it waits.",
     "expiredNotice": "This pairing expired. Start again when the app is open.",
     "phrasePrompt": "Type this phrase in the Meshrooms app:",
     "phraseWordsLabel": "Four-word pairing phrase",
@@ -145,7 +154,10 @@
       "joined": "Joined",
       "host": "Waiting for the host to admit it",
       "missing": "The app hasn’t asked here yet",
-      "failed": "Not paired"
+      "failed": "Not paired",
+      "signing": "Linked, waiting for the host’s device",
+      "confirm": "Linked, ask the host to confirm it",
+      "pending": "Linked, not listed yet"
     }
   },
   "history": {
@@ -163,9 +175,9 @@
     "title": "Use Meshrooms on this computer",
     "titlePaired": "Meshrooms on this computer",
     "lead": "Meshrooms works best with the desktop app. It keeps you in your rooms with no tab open, tells you when someone needs you, and keeps your agents on this computer connected.",
-    "pairedLead": "This browser is paired with the app. A room you join here reaches it with Add to Meshrooms, in the room’s header.",
-    "needsKey": "This browser was paired before the app could add rooms with one press. Pair it once more to turn that on: pairing also brings in your rooms.",
-    "noAnswer": "Meshrooms didn’t answer. If the app is closed, open it and press Add to Meshrooms again. If it was unpaired or reinstalled, pair it again below.",
+    "pairedLead": "This browser is paired with the app. A room you join here reaches it with Add to desktop app, in the room’s menu.",
+    "needsKey": "This browser needs to pair with the desktop app again before it can add rooms with one press: it was paired by an earlier version of Meshrooms, or the app was removed. Pair it once more to turn that on: pairing also brings in your rooms.",
+    "noAnswer": "Meshrooms didn’t answer. If the app is closed, open it and press Add to desktop app again. If it was unpaired or reinstalled, pair it again below.",
     "installHeading": "Install Meshrooms",
     "installHint": "Already installed? Open it, then pair below.",
     "downloadWindows": "Download for Windows",
@@ -178,5 +190,10 @@
     "noRooms": "Join or create a room first: pairing brings your rooms into the app.",
     "pairAgain": "Pair again",
     "close": "Close"
+  },
+  "listing": {
+    "signing": "Linked. It can read and send once the host’s device lists it, which happens by itself when that device is online.",
+    "confirm": "Linked, not listed yet. Ask the room’s host to choose “{action}” for you in the members list.",
+    "pending": "Linked. It can read and send once the room’s host lists it. If this does not change, ask the host to choose “{action}” for you in the members list."
   }
 }

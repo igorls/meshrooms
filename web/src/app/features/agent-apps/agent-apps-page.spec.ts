@@ -1,4 +1,9 @@
+import { Location } from '@angular/common';
+import { provideLocationMocks } from '@angular/common/testing';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import type { AgentAppListing, CodexDelivery } from '@domain/browser/agent-app-listing';
 import enCommon from '../../../i18n/en/common.json';
@@ -14,6 +19,9 @@ interface LocalFixture {
   readonly agentApps?: AgentAppListing;
 }
 
+@Component({ template: '' })
+class RoomsStub {}
+
 describe('AgentAppsPage', () => {
   async function setup(options: LocalFixture) {
     const configuredCalls: Array<{ harness: HarnessId; enabled: boolean; codexDelivery?: CodexDelivery }> = [];
@@ -24,6 +32,9 @@ describe('AgentAppsPage', () => {
       isLocal: true,
       label: 'Test plane',
       health: async () => ({}),
+      // The page's tab bar reads the rooms' store, which listens to the plane.
+      events: () => () => undefined,
+      setVisibility: () => undefined,
       localAgents: {
         list: async () => ({ agents: [...(options.localAgents ?? [])], approvalsWaiting: 0 }),
         harnesses: async () => [...(options.harnesses ?? [])],
@@ -67,6 +78,12 @@ describe('AgentAppsPage', () => {
           detectLanguage: false,
         }),
         { provide: DATA_PLANE, useValue: fakePlane },
+        provideRouter([
+          { path: 'rooms', component: RoomsStub },
+          { path: 'r/:id', component: RoomsStub },
+          { path: 'agent-apps', component: AgentAppsPage },
+        ]),
+        provideLocationMocks(),
       ],
     });
 
@@ -179,6 +196,12 @@ describe('AgentAppsPage', () => {
     expect(sessionCalls).toEqual([]);
     expect(hostEl.textContent).not.toContain('Ship devices page');
     const claude = hostEl.querySelector('article[aria-labelledby="mr-app-claude"]') as HTMLElement;
+    // Each app shows its brand mark, drawn from path data
+    expect(claude.querySelectorAll('svg.mr-agent-app__mark path').length).toBeGreaterThan(0);
+    const codex = hostEl.querySelector('article[aria-labelledby="mr-app-codex"]') as HTMLElement;
+    const codexFill = codex.querySelector('svg.mr-agent-app__mark path[fill^="url("]')?.getAttribute('fill') ?? '';
+    const gradientId = /^url\(#(.+)\)$/.exec(codexFill)?.[1] ?? '';
+    expect(codex.querySelector(`linearGradient[id="${gradientId}"]`)).toBeTruthy();
     const folds = Array.from(claude.querySelectorAll('details'));
     const sessionsFold = folds.find(d => d.querySelector('summary')?.textContent?.trim() === 'Sessions on this computer');
     expect(sessionsFold).toBeTruthy();
@@ -209,5 +232,47 @@ describe('AgentAppsPage', () => {
     confirmBtn.click();
     await fixture.whenStable();
     expect(resolvedCalls).toEqual([{ id: 'deliv-1', action: 'received' }]);
+  });
+
+  describe('closing', () => {
+    async function openAgentApps(from: string | null) {
+      await setup({});
+      const harness = await RouterTestingHarness.create();
+      if (from) await harness.navigateByUrl(from);
+      await harness.navigateByUrl('/agent-apps', AgentAppsPage);
+      const closeButton = harness.routeNativeElement?.querySelector('.mr-agent-apps__close') as HTMLButtonElement;
+      return { harness, router: TestBed.inject(Router), location: TestBed.inject(Location), closeButton };
+    }
+
+    it('steps back to the room it was opened from', async () => {
+      const { router, location, closeButton } = await openAgentApps('/r/room-1?thread=t-9');
+      expect(closeButton.getAttribute('aria-label')).toBe('Close');
+      // Back in history, not a new entry: the browser's own Back then never returns here
+      const back = vi.spyOn(location, 'back').mockImplementation(() => undefined);
+      const navigate = vi.spyOn(router, 'navigateByUrl');
+      closeButton.click();
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('goes to the rooms list when opened directly', async () => {
+      const { router, location, closeButton } = await openAgentApps(null);
+      const back = vi.spyOn(location, 'back');
+      closeButton.click();
+      await vi.waitFor(() => expect(router.url).toBe('/rooms'));
+      expect(back).not.toHaveBeenCalled();
+    });
+
+    it('closes on Escape, but not while a field has it', async () => {
+      const { harness, location } = await openAgentApps('/rooms');
+      const back = vi.spyOn(location, 'back').mockImplementation(() => undefined);
+      const field = document.createElement('input');
+      harness.routeNativeElement?.appendChild(field);
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(back).not.toHaveBeenCalled();
+      field.remove();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(back).toHaveBeenCalledTimes(1);
+    });
   });
 });

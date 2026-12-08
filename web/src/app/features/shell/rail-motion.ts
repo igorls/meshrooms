@@ -7,7 +7,6 @@ const MOVERS = [
   '.mr-shell__rail-toggle',
   '.mr-room-nav__jump',
   '.mr-room-nav__item',
-  '.mr-room-nav__divider',
   'mr-self-card',
   'mr-self-card mr-avatar',
   '.mr-self-card__actions',

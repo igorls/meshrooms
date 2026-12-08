@@ -20,12 +20,14 @@ import { LoadFailure } from '../../boot/load-failure';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { watchKeyboard } from '../../platform/keyboard-watch';
 import { LayoutState } from '../../platform/layout-state';
 import { PwaService } from '../../platform/pwa.service';
 import { Transitions } from '../../platform/transitions';
 import { VisualViewport } from '../../platform/visual-viewport';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomTones } from '../../state/prefs/room-tones';
+import type { NotifyWatch } from '../../state/notify/notify-watch';
 import {
   OperatorRequestsStore,
   type OperatorRequestView,
@@ -41,7 +43,7 @@ import { BannerStack } from './banner-stack';
 import { MobileRoomsBar } from './mobile-rooms-bar';
 import { RailPresence, type RailAgent } from './rail-presence';
 import { glideRail, measureRail, railTiming } from './rail-motion';
-import { openRoomJumpDialog, type RoomJumpEntry } from './room-jump-dialog';
+import type { RoomJumpEntry } from './room-jump-dialog';
 import { type NavRoomItem, RoomNav, needsAttention } from './room-nav';
 import { SelfCard } from './self-card';
 import { OperatorRequestToast } from '../operator-requests/operator-requests';
@@ -89,12 +91,19 @@ export class RoomsShell {
   private readonly injector = inject(Injector);
   protected readonly rooms = inject(RoomsStore);
   protected readonly operatorRequests = inject(OperatorRequestsStore);
+  /**
+   * What this page tells the person outside it (state/notify). It is started here so it runs on every page of the
+   * shell, and fetched after the shell is drawn: nothing on screen waits for it.
+   */
+  protected readonly notify = signal<NotifyWatch | null>(null);
   protected readonly prefs = inject(PrefsStore);
   protected readonly pwa = inject(PwaService);
   private readonly tones = inject(RoomTones);
 
   protected readonly text = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
+  /** Past this many rooms the phone's header offers the quick switcher: the list no longer fits one screen. */
+  protected readonly jumpFrom = 6;
 
   readonly joined = input<boolean>(false);
   readonly openRoomId = input<string | null>(null);
@@ -123,7 +132,7 @@ export class RoomsShell {
 
   private readonly fullPageRooms =
     (globalThis as { MR_FULL_PAGE_ROOMS?: boolean }).MR_FULL_PAGE_ROOMS === true;
-  private jumpRef: DialogRef<string | undefined> | null = null;
+  private jumpRef: DialogRef<string | undefined> | 'loading' | null = null;
   /** The create-a-room dialog while it is open, or on its way (its form and copy load on the first press). */
   private createRef: DialogRef<string | undefined> | 'loading' | null = null;
   private settingsRef: DialogRef | 'loading' | null = null;
@@ -169,14 +178,13 @@ export class RoomsShell {
     if (!openId) {
       return recent.map(r => ({ id: r.id, title: r.title }));
     }
-    const titleOverride = this.roomTitle();
+    const current = recent.find(room => room.id === openId);
+    const currentTitle = this.roomTitle() || current?.title || this.text().shell.jumpCurrent;
     const mapped = recent.map(r => ({
       id: r.id,
-      title: r.id === openId ? titleOverride || r.title : r.title,
+      title: r.id === openId ? currentTitle : r.title,
     }));
-    return recent.some(r => r.id === openId)
-      ? mapped
-      : [{ id: openId, title: titleOverride }, ...mapped];
+    return current ? mapped : [{ id: openId, title: currentTitle }, ...mapped];
   });
 
   protected readonly mobileSummaryCount = computed<UnreadCount>(() => {
@@ -216,6 +224,19 @@ export class RoomsShell {
     afterNextRender(() => {
       const detach = this.viewport.attach(this.hostEl.nativeElement);
       this.destroyRef.onDestroy(detach);
+      // The shell says when an on-screen keyboard is up: a phone's room gives the keyboard's height back then.
+      this.destroyRef.onDestroy(watchKeyboard(this.hostEl.nativeElement));
+      let gone = false;
+      this.destroyRef.onDestroy(() => {
+        gone = true;
+      });
+      void import('../../state/notify/notify-watch').then(
+        ({ NotifyWatch: watch }) => {
+          if (!gone) this.notify.set(this.injector.get(watch));
+        },
+        // Offline with the code not fetched yet: the page works without notifications until it is reloaded.
+        () => undefined
+      );
     });
   }
 
@@ -271,13 +292,43 @@ export class RoomsShell {
     );
   }
 
+  /**
+   * Jump to a room: a dialog, whose code loads the first time it is opened. Escape, a press elsewhere or the focus
+   * moving on while it loads takes the press back.
+   */
   protected openJump(): void {
     if (this.jumpRef || !this.showNav()) return;
-    const ref = openRoomJumpDialog(this.dialogs, { rooms: this.jumpRooms(), fullPage: this.fullPageRooms });
-    this.jumpRef = ref;
-    void ref.afterClosed().then(() => {
-      if (this.jumpRef === ref) this.jumpRef = null;
-    });
+    this.jumpRef = 'loading';
+    const held = new AbortController();
+    const takeBack = (event: Event): void => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      if (this.jumpRef === 'loading') this.jumpRef = null;
+      held.abort();
+    };
+    for (const type of ['keydown', 'pointerdown', 'focusin']) {
+      this.doc.addEventListener(type, takeBack, { capture: true, signal: held.signal });
+    }
+    void import('./room-jump-dialog').then(
+      ({ openRoomJumpDialog }) => {
+        held.abort();
+        if (this.jumpRef !== 'loading') return;
+        // What could open it may have changed while it loaded.
+        if (!this.showNav() || this.createRef || this.doc.querySelector('dialog[open]')) {
+          this.jumpRef = null;
+          return;
+        }
+        const ref = openRoomJumpDialog(this.dialogs, { rooms: this.jumpRooms(), fullPage: this.fullPageRooms });
+        this.jumpRef = ref;
+        void ref.afterClosed().then(() => {
+          if (this.jumpRef === ref) this.jumpRef = null;
+        });
+      },
+      (err: unknown) => {
+        held.abort();
+        this.jumpRef = null;
+        this.loadFailure.fromChunk(err);
+      }
+    );
   }
 
   /** Create a room, from the rail or the phone's rooms bar: a dialog, which is a bottom sheet on a phone. */
@@ -378,6 +429,11 @@ export class RoomsShell {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
     if (event.key.toLowerCase() !== 'k') return;
     if (this.isApple ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
+    // Pressed again while the switcher's code loads: it opens once, and the browser does not take the shortcut.
+    if (this.jumpRef === 'loading') {
+      event.preventDefault();
+      return;
+    }
     if (!this.showNav() || this.jumpRef || this.doc.querySelector('dialog[open]')) return;
     event.preventDefault();
     this.openJump();

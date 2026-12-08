@@ -65,7 +65,7 @@
         [ariaLabel]="b.filtersToolbar"
         [groupLabel]="b.filtersGroup"
         [compact]="true"
-        [wrap]="true"
+        [wrap]="!phone()"
         (valueChange)="onSegmentedFilterChange($event)"
       />
       @if (topicOptions().length > 0) {
@@ -145,7 +145,7 @@
                     [disabled]="disabled()"
                     [busy]="busy()"
                     [highlighted]="task.id === highlight()"
-                    [working]="working()[task.id] ?? []"
+                    [working]="working()[task.id] ?? noWorking"
                     [repositories]="effectiveRepositories()"
                     [avatarUrls]="avatarUrls()"
                     (taskUpdated)="onTaskUpdated($event)"

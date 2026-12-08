@@ -15,6 +15,7 @@
  */
 
 import { verify } from '../protocol';
+import { deviceHasWorkspace, workspaceOpen } from '../roster-workspace';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -23,7 +24,6 @@ import {
   exportRawPublicKey,
   generateEncKeyPair,
   importEncPublicKey,
-  verifyDelegatedRosterEntry,
   type RosterEntry,
   type SignFn,
   type SignedRoster,
@@ -60,14 +60,23 @@ import {
   toArrayBufferView,
   utf8Bytes,
 } from './envelope';
+import {
+  ALLOWED_REVOCATION_CUTOFF_KEYS,
+  HEX_64,
+  MAX_U32,
+  isPlainObj,
+  isValidKeyEpochHeaderShape,
+  isValidKeyGrantPacketShape,
+  isValidKeyWrapChunkShape,
+  isValidRevocationCutoffValue,
+} from './key-shapes';
 
-const HEX_64 = /^[a-f0-9]{64}$/;
+export { isValidKeyEpochHeaderShape, isValidKeyGrantPacketShape, isValidKeyWrapChunkShape } from './key-shapes';
+
 const HEX_PIN = /^[0-9a-f]{16,64}$/;
 const WRAP_IV_BYTES = 12;
 const GCM_TAG_BYTES = 16;
 const EXPECTED_WRAPPED_KEY_BYTES = WRAP_IV_BYTES + VFS_KEY_BYTES + GCM_TAG_BYTES;
-const MAX_U32 = 0xffff_ffff;
-const MAX_TIME = 8_640_000_000_000_000;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 // ---------------------------------------------------------------------------
@@ -90,6 +99,11 @@ export type VfsRevocationCutoff = {
 export type VfsRevocationCutoffRecord = VfsRevocationCutoff & {
   /** Earliest epoch whose host-signed header established this revocation cutoff. */
   epoch: number;
+  /**
+   * Round 10: not a cutoff but an epoch whose header this device does not hold, below a cutoff it holds for the device:
+   * that header may carry an earlier cutoff for it, so what it would cover waits (new records) or stays (held ones).
+   */
+  unheld?: true;
 };
 
 export type VfsKeyEpochHeaderBody = {
@@ -169,7 +183,37 @@ export type VfsKeyringGrantedDevice = {
 
 export type VfsKeyringSyncState = {
   rotatedRevokedIds: string[];
+  /** Devices a handoff retired (not revoked) that a rotation already left out; kept apart so a later revocation still rotates. */
+  rotatedRetiredIds?: string[];
   grantedDevices: Record<string, VfsKeyringGrantedDevice>;
+  /**
+   * Round 9: the removals (a roster's `removed` entry, by device id and the host's `at`) a key turn already left out. A
+   * device removed, listed again and removed again has a new `at`, so its second removal is due again.
+   */
+  turnedRemovals?: Record<string, number[]>;
+};
+
+/** At most this many removal times are kept per device id (the newest). */
+const MAX_TURNED_REMOVALS_PER_DEVICE = 16;
+/** A removal time as the roster shape check lets it through (any finite `at >= 0`, roster-crypto.ts). */
+const isRemovalAt = (at: unknown): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0;
+
+/** The key-turn marks of a keyring, taken before a turn and put back if its write fails. */
+export type VfsTurnMarks = {
+  revoked: string[];
+  retired: string[];
+  turned: Array<[string, number[]]>;
+  /**
+   * Round 11: the epochs and grants as they were before a turn, so a turn whose write fails leaves nothing behind: no
+   * epoch minted in memory only (its cutoffs, its wraps), no grant recorded for it. Left out, only the marks go back.
+   */
+  epochs?: {
+    current: number;
+    highestRosterVersion: number;
+    pinnedHost?: string;
+    held: Array<[number, number | undefined]>;
+    granted: Array<[string, VfsKeyringGrantedDevice]>;
+  };
 };
 
 export type VfsEpochRecord = {
@@ -239,29 +283,6 @@ function keyGrantSigPayload(body: VfsKeyGrantBody) {
 // Shape & signature validation
 // ---------------------------------------------------------------------------
 
-function isPlainObj(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-const ALLOWED_REVOCATION_CUTOFF_KEYS = new Set([
-  'seq',
-  'lamport',
-  'exactCids',
-  'contiguousCidDigest',
-  'extraCids',
-]);
-
-function isStrictSortedCidList(value: unknown, maxLen: number): value is string[] {
-  if (!Array.isArray(value) || value.length > maxLen) return false;
-  let prev = '';
-  for (const cid of value) {
-    if (typeof cid !== 'string' || !HEX_64.test(cid)) return false;
-    if (prev !== '' && cid <= prev) return false;
-    prev = cid;
-  }
-  return true;
-}
-
 /**
  * Computes the canonical SHA-256 digest committing to the host's held contiguous prefix `1..seq`
  * CIDs for a revoked device when total ops exceed `VFS_REVOCATION_CUTOFF_MAX_CIDS` (128).
@@ -276,6 +297,34 @@ export async function computeRevocationPrefixCidDigest(cids: Iterable<string>): 
   }
   const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return sha256Hex(utf8Bytes(`${VFS_REVOCATION_PREFIX_DIGEST_DOMAIN}${sorted.join('\n')}`));
+}
+
+/**
+ * What a record of a device that has, or had, a removal is (round 10): judged by the held cutoff with the smallest epoch
+ * above the record's (the removal that ended the period whose keys signed it), with the existing predicate. A record no
+ * held cutoff covers was signed with a key the device holds since its last cutoff: accepted while the device is listed;
+ * `pending` while a roster names it removed with a cutoff (`cut`) this device has not received yet; for a removal from
+ * before cutoffs were signed for every removal (no `cut`), as before: refused once revoked (`legacy-refuse`), else
+ * accepted. Whether a removal was a revocation decides nothing else.
+ */
+export type VfsCutoffVerdict = 'accept' | 'refuse' | 'pending' | 'legacy-refuse';
+export function judgeByRevocationCutoffs(
+  cutoffs: readonly VfsRevocationCutoffRecord[],
+  rec: { epoch: number; seq: number; lamport: number; cid: string },
+  signer: { listed?: boolean; cut?: boolean; revoked?: boolean },
+): { verdict: VfsCutoffVerdict; cutoff?: VfsRevocationCutoffRecord } {
+  const cutoff = coveringRevocationCutoff(cutoffs, rec.epoch);
+  if (cutoff?.unheld) return { verdict: 'pending' };
+  if (cutoff) return { verdict: isRecordAllowedByRevocationCutoff(cutoff, rec) ? 'accept' : 'refuse', cutoff };
+  if (signer.listed ?? !signer.revoked) return { verdict: 'accept' };
+  if (signer.cut) return { verdict: 'pending' };
+  return { verdict: signer.revoked ? 'legacy-refuse' : 'accept' };
+}
+/** The held cutoff with the smallest epoch above `epoch`, if any. */
+export function coveringRevocationCutoff(cutoffs: readonly VfsRevocationCutoffRecord[], epoch: number): VfsRevocationCutoffRecord | undefined {
+  let best: VfsRevocationCutoffRecord | undefined;
+  for (const c of cutoffs) if (c.epoch > epoch && (!best || c.epoch < best.epoch)) best = c;
+  return best;
 }
 
 /**
@@ -303,6 +352,9 @@ export function isRecordAllowedByRevocationCutoff(
   ) {
     return false;
   }
+  // An epoch whose header is not held decides nothing: a held record it would cover stays (judgeByRevocationCutoffs
+  // makes a new one wait), until the header arrives and its own cutoff, if any, judges it.
+  if (cutoff.unheld) return rec.epoch < cutoff.epoch;
   if (rec.epoch >= cutoff.epoch || rec.lamport > cutoff.lamport) {
     return false;
   }
@@ -326,38 +378,6 @@ function cloneRevocationCutoff(c: VfsRevocationCutoff): VfsRevocationCutoff {
     ...(c.contiguousCidDigest !== undefined ? { contiguousCidDigest: c.contiguousCidDigest } : {}),
     ...(c.extraCids !== undefined ? { extraCids: [...c.extraCids] } : {}),
   };
-}
-
-function isValidRevocationCutoffValue(value: unknown): value is VfsRevocationCutoff {
-  if (!isPlainObj(value)) return false;
-  for (const k of Object.keys(value)) {
-    if (!ALLOWED_REVOCATION_CUTOFF_KEYS.has(k)) return false;
-  }
-  const seq = value.seq;
-  const lamport = value.lamport;
-  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || seq > VFS_MAX_SEQ) return false;
-  if (typeof lamport !== 'number' || !Number.isSafeInteger(lamport) || lamport < 0 || lamport > VFS_MAX_LAMPORT) return false;
-
-  const hasExact = value.exactCids !== undefined;
-  const hasDigest = value.contiguousCidDigest !== undefined;
-  const hasExtra = value.extraCids !== undefined;
-  if (hasExact && (hasDigest || hasExtra)) return false;
-
-  if (hasExact && !isStrictSortedCidList(value.exactCids, VFS_REVOCATION_CUTOFF_MAX_CIDS)) return false;
-  if (hasDigest && (typeof value.contiguousCidDigest !== 'string' || !HEX_64.test(value.contiguousCidDigest))) return false;
-  if (hasExtra && !isStrictSortedCidList(value.extraCids, VFS_REVOCATION_CUTOFF_MAX_CIDS)) return false;
-  return true;
-}
-
-function isValidRevocationCutoffsMap(value: unknown): value is Record<string, VfsRevocationCutoff> {
-  if (!isPlainObj(value)) return false;
-  const entries = Object.entries(value);
-  if (entries.length > VFS_KEY_EPOCH_MAX_REVOCATION_CUTOFFS) return false;
-  for (const [devId, cutoff] of entries) {
-    if (!HEX_64.test(devId)) return false;
-    if (!isValidRevocationCutoffValue(cutoff)) return false;
-  }
-  return true;
 }
 
 function normalizeCidListForCutoff(cids: readonly string[], fieldName: string): string[] {
@@ -419,69 +439,6 @@ function normalizeRevocationCutoffs(
     out[devId] = normalized;
   }
   return out;
-}
-
-export function isValidKeyEpochHeaderShape(value: unknown): value is VfsKeyEpochHeader {
-  if (!isPlainObj(value) || !isPlainObj(value.body) || typeof value.signature !== 'string' || value.signature.length !== 88) {
-    return false;
-  }
-  const b = value.body;
-  if (b.kind !== 'vfs-key-epoch' || b.v !== VFS_PROTOCOL_VERSION) return false;
-  if (typeof b.roomId !== 'string' || b.roomId.length === 0 || b.roomId.length > 128) return false;
-  if (typeof b.epoch !== 'number' || !Number.isInteger(b.epoch) || b.epoch < 1 || b.epoch > MAX_U32) return false;
-  if (typeof b.prevEpochHash !== 'string') return false;
-  if (b.epoch === 1 && b.prevEpochHash !== '') return false;
-  if (b.epoch > 1 && !HEX_64.test(b.prevEpochHash)) return false;
-  if (typeof b.rosterVersion !== 'number' || !Number.isInteger(b.rosterVersion) || b.rosterVersion < 1) return false;
-  if (typeof b.hostDeviceId !== 'string' || !HEX_64.test(b.hostDeviceId)) return false;
-  if (typeof b.at !== 'number' || !Number.isSafeInteger(b.at) || b.at <= 0 || b.at > MAX_TIME) return false;
-  if (typeof b.epk !== 'string' || b.epk.length !== 88) return false;
-  if (typeof b.keyCommit !== 'string' || !HEX_64.test(b.keyCommit)) return false;
-  if (b.revocationCutoffs !== undefined && !isValidRevocationCutoffsMap(b.revocationCutoffs)) return false;
-  if (b.canvasRevocationCutoffs !== undefined && !isValidRevocationCutoffsMap(b.canvasRevocationCutoffs)) return false;
-  return true;
-}
-
-export function isValidKeyWrapChunkShape(value: unknown): value is VfsKeyWrapChunk {
-  if (!isPlainObj(value) || !isPlainObj(value.body) || typeof value.signature !== 'string' || value.signature.length !== 88) {
-    return false;
-  }
-  const b = value.body;
-  if (b.kind !== 'vfs-key-wrap' || b.v !== VFS_PROTOCOL_VERSION) return false;
-  if (typeof b.roomId !== 'string' || b.roomId.length === 0 || b.roomId.length > 128) return false;
-  if (typeof b.epoch !== 'number' || !Number.isInteger(b.epoch) || b.epoch < 1 || b.epoch > MAX_U32) return false;
-  if (typeof b.headerHash !== 'string' || !HEX_64.test(b.headerHash)) return false;
-  if (typeof b.chunkIndex !== 'number' || !Number.isInteger(b.chunkIndex) || b.chunkIndex < 0) return false;
-  if (typeof b.chunkCount !== 'number' || !Number.isInteger(b.chunkCount) || b.chunkCount < 1 || b.chunkIndex >= b.chunkCount) return false;
-  if (typeof b.senderDeviceId !== 'string' || !HEX_64.test(b.senderDeviceId)) return false;
-  if (!isPlainObj(b.wraps)) return false;
-  const entries = Object.entries(b.wraps);
-  if (entries.length === 0 || entries.length > VFS_KEY_WRAP_MAX_RECIPIENTS_PER_CHUNK) return false;
-  for (const [devId, wrapped] of entries) {
-    if (!HEX_64.test(devId) || typeof wrapped !== 'string' || wrapped.length === 0 || wrapped.length > 256) return false;
-  }
-  return true;
-}
-
-export function isValidKeyGrantPacketShape(value: unknown): value is VfsKeyGrantPacket {
-  if (!isPlainObj(value) || !isPlainObj(value.body) || typeof value.signature !== 'string' || value.signature.length !== 88) {
-    return false;
-  }
-  const b = value.body;
-  if (b.kind !== 'vfs-key-grant' || b.v !== VFS_PROTOCOL_VERSION) return false;
-  if (typeof b.roomId !== 'string' || b.roomId.length === 0 || b.roomId.length > 128) return false;
-  if (typeof b.rosterVersion !== 'number' || !Number.isInteger(b.rosterVersion) || b.rosterVersion < 1) return false;
-  if (typeof b.granterDeviceId !== 'string' || !HEX_64.test(b.granterDeviceId)) return false;
-  if (typeof b.recipientDeviceId !== 'string' || !HEX_64.test(b.recipientDeviceId)) return false;
-  if (typeof b.recipientEncVersion !== 'number' || !Number.isInteger(b.recipientEncVersion) || b.recipientEncVersion < 1) return false;
-  if (typeof b.epk !== 'string' || b.epk.length !== 88) return false;
-  if (typeof b.at !== 'number' || !Number.isSafeInteger(b.at) || b.at <= 0 || b.at > MAX_TIME) return false;
-  if (!Array.isArray(b.entries) || b.entries.length === 0 || b.entries.length > 1024) return false;
-  for (const entry of b.entries) {
-    if (!isPlainObj(entry) || !isValidKeyEpochHeaderShape(entry.header)) return false;
-    if (typeof entry.wrappedKey !== 'string' || entry.wrappedKey.length === 0 || entry.wrappedKey.length > 256) return false;
-  }
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -818,8 +775,11 @@ export class VfsKeyring {
   private pinnedHost?: string;
   private epochs = new Map<number, VfsEpochRecord>();
   private currentEpoch = 0;
+  private nextMissingByPeer = new Map<string, number>();
   private highestRosterVersion = 0;
   private rotatedRevokedIds = new Set<string>();
+  private rotatedRetiredIds = new Set<string>();
+  private turnedRemovals = new Map<string, number[]>();
   private grantedDevices = new Map<string, VfsKeyringGrantedDevice>();
 
   constructor(options: VfsKeyringOptions) {
@@ -852,12 +812,48 @@ export class VfsKeyring {
     return this.currentEpoch;
   }
 
+  /** The highest roster version this keyring has bound an epoch or a grant to. */
+  get highestSeenRosterVersion(): number {
+    return this.highestRosterVersion;
+  }
+
+  /** Raises the highest roster version seen (never lowers it). */
+  noteRosterVersion(version: number): void {
+    if (Number.isInteger(version) && version > this.highestRosterVersion) this.highestRosterVersion = version;
+  }
+
   isInitialized(): boolean {
     return this.currentEpoch >= 1 && this.epochs.has(this.currentEpoch);
   }
 
   listEpochs(): number[] {
     return [...this.epochs.keys()].sort((a, b) => a - b);
+  }
+
+  /**
+   * Round 12: epochs between the lowest held one and the active one that this keyring does not hold (a broadcast it
+   * missed), at most `limit`, ascending. Those below the highest held epoch that signs a cutoff come first: one of
+   * them may carry an earlier cutoff. Pages advance independently for each peer, since some epochs may have no
+   * wrap for this device or may be available from only one peer.
+   */
+  missingEpochs(limit: number, peerId = this.selfDeviceId): number[] {
+    const held = this.listEpochs();
+    if (held.length === 0 || limit <= 0) return [];
+    let topCut = 0;
+    for (const e of held) {
+      const body = this.epochs.get(e)!.header.body;
+      if ((body.revocationCutoffs && Object.keys(body.revocationCutoffs).length > 0)
+        || (body.canvasRevocationCutoffs && Object.keys(body.canvasRevocationCutoffs).length > 0)) topCut = e;
+    }
+    const gaps: number[] = [];
+    for (let e = this.currentEpoch - 1; e > held[0]!; e--) if (!this.epochs.has(e)) gaps.push(e);
+    const ordered = [...gaps.filter(e => e < topCut), ...gaps.filter(e => e >= topCut)];
+    const next = this.nextMissingByPeer.get(peerId);
+    const start = ordered.length <= limit || next === undefined ? 0 : Math.max(0, ordered.indexOf(next));
+    const following = ordered[start + limit];
+    if (following === undefined) this.nextMissingByPeer.delete(peerId);
+    else this.nextMissingByPeer.set(peerId, following);
+    return ordered.slice(start, start + limit).sort((a, b) => a - b);
   }
 
   getRecord(epoch: number): VfsEpochRecord | undefined {
@@ -915,6 +911,35 @@ export class VfsKeyring {
     return undefined;
   }
 
+  /** Every held host-signed document cutoff for `deviceId`, one per epoch that signed one, by epoch (round 10). */
+  revocationCutoffsOf(deviceId: string): VfsRevocationCutoffRecord[] {
+    return this.cutoffsOf(deviceId, 'revocationCutoffs');
+  }
+
+  /** Every held host-signed canvas-family cutoff for `deviceId`, by epoch (round 10). */
+  canvasRevocationCutoffsOf(deviceId: string): VfsRevocationCutoffRecord[] {
+    return this.cutoffsOf(deviceId, 'canvasRevocationCutoffs');
+  }
+
+  private cutoffsOf(deviceId: string, field: 'revocationCutoffs' | 'canvasRevocationCutoffs'): VfsRevocationCutoffRecord[] {
+    if (!HEX_64.test(deviceId)) return [];
+    const out: VfsRevocationCutoffRecord[] = [];
+    const epochs = this.listEpochs();
+    for (const epoch of epochs) {
+      const cutoffs = this.epochs.get(epoch)?.header.body[field];
+      if (cutoffs && Object.prototype.hasOwnProperty.call(cutoffs, deviceId)) out.push({ epoch, ...cloneRevocationCutoff(cutoffs[deviceId]!) });
+    }
+    // Round 10: two hosts may sign a cutoff for the same removal (a handoff between the turn and the next one), and
+    // each judges only the records between the previous held cutoff and its own epoch. An epoch missing below the last
+    // held cutoff may hold an earlier one, so it is marked: the later cutoff never judges what that one would.
+    if (out.length > 0 && epochs.length > 0) {
+      const top = out[out.length - 1]!.epoch;
+      for (let e = epochs[0]! + 1; e < top; e++) if (!this.epochs.has(e)) out.push({ epoch: e, seq: 0, lamport: 0, unheld: true });
+      out.sort((a, b) => a.epoch - b.epoch);
+    }
+    return out;
+  }
+
   /** Returns all cumulative host-signed canvas-family revocation cutoffs across held epochs (R3-B1). */
   getAllCanvasRevocationCutoffs(): Record<string, VfsRevocationCutoffRecord> {
     const out: Record<string, VfsRevocationCutoffRecord> = {};
@@ -945,6 +970,81 @@ export class VfsKeyring {
 
   getRotatedRevokedIds(): string[] {
     return [...this.rotatedRevokedIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /**
+   * Marks devices a handoff retired (not revoked) whose epoch rotation has been processed (persisted across restarts).
+   * Kept apart from revoked ones: a device retired first and revoked later still gets its rotation and signed cutoff.
+   */
+  markRetiredRotated(deviceIds: Iterable<string>): void {
+    for (const id of deviceIds) {
+      if (typeof id === 'string' && HEX_64.test(id)) this.rotatedRetiredIds.add(id);
+    }
+  }
+
+  hasRotatedRetired(deviceId: string): boolean {
+    return this.rotatedRetiredIds.has(deviceId);
+  }
+
+  /**
+   * Records that a key turn left out these removals (a roster's `removed` entries): every removal the roster it was
+   * minted for lists, since a new epoch is wrapped only for the devices that roster lists.
+   */
+  markRemovalsTurned(removed: Iterable<{ id: string; at: number }>): void {
+    for (const r of removed) {
+      if (typeof r?.id !== 'string' || !HEX_64.test(r.id) || !isRemovalAt(r.at)) continue;
+      const ats = this.turnedRemovals.get(r.id) ?? [];
+      if (ats.includes(r.at)) continue;
+      // The mark just made always stays: the cap drops the oldest of the others, also when a clock set back makes this
+      // `at` the smallest (dropping it would leave the removal due on every pass).
+      const kept = ats.sort((a, b) => a - b).slice(-(MAX_TURNED_REMOVALS_PER_DEVICE - 1));
+      this.turnedRemovals.set(r.id, [...kept, r.at].sort((a, b) => a - b));
+    }
+  }
+
+  /**
+   * Whether a key turn this keyring made, or a sync state it imported, left out this removal of `deviceId` (the roster
+   * entry's `at`). A removal at another time (the device was listed again since) is not covered by an earlier one, and a
+   * removal with no time recorded is not covered at all: marks kept from before times were recorded (the id only), and
+   * rotation headers installed from another host, do not say which removal they were for. The cost is one turn more,
+   * once, after an upgrade or a host handoff, since a turn marks every removal its roster lists.
+   */
+  hasTurnedForRemoval(deviceId: string, at: number): boolean {
+    return this.turnedRemovals.get(deviceId)?.includes(at) ?? false;
+  }
+
+  /** The key-turn marks, to put back with `restoreTurnMarks` if the write of a turn fails. */
+  captureTurnMarks(): VfsTurnMarks {
+    return {
+      revoked: [...this.rotatedRevokedIds],
+      retired: [...this.rotatedRetiredIds],
+      turned: [...this.turnedRemovals].map(([id, ats]) => [id, [...ats]]),
+      epochs: {
+        current: this.currentEpoch,
+        highestRosterVersion: this.highestRosterVersion,
+        ...(this.pinnedHost !== undefined ? { pinnedHost: this.pinnedHost } : {}),
+        held: [...this.epochs].map(([e, rec]) => [e, rec.revokedAt]),
+        granted: [...this.grantedDevices].map(([id, g]) => [id, { ...g }]),
+      },
+    };
+  }
+
+  restoreTurnMarks(marks: VfsTurnMarks): void {
+    this.rotatedRevokedIds = new Set(marks.revoked);
+    this.rotatedRetiredIds = new Set(marks.retired);
+    this.turnedRemovals = new Map(marks.turned.map(([id, ats]) => [id, [...ats]]));
+    const before = marks.epochs;
+    if (!before) return;
+    const held = new Map(before.held);
+    for (const [e, rec] of [...this.epochs]) {
+      if (!held.has(e)) { this.epochs.delete(e); continue; }
+      const revokedAt = held.get(e);
+      if (revokedAt === undefined) delete rec.revokedAt; else rec.revokedAt = revokedAt;
+    }
+    this.currentEpoch = before.current;
+    this.highestRosterVersion = before.highestRosterVersion;
+    this.pinnedHost = before.pinnedHost;
+    this.grantedDevices = new Map(before.granted.map(([id, g]) => [id, { ...g }]));
   }
 
   /** Records that `deviceId` (at `encVersion`) was granted room keys up through `epoch`. */
@@ -985,9 +1085,16 @@ export class VfsKeyring {
       const rec = this.grantedDevices.get(devId)!;
       grantedDevices[devId] = { epoch: rec.epoch, encVersion: rec.encVersion };
     }
+    const rotatedRetiredIds = [...this.rotatedRetiredIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const turnedRemovals: Record<string, number[]> = {};
+    for (const devId of [...this.turnedRemovals.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      turnedRemovals[devId] = [...this.turnedRemovals.get(devId)!];
+    }
     return {
       rotatedRevokedIds: this.getRotatedRevokedIds(),
+      ...(rotatedRetiredIds.length ? { rotatedRetiredIds } : {}),
       grantedDevices,
+      ...(Object.keys(turnedRemovals).length ? { turnedRemovals } : {}),
     };
   }
 
@@ -1006,6 +1113,23 @@ export class VfsKeyring {
         }
       }
       this.markRevokedRotated(state.rotatedRevokedIds as string[]);
+    }
+    if (state.rotatedRetiredIds !== undefined) {
+      if (!Array.isArray(state.rotatedRetiredIds) || state.rotatedRetiredIds.some(id => typeof id !== 'string' || !HEX_64.test(id))) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid VfsKeyringSyncState.rotatedRetiredIds.');
+      }
+      this.markRetiredRotated(state.rotatedRetiredIds as string[]);
+    }
+    if (state.turnedRemovals !== undefined) {
+      if (!isPlainObj(state.turnedRemovals)) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid VfsKeyringSyncState.turnedRemovals.');
+      }
+      for (const [devId, ats] of Object.entries(state.turnedRemovals)) {
+        if (!HEX_64.test(devId) || !Array.isArray(ats) || ats.some(at => !isRemovalAt(at))) {
+          throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid VfsKeyringSyncState.turnedRemovals entry.');
+        }
+        this.markRemovalsTurned((ats as number[]).map(at => ({ id: devId, at })));
+      }
     }
     if (state.grantedDevices !== undefined) {
       if (!isPlainObj(state.grantedDevices)) {
@@ -1078,6 +1202,7 @@ export class VfsKeyring {
    */
   async bootstrapEpoch1(
     roster: SignedRoster,
+    opts?: { staged?: boolean },
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     if (roster.body.room !== this.roomId) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
@@ -1098,8 +1223,8 @@ export class VfsKeyring {
     if (!Number.isInteger(roster.body.version) || roster.body.version < Math.max(1, this.highestRosterVersion)) {
       throw new VfsError('VFS_EPOCH_ROLLBACK', 'Cannot bootstrap VFS epoch 1 under a stale or invalid roster version.');
     }
-    const minted = await this.mintEpoch(1, '', roster);
-    this.pinnedHost = this.selfDeviceId;
+    const minted = await this.mintEpoch(1, '', roster, undefined, undefined, undefined, !opts?.staged);
+    if (!opts?.staged) this.pinnedHost = this.selfDeviceId;
     return minted;
   }
 
@@ -1114,12 +1239,19 @@ export class VfsKeyring {
     options?: {
       revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
       canvasRevocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+      /**
+       * Round 12: mint after this record (the active one, or one minted staged just before) and change nothing in this
+       * keyring: the caller publishes the minted records with `commitMinted` once their write has succeeded, so no
+       * reader ever sees an epoch that is not persisted.
+       */
+      stagedAfter?: VfsEpochRecord;
     },
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     if (roster.body.room !== this.roomId) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
     }
-    const prev = this.requireActiveEpoch();
+    const staged = options?.stagedAfter !== undefined;
+    const prev = options?.stagedAfter ?? this.requireActiveEpoch();
     if (roster.body.host !== this.selfDeviceId) {
       throw new VfsError(
         'VFS_EPOCH_UNAUTHORIZED',
@@ -1141,10 +1273,28 @@ export class VfsKeyring {
     const normalizedCutoffs = normalizeRevocationCutoffs(options?.revocationCutoffs);
     const normalizedCanvasCutoffs = normalizeRevocationCutoffs(options?.canvasRevocationCutoffs);
     const at = this.now();
-    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs, normalizedCanvasCutoffs);
-    prev.revokedAt = at;
-    this.pinnedHost = this.selfDeviceId;
+    const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs, normalizedCanvasCutoffs, !staged);
+    if (!staged) {
+      prev.revokedAt = at;
+      this.pinnedHost = this.selfDeviceId;
+    }
     return minted;
+  }
+
+  /**
+   * Round 12: publishes epochs this host minted staged (`rotateEpoch({ stagedAfter })`, `bootstrapEpoch1({ staged })`),
+   * in ascending order, as the unstaged calls would have: each becomes the active epoch and closes the one before it.
+   * Synchronous, so no reader sees a part of it.
+   */
+  commitMinted(records: readonly VfsEpochRecord[]): void {
+    for (const rec of records) {
+      const prev = this.epochs.get(rec.epoch - 1);
+      if (prev) prev.revokedAt = rec.createdAt;
+      this.epochs.set(rec.epoch, rec);
+      if (rec.epoch > this.currentEpoch) this.currentEpoch = rec.epoch;
+      this.highestRosterVersion = Math.max(this.highestRosterVersion, rec.rosterVersion);
+    }
+    if (records.length > 0) this.pinnedHost = this.selfDeviceId;
   }
 
   private async mintEpoch(
@@ -1154,6 +1304,7 @@ export class VfsKeyring {
     at = this.now(),
     revocationCutoffs?: Record<string, VfsRevocationCutoff>,
     canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>,
+    install = true,
   ): Promise<{ header: VfsKeyEpochHeader; wrapChunks: VfsKeyWrapChunk[]; record: VfsEpochRecord }> {
     const roomKey = generateVfsKey();
     const keyCommit = await computeVfsKeyCommit(this.roomId, epoch, roomKey);
@@ -1193,8 +1344,10 @@ export class VfsKeyring {
     const headerHash = await hashEpochHeaderBody(headerBody);
 
     const removed = new Set(roster.body.removed.map(r => r.id));
+    // With history for newcomers off, only devices of members that have the workspace (roster-workspace.ts): a member
+    // shared with later gets every epoch through a key grant.
     const recipients = roster.body.devices
-      .filter(d => d.id !== this.selfDeviceId && !removed.has(d.id))
+      .filter(d => d.id !== this.selfDeviceId && !removed.has(d.id) && deviceHasWorkspace(roster, d.id))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
     const wrapChunks: VfsKeyWrapChunk[] = [];
@@ -1235,9 +1388,11 @@ export class VfsKeyring {
       key: roomKey,
       createdAt: at,
     };
-    this.epochs.set(epoch, record);
-    this.currentEpoch = epoch;
-    this.highestRosterVersion = Math.max(this.highestRosterVersion, roster.body.version);
+    if (install) {
+      this.epochs.set(epoch, record);
+      this.currentEpoch = epoch;
+      this.highestRosterVersion = Math.max(this.highestRosterVersion, roster.body.version);
+    }
     return { header, wrapChunks, record };
   }
 
@@ -1252,11 +1407,18 @@ export class VfsKeyring {
     trustedPriorHosts?: Readonly<Record<string, string>>;
   }): Promise<VfsEpochRecord> {
     const { header, wrapChunks, roster, trustedPriorHosts } = options;
+    // Round 12: an epoch below the active one that this keyring never held (its broadcast was lost) is filled in, as a
+    // grant fills one in: chained to the held epochs on both sides, its key checked against the host's commit, signed
+    // by the host or a trusted prior host, and the active epoch, roster version and host pin left as they are. Only a
+    // filled-in epoch may be a prior host's: a new one is always the current host's.
+    const claimedEpoch = isValidKeyEpochHeaderShape(header) ? header.body.epoch : 0;
+    const backfill = claimedEpoch >= 1 && claimedEpoch < this.currentEpoch && !this.epochs.has(claimedEpoch);
     const { headerHash, signerPublicKey } = await verifyKeyEpochHeader(header, {
       roomId: this.roomId,
       roster,
       pinnedHost: this.pinnedHost,
       trustedPriorHosts,
+      allowPriorHost: backfill && !!trustedPriorHosts,
     });
     const typedHeader = header as VfsKeyEpochHeader;
     const b = typedHeader.body;
@@ -1269,13 +1431,17 @@ export class VfsKeyring {
       }
       throw new VfsError('VFS_EPOCH_ROLLBACK', `Conflicting header received for already-held epoch ${b.epoch}.`);
     }
-    if (b.epoch < this.currentEpoch) {
+    if (b.epoch < this.currentEpoch && !backfill) {
       throw new VfsError(
         'VFS_EPOCH_ROLLBACK',
         `Rejected epoch downgrade ${b.epoch} < current epoch ${this.currentEpoch}.`,
       );
     }
-    if (b.rosterVersion < this.highestRosterVersion) {
+    const next = backfill ? this.epochs.get(b.epoch + 1) : undefined;
+    if (next && (next.header.body.prevEpochHash !== headerHash || b.rosterVersion > next.rosterVersion)) {
+      throw new VfsError('VFS_EPOCH_ROLLBACK', `Backfilled epoch ${b.epoch} does not match held epoch ${b.epoch + 1}.`);
+    }
+    if (!backfill && b.rosterVersion < this.highestRosterVersion) {
       throw new VfsError(
         'VFS_EPOCH_ROLLBACK',
         `Rejected epoch bound to stale rosterVersion ${b.rosterVersion} < ${this.highestRosterVersion}.`,
@@ -1284,6 +1450,9 @@ export class VfsKeyring {
     const prev = this.epochs.get(b.epoch - 1);
     if (b.epoch > 1 && prev && b.prevEpochHash !== prev.headerHash) {
       throw new VfsError('VFS_EPOCH_ROLLBACK', `Epoch ${b.epoch} prevEpochHash does not chain to epoch ${b.epoch - 1}.`);
+    }
+    if (backfill && prev && b.rosterVersion < prev.rosterVersion) {
+      throw new VfsError('VFS_EPOCH_ROLLBACK', `Backfilled epoch ${b.epoch} regressed rosterVersion.`);
     }
 
     // Locate and verify our recipient wrap chunk.
@@ -1331,8 +1500,10 @@ export class VfsKeyring {
       headerHash,
       key: roomKey,
       createdAt: b.at,
+      ...(backfill ? { revokedAt: now } : {}),
     };
     this.epochs.set(b.epoch, record);
+    if (backfill) return record;
     this.currentEpoch = b.epoch;
     this.highestRosterVersion = Math.max(this.highestRosterVersion, b.rosterVersion);
     this.pinnedHost = b.hostDeviceId;
@@ -1378,6 +1549,11 @@ export class VfsKeyring {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'Cannot issue a VFS key grant to self.');
     }
 
+    // With history for newcomers off, only a device the roster lists, of a member that has the workspace, and only from a
+    // device that has it (roster-workspace.ts): a certified device not listed yet waits for the host's roster.
+    if (!workspaceOpen(roster) && (!deviceHasWorkspace(roster, recipient.id, recipient.memberId) || !deviceHasWorkspace(roster, this.selfDeviceId))) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'This member does not have the room’s documents and canvas.', { status: 403 });
+    }
     // Recipient must be in the verified roster OR carry a valid delegated entry cert.
     const inRoster = roster.body.devices.find(d => d.id === recipient.id);
     if (inRoster) {
@@ -1385,6 +1561,8 @@ export class VfsKeyring {
         throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Recipient encryption key does not match verified roster.');
       }
     } else {
+      // Loaded here, on the rare grant to a certified device: roster verification stays out of the first page load.
+      const { verifyDelegatedRosterEntry } = await import('../roster-crypto');
       const delegated = await verifyDelegatedRosterEntry(recipient, roster, this.roomId);
       if (!delegated.ok) {
         throw new VfsError('VFS_EPOCH_UNAUTHORIZED', `Recipient is not authorized for key grant: ${delegated.reason}`);

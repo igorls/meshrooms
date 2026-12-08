@@ -17,25 +17,6 @@ describe('Documents HTML artifact wiring', () => {
   let fixture: ComponentFixture<DocumentsPanel>;
   let el: HTMLElement;
 
-  beforeEach(() => {
-    if (typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   async function settle(): Promise<void> {
     for (let i = 0; i < 4; i++) {
       await fixture.whenStable();
@@ -51,6 +32,7 @@ describe('Documents HTML artifact wiring', () => {
     const fakeRoomStore = {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
+      trust: signal({ unconfirmed: [] as string[] }),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: MALLORY, name: 'Mallory', role: 'human' as const },
@@ -90,8 +72,14 @@ describe('Documents HTML artifact wiring', () => {
     await delay(20);
     await settle();
 
-    // Opens in View -> Preview with Run-on-click gate (NO iframe mounted until Run is clicked).
-    expect(q('[data-viewer-html-mode]')).toBeTruthy();
+    // Opens in Preview (one switch: Preview · Source · Edit) with Run-on-click gate (NO iframe mounted until Run is clicked).
+    const modeLabels = all('[data-documents-modes] button').map(b => b.textContent.trim());
+    expect(modeLabels).toEqual(['Preview', 'Source', 'Edit']);
+    expect(q('[data-viewer-html-mode]')).toBeNull();
+    // The sheet's widen is the only expand: the frame offers none of its own, and no strip before Run.
+    expect(q('[data-documents-widen]')).toBeTruthy();
+    expect(q('[data-artifact-expand]')).toBeNull();
+    expect(q('[data-artifact-badge]')).toBeNull();
     expect(q('[data-artifact-gate]')).toBeTruthy();
     expect(q('[data-artifact-iframe]')).toBeNull();
     expect(q('[data-artifact-scope]')?.textContent).toContain('dashboards/sales/');
@@ -100,7 +88,7 @@ describe('Documents HTML artifact wiring', () => {
     expect(q('[data-artifact-updated-at]')?.textContent).toContain('Last updated');
 
     // Switching to Source lets the user inspect HTML without clicking Run.
-    const sourceBtn = all('[data-viewer-html-mode] button').find(b => b.textContent.trim() === 'Source');
+    const sourceBtn = all('[data-documents-modes] button').find(b => b.textContent.trim() === 'Source');
     expect(sourceBtn).toBeTruthy();
     sourceBtn!.click();
     await settle();
@@ -109,7 +97,7 @@ describe('Documents HTML artifact wiring', () => {
     expect(q('[data-artifact-iframe]')).toBeNull();
 
     // Switch back to Preview and click Run -> mounts strict sandbox="allow-scripts" iframe via /artifact-frame.
-    const previewBtn = all('[data-viewer-html-mode] button').find(b => b.textContent.trim() === 'Preview');
+    const previewBtn = all('[data-documents-modes] button').find(b => b.textContent.trim() === 'Preview');
     previewBtn!.click();
     await settle();
     await delay(20);
@@ -120,6 +108,10 @@ describe('Documents HTML artifact wiring', () => {
     expect(iframe).toBeTruthy();
     expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts');
     expect(iframe!.getAttribute('src')).toBe('/artifact-frame');
+    // Running, the strip carries the sandbox badge and Refresh/Stop, still without an expand of its own.
+    expect(q('[data-artifact-badge]')).toBeTruthy();
+    expect(q('[data-artifact-stop]')).toBeTruthy();
+    expect(q('[data-artifact-expand]')).toBeNull();
 
     // S1a: View (running) -> Edit -> edit -> Save -> View preserves approval via signed op-DAG self-verification!
     const editModeBtn = all('[data-documents-modes] button').find(b => b.textContent.trim() === 'Edit');
@@ -135,7 +127,7 @@ describe('Documents HTML artifact wiring', () => {
     await settle();
     await delay(20);
     await settle();
-    const viewModeBtn = all('[data-documents-modes] button').find(b => b.textContent.trim() === 'View');
+    const viewModeBtn = all('[data-documents-modes] button').find(b => b.textContent.trim() === 'Preview');
     viewModeBtn!.click();
     await settle();
     await delay(30);
@@ -171,6 +163,7 @@ describe('Documents HTML artifact wiring', () => {
     const fakeRoomStore = {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
+      trust: signal({ unconfirmed: [] as string[] }),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: SPOOFER, name: 'you', role: 'human' as const },
@@ -222,7 +215,7 @@ describe('Documents HTML artifact wiring', () => {
     textarea.value = '<h1>My draft</h1>';
     textarea.dispatchEvent(new Event('input'));
     await settle();
-    all('[data-documents-modes] button').find(b => b.textContent.trim() === 'View')!.click();
+    all('[data-documents-modes] button').find(b => b.textContent.trim() === 'Preview')!.click();
     await settle();
     q('[data-artifact-run]')!.click();
     await settle();
@@ -263,6 +256,7 @@ describe('Documents HTML artifact wiring', () => {
     const fakeRoomStore = {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
+      trust: signal({ unconfirmed: [] as string[] }),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: ARMENIAN_SPOOF, name: 'B\u0585b', role: 'human' as const },

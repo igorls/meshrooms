@@ -11,8 +11,15 @@
   min-block-size: 0;
 }
 
+/* The way back above the document's name; on a phone the two share one row (below). */
 .mr-document-editor__top {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.mr-document-editor__back {
+  align-self: flex-start;
   margin-inline-start: calc(var(--space-3) * -1);
 }
 
@@ -316,6 +323,72 @@
     opacity: 0;
     transform: translateY(var(--space-6)) scale(0.985);
   }
+}
+
+/* Phone: the panel is the whole screen, so the room's views row above already says where this is. The way back is a
+   chevron at the start of the name's row, its words kept for screen readers, and the text gets the height that freed. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-document-editor {
+    gap: var(--space-4);
+  }
+
+  .mr-document-editor__top {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .mr-document-editor__back {
+    flex: none;
+    align-self: center;
+    justify-content: center;
+    min-inline-size: var(--target-min);
+    min-block-size: var(--target-min);
+    padding-inline: 0;
+    /* The chevron lines up with the panel's text edge; the target reaches past it. */
+    margin-inline-start: calc((var(--target-min) - 16px) / -2);
+  }
+
+  .mr-document-editor__back-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .mr-document-editor__head {
+    flex: 1 1 auto;
+    gap: var(--space-4);
+  }
+
+  .mr-document-editor__folder {
+    line-height: 1.2;
+  }
+
+  .mr-document-editor__name {
+    line-height: 1.25;
+  }
+}
+
+/* In a phone room a draft keeps Save in reach: the bar rides the bottom of the screen, edge to edge like the sheet above
+   it, while the text scrolls. */
+:host-context(.mr-room-workspace.is-phone) .mr-document-editor__bar.is-pending {
+  position: sticky;
+  /* Past the panel's bottom padding (side-panel.css), so no text shows through beneath it; clear of the home bar. */
+  inset-block-end: calc(max(var(--space-8), env(safe-area-inset-bottom, 0px)) * -1);
+  z-index: 2;
+  margin-inline: calc(var(--space-6) * -1);
+  padding-block: var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  padding-inline: var(--space-6);
+  border-block-start: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+}
+
+/* Delete waits on the draft anyway, so on a phone it steps out of the bar and the state and Save share one row. */
+:host-context(.mr-room-workspace.is-phone) .mr-document-editor__bar.is-pending .mr-document-editor__delete {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

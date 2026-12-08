@@ -7,7 +7,12 @@
 
 <div class="mr-local-agent__head">
   <strong class="mr-local-agent__name">{{ current.name }}</strong>
-  <span class="mr-pill mr-local-agent__badge">{{ badgeLabel() }}</span>
+  <span class="mr-pill mr-local-agent__badge">
+    @if (mark(); as brand) {
+      <svg mrAgentMark class="mr-local-agent__mark" [mark]="brand" [size]="12" />
+    }
+    {{ badgeLabel() }}
+  </span>
 </div>
 
 <div class="mr-local-agent__status">

@@ -14,6 +14,7 @@ import { deviceFingerprint } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Clock } from '../../platform/clock';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { confirmDeviceLabel } from '../../state/room/device-listing';
 import { Button } from '../../ui/button/button';
 import { Countdown } from '../../ui/countdown/countdown';
 import { Notice } from '../../ui/notice/notice';
@@ -24,6 +25,11 @@ import { PhoneCopy } from './phone-copy';
 import type { PhoneLandingRoom, PhoneLandingStage } from './phone.model';
 
 const POLL_INTERVAL_MS = 2_500;
+/**
+ * How long a request this phone made waits for a room's host at most, from when this phone asked: the room service lets
+ * a join request wait ten minutes. The `expiresAt` a status reports is the service's word, so it only ever shortens this.
+ */
+export const REQUEST_WAIT_MS = 10 * 60_000;
 
 @Component({
   selector: 'mr-phone-landing',
@@ -42,6 +48,12 @@ export class PhoneLanding {
 
   protected readonly t = this.phoneCopy.text;
   protected readonly common = this.phoneCopy.common;
+  private readonly confirmLabel = confirmDeviceLabel();
+  /**
+   * Linked, never "connected": this page follows no room's roster, so it cannot tell when the host lists the phone. It
+   * says what that takes, naming the host's action as the members list does; the room itself shows when it is listed.
+   */
+  protected readonly connectedBody = computed(() => this.phoneCopy.format(this.t().landing.doneConnectedBody, { action: this.confirmLabel() }));
 
   readonly link = input.required<PhoneLink | 'invalid'>();
   readonly viaCode = input<boolean>(false);
@@ -54,6 +66,8 @@ export class PhoneLanding {
   protected readonly deviceKey = signal('');
   protected readonly problem = signal<string | null>(null);
   protected readonly deadline = signal<number>(Date.now() + PHONE_TTL_MS);
+  /** When this phone asked the rooms (Connect): the start of its requests' own lifetime. */
+  private readonly askedAt = signal<number>(Date.now());
 
   private secret: Uint8Array | undefined;
   private changedAt = Date.now();
@@ -70,6 +84,23 @@ export class PhoneLanding {
   protected readonly firstJoinedRoom = computed(() =>
     this.rooms().find(r => r.state === 'joined')
   );
+  /**
+   * The computer's part is done and a room's host still has to admit this phone: the page says so and keeps checking,
+   * until the request expires.
+   */
+  protected readonly hostWait = computed(() => {
+    const states = this.rooms().map(r => r.state);
+    return states.includes('host') && !states.includes('asked') && !states.includes('asking');
+  });
+  /**
+   * How long this page keeps checking: the code's own lifetime for the computer to link, and, for a request it linked
+   * that waits for the room's host, that request's own lifetime (the room service lets it wait longer than the code).
+   */
+  protected readonly waitUntil = computed(() => {
+    const deadline = this.deadline(), cap = this.askedAt() + REQUEST_WAIT_MS;
+    const host = this.rooms().filter(r => r.state === 'host');
+    return host.reduce((until, r) => Math.max(until, Math.min(r.expiresAt ?? deadline, cap)), deadline);
+  });
 
   protected readonly consentRoomsText = computed(() => {
     const link = this.validLink();
@@ -100,7 +131,7 @@ export class PhoneLanding {
     effect(() => {
       const value = this.link();
       untracked(() => {
-        this.dropSecret();
+        this.stop();
         this.stopped = false;
         this.stage.set('consent');
         this.phrase.set('');
@@ -125,13 +156,16 @@ export class PhoneLanding {
     effect(() => {
       if (this.stage() !== 'waiting') return;
       const now = this.clock.second();
-      if (now >= this.deadline()) {
+      // The code is spent: nothing more needs its secret, though a request waiting for a host is still checked.
+      if (now >= this.deadline()) untracked(() => { this.dropSecret(); });
+      if (now >= this.waitUntil()) {
         untracked(() => {
-          this.dropSecret();
-          const current = this.rooms();
-          this.stage.set(
-            current.some(r => r.state === 'joined' || r.state === 'host') ? 'done' : 'expired'
-          );
+          this.stopped = true;
+          // A request still waiting for its host now has expired with it.
+          const expired = this.t().landing.expiredReason;
+          const reached = this.rooms().some(r => r.state === 'joined' || r.state === 'host');
+          this.rooms.update(list => list.map(r => (r.state === 'host' ? { ...r, state: 'failed' as const, problem: expired } : r)));
+          this.stage.set(reached ? 'done' : 'expired');
         });
         return;
       }
@@ -142,7 +176,7 @@ export class PhoneLanding {
     });
 
     this.destroyRef.onDestroy(() => {
-      this.dropSecret();
+      this.stop();
     });
   }
 
@@ -165,6 +199,7 @@ export class PhoneLanding {
     this.stage.set('asking');
     this.problem.set(null);
     this.changedAt = Date.now();
+    this.askedAt.set(Date.now());
 
     try {
       const control = this.plane.control;
@@ -175,24 +210,38 @@ export class PhoneLanding {
       this.deviceKey.set(deviceFingerprint(me.id));
       this.phrase.set(await pairingSas(held, me.publicKey));
 
+      // A room that has this phone already (a host admitted it before this page loaded again): nothing more to ask there.
+      const already = new Set<string>();
+      for (const roomId of link.rooms) {
+        const status = await this.status(roomId).catch(() => undefined);
+        if (status?.memberId) {
+          already.add(roomId);
+          // Open is offered once the room is kept here; if keeping it failed, the room is checked again (and kept then).
+          this.updateRoom(roomId, { state: await this.listed(roomId, status) ? 'joined' : 'host' });
+        }
+      }
+      if (this.stopped) return;
+
       const ua = this.doc.defaultView?.navigator.userAgent ?? '';
       const touch = this.doc.defaultView?.navigator.maxTouchPoints ?? 0;
 
       await askPhoneRooms({
-        rooms: link.rooms,
+        rooms: link.rooms.filter(id => !already.has(id)),
         secret: held,
         trustedDevice: link.device,
         publicKey: me.publicKey,
         label: deviceLabel(ua, touch),
         request: (roomId, payload) => this.plane.command(roomId, 'request', payload),
-        report: (roomId, state, why) => {
+        // A failed request is said in this page's language: by its error code where there is a string for it, and
+        // otherwise in general words, never the English the error carries.
+        report: (roomId, state, _why, code) => {
           if (!this.stopped) {
-            this.updateRoom(roomId, { state, ...(why ? { problem: why } : {}) });
+            this.updateRoom(roomId, { state, ...(state === 'failed' ? { problem: this.errorCopy.forCode(code, this.t().landing.requestFailed) } : {}) });
           }
         },
       });
 
-      if (this.stopped) return;
+      if (this.halted()) return;
       this.changedAt = Date.now();
       this.lastPollAt = Date.now();
       this.stage.set('waiting');
@@ -217,7 +266,7 @@ export class PhoneLanding {
     const asked = this.rooms()
       .filter(r => r.state === 'asked' || r.state === 'host')
       .map(r => r.id);
-    this.dropSecret();
+    this.stop();
     this.leave.emit();
     for (const roomId of asked) {
       try {
@@ -239,18 +288,21 @@ export class PhoneLanding {
     for (const room of pending) {
       if (this.stopped) return;
       try {
-        const status = (await this.plane.command(room.id, 'status', {
-          session: crypto.randomUUID(),
-        })) as { memberId?: string; request?: { state: string; linkedMemberId?: string } };
+        const status = await this.status(room.id);
+        if (this.halted()) return;
         const next = phoneRoomFrom(status, room.state);
+        // Admitted: Open is offered only once the room is kept here, so a reload from then on still offers it. If keeping
+        // it failed, the room stays as it was, and the next check tries again.
+        if (next.state === 'joined' && !await this.listed(room.id, status)) continue;
+        if (this.halted()) return;
         const translatedProblem = this.translatePhoneProblem(next.problem, l);
-        if (next.state !== room.state || translatedProblem) {
-          this.changedAt = Date.now();
-          this.updateRoom(room.id, {
-            state: next.state,
-            ...(translatedProblem ? { problem: translatedProblem } : {}),
-          });
-        }
+        const expiresAt = typeof status.request?.expiresAt === 'number' ? status.request.expiresAt : undefined;
+        if (next.state !== room.state || translatedProblem) this.changedAt = Date.now();
+        this.updateRoom(room.id, {
+          state: next.state,
+          ...(translatedProblem ? { problem: translatedProblem } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        });
       } catch {
         // Next poll retries cleanly.
       }
@@ -262,9 +314,30 @@ export class PhoneLanding {
         Date.now() - this.changedAt
       )
     ) {
-      this.dropSecret();
+      this.stop();
       this.stage.set('done');
     }
+  }
+
+  private async status(roomId: string): Promise<{ memberId?: string; title?: unknown; request?: { state: string; linkedMemberId?: string; expiresAt?: unknown } }> {
+    return this.plane.command(roomId, 'status', { session: crypto.randomUUID() });
+  }
+
+  /**
+   * A room that admitted this phone joins the rooms this device lists, as a room it opened would, so a reload before
+   * Open still offers it (in Recents). Only the room is kept, when the status just had names this device a member:
+   * never the code's secret or the bind key. A request still waiting, declined or expired lists nothing. Whether the
+   * stored list holds the room now; false when keeping it failed. A plane with no such list (the desktop page) has
+   * nothing to keep.
+   */
+  private async listed(roomId: string, status: { memberId?: string; title?: unknown }): Promise<boolean> {
+    if (!this.plane.rememberJoined) return true;
+    return this.plane.rememberJoined(roomId, status).catch(() => false);
+  }
+
+  /** Whether checking stopped; a call, so a check after an await is not taken as one made before it. */
+  private halted(): boolean {
+    return this.stopped;
   }
 
   private translatePhoneProblem(
@@ -284,9 +357,15 @@ export class PhoneLanding {
     );
   }
 
+  /** The code's secret, zeroed once nothing needs it (the words are made from it at Connect). */
   private dropSecret(): void {
-    this.stopped = true;
     this.secret?.fill(0);
     this.secret = undefined;
+  }
+
+  /** Stops checking, and drops the secret. */
+  private stop(): void {
+    this.stopped = true;
+    this.dropSecret();
   }
 }

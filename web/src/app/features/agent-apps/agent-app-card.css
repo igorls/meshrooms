@@ -53,6 +53,31 @@
   color: var(--color-text-muted);
 }
 
+/* A brand mark sits on a plain tile in its own colours; the accent wash is for the text glyph. */
+.mr-agent-app__glyph.has-mark {
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.mr-agent-app__mark {
+  inline-size: 24px;
+  block-size: 24px;
+  transition:
+    filter var(--dur-overlay) var(--ease-out),
+    opacity var(--dur-overlay) var(--ease-out);
+}
+
+/* Turned off, the mark loses its colour with the rest of the card. */
+.mr-agent-app.is-off .mr-agent-app__glyph.has-mark {
+  background: var(--color-surface-soft);
+}
+
+.mr-agent-app.is-off .mr-agent-app__mark {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
 .mr-agent-app__identity {
   display: grid;
   gap: 2px;
@@ -100,6 +125,23 @@
   border-radius: 0;
   background: transparent;
   font-size: var(--text-label);
+  interpolate-size: allow-keywords;
+}
+
+/* The fold grows to its content as it opens and shrinks back as it closes. */
+.mr-agent-app__fold::details-content {
+  block-size: 0;
+  overflow: clip;
+  opacity: 0;
+  transition:
+    block-size var(--dur-layout) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out),
+    content-visibility var(--dur-layout) allow-discrete;
+}
+
+.mr-agent-app__fold[open]::details-content {
+  block-size: auto;
+  opacity: 1;
 }
 
 .mr-agent-app .mr-agent-app__fold > summary {
@@ -132,7 +174,6 @@
   display: grid;
   gap: var(--space-4);
   padding-block-end: var(--space-6);
-  animation: mr-agent-app-open var(--dur-base) var(--ease-out) backwards;
 }
 
 .mr-agent-app__facts {
@@ -193,25 +234,15 @@
   white-space: nowrap;
 }
 
-@keyframes mr-agent-app-open {
-  from {
-    opacity: 0;
-    transform: translateY(calc(var(--shift-1) * -1));
-  }
-}
-
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-agent-app {
     padding-inline: var(--space-6);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mr-agent-app__fold-body {
-    animation: none;
-  }
-
+  .mr-agent-app__fold::details-content,
   .mr-agent-app__fold-mark {
-    transition: none;
+    transition-duration: 0s;
   }
 }

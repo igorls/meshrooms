@@ -85,9 +85,12 @@ import {
 } from './fuguemax';
 import {
   VfsKeyring,
+  type VfsTurnMarks,
   computeRevocationPrefixCidDigest,
+  coveringRevocationCutoff,
   isRecordAllowedByRevocationCutoff,
   isValidKeyEpochHeaderShape,
+  judgeByRevocationCutoffs,
   isValidKeyGrantPacketShape,
   isValidKeyWrapChunkShape,
   openEpochRecordFromStorage,
@@ -126,6 +129,7 @@ import {
 import {
   VFS_HAVE_MAX_CONFLICT_IDS,
   VFS_HAVE_MAX_HEADS,
+  VFS_HAVE_MAX_MISSING_EPOCHS,
   VFS_OPS_MAX_BYTES,
   VFS_OPS_MAX_RECORDS,
   VFS_RECORD_MAX_ENV_B64_CHARS,
@@ -261,6 +265,16 @@ export type VfsSignerInfo = {
   role: VfsActorRole;
   /** When `true`, the device has been revoked and its records must be rejected. */
   revoked?: boolean;
+  /**
+   * Round 10: whether the verified roster lists the device now (omitted: `!revoked`). A record no held cutoff covers is
+   * accepted only from a listed device.
+   */
+  listed?: boolean;
+  /**
+   * Round 10: the roster's removal of this device carries `cut` (the host signs a cutoff for it in its key turn). A
+   * record of a device removed this way that no held cutoff covers is pending: not taken, not refused for good.
+   */
+  cut?: boolean;
 };
 
 export type VfsSignerLookup = (
@@ -504,6 +518,7 @@ export type VfsRoomEngineOptions = {
   store: VfsRoomStore;
   selfMemberId: string;
   selfDeviceId: string;
+  selfSignPublicKey?: string;
   selfRole?: VfsActorRole;
   /** Device ECDH private key (used to unwrap epoch keys & derive `deviceSealKey` if omitted). */
   selfEncPrivateKey?: CryptoKey;
@@ -965,13 +980,18 @@ export function buildUnifiedDiff(
 // VfsRoomEngine
 // ---------------------------------------------------------------------------
 
-export type VfsEpochState = 'ready' | 'waiting-for-host' | 'waiting-for-key-grant';
+/**
+ * `waiting-for-roster`: this device holds the room's host-signed roster, which neither lists it nor has a certificate
+ * for it, so no member serves it documents or keys until the host's device (or a device that may vouch for it) is online.
+ */
+export type VfsEpochState = 'ready' | 'waiting-for-host' | 'waiting-for-key-grant' | 'waiting-for-roster';
 
 export class VfsRoomEngine {
   readonly roomId: string;
   readonly store: VfsRoomStore;
   readonly selfMemberId: string;
   readonly selfDeviceId: string;
+  readonly selfSignPublicKey?: string;
   readonly selfRole: VfsActorRole;
   readonly isHost: boolean;
   readonly keyring: VfsKeyring;
@@ -1034,6 +1054,7 @@ export class VfsRoomEngine {
   private pendingKeyHeaders = new Map<string, VfsKeyEpochHeader>();
   private pendingWrapChunks = new Map<string, VfsKeyWrapChunk[]>();
   private highestObservedEpochValue = 0;
+  private awaitingRoster = false;
 
   /** Highest epoch observed from verified epoch headers or authorized peers (`>= keyring.activeEpoch`). */
   get highestObservedEpoch(): number {
@@ -1045,10 +1066,22 @@ export class VfsRoomEngine {
    * - `'ready'`: `keyring.activeEpoch >= 1`
    * - `'waiting-for-key-grant'`: `activeEpoch === 0`, but an authorized peer/header advertised `epoch >= 1`
    * - `'waiting-for-host'`: `activeEpoch === 0` and no room epoch has been observed yet
+   * - `'waiting-for-roster'`: `activeEpoch === 0` and the room's verified roster does not include this device yet
    */
   get epochState(): VfsEpochState {
     if (this.keyring.activeEpoch >= 1) return 'ready';
+    if (this.awaitingRoster) return 'waiting-for-roster';
     return this.highestObservedEpochValue >= 1 ? 'waiting-for-key-grant' : 'waiting-for-host';
+  }
+
+  /** Whether the room's verified roster leaves this device out (no member serves it until it is listed or certified). */
+  noteRosterStanding(awaiting: boolean): void {
+    if (this.awaitingRoster === awaiting) return;
+    this.awaitingRoster = awaiting;
+    // Documents and the Canvas show the waiting state from this: tell them it changed.
+    if (this.keyring.activeEpoch === 0) {
+      this.emitChange({ kind: 'epoch-updated', epoch: 0, authorDeviceId: this.selfDeviceId, at: this.nowFn(), source: 'self' });
+    }
   }
 
   /** Records an authorized observation of an existing room epoch (e.g. verified header, peer `vfs-have`, or `VFS_EPOCH_UNKNOWN`). */
@@ -1067,13 +1100,14 @@ export class VfsRoomEngine {
 
   /** Optional canvas-family revocation cutoff hooks registered by `CanvasRoomEngine` (R3-B1). */
   private canvasCutoffProvider?: (revokedDeviceIds: readonly string[]) => Promise<Record<string, VfsRevocationCutoff>>;
-  private canvasCutoffReconciler?: (cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>) => Promise<void>;
+  private canvasCutoffReconciler?: (deviceIds: readonly string[]) => Promise<void>;
 
   private constructor(params: {
     roomId: string;
     store: VfsRoomStore;
     selfMemberId: string;
     selfDeviceId: string;
+    selfSignPublicKey?: string;
     selfRole: VfsActorRole;
     isHost: boolean;
     keyring: VfsKeyring;
@@ -1089,6 +1123,7 @@ export class VfsRoomEngine {
     this.store = params.store;
     this.selfMemberId = params.selfMemberId;
     this.selfDeviceId = params.selfDeviceId;
+    this.selfSignPublicKey = params.selfSignPublicKey;
     this.selfRole = params.selfRole;
     this.isHost = params.isHost;
     this.keyring = params.keyring;
@@ -1199,6 +1234,7 @@ export class VfsRoomEngine {
       store: options.store,
       selfMemberId: options.selfMemberId,
       selfDeviceId: options.selfDeviceId,
+      selfSignPublicKey: options.selfSignPublicKey,
       selfRole: options.selfRole ?? 'human',
       isHost: options.isHost ?? false,
       keyring,
@@ -1458,10 +1494,11 @@ export class VfsRoomEngine {
       this.recomputeDocUpdatedMeta(docRec);
     }
 
-    // Defense-in-depth R2-B3 reconciliation on reopen against all persisted host-signed cutoffs.
-    const allCutoffs = this.keyring.getAllRevocationCutoffs();
-    if (Object.keys(allCutoffs).length > 0) {
-      await this.reconcileRevocationCutoffs(allCutoffs);
+    // Defense-in-depth R2-B3 reconciliation on reopen against all persisted host-signed cutoffs (round 10: each held
+    // record by the cutoff that covers its epoch, so a device listed again keeps what it wrote since).
+    const cutoffDeviceIds = Object.keys(this.keyring.getAllRevocationCutoffs());
+    if (cutoffDeviceIds.length > 0) {
+      await this.reconcileRevocationCutoffs(cutoffDeviceIds);
     }
   }
 
@@ -2069,25 +2106,26 @@ export class VfsRoomEngine {
   /**
    * Reconciles already-held records and buffered orphans against host-signed `revocationCutoffs`
    * so existing replicas that received uncertified extra ops converge identically with newcomers (R2-B3).
+   * Round 10: every record of `deviceIds` is judged by the held cutoff with the smallest epoch above its own (the removal
+   * that ended the period it was signed in); a record no held cutoff covers is left as it is.
    */
-  private async reconcileRevocationCutoffs(
-    cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>,
-  ): Promise<void> {
-    const entries = Object.entries(cutoffs);
-    if (entries.length === 0) return;
-
+  private async reconcileRevocationCutoffs(deviceIds: Iterable<string>): Promise<void> {
     const affectedNodeIds = new Set<string>();
     const affectedDevices = new Set<string>();
     const purgedDocOpHashesByNode = new Map<string, Set<string>>();
 
-    for (const [devId, cutoff] of entries) {
-      // Purge disallowed buffered orphans for this revoked device.
+    for (const devId of new Set(deviceIds)) {
+      const held = this.keyring.revocationCutoffsOf(devId);
+      if (held.length === 0) continue;
+      // Purge disallowed buffered orphans for this device.
       const orphanCidsToDrop: string[] = [];
       for (const bucket of this.pendingOrphanByNode.values()) {
         for (const entry of bucket.values()) {
           if (entry.record.deviceId !== devId) continue;
+          const cutoff = coveringRevocationCutoff(held, entry.record.epoch);
           if (
-            !isRecordAllowedByRevocationCutoff(cutoff, {
+            cutoff
+            && !isRecordAllowedByRevocationCutoff(cutoff, {
               epoch: entry.record.epoch,
               seq: entry.record.seq,
               lamport: 0,
@@ -2105,7 +2143,8 @@ export class VfsRoomEngine {
       // Purge any already-persisted records from `devId` rejected by the host-signed cutoff.
       const heldForDev = [...this.recordsByCid.values()].filter(r => r.deviceId === devId);
       for (const rec of heldForDev) {
-        const allowed = isRecordAllowedByRevocationCutoff(cutoff, {
+        const cutoff = coveringRevocationCutoff(held, rec.epoch);
+        const allowed = !cutoff || isRecordAllowedByRevocationCutoff(cutoff, {
           epoch: rec.epoch,
           seq: rec.seq,
           lamport: rec.lamport ?? 0,
@@ -2776,6 +2815,12 @@ export class VfsRoomEngine {
           }
         }
         extraRecs.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.cid < b.cid ? -1 : a.cid > b.cid ? 1 : 0));
+        if (extraRecs.length > VFS_REVOCATION_CUTOFF_MAX_CIDS) {
+          // Round 10 (E5): past a seq gap the cutoff names at most 128 records; the rest are refused on every holder.
+          console.warn(
+            `Meshrooms VFS: cutoff for ${devId.slice(0, 8)} names ${VFS_REVOCATION_CUTOFF_MAX_CIDS} of ${extraRecs.length} records past seq ${contiguousSeq}; the rest are refused.`,
+          );
+        }
         const extraCids = extraRecs
           .slice(0, VFS_REVOCATION_CUTOFF_MAX_CIDS)
           .map(r => r.cid)
@@ -2901,18 +2946,36 @@ export class VfsRoomEngine {
     packets: Array<VfsKeyEpochPacket | VfsKeyWrapPacket>;
   }> {
     return this.serializeWrite(async () => {
-      const minted = await this.keyring.bootstrapEpoch1(roster);
+      // Round 12: minted staged and published only once written, as a key turn is (rotateEpoch).
+      const minted = await this.keyring.bootstrapEpoch1(roster, { staged: true });
       const sealed = await sealEpochRecordForStorage(this.roomId, minted.record, this.deviceSealKey);
-      this.epochBundles.set(minted.record.epoch, { header: minted.header, wrapChunks: minted.wrapChunks });
-      const preRevoked = roster.body.removed.filter(r => r.revoked).map(r => r.id);
-      if (preRevoked.length > 0) this.keyring.markRevokedRotated(preRevoked);
-      for (const dev of roster.body.devices) {
-        this.keyring.markDeviceGranted(dev.id, minted.record.epoch, dev.encVersion);
+      const marksBefore = this.keyring.captureTurnMarks();
+      const publish = () => {
+        this.keyring.commitMinted([minted.record]);
+        this.epochBundles.set(minted.record.epoch, { header: minted.header, wrapChunks: minted.wrapChunks });
+      };
+      let marksAfter: VfsTurnMarks;
+      let keyringSnapshot: PersistedKeyringMeta;
+      let metaSnapshot: PersistedEngineMeta;
+      publish();
+      try {
+        const preRevoked = roster.body.removed.filter(r => r.revoked).map(r => r.id);
+        if (preRevoked.length > 0) this.keyring.markRevokedRotated(preRevoked);
+        this.keyring.markRemovalsTurned(roster.body.removed);
+        for (const dev of roster.body.devices) {
+          this.keyring.markDeviceGranted(dev.id, minted.record.epoch, dev.encVersion);
+        }
+        marksAfter = this.keyring.captureTurnMarks();
+        keyringSnapshot = this.buildKeyringMetaSnapshot();
+        metaSnapshot = this.buildMetaSnapshot();
+      } finally {
+        this.keyring.restoreTurnMarks(marksBefore);
+        this.epochBundles.delete(minted.record.epoch);
       }
       const keyringKey = vfsKeyringMetaKey(this.roomId);
-      const keyringBytes = await this.sealDeviceLocal(keyringKey, this.buildKeyringMetaSnapshot());
+      const keyringBytes = await this.sealDeviceLocal(keyringKey, keyringSnapshot);
       const metaKey = vfsMetaKey(this.roomId);
-      const metaBytes = await this.sealDeviceLocal(metaKey, this.buildMetaSnapshot());
+      const metaBytes = await this.sealDeviceLocal(metaKey, metaSnapshot);
       await writeBeforePublish(this.store, {
         kvEntries: [
           { key: sealed.kvKey, value: sealed.bytes },
@@ -2921,6 +2984,10 @@ export class VfsRoomEngine {
         publishKey: metaKey,
         publishValue: metaBytes,
       });
+      const highestMeanwhile = this.keyring.highestSeenRosterVersion;
+      publish();
+      this.keyring.restoreTurnMarks(marksAfter);
+      this.keyring.noteRosterVersion(highestMeanwhile);
 
       const packets: Array<VfsKeyEpochPacket | VfsKeyWrapPacket> = [
         wrapKeyEpochPacket(minted.header),
@@ -2945,12 +3012,18 @@ export class VfsRoomEngine {
    *   cutoffs would exceed `VFS_KEY_PACKET_MAX_BYTES` (18,000 B).
    * - R2-B3: Signs exact CID-committed `revocationCutoffs` and reconciles local records against them.
    * - R2-M5: Persists `epochBundles` & `keyringSyncState` in `vfsKeyringMetaKey`.
+   * - `retiredIds`: departed devices that are not revoked but must not get the new key either (a "Replace agent"
+   *   handoff): they are remembered as rotated in a set of their own.
+   * - Round 10: a cutoff is signed for every removal marked `cut` that no turn of this keyring left out (the entry's id
+   *   and `at`), revoked or not, also when the device holds cutoffs from earlier removals; and, as before, for a revoked
+   *   device that never had one. A removal from before `cut` (an upgrade) gets no new one.
    */
   async rotateEpoch(
     roster: SignedRoster,
     opts?: {
       revocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
       canvasRevocationCutoffs?: Readonly<Record<string, VfsRevocationCutoff>>;
+      retiredIds?: readonly string[];
     },
   ): Promise<{
     epoch: number;
@@ -2958,13 +3031,12 @@ export class VfsRoomEngine {
     packets: Array<VfsKeyEpochPacket | VfsKeyWrapPacket>;
   }> {
     return this.serializeWrite(async () => {
-      const newlyRevokedIds = roster.body.removed
+      const newlyRevokedIds = [...new Set(roster.body.removed
         .filter(
-          r => r.revoked
-            && !this.keyring.hasRotatedRevoked(r.id)
-            && !this.keyring.getRevocationCutoff(r.id),
+          r => (r.cut === true && !this.keyring.hasTurnedForRemoval(r.id, r.at))
+            || (r.revoked && !this.keyring.hasRotatedRevoked(r.id) && !this.keyring.getRevocationCutoff(r.id)),
         )
-        .map(r => r.id);
+        .map(r => r.id))];
       const autoCutoffs = await this.computeRevocationCutoffs(newlyRevokedIds);
       const autoCanvasCutoffs = this.canvasCutoffProvider && newlyRevokedIds.length > 0
         ? await this.canvasCutoffProvider(newlyRevokedIds)
@@ -2990,76 +3062,94 @@ export class VfsRoomEngine {
         canvasRevocationCutoffs?: Record<string, VfsRevocationCutoff>;
       } | undefined> = batches.length > 0 ? batches : [undefined];
 
-      const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
       const packets: Array<VfsKeyEpochPacket | VfsKeyWrapPacket> = [];
       const newCutoffsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
       const newCanvasCutoffsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
-      let lastMinted: Awaited<ReturnType<VfsKeyring['rotateEpoch']>> | undefined;
-
+      // Round 12: the turn is minted staged. Nothing of it is in the keyring or `epochBundles` while any await of this
+      // turn is pending (`handleHave`, grants, the key probe and canvas sealing read them outside `serializeWrite`), and
+      // it is published only after its write succeeded. A failed write, or a process that ends before it, leaves no
+      // epoch anyone could have been handed, so the next turn may mint the same number without splitting the room.
+      const minted: Array<Awaited<ReturnType<VfsKeyring['rotateEpoch']>>> = [];
+      let after = this.keyring.requireActiveEpoch();
       for (const batch of rotationSteps) {
-        const prevEpoch = this.keyring.activeEpoch;
-        const minted = await this.keyring.rotateEpoch(
-          roster,
-          batch
-            ? {
-                ...(batch.revocationCutoffs ? { revocationCutoffs: batch.revocationCutoffs } : {}),
-                ...(batch.canvasRevocationCutoffs ? { canvasRevocationCutoffs: batch.canvasRevocationCutoffs } : {}),
-              }
-            : undefined,
-        );
-        const prevRec = this.keyring.getRecord(prevEpoch);
-        if (prevRec) {
-          const sealedPrev = await sealEpochRecordForStorage(this.roomId, prevRec, this.deviceSealKey);
-          kvEntries.push({ key: sealedPrev.kvKey, value: sealedPrev.bytes });
+        const m = await this.keyring.rotateEpoch(roster, {
+          ...(batch?.revocationCutoffs ? { revocationCutoffs: batch.revocationCutoffs } : {}),
+          ...(batch?.canvasRevocationCutoffs ? { canvasRevocationCutoffs: batch.canvasRevocationCutoffs } : {}),
+          stagedAfter: after,
+        });
+        minted.push(m);
+        after = m.record;
+        packets.push(wrapKeyEpochPacket(m.header), ...m.wrapChunks.map(wrapKeyWrapPacket));
+        for (const [devId, cutoff] of Object.entries(m.header.body.revocationCutoffs ?? {})) {
+          if (!newCutoffsForReconcile[devId]) newCutoffsForReconcile[devId] = { ...cutoff, epoch: m.record.epoch };
         }
-        const sealedNew = await sealEpochRecordForStorage(this.roomId, minted.record, this.deviceSealKey);
-        kvEntries.push({ key: sealedNew.kvKey, value: sealedNew.bytes });
-        this.epochBundles.set(minted.record.epoch, { header: minted.header, wrapChunks: minted.wrapChunks });
-        packets.push(wrapKeyEpochPacket(minted.header), ...minted.wrapChunks.map(wrapKeyWrapPacket));
-        if (minted.header.body.revocationCutoffs) {
-          for (const [devId, cutoff] of Object.entries(minted.header.body.revocationCutoffs)) {
-            if (!newCutoffsForReconcile[devId]) {
-              newCutoffsForReconcile[devId] = { ...cutoff, epoch: minted.record.epoch };
-            }
-          }
+        for (const [devId, cutoff] of Object.entries(m.header.body.canvasRevocationCutoffs ?? {})) {
+          if (!newCanvasCutoffsForReconcile[devId]) newCanvasCutoffsForReconcile[devId] = { ...cutoff, epoch: m.record.epoch };
         }
-        if (minted.header.body.canvasRevocationCutoffs) {
-          for (const [devId, cutoff] of Object.entries(minted.header.body.canvasRevocationCutoffs)) {
-            if (!newCanvasCutoffsForReconcile[devId]) {
-              newCanvasCutoffsForReconcile[devId] = { ...cutoff, epoch: minted.record.epoch };
-            }
-          }
+      }
+      const finalMinted = minted[minted.length - 1]!;
+      const publish = () => {
+        this.keyring.commitMinted(minted.map(m => m.record));
+        for (const m of minted) this.epochBundles.set(m.record.epoch, { header: m.header, wrapChunks: m.wrapChunks });
+      };
+
+      // One synchronous step: the state after the turn, its snapshots, then the state before it again.
+      const marksBefore = this.keyring.captureTurnMarks();
+      let marksAfter: VfsTurnMarks;
+      let keyringSnapshot: PersistedKeyringMeta;
+      let metaSnapshot: PersistedEngineMeta;
+      const toSeal: VfsEpochRecord[] = [];
+      publish();
+      try {
+        // The marks go into the keyring state this turn writes (revoked, retired and per-removal marks alike).
+        const allMarkedRevoked = [
+          // A retirement signs a cutoff too (round 10), but is remembered as retired, not revoked.
+          ...newlyRevokedIds.filter(id => roster.body.removed.some(r => r.id === id && r.revoked)),
+          ...Object.keys(opts?.revocationCutoffs ?? {}),
+          ...Object.keys(opts?.canvasRevocationCutoffs ?? {}),
+        ];
+        if (allMarkedRevoked.length > 0) this.keyring.markRevokedRotated(allMarkedRevoked);
+        // Retired, not revoked: remembered apart, so a revocation of the same device later still rotates and signs a cutoff.
+        this.keyring.markRetiredRotated((opts?.retiredIds ?? []).filter(id => roster.body.removed.some(r => r.id === id && !r.revoked)));
+        // Round 9: the new epoch is wrapped only for the devices this roster lists, so it left out every removal it lists.
+        this.keyring.markRemovalsTurned(roster.body.removed);
+        for (const dev of roster.body.devices) {
+          this.keyring.markDeviceGranted(dev.id, finalMinted.record.epoch, dev.encVersion);
         }
-        lastMinted = minted;
+        marksAfter = this.keyring.captureTurnMarks();
+        keyringSnapshot = this.buildKeyringMetaSnapshot();
+        metaSnapshot = this.buildMetaSnapshot();
+        for (let e = minted[0]!.record.epoch - 1; e <= finalMinted.record.epoch; e++) {
+          const rec = this.keyring.getRecord(e);
+          if (rec) toSeal.push({ ...rec });
+        }
+      } finally {
+        this.keyring.restoreTurnMarks(marksBefore);
+        for (const m of minted) this.epochBundles.delete(m.record.epoch);
       }
 
-      const finalMinted = lastMinted!;
-      const allMarkedRevoked = [
-        ...newlyRevokedIds,
-        ...Object.keys(opts?.revocationCutoffs ?? {}),
-        ...Object.keys(opts?.canvasRevocationCutoffs ?? {}),
-      ];
-      if (allMarkedRevoked.length > 0) this.keyring.markRevokedRotated(allMarkedRevoked);
-      for (const dev of roster.body.devices) {
-        this.keyring.markDeviceGranted(dev.id, finalMinted.record.epoch, dev.encVersion);
+      const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
+      for (const rec of toSeal) {
+        const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey);
+        kvEntries.push({ key: sealed.kvKey, value: sealed.bytes });
       }
-
       const keyringKey = vfsKeyringMetaKey(this.roomId);
-      const keyringBytes = await this.sealDeviceLocal(keyringKey, this.buildKeyringMetaSnapshot());
-      kvEntries.push({ key: keyringKey, value: keyringBytes });
+      kvEntries.push({ key: keyringKey, value: await this.sealDeviceLocal(keyringKey, keyringSnapshot) });
       const metaKey = vfsMetaKey(this.roomId);
-      const metaBytes = await this.sealDeviceLocal(metaKey, this.buildMetaSnapshot());
-      await writeBeforePublish(this.store, {
-        kvEntries,
-        publishKey: metaKey,
-        publishValue: metaBytes,
-      });
+      const metaBytes = await this.sealDeviceLocal(metaKey, metaSnapshot);
+      await writeBeforePublish(this.store, { kvEntries, publishKey: metaKey, publishValue: metaBytes });
+
+      // Written: publish, synchronously. A roster version a grant noted meanwhile is kept (the higher one wins).
+      const highestMeanwhile = this.keyring.highestSeenRosterVersion;
+      publish();
+      this.keyring.restoreTurnMarks(marksAfter);
+      this.keyring.noteRosterVersion(highestMeanwhile);
 
       if (Object.keys(newCutoffsForReconcile).length > 0) {
-        await this.reconcileRevocationCutoffs(newCutoffsForReconcile);
+        await this.reconcileRevocationCutoffs(Object.keys(newCutoffsForReconcile));
       }
       if (Object.keys(newCanvasCutoffsForReconcile).length > 0 && this.canvasCutoffReconciler) {
-        await this.canvasCutoffReconciler(newCanvasCutoffsForReconcile);
+        await this.canvasCutoffReconciler(Object.keys(newCanvasCutoffsForReconcile));
       }
 
       this.emitChange({
@@ -3119,22 +3209,10 @@ export class VfsRoomEngine {
 
     // R2-B3 replica reconciliation: purge any already-held ops excluded by the host-signed cutoff!
     if (headerCutoffs && Object.keys(headerCutoffs).length > 0) {
-      const recordsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
-      for (const devId of Object.keys(headerCutoffs)) {
-        const effective = this.keyring.getRevocationCutoff(devId);
-        if (effective) recordsForReconcile[devId] = effective;
-      }
-      await this.reconcileRevocationCutoffs(recordsForReconcile);
+      await this.reconcileRevocationCutoffs(Object.keys(headerCutoffs));
     }
     if (headerCanvasCutoffs && Object.keys(headerCanvasCutoffs).length > 0 && this.canvasCutoffReconciler) {
-      const canvasRecordsForReconcile: Record<string, VfsRevocationCutoffRecord> = {};
-      for (const devId of Object.keys(headerCanvasCutoffs)) {
-        const effective = this.keyring.getCanvasRevocationCutoff(devId);
-        if (effective) canvasRecordsForReconcile[devId] = effective;
-      }
-      if (Object.keys(canvasRecordsForReconcile).length > 0) {
-        await this.canvasCutoffReconciler(canvasRecordsForReconcile);
-      }
+      await this.canvasCutoffReconciler(Object.keys(headerCanvasCutoffs));
     }
 
     this.emitChange({
@@ -3347,26 +3425,20 @@ export class VfsRoomEngine {
       });
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
-      const cutoffsToReconcile: Record<string, VfsRevocationCutoffRecord> = {};
-      const canvasCutoffsToReconcile: Record<string, VfsRevocationCutoffRecord> = {};
+      const cutoffsToReconcile = new Set<string>();
+      const canvasCutoffsToReconcile = new Set<string>();
       for (const rec of installed) {
         const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey);
         kvEntries.push({ key: sealed.kvKey, value: sealed.bytes });
         const headerCutoffs = rec.header.body.revocationCutoffs;
         if (headerCutoffs) {
           this.keyring.markRevokedRotated(Object.keys(headerCutoffs));
-          for (const devId of Object.keys(headerCutoffs)) {
-            const effective = this.keyring.getRevocationCutoff(devId);
-            if (effective) cutoffsToReconcile[devId] = effective;
-          }
+          for (const devId of Object.keys(headerCutoffs)) cutoffsToReconcile.add(devId);
         }
         const headerCanvasCutoffs = rec.header.body.canvasRevocationCutoffs;
         if (headerCanvasCutoffs) {
           this.keyring.markRevokedRotated(Object.keys(headerCanvasCutoffs));
-          for (const devId of Object.keys(headerCanvasCutoffs)) {
-            const effective = this.keyring.getCanvasRevocationCutoff(devId);
-            if (effective) canvasCutoffsToReconcile[devId] = effective;
-          }
+          for (const devId of Object.keys(headerCanvasCutoffs)) canvasCutoffsToReconcile.add(devId);
         }
       }
       const keyringKey = vfsKeyringMetaKey(this.roomId);
@@ -3380,11 +3452,11 @@ export class VfsRoomEngine {
         publishValue: metaBytes,
       });
 
-      if (Object.keys(cutoffsToReconcile).length > 0) {
+      if (cutoffsToReconcile.size > 0) {
         await this.reconcileRevocationCutoffs(cutoffsToReconcile);
       }
-      if (Object.keys(canvasCutoffsToReconcile).length > 0 && this.canvasCutoffReconciler) {
-        await this.canvasCutoffReconciler(canvasCutoffsToReconcile);
+      if (canvasCutoffsToReconcile.size > 0 && this.canvasCutoffReconciler) {
+        await this.canvasCutoffReconciler([...canvasCutoffsToReconcile]);
       }
 
       if (installed.length > 0) {
@@ -5414,11 +5486,12 @@ export class VfsRoomEngine {
     };
   }
 
-  async buildHave(opts?: { cursor?: string; nodeId?: string }): Promise<VfsHavePacket> {
+  async buildHave(opts?: { cursor?: string; nodeId?: string; peerId?: string }): Promise<VfsHavePacket> {
     const frontierHash = await this.getFrontierHash();
     const heads = this.computeContiguousHeads();
     const { haveSeqRanges, haveSeqs } = this.computeAboveHeadSeqs(heads);
     const conflicts = [...this.conflictIds].sort();
+    const missingEpochs = this.keyring.missingEpochs(VFS_HAVE_MAX_MISSING_EPOCHS, opts?.peerId);
     return {
       kind: 'vfs-have',
       v: VFS_PROTOCOL_VERSION,
@@ -5432,6 +5505,7 @@ export class VfsRoomEngine {
       ...(opts?.cursor !== undefined ? { cursor: opts.cursor } : {}),
       ...(opts?.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
       ...(conflicts.length > 0 ? { conflictIds: conflicts } : {}),
+      ...(missingEpochs.length > 0 ? { missingEpochs } : {}),
     };
   }
 
@@ -5520,6 +5594,16 @@ export class VfsRoomEngine {
       for (const chunk of bundle.wrapChunks) {
         keyPackets.push(wrapKeyWrapPacket(chunk));
       }
+    }
+    // Round 12: epochs below its latest the peer says it lacks. Only what the host already wrapped for that device goes
+    // back: the epoch's signed header with the original chunks holding its wrap, nothing for an epoch it was never
+    // wrapped for. Callers answer only a device the verified roster lists now, whose id the transport bound to the have.
+    for (const epoch of have.missingEpochs ?? []) {
+      const bundle = this.epochBundles.get(epoch);
+      if (!bundle) continue;
+      const own = bundle.wrapChunks.filter(c => Object.prototype.hasOwnProperty.call(c.body.wraps, have.deviceId));
+      if (own.length === 0) continue;
+      keyPackets.push(wrapKeyEpochPacket(bundle.header), ...own.map(wrapKeyWrapPacket));
     }
 
     // 2. O(1) fast-path: identical frontierHash means zero missing ops.
@@ -5737,25 +5821,27 @@ export class VfsRoomEngine {
     if (!signer) {
       throw new VfsError('VFS_INVALID_SIGNATURE', `Unknown VFS record signer device ${record.deviceId}.`);
     }
-    let revocationCutoff: VfsRevocationCutoffRecord | undefined;
-    if (signer.revoked) {
-      revocationCutoff = this.keyring.getRevocationCutoff(record.deviceId);
-      if (
-        !revocationCutoff
-        || !signer.signPublicKey
-        || !isRecordAllowedByRevocationCutoff(revocationCutoff, {
-          epoch: record.epoch,
-          seq: record.seq,
-          lamport: 0,
-          cid: record.cid,
-        })
-      ) {
-        throw new VfsError(
-          'VFS_EPOCH_UNAUTHORIZED',
-          `Rejected VFS record from revoked device ${record.deviceId}.`,
-          { status: 403 },
-        );
-      }
+    // Round 10: judged by the held cutoff that covers the record's epoch, whatever the device is now; a record none
+    // covers is taken from a listed device, pending for one removed with a cutoff this device has not received.
+    const judged = judgeByRevocationCutoffs(
+      this.keyring.revocationCutoffsOf(record.deviceId),
+      { epoch: record.epoch, seq: record.seq, lamport: 0, cid: record.cid },
+      signer,
+    );
+    const revocationCutoff: VfsRevocationCutoffRecord | undefined = judged.cutoff;
+    if (judged.verdict === 'pending') {
+      // Not stored and not remembered: the next sync offers it again, and it is judged then (round 10, E4).
+      throw new VfsError(
+        'VFS_CUTOFF_PENDING',
+        `VFS record from removed device ${record.deviceId} waits for the cutoff of its removal.`,
+      );
+    }
+    if (judged.verdict !== 'accept' || (revocationCutoff && !signer.signPublicKey)) {
+      throw new VfsError(
+        'VFS_EPOCH_UNAUTHORIZED',
+        `Rejected VFS record from revoked device ${record.deviceId}.`,
+        { status: 403 },
+      );
     }
 
     // 2. Resolve room epoch key.
@@ -6348,11 +6434,21 @@ export class VfsRoomEngine {
     return this.keyring.getAllCanvasRevocationCutoffs();
   }
 
+  /** Every held canvas-family cutoff for `deviceId`, one per removal turn that signed one, and the unheld epochs below the last (round 10). */
+  getCanvasRevocationCutoffs(deviceId: string): VfsRevocationCutoffRecord[] {
+    return this.keyring.canvasRevocationCutoffsOf(deviceId);
+  }
+
+  /** Every held document cutoff for `deviceId`, one per removal turn that signed one, and the unheld epochs below the last (round 10). */
+  getRevocationCutoffs(deviceId: string): VfsRevocationCutoffRecord[] {
+    return this.keyring.revocationCutoffsOf(deviceId);
+  }
+
   /** Registers canvas-family cutoff provider/reconciler hooks owned by `CanvasRoomEngine` (R3-B1). */
   registerCanvasRevocationHooks(
     hooks: {
       computeCutoffs: (revokedDeviceIds: readonly string[]) => Promise<Record<string, VfsRevocationCutoff>>;
-      reconcileCutoffs: (cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>) => Promise<void>;
+      reconcileCutoffs: (deviceIds: readonly string[]) => Promise<void>;
     } | null,
   ): void {
     this.canvasCutoffProvider = hooks?.computeCutoffs;

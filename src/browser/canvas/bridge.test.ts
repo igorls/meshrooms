@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import { base64, deviceId as deriveDeviceId, encode } from '../protocol';
 import { exportRawPublicKey, generateEncKeyPair, signEncBinding, signRoster } from '../relay-crypto';
+import { signDeviceCapability } from '../roster-crypto';
 import { MemoryVfsStore, VfsRoomEngine, type VfsRevocationCutoffRecord, type VfsSignerLookup } from '../vfs/index';
 
 async function generateKeyPair() {
@@ -152,10 +153,11 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
     const encKp = await generateEncKeyPair(false);
     const encPub = await exportRawPublicKey(encKp.publicKey);
     const encSig = await signEncBinding(signKp.sign, { room: ROOM_ID, deviceId: signKp.id, enc: encPub, encVersion: 1 });
+    const cap = await signDeviceCapability(signKp.sign, { room: ROOM_ID, deviceId: signKp.id, enc: encPub, encVersion: 1, at: 1 });
     const roster = await signRoster(
       {
         v: 1, room: ROOM_ID, version: 1, prev: '', host: signKp.id, at: 1_700_000_000_000,
-        devices: [{ id: signKp.id, memberId: AGENT_MEMBER, role: 'agent', sign: signKp.publicKey, enc: encPub, encVersion: 1, encSig }],
+        devices: [{ id: signKp.id, memberId: AGENT_MEMBER, role: 'agent', sign: signKp.publicKey, enc: encPub, encVersion: 1, encSig, cap }],
         removed: [],
       },
       signKp.sign,
@@ -364,13 +366,15 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
     const encPubAgent = await exportRawPublicKey(encAgent.publicKey);
 
     const sigHuman = await signEncBinding(kpHuman.sign, { room: ROOM_ID, deviceId: kpHuman.id, enc: encPubHuman, encVersion: 1 });
+    const capHuman = await signDeviceCapability(kpHuman.sign, { room: ROOM_ID, deviceId: kpHuman.id, enc: encPubHuman, encVersion: 1, at: 1 });
     const sigAgent = await signEncBinding(kpAgent.sign, { room: ROOM_ID, deviceId: kpAgent.id, enc: encPubAgent, encVersion: 1 });
+    const capAgent = await signDeviceCapability(kpAgent.sign, { room: ROOM_ID, deviceId: kpAgent.id, enc: encPubAgent, encVersion: 1, at: 1 });
     const roster = await signRoster(
       {
         v: 1, room: ROOM_ID, version: 1, prev: '', host: kpHuman.id, at: 1_700_000_000_000,
         devices: [
-          { id: kpHuman.id, memberId: HUMAN_MEMBER, role: 'human', sign: kpHuman.publicKey, enc: encPubHuman, encVersion: 1, encSig: sigHuman },
-          { id: kpAgent.id, memberId: AGENT_MEMBER, role: 'agent', sign: kpAgent.publicKey, enc: encPubAgent, encVersion: 1, encSig: sigAgent },
+          { id: kpHuman.id, memberId: HUMAN_MEMBER, role: 'human', sign: kpHuman.publicKey, enc: encPubHuman, encVersion: 1, encSig: sigHuman, cap: capHuman },
+          { id: kpAgent.id, memberId: AGENT_MEMBER, role: 'agent', sign: kpAgent.publicKey, enc: encPubAgent, encVersion: 1, encSig: sigAgent, cap: capAgent },
         ],
         removed: [],
       },
@@ -611,10 +615,12 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
     try {
       const encPub = await exportRawPublicKey(encKp.publicKey);
       const { signEncBinding, signRoster } = await import('../relay-crypto');
+      const { signDeviceCapability } = await import('../roster-crypto');
       const encSig = await signEncBinding(kpAgent.sign, { room: ROOM_ID, deviceId: kpAgent.id, enc: encPub, encVersion: 1 });
+      const cap = await signDeviceCapability(kpAgent.sign, { room: ROOM_ID, deviceId: kpAgent.id, enc: encPub, encVersion: 1, at: 1 });
       const roster = await signRoster({
         v: 1, room: ROOM_ID, version: 1, prev: '', host: kpAgent.id, at: Date.now(),
-        devices: [{ id: kpAgent.id, memberId: agentMember, role: 'agent', sign: kpAgent.publicKey, enc: encPub, encVersion: 1, encSig }],
+        devices: [{ id: kpAgent.id, memberId: agentMember, role: 'agent', sign: kpAgent.publicKey, enc: encPub, encVersion: 1, encSig, cap }],
         removed: [],
       }, kpAgent.sign);
       await rt.engine.bootstrapEpoch1(roster);
@@ -809,9 +815,10 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
       const encPub = await exportRawPublicKey(encKp.publicKey);
       const { signEncBinding, signRoster } = await import('../relay-crypto');
       const encSig = await signEncBinding(kpHuman.sign, { room: ROOM_ID, deviceId: kpHuman.id, enc: encPub, encVersion: 1 });
+      const cap = await signDeviceCapability(kpHuman.sign, { room: ROOM_ID, deviceId: kpHuman.id, enc: encPub, encVersion: 1, at: 1 });
       const roster = await signRoster({
         v: 1, room: ROOM_ID, version: 1, prev: '', host: kpHuman.id, at: Date.now(),
-        devices: [{ id: kpHuman.id, memberId: humanMember, role: 'human', sign: kpHuman.publicKey, enc: encPub, encVersion: 1, encSig }],
+        devices: [{ id: kpHuman.id, memberId: humanMember, role: 'human', sign: kpHuman.publicKey, enc: encPub, encVersion: 1, encSig, cap }],
         removed: [],
       }, kpHuman.sign);
       await vfsRoom.bootstrapEpoch1(roster);
@@ -880,19 +887,19 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
 
     const hostDev = {
       id: kpHost.id, memberId: HOST_M, role: 'human' as const, sign: kpHost.publicKey, enc: hostPub, encVersion: 1,
-      encSig: await signEncBinding(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1 }), cap: await signDeviceCapability(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1, at: 1 }),
     };
     const depDev = {
       id: kpDeparted.id, memberId: DEP_M, role: 'human' as const, sign: kpDeparted.publicKey, enc: depPub, encVersion: 1,
-      encSig: await signEncBinding(kpDeparted.sign, { room: ROOM_ID, deviceId: kpDeparted.id, enc: depPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpDeparted.sign, { room: ROOM_ID, deviceId: kpDeparted.id, enc: depPub, encVersion: 1 }), cap: await signDeviceCapability(kpDeparted.sign, { room: ROOM_ID, deviceId: kpDeparted.id, enc: depPub, encVersion: 1, at: 1 }),
     };
     const lagDev = {
       id: kpLagging.id, memberId: LAG_M, role: 'agent' as const, sign: kpLagging.publicKey, enc: lagPub, encVersion: 1,
-      encSig: await signEncBinding(kpLagging.sign, { room: ROOM_ID, deviceId: kpLagging.id, enc: lagPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpLagging.sign, { room: ROOM_ID, deviceId: kpLagging.id, enc: lagPub, encVersion: 1 }), cap: await signDeviceCapability(kpLagging.sign, { room: ROOM_ID, deviceId: kpLagging.id, enc: lagPub, encVersion: 1, at: 1 }),
     };
     const newDev = {
       id: kpNewcomer.id, memberId: NEW_M, role: 'agent' as const, sign: kpNewcomer.publicKey, enc: newPub, encVersion: 1,
-      encSig: await signEncBinding(kpNewcomer.sign, { room: ROOM_ID, deviceId: kpNewcomer.id, enc: newPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpNewcomer.sign, { room: ROOM_ID, deviceId: kpNewcomer.id, enc: newPub, encVersion: 1 }), cap: await signDeviceCapability(kpNewcomer.sign, { room: ROOM_ID, deviceId: kpNewcomer.id, enc: newPub, encVersion: 1, at: 1 }),
     };
 
     const roster1 = await signRoster({
@@ -1133,15 +1140,15 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
     const NEW_M = '63636363-6363-4636-8636-636363636363';
     const hostDev = {
       id: kpHost.id, memberId: HOST_M, role: 'human' as const, sign: kpHost.publicKey, enc: hostPub, encVersion: 1,
-      encSig: await signEncBinding(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1 }), cap: await signDeviceCapability(kpHost.sign, { room: ROOM_ID, deviceId: kpHost.id, enc: hostPub, encVersion: 1, at: 1 }),
     };
     const depDev = {
       id: kpDep.id, memberId: DEP_M, role: 'human' as const, sign: kpDep.publicKey, enc: depPub, encVersion: 1,
-      encSig: await signEncBinding(kpDep.sign, { room: ROOM_ID, deviceId: kpDep.id, enc: depPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpDep.sign, { room: ROOM_ID, deviceId: kpDep.id, enc: depPub, encVersion: 1 }), cap: await signDeviceCapability(kpDep.sign, { room: ROOM_ID, deviceId: kpDep.id, enc: depPub, encVersion: 1, at: 1 }),
     };
     const newDev = {
       id: kpNew.id, memberId: NEW_M, role: 'agent' as const, sign: kpNew.publicKey, enc: newPub, encVersion: 1,
-      encSig: await signEncBinding(kpNew.sign, { room: ROOM_ID, deviceId: kpNew.id, enc: newPub, encVersion: 1 }),
+      encSig: await signEncBinding(kpNew.sign, { room: ROOM_ID, deviceId: kpNew.id, enc: newPub, encVersion: 1 }), cap: await signDeviceCapability(kpNew.sign, { room: ROOM_ID, deviceId: kpNew.id, enc: newPub, encVersion: 1, at: 1 }),
     };
     const roster1 = await signRoster({
       v: 1, room: ROOM_ID, version: 1, prev: '', host: kpHost.id, at: 1_700_000_000_000,
@@ -1797,7 +1804,8 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
       const enc = await generateEncKeyPair(false);
       const encPub = await exportRawPublicKey(enc.publicKey);
       const encSig = await signEncBinding(kp.sign, { room: ROOM_ID, deviceId: kp.id, enc: encPub, encVersion: 1 });
-      return { id: kp.id, memberId, role: 'agent' as const, sign: kp.publicKey, enc: encPub, encVersion: 1, encSig };
+      const cap = await signDeviceCapability(kp.sign, { room: ROOM_ID, deviceId: kp.id, enc: encPub, encVersion: 1, at: 1 });
+      return { id: kp.id, memberId, role: 'agent' as const, sign: kp.publicKey, enc: encPub, encVersion: 1, encSig, cap };
     };
     const M_H = '61000000-0000-4000-8000-000000000000';
     const M_1 = '61000000-0000-4000-8000-000000000001';
@@ -2415,6 +2423,7 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
     const { PRIMARY_CHANNEL_LABEL } = await import('../pacer');
     const { isCanvasHavePacket, signCanvasLiveHello } = await import('./index');
     const { utf8Bytes } = await import('../vfs/index');
+    const { answerPeerHello, fakeFingerprint, fakeSdp } = await import('../test-peer-hello');
 
     const home = mkdtempSync(join(tmpdir(), 'meshrooms-n6-bridge-'));
     const roomId = crypto.randomUUID();
@@ -2441,6 +2450,7 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
         return Buffer.from(sig).toString('base64');
       };
       const peerEncSig = await signEncBinding(signAsPeer, { room: roomId, deviceId: peerId.id, enc: peerEncPub, encVersion: 1 });
+      const peerCap = await signDeviceCapability(signAsPeer, { room: roomId, deviceId: peerId.id, enc: peerEncPub, encVersion: 1, at: 1 });
 
       const signedRoster = await signRoster(
         {
@@ -2451,8 +2461,8 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
           at: fakeNow,
           host: hostId.id,
           devices: [
-            { id: hostId.id, memberId: hostMemberId, role: 'human', sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig },
-            { id: peerId.id, memberId: peerMemberId, role: 'agent', sign: peerId.publicKey, enc: peerEncPub, encVersion: 1, encSig: peerEncSig },
+            { id: hostId.id, memberId: hostMemberId, role: 'human', sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig, cap: hostEnc.cap },
+            { id: peerId.id, memberId: peerMemberId, role: 'agent', sign: peerId.publicKey, enc: peerEncPub, encVersion: 1, encSig: peerEncSig, cap: peerCap },
           ],
           removed: [],
         },
@@ -2471,6 +2481,7 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
         stateChanged: Sub<string>; onMessage: Sub<string>; bufferedAmountLow: Sub<void>;
       };
       let primaryCh: MockCh | undefined;
+      let lastPc: { localDescription?: { sdp: string }; remoteDescription?: { type: string; sdp: string } } | undefined;
       const sentHaves: Array<ReturnType<typeof JSON.parse>> = [];
       const createPeerConnection = () => {
         const pc = {
@@ -2507,13 +2518,14 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
             if (label === PRIMARY_CHANNEL_LABEL) primaryCh = ch;
             return ch;
           },
-          async createOffer() { return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:n6\r\n' }; },
-          async createAnswer() { return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:n6ans\r\n' }; },
+          async createOffer() { return { type: 'offer', sdp: fakeSdp('n6', 'AA') }; },
+          async createAnswer() { return { type: 'answer', sdp: fakeSdp('n6ans', 'AA') }; },
           async setLocalDescription(d: { type: string; sdp: string }) { pc.localDescription = d; },
           async setRemoteDescription(d: { type: string; sdp: string }) { pc.remoteDescription = d; },
           setConfiguration() {},
           async close() { pc.connectionState = 'closed'; },
         };
+        lastPc = pc;
         return pc as unknown as import('werift').RTCPeerConnection;
       };
 
@@ -2570,9 +2582,16 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
         createPeerConnection,
       }).catch(() => undefined);
 
-      await waitFor(() => primaryCh !== undefined && bridgeCanvasEng !== undefined);
+      await waitFor(() => primaryCh !== undefined && bridgeCanvasEng !== undefined && !!lastPc?.localDescription);
+      // The peer's answer is in place, the channel opens, and both devices' hellos check out (peer-hello.ts).
+      const peerSdp = fakeSdp('n6peer', 'BB');
+      lastPc!.remoteDescription = { type: 'answer', sdp: peerSdp };
       primaryCh!.readyState = 'open';
       primaryCh!.stateChanged.fire('open');
+      await waitFor(() => primaryCh!.sent.length > 0);
+      await answerPeerHello({ helloText: primaryCh!.sent[0]!, room: roomId, self: { id: peerId.id, sign: signAsPeer }, selfSession: 's-peer',
+        localSdp: peerSdp, remoteSdp: lastPc!.localDescription!.sdp, send: text => primaryCh!.onMessage.fire(text) });
+      await waitFor(() => primaryCh!.sent.some(t => JSON.parse(t).kind === 'peer-ready') && primaryCh!.sent.length > 2);
       await Bun.sleep(30);
 
       // 1. Peer sends canvas-live-hello -> host sends initial empty canvas-have, which "drops" (peer never answers).
@@ -2585,6 +2604,8 @@ describe('Headless bridge canvas agent workflow (MESHROOMS_CANVAS=1)', () => {
           epoch: 1,
           schema: 1,
           caps: ['canvas', 'canvas-sync'],
+          // The connection's DTLS fingerprints as the peer sees them, which the bridge checks against its own.
+          fp: { local: `sha-256 ${fakeFingerprint('BB')}`, remote: `sha-256 ${fakeFingerprint('AA')}` },
           at: fakeNow,
         },
         signAsPeer,

@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import type { FileView } from '@domain/browser/peers';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../data-plane/data-plane';
-import type { DataEvent, FilesDelta } from '../../data-plane/protocol.model';
+import type { DataEvent, FilesDelta, SharedFileEntryView } from '../../data-plane/protocol.model';
 import { ROOM_ID } from './room-context';
 
 @Injectable()
@@ -16,9 +16,15 @@ export class FilesStore {
 
   private readonly _files = signal<Readonly<Record<string, FileView>>>({});
   private readonly _evicted = signal<ReadonlySet<string>>(new Set());
+  private readonly _sharedFiles = signal<readonly SharedFileEntryView[]>([]);
 
   readonly files = this._files.asReadonly();
   readonly evicted = this._evicted.asReadonly();
+  /**
+   * Every attachment of the messages this device holds for the room, newest first, once each: retracted messages left
+   * out, and only messages this member may see (a device is never sent the others).
+   */
+  readonly sharedFiles = this._sharedFiles.asReadonly();
 
   constructor() {
     this.destroyRef.onDestroy(
@@ -45,6 +51,7 @@ export class FilesStore {
     this.rev = rev;
     this._files.set(value.files);
     this._evicted.set(new Set(value.evicted));
+    if (value.sharedFiles) this._sharedFiles.set(value.sharedFiles);
   }
 
   requestFile(sha: string): Promise<void> {

@@ -6,8 +6,8 @@ import { LocalAgentsPageObject } from '../../pages/local.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
-test.describe('Local agents panel & custom mr-select harness picker @F26 @F34 @mobile', () => {
-  test('lists local agents, creates an agent via custom mr-select (zero native select), and navigates to /agent-apps', async ({
+test.describe('Local agents panel & new-agent dialog @F26 @F34 @mobile', () => {
+  test('lists local agents, opens the new-agent dialog with its agent app choices, and links to /agent-apps', async ({
     page,
     coordinator,
   }) => {
@@ -26,11 +26,12 @@ test.describe('Local agents panel & custom mr-select harness picker @F26 @F34 @m
       await expect(local.root()).toBeVisible();
       await expect(local.root().locator('select')).toHaveCount(0);
 
-      await local.openNewAgentForm();
-      await expect(local.harnessSelectTrigger()).toBeVisible();
-      await local.harnessSelectTrigger().click();
-      await expect(page.locator('[role="listbox"] [role="option"]').first()).toBeVisible();
+      await local.openNewAgentDialog();
+      await expect(local.newAgentDialog()).toBeVisible();
+      await expect(local.appChoices().first()).toBeVisible();
+      await expectAccessible(page);
       await page.keyboard.press('Escape');
+      await expect(local.newAgentDialog()).toHaveCount(0);
 
       await expect(local.root().locator('a[href="/agent-apps"]')).toBeVisible();
       await expectAccessible(page);

@@ -15,6 +15,7 @@
 
 /* The rail's navy, as on the machines page: the two pages open the same way. */
 .mr-agent-apps__mast {
+  position: relative;
   display: grid;
   gap: var(--space-7);
   padding-block: var(--space-8);
@@ -27,9 +28,24 @@
   color: var(--color-rail-text);
 }
 
+/* The page sits over the rooms; its close sits in the mast's corner, in the mast's own ink. */
+.mr-agent-apps__close {
+  position: absolute;
+  inset-block-start: var(--space-5);
+  inset-inline-end: var(--space-5);
+  color: var(--color-rail-secondary);
+}
+
+.mr-agent-apps__close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-rail-text) 12%, transparent);
+  color: var(--color-rail-text);
+}
+
 .mr-agent-apps__intro {
   display: grid;
   gap: var(--space-3);
+  /* Clear of the close in the corner. */
+  padding-inline-end: var(--space-8);
 }
 
 .mr-agent-apps__title {
@@ -117,10 +133,16 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-agent-apps {
     gap: var(--space-6);
-    padding-block: var(--space-5) var(--space-8);
+    padding-block: calc(var(--space-5) + env(safe-area-inset-top, 0px))
+      calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-8));
+  }
+
+  /* The tab bar leads back to the rooms. */
+  .mr-agent-apps__close {
+    display: none;
   }
 
   .mr-agent-apps__mast {

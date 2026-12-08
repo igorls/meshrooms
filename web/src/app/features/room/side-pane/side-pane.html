@@ -39,6 +39,7 @@
       [replyAuthorsByMember]="replyAuthorsByMember()"
       [sharedMessagesOverride]="sharedMessagesOverride()"
       (connectAgent)="connectAgent.emit()"
+      (replaceAgent)="replaceAgent.emit($event)"
       (connectPhone)="connectPhone.emit()"
       (desktopPairingActiveChange)="desktopPairingActiveChange.emit($event)"
       (openTask)="onRoomTaskOpen($event)"

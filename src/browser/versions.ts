@@ -31,4 +31,4 @@ export const bridgeOutdated = (running: unknown, current: unknown): boolean =>
  * What the operator runs on the agent's computer to move it to `version`: the machine's daemon restarts on it (its
  * runners with it), or, with no daemon there, that version is installed and the agent's next command runs on it.
  */
-export const bridgeUpdateCommand = (version: string) => `bunx @wormdb/meshrooms@${version} daemon restart`;
+export const bridgeUpdateCommand = (version: string) => `bun x @wormdb/meshrooms@${version} daemon restart`;

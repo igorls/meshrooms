@@ -10,17 +10,22 @@ import {
   viewChild,
 } from '@angular/core';
 import type { AgentActivity } from '@domain/browser/activity';
-import type { BrowserMember } from '@domain/browser/protocol';
-import { canRenameAgent } from '@domain/browser/rename-state';
+import { deviceFingerprint, type BrowserMember } from '@domain/browser/protocol';
+import type { ConfirmDevices, WaitingDevice } from './waiting-devices';
+import { canRenameAgent, canReplaceAgent } from '@domain/browser/rename-state';
 import type { Task } from '@domain/collab';
 import type { LocalAgentsStore } from '../../../state/local/local-agents-store';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Avatar } from '../../../ui/avatar/avatar';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { MemberMenu } from '../../../ui/member-menu/member-menu';
 import type { MemberMenuAction, MemberMenuTarget } from '../../../ui/member-menu/member-menu.model';
 import { PaneCopy, formatShortDuration, toMemberView } from '../side-pane/shared/shared';
 import { AgentRename } from './agent-rename';
+import { WorkspaceShareConfirm } from '../workspace/workspace-share-confirm';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
+import { DeferError } from '../../../boot/defer-error';
 
 export interface ReplyAuthorLink {
   readonly messageId: string;
@@ -42,7 +47,7 @@ export interface AgentWorkDetail {
 
 @Component({
   selector: 'mr-agent-row',
-  imports: [AgentRename, Avatar, InlineConfirm, MemberMenu, Tooltip],
+  imports: [AgentMark, AgentRename, Avatar, DeferError, InlineConfirm, MemberMenu, Tooltip, WorkspaceShareConfirm],
   templateUrl: './agent-row.html',
   styleUrl: './agent-row.css',
 })
@@ -66,11 +71,26 @@ export class AgentRow {
   readonly avatarUrl = input<string | null | undefined>(undefined);
   readonly isCurator = input<boolean>(false);
   readonly curatorOptedIn = input<boolean>(false);
+  /** A replacement of this agent was used and waits for the host: its operator can still cancel it. */
+  readonly replacementWaiting = input<boolean>(false);
+  /** One of this agent's devices is listed but not yet confirmed by the host's roster. */
+  readonly deviceAwaitingHost = input<boolean>(false);
+  /** Those devices, with the key each is listed under. */
+  readonly awaitingDevices = input<readonly WaitingDevice[]>([]);
+  /** The room's documents and canvas are not shared with this agent yet (history for newcomers off). */
+  readonly withoutWorkspace = input<boolean>(false);
 
   readonly renameAgent = output<{ readonly member: BrowserMember; readonly name: string }>();
   readonly setPicture = output<BrowserMember>();
   readonly removePicture = output<BrowserMember>();
   readonly removeAgent = output<BrowserMember>();
+  /** Replace agent: hand this agent's place to another agent app (its operator only). */
+  readonly replaceAgent = output<BrowserMember>();
+  readonly cancelReplacement = output<BrowserMember>();
+  /** The host confirms this agent's devices its roster does not list yet. */
+  readonly confirmDevice = output<ConfirmDevices>();
+  /** The host shares the room's documents and canvas with this agent (confirmed: it cannot be taken back). */
+  readonly shareWorkspace = output<BrowserMember>();
   readonly toggleCuratorOptIn = output<{ readonly member: BrowserMember; readonly optedIn: boolean }>();
   readonly openTask = output<string>();
   readonly showMessage = output<string>();
@@ -78,6 +98,9 @@ export class AgentRow {
 
   protected readonly renaming = signal(false);
   protected readonly confirmingRemove = signal(false);
+  protected readonly confirmingShare = signal(false);
+  /** The devices, with their keys, as shown when the host chose to confirm them: exactly these are confirmed. */
+  protected readonly confirmingDevices = signal<readonly WaitingDevice[]>([]);
   protected readonly renameSubmitting = signal(false);
   private readonly memberMenu = viewChild(MemberMenu);
 
@@ -100,6 +123,8 @@ export class AgentRow {
   protected readonly renameable = computed(() =>
     canRenameAgent(this.member(), this.self(), this.ownerId())
   );
+
+  protected readonly replaceable = computed(() => canReplaceAgent(this.member(), this.self()));
 
   protected readonly dotClass = computed(() => {
     const a = this.activity();
@@ -130,6 +155,9 @@ export class AgentRow {
       isWorking: a.state === 'working',
     };
   });
+
+  /** The agent app's mark ahead of the runtime line, when the app is one Meshrooms knows. */
+  protected readonly harnessMark = computed(() => agentMarkFor(this.member().harness));
 
   protected readonly runtimeLabel = computed(() => {
     const m = this.member();
@@ -189,6 +217,12 @@ export class AgentRow {
     if (this.renameable()) {
       actions.push({ id: 'rename', label: rm.renameAgent });
     }
+    if (this.isHost() && this.awaitingDevices().length) {
+      actions.push({ id: 'confirm-device', label: rm.confirmDevice });
+    }
+    if (this.isHost() && this.withoutWorkspace()) {
+      actions.push({ id: 'share-workspace', label: rm.shareWorkspace });
+    }
     if (this.operatesIt()) {
       actions.push({
         id: 'set-avatar',
@@ -208,6 +242,13 @@ export class AgentRow {
         id: 'curator-opt-out',
         label: rm.curatorOptOut,
       });
+    }
+    if (this.replaceable()) {
+      actions.push(
+        this.replacementWaiting()
+          ? { id: 'cancel-replace', label: rm.cancelReplacement }
+          : { id: 'replace', label: rm.replaceAgent }
+      );
     }
     if (this.removable()) {
       actions.push({ id: 'remove', label: rm.removeAgent, tone: 'danger' });
@@ -234,6 +275,9 @@ export class AgentRow {
   protected onMenuChose(actionId: string): void {
     if (actionId === 'rename') {
       this.renaming.set(true);
+    } else if (actionId === 'confirm-device') {
+      this.confirmingRemove.set(false);
+      this.confirmingDevices.set(this.awaitingDevices());
     } else if (actionId === 'set-avatar') {
       this.restoreMenuFocus();
       this.setPicture.emit(this.member());
@@ -246,9 +290,28 @@ export class AgentRow {
     } else if (actionId === 'curator-opt-out') {
       this.toggleCuratorOptIn.emit({ member: this.member(), optedIn: false });
       this.restoreMenuFocus();
+    } else if (actionId === 'replace') {
+      this.restoreMenuFocus();
+      this.replaceAgent.emit(this.member());
+    } else if (actionId === 'cancel-replace') {
+      this.restoreMenuFocus();
+      this.cancelReplacement.emit(this.member());
+    } else if (actionId === 'share-workspace') {
+      this.confirmingShare.set(true);
     } else if (actionId === 'remove') {
       this.confirmingRemove.set(true);
     }
+  }
+
+  protected onConfirmShare(): void {
+    this.confirmingShare.set(false);
+    this.shareWorkspace.emit(this.member());
+    this.restoreMenuFocus();
+  }
+
+  protected onCancelShare(): void {
+    this.confirmingShare.set(false);
+    this.restoreMenuFocus();
   }
 
   protected onRenameSubmitted(name: string): void {
@@ -259,6 +322,25 @@ export class AgentRow {
   protected onRenameClosed(): void {
     this.renameSubmitting.set(false);
     this.renaming.set(false);
+    this.restoreMenuFocus();
+  }
+
+  protected readonly confirmDeviceMessage = computed(() =>
+    this.paneCopy.format(this.t().roomDetails.members.confirmDeviceMessage, {
+      name: this.member().name,
+      fingerprints: this.confirmingDevices().map(d => deviceFingerprint(d.id)).join(', '),
+    })
+  );
+
+  protected onConfirmDevices(): void {
+    const devices = this.confirmingDevices();
+    this.confirmingDevices.set([]);
+    this.confirmDevice.emit({ member: this.member(), devices });
+    this.restoreMenuFocus();
+  }
+
+  protected onCancelDevices(): void {
+    this.confirmingDevices.set([]);
     this.restoreMenuFocus();
   }
 

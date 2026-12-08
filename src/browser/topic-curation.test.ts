@@ -565,5 +565,11 @@ describe('partial-subset compaction invariance & human-precedence fuzz suite (12
       formerDevices: [{ id: removedDev, memberId: formerHuman, role: 'human' }],
     });
     expect(legit.former).toEqual([{ id: formerHuman, role: 'human' }]);
+
+    // R7: the service's member-level `former` list names no device the roster removed: with a roster, it adds no one.
+    const labelled = curationRoomContextFrom(verifiedRoster, { former: [{ id: formerHuman, role: 'human' }, { id: crypto.randomUUID(), role: 'agent' }] });
+    expect(labelled.former).toBeUndefined();
+    // Without a roster it is all there is.
+    expect(curationRoomContextFrom(undefined, { former: [{ id: formerHuman, role: 'human' }] }).former).toEqual([{ id: formerHuman, role: 'human' }]);
   });
 });

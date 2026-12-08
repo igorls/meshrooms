@@ -27,7 +27,7 @@
   z-index: var(--z-row);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-timeline__item {
     padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
       max(var(--space-5), env(safe-area-inset-right, 0px));

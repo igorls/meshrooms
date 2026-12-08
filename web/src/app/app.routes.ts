@@ -9,10 +9,6 @@ const ROOM_UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{
 export const localPage: CanMatchFn = () =>
   inject(ENTRY_CONTEXT, { optional: true })?.isLocal === true;
 
-/** The hosted site, as opposed to the desktop app's own page. */
-export const hostedPage: CanMatchFn = () =>
-  inject(ENTRY_CONTEXT, { optional: true })?.isLocal !== true;
-
 export const validRoomId: CanMatchFn = (_route, segments) =>
   ROOM_UUID_RE.test(segments[1]?.path ?? '');
 
@@ -45,7 +41,7 @@ export const routes: Routes = [
     canMatch: [validRoomId],
     canDeactivate: [leaveRoomGuard],
   },
-  // The desktop app's page has no machines to control: its entry there is the agent apps on this computer.
+  // The agent apps on this computer: only the desktop app's page has them.
   {
     path: 'agent-apps',
     canMatch: [localPage],
@@ -54,16 +50,15 @@ export const routes: Routes = [
     },
     loadComponent: () => import('./features/agent-apps/agent-apps-page').then(m => m.AgentAppsPage),
   },
+  // The person's other computers, controlled from here: by this browser on the hosted site, by the person device on
+  // the desktop app's page.
   {
     path: 'devices',
-    canMatch: [hostedPage],
     resolve: {
       i18n: () => inject(TranslationService).ensureNamespaces(['devices']),
     },
     loadComponent: () => import('./features/devices/devices-page').then(m => m.DevicesPage),
   },
-  // Only the desktop app's page gets here: hosted /devices matched just above.
-  { path: 'devices', redirectTo: 'agent-apps' },
   {
     path: '**',
     canMatch: [frozenNodePage],

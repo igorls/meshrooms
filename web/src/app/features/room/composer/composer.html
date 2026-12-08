@@ -150,7 +150,7 @@
 
   <!-- One line under the box: the one note that matters now, and the connection. Files that a reload would lose come
        before who will see the message: that note is for now, the other holds for the whole room. -->
-  <div class="mr-composer__footer">
+  <div class="mr-composer__footer" [class.is-quiet]="footerQuiet()">
     @if (draftSaveFailed()) {
       <p class="mr-composer__draft-problem" role="status">
         {{ text().composer.draftSaveFailed }}

@@ -1,3 +1,4 @@
+import { executeTestCommand } from '../../server/browser/test-client';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,7 @@ import { BrowserLobby } from '../../server/browser/lobby';
 import { BrowserAgent, relayListenOnce } from '../../server/browser-agent';
 import { listRetiredDevices, MAX_HISTORY_FORMER_DEVICES, openAdmission, upsertRetiredDevice } from '../../server/browser/store';
 import { attachmentRef } from './files';
+import { deviceCodeRequest, newDeviceCodeAsk } from './device-code';
 import { MAX_STORED_MESSAGES } from './history';
 import {
   analyzeHistory,
@@ -79,10 +81,11 @@ describe('History replication (docs/flows/history-replication.md)', () => {
         return {
           agent,
           id: id.id,
+          publicKey: id.publicKey,
           session: crypto.randomUUID(),
           async send(action: string, roomId: string, payload: Record<string, unknown> = {}) {
             const command = { protocol: 'meshrooms-browser-v1' as const, origin: 'https://rooms.example', id: crypto.randomUUID(), at: clock, action, roomId, payload };
-            return lobby.execute({ command: command as never, publicKey: id.publicKey, signature: await agent.sign(command) });
+            return executeTestCommand(lobby, { command: command as never, publicKey: id.publicKey, signature: await agent.sign(command) });
           },
         };
       };
@@ -111,9 +114,10 @@ describe('History replication (docs/flows/history-replication.md)', () => {
 
       // Link Bob's companion phone at t = 40_000 — Bob's member.joinedAt MUST stay 20_000!
       clock = 40_000;
-      await bobPhone.send('request', room, { kind: 'companion', name: 'Bob', label: 'Phone' });
-      const code = ((await bobPhone.send('status', room, { session: bobPhone.session })) as RoomStatus).request!.code!;
-      await bobDesktop.send('link', room, { code });
+      // The phone makes its device code and asks with what it derives (device-code.ts); Bob types the code.
+      const phoneCode = await deviceCodeRequest(newDeviceCodeAsk(), room, bobPhone.publicKey);
+      await bobPhone.send('request', room, { kind: 'companion', name: 'Bob', label: 'Phone', ...phoneCode });
+      await bobDesktop.send('link', room, { lookups: [phoneCode.lookup] });
 
       const status = await host.send('status', room, { session: host.session }) as RoomStatus;
       const bobMember = status.members!.find(m => m.name === 'Bob')!;
@@ -234,7 +238,10 @@ describe('History replication (docs/flows/history-replication.md)', () => {
     // 2. Host turns historyForNewcomers ON -> Alice sends a `room`-visible message with a public attachment at t = 3000 -> seq 2
     clock = 3000;
     engine.status = { ...status, settings: { ...status.settings!, historyForNewcomers: true } };
+    // The setting is the host-signed roster's (state-boundary.ts); the service's copy above turns nothing on by itself.
+    engine.verifiedRoster = { body: { historyForNewcomers: true, devices: [], removed: [] } };
     await engine.send('public room history', undefined, [{ ref: publicRef, bytes: publicBytes }]);
+    engine.verifiedRoster = undefined;
     expect(engine.messages[1].packet.body.visibility).toBe('room');
     expect(engine.messages[1].packet.body.seq).toBe(2);
     expect(engine.messages[1].packet.body.audienceUntil).toBeUndefined();
@@ -245,7 +252,7 @@ describe('History replication (docs/flows/history-replication.md)', () => {
       const fakePc = { connectionState: 'connected', iceConnectionState: 'connected', close() {} } as any;
       const peer = { pc: fakePc, session: 'p1', started: clock, sent: new Map(), resync: { sent() {}, request() {}, due: () => false } } as any;
       engine.peers.set(requesterDeviceId, peer);
-      engine.connectChannel(peer, requesterDeviceId, a as any);
+      engine.channelVerified(peer, requesterDeviceId, a as any);
       return { a, b, peer };
     };
 
@@ -450,8 +457,8 @@ describe('History replication (docs/flows/history-replication.md)', () => {
     const pOnSender = mkPeer(), pOnReceiver = mkPeer();
     sender.peers.set(hostId.id, pOnSender);
     receiver.peers.set(local.id, pOnReceiver);
-    sender.connectChannel(pOnSender, hostId.id, pair.a as any);
-    receiver.connectChannel(pOnReceiver, local.id, pair.b as any);
+    sender.channelVerified(pOnSender, hostId.id, pair.a as any);
+    receiver.channelVerified(pOnReceiver, local.id, pair.b as any);
 
     await waitFor(() => receiver.messages.length === 200, 6000);
     expect(receiver.messages.map((m: SavedMessage) => m.packet.body.seq)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1));
@@ -512,8 +519,8 @@ describe('History replication (docs/flows/history-replication.md)', () => {
     const pOnSender = mkPeer(), pOnReceiver = mkPeer();
     sender.peers.set(hostId.id, pOnSender);
     receiver.peers.set(local.id, pOnReceiver);
-    sender.connectChannel(pOnSender, hostId.id, pair.a as any);
-    receiver.connectChannel(pOnReceiver, local.id, pair.b as any);
+    sender.channelVerified(pOnSender, hostId.id, pair.a as any);
+    receiver.channelVerified(pOnReceiver, local.id, pair.b as any);
 
     await waitFor(() => receiver.messages.length === 300, 10_000);
     // Confirm the sync genuinely spanned >32 chunks (old bug dropped chunks past 32!).
@@ -640,8 +647,8 @@ describe('History replication (docs/flows/history-replication.md)', () => {
     const hostEnc = await hostAgent.encBinding();
     const readerEnc = await readerAgent.encBinding();
     const devices: RosterEntry[] = ([
-      { id: hostId.id, sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig, memberId: hostMember, role: 'human' as const },
-      { id: readerId.id, sign: readerId.publicKey, enc: readerEnc.enc, encVersion: readerEnc.encVersion, encSig: readerEnc.encSig, memberId: readerMember, role: 'agent' as const, wakeable: true as const },
+      { id: hostId.id, sign: hostId.publicKey, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig, cap: hostEnc.cap, memberId: hostMember, role: 'human' as const },
+      { id: readerId.id, sign: readerId.publicKey, enc: readerEnc.enc, encVersion: readerEnc.encVersion, encSig: readerEnc.encSig, cap: readerEnc.cap, memberId: readerMember, role: 'agent' as const, wakeable: true as const },
     ] satisfies RosterEntry[]).sort((a, b) => a.id.localeCompare(b.id));
     const rosterBody: RosterBody = { v: 1, room: roomId, version: 1, prev: '', at: Date.now(), host: hostId.id, devices, removed: [] };
     const roster = await signRoster(rosterBody, v => hostAgent.sign(v));
@@ -654,8 +661,8 @@ describe('History replication (docs/flows/history-replication.md)', () => {
         { id: readerMember, name: 'Reader', role: 'agent', joinedAt: 1000 },
       ],
       devices: [
-        { id: hostId.id, publicKey: hostId.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1000, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig },
-        { id: readerId.id, publicKey: readerId.publicKey, label: 'Reader', memberId: readerMember, admittedAt: 1000, enc: readerEnc.enc, encVersion: readerEnc.encVersion, encSig: readerEnc.encSig, wakeable: true },
+        { id: hostId.id, publicKey: hostId.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1000, enc: hostEnc.enc, encVersion: hostEnc.encVersion, encSig: hostEnc.encSig, cap: hostEnc.cap },
+        { id: readerId.id, publicKey: readerId.publicKey, label: 'Reader', memberId: readerMember, admittedAt: 1000, enc: readerEnc.enc, encVersion: readerEnc.encVersion, encSig: readerEnc.encSig, cap: readerEnc.cap, wakeable: true },
       ],
     };
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  castVote, decisionSummary, decisionTaskTitle, foldDecisions, openDecision, reviseDecision,
+  castVote, decisionSummary, decisionTaskTitle, foldDecisions, isSteward, openDecision, reviseDecision,
   validDecisionBody, validVoteBody, voteOptionIds,
   type DecisionBody, type RoomMembers, type VoteBody,
 } from './decisions';
@@ -77,10 +77,11 @@ describe('decision revision and close integrity (COL-2, COL-3)', () => {
 
     // Closing pins every held human vote (never agents) and computes a consistent outcome even if tally was stale.
     const closed = reviseDecision(as(wren), { ...d, tally: { result: 'no-votes', optionIds: [], tally: { o1: 0, o2: 0 }, voters: 0, people: 3 } }, { close: true });
+    // Votes cast in the same millisecond are listed by member (the same on every device).
     expect(closed.counted).toEqual([
       { vote: aliceVote.id, memberId: alice, optionId: 'o1' },
       { vote: bobVote.id, memberId: bob, optionId: 'o2' },
-    ]);
+    ].sort((x, y) => (aliceVote.at === bobVote.at ? (x.memberId < y.memberId ? -1 : 1) : 0)));
     expect(closed.outcome).toEqual({ result: 'draw', optionIds: ['o1', 'o2'], tally: { o1: 1, o2: 1 }, voters: 2, people: 3 });
     expect(validDecisionBody(closed, roomId)).toBe(true);
     expect(fold([...ops, closed])[0]).toMatchObject({ state: 'closed', verified: true, uncounted: 0, outcome: closed.outcome });
@@ -277,5 +278,22 @@ describe('multi-select decisions', () => {
     const foldedWin = fold([open, legacyAliceVote, bobVote, samVoteWin, closedWin])[0];
     expect(foldedWin.verified).toBe(true);
     expect(decisionSummary(foldedWin)).toBe('Decided: A');
+  });
+});
+
+describe('isSteward', () => {
+  const host = 'host', creator = 'bot', operator = 'op';
+  const decision = { createdBy: creator };
+  test('the creator, the host and a confirmed agent creator operator are stewards', () => {
+    const members = [{ id: creator, role: 'agent' as const, operatorId: operator }];
+    expect(isSteward(decision, creator, host, members)).toBe(true);
+    expect(isSteward(decision, host, host, members)).toBe(true);
+    expect(isSteward(decision, operator, host, members)).toBe(true);
+    expect(isSteward(decision, 'someone', host, members)).toBe(false);
+    expect(isSteward(decision, undefined, host, members)).toBe(false);
+  });
+  test('an operator only the service names (an unconfirmed agent) is not a steward', () => {
+    expect(isSteward(decision, operator, host, [{ id: creator, role: 'agent', operatorId: operator, unconfirmed: true }])).toBe(false);
+    expect(isSteward(decision, operator, host, [{ id: creator, role: 'human', operatorId: operator }])).toBe(false);
   });
 });

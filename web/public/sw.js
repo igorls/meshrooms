@@ -8,6 +8,9 @@
  *   (preserving the matched CSP style nonce header + body attribute together).
  * - Content-hashed /assets/* use bounded cache-first; /icons/*.png use stale-while-revalidate.
  * - Update activation is user-controlled via { type: 'SKIP_WAITING' } so lazy chunks never break mid-session.
+ * - Notifications are shown by the page through this worker's registration (platform/notifier.ts); nothing is pushed
+ *   here. A click focuses a Meshrooms tab (the one already on that room first) and tells it where to go, or opens one.
+ *   Only this app's own routes are ever opened: the path a notification carries is checked against APP_ROUTE_RE.
  */
 
 const CACHE_PREFIX = 'meshrooms-pwa-';
@@ -140,6 +143,21 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const data = event.notification.data || {};
+  const path = typeof data.path === 'string' && APP_ROUTE_RE.test(data.path) ? data.path : SHELL_URL;
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      const here = clients.filter((client) => new URL(client.url).origin === self.location.origin);
+      const client = here.find((c) => new URL(c.url).pathname === path) || here.find((c) => c.focused) || here[0];
+      if (!client) return self.clients.openWindow(path);
+      client.postMessage({ type: 'NOTIFICATION_OPEN', path, target: data.target ?? null });
+      return client.focus().catch(() => undefined);
+    })
+  );
 });
 
 self.addEventListener('fetch', (event) => {

@@ -104,7 +104,8 @@
   display: none;
 }
 
-/* On a phone the dialog is a sheet: it slides up from the bottom edge, sits above the keyboard, and goes back down. */
+/* On a phone the dialog is a sheet: it slides up from the bottom edge, sits above the keyboard, and goes back down.
+   By width alone: a phone held sideways has the width for a dialog, and little height for a sheet to rise into. */
 @media (max-width: 760px) {
   :host(.mr-dialog--sheet-compact) {
     inline-size: 100%;

@@ -42,7 +42,12 @@
       @for (entry of pinnedEntries(); track entry.key) {
         <li class="mr-stack-card__pin" [attr.data-kind]="entry.kind">
           <span class="mr-stack-card__pin-badge">{{ entry.badgeLabel }}</span>
-          <strong class="mr-stack-card__pin-author"><bdi>{{ entry.authorName }}</bdi></strong>
+          <strong class="mr-stack-card__pin-author">
+            @if (entry.mark) {
+              <svg mrAgentMark class="mr-stack-card__pin-mark" [mark]="entry.mark" [size]="12" />
+            }
+            <bdi>{{ entry.authorName }}</bdi>
+          </strong>
           <span class="mr-stack-card__pin-snippet" dir="auto">
             @for (span of entry.spans; track $index) {
               @if (span.marked) {

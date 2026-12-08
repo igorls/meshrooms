@@ -69,6 +69,22 @@ test('a room whose host has not set the documents up waits for its epoch, and a 
   vfs.dispose();
 });
 
+test('a device the host has not confirmed waits for the roster when the service says so', async () => {
+  const api = fakeApi();
+  let epochState = 'waiting-for-roster';
+  api.answers.set('state', () => ({ roomId, epoch: 0, cursor: 0, epochState }));
+  api.feed(() => [], () => 0);
+  const vfs = localRoomVfs(roomId, api.call);
+  vfs.state();
+  await settle();
+  expect(vfs.state()).toEqual({ status: 'waiting-roster', epoch: 0 });
+  epochState = 'waiting-for-host';
+  vfs.refresh();
+  await settle(6);
+  expect(vfs.state()).toEqual({ status: 'waiting-epoch', epoch: 0 });
+  vfs.dispose();
+});
+
 test('a change in the feed reads what changed since the cursor and tells it in order; refreshes asked meanwhile run once after', async () => {
   const api = fakeApi();
   api.answers.set('state', () => ({ roomId, epoch: 1, cursor: 3 }));

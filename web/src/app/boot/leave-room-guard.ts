@@ -1,7 +1,7 @@
-import { InjectionToken, inject } from '@angular/core';
+import { InjectionToken, Injector, inject } from '@angular/core';
 import { CanDeactivateFn } from '@angular/router';
 import { Copy } from '../platform/i18n/copy';
-import { DialogService, type ConfirmDialogOptions } from '../ui/dialog/dialog';
+import type { ConfirmDialogOptions } from '../ui/dialog/dialog';
 
 export interface LeaveRoomCheck {
   hasUnsavedRoomWork?(): boolean;
@@ -16,7 +16,8 @@ export const leaveRoomGuard: CanDeactivateFn<LeaveRoomCheck | null | undefined> 
   const dirty = component?.hasUnsavedRoomWork?.() ?? false;
   if (!dirty) return true;
 
-  const dialogs = inject(DialogService);
+  // The dialog is loaded only when there is something to ask, so it stays out of the first download.
+  const injector = inject(Injector);
   const custom = component?.leaveConfirmOptions?.() ?? inject(LEAVE_ROOM_CONFIRM_OPTIONS, { optional: true });
   const common = inject(Copy).select('common')();
 
@@ -28,5 +29,6 @@ export const leaveRoomGuard: CanDeactivateFn<LeaveRoomCheck | null | undefined> 
     tone: 'danger',
   };
 
-  return dialogs.confirm(options);
+  const { DialogService } = await import('../ui/dialog/dialog');
+  return injector.get(DialogService).confirm(options);
 };

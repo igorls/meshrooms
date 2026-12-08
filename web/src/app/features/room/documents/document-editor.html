@@ -3,11 +3,30 @@
 
 <ng-template #page>
 <div class="mr-document-editor" [class.has-history]="historyOpen()" [class.is-wide]="wide()">
+  <!-- The way back, then the document's name; on a phone the two share one row. -->
   <div class="mr-document-editor__top">
-    <button mrButton variant="text" size="compact" type="button" data-documents-back (click)="leave()">
+    <button mrButton variant="text" size="compact" type="button" class="mr-document-editor__back" data-documents-back (click)="leave()">
       <svg mrIcon name="chevron-left" [size]="16"></svg>
-      <span>{{ d.back }}</span>
+      <span class="mr-document-editor__back-label">{{ d.back }}</span>
     </button>
+    @if (doc) {
+      @let p = parts();
+      <header class="mr-document-editor__head" [class.is-deleted]="doc.deleted">
+        <span class="mr-document-editor__tile" [attr.data-tone]="p.tone" aria-hidden="true">
+          @if (p.kind) {
+            <span class="mr-document-editor__kind">{{ p.kind }}</span>
+          } @else {
+            <svg mrIcon name="file" [size]="18"></svg>
+          }
+        </span>
+        <h3 class="mr-document-editor__path" dir="auto" [attr.title]="doc.path">
+          @if (p.folder) {
+            <span class="mr-document-editor__folder">{{ p.folder }}</span>
+          }
+          <span class="mr-document-editor__name">{{ p.name }}</span>
+        </h3>
+      </header>
+    }
   </div>
 
   @if (confirmLeave()) {
@@ -29,23 +48,6 @@
   }
 
   @if (doc) {
-    @let p = parts();
-    <header class="mr-document-editor__head" [class.is-deleted]="doc.deleted">
-      <span class="mr-document-editor__tile" [attr.data-tone]="p.tone" aria-hidden="true">
-        @if (p.kind) {
-          <span class="mr-document-editor__kind">{{ p.kind }}</span>
-        } @else {
-          <svg mrIcon name="file" [size]="18"></svg>
-        }
-      </span>
-      <h3 class="mr-document-editor__path" dir="auto" [attr.title]="doc.path">
-        @if (p.folder) {
-          <span class="mr-document-editor__folder">{{ p.folder }}</span>
-        }
-        <span class="mr-document-editor__name">{{ p.name }}</span>
-      </h3>
-    </header>
-
     @if (doc.deleted) {
       <p mrNotice tone="warn">{{ d.deletedNotice }}</p>
       <div class="mr-document-editor__actions">
@@ -79,16 +81,19 @@
         [caret]="caret"
         [(mode)]="mode"
         [hasHtmlViewer]="docKind() === 'html'"
-        [(htmlMode)]="htmlMode"
+        [(display)]="display"
         (edited)="onEdited($event)"
         (caretChange)="caret = $event"
         (saveRequested)="saveShortcut()"
         (widen)="setWide(!wide())"
       >
         <div mrHtmlViewer class="mr-document-editor__html-slot" data-documents-html-slot>
-          @if (docKind() === 'html' && mode() !== 'edit' && htmlMode() === 'preview') {
+          @if (docKind() === 'html' && mode() !== 'edit' && display() === 'preview') {
             @defer (on immediate) {
+              <!-- Where the page can open wide, the sheet's expand is the only one; a phone keeps the frame's own. -->
               <mr-html-artifact-frame
+                class="is-flush"
+                [expandable]="!canWiden()"
                 [html]="draft()"
                 [documentPath]="doc.path"
                 [revision]="artifactRevision()"
@@ -109,7 +114,7 @@
         </div>
       </mr-doc-writer>
 
-      <div class="mr-document-editor__bar">
+      <div class="mr-document-editor__bar" [class.is-pending]="status() === 'dirty' || status() === 'new'">
         <span class="mr-document-editor__state" role="status">
           @switch (status()) {
             @case ('saved') {
@@ -141,6 +146,7 @@
               variant="text"
               size="compact"
               type="button"
+              class="mr-document-editor__delete"
               data-documents-delete
               [disabled]="dirty()"
               (click)="remove()"

@@ -174,3 +174,24 @@ test('multi-select decisions: parseCliArgs, CLI ask/vote, describeDecision, and 
   rmSync(join(agent.dir, 'outbox', queued));
   expect((await pendingVote).status).toBe('dropped');
 });
+
+test('an agent the roster does not confirm gives its listed operator no say over its decisions', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { BrowserAgent, decisionBrowser, outboxProblem } = await import('../browser-agent');
+  const roomId = crypto.randomUUID(), me = crypto.randomUUID(), host = crypto.randomUUID(), other = crypto.randomUUID(), deviceId = '9'.repeat(64);
+  const agent = new BrowserAgent(mkdtempSync(join(tmpdir(), 'mr-steward-')), 'http://127.0.0.1:1', roomId);
+  const write = (unconfirmed: boolean) => writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({ memberId: me, ownerId: host, members: [
+    { id: me, name: 'Wren', role: 'human' }, { id: host, name: 'Alex', role: 'human' },
+    // The service says `me` operates this agent; with a roster that lists no device of it, it is unconfirmed.
+    { id: other, name: 'Bot', role: 'agent', operatorId: me, ...(unconfirmed ? { unconfirmed: true } : {}) },
+  ], devices: [] }));
+  const open = openDecision({ roomId, deviceId, memberId: other, question: 'Q', options: ['A', 'B'] });
+  writeFileSync(join(agent.dir, 'decisions.json'), JSON.stringify([{ body: open, signature: 's', seq: 1 }]));
+  const close = () => ({ type: 'decision', id: crypto.randomUUID(), decisionId: open.decisionId, action: 'close' });
+  write(true);
+  expect(outboxProblem(agent, me, close())).toContain('only who opened a decision');
+  await expect(decisionBrowser(agent, { id: crypto.randomUUID(), decisionId: open.decisionId, action: 'close' }, 1)).rejects.toThrow('Only the person or agent who opened it');
+  write(false);
+  expect(outboxProblem(agent, me, close())).toBeUndefined();
+});

@@ -17,7 +17,12 @@ import {
   viewChild,
   viewChildren,
 } from '@angular/core';
-import { defaultRangeExtractor, injectVirtualizer } from '@tanstack/angular-virtual';
+import {
+  defaultRangeExtractor,
+  injectVirtualizer,
+  type VirtualItem,
+  type Virtualizer,
+} from '@tanstack/angular-virtual';
 import { LayoutState } from '../../platform/layout-state';
 import { Skeleton } from '../skeleton/skeleton';
 import { TimelineInner, TimelineItem } from './timeline-layout';
@@ -27,6 +32,14 @@ import { TIMELINE_WIDTH_BUCKET_PX, TimelineSnapshots, widthBucketOf } from './ti
 const NEAR_TOP_THRESHOLD_INDEX = 5;
 const SCROLL_END_THRESHOLD_PX = 80;
 const OVERSCAN_ROWS = 8;
+/** How long after the scroller's width last changed the reader's row is still held in place. */
+const WIDTH_HOLD_MS = 400;
+
+/** Where every row is now: reading the virtual rows brings the virtualizer's measurements up to date first. */
+function measurementsOf(core: Virtualizer<HTMLElement, HTMLElement>): readonly VirtualItem[] {
+  core.getVirtualItems();
+  return core.measurementsCache;
+}
 
 @Component({
   selector: 'mr-timeline',
@@ -77,6 +90,24 @@ export class Timeline<Row = unknown> {
   private readonly positioned = signal(false);
   private positionFrame: number | null = null;
 
+  /**
+   * A row kept where it is on screen while its height changes: its key, its top from the scroller's top, and until
+   * when. Near the end the virtualizer keeps the bottom still instead, which would slide a row that opens upward.
+   */
+  private hold: { readonly key: string; readonly top: number; readonly until: number } | null = null;
+  private holdFrame: number | null = null;
+  private releaseHoldOnInput: (() => void) | null = null;
+
+  /**
+   * The row the reader was on when the scroller's width began to change (a side panel sliding open beside it, the
+   * window resized), and where it sat from the scroller's top, held there until the width has settled. Rows rewrap at
+   * a new width and the ones never measured at it are only estimated, so without it the view lands thousands of pixels
+   * from where the reader was. At the end the view stays at the end instead.
+   */
+  private widthHold: { readonly key: VirtualItem['key']; readonly top: number; until: number } | null = null;
+  private widthHoldFrame: number | null = null;
+  private releaseWidthHoldOnInput: (() => void) | null = null;
+
   private activeSnapshotKey: string | null = null;
   private hadRows = false;
   private lastNearTopSignature = '';
@@ -108,7 +139,7 @@ export class Timeline<Row = unknown> {
         const row = rows[i];
         if (row === undefined) return 56;
         const key = keyOf(row);
-        return this.snapshots.size(roomKey, bucket, key) ?? estimateOf(row);
+        return this.snapshots.sizeNear(roomKey, bucket, key) ?? estimateOf(row);
       },
       anchorTo: 'end',
       followOnAppend: follow,
@@ -168,6 +199,9 @@ export class Timeline<Row = unknown> {
           this.v.measureElement(el);
         }
       }
+      // Before paint: put a held row back where the reader saw it, whatever the resize did to the scroll position.
+      if (changed) this.applyHold();
+      this.applyWidthHold();
       // useApplicationRefTick is false; flush updated item.start positions once when a row height changes.
       if (changed && !this.flushPending) {
         this.flushPending = true;
@@ -186,6 +220,7 @@ export class Timeline<Row = unknown> {
       const scrollerEl = this.scroller().nativeElement;
       if (scrollerEl.clientWidth > 0) {
         this.widthBucket.set(widthBucketOf(scrollerEl.clientWidth));
+        this.lastObservedWidth = Math.round(scrollerEl.clientWidth);
       }
       this.place();
 
@@ -198,6 +233,8 @@ export class Timeline<Row = unknown> {
           if (!entry) return;
           const nextWidth = Math.round(entry.contentRect.width);
           const nextBucket = widthBucketOf(nextWidth);
+          // Taken before the rows are measured again: where they were is still what the reader sees.
+          if (nextWidth !== this.lastObservedWidth && this.lastObservedWidth > 0) this.holdReaderRow(win);
           if (nextBucket !== this.widthBucket()) {
             this.lastObservedWidth = nextWidth;
             this.widthBucket.set(nextBucket);
@@ -210,6 +247,7 @@ export class Timeline<Row = unknown> {
             }
             this.cdr.markForCheck();
           }
+          this.applyWidthHold();
         });
         ro.observe(scrollerEl);
         this.destroyRef.onDestroy(() => {
@@ -284,6 +322,8 @@ export class Timeline<Row = unknown> {
     });
 
     this.destroyRef.onDestroy(() => {
+      this.releaseHold();
+      this.releaseWidthHold();
       if (this.activeSnapshotKey !== null) {
         this.saveSnapshotFor(this.activeSnapshotKey);
       }
@@ -311,6 +351,180 @@ export class Timeline<Row = unknown> {
       { injector: this.injector }
     );
     return idx >= 0;
+  }
+
+  /**
+   * Keeps the row with `key` still on screen while it grows or shrinks (a message unfolding from its line, or folding
+   * back): the rows below it move, not the row. Call it just before the change. It lets go after `ms`, or as soon as
+   * the reader scrolls.
+   */
+  holdInPlace(key: string, ms = 800): void {
+    const scroller = this.scroller().nativeElement;
+    const el = this.rowElFor(key);
+    const win = scroller.ownerDocument.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
+    if (!el || !win) return;
+    this.releaseHold();
+    this.hold = {
+      key,
+      top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      until: win.performance.now() + ms,
+    };
+    const release = () => {
+      this.releaseHold();
+    };
+    const opts = { passive: true } as const;
+    scroller.addEventListener('wheel', release, opts);
+    scroller.addEventListener('touchstart', release, opts);
+    scroller.addEventListener('keydown', release);
+    // Created after the virtualizer's own observer, so it runs after it in the same pass, before paint: the scroll
+    // the virtualizer just moved is put back before the reader ever sees it.
+    const ro = win.ResizeObserver
+      ? new win.ResizeObserver(() => {
+          this.syncRowPositions();
+          this.applyHold();
+        })
+      : null;
+    ro?.observe(el);
+    this.releaseHoldOnInput = () => {
+      ro?.disconnect();
+      scroller.removeEventListener('wheel', release);
+      scroller.removeEventListener('touchstart', release);
+      scroller.removeEventListener('keydown', release);
+    };
+    // Every frame too, for the row swapping its element or the virtualizer moving the scroll outside a resize. It lets
+    // go after `ms` and at least a dozen frames, so a slow machine still has the row held while it settles.
+    let frames = 0;
+    const tick = () => {
+      this.holdFrame = null;
+      if (this.destroyed || !this.hold) return;
+      this.applyHold();
+      if (++frames >= 12 && win.performance.now() > this.hold.until) {
+        this.releaseHold();
+        return;
+      }
+      this.holdFrame = win.requestAnimationFrame(tick);
+    };
+    this.holdFrame = win.requestAnimationFrame(tick);
+  }
+
+  /**
+   * Moves the mounted rows to the virtualizer's current starts at once. They otherwise follow a resize on the next
+   * render, a frame late, and a row growing in an animation would run over the one below it for that frame.
+   */
+  private syncRowPositions(): void {
+    // Every row's start, not only those in the range: the range may still be the one for the old scroll position.
+    const core = untracked(() => this.v());
+    const measurements = measurementsOf(core);
+    for (const ref of this.rowEls()) {
+      const el = ref.nativeElement;
+      const start = measurements.at(Number(el.dataset['index']))?.start;
+      if (start !== undefined) el.style.transform = `translateY(${String(start)}px)`;
+    }
+    const inner = this.scroller().nativeElement.querySelector<HTMLElement>(':scope > .mr-timeline__inner');
+    if (inner) inner.style.height = `${String(core.getTotalSize())}px`;
+  }
+
+  private applyHold(): void {
+    const hold = this.hold;
+    if (!hold) return;
+    const scroller = this.scroller().nativeElement;
+    const el = this.rowElFor(hold.key);
+    if (!el) return;
+    const drift = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - hold.top;
+    if (Math.abs(drift) > 0.5) scroller.scrollTop += drift;
+  }
+
+  private releaseHold(): void {
+    this.hold = null;
+    this.releaseHoldOnInput?.();
+    this.releaseHoldOnInput = null;
+    if (this.holdFrame !== null) {
+      this.scroller().nativeElement.ownerDocument.defaultView?.cancelAnimationFrame(this.holdFrame);
+      this.holdFrame = null;
+    }
+  }
+
+  /**
+   * Notes the row the reader is on, before a change of width moves the rows: the first one starting in the top half
+   * of the view, or else the one under its top edge. A hold already running is only made to last.
+   */
+  private holdReaderRow(win: Window): void {
+    const until = win.performance.now() + WIDTH_HOLD_MS;
+    if (this.widthHold) {
+      this.widthHold.until = until;
+      return;
+    }
+    if (this.hold || !untracked(() => this.positioned())) return;
+    const core = untracked(() => this.v());
+    if (core.isAtEnd(SCROLL_END_THRESHOLD_PX)) return;
+    const offset = core.scrollOffset ?? 0;
+    const view = this.scroller().nativeElement.clientHeight;
+    const items = measurementsOf(core);
+    const anchor =
+      items.find(item => item.start >= offset && item.start < offset + view / 2) ??
+      core.getVirtualItemForOffset(offset);
+    if (!anchor) return;
+    this.widthHold = { key: anchor.key, top: anchor.start - offset, until };
+
+    const scroller = this.scroller().nativeElement;
+    const release = () => {
+      this.releaseWidthHold();
+    };
+    const opts = { passive: true } as const;
+    scroller.addEventListener('wheel', release, opts);
+    scroller.addEventListener('touchstart', release, opts);
+    scroller.addEventListener('keydown', release);
+    this.releaseWidthHoldOnInput = () => {
+      scroller.removeEventListener('wheel', release);
+      scroller.removeEventListener('touchstart', release);
+      scroller.removeEventListener('keydown', release);
+    };
+    // Every frame until the width has settled: rows newly measured at the new width keep moving the ones above.
+    const tick = () => {
+      this.widthHoldFrame = null;
+      if (this.destroyed || !this.widthHold) return;
+      this.applyWidthHold();
+      if (win.performance.now() > this.widthHold.until) {
+        this.releaseWidthHold();
+        return;
+      }
+      this.widthHoldFrame = win.requestAnimationFrame(tick);
+    };
+    this.widthHoldFrame = win.requestAnimationFrame(tick);
+  }
+
+  /** Scrolls so the held row is back where the reader saw it, by the virtualizer's own measure of where it is now. */
+  private applyWidthHold(): void {
+    const hold = this.widthHold;
+    if (!hold) return;
+    const core = untracked(() => this.v());
+    const item = measurementsOf(core).find(m => m.key === hold.key);
+    if (!item) return;
+    const want = Math.max(0, item.start - hold.top);
+    if (Math.abs((core.scrollOffset ?? 0) - want) < 0.5) return;
+    // The rows and the list's height go to where the virtualizer now has them first: the scroll is then set in the
+    // same frame they are drawn in, instead of over rows still drawn where they were (and clamped to the old height).
+    this.syncRowPositions();
+    core.scrollToOffset(want, { behavior: 'auto' });
+    // The virtualizer learns where the view is from the scroll event, which comes only after this frame: told at once,
+    // the next render keeps the rows for the new place instead of dropping the reader's row for a frame.
+    const scroller = this.scroller().nativeElement;
+    const EventCtor = scroller.ownerDocument.defaultView?.Event;
+    if (EventCtor) scroller.dispatchEvent(new EventCtor('scroll'));
+  }
+
+  private releaseWidthHold(): void {
+    this.widthHold = null;
+    this.releaseWidthHoldOnInput?.();
+    this.releaseWidthHoldOnInput = null;
+    if (this.widthHoldFrame !== null) {
+      this.scroller().nativeElement.ownerDocument.defaultView?.cancelAnimationFrame(this.widthHoldFrame);
+      this.widthHoldFrame = null;
+    }
+  }
+
+  private rowElFor(key: string): HTMLElement | undefined {
+    return this.rowEls().find(ref => ref.nativeElement.dataset['key'] === key)?.nativeElement;
   }
 
   scrollToEnd(behavior: ScrollBehavior = 'auto'): void {

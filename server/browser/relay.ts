@@ -9,10 +9,33 @@ import {
   type RelayEnvelope,
 } from '../../src/browser/relay-crypto';
 import { BrowserLobby, LobbyError } from './lobby';
-import { WakeConnector, WakeValidationError, type WakeProvider } from './wake-connector';
+import { WAKE_FROM, WakeConnector, WakeValidationError, type WakeFrom, type WakeProvider } from './wake-connector';
 
-/** WSS authentication timeout after socket open (15s). */
-export const RELAY_AUTH_TIMEOUT_MS = 15_000;
+/**
+ * How long a socket may take to answer its challenge before it is closed. A client signs the challenge as soon as it
+ * arrives (one signature, one round trip), so 5 s covers a slow network while a socket nobody answers holds a file
+ * descriptor for at most this long.
+ */
+export const RELAY_AUTH_TIMEOUT_MS = 5_000;
+/**
+ * Relay sockets one address (an IPv4 address, or an IPv6 /64) may hold open, authenticated or not. One address is often
+ * a whole network: behind the proxy it may make 3,600 lobby requests a minute, about 90 devices polling, and each device
+ * holds one socket per room it has open.
+ */
+export const RELAY_MAX_SOCKETS_PER_ADDRESS = 256;
+/** Of those, how many may be waiting to authenticate at once: enough for a network's devices reconnecting together. */
+export const RELAY_MAX_PENDING_PER_ADDRESS = 32;
+/** An IPv6 /48 gets this many times one /64's share of sockets, like its request quota (http.ts). */
+export const RELAY_WIDE_SOCKET_FACTOR = 4;
+/**
+ * Messages and bytes one socket may send a minute, counted before any parsing. A device may send 240 frames and 2 MB a
+ * minute (RELAY_RATE_FRAMES_PER_MIN, RELAY_RATE_BYTES_PER_MIN); the rest is acknowledgements, pings and status acks, so
+ * five times the frames and twice the bytes leave a busy room's traffic well inside.
+ */
+export const RELAY_SOCKET_MESSAGES_PER_MIN = 1_200;
+export const RELAY_SOCKET_BYTES_PER_MIN = 4 * 1024 * 1024;
+/** Refusals in a row before a socket over its message rate is closed. */
+export const RELAY_MAX_REFUSALS = 20;
 /** WSS heartbeat ping interval (25s) to keep reverse proxies and NATs alive. */
 export const RELAY_HEARTBEAT_MS = 25_000;
 /**
@@ -48,6 +71,11 @@ export const INBOX_MAX_FRAMES_PER_SENDER = 125;
 export const INBOX_MAX_BYTES_PER_SENDER = 2 * 1024 * 1024;
 export const INBOX_MAX_BYTES_PER_ROOM = 32 * 1024 * 1024;
 export const INBOX_TTL_MS = 72 * 3_600_000;
+/**
+ * Bytes waiting to go out on one socket (queued here and buffered by the server) before it is closed as a slow
+ * consumer: a full inbox replayed when it authenticates (INBOX_MAX_BYTES_PER_DEVICE) and 2 MB of live traffic on top.
+ */
+export const RELAY_MAX_OUTBOUND_BYTES = INBOX_MAX_BYTES_PER_DEVICE + 2 * 1024 * 1024;
 /** Maximum envelopes accepted in a single HTTPS `/send` batch (sized for ~25-member room fanout). */
 export const RELAY_MAX_SEND_BATCH = 32;
 /** Ephemeral in-memory live HTTPS session TTL between consecutive polls (35s). */
@@ -62,6 +90,16 @@ type QueuedOutbound = { payload: string; bytes: number };
 
 export type RelaySocketData = {
   remoteKey: string;
+  /** The IPv6 /48 the address belongs to, counted as well (http.ts wideKey); none for IPv4. */
+  wideKey?: string;
+  /** Counted against its address's sockets (and, while `pending`, its sockets waiting to authenticate). */
+  counted?: boolean;
+  pending?: boolean;
+  /** Messages and bytes the client sent in the current minute, and refusals in a row (see RELAY_SOCKET_MESSAGES_PER_MIN). */
+  inbound?: { at: number; count: number; bytes: number };
+  refusals?: number;
+  /** Bytes in `primaryQueue`. */
+  primaryQueuedBytes?: number;
   nonce: string;
   nonceUsed: boolean;
   openedAt: number;
@@ -130,6 +168,11 @@ export type RelayServiceOptions = {
   httpsSessionTtlMs?: number;
   /** How often a watched status is pushed when nothing changed (default RELAY_STATUS_REFRESH_MS). */
   statusRefreshMs?: number;
+  maxSocketsPerAddress?: number;
+  maxPendingPerAddress?: number;
+  socketMessagesPerMin?: number;
+  socketBytesPerMin?: number;
+  maxOutboundBytes?: number;
   log?: (line: string) => void;
 };
 
@@ -170,7 +213,14 @@ export class RelayService {
   private inboxMaxRoomBytes: number;
   private inboxTtlMs: number;
   private httpsSessionTtlMs: number;
+  private maxSocketsPerAddress: number;
+  private maxPendingPerAddress: number;
+  private socketMessagesPerMin: number;
+  private socketBytesPerMin: number;
+  private maxOutboundBytes: number;
   private writeLog: (line: string) => void;
+  /** Open sockets and sockets waiting to authenticate, by address key and by IPv6 /48 (`wide:` keys). */
+  private perAddress = new Map<string, { open: number; pending: number }>();
 
   /** Active authenticated WSS sockets keyed by `${roomId}:${deviceId}` (one active socket per device per room). */
   private sockets = new Map<string, ServerWebSocket<RelaySocketData>>();
@@ -207,6 +257,11 @@ export class RelayService {
     this.inboxMaxRoomBytes = options.inboxMaxRoomBytes ?? INBOX_MAX_BYTES_PER_ROOM;
     this.inboxTtlMs = options.inboxTtlMs ?? INBOX_TTL_MS;
     this.httpsSessionTtlMs = options.httpsSessionTtlMs ?? DEFAULT_HTTPS_SESSION_TTL_MS;
+    this.maxSocketsPerAddress = options.maxSocketsPerAddress ?? RELAY_MAX_SOCKETS_PER_ADDRESS;
+    this.maxPendingPerAddress = options.maxPendingPerAddress ?? RELAY_MAX_PENDING_PER_ADDRESS;
+    this.socketMessagesPerMin = options.socketMessagesPerMin ?? RELAY_SOCKET_MESSAGES_PER_MIN;
+    this.socketBytesPerMin = options.socketBytesPerMin ?? RELAY_SOCKET_BYTES_PER_MIN;
+    this.maxOutboundBytes = options.maxOutboundBytes ?? RELAY_MAX_OUTBOUND_BYTES;
     this.writeLog = options.log ?? (() => {});
 
     this.db = new Database(options.dbPath ?? ':memory:', { create: true });
@@ -298,9 +353,10 @@ export class RelayService {
   }
 
   /** Creates initial per-connection state passed to `server.upgrade(request, { data })`. */
-  createSocketData(remoteKey: string, origin?: string): RelaySocketData {
+  createSocketData(remoteKey: string, origin?: string, wideKey?: string): RelaySocketData {
     return {
       remoteKey,
+      ...(wideKey ? { wideKey } : {}),
       ...(origin ? { origin } : {}),
       nonce: randomBytes(32).toString('hex'),
       nonceUsed: false,
@@ -308,9 +364,59 @@ export class RelayService {
       authenticated: false,
       lastSeq: 0,
       primaryQueue: [],
+      primaryQueuedBytes: 0,
       fileQueue: [],
       fileQueuedBytes: 0,
     };
+  }
+
+  /**
+   * Whether an address may open another relay socket: under its share of open sockets and of sockets waiting to
+   * authenticate, and its /48's (for IPv6). Asked before the upgrade, and again when the socket opens.
+   */
+  acceptsSocket(remoteKey: string, wideKey?: string): boolean {
+    const own = this.perAddress.get(remoteKey), wide = wideKey ? this.perAddress.get(`wide:${wideKey}`) : undefined;
+    if (own && (own.open >= this.maxSocketsPerAddress || own.pending >= this.maxPendingPerAddress)) return false;
+    return !wide || (wide.open < this.maxSocketsPerAddress * RELAY_WIDE_SOCKET_FACTOR && wide.pending < this.maxPendingPerAddress * RELAY_WIDE_SOCKET_FACTOR);
+  }
+
+  private countSocket(data: RelaySocketData, open: number, pending: number) {
+    for (const key of data.wideKey ? [data.remoteKey, `wide:${data.wideKey}`] : [data.remoteKey]) {
+      const entry = this.perAddress.get(key) ?? { open: 0, pending: 0 };
+      entry.open += open; entry.pending += pending;
+      if (entry.open <= 0 && entry.pending <= 0) this.perAddress.delete(key);
+      else this.perAddress.set(key, entry);
+    }
+  }
+
+  /** The socket authenticated: it no longer counts as waiting. */
+  private settleSocket(data: RelaySocketData) {
+    if (!data.counted || !data.pending) return;
+    data.pending = false;
+    this.countSocket(data, 0, -1);
+  }
+
+  /**
+   * Charges one inbound message to its socket's minute, by its size as received, before it is parsed or anything is
+   * looked up for it. Returns false when the socket is over its rate.
+   */
+  private chargeSocket(data: RelaySocketData, size: number): boolean {
+    const now = this.now();
+    if (!data.inbound || now - data.inbound.at >= 60_000) data.inbound = { at: now, count: 0, bytes: 0 };
+    if (data.inbound.count + 1 > this.socketMessagesPerMin || data.inbound.bytes + size > this.socketBytesPerMin) return false;
+    data.inbound.count++;
+    data.inbound.bytes += size;
+    return true;
+  }
+
+  /** Closes a socket that does not read what is sent to it, before its backlog grows past RELAY_MAX_OUTBOUND_BYTES. */
+  private closeSlowConsumer(ws: ServerWebSocket<RelaySocketData>) {
+    ws.data.primaryQueue = [];
+    ws.data.primaryQueuedBytes = 0;
+    ws.data.fileQueue = [];
+    ws.data.fileQueuedBytes = 0;
+    this.logOp('ws-slow-consumer', 'closed');
+    try { ws.close(1013, 'Slow consumer'); } catch { /* ignore */ }
   }
 
   private logOp(op: string, status: number | string, extra: Record<string, string | number> = {}) {
@@ -331,6 +437,16 @@ export class RelayService {
   }
 
   private onWsOpen(ws: ServerWebSocket<RelaySocketData>) {
+    // Checked again here: upgrades from one address that arrive together all passed the check made before them.
+    if (!this.acceptsSocket(ws.data.remoteKey, ws.data.wideKey)) {
+      this.logOp('ws-open', 'too-many-sockets');
+      this.sendImmediate(ws, { t: 'error', code: 'too-many-sockets', message: 'Too many relay connections from your network. Try again shortly.' });
+      try { ws.close(4029, 'Too many sockets'); } catch { /* ignore */ }
+      return;
+    }
+    ws.data.counted = true;
+    ws.data.pending = true;
+    this.countSocket(ws.data, 1, 1);
     this.openSockets.add(ws);
     ws.data.authTimer = setTimeout(() => {
       if (!ws.data.authenticated) {
@@ -344,6 +460,11 @@ export class RelayService {
 
   private onWsClose(ws: ServerWebSocket<RelaySocketData>) {
     this.openSockets.delete(ws);
+    if (ws.data.counted) {
+      this.countSocket(ws.data, -1, ws.data.pending ? -1 : 0);
+      ws.data.counted = false;
+      ws.data.pending = false;
+    }
     if (ws.data.authTimer) { clearTimeout(ws.data.authTimer); ws.data.authTimer = undefined; }
     if (ws.data.heartbeatTimer) { clearInterval(ws.data.heartbeatTimer); ws.data.heartbeatTimer = undefined; }
     this.unwatch(ws);
@@ -352,6 +473,7 @@ export class RelayService {
       if (this.sockets.get(key) === ws) this.sockets.delete(key);
     }
     ws.data.primaryQueue = [];
+    ws.data.primaryQueuedBytes = 0;
     ws.data.fileQueue = [];
     ws.data.fileQueuedBytes = 0;
   }
@@ -364,7 +486,13 @@ export class RelayService {
     const payload = JSON.stringify(messageObj);
     const bytes = utf8Bytes(payload);
     if (lane === 'primary') {
+      // Bounded: what waits here and in the server's own buffer for a client that doesn't read closes it instead.
+      if ((ws.data.primaryQueuedBytes ?? 0) + this.bufferedAmount(ws) + bytes > this.maxOutboundBytes) {
+        this.closeSlowConsumer(ws);
+        return false;
+      }
       ws.data.primaryQueue.push({ payload, bytes });
+      ws.data.primaryQueuedBytes = (ws.data.primaryQueuedBytes ?? 0) + bytes;
       this.flushSocket(ws);
       return true;
     }
@@ -377,10 +505,15 @@ export class RelayService {
     return true;
   }
 
+  private bufferedAmount(ws: ServerWebSocket<RelaySocketData>): number {
+    try { return typeof ws.getBufferedAmount === 'function' ? ws.getBufferedAmount() : 0; } catch { return 0; }
+  }
+
   /** Two-lane drain: always drains `primary` completely before sending any `file` frame. */
   private flushSocket(ws: ServerWebSocket<RelaySocketData>) {
     while (ws.data.primaryQueue.length > 0) {
       const next = ws.data.primaryQueue.shift()!;
+      ws.data.primaryQueuedBytes = Math.max(0, (ws.data.primaryQueuedBytes ?? 0) - next.bytes);
       try {
         const res = ws.send(next.payload);
         if (res === 0) return;
@@ -402,6 +535,23 @@ export class RelayService {
   }
 
   private async onWsMessage(ws: ServerWebSocket<RelaySocketData>, raw: string | Buffer) {
+    // A socket refused when it opened, or already closed, is not served.
+    if (!this.openSockets.has(ws)) return;
+    // Every message is charged first, by its size as received: nothing is parsed or looked up for one over the rate.
+    if (!this.chargeSocket(ws.data, typeof raw === 'string' ? raw.length : raw.byteLength)) {
+      ws.data.refusals = (ws.data.refusals ?? 0) + 1;
+      if (ws.data.refusals > RELAY_MAX_REFUSALS) {
+        this.logOp('ws-rate', 'closed');
+        this.sendImmediate(ws, { t: 'error', code: 'rate-limit', message: 'Too many messages. Reconnect later.' });
+        try { ws.close(4008, 'Rate limit'); } catch { /* ignore */ }
+        return;
+      }
+      // Once per minute over the rate is enough to tell the client; acknowledgements and watches are cumulative, and a
+      // frame it gets no answer for is sent again after it reconnects.
+      if (ws.data.refusals === 1) this.sendImmediate(ws, { t: 'error', code: 'rate-limit', message: 'Too many messages. Slow down.' });
+      return;
+    }
+    ws.data.refusals = 0;
     const text = typeof raw === 'string' ? raw : raw.toString('utf8');
     if (utf8Bytes(text) > RELAY_MAX_FRAME_BYTES + 4096) {
       this.sendImmediate(ws, { t: 'error', code: 'frame-too-large', message: 'Frame exceeds maximum size.' });
@@ -533,6 +683,7 @@ export class RelayService {
       }
 
       ws.data.authenticated = true;
+      this.settleSocket(ws.data);
       ws.data.roomId = roomId;
       ws.data.deviceId = deviceId;
       ws.data.session = session;
@@ -648,13 +799,38 @@ export class RelayService {
 
     // Only admitted wakeable agents qualify for sender-side offline inbox hold (so human devices cannot self-promote).
     const senderWakeable = this.lobby.isWakeableDevice(roomId, deviceId) && this.lobby.isAgentDevice(roomId, deviceId);
-    const wakeTargets = envelope.wake ? new Set(envelope.wake) : undefined;
+    const wakeTargets = envelope.wake ? new Set(envelope.wake.filter(id => recipients.includes(id))) : undefined;
+    // The room is read only for a frame that asks to wake someone whose registration limits who may.
+    let parties: ReturnType<BrowserLobby['memberships']> | undefined;
+    const party = (id: string) => (parties ??= this.lobby.memberships(roomId, [deviceId, ...(wakeTargets ?? [])])).get(id);
+    const mayWake = (recipientId: string) => !!wakeTargets?.has(recipientId) && this.wakeAllowed(roomId, recipientId, deviceId, party);
+    // A person's devices and the agents they operate share one wake budget: one member can't use up the room's.
+    const wakeBudgetKey = () => {
+      const sender = party(deviceId);
+      return sender ? `member:${sender.human ? sender.memberId : sender.operatorId ?? sender.memberId}` : `device:${deviceId}`;
+    };
 
     for (const recipientId of recipients) {
-      this.deliverToRecipient(roomId, recipientId, deviceId, senderWakeable, envelope, envelopeJson, frameBytes, wakeTargets?.has(recipientId) ?? false);
+      this.deliverToRecipient(roomId, recipientId, deviceId, senderWakeable, envelope, envelopeJson, frameBytes, mayWake(recipientId), wakeBudgetKey);
     }
 
     return { ok: true, id: envelope.id };
+  }
+
+  /**
+   * Whether the sending device may wake `recipientId`, by the policy its operator registered with its wake webhook
+   * (wake-connector.ts WakeFrom). The relay never reads the message, so this is all it can check; which messages
+   * address an agent is the sender's client's call, under the room's rules. Without a registration nothing is woken
+   * anyway, and the frame keeps its `addressed` mark as before.
+   */
+  private wakeAllowed(roomId: string, recipientId: string, senderId: string, party: (id: string) => { memberId: string; human: boolean; operatorId?: string } | undefined): boolean {
+    const policy = this.wakeConnector?.wakeFrom(roomId, recipientId);
+    if (policy === undefined || policy === 'members') return true;
+    const sender = party(senderId);
+    if (!sender) return false;
+    if (policy === 'people') return sender.human;
+    const operatorId = party(recipientId)?.operatorId;
+    return !!operatorId && sender.human && sender.memberId === operatorId;
   }
 
   private deliverToRecipient(
@@ -666,6 +842,7 @@ export class RelayService {
     envelopeJson: string,
     frameBytes: number,
     shouldWake: boolean,
+    wakeBudgetKey: () => string = () => senderId,
   ) {
     const key = `${roomId}:${recipientId}`;
 
@@ -710,8 +887,9 @@ export class RelayService {
 
     // 4. Offline recipient (or held frame between HTTPS polls): bounded ciphertext inbox ONLY when hold === true AND (recipient or wakeable-agent sender is wakeable).
     // `shouldWake` is the sender's own verdict, made under the room's wake rules, that this frame addresses the
-    // recipient (a mention, a reply, an assignment, a decision asking it). The relay never sees plaintext, so that
-    // flag is the only way it can tell addressed frames from the rest of the room's traffic.
+    // recipient (a mention, a reply, an assignment, a decision asking it), already narrowed to the senders the
+    // recipient's registration lets wake it (wakeAllowed). The relay never sees plaintext, so that flag is the only way
+    // it can tell addressed frames from the rest of the room's traffic.
     let pendingCount = 0, addressedCount = 0;
     if (shouldHold) {
       const stored = this.storeInInbox(roomId, recipientId, senderId, envelope.id, envelopeJson, frameBytes, shouldWake);
@@ -722,7 +900,7 @@ export class RelayService {
     // 5. Wake trigger ONLY when a frame was actually stored in the inbox (pendingCount > 0), wake lists R, R is wakeable, and R has no live session.
     // Only addressed frames wake, and the count says how many addressed frames wait, not how full the inbox is.
     if (shouldWake && recipientWakeable && addressedCount > 0 && this.wakeConnector) {
-      void this.wakeConnector.notify(roomId, recipientId, senderId, addressedCount);
+      void this.wakeConnector.notify(roomId, recipientId, wakeBudgetKey(), addressedCount);
     }
   }
 
@@ -1081,7 +1259,7 @@ export class RelayService {
     this.consumeCommandId(deviceId, command.id);
     if (!this.wakeConnector) throw new LobbyError(503, 'Wake connector is not enabled on this relay.');
 
-    const { url, key, provider } = command.payload;
+    const { url, key, provider, wakeFrom } = command.payload;
     if (url === null) {
       this.wakeConnector.unregister(roomId, deviceId);
       this.lobby.setDeviceWakeable(roomId, deviceId, false);
@@ -1094,11 +1272,15 @@ export class RelayService {
     if (typeof url !== 'string' || typeof key !== 'string') {
       throw new LobbyError(400, 'Provide both webhook url and bearer key, or url: null to unregister.');
     }
+    // Who may wake it is signed with the rest of the registration; left out, any member may, as before it existed.
+    if (wakeFrom !== undefined && !WAKE_FROM.includes(wakeFrom as WakeFrom)) {
+      throw new LobbyError(400, `Choose who may wake this agent: ${WAKE_FROM.join(', ')}.`, 'invalid-wake-from');
+    }
     try {
-      const registered = this.wakeConnector.register(roomId, deviceId, url, key, provider as WakeProvider | undefined);
+      const registered = this.wakeConnector.register(roomId, deviceId, url, key, provider as WakeProvider | undefined, wakeFrom as WakeFrom | undefined);
       this.lobby.setDeviceWakeable(roomId, deviceId, true);
       this.logOp('http-wake-register', 200, { wakeable: 1 });
-      return { inboxId: registered.inboxId, wakeable: true, provider: registered.provider };
+      return { inboxId: registered.inboxId, wakeable: true, provider: registered.provider, wakeFrom: registered.wakeFrom };
     } catch (error) {
       if (error instanceof WakeValidationError) throw new LobbyError(400, error.message);
       throw error;

@@ -20,7 +20,7 @@
   <div class="mr-desktop-pairing mr-stack-tight" aria-live="polite">
     @if (current.outcome === 'paired') {
       <h3 class="mr-desktop-pairing__heading">{{ d.pairedHeading }}</h3>
-      <p class="mr-desktop-pairing__intro mr-muted">{{ d.pairedBody }}</p>
+      <p class="mr-desktop-pairing__intro mr-muted">{{ waitingText() ? d.pairedPendingBody : d.pairedBody }}</p>
     } @else if (current.outcome === 'expired') {
       <p mrNotice tone="error" live="alert">{{ d.expiredNotice }}</p>
     } @else {
@@ -70,8 +70,12 @@
       <p mrNotice tone="error" live="alert">{{ problem }}</p>
     }
 
+    @if (waitingText(); as waiting) {
+      <p mrNotice tone="info" live="status" data-pairing-waiting>{{ waiting }}</p>
+    }
+
     <ul class="mr-desktop-pairing__rooms" [attr.aria-label]="text().phone.roomsListLabel">
-      @for (row of current.rooms; track row.id) {
+      @for (row of rows(); track row.id) {
         <li class="mr-desktop-pairing__room">
           <span class="mr-truncate">{{ row.title }}</span>
           <span [class]="'mr-desktop-pairing__state is-' + row.state">

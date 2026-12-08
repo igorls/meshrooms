@@ -2,9 +2,10 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from '@domain/browser/desktop-join';
-import { addLink, encodeSecret, roomSecret } from '@domain/browser/pairing';
-import { DEFAULT_ROOM_SETTINGS, type BrowserDevice } from '@domain/browser/protocol';
+import { addLink, encodeSecret, pairBindKey, roomSecret } from '@domain/browser/pairing';
+import { DEFAULT_ROOM_SETTINGS, deviceId, type BrowserDevice } from '@domain/browser/protocol';
 import { BOOT_NAMESPACES } from '../../../i18n/catalog.generated';
+import type { RoomTrustView } from '../../data-plane/protocol.model';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { loadCatalog } from '../../platform/i18n/catalog-loader';
@@ -17,25 +18,6 @@ import { RoomPage } from './room-page';
 const ROOM_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('RoomPage & RoomHeader', () => {
-  beforeEach(() => {
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   it('opens admitted room, renders header toggles, and honours ?work= deep link (D16)', async () => {
     const plane: DataPlane = {
       isLocal: false,
@@ -142,10 +124,12 @@ describe('RoomPage & RoomHeader', () => {
       relayUrl: undefined,
     });
     const presenceStore = fixture.debugElement.injector.get(PresenceStore);
+    // A check-in from just now: an agent that stopped checking in is no longer listed as working.
+    const checkedIn = Date.now();
     presenceStore.apply(1, {
       connected: ['d-2', 'd-3'],
       activity: {
-        'a-1': { state: 'working', since: 1, heartbeat: 2, receivedAt: 2, note: 'Polishing sidebar' },
+        'a-1': { state: 'working', since: checkedIn - 60_000, heartbeat: checkedIn, receivedAt: checkedIn, note: 'Polishing sidebar' },
       },
     });
     await fixture.whenStable();
@@ -451,8 +435,9 @@ describe('RoomPage & RoomHeader', () => {
       fixture.componentRef.setInput('id', ROOM_ID);
       await fixture.whenStable();
       const roomStore = fixture.debugElement.injector.get(RoomStore);
-      const status = async (rev: number, devices: BrowserDevice[]) => {
+      const status = async (rev: number, devices: BrowserDevice[], trust?: RoomTrustView) => {
         roomStore.applyStatus(rev, {
+          ...(trust ? { trust } : {}),
           title: 'Later Room', epoch: '1', hostOnline: true, memberId: 'm-1', ownerId: 'm-1', deviceId: SELF, requests: [],
           members: [{ id: 'm-1', name: 'Ada', role: 'human' }], devices, formerDevices: [], renames: [], settings: DEFAULT_ROOM_SETTINGS,
           historyForNewcomers: false, repositories: [], claims: [], agentInvites: [], expiresAt: undefined, relayUrl: undefined,
@@ -471,10 +456,20 @@ describe('RoomPage & RoomHeader', () => {
     }
     const device = (id: string, label: string, memberId = 'm-1') => ({ id, memberId, label, publicKey: 'k', admittedAt: 1 }) as BrowserDevice;
 
+    it('offers workspace sharing only on the device that signs the roster', async () => {
+      const { roomStore, status } = await openRoom(vi.fn().mockResolvedValue({}));
+      const devices = [device(SELF, 'Browser'), device(APP, 'Other host device')];
+      await status(1, devices, { unconfirmed: [], waiting: false, host: APP });
+      expect(roomStore.isHost()).toBe(true);
+      expect(roomStore.canOfferWorkspace()).toBe(false);
+      await status(2, devices, { unconfirmed: [], waiting: false, host: SELF });
+      expect(roomStore.canOfferWorkspace()).toBe(true);
+    });
+
     it('offers Add to desktop app where the app is not, adds the room with one press, then offers to open it', async () => {
       storage().setItem(PAIRED_FLAG, '1');
-      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY) }));
-      const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: true } : {}));
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY), app: 'app-key' }));
+      const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: true, linked: { id: APP } } : {}));
       const { fixture, status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
       // Another person's app in the room is not this person's.
       await status(1, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2')]);
@@ -487,17 +482,90 @@ describe('RoomPage & RoomHeader', () => {
       // The link goes out once the add's keys are made (WebCrypto, outside the fake clock); the first try 4 s later.
       await vi.waitFor(() => expect(opened.length).toBe(1));
       expect((await desktopButton())?.textContent?.trim()).toBe('Adding to desktop app…');
-      await vi.advanceTimersByTimeAsync(4_500);
+      // The first try waits for an effect on the one-second clock: step the fake clock and run change detection after
+      // each tick, as the app's scheduler would, so the try and its outcome do not wait on real timers.
+      for (let passed = 0; passed < 4_500; passed += 1_000) {
+        await vi.advanceTimersByTimeAsync(Math.min(1_000, 4_500 - passed));
+        TestBed.tick();
+      }
       await fixture.whenStable();
       const at = '1764460800000';
       expect(opened).toEqual([await addLink({ origin: location.origin, room: ROOM_ID, device: SELF, at, key: KEY })]);
-      expect(command).toHaveBeenCalledWith(ROOM_ID, 'link', { pairing: encodeSecret(await roomSecret(KEY, ROOM_ID, at)) });
-      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Added: this room is in the desktop app');
+      // Only for the app key this browser pinned when it paired.
+      expect(command).toHaveBeenCalledWith(ROOM_ID, 'link', { pairing: encodeSecret(await roomSecret(KEY, ROOM_ID, at)), bindKey: await pairBindKey(KEY, ROOM_ID), expectKey: 'app-key' });
+      // Linked, on the room service's answer: not said as added until the room lists the app's device.
+      const page = () => (fixture.nativeElement as HTMLElement).textContent;
+      expect(page()).toContain('Linked: the desktop app on this computer is in this room once the host’s list of devices shows it.');
+      expect(page()).not.toContain('Added: this room is in the desktop app');
+      // Another device of this person's, or the app under another member: still only linked.
+      await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2')]);
+      await status(3, [device(SELF, 'Browser'), device(APP, 'Meshrooms app', 'm-2'), device('c'.repeat(64), 'Meshrooms app')]);
+      expect(page()).not.toContain('Added: this room is in the desktop app');
 
-      // The app's device arrives in the room as this person's: the header opens the room there instead.
-      await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')]);
+      // The app's device arrives in the room as this person's (this room has no roster, so the listing is the room's):
+      // added, and the header opens the room there instead.
+      await status(4, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')]);
+      expect(page()).toContain('Added: this room is in the desktop app');
       expect((await desktopButton())?.tagName).toBe('A');
       expect((await desktopButton())?.getAttribute('href')).toContain('//join?origin=');
+    });
+
+    it('with a verified roster, says the app is added only once that roster lists it under this person, whatever the service says', async () => {
+      storage().setItem(PAIRED_FLAG, '1');
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY), app: 'app-key' }));
+      const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: true, linked: { id: APP } } : {}));
+      const { fixture, status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      const roster = (own: string[]): RoomTrustView => ({ unconfirmed: [], waiting: false, host: 'h'.repeat(64), ownDevices: own });
+      await status(1, [device(SELF, 'Browser')], roster([SELF]));
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_764_460_800_000);
+      (await desktopButton())!.click();
+      await vi.waitFor(() => expect(opened.length).toBe(1));
+      for (let passed = 0; passed < 4_500; passed += 1_000) {
+        await vi.advanceTimersByTimeAsync(Math.min(1_000, 4_500 - passed));
+        TestBed.tick();
+      }
+      await fixture.whenStable();
+      const page = () => (fixture.nativeElement as HTMLElement).textContent;
+      expect(page()).toContain('Linked: the desktop app on this computer is in this room once');
+      // The service lists the app under this person's member, but the verified roster lists it under another: not added.
+      await status(2, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')], roster([SELF]));
+      expect(page()).not.toContain('Added: this room is in the desktop app');
+      // A desktop runner that is holding its roster omits host and ownDevices. Its service list cannot confirm the app.
+      await status(3, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')], { unconfirmed: [], waiting: false, held: true });
+      expect(page()).not.toContain('Added: this room is in the desktop app');
+      // The verified roster lists it under this person's member: added.
+      await status(4, [device(SELF, 'Browser'), device(APP, 'Meshrooms app')], roster([SELF, APP]));
+      expect(page()).toContain('Added: this room is in the desktop app');
+    });
+
+    it('in a room whose host approves new devices, waits for the host, then says Added once the verified roster lists the app under this person', async () => {
+      const appKey = btoa('k'.repeat(65)), appId = await deviceId(appKey);
+      storage().setItem(PAIRED_FLAG, '1');
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY), app: appKey }));
+      // The engine checked the app's proof for the pinned key; the request waits for the host.
+      const command = vi.fn(async (_room: string, action: string) => (action === 'link' ? { roomId: ROOM_ID, admitted: false, linked: { id: appId, publicKey: appKey, requestId: 'r1' } } : {}));
+      const { fixture, status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      const roster = (own: string[]): RoomTrustView => ({ unconfirmed: [], waiting: false, host: 'h'.repeat(64), ownDevices: own });
+      await status(1, [device(SELF, 'Browser')], roster([SELF]));
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_764_460_800_000);
+      (await desktopButton())!.click();
+      await vi.waitFor(() => expect(opened.length).toBe(1));
+      for (let passed = 0; passed < 4_500; passed += 1_000) {
+        await vi.advanceTimersByTimeAsync(Math.min(1_000, 4_500 - passed));
+        TestBed.tick();
+      }
+      await fixture.whenStable();
+      const page = () => (fixture.nativeElement as HTMLElement).textContent;
+      expect(command).toHaveBeenCalledWith(ROOM_ID, 'link', expect.objectContaining({ expectKey: appKey }));
+      await vi.waitFor(() => expect(page()).toContain('host approves new devices, so the app waits for them.'));
+      // Still waiting: the service may list it, but the verified roster does not list it under this person yet.
+      await status(2, [device(SELF, 'Browser'), device(appId, 'Meshrooms app')], roster([SELF]));
+      expect(page()).not.toContain('Added: this room is in the desktop app');
+      // The host admitted it, and the verified roster lists it as this person's: added.
+      await status(3, [device(SELF, 'Browser'), device(appId, 'Meshrooms app')], roster([SELF, appId]));
+      expect(page()).toContain('Added: this room is in the desktop app');
     });
 
     /** The desktop app's dialog, as DialogService puts it on the page; closed again by its own button. */
@@ -529,6 +597,41 @@ describe('RoomPage & RoomHeader', () => {
       expect(dialog.textContent).toContain('Pair it once more to turn that on');
       expect(dialog.textContent).toContain('Pair this browser');
       expect(TestBed.inject(SidePanelStore).kind()).not.toBe('details');
+      expect(opened).toEqual([]);
+      expect(command).not.toHaveBeenCalledWith(ROOM_ID, 'link', expect.anything());
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    });
+
+    it('asks a browser paired before this release to pair again once, adding nothing', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      storage().setItem(PAIRED_FLAG, '1');
+      // As the release kept it: a sync key with no app key pinned.
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY) }));
+      const command = vi.fn(async () => ({}));
+      const { status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      await status(1, [device(SELF, 'Browser')]);
+      expect((await desktopButton())?.textContent?.trim()).toBe('Add to desktop app');
+      (await desktopButton())!.click();
+      const dialog = await desktopDialog();
+      expect(dialog.textContent).toContain('paired by an earlier version of Meshrooms');
+      expect(dialog.textContent).toContain('Pair this browser');
+      expect(opened).toEqual([]);
+      expect(command).not.toHaveBeenCalledWith(ROOM_ID, 'link', expect.anything());
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    });
+
+    it('pairs again, adding nothing, once the sync key was deleted after the page read it (the app removed)', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      storage().setItem(PAIRED_FLAG, '1');
+      storage().setItem(SYNC_KEY, JSON.stringify({ device: SELF, key: encodeSecret(KEY), app: 'app-key' }));
+      const command = vi.fn(async () => ({}));
+      const { status, desktopButton } = await openRoom(command as unknown as DataPlane['command']);
+      await status(1, [device(SELF, 'Browser')]);
+      // Removing the app's device deleted the sync key and its pinned key (source.ts), after this page read them.
+      storage().removeItem(SYNC_KEY);
+      (await desktopButton())!.click();
+      const dialog = await desktopDialog();
+      expect(dialog.textContent).toContain('Pair it once more to turn that on');
       expect(opened).toEqual([]);
       expect(command).not.toHaveBeenCalledWith(ROOM_ID, 'link', expect.anything());
       dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();

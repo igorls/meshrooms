@@ -1,0 +1,80 @@
+@let sh = t().roomDetails.shared;
+
+<h3 class="mr-shared-images__heading">
+  <span>{{ sh.imagesHeading }}</span>
+  @if (tiles().length > 0) {
+    <span class="mr-tabular">{{ tiles().length }}</span>
+  }
+</h3>
+@if (tiles().length === 0) {
+  <p class="mr-shared-images__empty">{{ sh.imagesEmpty }}</p>
+} @else {
+  <ul class="mr-shared-images__grid">
+    @for (tile of tiles(); track tile.ref.sha256) {
+      <li class="mr-shared-images__item">
+        @switch (tile.state) {
+          @case ('ready') {
+            <button
+              type="button"
+              class="mr-shared-images__tile is-ready mr-focus-ring"
+              [attr.aria-label]="tile.label"
+              [attr.title]="tile.label"
+              (click)="open(tile)"
+            >
+              <img [src]="tile.url" [alt]="tile.ref.name" loading="lazy" decoding="async" />
+            </button>
+          }
+          @case ('load') {
+            <button
+              type="button"
+              class="mr-shared-images__tile is-load mr-focus-ring"
+              [attr.aria-label]="tile.label"
+              [attr.title]="tile.label"
+              (click)="load(tile)"
+            >
+              <svg mrIcon name="download" [size]="16" aria-hidden="true" />
+              <span class="mr-shared-images__caption">{{ tile.caption }}</span>
+            </button>
+          }
+          @default {
+            <div
+              class="mr-shared-images__tile"
+              [class.is-fetching]="tile.state === 'fetching'"
+              [class.is-offline]="tile.state === 'offline' || tile.state === 'not-kept'"
+              [class.is-damaged]="tile.state === 'damaged'"
+              role="img"
+              [attr.aria-label]="tile.label"
+              [attr.title]="tile.label"
+              [attr.aria-busy]="tile.state === 'fetching' ? 'true' : null"
+            >
+              @switch (tile.state) {
+                @case ('fetching') {
+                  <svg mrIcon name="image" [size]="16" aria-hidden="true" />
+                }
+                @case ('damaged') {
+                  <svg mrIcon name="alert" [size]="16" aria-hidden="true" />
+                }
+                @case ('not-kept') {
+                  <svg mrIcon name="image" [size]="16" aria-hidden="true" />
+                }
+                @default {
+                  <svg mrIcon name="clock" [size]="16" aria-hidden="true" />
+                }
+              }
+              <span class="mr-shared-images__caption" aria-hidden="true">{{ tile.caption }}</span>
+              @if (tile.state === 'fetching') {
+                <span class="mr-shared-images__track" aria-hidden="true">
+                  <span
+                    class="mr-shared-images__bar"
+                    [class.is-indeterminate]="tile.progress === null"
+                    [mrTransferProgress]="tile.progress"
+                  ></span>
+                </span>
+              }
+            </div>
+          }
+        }
+      </li>
+    }
+  </ul>
+}

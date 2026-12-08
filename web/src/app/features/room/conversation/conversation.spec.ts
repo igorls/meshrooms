@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import { WORKING_STALE_MS } from '@domain/browser/activity';
 import type { Task } from '@domain/collab';
 import { parseMarkdown } from '@domain/markdown';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
@@ -239,22 +240,6 @@ describe('Room conversation', () => {
   ];
 
   beforeEach(async () => {
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
     sinkCallbacks.clear();
     const plane: DataPlane = {
       isLocal: false,
@@ -384,6 +369,196 @@ describe('Room conversation', () => {
     await fixture.whenStable();
     expect(el.querySelector('.mr-conversation__bar')).toBeTruthy();
     expect(timelineStore.highlightKey()).toBeNull();
+  });
+
+  it('shows a working indicator only for fresh activity tied to an unanswered visible message', async () => {
+    const roomStore = TestBed.inject(RoomStore);
+    const timelineStore = TestBed.inject(TimelineStore);
+    const presenceStore = TestBed.inject(PresenceStore);
+    TestBed.inject(DataBridge);
+
+    const now = Date.now();
+    roomStore.setRoomId('room-working');
+    timelineStore.setRoomId('room-working');
+    roomStore.applyStatus(1, {
+      title: 'Working Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-1',
+      ownerId: 'm-1',
+      deviceId: 'd-self',
+      requests: [],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human' },
+        { id: 'a-1', name: 'Reviewer', role: 'agent', operatorId: 'm-1' },
+      ],
+      devices: [{ id: 'd-agent', publicKey: 'key', label: 'Reviewer', memberId: 'a-1', admittedAt: now }],
+      formerDevices: [],
+      renames: [],
+      settings: DEFAULT_ROOM_SETTINGS,
+      historyForNewcomers: false,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+      expiresAt: undefined,
+      relayUrl: undefined,
+    });
+
+    const humanRow = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm1'
+    )!;
+    const requestA = { ...humanRow, key: 'msg:d:request-a', id: 'request-a', at: now, text: 'Request A' };
+    const requestB = { ...humanRow, key: 'msg:d:request-b', id: 'request-b', at: now + 1, text: 'Request B' };
+    timelineStore.apply({
+      rev: 1,
+      ops: [{ op: 'reset', rows: [requestA, requestB] }],
+      window: EMPTY_WINDOW,
+    });
+    presenceStore.apply(1, {
+      activity: {
+        'd-agent': {
+          state: 'working',
+          since: now,
+          heartbeat: now,
+          receivedAt: now,
+          on: { messages: ['request-a'] },
+        },
+      },
+      connected: ['d-agent'],
+    });
+
+    const fixture = TestBed.createComponent(Conversation);
+    fixture.componentRef.setInput('roomId', 'room-working');
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(el.querySelector('.mr-transcript__working')?.textContent).toContain('Reviewer is replying');
+
+    presenceStore.apply(2, {
+      activity: {
+        'd-agent': {
+          state: 'working',
+          since: now,
+          heartbeat: now - WORKING_STALE_MS - 1,
+          receivedAt: now,
+          on: { messages: ['request-a'] },
+        },
+      },
+      connected: ['d-agent'],
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeNull();
+
+    presenceStore.apply(3, {
+      activity: {
+        'd-agent': {
+          state: 'working',
+          since: now,
+          heartbeat: now,
+          receivedAt: now,
+          on: { messages: ['unrelated-message'] },
+        },
+      },
+      connected: ['d-agent'],
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeNull();
+
+    presenceStore.apply(4, {
+      activity: {
+        'd-agent': {
+          state: 'working',
+          since: now,
+          heartbeat: now,
+          receivedAt: now,
+          on: { messages: ['request-a'] },
+        },
+      },
+      connected: ['d-agent'],
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeTruthy();
+
+    timelineStore.apply({
+      rev: 2,
+      ops: [{ op: 'reset', rows: [{ ...requestA, retracted: true }, requestB] }],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeNull();
+
+    timelineStore.apply({
+      rev: 3,
+      ops: [{ op: 'reset', rows: [requestA, requestB] }],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeTruthy();
+
+    const agentReply = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm2'
+    )!;
+    const replyTo = (id: string, text: string) => ({
+      id,
+      key: `msg:d:${id}`,
+      authorMemberId: 'm-1',
+      authorName: 'Ada',
+      authorKnown: true,
+      text,
+      attachmentNames: [],
+      retracted: false,
+      resolved: true,
+    });
+    const replyToB = {
+      ...agentReply,
+      key: 'msg:d:reply-to-b',
+      id: 'reply-to-b',
+      at: now + 2,
+      replyTo: replyTo('request-b', 'Request B'),
+    };
+    timelineStore.apply({
+      rev: 4,
+      ops: [{ op: 'reset', rows: [requestA, requestB, replyToB] }],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeTruthy();
+
+    const replyStack = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'stack' }> => r.kind === 'stack' && r.key === 'stack-1'
+    )!;
+    timelineStore.apply({
+      rev: 5,
+      ops: [{ op: 'reset', rows: [requestA, requestB, { ...replyStack, anchorId: 'request-b', at: now + 2 }] }],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeTruthy();
+
+    timelineStore.apply({
+      rev: 6,
+      ops: [
+        {
+          op: 'reset',
+          rows: [
+            requestA,
+            requestB,
+            { ...replyToB, key: 'msg:d:reply-to-a', id: 'reply-to-a', replyTo: replyTo('request-a', 'Request A') },
+          ],
+        },
+      ],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeNull();
+
+    timelineStore.apply({
+      rev: 7,
+      ops: [{ op: 'reset', rows: [requestA, requestB, { ...replyStack, anchorId: 'request-a', at: now + 2 }] }],
+      window: EMPTY_WINDOW,
+    });
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-transcript__working')).toBeNull();
   });
 
   it('highlights search terms with mark.mr-find-mark and keeps the active row highlighted until find closes', async () => {

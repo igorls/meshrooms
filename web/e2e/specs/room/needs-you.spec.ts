@@ -40,6 +40,7 @@ test.describe('Needs you attention bar @F9 @F14 @mobile', () => {
       await expect(needsYou.chips()).toHaveCount(0);
 
       await page.reload();
+      await expect(room.title()).toHaveText('Attention Suite');
       await expect(needsYou.chips()).toHaveCount(0);
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);

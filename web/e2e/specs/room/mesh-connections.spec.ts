@@ -16,7 +16,7 @@ async function connectOneAgent(page: import('@playwright/test').Page, room: Room
   const showFull = page.locator('mr-prompt-card').getByRole('button', { name: /Show full|Mostrar/i });
   if (await showFull.isVisible()) await showFull.click();
   await expect(card).toContainText('#');
-  const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(
+  const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(
     (await card.textContent()) ?? ''
   );
   expect(linkMatch).toBeTruthy();

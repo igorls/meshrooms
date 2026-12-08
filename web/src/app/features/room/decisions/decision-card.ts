@@ -205,6 +205,7 @@ export class DecisionCard {
         id: m.id,
         role: m.role,
         operatorId: m.operatorId,
+        ...(m.unconfirmed ? { unconfirmed: true as const } : {}),
       }))
     )
   );

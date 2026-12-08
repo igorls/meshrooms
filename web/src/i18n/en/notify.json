@@ -1,0 +1,145 @@
+{
+  "scope": {
+    "desktop": "For the Meshrooms app on this computer.",
+    "browser": "For this browser. Your other browsers and the desktop app keep their own settings."
+  },
+  "status": {
+    "on": "Notifications are on.",
+    "ask": "Meshrooms can tell you when someone needs you while this tab is in the background.",
+    "turnOn": "Turn on notifications",
+    "blocked": "Notifications are blocked for this site. Allow them in your browser’s site settings, then open Settings again.",
+    "unsupported": "This browser can’t show notifications.",
+    "iosHint": "On iPhone and iPad, add Meshrooms to your Home Screen first, then turn notifications on from there.",
+    "appMissing": "The Meshrooms app posts the notifications. Start the background service from the app to get them.",
+    "appQuiet": "While the desktop app is online in a room, it notifies you and this browser stays quiet about that room.",
+    "test": "Send a test notification",
+    "testSent": "Sent. If nothing appeared, check the notification settings of your system.",
+    "testFailed": "The test notification could not be sent."
+  },
+  "master": {
+    "title": "Notify me",
+    "detail": "Off, only approvals and security notices are shown."
+  },
+  "pause": {
+    "heading": "Pause",
+    "hour": "For 1 hour",
+    "tomorrow": "Until tomorrow",
+    "resume": "Resume now",
+    "until": "Paused until {time}.",
+    "hint": "What arrives during a pause is not shown later. The bell still lists it."
+  },
+  "tiers": {
+    "urgent": "Someone is waiting",
+    "urgentHint": "Stays on screen until you dismiss it.",
+    "forYou": "For you",
+    "forYouHint": "One notification per room, updated as more arrives.",
+    "info": "Good to know",
+    "infoHint": "Shown without a sound."
+  },
+  "kinds": {
+    "agentRequest": { "title": "An agent asks you something", "detail": "Your agent needs your answer to continue. Its request expires." },
+    "joinRequest": { "title": "Someone asks to join", "detail": "In rooms you host. A request expires after ten minutes." },
+    "approval": { "title": "Approvals in the app", "detail": "A new agent to create, or a session to bind. Always on." },
+    "agentStopped": { "title": "Your agent stopped", "detail": "It was paused or halted, or its session did not start." },
+    "agentSecurity": { "title": "An agent’s setup was changed outside Meshrooms", "detail": "Always on." },
+    "mention": { "title": "Mentions", "detail": "Someone mentions you in a message." },
+    "reply": { "title": "Replies", "detail": "Someone replies to one of your messages." },
+    "needsPerson": { "title": "An agent needs a person", "detail": "An agent marks a thread as waiting for a person to answer." },
+    "decision": { "title": "Decisions to vote on", "detail": "A new decision, and a reminder an hour before it closes." },
+    "task": { "title": "Tasks handed back", "detail": "A task you asked for is ready for review, or done." },
+    "agentUnreachable": { "title": "Your agent can’t be reached", "detail": "It left the room, stopped listening, or went silent in the middle of work." },
+    "admitted": { "title": "You were let in", "detail": "A host let you into a room you asked to join." },
+    "agentsLive": { "title": "Agents listening at start", "detail": "Which of your agents are live when the app starts or reconnects." },
+    "roomClosed": { "title": "A room closed", "detail": "A room was closed, or you were removed from it." },
+    "remoteControl": { "title": "Remote control", "detail": "One of your devices ran a prompt on this computer." },
+    "update": { "title": "App update ready", "detail": "A new version of the app is downloaded and waits for a restart." },
+    "service": { "title": "Background service stopped", "detail": "The service that keeps your rooms and agents connected is not running." },
+    "decisionClosed": { "title": "A decision closed", "detail": "A decision in one of your rooms was closed." },
+    "memberJoined": { "title": "Someone joined a room", "detail": "A person or an agent joined one of your rooms." }
+  },
+  "rooms": {
+    "heading": "Rooms",
+    "hint": "Which messages notify you in each room. Join requests and agent issues notify you whatever you choose here.",
+    "empty": "You are not in a room yet.",
+    "levelLabel": "Messages in {room}",
+    "levels": {
+      "mentions": "Mentions and replies",
+      "all": "All messages",
+      "off": "Off"
+    }
+  },
+  "options": {
+    "heading": "How",
+    "soundLabel": "Sound",
+    "sounds": {
+      "all": "All notifications",
+      "urgent": "Only when someone is waiting",
+      "none": "No sound"
+    },
+    "previewsTitle": "Show message text",
+    "previewsDetail": "Off, a notification says who wrote and where, not what.",
+    "badgeTitle": "Show a count",
+    "badgeDetailDesktop": "On the app’s tray icon.",
+    "badgeDetailBrowser": "On the installed app’s icon."
+  },
+  "quiet": {
+    "title": "Quiet hours",
+    "detail": "Nothing is shown during these hours, and it is not shown later either. The bell still lists it.",
+    "from": "From",
+    "to": "To"
+  },
+  "state": {
+    "loading": "Reading your settings…",
+    "saved": "Saved.",
+    "readError": "Could not read your notification settings.",
+    "saveError": "Could not save your notification settings. Nothing was changed."
+  },
+  "prompt": {
+    "title": "Get notified when someone needs you",
+    "body": "Something for you arrived while this tab was in the background. Meshrooms can notify you next time.",
+    "turnOn": "Turn on",
+    "notNow": "Not now"
+  },
+  "note": {
+    "mention": "{name} mentioned you: {text}",
+    "mentionQuiet": "{name} mentioned you.",
+    "reply": "{name} replied: {text}",
+    "replyQuiet": "{name} replied to you.",
+    "needsPerson": "{name} needs a person: {text}",
+    "needsPersonQuiet": "{name} needs a person.",
+    "decision": "A decision needs your vote: {question}",
+    "decisionQuiet": "A decision needs your vote.",
+    "task": "{name} handed in a task: {title}",
+    "taskQuiet": "{name} handed in a task.",
+    "several": {
+      "one": "{n} thing needs you in {room}.",
+      "other": "{n} things need you in {room}."
+    },
+    "messages": {
+      "one": "{n} new message in {room}.",
+      "other": "{n} new messages in {room}."
+    },
+    "joinPerson": "Someone asked to join {room}.",
+    "joinAgent": "An agent is waiting to join {room}.",
+    "joinDevice": "A new device is waiting to join {room}.",
+    "ask": "{agent} asks you: {title}",
+    "askHigh": "{agent} asks you, and marks it high risk: {title}",
+    "askQuiet": "{agent} asks you something.",
+    "asks": {
+      "one": "{n} request from your agents waits for an answer.",
+      "other": "{n} requests from your agents wait for an answer."
+    },
+    "reach": "{agent} can’t be reached.",
+    "reachSeveral": {
+      "one": "{n} of your agents can’t be reached.",
+      "other": "{n} of your agents can’t be reached."
+    },
+    "roomClosed": "This room was closed.",
+    "admitted": "You were let in.",
+    "someone": "Someone",
+    "anAgent": "An agent",
+    "aRoom": "a room",
+    "testTitle": "Notifications are on",
+    "testBody": "This is how Meshrooms tells you when something needs you."
+  }
+}

@@ -1,5 +1,7 @@
+import { executeTestCommand } from './test-client';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { deviceCodeRequest, newDeviceCodeAsk } from '../../src/browser/device-code';
 import { join } from 'node:path';
 import {
   base64,
@@ -27,12 +29,15 @@ import {
   type RosterEntry,
   type SignedRoster,
 } from '../../src/browser/relay-crypto';
+import { signDeviceCapability } from '../../src/browser/roster-crypto';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
-import { serviceWebsocket } from './sockets';
+import { defaultMaxSockets, openFileLimit, serviceWebsocket, SocketBudget, DEFAULT_MAX_SOCKETS } from './sockets';
 import {
   INBOX_MAX_FRAMES_PER_SENDER,
   INBOX_TTL_MS,
+  RELAY_AUTH_TIMEOUT_MS,
+  RELAY_MAX_REFUSALS,
   RELAY_RATE_FRAMES_PER_MIN,
   RelayService,
   type RelaySocketData,
@@ -90,7 +95,7 @@ async function makeDevice(origin: string, clock: () => number = Date.now): Promi
     return { command, publicKey, signature: await sign(command) };
   };
   const send = (lobby: BrowserLobby, action: Command['action'], roomId: string, payload: Record<string, unknown> = {}) =>
-    signed(action, roomId, payload).then(cmd => lobby.execute(cmd));
+    signed(action, roomId, payload).then(cmd => executeTestCommand(lobby, cmd));
   const status = async (lobby: BrowserLobby, roomId: string) => (await send(lobby, 'status', roomId, { session })) as RoomStatus;
   const rosterEntry = async (roomId: string, memberId: string, role: 'human' | 'agent', extra: Partial<RosterEntry> = {}): Promise<RosterEntry> => {
     const encMeta = await signEnc(roomId, extra.encVersion ?? encVersion);
@@ -242,6 +247,40 @@ test('Lobby & Store persist enc keys, wakeable, host-signed roster, relayUrl, re
     lobby.close();
     dir.cleanup();
   }
+});
+
+test("the room service stores and relays a device's own capability statement with its key, refuses another's, and drops it with the key it was made for", async () => {
+  const origin = 'http://127.0.0.1:0';
+  const lobby = new BrowserLobby(':memory:', { origin, relayUrl: 'ws://127.0.0.1:0/api/relay/v1' });
+  const { room, host, guest } = await setupRoom(lobby, origin);
+  const capOf = (signer: RelayTestDevice, fields: { room?: string; deviceId?: string; enc?: string; encVersion?: number } = {}) =>
+    signDeviceCapability(signer.sign, { room: fields.room ?? room, deviceId: fields.deviceId ?? signer.id, enc: fields.enc ?? signer.encPublicKey, encVersion: fields.encVersion ?? 1, at: 1 });
+  const guestRecord = async () => (await host.status(lobby, room)).devices!.find(d => d.id === guest.id)!;
+  const cap = await capOf(guest);
+  await guest.send(lobby, 'profile', room, { ...await guest.signEnc(room), cap });
+  expect((await guestRecord()).cap).toEqual(cap);
+  // The same key again without one keeps it.
+  await guest.send(lobby, 'profile', room, await guest.signEnc(room));
+  expect((await guestRecord()).cap).toEqual(cap);
+  // Another device's statement, one for another room or key, an edited one, or one without the key: refused.
+  for (const bad of [await capOf(host), await capOf(host, { deviceId: guest.id }), await capOf(guest, { room: crypto.randomUUID() }), await capOf(guest, { encVersion: 2 }), { ...cap, level: cap.level + 1 }]) {
+    await expect(guest.send(lobby, 'profile', room, { ...await guest.signEnc(room), cap: bad })).rejects.toThrow(/Invalid device capability/);
+  }
+  await expect(guest.send(lobby, 'profile', room, { cap })).rejects.toThrow(/Invalid device capability/);
+  expect((await guestRecord()).cap).toEqual(cap);
+  // A new key without a statement drops the old one (it was made for the old key); with one, it is stored.
+  await guest.send(lobby, 'profile', room, await guest.signEnc(room, 2));
+  expect((await guestRecord()).cap).toBeUndefined();
+  const cap2 = await capOf(guest, { encVersion: 2 });
+  await guest.send(lobby, 'profile', room, { ...await guest.signEnc(room, 2), cap: cap2 });
+  expect((await guestRecord()).cap).toEqual(cap2);
+  // A device that joins with one has it in its record from the start.
+  const newcomer = await makeDevice(origin);
+  const newcomerCap = await capOf(newcomer);
+  await newcomer.send(lobby, 'request', room, { name: 'Kai', label: 'Phone', kind: 'person', ...await newcomer.signEnc(room), cap: newcomerCap });
+  const request = (await host.status(lobby, room)).requests!.find(r => r.device.id === newcomer.id)!;
+  await host.send(lobby, 'decide', room, { requestId: request.id, admit: true });
+  expect((await host.status(lobby, room)).devices!.find(d => d.id === newcomer.id)!.cap).toEqual(newcomerCap);
 });
 
 test('WSS challenge-response auth, live E2E delivery, session replacement, and auth timeout', async () => {
@@ -1840,6 +1879,254 @@ test('PR #140 Finding #11d: WSS upgrade enforces Origin / Sec-Fetch-Site headers
     }
   } finally {
     relay.close();
+    lobby.close();
+  }
+});
+
+/** A relay socket without a network: what the relay sends it, and how (and whether) it was closed. */
+function fakeSocket(relay: RelayService, origin: string, remoteKey = '198.51.100.7', wideKey?: string, handler: { open?: Function; message?: Function; close?: Function } = relay.websocket) {
+  const sent: Record<string, unknown>[] = [];
+  let closed: number | undefined, buffered = 0;
+  const ws = {
+    data: relay.createSocketData(remoteKey, origin, wideKey),
+    send: (payload: string) => { sent.push(JSON.parse(payload)); return payload.length; },
+    close: (code = 1000) => { if (closed !== undefined) return; closed = code; handler.close!(ws as never, code, ''); },
+    ping: () => {},
+    getBufferedAmount: () => buffered,
+  };
+  handler.open!(ws as never);
+  const until = async (test: () => boolean, ms = 2000) => {
+    for (const by = Date.now() + ms; !test(); await new Promise(r => setTimeout(r, 5))) if (Date.now() > by) throw new Error('timed out');
+  };
+  return {
+    ws, sent, until,
+    get closed() { return closed; },
+    setBuffered: (bytes: number) => { buffered = bytes; },
+    message: (value: unknown) => handler.message!(ws as never, JSON.stringify(value)),
+    /** Answers the challenge as `device` in `room` and waits for `ready`. */
+    auth: async (device: RelayTestDevice, room: string) => {
+      const challenge = sent.find(m => m.t === 'challenge')!;
+      handler.message!(ws as never, JSON.stringify({ t: 'auth', signed: await device.signed('relay-open', room, { nonce: challenge.nonce, session: crypto.randomUUID() }) }));
+      await until(() => sent.some(m => m.t === 'ready') || closed !== undefined);
+    },
+  };
+}
+
+test('relay sockets are capped per address, per IPv6 /48, and while unauthenticated, and must authenticate within the deadline', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const relay = new RelayService({ lobby, maxSocketsPerAddress: 3, maxPendingPerAddress: 2, authTimeoutMs: 60_000 });
+  try {
+    expect(RELAY_AUTH_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
+    const { room, host, guest } = await setupRoom(lobby, origin);
+    // Two sockets waiting to authenticate fill the address's pending share: a third is refused as it opens.
+    const a = fakeSocket(relay, origin), b = fakeSocket(relay, origin);
+    expect(relay.acceptsSocket('198.51.100.7')).toBe(false);
+    const refused = fakeSocket(relay, origin);
+    expect(refused.closed).toBe(4029);
+    expect(refused.sent).toContainEqual(expect.objectContaining({ t: 'error', code: 'too-many-sockets' }));
+    // A refused socket is not served, whatever it sends.
+    refused.message({ t: 'auth', signed: await host.signed('relay-open', room, { nonce: 'x', session: crypto.randomUUID() }) });
+    // Another address is not affected.
+    expect(relay.acceptsSocket('198.51.100.8')).toBe(true);
+    // Authenticated, a socket no longer counts as waiting, but still as open: three open is the address's share.
+    await a.auth(host, room);
+    expect(a.sent.some(m => m.t === 'ready')).toBe(true);
+    const c = fakeSocket(relay, origin);
+    expect(c.closed).toBeUndefined();
+    expect(relay.acceptsSocket('198.51.100.7')).toBe(false);
+    // Closing gives the places back.
+    b.ws.close(); c.ws.close();
+    expect(relay.acceptsSocket('198.51.100.7')).toBe(true);
+    a.ws.close();
+
+    // IPv6: each /64 has its own share, and its /48 four times that, so rotating /64s stops there.
+    const wide = '2001:db8:1::/48';
+    const sockets = [];
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) sockets.push(fakeSocket(relay, origin, `2001:db8:1:${i}::/64`, wide));
+    expect(sockets.every(s => s.closed === undefined)).toBe(true);
+    expect(relay.acceptsSocket('2001:db8:1:9::/64', wide)).toBe(false);
+    expect(fakeSocket(relay, origin, '2001:db8:1:9::/64', wide).closed).toBe(4029);
+    expect(relay.acceptsSocket('2001:db8:2:0::/64', '2001:db8:2::/48')).toBe(true);
+    for (const s of sockets) s.ws.close();
+    expect(relay.acceptsSocket('2001:db8:1:9::/64', wide)).toBe(true);
+    void guest;
+  } finally { relay.close(); lobby.close(); }
+
+  // An unanswered challenge is closed at the deadline and gives its place back.
+  const quickLobby = new BrowserLobby(':memory:', { origin });
+  const quick = new RelayService({ lobby: quickLobby, maxPendingPerAddress: 1, authTimeoutMs: 40 });
+  try {
+    const idle = fakeSocket(quick, origin);
+    expect(quick.acceptsSocket('198.51.100.7')).toBe(false);
+    await idle.until(() => idle.closed !== undefined);
+    expect(idle.closed).toBe(4001);
+    expect(quick.acceptsSocket('198.51.100.7')).toBe(true);
+  } finally { quick.close(); quickLobby.close(); }
+});
+
+test('a relay or control upgrade is refused before it takes a socket, per address and once the service-wide ceiling is reached', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const relay = new RelayService({ lobby, maxPendingPerAddress: 1 });
+  const sockets = new SocketBudget(2);
+  const handler = browserHandler(lobby, origin, '.', { relay, sockets, trustLoopbackProxy: true });
+  const upgraded: RelaySocketData[] = [];
+  const upgrade = (_request: Request, data: unknown) => { upgraded.push(data as RelaySocketData); return true; };
+  const ask = (address: string, forwarded?: Record<string, string>) => handler(new Request(`${origin}/api/relay/v1`, { headers: { upgrade: 'websocket', 'x-real-ip': address, ...forwarded } }), '127.0.0.1', upgrade);
+  const handlerSockets = serviceWebsocket(relay, undefined, sockets);
+  try {
+    expect(await ask('203.0.113.5')).toBeUndefined();
+    // The key is the proxy's X-Real-IP, never a client's own X-Forwarded-For.
+    expect(upgraded[0]).toMatchObject({ remoteKey: '203.0.113.5' });
+    fakeSocket(relay, origin, upgraded[0].remoteKey, undefined, handlerSockets);
+    const again = await ask('203.0.113.5', { 'x-forwarded-for': '192.0.2.99' });
+    expect(again.status).toBe(429);
+    expect(await again.json()).toMatchObject({ code: 'too-many-sockets' });
+    // IPv6 is keyed by its /64 and carries its /48.
+    expect(await ask('2001:db8:5:6:7::1')).toBeUndefined();
+    expect(upgraded[1]).toMatchObject({ remoteKey: '2001:db8:5:6::/64', wideKey: '2001:db8:5::/48' });
+    fakeSocket(relay, origin, upgraded[1].remoteKey, upgraded[1].wideKey, handlerSockets);
+    // Two sockets fill this service's ceiling: the next upgrade, from anywhere, is told to come back.
+    expect(sockets.open).toBe(2);
+    const full = await ask('198.51.100.1');
+    expect(full.status).toBe(503);
+    expect(full.headers.get('retry-after')).toBe('5');
+    // One that got past the check anyway is closed as it opens, and counts for nothing.
+    const late = fakeSocket(relay, origin, '198.51.100.1', undefined, handlerSockets);
+    expect(late.closed).toBe(1013);
+    expect(sockets.open).toBe(2);
+  } finally { relay.close(); lobby.close(); }
+});
+
+test('the socket ceiling defaults to half the process open-file limit', () => {
+  const limits = 'Limit                     Soft Limit           Hard Limit           Units\nMax open files            4096                 524288               files\n';
+  expect(openFileLimit(() => limits)).toBe(4096);
+  expect(defaultMaxSockets(4096)).toBe(2048);
+  expect(openFileLimit(() => 'Max open files            unlimited            unlimited            files\n')).toBeUndefined();
+  expect(openFileLimit(() => { throw new Error('no /proc here'); })).toBeUndefined();
+  expect(defaultMaxSockets(undefined)).toBe(DEFAULT_MAX_SOCKETS);
+  expect(browserConfig({ MESHROOMS_MAX_SOCKETS: '64' }).maxSockets).toBe(64);
+  const files = openFileLimit();
+  if (files !== undefined) expect(() => browserConfig({ MESHROOMS_MAX_SOCKETS: String(files) })).toThrow('open-file limit');
+});
+
+test('a relay socket is rate limited before its messages are parsed, and closed after repeated refusals', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const relay = new RelayService({ lobby, socketMessagesPerMin: 5, heartbeatMs: 60_000 });
+  try {
+    const { room, host } = await setupRoom(lobby, origin);
+    const socket = fakeSocket(relay, origin);
+    await socket.auth(host, room); // the auth message is the first of five
+    for (let i = 0; i < 4; i++) socket.message({ t: 'ping' });
+    await socket.until(() => socket.sent.filter(m => m.t === 'pong').length === 4);
+    // Over the rate: not even parsed (this one isn't JSON), one warning, and nothing else answered.
+    relay.websocket.message!(socket.ws as never, 'not json at all');
+    for (let i = 0; i < 5; i++) socket.message({ t: 'ping' });
+    await new Promise(r => setTimeout(r, 20));
+    expect(socket.sent.filter(m => m.t === 'pong')).toHaveLength(4);
+    expect(socket.sent.filter(m => m.code === 'invalid-json')).toHaveLength(0);
+    expect(socket.sent.filter(m => m.code === 'rate-limit')).toHaveLength(1);
+    expect(socket.closed).toBeUndefined();
+    for (let i = 0; i < RELAY_MAX_REFUSALS; i++) socket.message({ t: 'ping' });
+    await socket.until(() => socket.closed !== undefined);
+    expect(socket.closed).toBe(4008);
+  } finally { relay.close(); lobby.close(); }
+});
+
+test('a relay socket that does not read is closed once its backlog passes the outbound bound', async () => {
+  const origin = 'http://127.0.0.1:4320';
+  const lobby = new BrowserLobby(':memory:', { origin });
+  const relay = new RelayService({ lobby, maxOutboundBytes: 64 * 1024, heartbeatMs: 60_000 });
+  try {
+    const { room, host, guest, hostEntry } = await setupRoom(lobby, origin);
+    const socket = fakeSocket(relay, origin);
+    await socket.auth(host, room);
+    const session = crypto.randomUUID();
+    await relay.handleHttp('/api/relay/v1/open', await guest.signed('relay-open', room, { session }));
+    const send = async (seq: number) => relay.handleHttp('/api/relay/v1/send', await guest.signed('relay-send', room, { session, envelopes: [
+      await encryptRelayEnvelope({ n: seq }, { room, from: guest.id, id: crypto.randomUUID(), seq, rosterVersion: 1, lane: 'primary', recipients: [hostEntry], sign: guest.sign }),
+    ] }));
+    await send(1);
+    expect(socket.sent.some(m => m.t === 'frame')).toBe(true);
+    expect(socket.closed).toBeUndefined();
+    // The client stops reading: what the server buffers for it reaches the bound, and the next frame closes it.
+    socket.setBuffered(64 * 1024);
+    await send(2);
+    expect(socket.closed).toBe(1013);
+  } finally { relay.close(); lobby.close(); }
+});
+
+test('the relay enforces who may wake an agent, as its registration says, and one member\'s wakes cannot use up the room\'s', async () => {
+  const origin = 'http://127.0.0.1:4321';
+  const now = Date.now();
+  const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
+  const hooks: unknown[] = [];
+  const wakeConnector = new WakeConnector({
+    allowLoopbackHttp: true, now: () => now, coalesceWindowMs: 0, senderCapPerHour: 3, roomCapPerHour: 10,
+    fetch: async (_url, init) => { hooks.push(JSON.parse(String(init?.body))); return new Response('ok', { status: 200 }); },
+  });
+  const relay = new RelayService({ lobby, wakeConnector, now: () => now, rateFramesPerMin: 5000, rateBytesPerMin: 64 * 1024 * 1024 });
+  const settle = () => new Promise(r => setTimeout(r, 15));
+  try {
+    const { room, host, guest, agent, agentEntry } = await setupRoom(lobby, origin, () => now);
+    // A second agent, operated by the host, and a second device of the guest.
+    const helper = await makeDevice(origin, () => now);
+    const link = await host.send(lobby, 'agent-invite', room, { name: 'Second' }) as { token: string };
+    await helper.send(lobby, 'agent-redeem', room, { token: link.token, label: 'Agent 2', ...(await helper.signEnc(room)) });
+    const laptop = await makeDevice(origin, () => now);
+    const laptopCode = await deviceCodeRequest(newDeviceCodeAsk(), room, laptop.publicKey);
+    await laptop.send(lobby, 'request', room, { kind: 'companion', name: 'Sam', label: 'Laptop', ...laptopCode, ...(await laptop.signEnc(room)) });
+    await guest.send(lobby, 'link', room, { lookups: [laptopCode.lookup] });
+    const sessions = new Map<string, string>();
+    const seqs = new Map<string, number>();
+    const wake = async (from: RelayTestDevice) => {
+      if (!sessions.has(from.id)) {
+        sessions.set(from.id, crypto.randomUUID());
+        await relay.handleHttp('/api/relay/v1/open', await from.signed('relay-open', room, { session: sessions.get(from.id) }));
+      }
+      const seq = (seqs.get(from.id) ?? 0) + 1; seqs.set(from.id, seq);
+      const e = await encryptRelayEnvelope({ n: seq }, { room, from: from.id, id: crypto.randomUUID(), seq, rosterVersion: 1, lane: 'primary', recipients: [agentEntry], hold: true, wake: [agent.id], sign: from.sign });
+      await relay.handleHttp('/api/relay/v1/send', await from.signed('relay-send', room, { session: sessions.get(from.id), envelopes: [e] }));
+      await settle();
+      // The agent reads its inbox, so each wake starts from an empty one.
+      await relay.handleHttp('/api/relay/v1/poll', await agent.signed('relay-poll', room, { session: agent.session, ackCursor: Number.MAX_SAFE_INTEGER }));
+      return hooks.length;
+    };
+    const register = async (wakeFrom?: string, key = 'tok', device = agent) => relay.handleHttp('/api/relay/v1/wake-register', await device.signed('relay-wake-register', room, { url: 'http://127.0.0.1:9999/wake', key, ...(wakeFrom ? { wakeFrom } : {}) }));
+
+    // Only its operator.
+    expect(await register('operator')).toMatchObject({ wakeable: true, wakeFrom: 'operator' });
+    expect(await wake(guest)).toBe(0);
+    expect(await wake(helper)).toBe(0);
+    expect(await wake(host)).toBe(1);
+    // A refresh of the key that leaves the policy out (as a client from before the setting does) keeps it.
+    expect(await register(undefined, 'tok-2')).toMatchObject({ wakeable: true, wakeFrom: 'operator' });
+    expect(wakeConnector.wakeFrom(room, agent.id)).toBe('operator');
+    expect(await wake(guest)).toBe(1);
+    expect(await wake(host)).toBe(2);
+    // Only people.
+    await register('people');
+    expect(await wake(helper)).toBe(2);
+    // Any member, the default: another agent too.
+    expect(await register('members')).toMatchObject({ wakeFrom: 'members' });
+    expect(await wake(helper)).toBe(3);
+    await expect(register('everyone')).rejects.toMatchObject({ status: 400 });
+    expect(wakeConnector.wakeFrom(room, agent.id)).toBe('members');
+    // A new registration that leaves it out gets the default.
+    expect(await register(undefined, 'tok', helper)).toMatchObject({ wakeable: true, wakeFrom: 'members' });
+
+    // The host has now used its three wakes an hour: twice in person, once through the agent it operates.
+    expect(await wake(host)).toBe(3);
+    // The guest's two devices share one budget of three; the room, with ten, still has wakes left.
+    expect(await wake(guest)).toBe(4);
+    expect(await wake(laptop)).toBe(5);
+    expect(await wake(laptop)).toBe(6);
+    expect(await wake(guest)).toBe(6);
+  } finally {
+    relay.close();
+    wakeConnector.close();
     lobby.close();
   }
 });

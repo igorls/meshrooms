@@ -130,7 +130,7 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
         await audit(page, `Invite ${tab.source}`, leaks);
       }
       await invite.selectTab(/agente/i);
-      const link = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(await invite.createAgentInvite(AGENT));
+      const link = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(await invite.createAgentInvite(AGENT));
       expect(link).toBeTruthy();
       await expectAccessible(page, { include: ['dialog[mrDialog]'] });
       await invite.close();

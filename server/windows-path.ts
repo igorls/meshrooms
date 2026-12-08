@@ -36,3 +36,22 @@ export function startupHostStatus(localAppData = process.env.LOCALAPPDATA): { su
   } catch { return { supported: false, message }; }
   finally { if (probe) rmdirSync(probe); } // Only the empty directory created by this call.
 }
+
+/**
+ * The 8.3 short form Windows gives a path that exists (`C:\Users\me\MESHRO~1` for `.meshrooms`), or undefined when it
+ * has none (8.3 names off on the volume, the path missing) or this isn't Windows. A file can be opened by that name as
+ * well as its long one, so a rule that matches spellings must know it.
+ */
+export function windowsShortPath(path: string, platform = process.platform): string | undefined {
+  if (platform !== 'win32') return undefined;
+  let library: ReturnType<typeof shortPathLibrary> | undefined;
+  try {
+    library = shortPathLibrary();
+    const encoded = Buffer.from(`${resolve(path)}\0`, 'utf16le'), buffer = Buffer.alloc(65536);
+    const count = library.symbols.GetShortPathNameW(ptr(encoded), ptr(buffer), 32768);
+    if (!count || count >= 32768) return undefined;
+    const short = buffer.subarray(0, count * 2).toString('utf16le');
+    return short.toLowerCase() === resolve(path).toLowerCase() ? undefined : short;
+  } catch { return undefined; } finally { library?.close(); }
+}
+const shortPathLibrary = () => dlopen('kernel32.dll', { GetShortPathNameW: { args: ['ptr', 'ptr', 'u32'], returns: 'u32' } });

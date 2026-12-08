@@ -3,39 +3,42 @@
 @let fmt = format();
 
 <ng-template #codeView>
-  <div class="mr-doc-viewer__bar">
-    <span class="mr-doc-viewer__meta mr-tabular">
-      @if (parts().kind; as ext) {
-        <span class="mr-doc-viewer__badge">{{ ext }}</span>
-      }
-      <span>{{ lineSummary() }}</span>
-    </span>
-    <div class="mr-doc-viewer__actions">
-      <button
-        mrButton
-        variant="text"
-        size="compact"
-        type="button"
-        data-viewer-wrap
-        [class.is-active]="wrapLines()"
-        [attr.aria-pressed]="wrapLines()"
-        (click)="toggleWrap()"
-      >
-        {{ v.wrap }}
-      </button>
-      <button
-        mrButton
-        variant="text"
-        size="compact"
-        type="button"
-        data-viewer-copy
-        (click)="copyContent()"
-      >
-        <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
-        <span>{{ isCopied() ? v.copied : v.copy }}</span>
-      </button>
+  <!-- In the writer, its row carries Wrap lines and Copy and its footer the format and line count: no bar here. -->
+  @if (!embedded()) {
+    <div class="mr-doc-viewer__bar">
+      <span class="mr-doc-viewer__meta mr-tabular">
+        @if (parts().kind; as ext) {
+          <span class="mr-doc-viewer__badge">{{ ext }}</span>
+        }
+        <span>{{ lineSummary() }}</span>
+      </span>
+      <div class="mr-doc-viewer__actions">
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          data-viewer-wrap
+          [class.is-active]="wrapLines()"
+          [attr.aria-pressed]="wrapLines()"
+          (click)="toggleWrap()"
+        >
+          {{ v.wrap }}
+        </button>
+        <button
+          mrButton
+          variant="text"
+          size="compact"
+          type="button"
+          data-viewer-copy
+          (click)="copyContent()"
+        >
+          <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+          <span>{{ isCopied() ? v.copied : v.copy }}</span>
+        </button>
+      </div>
     </div>
-  </div>
+  }
   @if (isEmpty()) {
     <p class="mr-doc-viewer__empty">{{ w.previewEmpty }}</p>
   } @else {
@@ -113,25 +116,27 @@
         </div>
       } @else if (jsonView(); as json) {
         @if (json.ok && !json.prettyCapped) {
-          <div class="mr-doc-viewer__bar">
-            <span class="mr-doc-viewer__meta mr-tabular">
-              <span class="mr-doc-viewer__badge">{{ w.formats.json }}</span>
-              <span>{{ pluralText(v.lines, json.lineCount) }}</span>
-            </span>
-            <div class="mr-doc-viewer__actions">
-              <button
-                mrButton
-                variant="text"
-                size="compact"
-                type="button"
-                data-viewer-copy
-                (click)="copyContent()"
-              >
-                <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
-                <span>{{ isCopied() ? v.copied : v.copy }}</span>
-              </button>
+          @if (!embedded()) {
+            <div class="mr-doc-viewer__bar">
+              <span class="mr-doc-viewer__meta mr-tabular">
+                <span class="mr-doc-viewer__badge">{{ w.formats.json }}</span>
+                <span>{{ pluralText(v.lines, json.lineCount) }}</span>
+              </span>
+              <div class="mr-doc-viewer__actions">
+                <button
+                  mrButton
+                  variant="text"
+                  size="compact"
+                  type="button"
+                  data-viewer-copy
+                  (click)="copyContent()"
+                >
+                  <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+                  <span>{{ isCopied() ? v.copied : v.copy }}</span>
+                </button>
+              </div>
             </div>
-          </div>
+          }
           <pre
             class="mr-doc-viewer__json"
             data-viewer-json
@@ -163,31 +168,33 @@
     }
 
     @case ('svg') {
-      <div class="mr-doc-viewer__bar">
-        <mr-segmented-toggle
-          data-viewer-svg-mode
-          [options]="svgModeOptions()"
-          [(value)]="svgMode"
-          [ariaLabel]="v.svgModeLabel"
-          [groupLabel]="v.svgModeLabel"
-          [compact]="true"
-          [glider]="true"
-        />
-        <div class="mr-doc-viewer__actions">
-          <button
-            mrButton
-            variant="text"
-            size="compact"
-            type="button"
-            data-viewer-copy
-            (click)="copyContent()"
-          >
-            <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
-            <span>{{ isCopied() ? v.copied : v.copy }}</span>
-          </button>
+      @if (!embedded()) {
+        <div class="mr-doc-viewer__bar">
+          <mr-segmented-toggle
+            data-viewer-svg-mode
+            [options]="svgModeOptions()"
+            [(value)]="display"
+            [ariaLabel]="v.svgModeLabel"
+            [groupLabel]="v.svgModeLabel"
+            [compact]="true"
+            [glider]="true"
+          />
+          <div class="mr-doc-viewer__actions">
+            <button
+              mrButton
+              variant="text"
+              size="compact"
+              type="button"
+              data-viewer-copy
+              (click)="copyContent()"
+            >
+              <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+              <span>{{ isCopied() ? v.copied : v.copy }}</span>
+            </button>
+          </div>
         </div>
-      </div>
-      @if (svgMode() === 'source') {
+      }
+      @if (display() === 'source') {
         <ng-container [ngTemplateOutlet]="codeView" />
       } @else if (isEmpty()) {
         <div class="mr-doc-viewer__markdown-wrap">
@@ -211,35 +218,9 @@
     }
 
     @case ('html') {
+      <!-- Preview or Source is picked by the host's switch (the writer's Preview · Source · Edit), not a bar here. -->
       <div class="mr-doc-viewer__html" data-viewer-html>
-        @if (hasHtmlViewer()) {
-          <div class="mr-doc-viewer__bar">
-            <mr-segmented-toggle
-              data-viewer-html-mode
-              [options]="htmlModeOptions()"
-              [value]="htmlMode()"
-              (valueChange)="htmlMode.set($event)"
-              [ariaLabel]="v.htmlModeLabel"
-              [groupLabel]="v.htmlModeLabel"
-              [compact]="true"
-              [glider]="true"
-            />
-            <div class="mr-doc-viewer__actions">
-              <button
-                mrButton
-                variant="text"
-                size="compact"
-                type="button"
-                data-viewer-copy
-                (click)="copyContent()"
-              >
-                <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
-                <span>{{ isCopied() ? v.copied : v.copy }}</span>
-              </button>
-            </div>
-          </div>
-        }
-        @if (hasHtmlViewer() && htmlMode() === 'source') {
+        @if (hasHtmlViewer() && display() === 'source') {
           <ng-container [ngTemplateOutlet]="codeView" />
         } @else {
           <ng-content select="[mrHtmlViewer]">
@@ -265,19 +246,21 @@
       <span class="mr-doc-viewer__meta mr-tabular" data-viewer-table-summary>
         {{ tableSummary() }}
       </span>
-      <div class="mr-doc-viewer__actions">
-        <button
-          mrButton
-          variant="text"
-          size="compact"
-          type="button"
-          data-viewer-copy
-          (click)="copyContent()"
-        >
-          <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
-          <span>{{ isCopied() ? v.copied : v.copy }}</span>
-        </button>
-      </div>
+      @if (!embedded()) {
+        <div class="mr-doc-viewer__actions">
+          <button
+            mrButton
+            variant="text"
+            size="compact"
+            type="button"
+            data-viewer-copy
+            (click)="copyContent()"
+          >
+            <svg mrIcon [name]="isCopied() ? 'check' : 'copy'" [size]="14"></svg>
+            <span>{{ isCopied() ? v.copied : v.copy }}</span>
+          </button>
+        </div>
+      }
     </div>
     @if (tbl.headers.length === 0) {
       <div class="mr-doc-viewer__markdown-wrap">
@@ -290,7 +273,7 @@
             <tr>
               @for (colIdx of visibleColIndices(); track colIdx) {
                 @let head = tbl.headers[colIdx] ?? '';
-                <th scope="col" [attr.aria-sort]="ariaSort(colIdx)">
+                <th scope="col" [class.is-num]="numericCols().has(colIdx)" [attr.aria-sort]="ariaSort(colIdx)">
                   <button
                     type="button"
                     class="mr-doc-viewer__sort mr-focus-ring-inset"
@@ -313,7 +296,7 @@
             @for (row of visibleRows(); track $index) {
               <tr>
                 @for (cell of rowCells(row, colCount); track $index) {
-                  <td>{{ cell }}</td>
+                  <td [class.is-num]="numericCols().has($index)">{{ cell }}</td>
                 }
                 @if (row.length < colCount) {
                   @let missing = colCount - row.length;

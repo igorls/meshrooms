@@ -1,8 +1,10 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
+import type { CanvasAdapterStatus } from '../../../data-plane/canvas-contract';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
+import { Frames } from '../../../platform/frames';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { BoardStore } from '../../../state/room/board-store';
 import { DecisionsStore } from '../../../state/room/decisions-store';
@@ -12,28 +14,30 @@ import { LocalCanvasAdapter } from './local-canvas-adapter';
 
 const ROOM = 'room-panel-spec';
 
+/** Animation frames the test runs by hand, so what waits for a frame does not depend on jsdom's frame clock. */
+class ManualFrames {
+  private readonly queue = new Map<number, () => void>();
+  private lastId = 0;
+
+  next(fn: () => void): () => void {
+    const id = ++this.lastId;
+    this.queue.set(id, fn);
+    return () => {
+      this.queue.delete(id);
+    };
+  }
+
+  /** Runs the frames asked for so far; frames they ask for wait for the next call. */
+  run(): void {
+    const batch = [...this.queue.values()];
+    this.queue.clear();
+    for (const fn of batch) fn();
+  }
+}
+
 describe('CanvasPanel & Accessible Outline View', () => {
   let fixture: ComponentFixture<CanvasPanel>;
   let el: HTMLElement;
-
-  beforeEach(() => {
-    if (typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
 
   async function settle() {
     for (let i = 0; i < 6; i++) {
@@ -42,7 +46,7 @@ describe('CanvasPanel & Accessible Outline View', () => {
     }
   }
 
-  async function mount() {
+  async function mount(frames?: ManualFrames) {
     const adapter = new LocalCanvasAdapter({ memoryOnly: true });
     const mockPlane = {
       isLocal: false,
@@ -65,6 +69,7 @@ describe('CanvasPanel & Accessible Outline View', () => {
         RoomStore,
         BoardStore,
         DecisionsStore,
+        ...(frames ? [{ provide: Frames, useValue: frames }] : []),
       ],
     });
     await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'canvas']);
@@ -217,11 +222,12 @@ describe('CanvasPanel & Accessible Outline View', () => {
   });
 
   it('shows waiting-for-key state with disabled empty-state actions until ready and forwards pointermove live cursors (S1, S2)', async () => {
-    await mount();
+    const frames = new ManualFrames();
+    await mount(frames);
     const store = fixture.componentInstance['store'];
-    let currentState: 'loading' | 'waiting-epoch' | 'ready' | 'unavailable' | 'host-needs-update' = 'waiting-epoch';
+    let currentState: CanvasAdapterStatus = 'waiting-epoch';
     let currentUnsupported = 0;
-    const stateListeners = new Set<(s: 'loading' | 'waiting-epoch' | 'ready' | 'unavailable' | 'host-needs-update') => void>();
+    const stateListeners = new Set<(s: CanvasAdapterStatus) => void>();
     const unsupportedListeners = new Set<(count: number) => void>();
     const sentCursors: { x: number; y: number }[] = [];
     const base = new LocalCanvasAdapter({ memoryOnly: true });
@@ -261,6 +267,17 @@ describe('CanvasPanel & Accessible Outline View', () => {
     expect(el.querySelector('.mr-canvas-panel__error')?.textContent).toContain('Waiting for the room host');
     // N-a: empty-state body does not repeat the status waiting message.
     expect(el.querySelector('.mr-canvas-empty__body')?.textContent).not.toContain('Waiting for the room host');
+
+    // A device the host's roster does not list yet says so, and still cannot add anything.
+    currentState = 'waiting-roster';
+    for (const fn of [...stateListeners]) fn('waiting-roster');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('.mr-canvas-panel__error')?.textContent).toContain(
+        "Waiting for the room host to confirm this device. The Canvas opens once the host's device is online."
+      );
+    });
+    expect(addNoteBtn?.disabled).toBe(true);
 
     // Connected older host without Canvas reports host-needs-update and keeps Add a note disabled.
     currentState = 'host-needs-update';
@@ -302,18 +319,31 @@ describe('CanvasPanel & Accessible Outline View', () => {
       expect(el.querySelector('.mr-canvas-panel__error')).toBeNull();
     });
 
-    // Moving the pointer over the stage forwards world coordinates to sendLiveCursor; pointerleave cancels cleanly.
+    // Moving the pointer over the stage forwards world coordinates to sendLiveCursor on the next frame;
+    // pointerleave cancels the frame still waiting. The clock steps past the ~30 Hz throttle between moves, so only
+    // the pointerleave can hold the second move back.
     await store.createCanvas('Canvas 1');
     fixture.detectChanges();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_000_000);
     const stage = el.querySelector<HTMLElement>('.mr-canvas-stage')!;
     stage.dispatchEvent(new PointerEvent('pointermove', { clientX: 240, clientY: 180, bubbles: true }));
-    await vi.waitFor(() => {
-      expect(sentCursors.length).toBeGreaterThanOrEqual(1);
-    });
-    const countAfterMove = sentCursors.length;
+    expect(sentCursors).toHaveLength(0);
+    frames.run();
+    expect(sentCursors).toHaveLength(1);
+
+    vi.setSystemTime(1_000_100);
     stage.dispatchEvent(new PointerEvent('pointermove', { clientX: 260, clientY: 190, bubbles: true }));
     stage.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+    frames.run();
     await settle();
-    expect(sentCursors.length).toBe(countAfterMove);
+    frames.run();
+    expect(sentCursors).toHaveLength(1);
+
+    // The next move over the stage is forwarded again.
+    vi.setSystemTime(1_000_200);
+    stage.dispatchEvent(new PointerEvent('pointermove', { clientX: 280, clientY: 200, bubbles: true }));
+    frames.run();
+    expect(sentCursors).toHaveLength(2);
   });
 });

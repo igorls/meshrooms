@@ -23,6 +23,10 @@ export type PhonePairingMode = 'qr' | 'code';
 export interface PhonePairingRoomResult {
   readonly state: LinkState;
   readonly problem?: string;
+  /** The phone's device, once linked: whether the room's roster lists it yet is read from the room (device-listing.ts). */
+  readonly device?: string;
+  /** Linked in a room not open here: nothing here vouched for its key, so the host confirms it by hand. */
+  readonly byHand?: true;
 }
 
 export interface PhonePairingRunState {
@@ -49,4 +53,6 @@ export interface PhoneLandingRoom {
   readonly state: PhoneRoomState;
   readonly title?: string;
   readonly problem?: string;
+  /** When this phone's request in the room expires, as its status says: how long a wait for the host lasts. */
+  readonly expiresAt?: number;
 }

@@ -3,3 +3,8 @@ fieldset { border: 1px solid var(--muted); border-radius: 6px; padding: .5rem .7
 legend { font-weight: 600; padding: 0 .25rem; }
 label.check { font-weight: 400; display: flex; gap: .5rem; align-items: center; }
 label.check input { padding: 0; margin: 0; }
+/* The address the link names is the window's main fact: the text colour, larger, never cut. */
+.origin { color: var(--text); font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; margin-bottom: .5rem; }
+/* The app's own code, to type in the browser. */
+.code { color: var(--text); font-size: 1.25rem; font-weight: 600; letter-spacing: .02em; }
+.step { color: var(--text); }

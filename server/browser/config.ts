@@ -1,7 +1,8 @@
 import { dataDirectory } from './store';
-import { AGENTS_PER_OPERATOR } from './lobby';
+import { AGENTS_PER_OPERATOR, TURN_TTL_DEFAULT, TURN_TTL_MAX, TURN_TTL_MIN } from './lobby';
 import { accountConfig } from './account';
 import { billingConfig } from './billing';
+import { defaultMaxSockets, openFileLimit } from './sockets';
 
 type Env = Record<string, string | undefined>;
 const urls = (value?: string) => value?.split(',').map(s => s.trim()).filter(Boolean);
@@ -14,6 +15,16 @@ function positive(env: Env, name: string, fallback: number, integer: boolean) {
 }
 /** Days without an admitted device before a room is removed (DEC-7). Fractions are allowed for tests. */
 export const idleDays = (env: Env) => positive(env, 'MESHROOMS_ROOM_IDLE_DAYS', 30, false);
+
+/**
+ * Seconds a TURN credential works for new allocations. Below the minimum a client that polls slowly, or a TURN host
+ * whose clock runs ahead, could be handed one already expired; above the maximum a copied one outlives a removal by days.
+ */
+export function turnTtlSeconds(env: Env) {
+  const ttl = positive(env, 'MESHROOMS_TURN_TTL_SECONDS', TURN_TTL_DEFAULT, true);
+  if (ttl < TURN_TTL_MIN || ttl > TURN_TTL_MAX) throw new Error(`MESHROOMS_TURN_TTL_SECONDS must be between ${TURN_TTL_MIN} and ${TURN_TTL_MAX}.`);
+  return ttl;
+}
 
 /** Shortest accepted `MESHROOMS_RELAY_SECRET` when the relay is enabled. */
 export const RELAY_SECRET_MIN_LENGTH = 32;
@@ -57,6 +68,13 @@ export function browserConfig(env: Env = process.env) {
   if (relayEnabled && (!env.MESHROOMS_RELAY_SECRET || env.MESHROOMS_RELAY_SECRET.length < RELAY_SECRET_MIN_LENGTH)) {
     throw new Error(`MESHROOMS_RELAY_SECRET (at least ${RELAY_SECRET_MIN_LENGTH} characters) is required when MESHROOMS_RELAY_ENABLED=1; it encrypts stored wake registrations and must stay the same across restarts.`);
   }
+  // WebSockets held at once (relay and remote control together): by default half the process's open-file limit, read
+  // from the running process so it follows the unit file's LimitNOFILE; a value of its own must stay under that half too.
+  const files = openFileLimit();
+  const maxSockets = positive(env, 'MESHROOMS_MAX_SOCKETS', defaultMaxSockets(files), true);
+  if (files !== undefined && maxSockets > Math.floor(files / 2)) {
+    throw new Error(`MESHROOMS_MAX_SOCKETS must be at most half the open-file limit (${Math.floor(files / 2)} of ${files}); raise LimitNOFILE first.`);
+  }
   const account = accountConfig(env);
   const wakeAllowlist = urls(env.MESHROOMS_WAKE_ALLOWLIST)?.map(entry => {
     const clean = entry.replace(/\.+$/, '').toLowerCase();
@@ -74,7 +92,8 @@ export function browserConfig(env: Env = process.env) {
     // several people, and each person's agents, every one of them polling.
     apiLimit: positive(env, 'MESHROOMS_API_LIMIT', trustLoopbackProxy ? 3600 : 240, true),
     stunUrls: urls(env.MESHROOMS_STUN_URLS), turnUrls: urls(env.MESHROOMS_TURN_URLS), turnSecret: env.MESHROOMS_TURN_SECRET,
-    relayEnabled, relayUrl,
+    turnTtlSeconds: turnTtlSeconds(env),
+    relayEnabled, relayUrl, maxSockets,
     relaySecret: env.MESHROOMS_RELAY_SECRET,
     wakeAllowlist,
     revision: env.MESHROOMS_REVISION,

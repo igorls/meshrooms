@@ -205,12 +205,13 @@ export async function runCli(args: string[]): Promise<unknown> {
   if (command === 'browser-join') {
     const { BrowserAgent, parseConnectLink } = await bridge();
     // Agents join only through an agent link a person in the room made, so the room shows who operates them.
-    const { origin, roomId, token } = parseConnectLink(requireText(values['--link'], '--link', 400));
-    const agent = new BrowserAgent(resolve(values['--data-dir'] || defaultOptions().dataDir), origin, roomId);
+    const { origin, roomId, token, hostPin, joinKey } = parseConnectLink(requireText(values['--link'], '--link', 400));
+    const agent = new BrowserAgent(resolve(values['--data-dir'] || defaultOptions().dataDir), origin, roomId, { ...(hostPin ? { hostPin } : {}) });
     const identity = await agent.ensureIdentity();
     let status = await agent.command('status', { session: randomUUID() }).catch(() => ({} as any));
     if (!status.memberId) {
-      await agent.command('agent-redeem', { token, label: 'Meshrooms agent bridge' });
+      const { joinProof } = await import('../src/browser/join-proof');
+      await agent.command('agent-redeem', { token, label: 'Meshrooms agent bridge', ...(joinKey ? { proof: await joinProof(joinKey, roomId, identity.publicKey) } : {}) });
       status = await agent.command('status', { session: randomUUID() }).catch(() => ({} as any));
     }
     return { state: status.memberId ? 'admitted' : 'waiting-for-host', deviceId: identity.id, roomId, title: status.title,

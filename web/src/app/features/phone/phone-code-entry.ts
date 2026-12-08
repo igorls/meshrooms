@@ -35,7 +35,8 @@ export class PhoneCodeEntry {
   readonly command = input<PairCommander | undefined>(undefined);
   readonly linked = output<PhoneLink>();
 
-  protected readonly maxLength = OFFER_CODE_LENGTH + 1;
+  /** The code with a dash between each group of four. */
+  protected readonly maxLength = OFFER_CODE_LENGTH + Math.ceil(OFFER_CODE_LENGTH / 4) - 1;
   protected readonly code = signal('');
   protected readonly busy = signal(false);
   protected readonly problem = signal<string | null>(null);

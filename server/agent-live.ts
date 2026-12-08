@@ -8,7 +8,9 @@
  * - `attached`: a live listener is waiting. It refreshes `heartbeat` every few seconds and names its process by pid and
  *   start time (processInfo), so it is told apart from a process that later gets its pid (sameRun).
  * - `pickup`: the listener returned work at `returnedAt`. The live session is expected to handle it and listen again
- *   before `pickupUntil` (the grace window).
+ *   before `pickupUntil` (the grace window). The lease also names the process that session runs in, when the listener
+ *   found one (session-process.ts): once the runner sees it gone (`sessionGone`), the window ends SESSION_GONE_GRACE_MS
+ *   later instead of running its course, and the agent stops being announced as working.
  * - `headless`: the watcher is running a headless wake (its own pid, and the run's once it starts).
  * The watcher never wakes a headless run while a lease is attached or in its pickup window; a listener never attaches
  * while a headless wake runs. Both decide under `live.lock`, so the check and the write are one step. Only a stale lease
@@ -21,6 +23,7 @@ import { readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { replaceFile } from './browser-agent';
+import type { SessionProcess } from './session-process';
 
 export const LIVE_LEASE = 'live.json', LIVE_LOCK = 'live.lock';
 /**
@@ -45,18 +48,29 @@ export const LIVE_TIMING = { heartbeatMs: 5_000, staleMs: 30_000, sliceSeconds: 
  */
 export const PICKUP_LIFE_MS = 10 * 60_000, PICKUP_CAP_MS = 60 * 60_000;
 export const DEFAULT_PICKUP_MINUTES = 10, DEFAULT_MAX_WAIT_HOURS = 24;
+/**
+ * How long a pickup window stays open after its session's process was found gone, before a headless wake may take the
+ * work: an editor reloading its window ends that process and has the session back within this.
+ */
+export const SESSION_GONE_GRACE_MS = 120_000;
 /** Exit codes of `listen --until-addressed`: 0 work (or the upper bound passed), 3 room closed, 4 agent removed or rejected, 5 runner not repaired, 6 parent process exited. */
 export const LIVE_EXIT = { work: 0, closed: 3, removed: 4, runner: 5, parentExited: 6 } as const;
 /** How many headless runs a listen reports at most. */
 export const MAX_WOKEN_RUNS = 5;
 
-/** A live listener's process: its pid, its start time as the system reports it, and the mark its command line carries (the room id). */
-export type LeaseIdentity = { pid: number; started?: string; fingerprint: string };
+/**
+ * A live listener's process: its pid, its start time as the system reports it, and the mark its command line carries
+ * (the room id). `sessionProcess` is the process of the session that started it (`--parent`, or the one the listener
+ * found), when there is one.
+ */
+export type LeaseIdentity = { pid: number; started?: string; fingerprint: string; sessionProcess?: SessionProcess };
 /** What a returned listen consumed: the cursor before and after it, and the agent's own actions in the room then. */
 export type Reoffer = { before: string; after: string; actions: number };
 export type LiveLease = {
   state: 'attached' | 'pickup' | 'headless'; pid: number; started?: string; fingerprint?: string; session?: string;
   attachedAt?: number; heartbeat?: number; returnedAt?: number; pickupUntil?: number; reoffer?: Reoffer; reoffered?: boolean;
+  /** The process the live session runs in, and (pickup) when the runner found it gone. */
+  sessionProcess?: SessionProcess; sessionGone?: number;
   /** headless: the run the watcher started, and how long the wake may hold the mailbox. */
   run?: number; since?: number; until?: number;
 };
@@ -88,13 +102,15 @@ const ours = (lease: LiveLease | undefined, me: LeaseIdentity) => !!lease && lea
  * one staleMs more only while its process is verified to be that listener (a machine back from sleep runs the watcher's
  * check before the listener's next heartbeat). A pickup lease holds until its window ends. A headless claim holds while
  * the watcher or its run lives, until its time is up. The identity check (processInfo, slow on Windows) runs only for a
- * stale heartbeat, never on every poll.
+ * stale heartbeat, never on every poll. A pickup lease whose session's process is gone holds for SESSION_GONE_GRACE_MS
+ * after that was seen and no longer, whatever its window says.
  */
 export function liveHold(lease: LiveLease | undefined, deps: Pick<LiveDeps, 'now' | 'alive' | 'verify' | 'lastActed'>, staleMs = LIVE_TIMING.staleMs): LiveHold {
   if (!lease) return 'none';
   const now = deps.now();
   if (lease.state === 'headless') return now < (lease.until ?? 0) && (deps.alive(lease.pid) || (!!lease.run && deps.alive(lease.run))) ? 'headless' : 'none';
   if (lease.state === 'pickup') {
+    if (lease.sessionGone !== undefined && now - lease.sessionGone >= SESSION_GONE_GRACE_MS) return 'expired';
     if (now < (lease.pickupUntil ?? 0)) return 'pickup';
     // Past its end, still open while the session acts in the room, up to the cap.
     const acted = deps.lastActed?.();
@@ -160,6 +176,37 @@ export function releaseLive(dir: string, me: LeaseIdentity, deps: Pick<LiveDeps,
   });
 }
 
+/**
+ * The runner's look at a pickup lease, every few seconds: whether the session that was handed the work still runs.
+ * Returns when its process was found gone, which the lease keeps (`sessionGone`), or undefined while it runs, was never
+ * known, or the lease is in another state. Only whether the pid runs is asked (signal 0): a pid another program got
+ * since reads as running, so the end is missed rather than made up.
+ *
+ * A session that acts in the room after it was marked is not gone: the process recorded was not the session's own. The
+ * mark is taken back and that process forgotten, so it is not marked again. (A headless wake can't be what acted: it
+ * takes the lease first, and with it the mark.)
+ */
+export function markSessionGone(dir: string, deps: Pick<LiveDeps, 'now' | 'alive' | 'lock' | 'lastActed'>): number | undefined {
+  const seen = readLease(dir);
+  if (seen?.state !== 'pickup' || !seen.sessionProcess) return undefined;
+  if (seen.sessionGone !== undefined) {
+    // Looked for only while a pickup window could still be open: reading the room's history is not free.
+    const acted = deps.now() - seen.sessionGone < PICKUP_CAP_MS ? deps.lastActed?.() : undefined;
+    if (acted === undefined || acted <= seen.sessionGone) return seen.sessionGone;
+  } else if (deps.alive(seen.sessionProcess.pid)) return undefined;
+  const revived = seen.sessionGone !== undefined;
+  const marked = deps.lock(() => {
+    const lease = readLease(dir);
+    if (lease?.state !== 'pickup' || lease.pid !== seen.pid || lease.returnedAt !== seen.returnedAt || lease.sessionProcess?.pid !== seen.sessionProcess!.pid) return undefined;
+    if (revived) { const { sessionProcess: _, sessionGone: __, ...rest } = lease; writeLease(dir, rest); return undefined; }
+    if (lease.sessionGone !== undefined) return lease.sessionGone;
+    const at = deps.now();
+    writeLease(dir, { ...lease, sessionGone: at });
+    return at;
+  });
+  return marked === 'busy' ? undefined : marked;
+}
+
 export type LiveGate = { hold: LiveHold; lease?: LiveLease; reoffer?: string };
 /**
  * The watcher's look before a wake. A pickup window that passed while the agent did nothing in the room and no listen
@@ -206,6 +253,7 @@ export function liveReport(lease: LiveLease | undefined, hold: LiveHold, now: nu
   return { state: hold, pid: lease.pid, session: lease.session ?? null, attachedAt: iso(lease.attachedAt),
     ...(lease.heartbeat ? { heartbeatAgoSeconds: Math.max(0, Math.round((now - lease.heartbeat) / 1000)) } : {}),
     ...(lease.state === 'pickup' ? { returnedAt: iso(lease.returnedAt), pickupUntil: iso(lease.pickupUntil) } : {}),
+    ...(lease.sessionProcess ? { sessionProcess: { pid: lease.sessionProcess.pid, name: lease.sessionProcess.name }, ...(lease.sessionGone !== undefined ? { sessionEnded: iso(lease.sessionGone) } : {}) } : {}),
     wakes: hold === 'attached' || hold === 'pickup' ? 'deferred to the live session' : 'on' };
 }
 

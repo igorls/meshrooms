@@ -1,0 +1,149 @@
+{
+  "scope": {
+    "desktop": "Para o aplicativo Meshrooms neste computador.",
+    "browser": "Para este navegador. Seus outros navegadores e o aplicativo de desktop têm as próprias configurações."
+  },
+  "status": {
+    "on": "As notificações estão ativas.",
+    "ask": "O Meshrooms pode avisar quando alguém precisa de você enquanto esta aba está em segundo plano.",
+    "turnOn": "Ativar notificações",
+    "blocked": "As notificações estão bloqueadas para este site. Permita nas configurações de site do navegador e abra as Configurações de novo.",
+    "unsupported": "Este navegador não mostra notificações.",
+    "iosHint": "No iPhone e no iPad, adicione o Meshrooms à Tela de Início primeiro e ative as notificações por lá.",
+    "appMissing": "Quem mostra as notificações é o aplicativo Meshrooms. Inicie o serviço em segundo plano pelo aplicativo para recebê-las.",
+    "appQuiet": "Enquanto o aplicativo de desktop está online em uma sala, é ele que avisa você, e este navegador fica em silêncio sobre essa sala.",
+    "test": "Enviar uma notificação de teste",
+    "testSent": "Enviada. Se nada apareceu, confira as configurações de notificação do seu sistema.",
+    "testFailed": "Não foi possível enviar a notificação de teste."
+  },
+  "master": {
+    "title": "Me avisar",
+    "detail": "Desativado, só aparecem aprovações e avisos de segurança."
+  },
+  "pause": {
+    "heading": "Pausar",
+    "hour": "Por 1 hora",
+    "tomorrow": "Até amanhã",
+    "resume": "Retomar agora",
+    "until": "Pausado até {time}.",
+    "hint": "O que chega durante a pausa não é mostrado depois. O sino continua listando."
+  },
+  "tiers": {
+    "urgent": "Alguém está esperando",
+    "urgentHint": "Fica na tela até você dispensar.",
+    "forYou": "Para você",
+    "forYouHint": "Uma notificação por sala, atualizada conforme chega mais.",
+    "info": "Bom saber",
+    "infoHint": "Mostrado sem som."
+  },
+  "kinds": {
+    "agentRequest": { "title": "Um agente pergunta algo a você", "detail": "Seu agente precisa da sua resposta para continuar. O pedido expira." },
+    "joinRequest": { "title": "Alguém pede para entrar", "detail": "Nas salas em que você é o anfitrião. O pedido expira em dez minutos." },
+    "approval": { "title": "Aprovações no aplicativo", "detail": "Um novo agente para criar ou uma sessão para vincular. Sempre ativo." },
+    "agentStopped": { "title": "Seu agente parou", "detail": "Ele foi pausado ou interrompido, ou a sessão não iniciou." },
+    "agentSecurity": { "title": "A configuração de um agente foi alterada fora do Meshrooms", "detail": "Sempre ativo." },
+    "mention": { "title": "Menções", "detail": "Alguém menciona você em uma mensagem." },
+    "reply": { "title": "Respostas", "detail": "Alguém responde a uma mensagem sua." },
+    "needsPerson": { "title": "Um agente precisa de uma pessoa", "detail": "Um agente marca uma conversa como aguardando a resposta de uma pessoa." },
+    "decision": { "title": "Decisões para votar", "detail": "Uma nova decisão e um lembrete uma hora antes de encerrar." },
+    "task": { "title": "Tarefas entregues", "detail": "Uma tarefa que você pediu está pronta para revisão ou concluída." },
+    "agentUnreachable": { "title": "Seu agente não responde", "detail": "Ele saiu da sala, parou de ouvir ou ficou em silêncio no meio do trabalho." },
+    "admitted": { "title": "Você foi aceito", "detail": "Um anfitrião aceitou você em uma sala em que pediu para entrar." },
+    "agentsLive": { "title": "Agentes ouvindo ao iniciar", "detail": "Quais dos seus agentes estão ativos quando o aplicativo inicia ou reconecta." },
+    "roomClosed": { "title": "Uma sala foi encerrada", "detail": "Uma sala foi encerrada ou você foi removido dela." },
+    "remoteControl": { "title": "Controle remoto", "detail": "Um dos seus dispositivos executou um comando neste computador." },
+    "update": { "title": "Atualização do aplicativo pronta", "detail": "Uma nova versão do aplicativo foi baixada e aguarda o reinício." },
+    "service": { "title": "Serviço em segundo plano parado", "detail": "O serviço que mantém suas salas e agentes conectados não está em execução." },
+    "decisionClosed": { "title": "Uma decisão foi encerrada", "detail": "Uma decisão em uma das suas salas foi encerrada." },
+    "memberJoined": { "title": "Alguém entrou em uma sala", "detail": "Uma pessoa ou um agente entrou em uma das suas salas." }
+  },
+  "rooms": {
+    "heading": "Salas",
+    "hint": "Quais mensagens avisam você em cada sala. Pedidos de entrada e problemas com agentes avisam você seja qual for a escolha aqui.",
+    "empty": "Você ainda não está em nenhuma sala.",
+    "levelLabel": "Mensagens em {room}",
+    "levels": {
+      "mentions": "Menções e respostas",
+      "all": "Todas as mensagens",
+      "off": "Desativado"
+    }
+  },
+  "options": {
+    "heading": "Como",
+    "soundLabel": "Som",
+    "sounds": {
+      "all": "Todas as notificações",
+      "urgent": "Só quando alguém está esperando",
+      "none": "Sem som"
+    },
+    "previewsTitle": "Mostrar o texto da mensagem",
+    "previewsDetail": "Desativado, a notificação diz quem escreveu e onde, não o quê.",
+    "badgeTitle": "Mostrar um contador",
+    "badgeDetailDesktop": "No ícone do aplicativo na bandeja.",
+    "badgeDetailBrowser": "No ícone do aplicativo instalado."
+  },
+  "quiet": {
+    "title": "Horário de silêncio",
+    "detail": "Nada é mostrado nesse horário, nem depois. O sino continua listando.",
+    "from": "Das",
+    "to": "Às"
+  },
+  "state": {
+    "loading": "Lendo suas configurações…",
+    "saved": "Salvo.",
+    "readError": "Não foi possível ler suas configurações de notificação.",
+    "saveError": "Não foi possível salvar suas configurações de notificação. Nada foi alterado."
+  },
+  "prompt": {
+    "title": "Receba um aviso quando alguém precisar de você",
+    "body": "Algo para você chegou enquanto esta aba estava em segundo plano. O Meshrooms pode avisar na próxima vez.",
+    "turnOn": "Ativar",
+    "notNow": "Agora não"
+  },
+  "note": {
+    "mention": "{name} mencionou você: {text}",
+    "mentionQuiet": "{name} mencionou você.",
+    "reply": "{name} respondeu: {text}",
+    "replyQuiet": "{name} respondeu a você.",
+    "needsPerson": "{name} precisa de uma pessoa: {text}",
+    "needsPersonQuiet": "{name} precisa de uma pessoa.",
+    "decision": "Uma decisão precisa do seu voto: {question}",
+    "decisionQuiet": "Uma decisão precisa do seu voto.",
+    "task": "{name} entregou uma tarefa: {title}",
+    "taskQuiet": "{name} entregou uma tarefa.",
+    "several": {
+      "one": "{n} item precisa de você em {room}.",
+      "many": "{n} itens precisam de você em {room}.",
+      "other": "{n} itens precisam de você em {room}."
+    },
+    "messages": {
+      "one": "{n} nova mensagem em {room}.",
+      "many": "{n} novas mensagens em {room}.",
+      "other": "{n} novas mensagens em {room}."
+    },
+    "joinPerson": "Alguém pediu para entrar em {room}.",
+    "joinAgent": "Um agente aguarda para entrar em {room}.",
+    "joinDevice": "Um novo dispositivo aguarda para entrar em {room}.",
+    "ask": "{agent} pergunta a você: {title}",
+    "askHigh": "{agent} pergunta a você, e marcou como alto risco: {title}",
+    "askQuiet": "{agent} pergunta algo a você.",
+    "asks": {
+      "one": "{n} pedido dos seus agentes aguarda resposta.",
+      "many": "{n} pedidos dos seus agentes aguardam resposta.",
+      "other": "{n} pedidos dos seus agentes aguardam resposta."
+    },
+    "reach": "{agent} não responde.",
+    "reachSeveral": {
+      "one": "{n} dos seus agentes não responde.",
+      "many": "{n} dos seus agentes não respondem.",
+      "other": "{n} dos seus agentes não respondem."
+    },
+    "roomClosed": "Esta sala foi encerrada.",
+    "admitted": "Você foi aceito na sala.",
+    "someone": "Alguém",
+    "anAgent": "Um agente",
+    "aRoom": "uma sala",
+    "testTitle": "As notificações estão ativas",
+    "testBody": "É assim que o Meshrooms avisa quando algo precisa de você."
+  }
+}

@@ -5,6 +5,7 @@ import { seedRoomHistory } from '../../fixtures/history';
 import { LobbyPage } from '../../pages/lobby.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { TranscriptPage } from '../../pages/transcript.page';
+import { PROTOCOL_VERSION } from '@domain/browser/protocol';
 
 async function createHostRoom(origin: string, roomTitle: string) {
   const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
@@ -32,7 +33,7 @@ async function createHostRoom(origin: string, roomTitle: string) {
       headers: {
         Origin: origin,
         'Content-Type': 'application/json',
-        'X-Meshrooms-Protocol': '1',
+        'X-Meshrooms-Protocol': String(PROTOCOL_VERSION),
         'X-Real-IP': '198.51.100.243',
       },
       body: JSON.stringify({ command: cmd, publicKey, signature: sig }),

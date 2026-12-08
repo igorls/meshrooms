@@ -39,6 +39,11 @@
   "stepBack": "Voltar",
   "localRoomServiceNote": "Esta sala será criada em <b>{service}</b>, e não no serviço público do Meshrooms.",
   "inviteBetaNote": "Informe seu convite beta uma vez. Depois crie mais salas sem código. Entrar em uma sala pelo link não precisa de código.",
+  "settingsPages": {
+    "label": "Páginas das configurações",
+    "general": "Geral",
+    "notifications": "Notificações"
+  },
   "desktopAppHeading": "Aplicativo para computador",
   "desktopAppHint": "O Meshrooms funciona melhor com o aplicativo para computador: ele mantém você nas suas salas sem nenhuma aba aberta.",
   "desktopAppButton": "Configurar o aplicativo",
@@ -57,5 +62,19 @@
   "accountCancelled": "A entrada foi cancelada.",
   "accountFailed": "A entrada não foi concluída. Tente de novo.",
   "accountOtherTab": "Essa entrada foi iniciada em outra aba ou navegador, então nada mudou. Entre de novo aqui.",
-  "accountPrivacy": "Os servidores do Meshrooms guardam só o identificador da sua conta, nunca seu e-mail ou nome. Suas mensagens continuam criptografadas de ponta a ponta."
+  "accountPrivacy": "Os servidores do Meshrooms guardam só o identificador da sua conta, nunca seu e-mail ou nome. Suas mensagens continuam criptografadas de ponta a ponta.",
+  "getRoom": {
+    "making": "Criando {room}…",
+    "makingHint": "Ela abre sozinha em um instante.",
+    "unlockTitle": "Desbloqueie {room}",
+    "unlockBody": "O Meshrooms está em beta, então sua primeira sala precisa de um código de convite.",
+    "unlockSubmit": "Abrir a sala",
+    "unlocking": "Abrindo…",
+    "names": "Você será {person} em {room}. Dá para renomear os dois lá dentro.",
+    "anotherName": "Escolher outro nome",
+    "hadAccess": "Já tinha acesso?",
+    "hadAccessLink": "Entre pela página das suas salas",
+    "failedTitle": "Sua sala não abriu",
+    "backToRooms": "Ir para suas salas"
+  }
 }

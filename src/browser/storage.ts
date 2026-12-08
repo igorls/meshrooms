@@ -1,6 +1,7 @@
 import { domainError, type DomainErrorCode } from './errors';
 import { base64, deviceId, encode } from './protocol';
 import {
+  DEVICE_CAPABILITY_LEVEL,
   decryptRelayEnvelope,
   exportRawPublicKey,
   generateEncKeyPair,
@@ -36,7 +37,7 @@ function report(next: string | undefined) {
   if (next === problem) return;
   problem = next; for (const listener of listeners) listener(problem);
 }
-function failure(error: DOMException | null | undefined) {
+export function failure(error: DOMException | null | undefined) {
   return error?.name === 'QuotaExceededError'
     ? new StorageError('This browser is out of space for Meshrooms: new messages and changes are not being saved here. Free some site storage.', 'storage-quota-exceeded')
     : new StorageError('Could not save in this browser. Free some site storage and retry.', 'storage-write-failed');
@@ -180,8 +181,8 @@ export async function claimFence(key: string): Promise<Fence> {
 export function persistStorage() {
   try { void navigator.storage?.persist?.().catch(() => {}); } catch { /* Not offered here. */ }
 }
-type BaseIdentity = { id: string; publicKey: string; keys: CryptoKeyPair };
-const isBaseIdentity = (value: unknown): value is BaseIdentity =>
+export type BaseIdentity = { id: string; publicKey: string; keys: CryptoKeyPair };
+export const isBaseIdentity = (value: unknown): value is BaseIdentity =>
   isPlainObject(value) && typeof value.id === 'string' && typeof value.publicKey === 'string'
   && isPlainObject(value.keys) && 'privateKey' in value.keys && 'publicKey' in value.keys;
 const hasEncIdentity = (value: BaseIdentity): value is Identity => {
@@ -191,6 +192,27 @@ const hasEncIdentity = (value: BaseIdentity): value is Identity => {
     && typeof v.encVersion === 'number' && Number.isInteger(v.encVersion) && v.encVersion >= 1
     && typeof v.encSig === 'string' && v.encSig.length === 88;
 };
+/**
+ * The record this device's keys are kept under, by capability level: `identity` for releases before capability
+ * statements, `identity@<level>` from then on. A device's capability statement says it runs the checks of its level
+ * (relay-crypto.ts, DeviceCapability), and the room trusts it by that statement, so an older release must never use
+ * its keys: this release keeps them only under its own level, where releases below it do not look, and moves them
+ * there, once, before signing anything (`identity`). An older release then finds no identity and starts as a new
+ * device, which the room has not admitted. Raising DEVICE_CAPABILITY_LEVEL moves them again, the same way.
+ */
+export const identityRecord = (level: number) => (level === 0 ? 'identity' : `identity@${level}`);
+const IDENTITY_LEVEL = DEVICE_CAPABILITY_LEVEL;
+/**
+ * The keys at this release's level. While a lower level holds keys, the move (identity-move.ts) loads and runs: once after
+ * an update, and again only if a move was cut short or an older release made keys of its own there.
+ */
+async function identityAtLevel(): Promise<BaseIdentity | undefined> {
+  const found = await read<BaseIdentity>(identityRecord(IDENTITY_LEVEL), isBaseIdentity);
+  for (let level = IDENTITY_LEVEL; level--;) {
+    if (await read(identityRecord(level), isBaseIdentity)) return (await import('./identity-move')).moveIdentity(IDENTITY_LEVEL, found);
+  }
+  return found;
+}
 let current: Promise<Identity> | undefined;
 /** Clears the in-memory cached identity promise so the next `identity()` call re-reads IndexedDB (used after storage reset/tests). */
 export function resetIdentityCache() {
@@ -200,7 +222,7 @@ export function identity(): Promise<Identity> {
   return current ||= (async () => {
     if (!crypto.subtle || !navigator.locks) throw domainError('browser-capabilities-missing', 'Open this room over HTTPS in a browser with Web Crypto and Web Locks support.');
     return navigator.locks.request('meshrooms-identity', async () => {
-      const existing = await read<BaseIdentity>('identity', isBaseIdentity);
+      const existing = await identityAtLevel();
       if (existing && hasEncIdentity(existing)) return existing;
       const keys = existing?.keys ?? await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
       const publicKey = existing?.publicKey ?? base64(await crypto.subtle.exportKey('raw', keys.publicKey));
@@ -218,7 +240,7 @@ export function identity(): Promise<Identity> {
         encVersion,
       });
       const complete: Identity = { id, publicKey, keys, encKeys, encPublicKey, encVersion, encSig };
-      await write('identity', complete);
+      await write(identityRecord(IDENTITY_LEVEL), complete);
       return complete;
     });
   })().catch(error => { current = undefined; throw error; }); // Retry opens storage again rather than repeating the failure.
@@ -230,12 +252,7 @@ export async function sign(value: unknown) {
 /** Signs a room-scoped `{ room, deviceId, enc, encVersion }` binding for this browser device's ECDH key. */
 export async function signDeviceEncKey(roomId: string): Promise<{ enc: string; encVersion: number; encSig: string }> {
   const i = await identity();
-  const encSig = await signEncBinding(sign, {
-    room: roomId,
-    deviceId: i.id,
-    enc: i.encPublicKey,
-    encVersion: i.encVersion,
-  });
+  const encSig = await signEncBinding(sign, { room: roomId, deviceId: i.id, enc: i.encPublicKey, encVersion: i.encVersion });
   return { enc: i.encPublicKey, encVersion: i.encVersion, encSig };
 }
 /** Derives a 256-bit ECDH shared secret with a peer's raw base64 P-256 public key using this device's encryption key. */

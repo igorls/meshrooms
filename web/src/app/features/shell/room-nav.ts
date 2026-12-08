@@ -135,8 +135,9 @@ export class RoomNav {
     });
   });
 
-  protected readonly attentionRooms = computed(() => this.entries().filter(e => e.attention));
-  protected readonly otherRooms = computed(() => this.entries().filter(e => !e.attention));
+  protected readonly attentionCount = computed(() =>
+    this.entries().reduce((sum, entry) => sum + (entry.attention ? 1 : 0), 0)
+  );
 
   protected requestJump(): void {
     this.jumpRequested.emit();

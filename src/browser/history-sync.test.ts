@@ -175,6 +175,7 @@ describe('history-sync visibility and authorization', () => {
         ],
       },
       signature: 's'.repeat(88),
+      head: 'h'.repeat(88),
     };
     const membersEarly = makeMsg({ at: 2000, receivedAt: 2000, visibility: 'members', seq: 1, audienceUntil: 1500 });
     expect(mayServeMessage(membersEarly, DEV_C, tamperedStatus, MEM_A, hostRoster)).toBe(false);

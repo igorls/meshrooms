@@ -27,15 +27,17 @@
       />
     </header>
 
-    <div class="mr-invite-dialog__tabs">
-      <mr-tab-switch
-        variant="cards"
-        surface="dark"
-        [options]="tabOptions()"
-        [(value)]="tab"
-        [ariaLabel]="text().tabsLabel"
-      />
-    </div>
+    @if (!replace()) {
+      <div class="mr-invite-dialog__tabs">
+        <mr-tab-switch
+          variant="cards"
+          surface="dark"
+          [options]="tabOptions()"
+          [(value)]="tab"
+          [ariaLabel]="text().tabsLabel"
+        />
+      </div>
+    }
   </div>
 
   <mr-invite-stage [activeTab]="tab()">
@@ -48,7 +50,7 @@
       <mr-person-invite
         [shareUrl]="data.shareUrl"
         [historyForNewcomers]="data.historyForNewcomers"
-        [canConnectPhone]="!data.isLocal && !!data.onConnectPhone"
+        [canConnectPhone]="!!data.onConnectPhone"
         (copied)="personCopied($event)"
         (switchToAgent)="tab.set('agent')"
         (connectPhone)="connectPhone()"
@@ -70,8 +72,12 @@
         [host]="data.host"
         [viewerMemberId]="data.viewerMemberId"
         [agentVersion]="data.agentVersion"
+        [hostPin]="data.hostPin"
         [members]="members()"
         [agentInvites]="agentInvites()"
+        [handoffs]="handoffs()"
+        [replace]="replace()"
+        [offerShare]="offerShare()"
         (openLocalAgents)="openLocalAgents()"
         (done)="close('closed')"
         (notice)="emitNotice($event)"

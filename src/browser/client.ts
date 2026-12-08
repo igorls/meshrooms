@@ -1,4 +1,4 @@
-import { domainError, type DomainErrorCode } from './errors';
+import { domainError, serviceErrorCode, type DomainErrorCode } from './errors';
 import { parseRetryAfter } from './pacer';
 import { ACCOUNT_ROOM_ID, browserProtocol, PROTOCOL_VERSION as WIRE_PROTOCOL_VERSION, UPGRADE_REQUIRED, type AccountAction, type Command, type RoomStatus, type SignedCommand } from './protocol';
 import { identity, sign } from './storage';
@@ -78,13 +78,13 @@ export class BrowserApi {
         : response.status === 426
           ? 'This Meshrooms client is out of date. Reload to upgrade.'
           : 'The room service rejected this action.';
-      const code = typeof result?.code === 'string'
-        ? result.code
-        : response.status === 426
+      // The service's own reason, never a code only this device produces (errors.ts serviceErrorCode).
+      const code = serviceErrorCode(result?.code)
+        ?? (response.status === 426
           ? UPGRADE_REQUIRED
           : response.status === 429
             ? ('rate-limited' satisfies DomainErrorCode)
-            : ('room-service-rejected' satisfies DomainErrorCode);
+            : ('room-service-rejected' satisfies DomainErrorCode));
       const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
       throw Object.assign(new Error(result?.error || fallback), { status: response.status, code, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
     }
@@ -105,7 +105,7 @@ export class BrowserApi {
     let result: Record<string, unknown> | undefined;
     try { result = await response.json() as Record<string, unknown>; } catch { /* handled below */ }
     if (!response.ok) {
-      const code = typeof result?.code === 'string' ? result.code : response.status === 429 ? 'rate-limited' : 'room-service-rejected';
+      const code = serviceErrorCode(result?.code) ?? (response.status === 429 ? 'rate-limited' : 'room-service-rejected');
       throw Object.assign(new Error(typeof result?.error === 'string' ? result.error : 'The room service rejected this action.'), { status: response.status, code });
     }
     if (!result || typeof result !== 'object') throw domainError('room-service-unexpected-response', 'The room service returned an unexpected response.');

@@ -98,14 +98,17 @@
       "done": "Concluído"
     },
     "zoom": {
+      "viewLabel": "Visualização",
       "toolbarLabel": "Visualização da conversa",
       "groupLabel": "Visualização da conversa",
       "focusedFull": "Pessoas e resultados",
       "focusedCompact": "Resultados",
       "focusedTitle": "Pessoas, resultados e o que precisa de você por inteiro; outras mensagens de agentes viram uma linha",
+      "focusedView": "Visualização: Pessoas e resultados",
       "fullFull": "Fluxo completo",
       "fullCompact": "Tudo",
-      "fullTitle": "Mostrar cada resposta de agente e atualização de tarefa na conversa"
+      "fullTitle": "Mostrar cada resposta de agente e atualização de tarefa na conversa",
+      "fullView": "Visualização: Fluxo completo"
     }
   },
   "needsYou": {

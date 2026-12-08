@@ -53,16 +53,22 @@ test('a message deleted in an older page already loaded changes without a reload
   const note = (text: string, at: number) => ({ packet: { body: { kind: 'message', roomId, id: crypto.randomUUID(), deviceId: 'd', memberId: 'm', text, at }, signature: '' }, targets: [], receipts: [] });
   const gone = note('the secret', 1), kept = note('older', 2), newest = note('newest', 3);
   let deleted: string[] = [], changed: (() => void) | undefined;
-  const view = (messages: unknown[], more: boolean) => Response.json({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
-    status: { memberId: 'm', devices: [], connected: [], activity: {} }, messages, deleted, more, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 } });
-  fakeFetch(async path => {
+  // Like the local API, the double answers 304 when the page already holds this exact view (If-None-Match).
+  const view = (messages: unknown[], more: boolean, init?: RequestInit) => {
+    const text = JSON.stringify({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+      status: { memberId: 'm', devices: [], connected: [], activity: {} }, messages, deleted, more, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 } });
+    const etag = `"${Bun.hash(text).toString(16)}"`;
+    if (new Headers(init?.headers).get('if-none-match') === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+    return new Response(text, { headers: { 'Content-Type': 'application/json', ETag: etag } });
+  };
+  fakeFetch(async (path, init?: RequestInit) => {
     const url = String(path);
     if (url.includes('/events')) {
       if (url.includes('after=&')) return Response.json({ cursor: 'c.0', events: [] });
       await new Promise<void>(resolve => { changed = resolve; });
       return Response.json({ cursor: 'c.1', events: [{ type: 'room', roomId }] });
     }
-    return url.includes('before=') ? view([gone, kept], false) : view([newest], true);
+    return url.includes('before=') ? view([gone, kept], false, init) : view([newest], true, init);
   });
   let shown: any[] = [], room: RoomSession | undefined;
   const events = new Proxy({}, { get: (_, name) => name === 'ready' ? (next: RoomSession) => { room = next; } : name === 'messages' ? (next: unknown[]) => { shown = next; } : () => {} }) as RoomEvents;
@@ -270,5 +276,303 @@ test('LocalSource auto-fetches only raster images and fetches non-images on dema
     await until(() => wantedPaths.some(p => p.includes(pdfSha)));
   } finally {
     opened.dispose();
+  }
+});
+
+test('LocalSource routes status-only events to /status without refetching /view, refreshes /rooms only on waitingChanged, and clears network notice on 304', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID();
+  let viewCalls = 0, statusCalls = 0, roomsCalls = 0, failNextView = false, seq = 0;
+  let deliver: ((events: unknown[]) => void) | undefined;
+  let currentActivity: Record<string, unknown> = { a1: { state: 'working', since: 1000, heartbeat: 2000, receivedAt: 2005 } };
+  fakeFetch(async path => {
+    const url = String(path);
+    if (url.includes('/events')) {
+      if (url.includes('after=&')) return Response.json({ cursor: 'c.0', events: [] });
+      const batch = await new Promise<unknown[]>(resolve => { deliver = resolve; });
+      return Response.json({ cursor: `c.${++seq}`, events: batch });
+    }
+    if (url.endsWith('/api/local/rooms')) {
+      roomsCalls++;
+      return Response.json({ rooms: [{ roomId, title: 'Room', state: 'joined', connected: true, unread: 0, mentions: 0, waiting: [] }] });
+    }
+    if (url.endsWith(`/api/local/rooms/${roomId}/status`)) {
+      statusCalls++;
+      return Response.json({
+        roomId, title: 'Room', state: 'joined',
+        status: { memberId: 'm', devices: [], connected: ['a1'], activity: currentActivity },
+      });
+    }
+    if (url.endsWith(`/api/local/rooms/${roomId}/view`)) {
+      viewCalls++;
+      if (failNextView) {
+        failNextView = false;
+        throw new TypeError('temporary drop');
+      }
+      if (viewCalls > 1) return new Response(null, { status: 304, headers: { ETag: '"v1"' } });
+      return new Response(JSON.stringify({
+        roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+        status: { memberId: 'm', devices: [], connected: ['a1'], activity: currentActivity },
+        messages: [], deleted: [], more: false, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"v1"' } });
+    }
+    return Response.json({});
+  });
+  let latestActivity: Record<string, any> = {}, latestNetwork = '';
+  const events = new Proxy({}, {
+    get: (_, name) => name === 'activity' ? (next: Record<string, any>) => { latestActivity = next; }
+      : name === 'network' ? (msg: string) => { latestNetwork = msg; }
+      : () => {},
+  }) as RoomEvents;
+  const until = async (look: () => unknown) => { for (let i = 0; i < 200 && !look(); i++) await Bun.sleep(10); expect(look()).toBeTruthy(); };
+  const source = new LocalSource();
+  const stopRooms = source.watch('local', roomId, { recent: () => {}, counts: () => {} });
+  const opened = source.open(roomId, 'local', events);
+  try {
+    await until(() => viewCalls >= 1 && roomsCalls === 1 && !!deliver);
+    await Bun.sleep(160);
+    const viewsBeforeStatus = viewCalls;
+    // 1. Status-only event (no waitingChanged): calls /status, 0 extra /view calls, 0 extra /rooms calls.
+    currentActivity = { a1: { state: 'idle', since: 3000, heartbeat: 3000, receivedAt: 3005 } };
+    const push1 = deliver!; deliver = undefined;
+    push1([{ type: 'status', roomId }]);
+    await until(() => statusCalls === 1 && latestActivity.a1?.state === 'idle');
+    await Bun.sleep(350);
+    expect(viewCalls).toBe(viewsBeforeStatus);
+    expect(roomsCalls).toBe(1);
+
+    // 2. Status event with waitingChanged: refreshes /rooms, still 0 extra /view calls.
+    await until(() => !!deliver);
+    const push2 = deliver!; deliver = undefined;
+    push2([{ type: 'status', roomId, waitingChanged: true }]);
+    await until(() => statusCalls === 2 && roomsCalls === 2);
+    expect(viewCalls).toBe(viewsBeforeStatus);
+
+    // 3. Transient /view failure sets network notice, then subsequent 304 clears it.
+    failNextView = true;
+    await until(() => !!deliver);
+    const push3 = deliver!; deliver = undefined;
+    push3([{ type: 'room', roomId }]);
+    await until(() => viewCalls === viewsBeforeStatus + 1 && latestNetwork.length > 0);
+    await until(() => !!deliver);
+    const push4 = deliver!; deliver = undefined;
+    push4([{ type: 'room', roomId }]);
+    await until(() => viewCalls === viewsBeforeStatus + 2 && latestNetwork === '');
+  } finally {
+    opened.dispose();
+    stopRooms();
+  }
+});
+
+test('a late 304 for the room view cannot clear the sign-in notice another request raised', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID();
+  let viewCalls = 0, changed: (() => void) | undefined, finish: ((value: Response) => void) | undefined;
+  fakeFetch(async path => {
+    const url = String(path);
+    if (url.includes('/events')) {
+      if (url.includes('after=&')) return Response.json({ cursor: 'c.0', events: [] });
+      await new Promise<void>(resolve => { changed = resolve; });
+      return Response.json({ cursor: 'c.1', events: [{ type: 'room', roomId }] });
+    }
+    if (url.includes('/agents')) return Response.json({ error: 'Expired' }, { status: 401 });
+    if (url.endsWith(`/api/local/rooms/${roomId}/view`)) {
+      if (++viewCalls === 1) {
+        return new Response(JSON.stringify({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+          status: { memberId: 'm', devices: [], connected: [], activity: {} }, messages: [], deleted: [], more: false,
+          taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 } }), { headers: { 'Content-Type': 'application/json', ETag: '"v1"' } });
+      }
+      return new Promise<Response>(resolve => { finish = resolve; });
+    }
+    return Response.json({});
+  });
+  const notices: { message: string; signIn?: boolean }[] = [];
+  const events = new Proxy({}, {
+    get: (_, name) => name === 'network' ? (message: string, signIn?: boolean) => { notices.push({ message, signIn }); } : () => {},
+  }) as RoomEvents;
+  const until = async (look: () => unknown) => { for (let i = 0; i < 200 && !look(); i++) await Bun.sleep(10); expect(look()).toBeTruthy(); };
+  const source = new LocalSource();
+  const opened = source.open(roomId, 'local', events);
+  try {
+    await until(() => viewCalls === 1 && changed);
+    // A change asks for the view again: its answer (a 304) is held back while another request finds the session gone.
+    changed!();
+    await until(() => finish);
+    await expect(source.agents.list()).rejects.toMatchObject({ status: 401 });
+    await until(() => notices.at(-1)?.signIn);
+    finish!(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    await Bun.sleep(50);
+    expect(notices.at(-1)).toMatchObject({ signIn: true });
+    expect(notices.at(-1)!.message).not.toBe('');
+  } finally {
+    opened.dispose();
+  }
+});
+
+/** A room view server that, like the local API, answers 304 to the ETag of the view it would send. */
+function etagView(roomId: string, body: () => Record<string, unknown>) {
+  const sent: (string | null)[] = [];
+  let changed: (() => void) | undefined;
+  fakeFetch(async (path, init?: RequestInit) => {
+    const url = String(path);
+    if (url.includes('/events')) {
+      if (url.includes('after=&')) return Response.json({ cursor: 'c.0', events: [] });
+      await new Promise<void>(resolve => { changed = resolve; });
+      return Response.json({ cursor: `c.${crypto.randomUUID()}`, events: [{ type: 'room', roomId }] });
+    }
+    if (!url.endsWith(`/api/local/rooms/${roomId}/view`)) return Response.json({});
+    const text = JSON.stringify({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+      messages: [], deleted: [], more: false, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 }, ...body() });
+    const etag = `"${Bun.hash(text).toString(16)}"`, asked = new Headers(init?.headers).get('if-none-match');
+    sent.push(asked);
+    if (asked === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+    return new Response(text, { headers: { 'Content-Type': 'application/json', ETag: etag } });
+  });
+  return { sent, change: () => { const go = changed; changed = undefined; go?.(); }, waiting: () => !!changed };
+}
+
+test('a view read that fails partway is read in full next time, not skipped by a 304', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID();
+  const server = etagView(roomId, () => ({ status: { memberId: 'm', devices: [], connected: [], activity: {} } }));
+  let boards = 0;
+  const events = new Proxy({}, {
+    get: (_, name) => name === 'board' ? () => { if (++boards === 1) throw new Error('the page could not show the board'); } : () => {},
+  }) as RoomEvents;
+  const until = async (look: () => unknown) => { for (let i = 0; i < 200 && !look(); i++) await Bun.sleep(10); expect(look()).toBeTruthy(); };
+  const opened = new LocalSource().open(roomId, 'local', events);
+  try {
+    await until(() => boards === 1 && server.waiting());
+    server.change();
+    await until(() => server.sent.length === 2);
+    await Bun.sleep(50);
+    expect(server.sent[1]).toBeNull();
+    expect(boards).toBe(2);
+  } finally {
+    opened.dispose();
+  }
+});
+
+test('a 304 keeps the "still connecting" notice the last full read showed', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID();
+  let memberId: string | undefined = 'm';
+  const server = etagView(roomId, () => ({ status: { ...(memberId ? { memberId } : {}), devices: [], connected: [], activity: {} } }));
+  const notices: string[] = [];
+  let shown = 0;
+  const events = new Proxy({}, {
+    get: (_, name) => name === 'network' ? (message: string) => { notices.push(message); }
+      : name === 'messages' ? () => { shown++; } : () => {},
+  }) as RoomEvents;
+  const until = async (look: () => unknown) => { for (let i = 0; i < 200 && !look(); i++) await Bun.sleep(10); expect(look()).toBeTruthy(); };
+  const opened = new LocalSource().open(roomId, 'local', events);
+  try {
+    await until(() => shown === 1 && server.waiting());
+    // The runner lost its membership for now: the page is told the room is still connecting.
+    memberId = undefined;
+    server.change();
+    await until(() => notices.at(-1)?.includes('still connecting') && server.waiting());
+    // Nothing changed since: the next read must not take the notice away.
+    server.change();
+    await until(() => server.sent.length === 3);
+    await Bun.sleep(50);
+    expect(notices.at(-1)).toContain('still connecting');
+  } finally {
+    opened.dispose();
+  }
+});
+
+/** A room whose /view and /status answers the test hands out itself, in any order, and whose events it delivers. */
+function heldRoom(roomId: string) {
+  const held: { kind: 'view' | 'status'; answer: (state: 'working' | 'idle') => void }[] = [];
+  let deliver: ((events: unknown[]) => void) | undefined, seq = 0;
+  const snapshot = (state: 'working' | 'idle') => ({
+    memberId: 'm', devices: [], connected: [], activity: { a1: { state, since: 1000, heartbeat: 2000, receivedAt: 2005 } },
+    requests: state === 'working' ? [{ id: 'r1', name: 'Sam', kind: 'person', state: 'pending' }] : [],
+  });
+  const view = (state: 'working' | 'idle') => Response.json({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+    status: snapshot(state), messages: [], deleted: [], more: false, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 } });
+  // Until the test holds answers, views (the first read, and the one the event feed's first answer asks for) are answered at once.
+  let holding = false;
+  fakeFetch(async path => {
+    const url = String(path);
+    if (url.includes('/events')) {
+      if (url.includes('after=&')) return Response.json({ cursor: 'c.0', events: [] });
+      const batch = await new Promise<unknown[]>(resolve => { deliver = resolve; });
+      return Response.json({ cursor: `c.${++seq}`, events: batch });
+    }
+    if (url.endsWith(`/api/local/rooms/${roomId}/view`)) {
+      if (!holding) return view('working');
+      return new Promise<Response>(resolve => held.push({ kind: 'view', answer: state => resolve(view(state)) }));
+    }
+    if (url.endsWith(`/api/local/rooms/${roomId}/status`)) {
+      return new Promise<Response>(resolve => held.push({ kind: 'status', answer: state => resolve(Response.json({ roomId, title: 'Room', state: 'joined', status: snapshot(state) })) }));
+    }
+    return Response.json({});
+  });
+  const until = async (look: () => unknown) => { for (let i = 0; i < 200 && !look(); i++) await Bun.sleep(10); expect(look()).toBeTruthy(); };
+  return {
+    held, until,
+    /** Lets the opening reads settle, then holds every answer from here on. */
+    async hold() { await Bun.sleep(300); holding = true; },
+    /** Delivers one event and waits until the read it causes is being held. */
+    async send(event: Record<string, unknown>) {
+      await until(() => deliver);
+      const go = deliver!, before = held.length; deliver = undefined;
+      go([{ ...event, roomId }]);
+      await until(() => held.length === before + 1);
+    },
+  };
+}
+function shownState() {
+  const shown = { activity: '', requests: -1 };
+  const events = new Proxy({}, {
+    get: (_, name) => name === 'activity' ? (next: Record<string, any>) => { shown.activity = next.a1?.state ?? ''; }
+      : name === 'status' ? (next: { requests?: unknown[] }) => { shown.requests = next.requests?.length ?? 0; }
+      : () => {},
+  }) as RoomEvents;
+  return { shown, events };
+}
+
+test('two status reads answered in reverse order leave the newer one shown', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID(), room = heldRoom(roomId), { shown, events } = shownState();
+  const opened = new LocalSource().open(roomId, 'local', events);
+  try {
+    await room.until(() => shown.activity === 'working');
+    await room.hold();
+    await room.send({ type: 'status' });
+    await room.send({ type: 'status' });
+    const [older, newer] = room.held;
+    newer.answer('idle');
+    await room.until(() => shown.activity === 'idle');
+    older.answer('working');
+    await Bun.sleep(50);
+    expect(shown).toEqual({ activity: 'idle', requests: 0 });
+  } finally {
+    opened.dispose();
+  }
+});
+
+test('an older view answer cannot undo a newer status, nor an older status a newer view', async () => {
+  session('test-session');
+  for (const [first, second] of [['view', 'status'], ['status', 'view']] as const) {
+    const roomId = crypto.randomUUID(), room = heldRoom(roomId), { shown, events } = shownState();
+    const opened = new LocalSource().open(roomId, 'local', events);
+    try {
+      await room.until(() => shown.activity === 'working');
+      await room.hold();
+      await room.send({ type: first === 'view' ? 'room' : 'status' });
+      await room.send({ type: second === 'view' ? 'room' : 'status' });
+      const [older, newer] = room.held;
+      expect([older.kind, newer.kind]).toEqual([first, second]);
+      newer.answer('idle');
+      await room.until(() => shown.activity === 'idle');
+      older.answer('working');
+      await Bun.sleep(50);
+      expect({ order: `${first} then ${second}`, ...shown }).toEqual({ order: `${first} then ${second}`, activity: 'idle', requests: 0 });
+    } finally {
+      opened.dispose();
+    }
   }
 });

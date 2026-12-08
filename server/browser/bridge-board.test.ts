@@ -111,7 +111,7 @@ test('task-add and task-update through the bridge link a #42 title to the roomâ€
     let stop = false;
     agent.command = async (action: string) => {
       if (action !== 'status') return {};
-      if (stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+      if (stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
       return { memberId: codex, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'humans-first' }, repositories: ['example/app'] };
     };
     const bridge = runBridge(agent, () => {}).catch(error => error);
@@ -157,7 +157,7 @@ test('readJson retries Windows EBUSY/EPERM contention and readJsonStrict fails c
     const logs: string[] = [];
     agent.command = async (action: string) => {
       if (action !== 'status') return {};
-      if (stop) throw Object.assign(new Error('closed'), { status: 410 });
+      if (stop) throw Object.assign(new Error('closed'), { status: 410, code: 'room-closed' });
       return { memberId: codex, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'open' } };
     };
     const bridge = runBridge(agent, line => logs.push(line), { pause: () => Bun.sleep(20) }).catch(e => e);
@@ -191,7 +191,7 @@ test('AGT-8: task-update when the runner is stopped queues without duplicating a
     let stop = false;
     agent.command = async (action: string) => {
       if (action !== 'status') return {};
-      if (stop) throw Object.assign(new Error('closed'), { status: 410 });
+      if (stop) throw Object.assign(new Error('closed'), { status: 410, code: 'room-closed' });
       return { memberId: codex, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'humans-first' } };
     };
     const bridge = runBridge(agent, () => {}, { pause: () => Bun.sleep(20) }).catch(e => e);
@@ -213,7 +213,7 @@ test('an agent runner tells the room which bridge it runs, once the roster says 
       agent.command = async (action: string, payload: { bridge?: string }) => {
         if (action === 'profile') { reports.push(payload); const result = answer(reports.length); if (result instanceof Error) throw result; if (rosterUpdates) bridge = payload.bridge; return {}; }
         if (action !== 'status') return {};
-        if (++statuses > passes) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+        if (++statuses > passes) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
         const members = [{ id: codex, name: 'Codex', role: 'agent', ...(bridge ? { bridge } : {}) }, { id: alex, name: 'Alex', role: 'human' }];
         return { memberId: codex, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'humans-first' } };
       };
@@ -247,7 +247,7 @@ test("an agent runner keeps the room service's current bridge for listen's notic
       let statuses = 0;
       agent.command = async (action: string) => {
         if (action !== 'status') return {};
-        if (++statuses > 3) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+        if (++statuses > 3) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
         return { memberId: codex, ownerId: alex, epoch: 'one', members: [{ id: codex, name: 'Codex', role: 'agent', bridge: BRIDGE_VERSION }], devices: [], settings: { floor: 'humans-first' } };
       };
       const bridgeVersions = async (origin: string) => { asked.push(origin); return { minimum: '0.2.0-beta.12', current: '9.9.9' }; };

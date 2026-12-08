@@ -285,7 +285,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host {
     --seal: 70px;
     --seal-disc: 46px;

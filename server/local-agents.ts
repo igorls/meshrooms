@@ -30,6 +30,7 @@
  * extension, the app's own window can't. With approvals off these routes don't exist (404).
  */
 import { HARNESS_IDS, harnessScanner, type HarnessId } from './detectors/harnesses';
+import { AgentEnrollmentRelayRequired } from './agent-install';
 import { agentApps, desktopDeliveries, harnessPreferences, resolveAppDelivery, saveHarnessPreference } from './harness-apps';
 import {
   approvalsView, bindNewSession, createIdentity, decideApproval, deleteIdentity, httpError, identityInRoom, listIdentities, pathFree, putIntoRoom, readApprovals, requestExistingBinding,
@@ -60,7 +61,7 @@ const SESSIONS = /^\/api\/local\/harnesses\/([a-z]{1,16})\/sessions$/, ONE_AGENT
 export async function agentRoute(url: URL, method: string, ctx: AgentRouteContext): Promise<RouteAnswer | undefined> {
   try { return await route(url, method, ctx); }
   catch (error) {
-    if (ctx.control || !(error instanceof Error)) throw error;
+    if (ctx.control || !(error instanceof Error) || error instanceof AgentEnrollmentRelayRequired) throw error;
     throw Object.assign(new Error(pathFree(error.message)), { status: (error as { status?: number }).status ?? 500 });
   }
 }
@@ -128,8 +129,8 @@ async function route(url: URL, method: string, ctx: AgentRouteContext): Promise<
   if (method !== 'POST') throw httpError(405, 'Use POST.');
   const [, roomId, member, action] = room, services = need(ctx);
   if (!member) {
-    const { identity } = await ctx.body();
-    return { status: 201, value: await putIntoRoom(identity, roomId, services.deps, ctx.home) };
+    const { identity, shareWorkspace } = await ctx.body();
+    return { status: 201, value: await putIntoRoom(identity, roomId, services.deps, ctx.home, Date.now, shareWorkspace === true) };
   }
   if (action === 'unbind') return { status: 200, value: await unbindIdentity(roomId, member, services.deps, ctx.home) };
   const input = await ctx.body();

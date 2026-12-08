@@ -5,6 +5,7 @@ import { Icon } from '../../ui/icon/icon';
 import { PhoneCopy } from './phone-copy';
 import { PhonePairing } from './phone-pairing';
 import type { PhoneAsking, RecentRoom } from './phone.model';
+import type { OpenRoomTrust } from '../../state/room/device-listing';
 
 export interface PhoneDialogData {
   readonly rooms: readonly RecentRoom[];
@@ -13,6 +14,8 @@ export interface PhoneDialogData {
   readonly asking?: PhoneAsking;
   readonly onUseCode?: () => void;
   readonly onNotice?: (text: string) => void;
+  /** The room the dialog was opened in: where the phone is listed shows from its trust. */
+  readonly openRoom?: OpenRoomTrust;
 }
 
 export type PhoneDialogResult =

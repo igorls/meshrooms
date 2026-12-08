@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   IDLE_STALE_MS, PACKET_STALE_MS, WORKING_STALE_MS, activityPacket, deriveActivity, duration, receiveActivity, validActivityPacket, type ActivityPacket,
 } from '../../src/browser/activity';
+import { agentActivities, agentTrouble } from '../../src/browser/agent-presence';
 import { BrowserAgent, activityAnnouncer, listenBrowser } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), T = 1_790_000_000_000;
@@ -68,6 +69,36 @@ test('offline, online, idle and working, with staleness', () => {
   expect(duration(12 * 60_000)).toBe('12 min');
   expect(duration(3 * 3_600_000)).toBe('3 h');
   expect(duration(3 * 86_400_000)).toBe('3 d');
+});
+
+test('an agent that would not answer is in trouble, and says why', () => {
+  const at = (packet: ActivityPacket, receivedAt = T) => receiveActivity(packet, receivedAt);
+  const working = idle({ state: 'working', since: T - 1000, heartbeat: T - 1000, on: { tasks: [id()] } });
+  const agents = [{ id: 'listening' }, { id: 'closed' }, { id: 'died-working' }, { id: 'away' }, { id: 'old-bridge' }, { id: 'no-device' }];
+  const devices = ['listening', 'closed', 'died-working', 'away', 'old-bridge'].map(memberId => ({ id: `d-${memberId}`, memberId }));
+  const records = {
+    'd-listening': at(idle()),
+    // Its session closed: the runner keeps the channel open and repeats the last state, but nothing calls listen.
+    'd-closed': at(idle({ heartbeat: T - IDLE_STALE_MS - 1 })),
+    'd-died-working': at(working, T - WORKING_STALE_MS),
+    'd-away': at(idle()),
+    'no-device': at(idle()),
+  };
+  const connected = ['d-listening', 'd-closed', 'd-died-working', 'd-old-bridge'];
+  const seen = agentActivities(agents, devices, connected, records, T);
+  const trouble = (agent: string) => agentTrouble(seen.get(agent)!);
+  expect(trouble('listening')).toBeUndefined();
+  expect(trouble('closed')).toEqual({ kind: 'not-listening', quiet: IDLE_STALE_MS + 1 });
+  expect(trouble('died-working')).toEqual({ kind: 'no-check-in', quiet: WORKING_STALE_MS + 1000 });
+  // A report from a device this one no longer reaches says nothing about now.
+  expect(trouble('away')).toEqual({ kind: 'offline' });
+  // A bridge from before activity reports: connected, and nothing says it would not answer.
+  expect(seen.get('old-bridge')).toEqual({ state: 'online' });
+  expect(trouble('old-bridge')).toBeUndefined();
+  // An agent with no device listed is known by the record under its own id.
+  expect(seen.get('no-device')).toMatchObject({ state: 'idle' });
+  // A working agent inside its window still counts as working.
+  expect(agentTrouble(deriveActivity([at(working)], true, T + WORKING_STALE_MS - 2000))).toBeUndefined();
 });
 
 const dirs: string[] = [];

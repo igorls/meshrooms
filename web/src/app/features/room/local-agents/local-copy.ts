@@ -4,7 +4,6 @@ import { Copy } from '../../../platform/i18n/copy';
 import type {
   AgentBinding,
   AgentRoom,
-  HarnessScan,
   HarnessSession,
 } from './local-agents.model';
 
@@ -41,20 +40,6 @@ export class LocalCopy {
     if (!reason) return undefined;
     const key = REASON_MAP[reason];
     return key ? this.text().reason[key] : reason;
-  }
-
-  harnessOption(h: HarnessScan): string {
-    const t = this.text();
-    if (h.harness === 'exec') return this.format(t.harnessInApp, { label: h.label });
-    if (!h.detected) return this.format(t.harnessNotFound, { label: h.label });
-    if (h.enabled === false) return this.format(t.harnessNotAvailable, { label: h.label });
-    if (!h.sessionsAvailable && h.reason) {
-      return this.format(t.harnessWithReason, {
-        label: h.label,
-        reason: this.reasonText(h.reason) ?? h.reason,
-      });
-    }
-    return h.label;
   }
 
   roomStateLine(room: AgentRoom): string {

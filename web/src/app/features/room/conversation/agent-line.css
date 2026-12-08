@@ -13,8 +13,33 @@
   column-gap: var(--space-5);
   min-block-size: var(--control-height-compact);
   padding-block: var(--space-1);
+  margin-inline: calc(var(--space-3) * -1);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
   color: var(--color-text-muted);
   font-size: var(--text-meta);
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+/* Just folded back from the whole message: the line settles into place. */
+.mr-agent-line--settling {
+  animation: mr-agent-line-in var(--dur-base) var(--ease-out);
+}
+
+/* The whole line answers the pointer, so it reads as one thing to open. */
+.mr-agent-line:hover {
+  background: var(--color-tint-hover);
+}
+
+.mr-agent-line:hover .mr-agent-line__snippet {
+  color: var(--color-text-subtle);
+}
+
+@keyframes mr-agent-line-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .mr-agent-line__avatar {
@@ -34,6 +59,11 @@
   flex-shrink: 0;
   color: var(--color-text-subtle);
   font-weight: 600;
+}
+
+.mr-agent-line__mark {
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.125em;
 }
 
 .mr-agent-line__for {
@@ -63,6 +93,9 @@
 
 .mr-agent-line__show {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   padding-block: var(--space-1);
   padding-inline: var(--space-3);
   border-radius: var(--radius-control);
@@ -71,8 +104,30 @@
   font-weight: 600;
 }
 
+.mr-agent-line:hover .mr-agent-line__show,
 .mr-agent-line__show:hover {
   background: var(--color-accent-tint);
+}
+
+/* The chevron points where the message will open, and leans that way on hover. */
+.mr-agent-line__chevron {
+  transition: translate var(--dur-quick) var(--ease-out);
+}
+
+.mr-agent-line:hover .mr-agent-line__chevron,
+.mr-agent-line__show:focus-visible .mr-agent-line__chevron {
+  translate: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-agent-line {
+    animation: none;
+    transition: none;
+  }
+
+  .mr-agent-line__chevron {
+    transition: none;
+  }
 }
 
 @media (pointer: coarse) {

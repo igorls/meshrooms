@@ -1,21 +1,7 @@
 @let a = text().agent;
 
 <div class="mr-agent-invite">
-  @if (isLocal()) {
-    <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
-      <p class="mr-agent-invite__lead mr-muted">{{ a.localLead }}</p>
-      <div class="mr-agent-invite__actions">
-        <button type="button" mrButton variant="primary" (click)="openLocalAgents.emit()">
-          {{ a.chooseLocalAgents }}
-        </button>
-      </div>
-    </div>
-    <footer class="mr-agent-invite__foot">
-      <button type="button" mrButton variant="secondary" (click)="done.emit()">
-        {{ text().done }}
-      </button>
-    </footer>
-  } @else if (link(); as current) {
+  @if (link(); as current) {
     @let state = linkState();
 
     <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
@@ -84,9 +70,22 @@
               {{ copied() === 'link' ? copyPromptLinkLabel() : a.copyLinkAdvanced }}
             </button>
           }
-          <button type="button" mrButton variant="text" (click)="reset()">
-            {{ a.chooseAnother }}
-          </button>
+          @if (replaceText(); as r) {
+            <button
+              type="button"
+              mrButton
+              variant="text"
+              [busy]="cancelling()"
+              [disabled]="cancelling()"
+              (click)="cancelReplacement()"
+            >
+              {{ r.cancel }}
+            </button>
+          } @else {
+            <button type="button" mrButton variant="text" (click)="reset()">
+              {{ a.chooseAnother }}
+            </button>
+          }
         } @else if (state === 'expired') {
           <button type="button" mrButton variant="primary" (click)="reset()">
             {{ linkOnly() ? a.makeNewLink : a.makeNewPrompt }}
@@ -98,17 +97,30 @@
           <button type="button" mrButton variant="primary" (click)="done.emit()">
             {{ a.backToRoom }}
           </button>
-          <button type="button" mrButton variant="secondary" (click)="reset()">
-            {{ a.inviteAnother }}
-          </button>
+          @if (!replace()) {
+            <button type="button" mrButton variant="secondary" (click)="reset()">
+              {{ a.inviteAnother }}
+            </button>
+          }
         }
       </div>
     </footer>
   } @else {
     <form class="mr-agent-invite__form" (submit)="create($event)">
       <div class="mr-agent-invite__body mr-scroll-y mr-stagger">
+        <!-- In the app, the agents kept on this computer join with no prompt: the quickest way in comes first. -->
+        @if (isLocal() && !replace()) {
+          <div class="mr-agent-invite__local" data-local-agents>
+            <p class="mr-agent-invite__local-lead">{{ a.localLead }}</p>
+            <button type="button" mrButton variant="secondary" size="compact" (click)="openLocalAgents.emit()">
+              <svg mrIcon name="terminal" [size]="16" />
+              <span>{{ a.chooseLocalAgents }}</span>
+            </button>
+          </div>
+        }
+
         <p class="mr-agent-invite__lead mr-muted">
-          <span mrRichText [text]="linkOnly() ? a.leadLinkOnly : a.leadPrompt"></span>
+          <span mrRichText [text]="replaceLead() ?? (linkOnly() ? a.leadLinkOnly : a.leadPrompt)"></span>
         </p>
 
         <div class="mr-stack-tight">
@@ -132,23 +144,30 @@
                 class="mr-chip mr-chip--radio"
                 [class.is-selected]="opt.id === harness()"
               >
+                @if (opt.mark) {
+                  <svg mrAgentMark class="mr-agent-invite__mark" [mark]="opt.mark" [size]="16" />
+                } @else if (opt.letter) {
+                  <span class="mr-agent-invite__mark mr-agent-invite__letter" aria-hidden="true">{{ opt.letter }}</span>
+                }
                 {{ opt.label }}
               </button>
             }
           </div>
         </div>
 
-        <mr-field [label]="a.nameLabel" [hint]="a.nameHint">
-          <input
-            class="mr-field-control"
-            type="text"
-            [value]="agentName()"
-            (input)="onNameInput($event)"
-            [placeholder]="defaultName() || a.namePlaceholder"
-            maxlength="40"
-            autocomplete="off"
-          />
-        </mr-field>
+        @if (!replace()) {
+          <mr-field [label]="a.nameLabel" [hint]="a.nameHint">
+            <input
+              class="mr-field-control"
+              type="text"
+              [value]="agentName()"
+              (input)="onNameInput($event)"
+              [placeholder]="defaultName() || a.namePlaceholder"
+              maxlength="40"
+              autocomplete="off"
+            />
+          </mr-field>
+        }
 
         <div class="mr-stack-tight">
           <span class="mr-eyebrow">{{ a.doesHeading }}</span>
@@ -156,9 +175,16 @@
             <li><svg mrIcon name="check" [size]="16" /><span mrRichText [text]="doesPrimaryText()"></span></li>
             <li><svg mrIcon name="info" [size]="16" /><span mrRichText [text]="linkOnly() ? a.doesBentoKit : a.doesBun"></span></li>
             <li><svg mrIcon name="info" [size]="16" /><span>{{ a.doesReply }}</span></li>
-            <li><svg mrIcon name="info" [size]="16" /><span>{{ a.doesRemove }}</span></li>
+            <li><svg mrIcon name="info" [size]="16" /><span>{{ doesLastText() }}</span></li>
           </ul>
         </div>
+
+        @if (offerShare() && !replace()) {
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow data-agent-share [checked]="shareWorkspace()" (checkedChange)="shareWorkspace.set($event)">
+            {{ a.shareWorkspace }}
+          </label>
+        }
 
         @if (leftoverNotice(); as leftover) {
           <p mrNotice tone="info">
@@ -180,7 +206,8 @@
           [busy]="creating()"
           [disabled]="creating()"
         >
-          {{ creating() ? a.creating : linkOnly() ? a.createLink : a.createPrompt }}
+          @let createCopy = replaceText() ?? a;
+          {{ creating() ? a.creating : linkOnly() ? createCopy.createLink : createCopy.createPrompt }}
         </button>
       </footer>
     </form>

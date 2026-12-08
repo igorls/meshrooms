@@ -108,13 +108,13 @@ export class LocalAgentsStore {
     }
   }
 
-  async putIntoRoom(roomId: string, identityId: string): Promise<{ readonly state: 'connected' | 'waiting' } | null> {
+  async putIntoRoom(roomId: string, identityId: string, shareWorkspace = false): Promise<{ readonly state: 'connected' | 'waiting' } | null> {
     const api = this.plane.localAgents;
     if (!api) return null;
     this._busy.set(true);
     this._error.set(null);
     try {
-      const res = await api.putIntoRoom(roomId, identityId);
+      const res = await api.putIntoRoom(roomId, identityId, shareWorkspace);
       await this.refresh(true);
       return res;
     } catch (error) {

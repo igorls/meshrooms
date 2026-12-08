@@ -20,11 +20,13 @@ import {
   signEncBinding,
   signRoster,
   type DecryptedRelayEnvelope,
+  type DeviceCapability,
   type RelayEnvelope,
   type RosterBody,
   type RosterEntry,
   type SignedRoster,
 } from '../relay-crypto';
+import { signDeviceCapability } from '../roster-crypto';
 import type { RelayClient, RelayClientOptions, SendPacketOptions } from '../relay-client';
 import { claimFence, identity as browserIdentity, resetIdentityCache, sign as browserSign } from '../storage';
 import { MemoryVfsStore } from './store';
@@ -51,6 +53,7 @@ type TestDevice = {
   encKeys: CryptoKeyPair;
   encPublicKey: string;
   encSig: string;
+  cap: DeviceCapability;
   sign: (value: unknown) => Promise<string>;
 };
 
@@ -79,6 +82,7 @@ async function createBrowserHostDevice(params: {
     encKeys: id.encKeys,
     encPublicKey: id.encPublicKey,
     encSig,
+    cap: await signDeviceCapability(browserSign, { room: params.roomId, deviceId: id.id, enc: id.encPublicKey, encVersion: id.encVersion, at: 1 }),
     sign: browserSign,
   };
 }
@@ -126,6 +130,7 @@ async function createTestDevice(params: {
     encKeys,
     encPublicKey,
     encSig,
+    cap: await signDeviceCapability(sign, { room: params.roomId, deviceId: id, enc: encPublicKey, encVersion: 1, at: 1 }),
     sign,
   };
 }
@@ -137,7 +142,7 @@ async function buildSignedRoster(
   opts?: {
     version?: number;
     previous?: SignedRoster;
-    removed?: Array<{ id: string; at: number; revoked: boolean }>;
+    removed?: Array<{ id: string; at: number; revoked: boolean; memberId?: string; person?: boolean }>;
     at?: number;
   },
 ): Promise<SignedRoster> {
@@ -147,7 +152,7 @@ async function buildSignedRoster(
       sign: d.signPublicKey,
       enc: d.encPublicKey,
       encVersion: 1,
-      encSig: d.encSig,
+      encSig: d.encSig, cap: d.cap,
       memberId: d.memberId,
       role: d.role,
       ...(d.wakeable ? { wakeable: true as const } : {}),
@@ -159,7 +164,7 @@ async function buildSignedRoster(
     room: roomId,
     version: opts?.version ?? (opts?.previous ? opts.previous.body.version + 1 : 1),
     prev: opts?.previous ? await hashRosterBody(opts.previous.body) : '',
-    at: opts?.at ?? 10_000,
+    at: opts?.at ?? Date.now(),
     host: host.id,
     devices: entries,
     removed: opts?.removed ?? [],
@@ -200,7 +205,7 @@ function buildStatus(params: {
       admittedAt: 1000,
       enc: d.encPublicKey,
       encVersion: 1,
-      encSig: d.encSig,
+      encSig: d.encSig, cap: d.cap,
       ...(d.wakeable ? { wakeable: true as const } : {}),
     })),
     ...(params.formerDevices ? { formerDevices: params.formerDevices } : {}),
@@ -493,7 +498,7 @@ function attachDirectChannel(
 ) {
   const internal = node.peers as unknown as {
     peers: Map<string, unknown>;
-    connectChannel: (peer: unknown, id: string, ch: unknown) => void;
+    channelVerified: (peer: unknown, id: string, ch: unknown) => void;
   };
   const peer = {
     pc: { connectionState: 'connected', iceConnectionState: 'connected', close() {} },
@@ -503,7 +508,7 @@ function attachDirectChannel(
     resync: new Resync(),
   };
   internal.peers.set(remoteDeviceId, peer);
-  internal.connectChannel(peer, remoteDeviceId, channel);
+  internal.channelVerified(peer, remoteDeviceId, channel);
   return peer;
 }
 
@@ -770,7 +775,7 @@ describe('VFS transport integration', () => {
 
     const hostDev = await createBrowserHostDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
     const peerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Peer', role: 'human' });
-    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, peerDev]);
+    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, peerDev], { at: clock });
 
     const budget = new VfsRelayBudget({
       maxFramesPerMin: 5,
@@ -895,7 +900,7 @@ describe('VFS transport integration', () => {
     const roomId = crypto.randomUUID();
     const hostDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
     const floodDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Flooder', role: 'agent' });
-    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, floodDev]);
+    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, floodDev], { at: clock });
 
     const hostNode = await openNode({ roomId, device: hostDev, isHost: true, now: () => clock, pinnedHost: hostDev.id });
     const floodNode = await openNode({ roomId, device: floodDev, isHost: false, now: () => clock, pinnedHost: hostDev.id });
@@ -1198,8 +1203,10 @@ describe('VFS transport integration', () => {
     const rosterV2 = await buildSignedRoster(roomId, hostDev, [hostDev, relayPeerDev, newcomerDev], {
       previous: rosterInitial,
       removed: [
-        { id: revokedDev.id, at: 20_000, revoked: true },
-        { id: formerDev.id, at: 20_000, revoked: false },
+        // Each removal names the member it removed, signed with the roster: a former device no kept roster lists signs
+        // for that member only (the service's former-device record gives only its key).
+        { id: revokedDev.id, at: 20_000, revoked: true, memberId: revokedDev.memberId, person: true },
+        { id: formerDev.id, at: 20_000, revoked: false, memberId: formerDev.memberId, person: true },
       ],
     });
     const rot2 = await hostNode.vfs!.rotateEpoch(rosterV2);
@@ -1287,7 +1294,7 @@ describe('VFS transport integration', () => {
     const hostDev = await createBrowserHostDevice({ roomId, memberId: crypto.randomUUID(), name: 'Host', role: 'human' });
     const floodDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Flooder', role: 'agent' });
     const relayPeerDev = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'RelayOnly', role: 'human' });
-    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, floodDev, relayPeerDev]);
+    const roster = await buildSignedRoster(roomId, hostDev, [hostDev, floodDev, relayPeerDev], { at: clock });
 
     const tracker = new VfsSyncTracker({
       roundTimeoutMs: 5_000,
@@ -1863,6 +1870,8 @@ describe('VFS transport integration', () => {
     // Clear grantedDevices entry so the first on-demand grant needs confirmation, then repeat 20 times.
     const hostRosterV2 = await buildSignedRoster(roomId, host, all, { version: 2, previous: roster, at: clock + 10 });
     await hostNode.vfs!.rotateEpoch(hostRosterV2);
+    // The host's own device sees each version in turn (one it skipped would need catching up from the service).
+    await hostNode.peers.update(buildStatus({ roomId, self: host, owner: host, devices: all, roster: hostRosterV2, relayUrl }));
     // Simulate a newcomer not yet marked granted for epoch 2 by adding a fresh device in roster v3.
     const newcomer = await createTestDevice({ roomId, memberId: crypto.randomUUID(), name: 'Newcomer', role: 'agent' });
     const allWithNew = [...all, newcomer];

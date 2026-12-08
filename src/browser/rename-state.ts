@@ -16,6 +16,15 @@ export function canRenameAgent(member: BrowserMember, self: BrowserMember | unde
   return self.id === ownerId || member.operatorId === self.id;
 }
 
+/**
+ * Whether this person may replace the agent app behind this agent ("Replace agent"): only the person who operates it,
+ * the host included only for the agents they operate. The room service decides again; this only decides what to offer.
+ */
+export function canReplaceAgent(member: BrowserMember, self: BrowserMember | undefined): boolean {
+  if (!self || member.role !== 'agent' || (self.role ?? 'human') !== 'human') return false;
+  return member.operatorId === self.id;
+}
+
 /** Whether this person may rename themselves (people change only their own name). */
 export function canRenameSelf(member: BrowserMember, self: BrowserMember | undefined): boolean {
   if (!self || member.role === 'agent' || (self.role ?? 'human') !== 'human') return false;

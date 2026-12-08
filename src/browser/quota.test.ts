@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { MAX_LIVE_TASKS_PER_MEMBER, MAX_REVISION_JUMP, capLiveTasks, foldBoard, mayAddTask, taskBody, withinRevisionJump, type TaskPacket } from './board';
+import { MAX_FIRST_SEEN_REVISION, MAX_LIVE_TASKS_PER_MEMBER, MAX_REVISION_JUMP, capLiveTasks, foldBoard, mayAddTask, taskBody, withinRevisionJump, type TaskPacket } from './board';
 import {
   QUOTA_BURST,
   QUOTA_MAX_WAIT_MS,
@@ -113,6 +113,42 @@ describe('task revision jumps', () => {
     const other = { body: taskBody({ roomId, deviceId: 'a'.repeat(64), memberId: alice, change: { title: 'Other' } }), signature: '' };
     // Another task's revisions don't lift this one.
     expect(withinRevisionJump([other.body, { ...other.body, revision: 5000 }], [at(2000)])).toHaveLength(0);
+  });
+
+  describe('a task this device holds nothing of', () => {
+    const joined = 1_000_000;
+    const dated = (revision: number, when: number) => ({ body: { ...create.body, id: crypto.randomUUID(), revision, at: when }, signature: '' });
+
+    test('a device not under the newcomer boundary keeps the baseline 0: a first operation at a high revision is refused', () => {
+      expect(withinRevisionJump([], [dated(999_999, joined + 5)])).toHaveLength(0);
+      expect(withinRevisionJump([], [dated(5000, joined + 5)])).toHaveLength(0);
+      expect(withinRevisionJump([], [dated(5000, joined + 5)], {})).toHaveLength(0);
+    });
+
+    test('a newcomer accepts a task whose first operation it may see is at revision 5,000, dated after it joined', () => {
+      const ops = [dated(5000, joined + 5), dated(5001, joined + 6), dated(5900, joined + 7)];
+      expect(withinRevisionJump([], ops, { boundaryFrom: joined })).toEqual(ops);
+      // Past the bound from that baseline, as for any task.
+      expect(withinRevisionJump([], [dated(5000, joined + 5), dated(7000, joined + 8)], { boundaryFrom: joined })).toHaveLength(1);
+    });
+
+    test('a newcomer refuses a first operation dated before it joined', () => {
+      expect(withinRevisionJump([], [dated(5000, joined - 1)], { boundaryFrom: joined })).toHaveLength(0);
+      // Dated before, it sets no baseline: only the one dated after does, and the jump bound counts from there.
+      expect(withinRevisionJump([], [dated(9000, joined - 1), dated(5000, joined + 5)], { boundaryFrom: joined }).map(p => p.body.revision)).toEqual([5000]);
+    });
+
+    test('a newcomer refuses a task that would start near the cap', () => {
+      expect(MAX_FIRST_SEEN_REVISION).toBe(1_000_000 - MAX_REVISION_JUMP);
+      expect(withinRevisionJump([], [dated(MAX_FIRST_SEEN_REVISION, joined + 5)], { boundaryFrom: joined })).toHaveLength(1);
+      expect(withinRevisionJump([], [dated(MAX_FIRST_SEEN_REVISION + 1, joined + 5)], { boundaryFrom: joined })).toHaveLength(0);
+      expect(withinRevisionJump([], [dated(1_000_000, joined + 5)], { boundaryFrom: joined })).toHaveLength(0);
+    });
+
+    test('a task the newcomer holds keeps its held baseline', () => {
+      const held = [dated(5000, joined + 5).body];
+      expect(withinRevisionJump(held, [dated(999_999, joined + 9)], { boundaryFrom: joined })).toHaveLength(0);
+    });
   });
 });
 

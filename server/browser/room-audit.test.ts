@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deviceCodeRequest, newDeviceCodeAsk } from '../../src/browser/device-code';
 import { base64, browserProtocol, deviceId, encode, type Command, type RoomAuditEntry, type RoomAuditListResult, type RoomStatus } from '../../src/browser/protocol';
 import { exportRawPublicKey, generateEncKeyPair, signEncBinding, signRoster, type RosterBody } from '../../src/browser/relay-crypto';
 import {
@@ -14,7 +15,7 @@ import {
 import { browserHandler } from './http';
 import { BrowserLobby } from './lobby';
 import { appendRoomAuditEntry, computeRoomAuditEntryHashSync, CURRENT_SCHEMA_VERSION, openAdmission, retireRoom } from './store';
-import { client, testOrigin } from './test-client';
+import { currentProtocolHeader, executeTestCommand, client, testOrigin } from './test-client';
 
 function tempDir() {
   return mkdtempSync(join(tmpdir(), 'meshrooms-room-audit-'));
@@ -37,7 +38,7 @@ async function makeCryptoDevice(clock = () => Date.now(), origin = testOrigin) {
     return { command, publicKey, signature: await sign(command) };
   };
   const send = async (lobby: BrowserLobby, action: Command['action'], roomId: string, payload: Record<string, unknown> = {}) =>
-    lobby.execute(await signed(action, roomId, payload));
+    executeTestCommand(lobby, await signed(action, roomId, payload));
   const status = async (lobby: BrowserLobby, roomId: string) =>
     (await send(lobby, 'status', roomId, { session })) as RoomStatus;
   const encBinding = async (roomId: string) => ({
@@ -175,10 +176,11 @@ describe('Layer 2 room audit log', () => {
       await host.send(lobby, 'decide', room, { requestId: blockedReqId, admit: false, block: true });
 
       // 5. device.link (host links companion via code)
-      await companion.send(lobby, 'request', room, { name: canaryStrings[1], label: 'Companion Laptop', kind: 'companion' });
-      const code = (await companion.status(lobby, room)).request!.code!;
-      canaryStrings.push(code);
-      await host.send(lobby, 'link', room, { code });
+      // The companion makes its device code and sends the lookup and proof derived from it (src/browser/device-code.ts).
+      const ask = newDeviceCodeAsk(), code = ask.code, asked = await deviceCodeRequest(ask, room, companion.publicKey);
+      await companion.send(lobby, 'request', room, { name: canaryStrings[1], label: 'Companion Laptop', kind: 'companion', ...asked });
+      canaryStrings.push(code, asked.lookup);
+      await host.send(lobby, 'link', room, { lookups: [asked.lookup] });
 
       // 6. device.remove (host removes companion device)
       await host.send(lobby, 'remove', room, { deviceId: companion.id });
@@ -385,8 +387,8 @@ describe('Layer 2 room audit log', () => {
 
       // Vector 1: removed member floods `request` with a fresh 64-hex pairing secret each time.
       for (let i = 0; i < cap + 10; i++) {
-        await lobby.execute(
-          await guest.signed('request', room, { name: 'Guest', label: 'Laptop', kind: 'companion', pairing: randomHex64() }),
+        await executeTestCommand(lobby,
+          await guest.signed('request', room, { name: 'Guest', label: 'Meshrooms app', kind: 'companion', pairing: randomHex64() }),
           '192.0.2.50',
         );
       }
@@ -394,7 +396,7 @@ describe('Layer 2 room audit log', () => {
       // Vector 2: fresh throwaway keys flood `request` + `cancel`.
       for (let i = 0; i < cap + 10; i++) {
         const throwaway = await client(lobby);
-        await lobby.execute(
+        await executeTestCommand(lobby,
           await throwaway.signed('request', room, { name: `Knock ${i}`, label: 'x', kind: 'person' }),
           '192.0.2.51',
         );
@@ -590,7 +592,7 @@ describe('Layer 2 room audit log', () => {
     const post = async (signed: unknown) =>
       handler(new Request(`${testOrigin}/api/lobby`, {
         method: 'POST',
-        headers: { origin: testOrigin, 'content-type': 'application/json' },
+        headers: { origin: testOrigin, 'content-type': 'application/json', ...currentProtocolHeader },
         body: JSON.stringify(signed),
       }), '192.0.2.10');
 
@@ -723,7 +725,8 @@ describe('Layer 2 room audit log', () => {
       for (let i = 0; i < cap + 5; i++) {
         await agent.send('role-opt-in', room, { role: 'curator', memberId: agentMemberId, optedIn: false });
         await guest.send('remove', room, { deviceId: companionId });
-        await guest.send('link', room, { code: pendingCode });
+        // A device code's lookup links once: the repeat is refused (not found, then too many misses) and writes nothing.
+        await guest.send('link', room, { code: pendingCode }).catch(() => {});
         await host.send('settings', room, { hostApprovesDevices: true });
       }
 

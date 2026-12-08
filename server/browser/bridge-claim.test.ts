@@ -16,7 +16,7 @@ function service(me = wren) {
   const state = { mode: 'ok' as 'ok' | 'old' | 'down' | 'full', stop: false, heard: [] as Claim[] };
   const command = async (action: string, payload: Record<string, unknown> = {}) => {
     if (action === 'status') {
-      if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+      if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
       return { memberId: me, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'open' }, ...(state.heard.length ? { claims: state.heard } : {}) };
     }
     if (action !== 'claim') return {};

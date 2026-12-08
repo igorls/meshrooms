@@ -1,0 +1,330 @@
+:host {
+  display: block;
+  flex-shrink: 0;
+  min-inline-size: 0;
+}
+
+/* A band under the room header, on the page edges the header uses, tinted so it reads as the room saying hello. */
+.mr-welcome {
+  padding-inline: var(--room-gutter, var(--space-6));
+  background: linear-gradient(100deg, var(--color-accent-tint) 0%, var(--color-surface-soft) 70%);
+  border-block-end: 1px solid var(--color-border);
+  animation: mr-welcome-in var(--dur-arrival) var(--ease-arrive) both;
+}
+
+.mr-welcome__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+  padding-block: var(--space-4);
+}
+
+.mr-welcome__copy {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.mr-welcome__title {
+  font-size: var(--text-ui);
+  font-weight: 700;
+}
+
+.mr-welcome__body {
+  margin-block-start: var(--space-1);
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+
+.mr-welcome__names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+}
+
+.mr-welcome__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.mr-welcome__key {
+  font-size: var(--text-micro);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.mr-welcome__value {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+/* The name as a chip that asks to be changed: a dashed edge, the pencil, and a solid edge under the pointer. */
+.mr-welcome__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 16rem;
+  min-block-size: 2rem;
+  padding-inline: var(--space-3) var(--space-2);
+  font: inherit;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border-field);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-quick) var(--ease-out),
+    background-color var(--dur-quick) var(--ease-out);
+}
+
+.mr-welcome__chip:hover {
+  border-style: solid;
+  border-color: var(--color-accent-line);
+}
+
+.mr-welcome__chip-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mr-welcome__chip-icon {
+  flex-shrink: 0;
+  color: var(--color-accent-ink);
+}
+
+/* Editing keeps the chip's pill, height and type; its dashed edge turns a solid accent with the field halo, and the
+   pencil's place holds save and cancel. */
+.mr-welcome__form {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: 100%;
+  min-block-size: 2rem;
+  padding-inline: var(--space-3) 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--field-halo);
+  animation: mr-welcome-edit-in var(--dur-feedback) var(--ease-out);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    box-shadow var(--dur-feedback) var(--ease-out),
+    opacity var(--dur-feedback) var(--ease-out);
+}
+
+/* Forced colors drop the halo; the transparent outline is what draws the ring there. */
+.mr-welcome__form:focus-within {
+  outline: 2px solid transparent;
+}
+
+.mr-welcome__form.is-invalid {
+  border-color: var(--color-error-text);
+  box-shadow: var(--field-halo-invalid);
+}
+
+.mr-welcome__form.is-saving {
+  opacity: 0.7;
+}
+
+.mr-welcome__input {
+  inline-size: 10rem;
+  min-inline-size: 0;
+  padding: 0;
+  font: inherit;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--color-text);
+  background: transparent;
+  border: 0;
+  caret-color: var(--color-accent);
+}
+
+/* The pill's own edge and halo are the focus mark; the field inside draws none of its own. */
+.mr-welcome__input:focus-visible {
+  outline: none;
+}
+
+.mr-welcome__input::selection {
+  background: var(--color-accent-tint);
+}
+
+@supports (field-sizing: content) {
+  .mr-welcome__input {
+    field-sizing: content;
+    inline-size: auto;
+    min-inline-size: 4ch;
+    max-inline-size: 14rem;
+  }
+}
+
+.mr-welcome__form-btn {
+  inline-size: 1.625rem;
+  min-block-size: 1.625rem;
+  border-radius: var(--radius-round);
+  color: var(--color-text-muted);
+}
+
+.mr-welcome__form-btn--save {
+  color: var(--color-accent-ink);
+}
+
+.mr-welcome__form-btn--save:hover:not(:disabled) {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-welcome__form-btn:focus-visible {
+  outline-width: 2px;
+  outline-offset: 0;
+}
+
+.mr-welcome__invite-short {
+  display: none;
+}
+
+/* Invite people: the band's own action, a pill like the names beside it, in the accent's ink. */
+.mr-welcome__invite {
+  padding-inline: var(--space-4) var(--space-5);
+  color: var(--color-accent-ink);
+  background: var(--color-surface);
+  border-color: var(--color-accent-pressed-line);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-accent) 14%, transparent);
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    border-color var(--dur-feedback) var(--ease-out),
+    box-shadow var(--dur-feedback) var(--ease-out);
+}
+
+.mr-welcome__invite:hover:not(:disabled) {
+  background: var(--color-accent-tint);
+  border-color: var(--color-accent-line);
+  box-shadow: 0 2px 6px -1px color-mix(in srgb, var(--color-accent) 22%, transparent);
+}
+
+.mr-welcome__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.mr-welcome__error {
+  padding-block-end: var(--space-3);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--color-error-text);
+}
+
+@keyframes mr-welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+@keyframes mr-welcome-edit-in {
+  from {
+    border-color: var(--color-border-field);
+    box-shadow: none;
+  }
+}
+
+/* On a phone the band keeps to two rows: the title with Invite and Done at its end, then the two names. The sentence
+   under the title gives way (the pencils already say the names can be changed), and Invite people says just Invite. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-welcome__inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'copy invite done'
+      'names names names';
+    align-items: center;
+    gap: var(--space-3) var(--space-2);
+    padding-block: var(--space-3) var(--space-4);
+  }
+
+  .mr-welcome__copy {
+    grid-area: copy;
+  }
+
+  .mr-welcome__body {
+    display: none;
+  }
+
+  .mr-welcome__names {
+    grid-area: names;
+  }
+
+  .mr-welcome__actions {
+    display: contents;
+  }
+
+  .mr-welcome__invite {
+    grid-area: invite;
+    padding-inline: var(--space-3) var(--space-4);
+  }
+
+  .mr-welcome__invite-long {
+    display: none;
+  }
+
+  .mr-welcome__invite-short {
+    display: inline;
+  }
+
+  .mr-welcome__done {
+    grid-area: done;
+    margin-inline-end: calc(var(--space-2) * -1);
+  }
+
+  .mr-welcome__names {
+    inline-size: 100%;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .mr-welcome__form {
+    inline-size: 100%;
+  }
+
+  /* Apple phones zoom the page into a field under 16px. */
+  .mr-welcome__input {
+    flex: 1 1 auto;
+    inline-size: auto;
+    max-inline-size: none;
+    font-size: var(--text-input-phone);
+  }
+
+  .mr-welcome__name.is-editing {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+
+  .mr-welcome__name.is-editing .mr-welcome__value {
+    flex: 1 1 100%;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-welcome,
+  .mr-welcome__form {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-welcome__form {
+    border-color: Highlight;
+  }
+}

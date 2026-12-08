@@ -7,6 +7,7 @@ import { LobbyPage } from '../../pages/lobby.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
+import { PROTOCOL_VERSION } from '@domain/browser/protocol';
 
 async function createHostRoom(origin: string, roomTitle: string) {
   const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
@@ -34,7 +35,7 @@ async function createHostRoom(origin: string, roomTitle: string) {
       headers: {
         Origin: origin,
         'Content-Type': 'application/json',
-        'X-Meshrooms-Protocol': '1',
+        'X-Meshrooms-Protocol': String(PROTOCOL_VERSION),
         'X-Real-IP': '198.51.100.245',
       },
       body: JSON.stringify({ command: cmd, publicKey, signature: sig }),
@@ -97,6 +98,14 @@ test.describe('M2 detached new-messages pill & unread divider position @F10 @F11
       await hostComposer.sendMessage(`Warmup message ${i}`);
     }
     await expect(guestTranscript.messageByText(/Warmup message 25$/)).toBeVisible({ timeout: 15_000 });
+    await expect
+      .poll(async () => {
+        await guestTranscript.scroller().evaluate(el => {
+          el.scrollTo({ top: el.scrollHeight, behavior: 'instant' });
+        });
+        return guestTranscript.newMessagesPill().isVisible();
+      })
+      .toBe(false);
 
     await expect
       .poll(async () => {

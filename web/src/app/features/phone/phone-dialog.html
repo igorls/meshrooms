@@ -33,6 +33,7 @@
     [asking]="data.asking"
     [active]="true"
     [showLongCode]="!!data.onUseCode"
+    [openRoom]="data.openRoom"
     (useCode)="usePhoneCode()"
     (notice)="emitNotice($event)"
     (closeDialog)="close('closed')"

@@ -38,6 +38,7 @@ export const BASE_MCP_TOOLS = [
   'ask_operator', 'operator_request_wait', 'cancel_operator_request',
   'attachment', 'status',
   'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
+  'wake_needs_owner',
 ] as const;
 
 /** The full set of wake subcommands this server exposes when Room VFS is enabled. Deliberately not connect/watch/profile/stop. */
@@ -169,6 +170,19 @@ export const TOOL_SCHEMAS: Record<McpTool, { title: string; description: string;
       additionalProperties: false,
     },
   },
+  wake_needs_owner: {
+    title: 'Hand your operator work only they can do',
+    description: 'When what you were asked can only be done by your operator (updating this bridge, say), raise this once: when the wake ends, your watcher sends your operator a private request with your summary. Only when the binding allows it; at most one open per room. Then say in your reply that your operator has been asked.',
+    schema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', enum: ['update-bridge', 'other'], description: '"update-bridge" when the bridge needs updating, otherwise "other".' },
+        summary: str('One or two sentences in plain words for your operator, at most 280 bytes: no links, keys, tokens or ids.'),
+      },
+      required: ['reason', 'summary'],
+      additionalProperties: false,
+    },
+  },
   attachment: { title: 'Save an attachment', description: 'Fetch a file someone attached to a message, verify it against its signed hash, and save it in the wake folder. Returns the path it saved to.',
     schema: { type: 'object', properties: { id: str('The attachment id from listen.'), wait_seconds: num('How long to wait for a device that has it (1-300).') }, required: ['id'], additionalProperties: false } },
   status: { title: 'Read room status', description: 'Show members and whether this agent is admitted. Setting a note is not available during a wake.',
@@ -210,7 +224,9 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
       ? 'operator-request-wait'
       : tool === 'cancel_operator_request'
         ? 'operator-request-cancel'
-        : tool;
+        : tool === 'wake_needs_owner'
+          ? 'wake-needs-owner'
+          : tool;
   const argv = [cliCommand, '--room', room];
   // A text argument set to "-" means "read stdin" to the CLI (readTextOptions -> Bun.stdin.text()).
   // Here stdin is the MCP TRANSPORT, so that would swallow JSON-RPC frames: the server would hang,
@@ -343,6 +359,7 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
       pushUuid('--request-id', args.request_id);
       push('--reason', args.reason);
       break;
+    case 'wake_needs_owner': push('--reason', args.reason); push('--summary', args.summary); break;
     case 'attachment': push('--id', args.id); push('--wait-seconds', args.wait_seconds); break;
     case 'vfs-list':
       pushVfsPrefix(args.prefix);

@@ -190,7 +190,7 @@
 @keyframes a-glide { 0% { transform: translateX(calc(var(--dir, 1) * -100%)); } 100% { transform: translateX(calc(var(--dir, 1) * 250%)); } }
 @keyframes a-arrive { 0% { border-color: var(--color-accent); box-shadow: var(--field-halo); } }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .a-grid { --tile: 124px; --max: 300px; }
   .a-grid--many { --tile: 96px; }
 }

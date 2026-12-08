@@ -237,7 +237,7 @@
   box-shadow: var(--shadow-float);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-canvas-float-top {
     inset-inline-start: var(--space-4);
   }

@@ -25,7 +25,7 @@
 
 /* On a phone the pill would cover the first message, and a row of its own costs the conversation height: Find is in
    the room actions menu there (room-actions-menu), and Ctrl/Cmd+F still opens it. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-conversation__bar {
     display: none;
   }

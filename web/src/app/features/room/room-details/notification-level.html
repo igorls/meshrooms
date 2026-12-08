@@ -3,11 +3,15 @@
 @if (hasApi()) {
   <section
     class="mr-notification-level"
-    [attr.aria-label]="you.desktopNotificationsHeading"
+    [attr.aria-label]="isDesktop ? you.desktopNotificationsHeading : you.browserNotificationsHeading"
     [attr.aria-busy]="loading() || pending() !== null"
   >
-    <h3 class="mr-notification-level__heading">{{ you.desktopNotificationsHeading }}</h3>
-    <p class="mr-notification-level__hint">{{ you.desktopNotificationsHint }}</p>
+    <h3 class="mr-notification-level__heading">
+      {{ isDesktop ? you.desktopNotificationsHeading : you.browserNotificationsHeading }}
+    </h3>
+    <p class="mr-notification-level__hint">
+      {{ isDesktop ? you.desktopNotificationsHint : you.browserNotificationsHint }}
+    </p>
 
     <div class="mr-notification-level__control">
       <span class="mr-notification-level__label">{{ you.messageNotificationsLabel }}</span>
@@ -21,7 +25,9 @@
       />
     </div>
 
-    <p class="mr-notification-level__hint">{{ you.notifyAlso }}</p>
+    <p class="mr-notification-level__hint">
+      {{ isDesktop ? you.notifyAlso : you.notifyAlsoBrowser }} {{ you.notifyMore }}
+    </p>
     <p class="mr-notification-level__status" role="status">{{ statusText() }}</p>
 
     @if (error(); as err) {

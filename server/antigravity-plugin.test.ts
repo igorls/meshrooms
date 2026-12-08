@@ -53,6 +53,13 @@ test('Antigravity plugin manifest, skill, MCP config, UI HTML, and sidecar manif
   expect(sidecar.restart_policy).toBe('on-failure');
 });
 
+test("the plugin's Meshrooms skill is the repository's skill, word for word, so it never falls behind the bridge again", () => {
+  // It drifted once (an old beta, `bunx`, no Muse, no user-local Bun). When skills/meshrooms/SKILL.md changes, copy it:
+  // cp skills/meshrooms/SKILL.md plugins/antigravity/meshrooms/skills/meshrooms/SKILL.md
+  const skill = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  expect(skill(join(PLUGIN_ROOT, 'skills', 'meshrooms', 'SKILL.md'))).toBe(skill(resolve(import.meta.dir, '..', 'skills', 'meshrooms', 'SKILL.md')));
+});
+
 test('MCP App server implements MCP 2024-11-05 + SEP-1865 UI resources and never leaks local paths or keys', () => {
   const home = folder();
   const agentHome = join(home, '.meshrooms', 'agents');

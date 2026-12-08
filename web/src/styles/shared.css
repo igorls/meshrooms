@@ -78,33 +78,42 @@
 }
 
 /* A quiet border that firms up on hover, and turns accent with a soft halo on focus. The outline stays, transparent,
-   so forced-colors mode (which drops box-shadow) still draws a ring. */
-.mr-field-control:not(:disabled, :read-only):hover {
+   so forced-colors mode (which drops box-shadow) still draws a ring. Every place a person types takes this focus:
+   a text field that keeps its own size and padding wears .mr-field-focus, never the detached .mr-focus-ring outline. */
+.mr-field-focus {
+  border: 1px solid var(--color-border-field);
+  transition-property: border-color, box-shadow;
+  transition-duration: var(--dur-feedback);
+  transition-timing-function: var(--ease-out);
+}
+
+:is(.mr-field-control, .mr-field-focus):not(:disabled, :read-only):hover {
   border-color: var(--color-border-field-hover);
 }
 
-.mr-field-control:focus-visible {
+:is(.mr-field-control, .mr-field-focus):focus-visible {
   border-color: var(--color-accent);
   box-shadow: var(--field-halo);
   outline: 2px solid transparent;
   outline-offset: 0;
 }
 
-.mr-field-control[aria-invalid='true'] {
+:is(.mr-field-control, .mr-field-focus)[aria-invalid='true'] {
   border-color: var(--color-error-text);
 }
 
-.mr-field-control[aria-invalid='true']:focus-visible {
+:is(.mr-field-control, .mr-field-focus)[aria-invalid='true']:focus-visible {
   box-shadow: var(--field-halo-invalid);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mr-field-control {
+  .mr-field-control,
+  .mr-field-focus {
     transition: none;
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-field-control {
     font-size: var(--text-input-phone);
   }
@@ -163,6 +172,205 @@
     to {
       opacity: 0;
     }
+  }
+}
+
+/* On a phone every dropdown panel is a sheet (mrPopover marks its pane): full width, risen from the bottom edge where
+   the thumb is, above the on-screen keyboard, over a dimmed page that the pane itself draws. */
+.cdk-overlay-pane.mr-popover-pane--sheet {
+  position: fixed !important;
+  inset-block: auto max(0px, calc(100dvh - var(--vvh, 100dvh) - var(--vv-offset, 0px))) !important;
+  inset-inline: 0 !important;
+  inline-size: 100% !important;
+  min-inline-size: 0 !important;
+  max-inline-size: none !important;
+  block-size: auto !important;
+  transform: none !important;
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--color-backdrop);
+  animation: mr-popover-scrim-in var(--dur-dialog-in) var(--ease-out) both;
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet.mr-popover-pane--closing::before {
+  animation: mr-popover-scrim-out var(--dur-sheet-out) var(--ease-exit) both;
+}
+
+/* The sheet's shape is the same for every panel, whatever size the panel takes as a dropdown: these rules outrank a
+   component's own panel rules (`.x[_ngcontent]`), so a picker's 300px width or a pill's radius can't leak into its
+   sheet. A component tunes only what goes inside. A phone held sideways gets a centred sheet, not a 900px-wide strip. */
+.cdk-overlay-pane.mr-popover-pane--sheet .mr-popover-surface {
+  position: relative;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 640px;
+  margin-inline: auto;
+  max-block-size: min(85dvh, calc(var(--vvh, 100dvh) - var(--space-9)));
+  padding-block: 28px calc(var(--space-5) + env(safe-area-inset-bottom, 0px));
+  padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px)) max(var(--space-5), env(safe-area-inset-right, 0px));
+  border-inline: 0;
+  border-block-end: 0;
+  border-start-start-radius: var(--radius-sheet);
+  border-start-end-radius: var(--radius-sheet);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sheet);
+  animation: mr-popover-sheet-in var(--dur-sheet-in) var(--ease-sheet) both;
+}
+
+@media (min-width: 641px) {
+  .cdk-overlay-pane.mr-popover-pane--sheet .mr-popover-surface {
+    border-inline: 1px solid var(--color-border-popover);
+  }
+}
+
+/* The sheet's grabber mark, as on a dialog's sheet. Dragged down from the top of the sheet, it follows the finger
+   (popover.ts); the dimmed page and Escape close it too. */
+.cdk-overlay-pane.mr-popover-pane--sheet .mr-popover-surface::before {
+  content: '';
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline: 0;
+  inline-size: 36px;
+  block-size: 5px;
+  margin-inline: auto;
+  border-radius: var(--radius-pill);
+  background: var(--color-sheet-grab);
+}
+
+/* The drag moves the sheet with `translate`, which adds to the `transform` its way in and out animate, so neither
+   restarts when a drag starts, settles back, or lets the sheet go. */
+.cdk-overlay-pane.mr-popover-pane--sheet[data-dragging] .mr-popover-surface {
+  translate: 0 var(--sheet-drag, 0px);
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet[data-dragging]::before {
+  opacity: calc(1 - var(--sheet-progress, 0) * 0.7);
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet[data-settling] .mr-popover-surface {
+  transition: translate var(--dur-sheet-out) var(--ease-sheet);
+}
+
+/* The handle's touch area: the top of the sheet, wider than its mark, where a drag never scrolls the sheet's list. */
+.mr-popover-grab {
+  display: none;
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet > .mr-popover-grab {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: block;
+  inline-size: min(60%, 240px);
+  block-size: 28px;
+  margin-inline: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet[data-dragging] > .mr-popover-grab {
+  cursor: grabbing;
+}
+
+.cdk-overlay-pane.mr-popover-pane--sheet.mr-popover-pane--closing .mr-popover-surface,
+.cdk-overlay-pane.mr-popover-pane--sheet .mr-popover-surface.is-leaving {
+  animation: mr-popover-sheet-out var(--dur-sheet-out) var(--ease-exit) both;
+}
+
+/* A sheet's rows are read at arm's length and pressed with a thumb. */
+.mr-popover-pane--sheet .mr-menu-entry {
+  min-block-size: 48px;
+  padding-inline: var(--space-6);
+  gap: var(--space-5);
+  font-size: var(--text-body);
+}
+
+/* A row of a sheet that is not a menu's (a message's actions): an icon and what it does, sized for a thumb. */
+.mr-sheet-action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  inline-size: 100%;
+  min-block-size: 48px;
+  padding-inline: var(--space-6);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-size: var(--text-body);
+  text-align: start;
+  outline-offset: -2px;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-sheet-action > svg {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.mr-sheet-action:hover,
+.mr-sheet-action:active {
+  background: var(--color-accent-tint);
+}
+
+.mr-sheet-action--danger,
+.mr-sheet-action--danger > svg {
+  color: var(--color-error-text);
+}
+
+.mr-sheet-action--danger:hover,
+.mr-sheet-action--danger:active {
+  background: var(--color-error-bg);
+}
+
+@keyframes mr-popover-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes mr-popover-sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes mr-popover-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes mr-popover-scrim-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes mr-popover-sheet-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes mr-popover-sheet-out {
+    to {
+      opacity: 0;
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .cdk-overlay-pane.mr-popover-pane--sheet .mr-popover-surface::before {
+    background: CanvasText;
   }
 }
 
@@ -561,8 +769,9 @@
   color: var(--color-accent-ink);
 }
 
+/* A chip that is pressed is as tall as a finger needs; one that only labels (Host, Curator) keeps its size. */
 @media (pointer: coarse) {
-  .mr-chip {
+  :is(button, a, label, [role='button'], [role='option']).mr-chip {
     min-block-size: var(--target-min);
   }
 }
@@ -611,7 +820,9 @@
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: 0.06em;
-  white-space: nowrap;
+  /* Four groups of four: on a narrow screen it breaks after a dash, two groups a line. */
+  white-space: normal;
+  text-wrap: balance;
 }
 
 .mr-code--fingerprint {
@@ -678,7 +889,7 @@
   user-select: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-resize-handle {
     display: none;
   }
@@ -885,4 +1096,43 @@
 .is-missing .mr-pairing-room-status,
 .mr-pairing-danger {
   color: var(--color-error-text);
+}
+
+/* While the on-screen keyboard is up on a phone it has half the screen: the room keeps its header, the conversation and
+   what is being typed into, and the rows between them (the views, the agents, topics, notices) step aside until the
+   keyboard goes. The shell marks itself while a keyboard is up (platform/keyboard-watch.ts). */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  mr-rooms-shell[data-keyboard]
+    :is(mr-room-views, mr-agent-strip, mr-topic-bar, mr-away-strip, mr-agent-cta, mr-needs-you) {
+    display: none;
+  }
+
+  /* The welcome band too, unless the keyboard is up for one of its own names. */
+  mr-rooms-shell[data-keyboard] mr-welcome-banner:not(:focus-within) {
+    display: none;
+  }
+
+  mr-rooms-shell[data-keyboard] .mr-room-header__subtitle {
+    display: none;
+  }
+}
+
+/* On a phone a picture is looked at on the whole screen: the viewer's dialog has no card around it and no page showing
+   past its edges. (Here, not with the dialog's own styles, which load with the first page.) */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  dialog.mr-dialog.mr-dialog--viewer {
+    inline-size: 100%;
+    max-inline-size: 100%;
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+    margin: 0;
+  }
+
+  dialog.mr-dialog--viewer > .mr-dialog__panel {
+    block-size: 100%;
+    max-block-size: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }

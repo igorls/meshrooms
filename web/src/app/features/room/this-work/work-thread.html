@@ -47,44 +47,38 @@
     <p class="mr-work-thread__empty">{{ tw.threadEmpty }}</p>
   }
 
-  <form class="mr-work-thread__composer" (submit)="submit($event)">
-    <label class="sr-only" [attr.for]="inputId">{{ tw.threadInputLabel }}</label>
-    <textarea
-      [id]="inputId"
-      class="mr-work-thread__input mr-field-control"
-      rows="2"
-      [value]="draft()"
+  <!-- The room's own message box, bound to this thread: the same @ list, keys and limits as the composer below the
+       conversation. -->
+  <div class="mr-work-thread__composer">
+    <mr-segmented-toggle
+      class="mr-work-thread__surface"
+      [options]="surfaceOptions()"
+      [(value)]="surface"
+      [ariaLabel]="tw.threadSurfaceToolbar"
+      [groupLabel]="tw.threadSurfaceGroup"
+      [compact]="true"
+      [wrap]="true"
+    />
+    <mr-composer-core
+      [text]="draft()"
+      (textChange)="onDraftChange($event)"
+      [participants]="participants()"
+      [viewerId]="viewerId()"
+      [mentionLabels]="mentionLabels()"
+      [mentionListLabel]="roomText().composer.mentionListLabel"
+      [inputLabel]="tw.threadInputLabel"
       [placeholder]="tw.threadPlaceholder"
-      [disabled]="disabled() || sending()"
-      (input)="onDraftInput($event)"
-      (keydown)="onKeyDown($event)"
-    ></textarea>
-
-    <div class="mr-work-thread__controls">
-      <mr-segmented-toggle
-        class="mr-work-thread__surface"
-        [options]="surfaceOptions()"
-        [(value)]="surface"
-        [ariaLabel]="tw.threadSurfaceToolbar"
-        [groupLabel]="tw.threadSurfaceGroup"
-        [compact]="true"
-        [wrap]="true"
-      />
-      <button
-        mrButton
-        variant="primary"
-        size="compact"
-        type="submit"
-        class="mr-work-thread__send"
-        [disabled]="!canSend()"
-      >
-        <span>{{ sending() ? tw.threadSending : tw.threadSend }}</span>
-        <svg mrIcon name="send" [size]="14" />
-      </button>
-    </div>
+      [sendLabel]="sending() ? tw.threadSending : tw.threadSend"
+      [sendAriaLabel]="tw.threadSend"
+      [rows]="2"
+      [disabled]="disabled()"
+      [busy]="sending()"
+      [canSend]="canSend()"
+      (send)="submit()"
+    />
 
     @if (sendError(); as err) {
       <p mrNotice tone="error" live="alert" class="mr-work-thread__error">{{ err }}</p>
     }
-  </form>
+  </div>
 </section>

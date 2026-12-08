@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-switch"
+description = "Enables the remote_switch command without any pre-configured scope."
+commands.allow = ["remote_switch"]
+
+[[permission]]
+identifier = "deny-remote-switch"
+description = "Denies the remote_switch command without any pre-configured scope."
+commands.deny = ["remote_switch"]

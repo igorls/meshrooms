@@ -14,9 +14,11 @@
 //
 // Needs `bun run build:bridge` (the development app and this run's daemon use it), the development app (`cargo build`
 // in desktop/src-tauri; its path in MESHROOMS_DESKTOP_APP), Playwright with Chromium, and a room service:
-//   MESHROOMS_BROWSER_PORT=14336 MESHROOMS_BROWSER_DATA=<scratch> bun run server/browser/main.ts
+//   MESHROOMS_RELAY_ENABLED=1 MESHROOMS_RELAY_SECRET="$(openssl rand -hex 32)" \
+//     MESHROOMS_BROWSER_PORT=14336 MESHROOMS_BROWSER_DATA=<scratch> bun run server/browser/main.ts
 //   MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14336 MESHROOMS_DESKTOP_APP=<exe> node scripts/notifications-smoke.mjs
 import { createRequire } from 'node:module';
+import { personInvite, waitForVerifiedMember } from './desktop-smoke-membership.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -46,7 +48,7 @@ const appEnv = { ...env, MESHROOMS_DEV_NOTIFIED: notified, MESHROOMS_DEV_OPENED:
 const person = join(scratch, '.meshrooms', 'person'), daemonDir = join(scratch, '.meshrooms', 'daemon');
 const bridgeWith = (input, ...args) => {
   const run = spawnSync(bunPath, ['--no-env-file', script, ...args], { env, encoding: 'utf8', timeout: 120_000, cwd: scratch, ...(input === undefined ? {} : { input }) });
-  if (run.status !== 0) throw new Error(`${args.join(' ')} failed: ${run.stderr || run.stdout}`);
+  if (run.status !== 0) throw new Error(`${args.slice(0, 2).join(' ')} failed: ${run.stderr || run.stdout}`);
   return JSON.parse(run.stdout.trim().split('\n').at(-1));
 };
 const bridge = (...args) => bridgeWith(undefined, ...args);
@@ -56,7 +58,8 @@ const until = async (look, what, ms = 60_000) => {
 };
 const endpoint = () => { try { return JSON.parse(readFileSync(join(daemonDir, 'local-api.json'), 'utf8')); } catch { return undefined; } };
 const proofOf = api => createHmac('sha256', api.secret).update('meshrooms-local-control').digest('base64url');
-const notices = () => existsSync(notified) ? readFileSync(notified, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+// What the app would have posted, in order; a line that takes a notification down ({ withdraw: tag }) is not one of them.
+const notices = () => existsSync(notified) ? readFileSync(notified, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(line => !line.withdraw) : [];
 const openedLines = () => existsSync(opened) ? readFileSync(opened, 'utf8').split('\n').filter(Boolean) : [];
 
 // The app: its stderr is the development trace (notify:, review:, tray status:), kept and searched from a mark.
@@ -88,12 +91,19 @@ try {
     try { const body = await response.json(); if (Array.isArray(body?.devices) && Array.isArray(body?.members)) seen = body; } catch { /* Not a status. */ }
   });
   await alex.goto(`${origin}/rooms`);
-  await alex.getByLabel('Your name', { exact: true }).fill('Alex');
-  await alex.getByLabel('Room name', { exact: true }).fill('Notify check');
-  if (process.env.MESHROOMS_TEST_INVITE) await alex.getByLabel('Invite code', { exact: true }).fill(process.env.MESHROOMS_TEST_INVITE);
-  await alex.getByRole('button', { name: 'Create room', exact: true }).click();
+  // The first room is made through the questions, one at a time: the name, the room's name, then an invite if one is asked for.
+  const field = name => alex.locator(`mr-create-room [data-create-field="${name}"]`);
+  await field('name').fill('Alex');
+  await field('name').press('Enter');
+  await field('title').fill('Notify check');
+  if (process.env.MESHROOMS_TEST_INVITE) {
+    await field('title').press('Enter');
+    await field('invite').fill(process.env.MESHROOMS_TEST_INVITE);
+  }
+  await alex.locator('mr-create-room button[type="submit"]').click();
   await alex.waitForURL(/\/r\//);
-  const roomUrl = alex.url(), roomId = roomUrl.split('/r/')[1];
+  const roomUrl = await personInvite(alex, until);
+  const roomId = new URL(roomUrl).pathname.split('/r/')[1];
 
   // The daemon, with the app's approval routes on (a custom-command agent is made only through them), from the bridge.
   daemon = spawn(bunPath, ['--no-env-file', script, 'daemon', 'run', '--approvals'], { env, stdio: ['ignore', daemonLog, daemonLog], windowsHide: true, cwd: scratch });
@@ -102,6 +112,7 @@ try {
   bridgeWith(`${proofOf(api)}\n`, 'person', 'join', roomUrl, '--name', 'Robin');
   await alex.getByRole('button', { name: 'Admit', exact: true }).click();
   const robin = await until(() => bridge('person', 'rooms').find(r => r.roomId === roomId && r.state === 'joined'), 'the person device to be admitted', 90_000);
+  await waitForVerifiedMember(api, proofOf(api), roomId, until);
   const robinId = robin.members.find(m => m.self).id;
   // The agent: made in the app (a custom command), put into the room, admitted by Alex, bound to a new session.
   const call = async (method, path, body) => {
@@ -110,20 +121,27 @@ try {
   };
   const made = await call('POST', '/api/local/app/agents', { name: 'Wren', harness: 'exec', command: `"${bunPath}" "${fake}" {prompt_file}` });
   assert.equal(made.status, 201, JSON.stringify(made.body));
-  assert.equal((await call('POST', `/api/local/rooms/${roomId}/agents`, { identity: made.body.agent.id })).status, 201);
+  const added = await call('POST', `/api/local/rooms/${roomId}/agents`, { identity: made.body.agent.id });
+  assert.equal(added.status, 201, added.body.code ?? added.body.error);
   await alex.getByRole('button', { name: 'Admit', exact: true }).click();
   const member = await until(async () => (await call('GET', '/api/local/agents')).body.agents[0].rooms[0]?.memberId, 'the agent to be admitted', 90_000);
   await until(async () => (await call('POST', `/api/local/rooms/${roomId}/agents/${member}/bind`, { session: 'new' })).status === 200, 'the agent to be bound', 60_000);
   await until(async () => (await call('GET', '/api/local/agents')).body.agents[0].rooms[0].binding.listening, 'the agent\'s watcher to listen', 120_000);
 
   // The app starts: once its first read of the feed answers, one notice says who is live.
-  const summaryBody = process.platform === 'win32'
-    ? 'All listening. Click to review them.'
-    : 'All listening. Choose Review your agents… in the tray.';
+  // A click reaches the app on Windows and macOS, and on Linux where the notification server offers actions; without
+  // them the notice sends the person to the tray instead.
+  const summaryBodies = process.platform === 'linux'
+    ? ['All listening. Click to review them.', 'All listening. Choose Review your agents… in the tray.']
+    : ['All listening. Click to review them.'];
+  const isSummary = notice => {
+    assert.ok(summaryBodies.includes(notice.body), notice.body);
+    assert.deepEqual({ ...notice, body: '' }, { title: '1 agent live in 1 room', body: '', target: { kind: 'review' }, tier: 'info', tag: 'agents-live', silent: true });
+  };
   shell = spawn(app, ['--background'], { env: appEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   for (const stream of [shell.stdout, shell.stderr]) stream.on('data', chunk => { said += chunk.toString(); writeSync(appLog, chunk); });
   const start = await until(() => notices()[0], 'the agents live notice', 120_000);
-  assert.deepEqual(start, { title: '1 agent live in 1 room', body: summaryBody, target: { kind: 'review' } });
+  isSummary(start);
 
   // Alex chats, then mentions Robin. No local tab is open: the person device is the daemon's.
   await alex.locator('mr-composer').getByRole('combobox', { name: /^Message / }).fill('Morning, everyone.');
@@ -131,7 +149,8 @@ try {
   await alex.locator('mr-composer').getByRole('combobox', { name: /^Message / }).fill('@Robin can you check the release notes?');
   await alex.getByRole('button', { name: 'Send', exact: true }).click();
   const mention = await until(() => notices().find(n => n.target.kind === 'room'), 'the mention notification', 90_000);
-  assert.deepEqual(mention, { title: 'Meshrooms · Notify check', body: 'Alex mentioned you: @Robin can you check the release notes?', target: { kind: 'room', roomId } });
+  assert.deepEqual(mention, { title: 'Meshrooms · Notify check', body: 'Alex mentioned you: @Robin can you check the release notes?', target: { kind: 'room', roomId },
+    tier: 'for-you', tag: `room:${roomId}`, silent: false });
   await new Promise(r => setTimeout(r, 6_000));
   assert.equal(notices().filter(n => n.target.kind === 'room').length, 1, 'plain chat posted nothing');
   // Clicking it opens the local page at the room, through `person open --room`.
@@ -162,7 +181,7 @@ try {
   bridge('daemon', 'stop');
   daemon = undefined;
   const back = await until(() => notices().slice(before).find(n => n.target.kind === 'review'), 'the notice after the daemon came back', 240_000);
-  assert.deepEqual(back, { title: '1 agent live in 1 room', body: summaryBody, target: { kind: 'review' } });
+  isSummary(back);
   api = endpoint();
 
   // With MESHROOMS_SMOKE_REAL_TOAST=1: the last notice once more as a real one, through the real path (one toast on

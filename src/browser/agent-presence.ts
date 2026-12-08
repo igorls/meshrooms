@@ -1,8 +1,45 @@
 /** Framework-free agent presence, tooltip, strip summary, and roster-state formatters. */
 import type { Task } from '../collab';
-import { duration, type AgentActivity } from './activity';
+import { deriveActivity, duration, type ActivityRecord, type AgentActivity } from './activity';
 import type { SavedMessage } from './peers';
-import type { BrowserMember } from './protocol';
+import type { BrowserDevice, BrowserMember } from './protocol';
+
+/**
+ * Each agent's activity as this device sees it: the freshest report from the agent's devices it has an open channel
+ * to, and offline when it has none. A record filed under the agent's own id stands in where the agent has no device
+ * listed, or its id is itself connected.
+ */
+export function agentActivities(
+  agents: readonly Pick<BrowserMember, 'id'>[],
+  devices: readonly Pick<BrowserDevice, 'id' | 'memberId'>[],
+  connected: readonly string[],
+  activity: Readonly<Record<string, ActivityRecord>>,
+  now = Date.now(),
+): Map<string, AgentActivity> {
+  const open = new Set(connected), out = new Map<string, AgentActivity>();
+  for (const agent of agents) {
+    const own = devices.filter(d => d.memberId === agent.id), live = own.filter(d => open.has(d.id));
+    const direct = Object.hasOwn(activity, agent.id) ? activity[agent.id] : undefined;
+    out.set(agent.id, live.length ? deriveActivity(live.map(d => activity[d.id]), true, now)
+      : direct && (!own.length || open.has(agent.id)) ? deriveActivity([direct], true, now)
+        : deriveActivity([], false, now));
+  }
+  return out;
+}
+
+/**
+ * Why an agent would not answer if someone addressed it now: `offline`, no channel to any of its devices;
+ * `not-listening`, connected but its session stopped waiting for the room; `no-check-in`, it was working when it last
+ * touched the bridge, too long ago to still count as working. `quiet` is the time since that last check-in.
+ */
+export type AgentTrouble = { kind: 'offline' } | { kind: 'not-listening' | 'no-check-in'; quiet: number };
+
+/** An agent's trouble, or undefined while it would answer or nothing says it wouldn't (a bridge that reports no activity). */
+export function agentTrouble(a: AgentActivity): AgentTrouble | undefined {
+  if (a.state === 'offline') return { kind: 'offline' };
+  if (a.state === 'online' || a.quiet === undefined) return undefined;
+  return { kind: a.state === 'idle' ? 'not-listening' : 'no-check-in', quiet: a.quiet };
+}
 
 /** An agent's state as plain text, for tooltips: "Idle · 9 min", "Working · just now", "Not listening". */
 export function stateText(a: AgentActivity, now: number): string {

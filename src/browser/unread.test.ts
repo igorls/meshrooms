@@ -1,6 +1,7 @@
+import { APP_DEVICE_LABEL } from './pairing';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { fakeStorage, installFakeIndexedDB } from './test-indexeddb';
-import { WAITING_REFRESH_MS, WAITING_TTL_MS, badgeText, clearWaiting, countUnread, freshRequests, hostJoinNotifications, joinNotice, loadReadPosition, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, tabTitle, unreadLabel, waitingLabel, waitingOf, type UnreadBody, type UnreadCount } from './unread';
+import { APP_LABEL, WAITING_REFRESH_MS, WAITING_TTL_MS, badgeText, clearWaiting, countUnread, freshRequests, joinNotice, loadReadPosition, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, tabTitle, unreadLabel, waitingLabel, waitingOf, appOnline, type UnreadBody, type UnreadCount } from './unread';
 import type { JoinRequest } from './protocol';
 import type { BrowserMember } from './protocol';
 
@@ -259,38 +260,20 @@ describe('people waiting to join rooms you host', () => {
     expect(publishedCounts('dev')[R1]).toEqual({ unread: 1, mentions: 0 });
   });
 
-  test('host join notifications deduplicate per (roomId, requestId) and never leak requester text (LIFE-6)', () => {
-    const seen = new Set<string>();
-    const rooms = [
-      {
-        roomId: R1,
-        roomTitle: 'Launch',
-        waiting: [
-          { id: 'req-1', name: 'SecretName <script>', kind: 'person' as const },
-          { id: 'req-2', name: 'SecretAgent', kind: 'agent' as const },
-          { id: 'req-3', name: 'MyLaptop', kind: 'companion' as const },
-        ],
-      },
-      {
-        roomId: R2,
-        roomTitle: '',
-        waiting: [{ id: 'req-1', name: 'Other', kind: 'person' as const }], // same request id in a different room
-      },
-    ];
-    const first = hostJoinNotifications(rooms, seen);
-    expect(first.map(n => [n.key, n.title, n.body])).toEqual([
-      [`${R1}:req-1`, 'Join request · Meshrooms', 'Someone asked to join Launch.'],
-      [`${R1}:req-2`, 'Join request · Meshrooms', 'An agent is waiting to join Launch.'],
-      [`${R1}:req-3`, 'Join request · Meshrooms', 'A device is waiting to join Launch.'],
-      [`${R2}:req-1`, 'Join request · Meshrooms', 'Someone asked to join your room.'],
-    ]);
-    // No untrusted requester-supplied text leaks into the notification body.
-    expect(first.map(n => n.body).join(' ')).not.toContain('SecretName');
-    expect(first.map(n => n.body).join(' ')).not.toContain('SecretAgent');
-    // Re-running with the same seen set emits nothing; a brand-new request fires once.
-    expect(hostJoinNotifications(rooms, seen)).toEqual([]);
-    const next = hostJoinNotifications([{ roomId: R1, roomTitle: 'Launch', waiting: [{ id: 'req-4', name: 'New', kind: 'person' }] }], seen);
-    expect(next.map(n => n.key)).toEqual([`${R1}:req-4`]);
+  test('the desktop app online in a room is told with its count, so a browser of the same person stays quiet there', () => {
+    // The label is the one the app's device asks for when it pairs (pairing.ts).
+    expect(APP_LABEL).toBe(APP_DEVICE_LABEL);
+    const device = (memberId: string, label: string, session?: string) => ({ id: label, memberId, label, publicKey: 'k', ...(session ? { session } : {}) });
+    expect(appOnline({ memberId: 'me', devices: [device('me', 'Chrome', 's1'), device('me', APP_LABEL, 's2')] as never })).toBe(true);
+    // Offline, somebody else's, or not there at all: this browser tells them itself.
+    expect(appOnline({ memberId: 'me', devices: [device('me', APP_LABEL)] as never })).toBe(false);
+    expect(appOnline({ memberId: 'me', devices: [device('alex', APP_LABEL, 's3')] as never })).toBe(false);
+    expect(appOnline({ memberId: 'me', devices: [device('me', 'Chrome', 's1')] as never })).toBe(false);
+    expect(appOnline(undefined)).toBe(false);
+    publishCount('device', R1, { unread: 2, mentions: 1, app: true });
+    expect(publishedCounts('device')[R1]).toEqual({ unread: 2, mentions: 1, app: true });
+    publishCount('device', R1, { unread: 2, mentions: 1 });
+    expect(publishedCounts('device')[R1]).toEqual({ unread: 2, mentions: 1 });
   });
 
   test('PB-09: waitingOf preserves all 25 waiting requests for a 25-member join burst', async () => {

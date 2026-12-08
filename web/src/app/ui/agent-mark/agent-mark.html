@@ -1,0 +1,22 @@
+@let art = drawn();
+@if (art.gradients.length) {
+  <svg:defs>
+    @for (gradient of art.gradients; track gradient.id) {
+      <svg:linearGradient
+        gradientUnits="userSpaceOnUse"
+        [attr.id]="gradient.id"
+        [attr.x1]="gradient.x1"
+        [attr.y1]="gradient.y1"
+        [attr.x2]="gradient.x2"
+        [attr.y2]="gradient.y2"
+      >
+        @for (stop of gradient.stops; track $index) {
+          <svg:stop [attr.offset]="stop.offset" [attr.stop-color]="stop.color" [attr.stop-opacity]="stop.opacity" />
+        }
+      </svg:linearGradient>
+    }
+  </svg:defs>
+}
+@for (path of art.paths; track $index) {
+  <svg:path [attr.d]="path.d" [attr.fill]="path.fill" [attr.fill-rule]="path.rule" />
+}

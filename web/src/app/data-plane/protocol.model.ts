@@ -55,6 +55,7 @@ export type {
   SinkPlace,
 };
 import type {
+  AgentHandoff,
   AgentInvite,
   BrowserDevice,
   BrowserMember,
@@ -72,10 +73,12 @@ import type {
   HarnessId,
   HarnessScan,
   LocalAgent,
+  LocalNotifySettings,
   MessageNotificationLevel,
   RoomAction,
   SessionListing,
 } from '@domain/browser/source';
+import type { NotifySettings } from '@domain/browser/notify-catalog';
 import type { UnreadCount } from '@domain/browser/unread';
 import type { PinnedActionKind, TimelineZoom } from '@domain/browser/work-stream';
 import type { ThreadSurface } from '@domain/browser/work-threads';
@@ -180,6 +183,7 @@ export interface EntryWire {
   readonly origin: string;
   readonly accessTicket: string | null;
   readonly hostPins: Readonly<Record<string, string>>;
+  readonly joinKeys?: Readonly<Record<string, string>>;
 }
 
 export interface StartResult {
@@ -194,6 +198,8 @@ export interface Health {
   readonly roomService?: string;
   /** The room service offers signing in with the BentoKit Account. */
   readonly accountSignIn?: boolean;
+  /** The app page only: the person device's id, which a phone it pairs proves (the page's own id is just `local`). */
+  readonly deviceId?: string;
 }
 
 export type RoomInfo =
@@ -366,6 +372,8 @@ export type TimelineRowView =
       readonly runtimeLabel: string | null;
       /** The harness an agent reported (unverified), shown on its messages; absent for people and older fixtures. */
       readonly harnessLabel?: string | null;
+      /** The company the author appears under (an agent's is its operator's); absent when there is none. */
+      readonly authorCompany?: string | null;
       readonly at: number;
       readonly text: string;
       readonly blocks: readonly Block[];
@@ -420,6 +428,19 @@ export type TimelineRowView =
       readonly topicCurated?: TopicCuratedView;
       readonly taskExists: boolean;
       readonly threadSummary?: ThreadSummaryView;
+      readonly at: number;
+      readonly estimate: number;
+    }
+  | {
+      /** An agent's place handed to another agent app ("Replace agent"): a divider across the conversation. */
+      readonly kind: 'handoff-line';
+      readonly key: string;
+      readonly noticeId: string;
+      readonly memberId: string;
+      readonly memberName: string | null;
+      readonly byName: string | null;
+      readonly byKnown: boolean;
+      readonly byIsSelf: boolean;
       readonly at: number;
       readonly estimate: number;
     }
@@ -575,6 +596,7 @@ export interface StatusParts {
   readonly formerDevices: readonly FormerDevice[];
   readonly renames: readonly RenameNotice[];
   readonly roomRenames: readonly RoomRenameNotice[];
+  readonly handoffs: readonly AgentHandoff[];
   readonly settings: RoomSettings;
   readonly historyForNewcomers: boolean;
   readonly repositories: readonly string[];
@@ -582,8 +604,67 @@ export interface StatusParts {
   readonly roleLeases: readonly RoleLease[];
   readonly roleOptIns: readonly RoleOptIn[];
   readonly agentInvites: readonly AgentInvite[];
+  /** Replacements of the viewer's agents whose link was used and that wait for the host (operator only). */
+  readonly replacementsWaiting: readonly { readonly replaceMemberId: string; readonly expiresAt: number }[];
+  /**
+   * What this device trusts in a room held to the host's roster: the devices the service lists that the host has not
+   * confirmed yet, and whether this device itself is still waiting for the host to confirm it.
+   */
+  readonly trust: RoomTrustView;
   readonly expiresAt: number | undefined;
   readonly relayUrl: string | undefined;
+}
+
+export interface RoomTrustView {
+  readonly unconfirmed: readonly string[];
+  readonly waiting: boolean;
+  /** The room's roster has not been renewed for a while: this device holds what it sends until a newer one verifies. */
+  readonly stale?: boolean;
+  /** Another device holds a newer roster the room service has not delivered here: everything is held as when stale. */
+  readonly behind?: boolean;
+  /**
+   * Host only: the room service has not accepted the device lists this device signed, so other members have not received
+   * them; `full` once so many wait that it makes no more changes to the list until the service accepts them.
+   */
+  readonly unpublished?: 'retrying' | 'full';
+  /** Host only: what it asked for that its signed device list does not carry yet (history for newcomers, workspace shares). */
+  readonly asked?: { readonly history?: boolean; readonly share?: readonly string[] };
+  /** Host only: what it asked for was dropped unsigned, as another device became the room's host first. */
+  readonly askDropped?: boolean;
+  /** This device can no longer verify the room's roster and takes none until it joins again with the host's link. */
+  readonly lost?: boolean;
+  /**
+   * This device was away longer than the room service keeps the room's device lists: it keeps the one it holds, and takes
+   * the current one only from a room link from the host opened on it.
+   */
+  readonly relink?: boolean;
+  /** The runner is holding room activity until its roster can be used again. */
+  readonly held?: boolean;
+  /**
+   * The room's host changed while this device was away past the device lists the room service keeps: the host it knows
+   * (`anchored`), the one the current list names (`served`), and the one a room link opened here named (`link`).
+   */
+  readonly hostChanged?: { readonly anchored: string; readonly served: string; readonly link?: string };
+  /** Host only: the room service served a device list this device did not sign, and it ignored it. Informational. */
+  readonly ignoredRoster?: boolean;
+  /** The verified roster's host device, for the pin in agent links this device makes. */
+  readonly host?: string;
+  /** The member the verified roster lists this device under, which it signs as; absent until the roster lists it. */
+  readonly member?: string;
+  /** The fragment for the room link this device shares (`k=…&h=…`), made on this device and never sent to the service. */
+  readonly invite?: string;
+  /** Join requests whose device proved it holds this device's link secret. */
+  readonly linkedRequests?: readonly string[];
+  /** History for newcomers is off and the roster has not shared the room's documents and canvas with this device yet. */
+  readonly noWorkspace?: boolean;
+  /** Members the documents and canvas are not shared with yet (history off), for the host's share action. */
+  readonly withoutWorkspace?: readonly string[];
+  /** Waiting companions a device of their member vouched for by a statement this device checked for exactly that key. */
+  readonly attestedRequests?: readonly string[];
+  /** Devices trusted on a certificate alone: listed once the host's device signs its next roster (device-listing.ts). */
+  readonly certified?: readonly string[];
+  /** The devices the verified roster lists under this person's own member; absent without a verified roster. */
+  readonly ownDevices?: readonly string[];
 }
 
 export interface BoardView {
@@ -843,11 +924,16 @@ export type FromWorker =
   | { readonly v: typeof PROTOCOL_V; readonly op: 'storage.write'; readonly key: string; readonly value: string | null }
   | { readonly v: typeof PROTOCOL_V; readonly op: 'rtc'; readonly roomId: string; readonly deviceId: string; readonly msg: RtcFromWorker };
 
+/**
+ * An enrolment this page started. Its five words aren't known yet: they need the code the Meshrooms app on the other
+ * computer shows (ControlPlaneApi.enrolmentWords), so a page that only made the link can't produce them.
+ */
 export interface ControlEnrolmentResult {
   readonly url: string;
-  readonly words: string;
   readonly secret: Uint8Array;
   readonly expiresAt: number;
+  /** What the words are made from, where this page holds the secret (the hosted site). */
+  readonly fields?: { readonly origin: string; readonly name: string; readonly device: string; readonly sign: string };
 }
 
 export interface ControlConnection {
@@ -871,13 +957,37 @@ export interface ControlConnectionCallbacks {
   readonly onUnknown?: (envelope: RelayEnvelope) => void;
   readonly onState?: (state: ControlState, detail?: { readonly code?: number; readonly reason?: string }) => void;
   readonly onDrop?: (why: string) => void;
+  /** Only with ControlPlaneApi.device: the machines as the person device has them now, and whether it is enrolling one. */
+  readonly onMachines?: (machines: readonly ControlMachine[], enrolling: boolean) => void;
+}
+
+/** A machine as the screens show it: no key. */
+export interface ControlMachine {
+  readonly device: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly enrolledAt: number;
 }
 
 export interface ControlPlaneApi {
   getSelf(): Promise<ControlSelf & { readonly encSig: string }>;
   createEnrolment(params: { readonly origin: string; readonly name: string }): Promise<ControlEnrolmentResult>;
+  /** The five words to type into the Meshrooms app, from the four-word code it shows. Throws `control-enrol-code`. */
+  enrolmentWords(enrolment: ControlEnrolmentResult, code: string): Promise<string>;
   openEnrolled(envelope: RelayEnvelope, secret: Uint8Array): Promise<EnrolledMachine>;
   connect(callbacks: ControlConnectionCallbacks): Promise<ControlConnection>;
+  /**
+   * Set on the desktop app's page, where the person device is the controller. It keeps the machines and their keys,
+   * holds the socket and opens an enrolment's answer itself, so there `links`, `keysOf`, `domain`, `onUnknown`,
+   * getSelf and openEnrolled are never used, an enrolment's `secret` is empty, and the page stores no machine.
+   */
+  readonly device?: {
+    /** The service machines are enrolled on: the person's room service, not this page's own address. */
+    origin(): Promise<string>;
+    machines(): Promise<readonly ControlMachine[]>;
+    remove(device: string): Promise<void>;
+    cancelEnrolment(): Promise<void>;
+  };
 }
 
 export interface LocalAgentsApi {
@@ -886,7 +996,8 @@ export interface LocalAgentsApi {
   sessions(harness: HarnessId): Promise<SessionListing>;
   create(input: { readonly name: string; readonly harness: HarnessId; readonly model?: string }): Promise<LocalAgent>;
   remove(identityId: string): Promise<void>;
-  putIntoRoom(roomId: string, identityId: string): Promise<{ readonly state: 'connected' | 'waiting' }>;
+  /** `shareWorkspace`: the host's tick, with history for newcomers off, to share the room's documents and canvas. */
+  putIntoRoom(roomId: string, identityId: string, shareWorkspace?: boolean): Promise<{ readonly state: 'connected' | 'waiting' }>;
   bind(roomId: string, member: string, session: string): Promise<{ readonly state: 'bound' | 'starting' } | { readonly approval: 'pending' }>;
   unbind(roomId: string, member: string): Promise<{ readonly wakes: string }>;
 }
@@ -901,6 +1012,12 @@ export interface AgentAppsApi {
 export interface RoomNotificationsApi {
   read(roomId: string): Promise<MessageNotificationLevel>;
   save(roomId: string, level: MessageNotificationLevel): Promise<MessageNotificationLevel>;
+  /** The desktop app's notification switches and every room's level; absent on a data plane that predates them. */
+  settings?(): Promise<LocalNotifySettings>;
+  saveSettings?(input: { settings?: NotifySettings; locale?: string }): Promise<LocalNotifySettings>;
+  test?(): Promise<void>;
+  /** The room this page shows in front, or none. */
+  viewing?(roomId: string | null): Promise<void>;
 }
 
 /** Reserved M10 Canvas API shape. */
@@ -922,11 +1039,12 @@ export type { VfsChangeEvent, VfsDiffResult, VfsDocSummary, VfsErrorCode, VfsHis
 
 /**
  * Where a room's documents stand: `loading` while the engine opens its store, `waiting-epoch` until the room's first key
- * epoch exists (the host sets it up; nothing can be written before), `ready`, or `unavailable` (no engine for this room,
- * or it failed to open: `error` says why).
+ * epoch exists (the host sets it up; nothing can be written before), `waiting-roster` while this device has no key because
+ * the host's roster does not list it yet (the host's device confirms it once online), `ready`, or `unavailable` (no
+ * engine for this room, or it failed to open: `error` says why).
  */
 export type VfsRoomState = {
-  readonly status: 'loading' | 'waiting-epoch' | 'ready' | 'unavailable';
+  readonly status: 'loading' | 'waiting-epoch' | 'waiting-roster' | 'ready' | 'unavailable';
   readonly epoch: number;
   readonly error?: string;
 };

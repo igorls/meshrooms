@@ -3,9 +3,9 @@ import { join } from 'node:path';
 
 /**
  * The backup job (deploy/backup/backup-admission.ts) records its last verified backup in this file, inside the
- * admission data directory. That directory is the one place both the root backup job and the sandboxed service
- * can reach: the backups themselves stay in a root-only folder. The job writes it atomically, owned by the service
- * user with mode 0600. It holds only a time, a file name and a size.
+ * admission data directory, where the sandboxed service can read it: the backups themselves stay in a root-only
+ * folder. The job's service-account side writes it atomically with mode 0600. It holds only a time, a file name
+ * and a size.
  */
 export const BACKUP_STATUS_FILE = 'last-backup.json';
 

@@ -180,6 +180,37 @@ describe('PB-04: browser decision auto-close and vote-race retry', () => {
     plane.dispose();
   });
 
+  it('goes by the member the verified roster gives this device, not the room service’s word', async () => {
+    const run = async (status: RoomStatus) => {
+      const fake = makeFakeRoomSource();
+      let attempts = 0;
+      const origOpen = fake.source.open.bind(fake.source);
+      fake.source.open = (roomId, deviceId, ev) =>
+        origOpen(roomId, deviceId, {
+          ...ev,
+          ready: session => {
+            session.reviseDecision = async () => {
+              attempts++;
+            };
+            ev.ready(session);
+          },
+        });
+      const plane = new InThreadDataPlane(fake.source, { now: () => 5_000, decisionCloseIntervalMs: 60_000 });
+      await plane.start(START_CTX);
+      await plane.open(ROOM_ID, { zoom: 'focused', expandedStacks: [], expandedFolds: [] });
+      const roomEv = fake.getEvents()!;
+      roomEv.status(status);
+      roomEv.decisions([makeOpenOp(), makeVoteOp(ME, DEV_ME, 'o1', 2_000), makeVoteOp(BOB, DEV_BOB, 'o1', 3_000)]);
+      await Promise.resolve();
+      plane.dispose();
+      return attempts;
+    };
+    // The service names this device ME, the roster BOB: the decision is not this device's to close.
+    expect(await run({ ...makeStatus(ME), trust: { unconfirmed: [], member: BOB } })).toBe(0);
+    // The service names it BOB, the roster ME: it is.
+    expect(await run({ ...makeStatus(BOB), trust: { unconfirmed: [], member: ME } })).toBe(1);
+  });
+
   it('does not auto-close decisions created by another member or on local daemon source', async () => {
     let attempts = 0;
     const fake = makeFakeRoomSource({ isLocal: false });

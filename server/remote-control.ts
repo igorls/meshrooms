@@ -5,6 +5,8 @@
  * directly.
  *
  * It all lives in the person folder (personHome), each file 0600:
+ * - remote-control.json: the switch, off until the person turns it on in the desktop app (readRemoteSwitch). While it is
+ *   off nothing here runs and nothing is enrolled, whatever the other files say.
  * - controllers.json: the browser and phone keys the person enrolled on this machine. One is kept only when its device
  *   id is the sha256 of its signing key and its encryption key is bound to that key for every room ('*').
  * - remote-policy.json: off until the person turns it on here; which harnesses; which controllers skip the first-use
@@ -20,7 +22,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { replaceFile } from './browser-agent';
@@ -31,12 +33,13 @@ import {
 import { LOG_LIMIT, locksDir, rotateLog } from './agent-daemon';
 import { HARNESS_IDS, HARNESS_LABELS, agySessionFolder, claudeSessionFolder, machineScanDeps, plainText, type HarnessId, type ScanDeps, type SessionListing } from './detectors/harnesses';
 import { harnessPreferences, type CodexDelivery } from './harness-apps';
+import { readMachines } from './control-machines';
 import { running } from './locks';
 import { personHome } from './person';
 import { deviceId, unbase64 } from '../src/browser/protocol';
 import { importEncPublicKey, verifyEncBinding } from '../src/browser/relay-crypto';
 
-export const CONTROLLERS_FILE = 'controllers.json', POLICY_FILE = 'remote-policy.json', CONTROL_LOG = 'control.log';
+export const CONTROLLERS_FILE = 'controllers.json', POLICY_FILE = 'remote-policy.json', CONTROL_LOG = 'control.log', SWITCH_FILE = 'remote-control.json';
 /** Harnesses a remote prompt can reach: those with sessions. A custom command (exec) has none. */
 export const REMOTE_HARNESSES = ['claude', 'codex', 'hermes', 'agy'] as const;
 export type RemoteHarness = typeof REMOTE_HARNESSES[number];
@@ -194,7 +197,7 @@ export function changePolicy(home: string, change: { allow?: unknown; trust?: un
   return savePolicy(home, { ...policy, trusted: policy.trusted.filter(d => controllers.some(c => c.device === d)) });
 }
 /**
- * What the app's Remote control window shows: the policy (null, with why, when its file can't be read), each controller
+ * What the app's Remote control window shows: the switch (readRemoteSwitch), the policy (null, with why, when its file can't be read), each controller
  * with whether it may send prompts and whether it is online, and the control socket's connections. A controller is
  * online only through a connection that is ready; `machineKnown` is false when the daemon's control socket couldn't say.
  */
@@ -205,6 +208,7 @@ export function remoteOverview(home: string, machine?: { status(): unknown }) {
   try { status = machine?.status() as typeof status; } catch { status = undefined; }
   const peers = new Map((status?.connections ?? []).filter(c => c.state === 'ready').flatMap(c => c.peers.map(p => [p.device, p] as const)));
   return {
+    remoteControl: readRemoteSwitch(home),
     policy, ...(policyProblem ? { policyProblem } : {}),
     browsers: readControllers(home).map(c => {
       const peer = peers.get(c.device);
@@ -245,6 +249,72 @@ export function savePolicy(home: string, input: unknown) {
     policy.enabled ? 'Remote control of this harness was turned off on this machine.' : 'Remote control was turned off on this machine.');
   return policy;
 }
+
+// ---------------------------------------------------------------------------
+// The switch: remote control on this computer at all
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether remote control is on on this computer: off until the person turns it on in the desktop app's Remote control
+ * window (`person remote-switch`, the app's proof, then POST /api/local/app/remote/switch with the app's control token).
+ * While it is off nothing reaches this computer's agents and nothing is enrolled: no control socket, no enrolment, no
+ * request, no turn, whatever the policy says. The policy (which harnesses, which browsers may prompt) applies only on top.
+ *
+ * `by` says how it came to be: `install` (a computer with nothing enrolled, the first time it was read: off), `upgrade`
+ * (the first time it was read, this computer already had a browser it let in or a machine it controls: on, since the
+ * person opted in by enrolling it), `app` (the person set it), `unreadable` (the file is there and can't be read: off
+ * until the person sets it again).
+ */
+export type RemoteSwitch = { enabled: boolean; by: 'install' | 'upgrade' | 'app' | 'unreadable'; changedAt: number; problem?: string };
+function storedSwitch(value: unknown): RemoteSwitch | undefined {
+  const s = value as Partial<RemoteSwitch> & { version?: unknown } | null;
+  if (!s || typeof s !== 'object' || s.version !== 1 || typeof s.enabled !== 'boolean' || !['install', 'upgrade', 'app'].includes(s.by as string)
+    || typeof s.changedAt !== 'number' || !Number.isSafeInteger(s.changedAt)) return undefined;
+  return { enabled: s.enabled, by: s.by as RemoteSwitch['by'], changedAt: s.changedAt };
+}
+function writeSwitch(home: string, value: RemoteSwitch) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  replaceFile(join(home, SWITCH_FILE), JSON.stringify({ version: 1, enabled: value.enabled, by: value.by, changedAt: value.changedAt }, null, 2));
+}
+/**
+ * The switch as it is. With no file yet (a new install, or the first start after the update that added it), it is
+ * decided once and written: on when the person folder already has a controller that reads back well formed
+ * (controllers.json, readControllers) or a machine this computer controls (machines.json, readMachines), off otherwise.
+ * Later enrolments can't happen while it is off, so nothing else ever turns it on but the app. A person folder that
+ * isn't there yet is off and left uncreated. A file that can't be read is off.
+ */
+export function readRemoteSwitch(home = personHome(), now = Date.now()): RemoteSwitch {
+  let text: string;
+  try { text = readFileSync(join(home, SWITCH_FILE), 'utf8'); } catch (error) {
+    if ((error as { code?: string }).code !== 'ENOENT') return { enabled: false, by: 'unreadable', changedAt: 0, problem: "This computer's remote control switch can't be read. Turn remote control on or off again in the Meshrooms app." };
+    if (!existsSync(home)) return { enabled: false, by: 'install', changedAt: now };
+    const enrolled = readControllers(home).length > 0 || readMachines(home).length > 0;
+    const decided: RemoteSwitch = { enabled: enrolled, by: enrolled ? 'upgrade' : 'install', changedAt: now };
+    try { writeSwitch(home, decided); } catch { /* Decided the same way at the next read. */ }
+    return decided;
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+  return storedSwitch(parsed) ?? { enabled: false, by: 'unreadable', changedAt: 0, problem: "This computer's remote control switch can't be read. Turn remote control on or off again in the Meshrooms app." };
+}
+export const remoteEnabled = (home = personHome()) => readRemoteSwitch(home).enabled;
+/**
+ * The person turned remote control on or off in the app. Off is the whole kill switch: every remote turn running or
+ * waiting here stops, and first-use answers are forgotten. The control socket (control-socket.ts) closes its connections
+ * and drops the enrolments it waits on when it next reads the switch, which the route makes it do at once.
+ */
+export function setRemoteSwitch(home: string, enabled: unknown, now = Date.now()): RemoteSwitch {
+  if (typeof enabled !== 'boolean') throw httpError(400, 'Set enabled to true or false.');
+  const value: RemoteSwitch = { enabled, by: 'app', changedAt: now };
+  writeSwitch(home, value);
+  if (!enabled) {
+    for (const key of [...allowedOnce]) if (key.startsWith(`${home}\0`)) allowedOnce.delete(key);
+    stopTurns(turn => turn.home === home, 'Remote control was turned off on this computer.');
+  }
+  return value;
+}
+/** What every refusal while it is off says: where to turn it on. */
+export const REMOTE_OFF = 'Remote control is off on this computer. Turn it on in the Meshrooms desktop app there, in its Remote control window.';
 
 // ---------------------------------------------------------------------------
 // Audit log
@@ -356,8 +426,9 @@ export async function runRemoteTurn(input: TurnInput, deps: RemoteDeps): Promise
   const refuse = (code: TurnCode, message: string): TurnResult => answer({ state: 'failed', turnId, code, message });
 
   // Everything up to registering the turn is synchronous, so two prompts arriving together can't both pass the busy check.
+  if (!remoteEnabled(deps.home)) return refuse('disabled', REMOTE_OFF);
   const policy = readPolicy(deps.home);
-  if (!policy.enabled) return refuse('disabled', 'Remote control is off on this machine. Turn it on in the Meshrooms app there.');
+  if (!policy.enabled) return refuse('disabled', 'Remote prompts reach no harness on this machine. Tick one in the Meshrooms app there.');
   if (!ids.controller || !ids.harness || !ids.sessionId || !ids.requestId || typeof text !== 'string')
     return refuse('invalid', 'Send requestId (a uuid), controller (a device id), harness, sessionId and text.');
   const enrolled = readControllers(deps.home).find(c => c.device === ids.controller);
@@ -379,6 +450,7 @@ export async function runRemoteTurn(input: TurnInput, deps: RemoteDeps): Promise
   // Read again after every wait (the person's answer, a room wake): the person may have changed either file meanwhile,
   // and a change made outside the app's routes stops nothing by itself.
   const stillAllowed = () => {
+    if (!remoteEnabled(deps.home)) throw new TurnError('disabled', 'Remote control was turned off on this computer.');
     const current = readPolicy(deps.home);
     if (!current.enabled) throw new TurnError('disabled', 'Remote control was turned off on this machine.');
     if (!current.harnesses.includes(turn.harness)) throw new TurnError('not-allowed', `Remote prompts to ${label} are no longer allowed on this machine.`);
@@ -661,12 +733,18 @@ export type RemoteRouteContext = {
   deps?: RemoteDeps;
   /** Sets the request's idle timeout in seconds, 0 for none (Bun's server.timeout). */
   keepOpen?(seconds: number): void;
-  /** The daemon's control socket (control-socket.ts): enrolment and its state. Without it those routes answer 503. */
-  machine?: { enrol(input: Record<string, unknown>): Promise<unknown>; status(): unknown };
+  /**
+   * The daemon's control socket (control-socket.ts): enrolment and its state. Without it those routes answer 503.
+   * `refresh` makes it read the switch again at once (closing everything when it went off).
+   */
+  machine?: { enrol(input: Record<string, unknown>): Promise<unknown>; status(): unknown; refresh?(): Promise<void> };
 };
 const ROUTES = '/api/local/app/remote/';
 /**
  * The remote-control routes, for the app only (the control token; the page's session token is refused):
+ *   GET    /api/local/app/remote/switch                    remote control on this computer at all (readRemoteSwitch)
+ *   POST   /api/local/app/remote/switch {enabled}          the app's switch: on, or off (the kill switch: turns stop,
+ *                                                         connections close, waiting enrolments end)
  *   GET    /api/local/app/remote/policy                    the policy (off by default)
  *   PUT    /api/local/app/remote/policy {enabled, harnesses, trusted}   saved; turns it no longer allows stop
  *   GET    /api/local/app/remote/controllers               {controllers}
@@ -676,15 +754,26 @@ const ROUTES = '/api/local/app/remote/';
  *   POST   /api/local/app/remote/cancel {turnId} or {requestId}   {cancelled}
  *   POST   /api/local/app/remote/enrol {origin, name, device, sign, enc, encVersion, encSig, secret, words, trusted?, harnesses?}
  *          the link's fields and the words the person typed: {controller, machine} (control-socket.ts enrol)
- *   GET    /api/local/app/remote/status                    the control socket: {device, connections, enrolling}
+ *   GET    /api/local/app/remote/status                    the control socket: {enabled, device, connections, enrolling}
  *   GET    /api/local/app/remote/overview                  the Remote control window's view (remoteOverview)
  *   POST   /api/local/app/remote/change {allow} or {trust: {device, trusted}}   one change, made atomically (changePolicy)
- * Undefined when the path is none of them.
+ * While the switch is off, `enrol` is refused (409) and `turn` answers `disabled`; what only reads, removes, cancels or
+ * narrows still works. Undefined when the path is none of them.
  */
 export async function remoteRoute(path: string, method: string, ctx: RemoteRouteContext): Promise<{ status: number; value: unknown } | undefined> {
   if (!path.startsWith(ROUTES)) return undefined;
   if (!ctx.control) throw httpError(403, 'This is for the Meshrooms app only.');
   const rest = path.slice(ROUTES.length), only = (wanted: string) => { if (method !== wanted) throw httpError(405, `Use ${wanted}.`); };
+  if (rest === 'switch') {
+    if (method === 'GET') return { status: 200, value: readRemoteSwitch(ctx.home) };
+    if (method !== 'POST') throw httpError(405, 'Use GET or POST.');
+    const input = await ctx.body();
+    if (Object.keys(input).some(key => key !== 'enabled')) throw httpError(400, 'Send {enabled}, and nothing else.');
+    const value = setRemoteSwitch(ctx.home, input.enabled);
+    // Off: the socket closes its connections and drops its waiting enrolments now, not at its next poll.
+    try { await ctx.machine?.refresh?.(); } catch { /* It reads the switch again at its next poll. */ }
+    return { status: 200, value };
+  }
   if (rest === 'policy') {
     if (method === 'GET') return { status: 200, value: readPolicy(ctx.home) };
     if (method === 'PUT') return { status: 200, value: savePolicy(ctx.home, await ctx.body()) };
@@ -707,6 +796,7 @@ export async function remoteRoute(path: string, method: string, ctx: RemoteRoute
   if (rest === 'enrol') {
     only('POST');
     if (!ctx.machine) throw httpError(503, 'Remote control is not available in this version of Meshrooms.');
+    if (!remoteEnabled(ctx.home)) throw httpError(409, REMOTE_OFF);
     return { status: 200, value: await ctx.machine.enrol(await ctx.body()) };
   }
   if (rest === 'overview') { only('GET'); return { status: 200, value: remoteOverview(ctx.home, ctx.machine) }; }

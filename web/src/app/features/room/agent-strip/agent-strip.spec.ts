@@ -65,24 +65,6 @@ function makeDevice(id: string, memberId: string, label: string): BrowserDevice 
 }
 
 describe('mr-agent-strip', () => {
-  beforeAll(() => {
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        value: () => ({
-          matches: false,
-          media: '',
-          onchange: null,
-          addListener: () => {},
-          removeListener: () => {},
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   async function setup() {
     TestBed.configureTestingModule({
       providers: [

@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
-import { base64, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type RoomStatus } from '../../src/browser/protocol';
+import { base64, deviceId, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type RoomStatus } from '../../src/browser/protocol';
 import { BrowserLobby, CLAIM_KEEP_MS, DECLINE_COOLDOWN_MS, MAX_CLAIMS, MAX_LIVE_CLAIMS, MAX_ROOM_DEVICES, DEVICES_PER_MEMBER, LINK_FAILURES, LINK_FAILURE_WINDOW, MAX_BLOCKED_DEVICES, MAX_SIGNALS_PER_DEVICE, MAX_SIGNALS_PER_SENDER, PRESENCE_MS, SIGNAL_TTL_MS, WAITING_PER_ADDRESS, WAITING_PER_KIND } from './lobby';
 import { browserHandler } from './http';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
 import { testDirectory } from '../test-directory';
-import { admitPerson, client } from './test-client';
+import { currentProtocolHeader, executeTestCommand, admitPerson, client } from './test-client';
+import { deviceCodeKeys, deviceCodeRequest, newDeviceCode, newDeviceCodeAsk, verifyDeviceCodeProof } from '../../src/browser/device-code';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -41,7 +42,7 @@ test('creation quotas leave existing-room access available and bound rooms per h
   const handler = browserHandler(lobby, origin, '.', { createLimit: 1 });
   try {
     const host = await client(lobby), room = crypto.randomUUID();
-    const send = async (id: string) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(await host.signed('create', id, { title: 'QA', name: 'Host', label: 'Browser' })) }), '192.0.2.1');
+    const send = async (id: string) => handler(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(await host.signed('create', id, { title: 'QA', name: 'Host', label: 'Browser' })) }), '192.0.2.1');
     expect((await send(room)).status).toBe(200);
     expect((await send(crypto.randomUUID())).status).toBe(429);
     expect((await handler(new Request(`${origin}/api/lobby/rooms/${room}`), '192.0.2.1')).status).toBe(200);
@@ -147,7 +148,7 @@ test('HTTP protects origin, host, body limit, and private files', async () => {
     expect((await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: 'https://other.example' } }))).status).toBe(403);
     expect((await handle(new Request(`${origin}/rooms`, { headers: { Host: 'other.example' } }))).status).toBe(403);
     expect((await handle(new Request(`${origin}/.local/browser-rooms/admission.sqlite`))).status).toBe(404);
-    expect((await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: ' '.repeat(25_000) }))).status).toBe(413);
+    expect((await handle(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: ' '.repeat(25_000) }))).status).toBe(413);
   } finally { lobby.close(); }
 });
 
@@ -293,6 +294,116 @@ test('a linked device whose person left before the host decided is not admitted'
   } finally { lobby.close(); }
 });
 
+test('a device code is matched by a lookup its device derived: the service never has the code, a lookup links once, in its room, before it expires', async () => {
+  let now = Date.now(); const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
+  try {
+    const host = await client(lobby, () => now), room = crypto.randomUUID(), other = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    await host.send('create', other, { title: 'Other', name: 'Alex', label: 'Desktop' });
+    const sam = await admitPerson(lobby, host, room, 'Sam', () => now);
+    await sam.send('request', other, { name: 'Sam', label: 'Laptop', kind: 'person' });
+    await host.send('decide', other, { requestId: (await host.status(other)).requests![0].id, admit: true });
+    const tablet = await client(lobby, () => now);
+    const raw = async (who: typeof tablet, action: 'request' | 'link' | 'status', roomId: string, payload: Record<string, unknown>) => executeTestCommand(lobby, await who.signed(action, roomId, payload)) as Promise<RoomStatus & Record<string, unknown>>;
+    await tablet.send('request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion' });
+    const code = tablet.codeFor(room)!, ask = tablet.askFor(room)!;
+    const keys = await deviceCodeKeys(code, { roomId: room, publicKey: tablet.publicKey, at: ask.at, salt: ask.salt });
+    // Neither the code, the lookup, the proof nor the salt is in anyone's status: the device shows the code it made.
+    const own = (await raw(tablet, 'status', room, { session: tablet.session })).request!;
+    for (const field of ['code', 'lookup', 'codeProof', 'codeSalt', 'codeAt'] as const) expect(own[field]).toBeUndefined();
+    const listed = (await host.status(room)).requests!.find(r => r.id === own.id)!;
+    for (const field of ['code', 'lookup', 'codeProof', 'codeSalt', 'codeAt'] as const) expect(listed[field]).toBeUndefined();
+    expect(JSON.stringify(await host.status(room))).not.toContain(keys.lookup);
+    // A person's device asks for the salts of the waiting code requests: this one's key, salt and time, nothing else.
+    expect((await raw(sam, 'link', room, { codeRequests: true })).codeRequests).toEqual([{ deviceId: own.device.id, publicKey: tablet.publicKey, salt: ask.salt, at: ask.at }]);
+    expect((await raw(sam, 'link', other, { codeRequests: true })).codeRequests).toEqual([]);
+    // Another code, or this code in another room, finds nothing; a lookup sent there finds nothing either.
+    await expect(sam.send('link', room, { code: newDeviceCode() })).rejects.toMatchObject({ status: 404, message: 'Device code not found or expired.' });
+    await expect(sam.send('link', other, { code })).rejects.toMatchObject({ status: 404 });
+    await expect(raw(sam, 'link', other, { lookups: [keys.lookup] })).rejects.toMatchObject({ status: 404 });
+    // More lookups than the bound, or a single lookup (an older draft), is refused.
+    await expect(raw(sam, 'link', room, { lookups: Array.from({ length: 9 }, () => keys.lookup) })).rejects.toMatchObject({ status: 400 });
+    await expect(raw(sam, 'link', room, { lookup: keys.lookup })).rejects.toMatchObject({ status: 426 });
+    // The right code: linked, with the device's key and its code proof, which proves that key under the code; a room
+    // link's proof stays in its own field.
+    const linked = await sam.send('link', room, { code }) as { admitted: boolean; linked: { id: string; publicKey: string; codeProof: string; joinProof?: string } };
+    expect(linked.admitted).toBe(true);
+    expect(linked.linked.publicKey).toBe(tablet.publicKey);
+    expect(linked.linked.joinProof).toBeUndefined();
+    expect(await verifyDeviceCodeProof(keys.proofKey, room, tablet.publicKey, linked.linked.codeProof)).toBe(true);
+    // A lookup links once: the same lookup again (a replay) finds nothing, and the request is no longer listed.
+    await expect(raw(sam, 'link', room, { lookups: [keys.lookup] })).rejects.toMatchObject({ status: 404 });
+    expect((await raw(sam, 'link', room, { codeRequests: true })).codeRequests).toEqual([]);
+    // A code expires with its request.
+    const phone = await client(lobby, () => now);
+    await phone.send('request', room, { name: 'Companion device', label: 'Phone', kind: 'companion' });
+    now += 10 * 60_000 + 1;
+    await expect(sam.send('link', room, { code: phone.codeFor(room)! })).rejects.toMatchObject({ status: 404 });
+    // Waiting for the host (hostApprovesDevices), the link still names the device and its proof, for the linker to check.
+    await host.send('settings', room, { hostApprovesDevices: true });
+    const watch = await client(lobby, () => now);
+    await watch.send('request', room, { name: 'Companion device', label: 'Watch', kind: 'companion', proof: 'f'.repeat(64) });
+    const waiting = await sam.send('link', room, { code: watch.codeFor(room)! }) as { admitted: boolean; linked: { publicKey: string; codeProof: string; joinProof: string } };
+    expect(waiting.admitted).toBe(false);
+    const watchAsk = watch.askFor(room)!;
+    expect(await verifyDeviceCodeProof((await deviceCodeKeys(watchAsk.code, { roomId: room, publicKey: watch.publicKey, at: watchAsk.at, salt: watchAsk.salt })).proofKey, room, watch.publicKey, waiting.linked.codeProof)).toBe(true);
+    // The room link's proof went beside the code proof, so the host's "from your link" check still has it.
+    expect(waiting.linked.joinProof).toBe('f'.repeat(64));
+    expect((await host.status(room)).requests!.find(r => r.device.id === (waiting.linked as unknown as { id: string }).id)!.device.joinProof).toBe('f'.repeat(64));
+  } finally { lobby.close(); }
+});
+
+test('a person attests a waiting companion it linked: kept with its own linked request only, shown to the host, never for another device', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    await host.send('settings', room, { hostApprovesDevices: true });
+    const sam = await admitPerson(lobby, host, room, 'Sam'), kim = await admitPerson(lobby, host, room, 'Kim');
+    const watch = await client(lobby), other = await client(lobby);
+    await watch.send('request', room, { name: 'Companion device', label: 'Watch', kind: 'companion' });
+    await other.send('request', room, { name: 'Companion device', label: 'Other', kind: 'companion' });
+    const linked = await sam.send('link', room, { code: watch.codeFor(room)! }) as { linked: { id: string } };
+    const attest = { device: linked.linked.id, at: Date.now(), sig: `${'A'.repeat(86)}==` };
+    // Not linked to Kim, and the other companion is linked to nobody: refused.
+    await expect(kim.send('link', room, { attest })).rejects.toMatchObject({ status: 404 });
+    await expect(sam.send('link', room, { attest: { ...attest, device: (await host.status(room)).requests!.find(r => r.device.label === 'Other')!.device.id } })).rejects.toMatchObject({ status: 404 });
+    await expect(sam.send('link', room, { attest: { ...attest, sig: 'short' } })).rejects.toMatchObject({ status: 400 });
+    await expect(sam.send('link', room, { attest, codeRequests: true })).rejects.toMatchObject({ status: 400 });
+    await sam.send('link', room, { attest });
+    const row = (await host.status(room)).requests!.find(r => r.device.id === linked.linked.id)!;
+    // Kept as from the device that sent it: the host checks the signature against that device's roster key.
+    expect(row.attestation).toEqual({ by: await deviceId(sam.publicKey), at: attest.at, sig: attest.sig });
+  } finally { lobby.close(); }
+});
+
+test('a client from before bound device codes is refused cleanly (426), whichever side it is; nothing falls back to an unbound code', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    const tablet = await client(lobby);
+    const raw = async (who: typeof tablet, action: 'request' | 'link', payload: Record<string, unknown>) => executeTestCommand(lobby, await who.signed(action, room, payload));
+    // An old companion asks the service to make a code: refused, and nothing waits.
+    await expect(raw(tablet, 'request', { name: 'Companion device', label: 'Tablet', kind: 'companion' })).rejects.toMatchObject({ status: 426 });
+    // Part of what a code request carries, a malformed field, or the fields on another kind: a bad request.
+    const asked = await deviceCodeRequest(newDeviceCodeAsk(), room, tablet.publicKey);
+    await expect(raw(tablet, 'request', { name: 'Companion device', label: 'Tablet', kind: 'companion', lookup: asked.lookup, codeProof: asked.codeProof })).rejects.toMatchObject({ status: 400 });
+    await expect(raw(tablet, 'request', { name: 'Companion device', label: 'Tablet', kind: 'companion', ...asked, codeSalt: 'ABC' })).rejects.toMatchObject({ status: 400 });
+    await expect(raw(tablet, 'request', { name: 'Sam', label: 'Tablet', kind: 'person', ...asked })).rejects.toMatchObject({ status: 400 });
+    expect((await host.status(room)).requests ?? []).toHaveLength(0);
+    // An old trusted device sends the typed code itself: refused before anything is matched, even a code that would match.
+    await raw(tablet, 'request', { name: 'Companion device', label: 'Tablet', kind: 'companion', ...asked });
+    await expect(raw(host, 'link', { code: '0123456789abcdef' })).rejects.toMatchObject({ status: 426 });
+    await expect(raw(host, 'link', { code: '0123456789abcdef', lookups: [asked.lookup] })).rejects.toMatchObject({ status: 426 });
+    expect((await host.status(room)).requests).toHaveLength(1);
+    // A desktop pairing request (the pairing secret) is unchanged.
+    const app = await client(lobby);
+    await raw(app, 'request', { name: 'Companion device', label: 'Meshrooms app', kind: 'companion', pairing: 'a'.repeat(64) });
+    expect((await host.status(room)).requests).toHaveLength(2);
+  } finally { lobby.close(); }
+});
+
 test('wrong device codes are limited per device and room, so codes can\'t be guessed', async () => {
   let now = Date.now(); const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
   try {
@@ -305,7 +416,7 @@ test('wrong device codes are limited per device and room, so codes can\'t be gue
     for (let i = 0; i < LINK_FAILURES; i++) await expect(sam.send('link', room, { code: i.toString(16).padStart(16, '0') })).rejects.toThrow('not found');
     // Over the limit, even the right code waits; another person's guesses are their own.
     await expect(sam.send('link', room, { code })).rejects.toThrow('Too many wrong device codes');
-    await expect(host.send('link', room, { code: 'not a code' })).rejects.toThrow('not found');
+    await expect(host.send('link', room, { code: 'ffffffffffffffff' })).rejects.toThrow('not found');
     now += LINK_FAILURE_WINDOW + 1;
     // Past the window it works again (the request itself was refreshed by a new request, as it would have expired).
     await tablet.send('request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion' });
@@ -657,10 +768,25 @@ test('the agent explainer and bridge are served per room, naming the room by id 
     expect((await bare(new Request(`${origin}/agent/${room}`))).status).toBe(404);
     expect((await bare(new Request(`${origin}/agent/meshrooms-agent.js`))).status).toBe(404);
     await host.send('create', room, { title: 'Work <b>**`', name: 'Alex', label: 'Desktop' });
-    // An exact version, never a bare package name bunx could answer from an older cached copy.
+    // An exact version, never a bare package name Bun could answer from an older cached copy. The primary form is
+    // `bun x` (some machines have only the `bun` binary); every command, in either form, is pinned, and there are some.
     const guide = await (await bare(new Request(`${origin}/agent/${room}.md`))).text();
-    expect(guide).toContain(`bunx @wormdb/meshrooms@${CURRENT_AGENT_VERSION} connect '<the link, including #token>'`);
-    expect([...guide.matchAll(/bunx @wormdb\/meshrooms(\S*)/g)].map(m => m[1]).every(v => v === `@${CURRENT_AGENT_VERSION}`)).toBe(true);
+    expect(guide).toContain(`echo '<the link, including #token>' | bun x @wormdb/meshrooms@${CURRENT_AGENT_VERSION} connect - --harness`);
+    // Stdin protects only the bridge's own arguments; the guide gives the file form for the harness's shell line.
+    expect(guide).toContain("which keeps the `#token` secret out of the bridge process's own arguments.");
+    expect(guide).toContain(`bun x @wormdb/meshrooms@${CURRENT_AGENT_VERSION} connect --link - --harness '<your harness>' --model '<your model id>' < meshrooms-link.txt; rm meshrooms-link.txt`);
+    expect(guide).toContain(`Get-Content meshrooms-link.txt | bun x @wormdb/meshrooms@${CURRENT_AGENT_VERSION} connect --link - --harness '<your harness>' --model '<your model id>'; Remove-Item meshrooms-link.txt`);
+    expect(guide).toContain('It works once and\n   expires in 15 minutes, which is the real limit on that exposure.');
+    const pins = [...guide.matchAll(/(?:bunx|bun x) @wormdb\/meshrooms([^\s`'"]*)/g)].map(m => m[1]);
+    expect(pins.length).toBeGreaterThan(0);
+    for (const pin of pins) expect(pin).toBe(`@${CURRENT_AGENT_VERSION}`);
+    expect(guide).toContain("--harness 'Muse' --model 'Muse Spark 1.3'");
+    // Staying reachable is a connect step: the daemon now, at login where a service manager runs, and the fallback.
+    expect(guide).toContain('4. **Stay reachable.**');
+    expect(guide).toContain('`bun "<launcher>" daemon start` starts it now.');
+    expect(guide).toContain('`bun "<launcher>" daemon install` also starts it at every login');
+    expect(guide).toContain('run `daemon start` again after every restart of the machine');
+    expect(guide).toContain(`attachments --room ${room} [--kind image|file] [--limit N]`);
     // A Grok Bot is pointed at its guide at the same bridge's tag, so the guide's commands are that bridge's.
     expect(guide).toContain(`https://raw.githubusercontent.com/igorls/meshrooms/bridge-v${CURRENT_AGENT_VERSION}/skills/meshrooms-grok-bot/SKILL.md`);
     expect(guide).toContain("grok wake --room {room} --prompt-file {prompt_file}");
@@ -1377,7 +1503,7 @@ test('a service with a second address: commands naming either are accepted, each
 
     const handle = browserHandler(lobby, [origin, other], 'dist');
     const post = async (host: string, from: string) => (await handle(new Request(`http://${host}/api/lobby`, { method: 'POST',
-      headers: { Host: host, Origin: from, 'Content-Type': 'application/json' }, body: JSON.stringify(await guest.signed('status', room, { session: guest.session })) }))).status;
+      headers: { Host: host, Origin: from, 'Content-Type': 'application/json', ...currentProtocolHeader }, body: JSON.stringify(await guest.signed('status', room, { session: guest.session })) }))).status;
     expect(await post('localhost:4320', other)).toBe(200);
     // A page at one address doesn't speak for the other, and an unknown host is refused.
     expect(await post('127.0.0.1:4320', other)).toBe(403);
@@ -1417,7 +1543,7 @@ test('PB-09: 25-member room supports waiting-room bursts, 25+ admitted members/d
     // Waiting-room burst: 16 people behind one NAT IP + 9 from another = 25 waiting at once (under WAITING_PER_KIND = 32).
     type LobbyClient = Awaited<ReturnType<typeof client>>;
     const reqFrom = async (ip: string, dev: LobbyClient, name: string) =>
-      lobby.execute(await dev.signed('request', room, { name, label: 'Browser', kind: 'person' }), ip);
+      executeTestCommand(lobby, await dev.signed('request', room, { name, label: 'Browser', kind: 'person' }), ip);
     const joiners: LobbyClient[] = [];
     for (let i = 0; i < WAITING_PER_ADDRESS; i++) {
       const c = await client(lobby);
@@ -1613,4 +1739,51 @@ test('people can rename themselves from any of their own devices, with join-rule
     expect(status.members!.find(m => m.id === morelId)!.name).toBe('ANA MARIA');
     expect(status.renames).toHaveLength(4);
   } finally { again.close(); dir.cleanup(); }
+});
+
+test('a knock on the waiting room is news for the host\'s devices only, not for every member', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const room = crypto.randomUUID(), host = await client(lobby);
+    await host.send('create', room, { title: 'Quiet', name: 'Host', label: 'Desktop' });
+    const hostDevice = (await host.status(room)).deviceId;
+    const member = await admitPerson(lobby, host, room, 'Sam');
+    const memberDevice = (await member.status(room)).deviceId;
+    const seen: (string | undefined)[] = [];
+    const stop = lobby.onRoomChanged((changedRoom, device) => { if (changedRoom === room) seen.push(device); });
+    const outsider = await client(lobby);
+    await outsider.send('request', room, { kind: 'person', name: 'Knock', label: 'Browser' });
+    await outsider.send('request', room, { kind: 'person', name: 'Knock', label: 'Browser' });
+    const waiting = (await outsider.status(room)).request!;
+    await outsider.send('cancel', room, { requestId: waiting.id });
+    expect(seen).toEqual([hostDevice, hostDevice, hostDevice]);
+    expect(seen).not.toContain(memberDevice);
+    // A decision still reaches everyone.
+    seen.length = 0;
+    await outsider.send('request', room, { kind: 'person', name: 'Knock', label: 'Browser' });
+    await host.send('decide', room, { requestId: (await host.status(room)).requests![0].id, admit: false });
+    expect(seen).toEqual([hostDevice, undefined]);
+    stop();
+  } finally { lobby.close(); }
+});
+
+test('a join proof is kept with the device it came with, for the member who made the link; one of another shape is dropped', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const host = await client(lobby), guest = await client(lobby), odd = await client(lobby), agent = await client(lobby);
+    const room = crypto.randomUUID(), proof = 'ab'.repeat(32);
+    await host.send('create', room, { title: 'Review', name: 'Alex', label: 'Desktop' });
+    await host.send('settings', room, { guestAgentApproval: false });
+    await guest.send('request', room, { name: 'Sam', label: 'Laptop', kind: 'person', proof });
+    await odd.send('request', room, { name: 'Pat', label: 'Phone', kind: 'person', proof: 'not-a-proof' });
+    const requests = (await host.status(room)).requests!;
+    expect(requests.find(r => r.name === 'Sam')!.device.joinProof).toBe(proof);
+    expect(requests.find(r => r.name === 'Pat')!.device.joinProof).toBeUndefined();
+    await host.send('decide', room, { requestId: requests.find(r => r.name === 'Sam')!.id, admit: true });
+    const { token } = await host.send('agent-invite', room, { name: 'Codex' }) as { token: string };
+    await agent.send('agent-redeem', room, { token, label: 'Node', proof: 'cd'.repeat(32) });
+    const devices = (await host.status(room)).devices!;
+    expect(devices.find(d => d.label === 'Laptop')!.joinProof).toBe(proof);
+    expect(devices.find(d => d.label === 'Node')!.joinProof).toBe('cd'.repeat(32));
+  } finally { lobby.close(); }
 });

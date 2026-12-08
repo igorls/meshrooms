@@ -1,10 +1,22 @@
 // The join window (desktop/src-tauri/src/join.rs). It shows a meshrooms://join link as the claim it is (the room's
 // public title and its address), asks before joining, and follows the request until the host lets this computer in.
 // When this computer can't join from the link (not paired, or paired with someone at another address), it says why and
-// offers the room in the browser. Everything from the app is shown as text, never as markup.
+// offers the room in the browser. Join waits ARMING_MS after it shows, and again after the window comes back into focus,
+// so a click or key meant for another window can't press it. Everything from the app is shown as text, never as markup.
 const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 const $ = id => document.getElementById(id);
-let stage = '', shown, joining = false;
+let stage = '', shown, joining = false, shownStep = '';
+/** How long Join waits (links.rs ARMING, the Approvals window's SETTLE_MS). */
+const ARMING_MS = 1500;
+let armedAt = 0, armTimer;
+/** Join waits `ms` from now (never less than it already waits), then the window shows it ready. */
+function arm(ms) {
+  armedAt = Math.max(armedAt, Date.now() + ms);
+  clearTimeout(armTimer);
+  armTimer = setTimeout(() => { $('join').disabled = joining || !armed(); }, armedAt - Date.now() + 10);
+  $('join').disabled = true;
+}
+const armed = () => Date.now() >= armedAt;
 
 function text(title, lead, note) {
   $('title').textContent = title;
@@ -16,8 +28,12 @@ function text(title, lead, note) {
 function render(view) {
   stage = view.stage;
   shown = view.id;
-  // Disabled only while a Join is on its way: a refused one, or a new link in this window, can be joined again.
-  $('join').disabled = joining;
+  // A link newly shown, or its room's name once read: Join waits again.
+  const step = `${view.id}:${view.stage}:${view.titled === true}`;
+  if (step !== shownStep) { shownStep = step; arm(ARMING_MS); }
+  // Disabled while a Join is on its way (a refused one, or a new link in this window, can be joined again), and while
+  // it waits.
+  $('join').disabled = joining || !armed();
   const room = view.known ? `“${view.title}”` : 'a room (its name couldn’t be read)';
   $('ask').hidden = !(view.stage === 'confirm' && view.titled === true);
   $('after').hidden = ['checking', 'confirm', 'sending'].includes(view.stage);
@@ -51,7 +67,7 @@ async function refresh() {
 const cancel = () => invoke('join_cancel').catch(() => window.close());
 
 $('join').addEventListener('click', async () => {
-  if (joining || shown === undefined) return;
+  if (joining || shown === undefined || !armed()) return;
   joining = true;
   $('join').disabled = true;
   try { await invoke('join_confirm', { id: shown }); } catch (error) { $('problem').textContent = String(error); }
@@ -61,5 +77,7 @@ $('join').addEventListener('click', async () => {
 $('cancel').addEventListener('click', cancel);
 $('browse').addEventListener('click', () => invoke('join_browse').catch(error => { $('problem').textContent = String(error); }));
 $('close').addEventListener('click', cancel);
+// Back in focus: Join waits again, so the click that brought the window forward can't press it.
+window.addEventListener('focus', () => { arm(ARMING_MS); refresh(); });
 refresh();
 setInterval(refresh, 700);

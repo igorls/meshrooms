@@ -9,7 +9,7 @@ import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIR
 import { RELAY_SEND_MAX_BODY_BYTES, RELAY_STATE_MAX_BODY_BYTES, type RelayService } from './relay';
 import type { ControlService } from './control';
 import type { AccountService } from './account';
-import type { ServiceSocketData } from './sockets';
+import type { ServiceSocketData, SocketBudget } from './sockets';
 
 const explainer = fileURLToPath(new URL('./agent-join.md', import.meta.url));
 const escape = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -51,7 +51,7 @@ export function wideKey(key: string): string | undefined {
  * staying under the site-wide Nginx ceiling (behind the proxy, 3,600/min * 5 = 18,000/min = 300 r/s vs 400 r/s).
  */
 const WIDE_API = 5, WIDE_CREATE = 4;
-const ACTIONS = new Set(['creation-status', 'create', 'request', 'cancel', 'status', 'decide', 'link', 'pair-offer', 'pair-redeem', 'pair-cancel', 'remove', 'signal', 'agent-invite', 'agent-redeem', 'settings', 'profile', 'rename', 'repositories', 'claim', 'role-opt-in', 'role-lease', 'transfer-host', 'roster-publish', 'audit-list', 'close']);
+const ACTIONS = new Set(['creation-status', 'create', 'request', 'cancel', 'status', 'decide', 'link', 'pair-offer', 'pair-redeem', 'pair-cancel', 'remove', 'signal', 'agent-invite', 'agent-redeem', 'settings', 'profile', 'rename', 'repositories', 'claim', 'role-opt-in', 'role-lease', 'transfer-host', 'roster-publish', 'roster-delegate', 'roster-chain', 'audit-list', 'close']);
 /** Route shape for logs: room and member ids are replaced, so a log line never names a room. */
 const route = (path: string) => path.replace(/[a-f0-9-]{36}/g, ':id').slice(0, 120);
 
@@ -100,6 +100,9 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^(?:You|The person who made this link) already ha(?:ve|s) \d+ agents/, 'agent-limit'],
   [/^This device is already in the room\./, 'already-in-room'],
   [/^This agent link was already used or has expired\./, 'agent-invite-expired'],
+  [/^The agent this (?:link|request) replaces is no longer in the room\./, 'replaced-agent-departed'],
+  [/^Only the person who connected this agent can replace it\./, 'operator-required'],
+  [/^(?:Choose the agent to replace|Cancel a replacement link by the agent it replaces)\./, 'invalid-replace-target'],
   [/^Only the host can /, 'host-required'],
   [/^Choose admit or decline\./, 'invalid-decision'],
   [/^Choose whether to block this device\./, 'invalid-decision'],
@@ -178,6 +181,8 @@ export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: numb
   assetFallbackDir?: string;
   /** Remote control's endpoint (`/api/control/v1`, control.ts); without it the path answers 404. */
   control?: ControlService;
+  /** The ceiling on open WebSockets (sockets.ts): an upgrade past it is refused before it takes a descriptor. */
+  sockets?: SocketBudget;
   /** Signing in with the BentoKit Account (`/api/account`, account.ts); without it the paths answer 404. */
   account?: AccountService;
   /** Paid plans (billing.ts): health says whether they are on, and enforced. */
@@ -260,6 +265,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
   const jsonError = (error: string, status: number, code: string, extra: Record<string, unknown> = {}) => json({ error, code, ...extra }, status);
   /** An address over its request quota: told when to come back, so bridges and pages wait instead of retrying at once. */
   const busy = () => Response.json({ error: 'Too many requests. Try again shortly.', code: 'rate-limited' }, { status: 429, headers: { ...headers, 'Retry-After': '5' } });
+  /** Too many sockets from this address (429) or on the whole service (503): the client retries later, or over HTTPS. */
+  const socketsBusy = (status: 429 | 503) => Response.json({ error: 'Too many connections. Try again shortly.', code: 'too-many-sockets' }, { status, headers: { ...headers, 'Retry-After': '5' } });
   const failure = (error: unknown, status: number, request: string, path: string) =>
     log({ event: 'error', request, status, route: route(path), message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : undefined });
   /** Streams and parses a JSON request body under a strict byte ceiling, independent of Content-Length. */
@@ -284,9 +291,14 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     if (request.headers.get('origin') !== origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') return jsonError('Use the room application to submit requests.', 403, 'forbidden-request');
     const minProtocolVersion = lobby.minProtocolVersion ?? MIN_PROTOCOL_VERSION;
     const declaredProtocol = request.headers.get(PROTOCOL_HEADER);
-    if (declaredProtocol !== null) {
-      const trimmed = declaredProtocol.trim();
+    // Every current client declares its version. A command that declares none is from before the header, and counts as
+    // version 1: accepted while the minimum is 1, refused like any older version once it is raised. A courtesy to honest
+    // older clients only: what keeps an old or modified client out of a room is the roster and its capability checks.
+    let declared: number | undefined;
+    if (declaredProtocol !== null || minProtocolVersion > 1) {
+      const trimmed = declaredProtocol?.trim() ?? '';
       const version = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+      if (Number.isSafeInteger(version)) declared = version;
       if (!Number.isSafeInteger(version) || version < minProtocolVersion) {
         return json({
           error: 'This page or bridge is outdated. Reload the page or update the agent bridge to continue.',
@@ -313,7 +325,7 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
       // Refused at once when nothing is left, before the signature is checked; the slot itself is taken in `admit`.
       if (creating && createsSpent(addressKey(address))) { status = 429; return jsonError('Room creation limit reached. Try again in an hour.', 429, 'create-rate-limit'); }
       const admit = creating ? () => { if (!(held = reserveCreate(addressKey(address)))) throw new LobbyError(429, 'Room creation limit reached. Try again in an hour.', 'create-rate-limit'); } : undefined;
-      const response = json(await lobby.execute(input as Parameters<BrowserLobby['execute']>[0], addressKey(address), admit));
+      const response = json(await lobby.execute(input as Parameters<BrowserLobby['execute']>[0], addressKey(address), admit, declared));
       status = 200;
       return response;
     } catch (error) {
@@ -373,7 +385,11 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (fetchSite !== null && fetchSite !== 'same-origin') {
           return jsonError('Unexpected origin.', 403, 'unexpected-origin');
         }
-        const upgraded = upgrade(request, options.relay.createSocketData(addressKey(address), origin));
+        // Sockets are bounded per address (and IPv6 /48) and service-wide before the upgrade takes a descriptor.
+        const key = addressKey(address), wide = wideKey(key);
+        if (options.sockets?.full) return socketsBusy(503);
+        if (!options.relay.acceptsSocket(key, wide)) return socketsBusy(429);
+        const upgraded = upgrade(request, options.relay.createSocketData(key, origin, wide));
         if (!upgraded) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }
@@ -386,6 +402,7 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (fetchSite !== null && fetchSite !== 'same-origin') {
           return jsonError('Unexpected origin.', 403, 'unexpected-origin');
         }
+        if (options.sockets?.full) return socketsBusy(503);
         if (!upgrade(request, options.control.createSocketData(addressKey(address), origin))) return jsonError('WebSocket upgrade failed.', 400, 'upgrade-failed');
         return undefined as unknown as Response;
       }

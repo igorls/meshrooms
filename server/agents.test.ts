@@ -1,3 +1,4 @@
+import { AgentEnrollmentRelayRequired } from './agent-install';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -7,15 +8,18 @@ import { agentCli, answered, customPreview, appIdentityFolder, releaseIdentities
 import { authorizeBinding, disableBinding, readBinding, runningDaemon } from './agent-daemon';
 import { WATCH_TIMING, harnessInvocation, knownAgentHomes, recordAgentHome, splitTemplate, type WatchConfig } from './agent-watch';
 import { AGENTS_FILE, APPROVALS_FILE, BIND_NEW_LIMIT, IDENTITY_MARKER, MAX_APPROVALS, MAX_IDENTITIES, MAX_REQUESTS_PER_HARNESS, agentReview, identityHome, pathFree, rateLimit, readApprovals, readIdentities, type AgentDeps } from './agents';
-import { BrowserAgent } from './browser-agent';
+import { BrowserAgent, PERSON_STATUS_FILE, readLocalAgents } from './browser-agent';
+import { base64, deviceId, encode } from '../src/browser/protocol';
+import { signRoster } from '../src/browser/relay-crypto';
 import { BrowserLobby } from './browser/lobby';
+import { RelayService } from './browser/relay';
 import { browserHandler } from './browser/http';
 import { client } from './browser/test-client';
 import { processRuns } from './browser/fake-runner';
 import type { HarnessScan, SessionListing } from './detectors/harnesses';
 import { localControlToken, readLocalApi, startLocalApi } from './local-api';
 import type { AgentServices } from './local-agents';
-import { initPerson, joinRoom, personAgent, queueMessage, roomState } from './person';
+import { createRoom, initPerson, joinRoom, personAgent, queueMessage, roomState } from './person';
 import { testDirectory } from './test-directory';
 import { saveHarnessPreference } from './harness-apps';
 
@@ -43,8 +47,9 @@ function coordinator() {
   let handle: ReturnType<typeof browserHandler> | undefined;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request, s) => handle!(request, s.requestIP(request)?.address ?? 'unknown') });
   const origin = `http://127.0.0.1:${server.port}`, lobby = new BrowserLobby(':memory:', { origin, agentsPerOperator: 4 });
-  handle = browserHandler(lobby, origin, '.');
-  cleanups.push(() => { server.stop(true); lobby.close(); });
+  const relay = new RelayService({ lobby, dbPath: ':memory:', log: () => {} });
+  handle = browserHandler(lobby, origin, '.', { relay });
+  cleanups.push(() => { server.stop(true); relay.close(); lobby.close(); });
   return { origin, lobby };
 }
 const until = async <T>(look: () => T | undefined | false | Promise<T | undefined | false>, ms = 20_000) => {
@@ -67,7 +72,26 @@ async function admittedPerson() {
   await host.send('decide', roomId, { requestId: (await host.status(roomId)).requests![0].id, admit: true });
   const person = personAgent(roomId, home), status = await person.command('status', { session: crypto.randomUUID() });
   writeFileSync(join(person.dir, 'members.json'), JSON.stringify({ memberId: status.memberId, ownerId: status.ownerId, title: status.title, members: status.members, devices: [] }));
-  return { dir: dir.path, home, daemon, roomId, host, person, personMember: status.memberId as string, ...service };
+  // The roster the person device verified, as its runner keeps it: an agent is added only under the host it names, and
+  // operated by the member it lists the person device under.
+  const hostKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']) as CryptoKeyPair;
+  const hostId = await deviceId(base64(await crypto.subtle.exportKey('raw', hostKey.publicKey)));
+  const self = await person.ensureIdentity();
+  person.recordVerifiedRoster(await signRoster({ v: 1, room: roomId, version: 1, prev: '', at: Date.now(), host: hostId, removed: [],
+    devices: [{ id: self.id, sign: self.publicKey, ...await person.encBinding(), memberId: status.memberId, role: 'human' }] },
+    async value => base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, hostKey.privateKey, encode(value)))), hostId);
+  return { dir: dir.path, home, daemon, roomId, host, person, hostId, personMember: status.memberId as string, ...service };
+}
+
+/**
+ * A person who made the room in the app: its device hosts the room, and its runner (once the daemon starts it) signs
+ * the room's rosters, so an agent it adds is pinned to it.
+ */
+async function hostingPerson() {
+  const dir = testDirectory('agents'); cleanups.push(dir.cleanup);
+  const service = coordinator(), home = join(dir.path, 'person'), daemon = join(dir.path, 'daemon');
+  const { roomId } = await createRoom({ origin: service.origin, title: 'Design review', name: 'Alex' }, noRunner, home);
+  return { dir: dir.path, home, daemon, roomId, person: personAgent(roomId, home), ...service };
 }
 
 /** The host admits the agents waiting (a guest's agent waits for the host: the room's own rule). */
@@ -141,9 +165,46 @@ test('desktop Codex bindings preserve the chosen delivery mode through approval 
   const approvals = (await api.call('control', 'GET', '/api/local/approvals')).body.approvals as { id: string; codexDelivery?: string; digest: string }[];
   expect(approvals.map(a => a.codexDelivery).sort()).toEqual(['desktop', 'headless']);
   expect((await api.call('control', 'POST', `/api/local/approvals/${approval.id}/approve`, { digest: approval.digest, deliveryReview: 'desktop-v1' })).status).toBe(200);
-  expect(api.calls.bind.at(-1)?.values).toMatchObject({ '--harness': 'codex', '--session': thread, '--codex-delivery': 'desktop' });
-  expect(readIdentities(room.home).find(a => a.id === id)?.bound?.[room.roomId]?.codexDelivery).toBe('desktop');
+  // Approving it in the app, after the app showed it, is the person's choice of unsandboxed delivery for this binding.
+  expect(api.calls.bind.at(-1)?.values).toMatchObject({ '--harness': 'codex', '--session': thread, '--codex-delivery': 'desktop', '--unsandboxed-desktop': 'true' });
+  expect(readIdentities(room.home).find(a => a.id === id)?.bound?.[room.roomId]).toMatchObject({ codexDelivery: 'desktop', unsandboxedDesktop: true });
   expect(member.harness).toBe('codex');
+  // The headless approval binds with no such choice.
+  const headless = (await api.call('control', 'GET', '/api/local/approvals')).body.approvals[0] as { id: string; digest: string; codexDelivery?: string };
+  expect(headless.codexDelivery).toBe('headless');
+  expect((await api.call('control', 'POST', `/api/local/approvals/${headless.id}/approve`, { digest: headless.digest })).status).toBe(200);
+  expect(api.calls.bind.at(-1)?.values).toMatchObject({ '--codex-delivery': 'headless' });
+  expect(api.calls.bind.at(-1)?.values['--unsandboxed-desktop']).toBeUndefined();
+});
+
+test('Resume binds desktop delivery again only when the person approved it for that binding; an older desktop record resumes headless', async () => {
+  const room = await admittedPerson(), api = await reviewed(room);
+  saveHarnessPreference(room.home, 'codex', { enabled: true, codexDelivery: 'desktop' });
+  const thread = crypto.randomUUID();
+  api.services.scanner.scan = async () => [{ harness: 'codex', label: 'Codex', detected: true, sessionsAvailable: true }];
+  api.services.scanner.sessions = async () => ({ harness: 'codex', sessionsAvailable: true, truncated: false, sessions: [{ id: thread, title: 'Chat', folder: 'project', lastActiveAt: null }] });
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Desktop Codex', harness: 'codex' })).body.agent.id as string;
+  await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id });
+  await admitAgents(room);
+  const member = await rosterOf(room, id);
+  const asked = await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents/${member}/bind`, { session: thread });
+  const { decideApproval, approvalsView } = await import('./agents');
+  const shown = approvalsView(room.home).find(a => a.id === asked.body.approvalId)!;
+  await decideApproval(shown.id, true, api.deps, room.home, shown.digest, undefined, 'desktop-v1');
+  const pauseAndResume = async () => {
+    expect((await api.call('control', 'POST', `/api/local/app/rooms/${room.roomId}/agents/${member}/pause`)).status).toBe(200);
+    expect((await api.call('control', 'POST', `/api/local/app/rooms/${room.roomId}/agents/${member}/resume`)).status).toBe(200);
+    return api.calls.bind.at(-1)?.values;
+  };
+  expect(await pauseAndResume()).toMatchObject({ '--codex-delivery': 'desktop', '--unsandboxed-desktop': 'true' });
+  // A desktop record from before the choice was asked for (no unsandboxedDesktop) resumes headless.
+  const file = join(room.home, AGENTS_FILE), saved = JSON.parse(readFileSync(file, 'utf8'));
+  for (const identity of saved.agents ?? saved) if (identity.id === id) delete identity.bound[room.roomId].unsandboxedDesktop;
+  writeFileSync(file, JSON.stringify(saved));
+  expect(readIdentities(room.home).find(a => a.id === id)?.bound?.[room.roomId]).toMatchObject({ codexDelivery: 'desktop' });
+  const resumed = await pauseAndResume();
+  expect(resumed).toMatchObject({ '--codex-delivery': 'headless' });
+  expect(resumed?.['--unsandboxed-desktop']).toBeUndefined();
 });
 
 test('resumeIdentity reads codexDelivery from agents.json BoundRecord rather than unverified watch.json', async () => {
@@ -254,6 +315,13 @@ test('the page creates an identity and puts it into a room: a member the person 
 
   expect(await api.call('page', 'POST', `/api/local/rooms/${crypto.randomUUID()}/agents`, { identity: id })).toMatchObject({ status: 404 });
   expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: crypto.randomUUID() })).toMatchObject({ status: 404 });
+  // A person device that holds no verified roster yet adds no agent, and makes no link: the agent would have no host to
+  // check the room's roster against.
+  const files = ['roster-history.json', 'roster-anchor.json'].map(name => [join(room.person.dir, name), readFileSync(join(room.person.dir, name))] as const);
+  for (const [path] of files) rmSync(path);
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject({ status: 409, body: { code: 'admission-roster-upgrading', error: expect.stringContaining("can't add an agent until it has checked it") } });
+  expect(api.calls.connect).toHaveLength(0);
+  for (const [path, data] of files) writeFileSync(path, data);
   const put = await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id });
   // A guest's agent waits for the host, as the room's rules say; the host admits it.
   expect(put).toMatchObject({ status: 201, body: { identityId: id, roomId: room.roomId, state: 'waiting' } });
@@ -263,7 +331,7 @@ test('the page creates an identity and puts it into a room: a member the person 
   expect(api.calls.connect).toHaveLength(1);
   await admitAgents(room);
   await rosterOf(room, id);
-  expect(api.calls.connect).toEqual([expect.objectContaining({ agentHome: identityHome(room.home, id), roomId: room.roomId, harness: 'Claude Code', model: 'sonnet', label: 'Meshrooms app', token: 'given' })]);
+  expect(api.calls.connect).toEqual([expect.objectContaining({ agentHome: identityHome(room.home, id), roomId: room.roomId, harness: 'Claude Code', model: 'sonnet', label: 'Meshrooms app', token: 'given', hostPin: room.hostId })]);
   const member = (await room.host.status(room.roomId)).members!.find(m => m.name === 'Wren')!;
   expect(member).toMatchObject({ role: 'agent', operatorId: room.personMember });
   // In the room already: not added again.
@@ -589,6 +657,11 @@ test('what reaches the page never names a local path; a failed binding keeps a r
 test('no link is made for a put that can\'t go through, a failed connect cools the room down, and new sessions are rate limited', async () => {
   const room = await admittedPerson(), api = await served(room);
   const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Wren', harness: 'claude' })).body.agent.id as string;
+  api.deps.preflight = async () => { throw new AgentEnrollmentRelayRequired(); };
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject({
+    status: 409, body: { code: 'agent-enrollment-relay-required', error: expect.stringContaining('MESHROOMS_RELAY_ENABLED') },
+  });
+  expect(api.calls.connect).toHaveLength(0);
   // The bridge check fails five times: no link is minted (the room service caps unused links at four), then it goes through.
   api.deps.preflight = async () => { throw new Error('This room service needs a newer bridge.'); };
   for (let i = 0; i < 5; i++) expect((await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).status).toBe(502);
@@ -618,6 +691,59 @@ test('no link is made for a put that can\'t go through, a failed connect cools t
   limit.take('b', 'x');
   now = 1_001; limit.take('a', 'x');
 }, 90_000);
+
+test("while the person device holds only a roster from before capabilities, no agent is added, whoever hosts the room: the same answer as holding no roster", async () => {
+  const room = await admittedPerson(), api = await served(room);
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Wren', harness: 'claude' })).body.agent.id as string;
+  writeFileSync(join(room.person.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: room.personMember }));
+  const verified = readFileSync(join(room.person.dir, 'roster-history.json'));
+  // The roster a released host signed (no capability statements), kept as the person device's newest, and fresh: a stale
+  // one is a hold, with its own answer.
+  const legacy = (hostMember: string) => [{ signature: 's'.repeat(88), body: { v: 1, room: room.roomId, version: 4, prev: '', at: Date.now(), host: 'h'.repeat(64), removed: [],
+    devices: [{ id: 'h'.repeat(64), sign: 'host-key', enc: 'e', encVersion: 1, encSig: 'x', memberId: hostMember, role: 'human' }] } }];
+  const refused = { status: 409, body: { code: 'admission-roster-upgrading', error: expect.stringContaining("can't add an agent until it has checked it") } };
+  // Its member hosts the room, or another member does: no link is made against the old roster's host either way.
+  for (const hostMember of [room.personMember, crypto.randomUUID()]) {
+    writeFileSync(join(room.person.dir, 'roster-history.json'), JSON.stringify(legacy(hostMember)));
+    expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject(refused);
+    // With the tick that shares the room's documents and canvas, the same.
+    expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id, shareWorkspace: true })).toMatchObject(refused);
+  }
+  // Holding no roster at all says the same.
+  writeFileSync(join(room.person.dir, 'roster-history.json'), '[]');
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject(refused);
+  expect(api.calls.connect).toHaveLength(0);
+  expect(readLocalAgents(room.person.dir)).toEqual([]);
+  // Kept rosters that cannot be read are a hold with their own answer, never read as holding none.
+  for (const corrupt of ['{not json', '{"a":1}']) {
+    writeFileSync(join(room.person.dir, 'roster-history.json'), corrupt);
+    expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject({ status: 409, body: { code: 'roster-history-unreadable' } });
+  }
+  expect(api.calls.connect).toHaveLength(0);
+  // Once the newest roster it holds is from this release, the agent goes in, recorded for the person device to certify.
+  writeFileSync(join(room.person.dir, 'roster-history.json'), verified);
+  expect((await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).status).toBe(201);
+  expect(api.calls.connect).toHaveLength(1);
+  expect(readLocalAgents(room.person.dir)).toHaveLength(1);
+}, 60_000);
+
+// Round 10 M2, inverted: the agent the app adds is operated by the member the person device's roster lists it under.
+test("an agent the app adds is operated by the member the roster this device keeps lists it under, never the one the room service names; a roster without this device adds none", async () => {
+  const room = await admittedPerson(), api = await served(room);
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Wren', harness: 'claude' })).body.agent.id as string;
+  // The room service names another member as this device's (its runner writes what the service says).
+  writeFileSync(join(room.person.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: crypto.randomUUID() }));
+  const history = join(room.person.dir, 'roster-history.json'), verified = readFileSync(history);
+  // A roster, fresh and from this release, that does not list this device as a person: no link is made.
+  const kept = JSON.parse(verified.toString())[0];
+  const without = { ...kept, body: { ...kept.body, devices: [{ ...kept.body.devices[0], id: 'e'.repeat(64) }] } };
+  writeFileSync(history, JSON.stringify([without]));
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).toMatchObject({ status: 409, body: { code: 'room-not-admitted', error: expect.stringContaining('does not list it as a person') } });
+  expect(api.calls.connect).toHaveLength(0);
+  writeFileSync(history, verified);
+  expect((await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id })).status).toBe(201);
+  expect(readLocalAgents(room.person.dir)).toEqual([expect.objectContaining({ member: { role: 'agent', operatorId: room.personMember } })]);
+}, 60_000);
 
 test('an approved existing-session bind uses the folder the app showed, and only while the session still says so', async () => {
   const room = await admittedPerson(), api = await served(room, { approvals: true });
@@ -926,7 +1052,7 @@ test('review: resuming an approved existing session binds the folder that was ap
  * (its runner started by the daemon), binds it to a new exec session, and a mention wakes it once.
  */
 test('the real daemon: an identity put into a room, its runner started, bound to a new exec session, woken once by a mention', async () => {
-  const room = await admittedPerson(), registry = join(room.dir, 'agent-homes.json'), counter = join(room.dir, 'woke.txt'), fake = join(room.dir, 'fake-harness.js');
+  const room = await hostingPerson(), registry = join(room.dir, 'agent-homes.json'), counter = join(room.dir, 'woke.txt'), fake = join(room.dir, 'fake-harness.js');
   await Bun.write(registry, '[]');
   const cli = join(import.meta.dir, 'agent-cli.ts');
   // A harness that does what a wake prompt asks: listen, reply to what addressed it, and count its runs.
@@ -966,9 +1092,13 @@ for (const id of heard.addressed || []) run(['send', '--room', room, '--request-
   const made = await (await fetch(`${base}/api/local/app/agents`, { method: 'POST', headers: { ...control, 'Content-Type': 'application/json' }, body: JSON.stringify(make) })).json() as { agent: { id: string } };
   wren = { id: made.agent.id };
   roomDir = join(identityHome(room.home, wren.id), 'browser-agents', room.roomId);
-  expect(await page('POST', `/api/local/rooms/${room.roomId}/agents`, { identity: wren.id })).toMatchObject({ status: 201, body: { state: 'waiting', runner: 'daemon' } });
-  await admitAgents(room);
-  expect((await room.host.status(room.roomId)).members!.find(m => m.name === 'Wren')).toMatchObject({ role: 'agent', operatorId: room.personMember });
+  // The person device's runner signs the room's first roster; until then no agent is added.
+  await until(() => room.person.rosterHistory().length > 0, 60_000);
+  expect(await page('POST', `/api/local/rooms/${room.roomId}/agents`, { identity: wren.id })).toMatchObject({ status: 201, body: { runner: 'daemon' } });
+  const personStatus = await room.person.command('status', { session: crypto.randomUUID() });
+  expect((personStatus.members as { name: string }[]).find(m => m.name === 'Wren')).toMatchObject({ role: 'agent', operatorId: personStatus.memberId });
+  // The agent holds the room under the host the person device verified.
+  expect(JSON.parse(readFileSync(join(roomDir, 'room.json'), 'utf8')).hostPin).toBe((await room.person.ensureIdentity()).id);
   // The daemon starts its runner, and supervises it.
   await until(() => { const pid = pidIn(join(roomDir, 'runner.pid')); return pid && processRuns(pid); }, 60_000);
   await until(() => runningDaemon(processRuns, room.daemon)?.rooms.find(r => r.roomId === room.roomId && r.home === identityHome(room.home, wren.id))?.runner.pid, 60_000);

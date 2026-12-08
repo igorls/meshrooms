@@ -251,7 +251,7 @@
   max-inline-size: 40%;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-away__bar {
     align-items: flex-start;
   }

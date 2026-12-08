@@ -157,10 +157,10 @@ export class TooltipCoordinator {
     this.current = tooltip;
   }
 
-  closed(tooltip: Tooltip): void {
+  closed(tooltip: Tooltip, keepWarm = true): void {
     if (this.current !== tooltip) return;
     this.current = null;
-    this.closedAt = Date.now();
+    this.closedAt = keepWarm ? Date.now() : Number.NEGATIVE_INFINITY;
   }
 }
 
@@ -176,14 +176,6 @@ export class TooltipCoordinator {
 @Directive({
   selector: '[mrTooltip]',
   exportAs: 'mrTooltip',
-  host: {
-    '(pointerenter)': 'onPointerEnter($event)',
-    '(pointerleave)': 'onPointerLeave()',
-    '(pointerdown)': 'onPress()',
-    '(click)': 'onPress()',
-    '(focusin)': 'onFocusIn($event)',
-    '(focusout)': 'onFocusOut()',
-  },
 })
 export class Tooltip {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -227,10 +219,18 @@ export class Tooltip {
   private readonly onScroll = (event: Event): void => {
     // Only when the trigger itself moved: a transcript scrolling elsewhere leaves the tooltip alone.
     const target = event.target;
-    if (target instanceof Node && target.contains(this.host)) this.close(true);
+    if (target instanceof Node && target.contains(this.host)) this.close(true, false);
   };
 
   constructor() {
+    const hostAbort = new AbortController();
+    const opts = { signal: hostAbort.signal, passive: true } as const;
+    this.host.addEventListener('pointerenter', e => { this.onPointerEnter(e); }, opts);
+    this.host.addEventListener('pointerleave', () => { this.onPointerLeave(); }, opts);
+    this.host.addEventListener('pointerdown', () => { this.onPress(); }, opts);
+    this.host.addEventListener('click', () => { this.onPress(); }, opts);
+    this.host.addEventListener('focusin', e => { this.onFocusIn(e); }, opts);
+    this.host.addEventListener('focusout', () => { this.onFocusOut(); }, opts);
     effect(() => {
       const text = this.message();
       const keys = this.keys() ?? '';
@@ -258,10 +258,11 @@ export class Tooltip {
     });
 
     inject(DestroyRef).onDestroy(() => {
+      hostAbort.abort();
       this.run++;
       this.cancelOpen();
       this.unlisten();
-      this.coordinator.closed(this);
+      this.coordinator.closed(this, false);
       const overlayRef = this.overlayRef;
       this.overlayRef = null;
       this.bubble = null;
@@ -329,10 +330,10 @@ export class Tooltip {
   }
 
   /** Close; `instant` skips the fade (scrolling, or another tooltip taking over). */
-  close(instant = false): void {
+  close(instant = false, keepWarm = true): void {
     this.cancelOpen();
     this.unlisten();
-    this.coordinator.closed(this);
+    this.coordinator.closed(this, keepWarm);
     const bubble = this.bubble;
     if (!bubble) return;
 
@@ -407,6 +408,7 @@ export class Tooltip {
 
   private message(): string {
     // Read as text, the way a `title` attribute would be: a label object that stands in for missing copy still shows.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-conversion -- at run time a copy proxy can stand in for the string
     return String(this.text() ?? '').trim();
   }
 

@@ -41,3 +41,16 @@
   margin-inline: auto;
   padding-block-end: var(--space-2);
 }
+
+@media (pointer: coarse) {
+  .mr-task-line__btn {
+    min-block-size: 0;
+  }
+
+  .mr-task-line__btn::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: 0;
+  }
+}

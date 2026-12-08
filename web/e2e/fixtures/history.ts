@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
+import { PROTOCOL_VERSION } from '@domain/browser/protocol';
 
 export interface SeedMessageInput {
   id: string;
@@ -307,7 +308,7 @@ export async function createScriptedHostRoom(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Meshrooms-Protocol': '1',
+        'X-Meshrooms-Protocol': String(PROTOCOL_VERSION),
         'X-Real-IP': '198.51.100.250',
       },
       body: JSON.stringify({ command: cmd, publicKey, signature: sig }),

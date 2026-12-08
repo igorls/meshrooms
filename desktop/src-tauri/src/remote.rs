@@ -1,12 +1,15 @@
-//! The Remote control window (docs/flows/remote-control.md): the browsers the person let control this computer's agents,
-//! whether each is online and may send prompts, and which harnesses remote prompts may reach here (none: remote control
-//! is off). The person can remove a browser, change whether it may send prompts, or change the harnesses, which turns
-//! remote control on or off. Everything is read and changed through the bridge (`person remote-status`, `remote-allow`,
-//! `remote-trust`, `remote-revoke`), with the app's proof on stdin, and the daemon makes each change: it holds the remote
-//! turns running, and stops the ones a change no longer allows.
+//! The Remote control window (docs/flows/remote-control.md): remote control's switch, off until the person turns it on
+//! here, the browsers the person let control this computer's agents, whether each is online and may send prompts, and
+//! which harnesses remote prompts may reach here (none: no prompt reaches any). The person can turn remote control on or
+//! off, remove a browser, change whether it may send prompts, or change the harnesses. Everything is read and changed
+//! through the bridge (`person remote-status`, `remote-switch`, `remote-allow`, `remote-trust`, `remote-revoke`), with
+//! the app's proof on stdin, and the daemon makes each change: it holds the remote turns running, and stops the ones a
+//! change no longer allows. Turning it off also drops an enrolment waiting in the enrolment window (control.rs).
 //!
-//! Like the other windows it has its own capability (`capabilities/remote.json`) granting only its commands, and each
-//! command checks the window's label. A change names only a browser the window was shown; one change runs at a time.
+//! This window is the only way to turn remote control on: the switch's command (`remote_switch`) is granted to this
+//! window alone (`capabilities/remote.json`), each command checks the window's label, the window is the app's own
+//! bundled page, and no link opens it (links.rs). A change names only a browser the window was shown; one change runs
+//! at a time.
 
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -45,6 +48,9 @@ impl Remote {
         let allowed: Vec<String> = status.and_then(|s| s["policy"]["harnesses"].as_array()).map(|list| list.iter().filter_map(|h| h.as_str())
             .filter(|h| crate::control::HARNESSES.contains(h)).map(String::from).collect()).unwrap_or_default();
         let policy_known = status.is_some_and(|s| s["policy"].is_object());
+        // Remote control at all (the switch), and the policy's harnesses on top of it.
+        let switch_known = status.is_some_and(|s| s["remoteControl"]["enabled"].is_boolean());
+        let on = status.is_some_and(|s| s["remoteControl"]["enabled"] == Value::Bool(true));
         let enabled = status.is_some_and(|s| s["policy"]["enabled"] == Value::Bool(true));
         let scanned = self.harnesses.as_ref().and_then(|h| h.as_array());
         // Every harness the scan found, and every one the policy allows even if the scan didn't say (it failed): the
@@ -67,6 +73,7 @@ impl Remote {
             .map(|row| json!({ "origin": text(row, "origin", 120), "state": text(row, "state", 16) })).collect()).unwrap_or_default();
         json!({
             "loaded": status.is_some(), "stale": self.stale, "policyKnown": policy_known,
+            "switchKnown": switch_known, "on": on, "switchProblem": status.map(|s| text(&s["remoteControl"], "problem", 200)).unwrap_or_default(),
             "policyProblem": status.map(|s| text(s, "policyProblem", 200)).unwrap_or_default(),
             "enabled": enabled, "harnesses": harnesses, "harnessesLoaded": self.harnesses.is_some(), "browsers": browsers,
             "connections": connections, "machineKnown": status.is_some_and(|s| s["machineKnown"] == Value::Bool(true)),
@@ -83,6 +90,8 @@ impl Remote {
 
 /// A change the window asks for.
 pub enum Change {
+    /// Remote control on or off on this computer.
+    Switch(bool),
     Allow(Vec<String>),
     Trust { device: String, trusted: bool },
     Revoke { device: String },
@@ -93,6 +102,7 @@ impl Change {
     fn args(&self, remote: &Remote) -> Result<Vec<String>, String> {
         let shown = |device: &str| if remote.shows(device) { Ok(()) } else { Err("That browser isn't in the list any more. Look at it again.".to_string()) };
         Ok(match self {
+            Change::Switch(on) => vec!["person".into(), "remote-switch".into(), if *on { "--on" } else { "--off" }.into()],
             Change::Allow(allow) => {
                 if allow.iter().any(|h| !crate::control::HARNESSES.contains(&h.as_str())) {
                     return Err("That harness can't be prompted remotely.".into());
@@ -204,6 +214,11 @@ pub fn change(app: &AppHandle, change: Change) -> Result<(), String> {
         remote.change_problem = None;
         args
     };
+    // Off: an enrolment waiting in the enrolment window goes at once, its code and secret with it (the daemon refuses it
+    // anyway from now on).
+    if matches!(change, Change::Switch(false)) {
+        crate::control::switched_off(app);
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -227,6 +242,13 @@ fn ours(window: &WebviewWindow) -> Result<(), String> {
 pub fn remote_view(window: WebviewWindow) -> Result<Value, String> {
     ours(&window)?;
     Ok(state(window.app_handle()).view())
+}
+
+/// The switch: remote control on or off on this computer. Only this window may call it (`capabilities/remote.json`).
+#[tauri::command]
+pub fn remote_switch(window: WebviewWindow, on: bool) -> Result<(), String> {
+    ours(&window)?;
+    change(window.app_handle(), Change::Switch(on))
 }
 
 #[tauri::command]
@@ -265,6 +287,7 @@ mod tests {
     fn remote(enabled: bool) -> Remote {
         Remote {
             status: Some(json!({
+                "remoteControl": { "enabled": true, "by": "app", "changedAt": 1 },
                 "policy": { "enabled": enabled, "harnesses": ["claude", "exec"], "trusted": [LAPTOP] },
                 "browsers": [
                     { "device": LAPTOP, "name": "Laptop\u{202E} browser\nsecond", "origin": "https://rooms.example", "addedAt": 1, "trusted": true, "online": true },
@@ -320,8 +343,29 @@ mod tests {
     }
 
     #[test]
+    fn the_view_shows_the_switch_and_an_unreadable_one_as_unknown() {
+        let view = remote(true).view();
+        assert_eq!(view["switchKnown"], true);
+        assert_eq!(view["on"], true);
+        let mut off = remote(true);
+        off.status.as_mut().unwrap()["remoteControl"] = json!({ "enabled": false, "by": "install", "changedAt": 1 });
+        assert_eq!(off.view()["on"], false);
+        assert_eq!(off.view()["switchKnown"], true);
+        // An older bridge that doesn't say: unknown, never shown as on.
+        let mut older = remote(true);
+        older.status.as_mut().unwrap().as_object_mut().unwrap().remove("remoteControl");
+        assert_eq!(older.view()["switchKnown"], false);
+        assert_eq!(older.view()["on"], false);
+        let mut unreadable = remote(true);
+        unreadable.status.as_mut().unwrap()["remoteControl"] = json!({ "enabled": false, "by": "unreadable", "problem": "This computer's remote control switch can't be read.\nTurn it on again." });
+        assert_eq!(unreadable.view()["switchProblem"], "This computer's remote control switch can't be read. Turn it on again.");
+    }
+
+    #[test]
     fn changes_name_only_what_the_window_showed() {
         let shown = remote(true);
+        assert_eq!(Change::Switch(true).args(&shown).unwrap().join(" "), "person remote-switch --on");
+        assert_eq!(Change::Switch(false).args(&Remote::default()).unwrap().join(" "), "person remote-switch --off");
         assert_eq!(Change::Allow(vec!["codex".into(), "claude".into()]).args(&shown).unwrap().join(" "), "person remote-allow --allow claude,codex");
         assert_eq!(Change::Allow(vec![]).args(&shown).unwrap().join(" "), "person remote-allow --allow none");
         assert!(Change::Allow(vec!["exec".into()]).args(&shown).is_err());
@@ -334,9 +378,52 @@ mod tests {
     }
 
     #[test]
-    fn the_window_may_call_its_five_commands_only() {
+    fn the_window_may_call_its_six_commands_only() {
         let capability: Value = serde_json::from_str(include_str!("../capabilities/remote.json")).unwrap();
         assert_eq!(capability["windows"], json!([WINDOW]));
-        assert_eq!(capability["permissions"], json!(["allow-remote-view", "allow-remote-allow", "allow-remote-trust", "allow-remote-revoke", "allow-remote-close"]));
+        assert_eq!(capability["permissions"], json!(["allow-remote-view", "allow-remote-switch", "allow-remote-allow", "allow-remote-trust", "allow-remote-revoke", "allow-remote-close"]));
+        // The app's own bundled page only: no remote URL may use it.
+        assert!(capability["remote"].is_null());
+    }
+
+    /// Turning remote control on is this window's alone: no other window's capability grants the switch (or any of this
+    /// window's commands), the app holds no capability for remote pages, and only this window's page calls it.
+    #[test]
+    fn only_the_remote_control_window_can_turn_remote_control_on() {
+        let others = [
+            ("home", include_str!("../capabilities/home.json")),
+            ("pair", include_str!("../capabilities/pair.json")),
+            ("join", include_str!("../capabilities/join.json")),
+            ("control", include_str!("../capabilities/control.json")),
+            ("review", include_str!("../capabilities/review.json")),
+            ("approvals", include_str!("../capabilities/approvals.json")),
+            ("notice", include_str!("../capabilities/notice.json")),
+        ];
+        for (name, text) in others {
+            let capability: Value = serde_json::from_str(text).unwrap();
+            assert!(!capability["windows"].as_array().unwrap().iter().any(|w| w == WINDOW), "{name}");
+            assert!(capability["remote"].is_null(), "{name}");
+            assert!(!capability["permissions"].as_array().unwrap().iter().any(|p| p.as_str().is_some_and(|p| p.starts_with("allow-remote-"))), "{name}");
+        }
+        // Every capability file is one of those or this window's: a new one must be added above.
+        let listed: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(listed.len(), others.len() + 1, "{listed:?}");
+        // The command is declared (so it needs a permission) and granted by its own permission only.
+        let build = include_str!("../build.rs");
+        assert!(build.contains("\"remote_switch\""));
+        let permission = include_str!("../permissions/autogenerated/remote_switch.toml");
+        assert!(permission.contains("commands.allow = [\"remote_switch\"]"));
+        // The app opens this window on its own bundled page, and the window's page is the only one that calls the switch.
+        assert!(include_str!("remote.rs").contains("WebviewUrl::App(\"remote.html\".into())"));
+        assert!(include_str!("../../ui/remote.js").contains("invoke('remote_switch'") || include_str!("../../ui/remote.js").contains("'remote_switch'"));
+        for (name, page) in [("main.js", include_str!("../../ui/main.js")), ("control.js", include_str!("../../ui/control.js")), ("pair.js", include_str!("../../ui/pair.js")),
+            ("join.js", include_str!("../../ui/join.js")), ("review.js", include_str!("../../ui/review.js")), ("approvals.js", include_str!("../../ui/approvals.js")), ("notice.js", include_str!("../../ui/notice.js"))] {
+            assert!(!page.contains("remote_switch"), "{name}");
+        }
+        // Letting a browser in never turns it on: the enrolment window only reads the switch, and never sets it.
+        let control = include_str!("control.rs");
+        assert!(control.contains("&[\"person\", \"remote-switch\"]"));
+        assert!(!control.contains("\"--on\"") && !control.contains("\"--off\""));
     }
 }

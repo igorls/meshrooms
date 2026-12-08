@@ -32,6 +32,7 @@
         [avatarUrls]="avatarUrls()"
         [replyAuthorsByMember]="replyAuthorsByMember()"
         (connectAgent)="connectAgent.emit()"
+        (replaceAgent)="replaceAgent.emit($event)"
         (openTask)="openTask.emit($event)"
         (showMessage)="showMessage.emit($event)"
         (openSessions)="openSessions.emit($event)"

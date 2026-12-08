@@ -21,6 +21,7 @@ import { agentCli } from '../agent-cli';
 import {
   BrowserAgent,
   listenRemembering,
+  recordAgentLink,
   roleOptInBrowser,
   roleStatusBrowser,
   runBridge,
@@ -36,6 +37,18 @@ import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
 import { RELAY_STATE_MAX_BODY_BYTES, RelayService, type RelaySocketData } from './relay';
 import { WakeConnector } from './wake-connector';
+import { joinProof, newJoinKey } from '../../src/browser/join-proof';
+
+/**
+ * Redeems an agent link as the app's page makes one (server/local-api.ts): its secret kept by the host's device and the
+ * agent proving its key with it, so the host's roster lists the agent (it lists no device on the service's word alone).
+ */
+async function redeemByLink(host: BrowserAgent, agent: BrowserAgent, token: string, label: string) {
+  const key = newJoinKey();
+  recordAgentLink(host.dir, { key });
+  const self = await agent.ensureIdentity();
+  await agent.command('agent-redeem', { token, label, ...(await agent.encBinding()), proof: await joinProof(key, host.roomId, self.publicKey) });
+}
 
 const tempDirs: string[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -160,9 +173,9 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
 
     await host.command('create', { title: 'Roles E2E', name: 'Alice', label: 'Host Desktop', ...(await host.encBinding()) });
     const invA = await host.command('agent-invite', { name: 'CuratorA' }) as { token: string };
-    await agentA.command('agent-redeem', { token: invA.token, label: 'Agent A Runner', ...(await agentA.encBinding()) });
+    await redeemByLink(host, agentA, invA.token, 'Agent A Runner');
     const invB = await host.command('agent-invite', { name: 'CuratorB' }) as { token: string };
-    await agentB.command('agent-redeem', { token: invB.token, label: 'Agent B Runner', ...(await agentB.encBinding()) });
+    await redeemByLink(host, agentB, invB.token, 'Agent B Runner');
 
     writeFileSync(join(agentA.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId }));
     writeFileSync(join(agentB.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId }));
@@ -180,6 +193,8 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
     // 2. Start Agent A -> acquires Curator lease (epoch 1) automatically.
     const runnerA = startRunner(agentA);
     await waitFor(() => agentA.activeRoles().includes('curator'));
+    // The host lists an agent once its runner has matched the agent's join proof to the link it made (a roster or two later).
+    await waitFor(() => !!agentA.members().verifiedMembers?.some(m => m.id === memberA));
     const statusA1 = roleStatusBrowser(agentA);
     expect(statusA1.activeRoles).toEqual(['curator']);
     expect(statusA1.rolePolicy.curator.mode).toBe('auto');
@@ -308,7 +323,7 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
     await agent.ensureIdentity();
     await host.command('create', { title: 'CLI Roles', name: 'Host', label: 'Desktop', ...(await host.encBinding()) });
     const inv = await host.command('agent-invite', { name: 'Wren' }) as { token: string };
-    await agent.command('agent-redeem', { token: inv.token, label: 'Wren Runner', ...(await agent.encBinding()) });
+    await redeemByLink(host, agent, inv.token, 'Wren Runner');
     writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId }));
 
     const hostRunner = startRunner(host);
@@ -319,6 +334,8 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
 
     const agentRunner = startRunner(agent);
     await waitFor(() => agent.activeRoles().includes('curator'));
+    // The host lists the agent once its runner has matched the agent's join proof to the link it made (a roster or two later).
+    await waitFor(() => !!agent.members().verifiedMembers?.some(m => m.id === wrenId));
 
     const prevHome = process.env.MESHROOMS_AGENT_HOME;
     const prevWakeRoom = process.env.MESHROOMS_WAKE_ROOM;
@@ -469,7 +486,7 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
     await agent.ensureIdentity();
     await host.command('create', { title: 'Renew QA', name: 'Host', label: 'Desktop', ...(await host.encBinding()) });
     const inv = await host.command('agent-invite', { name: 'Renewer' }) as { token: string };
-    await agent.command('agent-redeem', { token: inv.token, label: 'Renewer Runner', ...(await agent.encBinding()) });
+    await redeemByLink(host, agent, inv.token, 'Renewer Runner');
 
     const hostRunner = startRunner(host);
     await waitFor(() => !!host.members().memberId);
@@ -502,7 +519,7 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
     await agent.ensureIdentity();
     await host.command('create', { title: 'Regressions', name: 'Host', label: 'Desk', ...(await host.encBinding()) });
     const inv = await host.command('agent-invite', { name: 'Cur' }) as { token: string };
-    await agent.command('agent-redeem', { token: inv.token, label: 'Cur Runner', ...(await agent.encBinding()) });
+    await redeemByLink(host, agent, inv.token, 'Cur Runner');
     writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({ origin: stack.origin, roomId }));
 
     const hostRunner = startRunner(host);
@@ -514,6 +531,7 @@ describe('Agent Roles & Curator E2E (BrowserLobby + Relay + live runners + CLI +
     // B1 (runner path): topic-assign -> topic-undo -> topic-assign succeeds cleanly on the same message
     const agentRunner = startRunner(agent);
     await waitFor(() => agent.activeRoles().includes('curator'));
+    await waitFor(() => !!agent.members().verifiedMembers?.some(m => m.id === agentMember));
     const msgId = crypto.randomUUID();
     await sendBrowser(host, 'hello @Cur', undefined, msgId, [], { topicTag: 'draft' });
     await waitFor(() => agent.messages().some(m => m.packet.body.id === msgId));

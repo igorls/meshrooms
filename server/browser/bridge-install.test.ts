@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { agentCli, isRunnerCommand } from '../agent-cli';
-import { BRIDGE_VERSION, BridgeTooOld, MANIFEST, assertPrivateDir, binDir, bunTooOld, busyOnWindows, checkBridgeVersion, compareVersions, installBridge, launcherSource, runningBundle } from '../agent-install';
+import { AgentEnrollmentRelayRequired, BRIDGE_VERSION, BridgeTooOld, MANIFEST, assertPrivateDir, binDir, bunTooOld, busyOnWindows, checkBridgeVersion, compareVersions, installBridge, launcherSource, runningBundle } from '../agent-install';
 import { buildAgent } from '../../scripts/build-agent';
 import { deviceId } from '../../src/browser/protocol';
 import { testDirectory } from '../test-directory';
@@ -31,7 +31,7 @@ test('the room service never rejects the bridge this repository ships', () => {
   expect(compareVersions(BRIDGE_VERSION, MIN_AGENT_VERSION)).toBeGreaterThanOrEqual(0);
   // The join guide and health name this version exactly; bumping the package means bumping it (and publishing first).
   expect(CURRENT_AGENT_VERSION).toBe(packageJson.version);
-  // The npm package, not the private repository root, is what `bunx @wormdb/meshrooms` runs.
+  // The npm package, not the private repository root, is what `bun x @wormdb/meshrooms` runs.
   expect(packageJson.name).toBe('@wormdb/meshrooms');
   expect(packageJson.bin).toEqual({ meshrooms: 'bin/meshrooms.js' });
   expect(packageJson.engines.bun).toBe('>=1.4.5');
@@ -45,8 +45,8 @@ test('docs and the site name the bridge by the exact version this repository shi
     const versions = [...text.matchAll(/@wormdb\/meshrooms@(\d[^\s'"`<]*)/g)].map(m => m[1]);
     expect(versions.length, file).toBeGreaterThan(0);
     for (const version of versions) expect(version, file).toBe(packageJson.version);
-    // A bare package name before a command runs whatever bunx cached; the downloaded bundle is the old flow.
-    expect(text, file).not.toMatch(/bunx @wormdb\/meshrooms\s+[a-z]/);
+    // A bare package name before a command runs whatever Bun cached (`bun x` or `bunx`); the downloaded bundle is the old flow.
+    expect(text, file).not.toMatch(/(?:bunx|bun x) @wormdb\/meshrooms\s+[a-z]/);
     expect(text, file).not.toMatch(/meshrooms-agent\.js (connect|listen|send)/);
   }
 });
@@ -237,15 +237,15 @@ test('the version handshake tells an outdated bridge how to update', async () =>
   const answering = (body: unknown, status = 200) => (async () => Response.json(body, { status })) as unknown as typeof fetch;
   const check = (command: string, fetcher: typeof fetch) => checkBridgeVersion('https://rooms.example', command, { version: '0.2.0-beta.1', fetcher, sleep: async () => {} });
   let error: unknown;
-  // The update names the exact version the service wants: bunx can answer @latest (or no version) from an older cache.
+  // The update names the exact version the service wants: `bun x` can answer @latest (or no version) from an older cache.
   try { await check('connect', answering({ ok: true, minAgentVersion: '0.3.0', currentAgentVersion: '0.3.1' })); } catch (e) { error = e; }
   expect(error).toBeInstanceOf(BridgeTooOld);
-  expect((error as Error).message).toContain("bunx @wormdb/meshrooms@0.3.1 connect '<the same link>'");
+  expect((error as Error).message).toContain("echo '<the same link>' | bun x @wormdb/meshrooms@0.3.1 connect -");
   expect((error as Error).message).toContain('The link was not used');
-  await expect(check('listen', answering({ ok: true, minAgentVersion: '0.2.0', currentAgentVersion: '0.2.0' }))).rejects.toThrow('bunx @wormdb/meshrooms@0.2.0 listen');
+  await expect(check('listen', answering({ ok: true, minAgentVersion: '0.2.0', currentAgentVersion: '0.2.0' }))).rejects.toThrow('bun x @wormdb/meshrooms@0.2.0 listen');
   // A service from before it named a current version (or naming one it would itself refuse, or garbage) gets @latest.
   for (const current of [undefined, '0.2.0-beta.9', 'latest'])
-    await expect(check('listen', answering({ ok: true, minAgentVersion: '0.2.0', currentAgentVersion: current }))).rejects.toThrow('bunx @wormdb/meshrooms@latest listen');
+    await expect(check('listen', answering({ ok: true, minAgentVersion: '0.2.0', currentAgentVersion: current }))).rejects.toThrow('bun x @wormdb/meshrooms@latest listen');
   expect(await check('connect', answering({ ok: true, minAgentVersion: '0.2.0-beta.1' }))).toEqual({ minimum: '0.2.0-beta.1' });
   expect(await check('connect', answering({ ok: true, minAgentVersion: '0.2.0-beta.1', currentAgentVersion: '0.2.0-beta.2' }))).toEqual({ minimum: '0.2.0-beta.1', current: '0.2.0-beta.2' });
   // A service from before the handshake answers its health without a minimum; that is not a reason to refuse.
@@ -254,6 +254,16 @@ test('the version handshake tells an outdated bridge how to update', async () =>
   let agent = '';
   await check('run', (async (_url: string, init: RequestInit) => { agent = new Headers(init.headers).get('user-agent') || ''; return Response.json({ ok: true }); }) as unknown as typeof fetch);
   expect(agent).toBe('meshrooms/0.2.0-beta.1');
+});
+
+test('desktop enrollment requires an advertised relay before consuming an invitation', async () => {
+  const health = (relayEnabled?: boolean) => (async () => Response.json({ ok: true, relayEnabled })) as unknown as typeof fetch;
+  const opts = { requireEnrollmentRelay: true, attempts: 1 };
+  for (const flag of [undefined, false]) {
+    await expect(checkBridgeVersion('https://rooms.example', 'connect', { ...opts, fetcher: health(flag) })).rejects.toBeInstanceOf(AgentEnrollmentRelayRequired);
+  }
+  expect(await checkBridgeVersion('https://rooms.example', 'connect', { ...opts, fetcher: health(true) })).toEqual({});
+  expect(await checkBridgeVersion('https://rooms.example', 'connect', { fetcher: health(false) })).toEqual({});
 });
 
 test('connect fails closed when it cannot ask the service, after retrying; other commands carry on', async () => {
@@ -302,14 +312,14 @@ function fakeRoom(minimum: string, current?: string, health = { down: false }) {
     return Response.json({ error: 'Not in this test.' }, { status: 400 });
   } });
 }
-const token = 'x'.repeat(43);
+const token = 'x'.repeat(43), secret = 'K'.repeat(43);
 
 test('a bridge older than the service accepts stops before using the link', async () => {
   const dir = testDirectory('bridge-too-old'), server = fakeRoom('99.0.0', '99.0.1'), room = crypto.randomUUID();
   const before = { home: process.env.MESHROOMS_AGENT_HOME, bin: process.env.MESHROOMS_BIN_DIR };
   process.env.MESHROOMS_AGENT_HOME = join(dir.path, 'agents'); process.env.MESHROOMS_BIN_DIR = join(dir.path, 'bin');
   try {
-    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}`])).rejects.toThrow("bunx @wormdb/meshrooms@99.0.1 connect '<the same link>'");
+    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`])).rejects.toThrow("echo '<the same link>' | bun x @wormdb/meshrooms@99.0.1 connect -");
     expect(existsSync(join(dir.path, 'agents'))).toBe(false);
     expect(existsSync(join(dir.path, 'bin'))).toBe(false);
   } finally {
@@ -334,17 +344,17 @@ test('the built bridge connects without writing into the current folder, and its
   const track = () => { try { const pid = Number(readFileSync(join(dir.path, 'agents', 'browser-agents', room, 'runner.pid'), 'utf8')); if (pid > 1 && !runners.includes(pid)) runners.push(pid); } catch { /* None yet. */ } };
   try {
     const { file } = await buildAgent(cache);
-    const connected = await run(file, ['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}`, '--harness', 'Test', '--model', 'test-model']);
+    const connected = await run(file, ['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`, '--harness', 'Test', '--model', 'test-model']);
     expect(connected.err).toBe('');
     const result = JSON.parse(connected.out);
     runner = result.runnerPid;
     runners.push(runner!);
     expect(result).toMatchObject({ state: 'waiting-for-host', roomId: room, bridge: { version: BRIDGE_VERSION, launcher: join(bin, 'meshrooms.js'), runner: 'started' } });
-    // Next steps run the installed launcher, which never goes through bunx's cache; bunx comes only with an exact version.
+    // Next steps run the installed launcher, which never goes through Bun's package cache; `bun x` comes only with an exact version.
     const next = result.next.join('\n');
     expect(next).toContain(`bun "${join(bin, 'meshrooms.js')}" listen --room ${room}`);
-    expect(next).toContain(`bunx @wormdb/meshrooms@${CURRENT_AGENT_VERSION} <command>`);
-    expect(next).not.toMatch(/bunx @wormdb\/meshrooms(?!@\d)/);
+    expect(next).toContain(`bun x @wormdb/meshrooms@${CURRENT_AGENT_VERSION} <command>`);
+    expect(next).not.toMatch(/(?:bunx|bun x) @wormdb\/meshrooms(?!@\d)/);
     // Nothing lands in the project; the bridge lives in its own folder.
     expect(readdirSync(project)).toEqual([]);
     expect(readdirSync(bin).sort()).toEqual([MANIFEST, `meshrooms-${BRIDGE_VERSION}.js`, 'meshrooms.js']);
@@ -410,7 +420,7 @@ test('the built bridge replaces a stuck or cut-off runner from a command: never 
   const bridge = async (args: string[], extra: Record<string, string> = {}) => { try { return await run(launcher, args, extra); } finally { track(); } };
   try {
     const { file } = await buildAgent(cache);
-    await run(file, ['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}`]);
+    await run(file, ['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`]);
     track();
     expect(JSON.parse((await bridge(['stop', '--room', room])).out)).toEqual({ stopped: true });
     // Stand-ins whose command lines are a runner's (or a watcher's) for this room, writing the proof of life they're told to.

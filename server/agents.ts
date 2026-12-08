@@ -18,13 +18,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { BrowserAgent, RUNNER_ALIVE, replaceFile, roomClosed } from './browser-agent';
+import { BrowserAgent, NotOnRoster, PERSON_STATUS_FILE, ROSTER_HISTORY_UNREADABLE_MESSAGE, RUNNER_ALIVE, admissionsPaused, ownRosterMember, readJsonStrict, readLocalRemovals, recordLocalAgent, relinkState, replaceFile, roomClosed } from './browser-agent';
+import { ROSTER_STALE_MS } from '../src/browser/roster-trust';
 import { WATCH_STATE, WATCH_TIMING, agentHomesFile, knownAgentHomes, readSessionLedger, sessionKey, sessionLedgerFile, wakeDir } from './agent-watch';
 import { locksDir, readBinding, rotateLog } from './agent-daemon';
 import { tryLock } from './locks';
 import { listedAgents, personHome } from './person';
+import { AgentEnrollmentRelayRequired } from './agent-install';
 import { HARNESS_IDS, HARNESS_LABELS, RENDERS_BLANK, plainText, type HarnessId } from './detectors/harnesses';
 import { defaultCodexDelivery, harnessPreferences, type CodexDelivery } from './harness-apps';
+import { CODEX_DESKTOP_FLAG, effectiveDelivery } from './codex-delivery';
 
 /** Files in the person's folder. */
 export const AGENTS_FILE = 'agents.json', APPROVALS_FILE = 'approvals.json', AGENTS_LOG = 'agents.log', AGENTS_LOCK = 'agents.lock';
@@ -92,9 +95,11 @@ const BIND_FAILURES: BindFailure[] = ['bootstrap-failed', 'bind-refused', 'not-f
  * `paused`: when the person paused its wakes from the app's Review window; the binding is kept, to resume as it was.
  * `cwd`: the folder an approved existing session was bound to work in (Claude Code's own), which Resume binds again.
  * `held`: what its watcher held its wakes for when last seen (see Hold), kept so nothing done to the wakes hides it.
+ * `unsandboxedDesktop`: the person approved desktop delivery, which is not sandboxed, for this binding in the app, so
+ * Resume binds it again that way; a desktop record without it (from before that was asked) resumes headless.
  */
 export type BoundRecord = { kind: 'new' | 'existing'; state: 'starting' | 'bound' | 'failed'; session?: string; reason?: BindFailure; error?: string; at: number; paused?: number;
-  cwd?: string; codexDelivery?: CodexDelivery; held?: Hold };
+  cwd?: string; codexDelivery?: CodexDelivery; unsandboxedDesktop?: true; held?: Hold };
 /**
  * An agent identity. `command`: an exec identity's command template ({prompt_file} where the prompt file goes), only ever
  * set at the person's terminal (`agent create --command`), never over the local API or by an agent's request.
@@ -113,7 +118,7 @@ const validBound = (b: unknown): b is BoundRecord => {
     && (r.session === undefined || typeof r.session === 'string') && (r.error === undefined || typeof r.error === 'string')
     && (r.reason === undefined || BIND_FAILURES.includes(r.reason)) && (r.paused === undefined || typeof r.paused === 'number')
     && (r.cwd === undefined || (typeof r.cwd === 'string' && r.cwd.length <= 4_096 && !/[\p{Cc}\p{Cf}]/u.test(r.cwd) && !RENDERS_BLANK.test(r.cwd)))
-    && (r.codexDelivery === undefined || r.codexDelivery === 'desktop' || r.codexDelivery === 'headless')
+    && (r.codexDelivery === undefined || r.codexDelivery === 'desktop' || r.codexDelivery === 'headless') && (r.unsandboxedDesktop === undefined || r.unsandboxedDesktop === true)
     && (r.held === undefined || validHold(r.held));
 };
 /** Whether an entry of agents.json is an identity, checked in full: the file is the user's, and anything may have written it. */
@@ -311,7 +316,7 @@ function identityRooms(home: string, identity: AgentIdentity, now = Date.now()):
     return [{ roomId, title: plainText(title, 120), memberId: memberId ?? null, state, runner: typeof proof?.at === 'number' && now - proof.at < 15_000 ? 'alive' as const : 'down' as const,
       binding: { wakes, ...(record ? { kind: record.kind, state: record.state, ...(record.reason ? { reason: record.reason } : {}),
           ...(record.error ? { error: plainText(pathFree(record.error), 300) ?? undefined } : {}) } : {}),
-        ...(binding ? { session: binding.session ?? null, ...(binding.config.harness === 'codex' ? { delivery: binding.config.codexDelivery ?? 'headless' } : {}) } : record?.session ? { session: record.session } : {}),
+        ...(binding ? { session: binding.session ?? null, ...(binding.config.harness === 'codex' ? { delivery: effectiveDelivery(binding.config) } : {}) } : record?.session ? { session: record.session } : {}),
         ...(binding?.offReason ? { offReason: plainText(pathFree(binding.offReason), 300) ?? undefined } : {}),
         ...(typeof why === 'string' && plainText(pathFree(why), 300) ? { why: plainText(pathFree(why), 300)! } : {}),
         ...(record?.paused !== undefined && wakes === 'off' && !held ? { pausedInApp: true as const } : {}),
@@ -328,7 +333,7 @@ export function listIdentities(home = personHome(), now = Date.now()) {
 
 /** What agents.ts needs from the bridge: agent-cli.ts wires the real connect, bind and bootstrap; tests wire their own. */
 export type AgentDeps = {
-  connect(input: { agentHome: string; origin: string; roomId: string; token: string; harness: string; model?: string; label: string; wait: false }): Promise<{ state: string; runnerPid?: number | null; bridge?: { runner?: string } }>;
+  connect(input: { agentHome: string; origin: string; roomId: string; token: string; hostPin?: string; harness: string; model?: string; label: string; wait: false }): Promise<{ state: string; runnerPid?: number | null; bridge?: { runner?: string } }>;
   /** bind (startWatch) with these options, for the room folder of `agent`. */
   bind(agent: BrowserAgent, values: Record<string, string>): Promise<{ pid?: number | null; warnings?: string[] }>;
   unbind(agent: BrowserAgent): Promise<{ stopped: boolean; wakes: string }>;
@@ -392,11 +397,61 @@ const roomFolderOf = (home: string, identity: AgentIdentity, roomId: string) => 
 };
 
 /**
+ * What adding an agent answers while the person device holds no verified roster (verifiedHostOf): the same words, and the
+ * same code (`admission-roster-upgrading`, local-api.ts), as an admission refused while the host upgrades the roster.
+ */
+export const AGENT_ROSTER_PENDING_MESSAGE = "The room’s device list is being upgraded. This device can't add an agent until it has checked it: try again in a moment; if this lasts, the room's host may need to update Meshrooms.";
+
+/**
+ * The host the person device holds `person`'s room under: the host of the newest roster it verified (as its anchor
+ * names it). Nothing when it holds no verified roster (none, or only one from before capabilities: admissionsPaused,
+ * which no agent is pinned against), or its record cannot be read.
+ */
+export function verifiedHostOf(person: BrowserAgent): string | undefined {
+  try {
+    const kept = person.rosterHistory({ strict: true }).at(-1);
+    if (!kept || admissionsPaused(kept)) return undefined;
+    const host = person.rosterAnchorHost() ?? kept.body.host;
+    return /^[0-9a-f]{64}$/.test(host) ? host : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Why the person device holds `person`'s room, if it does: it needs a room link from its host, the room service presents
+ * another host, the rosters it keeps or its host's removals cannot be read, its roster is stale, or its runner says it
+ * holds (PERSON_STATUS_FILE trust: lost, behind, held). Held, it adds no agent: the agent would be pinned to a host this device cannot vouch for.
+ */
+export async function heldReason(person: BrowserAgent, now = Date.now()): Promise<string | undefined> {
+  const past = relinkState(person.dir);
+  if (past?.kind === 'hostChanged') return 'The room service presents this room under a different host than the one this device trusts, so it adds no agent until that is settled. Ask the host, outside the room, to read out their host fingerprint.';
+  if (past?.kind === 'relink') return 'This device needs a room link from the host before it can check the room again, so it adds no agent until then.';
+  const self = await person.ensureIdentity().then(i => i.id, () => undefined);
+  // Read strictly: a kept history that cannot be read is a hold, never "no roster" (which would only wait for one).
+  let kept;
+  try { kept = person.rosterHistory({ strict: true }).at(-1); } catch { return ROSTER_HISTORY_UNREADABLE_MESSAGE; }
+  if (kept && kept.body.host !== self && now - kept.body.at > ROSTER_STALE_MS) return "This device's copy of the room's roster is out of date, so it adds no agent until a newer one is checked.";
+  if (kept && kept.body.host === self) {
+    try { readLocalRemovals(person.dir); } catch { return 'The removals this device recorded for the room cannot be read, so it adds no agent until they can.'; }
+  }
+  // The runner's record of how it holds the room: there but unreadable, it is held (never taken as no hold).
+  let trust: { lost?: unknown; behind?: unknown; stale?: unknown; held?: unknown; relink?: unknown; hostChanged?: unknown } | undefined;
+  try {
+    const shown = readJsonStrict<unknown>(join(person.dir, PERSON_STATUS_FILE), {});
+    if (!shown || typeof shown !== 'object' || Array.isArray(shown)) throw new Error('not a record');
+    trust = (shown as { trust?: typeof trust }).trust;
+  } catch {
+    return `This device's record of how it holds the room (${PERSON_STATUS_FILE}) cannot be read, so it adds no agent until it can. Try again in a moment.`;
+  }
+  if (trust && (trust.lost || trust.behind || trust.stale || trust.held || trust.relink || trust.hostChanged)) return "This device is holding the room while it checks the room's roster, so it adds no agent until that is done. Try again in a moment.";
+  return undefined;
+}
+
+/**
  * Puts an identity into one of the person's rooms: the person device makes an agent link for its name, and the daemon
  * redeems it in the identity's folder at once (connectAgent). The agent then is a member the person operates, and the
  * daemon starts its runner. One already in the room (or waiting for the host) is not added again.
  */
-export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pick<AgentDeps, 'connect' | 'preflight'>, home = personHome(), now: () => number = Date.now) {
+export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pick<AgentDeps, 'connect' | 'preflight'>, home = personHome(), now: () => number = Date.now, shareWorkspace = false) {
   const { id } = identityOf(home, identityId);
   return withIdentity(id, async () => {
     const identity = stillThere(home, id), { room, agent: person } = personIn(home, roomId);
@@ -417,7 +472,29 @@ export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pic
     // What connect would refuse for, checked before a link is made, so a refusal never leaves an unused link behind:
     // a bridge the room service no longer takes.
     try { await deps.preflight?.(room.origin); }
-    catch (error) { throw httpError(502, pathFree(error instanceof Error ? error.message : String(error))); }
+    catch (error) {
+      if (error instanceof AgentEnrollmentRelayRequired) throw error;
+      throw httpError(502, pathFree(error instanceof Error ? error.message : String(error)));
+    }
+    // The new agent checks the room's roster against the host this person device holds the room under (its verified
+    // roster), never against whatever the room service serves it first. Without a verified roster here (none yet, or only
+    // one from before capabilities while the host upgrades it: admissionsPaused), no agent is added and no link is made,
+    // whoever hosts the room: the person sees one answer for both (AGENT_ROSTER_PENDING_MESSAGE).
+    const hostPin = verifiedHostOf(person);
+    // A device that holds the room (it needs a link, cannot tell whether its host changed, or cannot read its removals)
+    // says why first: that is not a wait the host ends.
+    const held = await heldReason(person, now());
+    if (held) throw httpError(409, held);
+    if (!hostPin) throw httpError(409, AGENT_ROSTER_PENDING_MESSAGE);
+    // The agent joins as a new agent of this person's: operated by the member the roster this device keeps lists it
+    // under, never the member the room service names (ownRosterMember). Not listed as a person there: no link is made.
+    const self = (await person.ensureIdentity()).id;
+    let operatorId: string | undefined;
+    try { operatorId = ownRosterMember(person.dir, self, person.rosterHistory({ strict: true }).at(-1)); }
+    catch (error) { throw httpError(409, error instanceof NotOnRoster ? error.message : ROSTER_HISTORY_UNREADABLE_MESSAGE); }
+    // Sharing the room's workspace with the agent (src/browser/roster-workspace.ts) counts on the roster host's device only:
+    // the host its verified roster names (verifiedHostOf), never the room service's owner.
+    const sharing = shareWorkspace && hostPin === self;
     putLimit.take(roomId, 'agents added to this room');
     markIdentityRoom(home, identity.id, roomId);
     let token: string;
@@ -431,7 +508,7 @@ export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pic
     }
     let joined: Awaited<ReturnType<AgentDeps['connect']>>;
     try {
-      joined = await deps.connect({ agentHome: identityHome(home, identity.id), origin: room.origin, roomId, token, harness: HARNESS_LABELS[identity.harness],
+      joined = await deps.connect({ agentHome: identityHome(home, identity.id), origin: room.origin, roomId, token, hostPin, harness: HARNESS_LABELS[identity.harness],
         ...(identity.model ? { model: identity.model } : {}), label: AGENT_DEVICE_LABEL, wait: false });
     } catch (error) {
       // The link made above may be left unused: no new one for this room for a while.
@@ -439,6 +516,17 @@ export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pic
       logAgents(home, { event: 'put-failed', identity: identity.id, room: roomId });
       const status = (error as { status?: number }).status;
       throw httpError(status && status < 500 ? status : 502, pathFree(error instanceof Error ? error.message : String(error)));
+    }
+    // The agent's key, read from its own folder on this machine: the person device's runner certifies it
+    // (LOCAL_AGENTS_FILE), so the host's roster lists it without taking its key from the room service.
+    // It joins as a new agent of this person's member (operatorId, from the roster this device keeps).
+    const key = readJson<{ id?: unknown; publicKey?: unknown }>(join(identityHome(home, identity.id), 'browser-agents', roomId, 'identity.json'), {});
+    // Not while this device records no admission (admissionsPaused), nor while its kept rosters cannot be read (read
+    // strictly, never as holding none): the host confirms the agent instead.
+    let paused = true;
+    try { paused = admissionsPaused(person.rosterHistory({ strict: true }).at(-1)); } catch { /* Unreadable: nothing recorded. */ }
+    if (typeof key.id === 'string' && typeof key.publicKey === 'string' && typeof operatorId === 'string' && !paused) {
+      try { recordLocalAgent(person.dir, { id: key.id, publicKey: key.publicKey }, { operatorId }, Date.now(), sharing); } catch { /* The host can still confirm it. */ }
     }
     logAgents(home, { event: 'put-in-room', identity: identity.id, room: roomId, state: joined.state });
     return { identityId: identity.id, roomId, state: joined.state === 'connected' ? 'connected' as const : 'waiting' as const, runner: joined.bridge?.runner ?? null };
@@ -460,8 +548,9 @@ export function identityInRoom(home: string, roomId: string, key: string) {
     const memberId = agent.members().memberId;
     if (memberId) {
       const roster = person.members(), member = roster.members.find(m => m.id === memberId);
-      // Not on the person's roster yet (just admitted; the person device's runner hears of it within seconds): try again.
-      if (!member) throw httpError(409, `The room's roster doesn't show ${identity.name} yet. Try again in a moment.`);
+      // Not on the person's roster yet (just admitted; the person device's runner hears of it within seconds, or the
+      // host's roster doesn't list it yet, when only the room service does): try again.
+      if (!member || member.unconfirmed) throw httpError(409, `The room's roster doesn't show ${identity.name} yet. Try again in a moment.`);
       if (member.role !== 'agent' || member.operatorId !== roster.memberId) throw httpError(403, `${identity.name} is not an agent you operate in this room.`);
     }
     return { identity, agent };
@@ -597,7 +686,10 @@ function rebindValues(identity: AgentIdentity, record: BoundRecord, agent: Brows
       throw httpError(409, 'That session\'s folder changed since you approved it, so it was not bound again. Bind it from the Meshrooms page.');
     cwd = record.cwd;
   }
-  return { '--harness': identity.harness, '--session': record.session, ...(identity.harness === 'codex' ? { '--codex-delivery': record.codexDelivery ?? 'headless' } : {}), ...(cwd !== undefined ? { '--cwd': cwd } : {}), ...model };
+  // Desktop delivery again only when the person approved it, not sandboxed, for this binding (BoundRecord); else headless.
+  const desktop = record.codexDelivery === 'desktop' && record.unsandboxedDesktop === true;
+  return { '--harness': identity.harness, '--session': record.session, ...(identity.harness === 'codex' ? { '--codex-delivery': desktop ? 'desktop' : 'headless', ...(desktop ? { [CODEX_DESKTOP_FLAG]: 'true' } : {}) } : {}),
+    ...(cwd !== undefined ? { '--cwd': cwd } : {}), ...model };
 }
 /**
  * Resumes an identity's wakes in a room from the app's Review window: binds the recorded session again (never a new one,
@@ -816,10 +908,13 @@ export async function decideApproval(id: string, approve: boolean, deps: AgentDe
     if (existingCwd(deps, approval.harness, approval.session, agent) !== approval.cwd) throw httpError(409, 'That session\'s folder changed since it was shown, so it was not bound. Reject this and ask again.');
     mkdirSync(wakeDir({ roomDir: agent.dir }), { recursive: true, mode: 0o700 });
     const codexDelivery = approval.harness === 'codex' ? approval.codexDelivery ?? 'headless' : undefined;
+    // Desktop delivery is not sandboxed: approving it here, after the app showed it (deliveryReview, checked above), is
+    // the person's choice of it for this binding, which bind records.
+    const desktop = codexDelivery === 'desktop';
     await withIdentity(identity.id, async () => (stillThere(home, identity.id), bindChecked(deps, agent, { '--harness': approval.harness, '--session': approval.session,
-      ...(codexDelivery ? { '--codex-delivery': codexDelivery } : {}),
+      ...(codexDelivery ? { '--codex-delivery': codexDelivery } : {}), ...(desktop ? { [CODEX_DESKTOP_FLAG]: 'true' } : {}),
       ...(approval.cwd !== null ? { '--cwd': approval.cwd } : {}), ...('identityModel' in labels && labels.identityModel ? { '--model': labels.identityModel } : {}) })));
-    await setBound(home, identity, approval.roomId, { kind: 'existing', state: 'bound', session: approval.session, ...(approval.cwd !== null ? { cwd: approval.cwd } : {}), ...(codexDelivery ? { codexDelivery } : {}), at: Date.now() });
+    await setBound(home, identity, approval.roomId, { kind: 'existing', state: 'bound', session: approval.session, ...(approval.cwd !== null ? { cwd: approval.cwd } : {}), ...(codexDelivery ? { codexDelivery } : {}), ...(desktop ? { unsandboxedDesktop: true as const } : {}), at: Date.now() });
     result = { identityId: identity.id, roomId: approval.roomId, session: approval.session };
   }
   await drop();

@@ -33,40 +33,49 @@ export function bunTooOld(version: string, minimum = MIN_BUN_VERSION) {
 }
 
 /**
- * How to run the bridge through bunx: always with an exact version. For a bare `@wormdb/meshrooms`, bunx runs the copy
+ * How to run the bridge through `bun x`: always with an exact version. For a bare `@wormdb/meshrooms`, Bun runs the copy
  * it cached (under the name `@latest`) for up to a day without asking the registry, so an agent that once ran an older
  * version keeps getting it. `@latest` is the fallback when no version is known (a service from before it reported one).
+ * `bun x`, not `bunx`: some machines have only the `bun` binary, and a box's `bunx` can be a shim that fails with
+ * `File not found`. Where `bunx` exists it is the same command, and the docs print the same `bun x` form.
  */
-export const bunxCommand = (version?: string) => `bunx @wormdb/meshrooms@${version && isVersion(version) ? version : 'latest'}`;
+export const bunXCommand = (version?: string) => `bun x @wormdb/meshrooms@${version && isVersion(version) ? version : 'latest'}`;
 
 export class BridgeTooOld extends Error {
   constructor(readonly version: string, readonly minimum: string, command: string, readonly current?: string) {
     super(`This Meshrooms bridge is ${version}, and the room service needs ${minimum} or newer. `
       + (command === 'connect' ? 'The link was not used. ' : '')
-      + `Run the same command with the ${current ? 'current' : 'latest'} bridge: ${bunxCommand(current)} ${command} ${command === 'connect' ? "'<the same link>'" : '...'}`);
+      + `Run the same command with the ${current ? 'current' : 'latest'} bridge: ${command === 'connect' ? `echo '<the same link>' | ${bunXCommand(current)} connect -` : `${bunXCommand(current)} ${command} ...`}`);
   }
 }
 
 /** What the room service says about bridges: the oldest it accepts, and the one it tells agents to run. */
 export type BridgeVersions = { minimum?: string; current?: string };
-type HealthAnswer = ({ answered: true } & BridgeVersions) | { answered: false; reason: string };
+export class AgentEnrollmentRelayRequired extends Error {
+  readonly status = 409;
+  readonly code = 'agent-enrollment-relay-required';
+  constructor() { super('Adding an agent from the desktop app requires the room service’s encrypted relay. Ask the server administrator to enable MESHROOMS_RELAY_ENABLED and configure MESHROOMS_RELAY_SECRET, then try again.'); }
+}
+
+type HealthAnswer = ({ answered: true; relayEnabled: boolean } & BridgeVersions) | { answered: false; reason: string };
 async function askHealth(origin: string, version: string, fetcher: typeof fetch): Promise<HealthAnswer> {
   try {
     const response = await fetcher(`${origin}/api/lobby/health`, { redirect: 'error', signal: AbortSignal.timeout(10_000),
       headers: { Accept: 'application/json', 'User-Agent': `meshrooms/${version}` } });
     if (!response.ok) return { answered: false, reason: `the service answered ${response.status}` };
-    const body = await response.json().catch(() => undefined) as { ok?: unknown; minAgentVersion?: unknown; currentAgentVersion?: unknown } | undefined;
+    const body = await response.json().catch(() => undefined) as { ok?: unknown; minAgentVersion?: unknown; currentAgentVersion?: unknown; relayEnabled?: unknown } | undefined;
     // Only the room service's own health answer counts; a proxy or maintenance page can answer 200 with something else.
     if (!body || typeof body !== 'object' || typeof body.ok !== 'boolean') return { answered: false, reason: 'the answer was not the room service\'s' };
     // Services from before 0.2.0-beta.2 don't name a current version; one that isn't a version is ignored, not trusted.
     const current = isVersion(body.currentAgentVersion) ? { current: body.currentAgentVersion } : {};
-    if (body.minAgentVersion === undefined) return { answered: true, ...current }; // A service from before the handshake.
+    const relayEnabled = body.relayEnabled === true;
+    if (body.minAgentVersion === undefined) return { answered: true, relayEnabled, ...current }; // A service from before the handshake.
     if (!isVersion(body.minAgentVersion)) return { answered: false, reason: 'the service named no valid minimum version' };
-    return { answered: true, minimum: body.minAgentVersion, ...current };
+    return { answered: true, relayEnabled, minimum: body.minAgentVersion, ...current };
   } catch (error) { return { answered: false, reason: error instanceof Error ? error.message : String(error) }; }
 }
 
-export type VersionCheck = { version?: string; fetcher?: typeof fetch; attempts?: number; sleep?: (ms: number) => Promise<unknown> };
+export type VersionCheck = { requireEnrollmentRelay?: boolean; version?: string; fetcher?: typeof fetch; attempts?: number; sleep?: (ms: number) => Promise<unknown> };
 /**
  * Asks the room service which bridge versions it still accepts (`minAgentVersion` in /api/lobby/health) and throws
  * BridgeTooOld when this one is older. `connect` uses up a one-time link and can't be undone, so for it the check
@@ -91,6 +100,7 @@ export async function checkBridgeVersion(origin: string, command: string, option
   // Only a current version that the service itself accepts is worth suggesting.
   const current = answer.current && (!answer.minimum || compareVersions(answer.current, answer.minimum) >= 0) ? answer.current : undefined;
   if (answer.minimum && compareVersions(version, answer.minimum) < 0) throw new BridgeTooOld(version, answer.minimum, command, current);
+  if (options.requireEnrollmentRelay && !answer.relayEnabled) throw new AgentEnrollmentRelayRequired();
   return { ...(answer.minimum ? { minimum: answer.minimum } : {}), ...(current ? { current } : {}) };
 }
 
@@ -104,7 +114,7 @@ export const launcherSource = (version: string, hash: string) => '#!/usr/bin/env
   + "import { createHash } from 'node:crypto';\nimport { readFileSync } from 'node:fs';\n"
   + `const file = new URL('./meshrooms-${version}.js', import.meta.url);\n`
   + `if (createHash('sha256').update(readFileSync(file)).digest('hex') !== '${hash}') {\n`
-  + `  console.error('The installed Meshrooms bridge ${version} changed since it was installed, so it was not run. Run ${bunxCommand(version)} connect with a new link to reinstall it.');\n`
+  + `  console.error('The installed Meshrooms bridge ${version} changed since it was installed, so it was not run. Run ${bunXCommand(version)} connect with a new link to reinstall it.');\n`
   + '  process.exit(1);\n}\n'
   + 'const { main } = await import(file.href);\nawait main(process.argv.slice(2));\n';
 

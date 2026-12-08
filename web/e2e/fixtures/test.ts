@@ -21,31 +21,25 @@ export async function freePort(): Promise<number> {
   });
 }
 
-export interface WorkerFixtures {
+export interface TestFixtures {
   coordinator: CoordinatorHandle;
   relayCoordinator: CoordinatorHandle;
-}
-
-export interface TestFixtures {
   people: PeopleFactory;
 }
 
-export const test = base.extend<TestFixtures, WorkerFixtures>({
+export const test = base.extend<TestFixtures>({
   coordinator: async ({}, use) => {
     const port = await freePort();
     const coord = await startCoordinator({ port });
     await use(coord);
     await coord.stop();
   },
-  relayCoordinator: [
-    async ({}, use) => {
-      const port = await freePort();
-      const coord = await startCoordinator({ port, relay: true });
-      await use(coord);
-      await coord.stop();
-    },
-    { scope: 'worker' },
-  ],
+  relayCoordinator: async ({}, use) => {
+    const port = await freePort();
+    const coord = await startCoordinator({ port, relay: true });
+    await use(coord);
+    await coord.stop();
+  },
   people: async ({ browser }, use, testInfo) => {
     const locale = testInfo.project.use.locale ?? 'en-US';
     const timezoneId = testInfo.project.use.timezoneId ?? 'UTC';

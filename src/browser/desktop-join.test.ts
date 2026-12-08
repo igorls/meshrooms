@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY, desktopDownloads, desktopPlatform, desktopSync, joinLink, pairedHere, readAddTries, saveAddTries, saveDesktopSync } from './desktop-join';
+import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY, desktopDownloads, desktopLinkMiss, desktopPlatform, desktopSync, forgetDesktopSync, joinLink, pairedHere, readAddTries, saveAddTries, saveDesktopSync } from './desktop-join';
 import { ADD_AT, addLink, addMac, encodeSecret, roomSecret } from './pairing';
 
 const ROOM = '0d8f6a52-1b7e-4c3a-9e2f-5a6b7c8d9e0f';
@@ -12,6 +12,19 @@ test('the join link names this site and the room, encoded as the app parses it',
   expect([parsed.protocol, parsed.host, [...parsed.searchParams]]).toEqual(['meshrooms:', 'join', [['origin', 'https://rooms.example:8443'], ['room', ROOM]]]);
 });
 
+test("the join link carries the room link's secret and host pin to the app, each only in the shape every hop checks", () => {
+  const key = 'A'.repeat(42) + 'w', pin = 'ab'.repeat(16);
+  // The same link desktop/src-tauri/src/links.rs takes (a_join_link_keeps_the_room_links_secret_and_host_pin...).
+  expect(joinLink('https://rooms.example', ROOM, { key, pin })).toBe(`meshrooms://join?origin=https%3A%2F%2Frooms.example&room=${ROOM}&k=${key}&h=${pin}`);
+  expect(joinLink('https://rooms.example', ROOM, { pin })).toBe(`meshrooms://join?origin=https%3A%2F%2Frooms.example&room=${ROOM}&h=${pin}`);
+  expect(joinLink('https://rooms.example', ROOM, { key })).toBe(`meshrooms://join?origin=https%3A%2F%2Frooms.example&room=${ROOM}&k=${key}`);
+  // Anything else is left out, never passed on for the app to refuse: a pin cut short or in capitals, a secret that
+  // carries a parameter of its own.
+  for (const proof of [{ pin: pin.slice(0, 16) }, { pin: pin.toUpperCase() }, { pin: `${pin}&h=${'cd'.repeat(16)}` }, { key: key.slice(1) }, { key: `${key}&h=${pin}` }]) {
+    expect(joinLink('https://rooms.example', ROOM, proof)).toBe(joinLink('https://rooms.example', ROOM));
+  }
+});
+
 test('only a browser that paired is offered the app; storage that fails means not paired', () => {
   const storage = (value: string | null) => ({ getItem: (key: string) => key === PAIRED_FLAG ? value : null });
   expect(PAIRED_FLAG).toBe('meshrooms:paired');
@@ -22,7 +35,7 @@ test('only a browser that paired is offered the app; storage that fails means no
 
 test('the sync key is kept with its device, and anything else in storage reads as none', () => {
   const store = new Map<string, string>(), storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
-  const sync = { device: 'a'.repeat(64), key: encodeSecret(new Uint8Array(32).fill(7)) };
+  const sync = { device: 'a'.repeat(64), key: encodeSecret(new Uint8Array(32).fill(7)), app: 'app-key' };
   expect(desktopSync(storage)).toBeUndefined();
   expect(saveDesktopSync(sync, storage)).toBe(true);
   expect(desktopSync(storage)).toEqual(sync);
@@ -32,6 +45,29 @@ test('the sync key is kept with its device, and anything else in storage reads a
   }
   expect(desktopSync({ getItem: () => { throw new Error('blocked'); } })).toBeUndefined();
   expect(saveDesktopSync(sync, { setItem: () => { throw new Error('full'); } })).toBe(false);
+});
+
+test('the pinned app key is kept with the sync key, a pairing from before the pin reads as none, and forgetting deletes both', () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+  const sync = { device: 'a'.repeat(64), key: encodeSecret(new Uint8Array(32).fill(7)) };
+  expect(saveDesktopSync({ ...sync, app: 'app-key' }, storage)).toBe(true);
+  expect(desktopSync(storage)).toEqual({ ...sync, app: 'app-key' });
+  // A newer pairing replaces both.
+  const next = { device: sync.device, key: encodeSecret(new Uint8Array(32).fill(9)), app: 'other-app-key' };
+  saveDesktopSync(next, storage);
+  expect(desktopSync(storage)).toEqual(next);
+  // As the release kept it, with no key pinned: none, so the room page offers to pair again.
+  store.set(SYNC_KEY, JSON.stringify(sync));
+  expect(desktopSync(storage)).toBeUndefined();
+  for (const app of [1, '', null]) {
+    store.set(SYNC_KEY, JSON.stringify({ ...sync, app }));
+    expect(desktopSync(storage)).toBeUndefined();
+  }
+  forgetDesktopSync(storage);
+  expect(desktopSync(storage)).toBeUndefined();
+  expect(store.size).toBe(0);
+  forgetDesktopSync({ removeItem: () => { throw new Error('blocked'); } });
 });
 
 test('an add link names this site, the room, the device and the time, and its MAC binds all four under the sync key', async () => {
@@ -56,7 +92,7 @@ test('an add link names this site, the room, the device and the time, and its MA
     .toBe('b72d93fc5664742e4093976b95cc66f5c7b91d66d142894df43b09fdd834cb75');
 });
 
-test('what Add to Meshrooms spent per room is kept, and forgotten once the room service has forgotten it', () => {
+test('what Add to desktop app spent per room is kept, and forgotten once the room service has forgotten it', () => {
   const store = new Map<string, string>(), storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
   const keep = 600_000, now = 1_000_000;
   saveAddTries({ a: { count: 3, since: now - 1_000 }, b: { count: 2, since: now - keep }, c: { count: 0, since: now - keep, host: now - 5_000 } }, storage);
@@ -96,4 +132,14 @@ test("the installer offered first is the browser's own system", () => {
   expect(desktopPlatform({ platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' })).toBe('other');
   expect(desktopPlatform({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('other');
   expect(desktopPlatform({})).toBe('other');
+});
+
+test('a refused desktop link is read by the codes the room service sends: not asked yet, limited, or a failure', () => {
+  expect(desktopLinkMiss({ code: 'pairing-not-found' })).toBe('not-asked');
+  expect(desktopLinkMiss({ code: 'too-many-link-failures' })).toBe('limited');
+  expect(desktopLinkMiss({ code: 'rate-limited' })).toBe('limited');
+  // Codes nothing sends, and anything else: a failure, said as it is.
+  for (const code of ['not_found', 'unknown', 'rate_limited', 'pairing_expired', 'room-service-rejected', 'forbidden', undefined]) expect(desktopLinkMiss({ code })).toBeUndefined();
+  expect(desktopLinkMiss(undefined)).toBeUndefined();
+  expect(desktopLinkMiss('pairing-not-found')).toBeUndefined();
 });

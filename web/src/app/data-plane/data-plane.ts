@@ -51,6 +51,11 @@ export interface DataPlane {
   leave(roomId: string): void;
   setForeground?(roomId: string): void;
   forget(roomId: string): Promise<readonly RecentRoom[]>;
+  /**
+   * Lists a room this device was admitted to without opening it (a phone a host let in), when `status` (the room
+   * service's answer just had) names it a member. True once the stored list holds the room; a storage failure rejects.
+   */
+  rememberJoined?(roomId: string, status: { readonly memberId?: unknown; readonly title?: unknown }): Promise<boolean>;
   setView(roomId: string, view: TimelineView): void;
   page(roomId: string, req: PageRequest): Promise<PageResult>;
   searchLoaded?(roomId: string, query: string): Promise<readonly FindMatch[]>;
@@ -67,6 +72,8 @@ export interface DataPlane {
   readonly localAgents?: LocalAgentsApi;
   readonly agentApps?: AgentAppsApi;
   readonly roomNotifications?: RoomNotificationsApi;
+  /** Keeps the rooms this browser holds in the background connected while every tab is hidden (notifications are on). */
+  keepBackground?(keep: boolean): void;
   readonly control?: ControlPlaneApi;
   readonly account?: AccountApi;
   readonly canvas?: CanvasApi;

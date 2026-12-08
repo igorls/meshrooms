@@ -44,7 +44,7 @@ export class InviteDialog {
   protected readonly text = this.copy.text;
   protected readonly common = this.copy.common;
 
-  protected readonly tab = signal<InviteTab>(this.data.initialTab ?? 'person');
+  protected readonly tab = signal<InviteTab>(this.data.replace ? 'agent' : (this.data.initialTab ?? 'person'));
 
   /** The agent link being followed, for the room map's seat. */
   protected readonly agentSeat = signal<InviteAgentSeat | null>(null);
@@ -59,17 +59,37 @@ export class InviteDialog {
     () => this.data.store?.agentInvites() ?? this.data.agentInvites ?? []
   );
 
+  protected readonly handoffs = computed(
+    () => this.data.store?.handoffs() ?? this.data.handoffs ?? []
+  );
+
+  /** The host, with history for newcomers off, chooses whether the agent gets the room's documents and canvas. */
+  protected readonly offerShare = computed(() => this.data.host && !!this.data.store?.canOfferWorkspace());
+
+  /** The agent being replaced, when the dialog was opened from Room details → Replace agent. */
+  protected readonly replace = computed(() => {
+    const target = this.data.replace;
+    if (!target) return undefined;
+    // Its current name: the operator may have renamed it while the dialog was open.
+    const name = this.members().find(m => m.id === target.memberId)?.name ?? target.name;
+    return { memberId: target.memberId, name };
+  });
+
   protected readonly dialogClasses = computed(
     () => `mr-invite-dialog is-tone-${this.tab()}${this.reducedMotion() ? ' is-reduced-motion' : ''}`
   );
 
   protected readonly dialogTitle = computed(() => {
     const t = this.text();
+    const replace = this.replace();
+    if (replace) return this.copy.format(t.replace.title, { name: replace.name });
     const roomTitle = this.data.roomTitle || t.titleFallback;
     return this.copy.format(t.title, { title: roomTitle });
   });
 
-  protected readonly dialogSubtitle = computed(() => this.text().subtitle);
+  protected readonly dialogSubtitle = computed(() =>
+    this.replace() ? this.text().replace.subtitle : this.text().subtitle
+  );
 
   protected readonly tabOptions = computed<readonly TabSwitchOption<InviteTab>[]>(() => {
     const tabs = this.text().tabs;

@@ -45,9 +45,9 @@
       "remote": "Turn on remote control"
     },
     "firstRun": {
-      "open": "Open the Meshrooms desktop app on the computer you want to control.",
+      "open": "Open the Meshrooms desktop app on the computer you want to control, and turn on remote control in its Remote control window.",
       "link": "Create a control link here and open it on that computer.",
-      "compare": "Compare the five words on both screens, then confirm."
+      "compare": "Type the four-word code the app there shows into this page, then type the five words this page shows into the app."
     },
     "emptyTitle": "No machines enrolled yet",
     "emptyBody": "Enrol a machine running the Meshrooms desktop app to inspect its harnesses and send prompts to its sessions remotely.",
@@ -112,7 +112,7 @@
   },
   "enrol": {
     "title": "Control a machine",
-    "description": "Generate a one-time link and verify the five words in the Meshrooms desktop app on the machine you want to control.",
+    "description": "Create a one-time link and open it on the computer you want to control. The Meshrooms app there shows a four-word code: type it here, then type the five words this page shows into the app.",
     "browserNameLabel": "Browser name",
     "browserNamePlaceholder": "My browser",
     "originLabel": "Service origin",
@@ -121,10 +121,13 @@
     "linkLabel": "Control link",
     "copyAction": "Copy link",
     "copiedAction": "Copied",
-    "wordsLabel": "Five verification words",
-    "wordsHint": "Confirm these exact five words in the desktop app on your machine before granting access.",
+    "codeLabel": "Code from the Meshrooms app",
+    "codeHint": "The app on the other computer shows four words once the link opens there. Type them here only if you opened the link yourself.",
+    "showWordsButton": "Show the words",
+    "wordsLabel": "Five words for the app",
+    "wordsHint": "Type these five words into the Meshrooms app on the other computer, then choose there what this browser may reach.",
     "expiresPrefix": "Expires in",
-    "pendingNotice": "Waiting for your machine to confirm the five words and send its keys…",
+    "pendingNotice": "Waiting for the other computer to take the five words and send its keys…",
     "offersSeen": {
       "=0": "{n} machine offers visible",
       "one": "{n} machine offer visible",
@@ -187,13 +190,13 @@
     "desktopChatValue": "Your existing desktop chat",
     "cliWakeValue": "A separate CLI wake",
     "connectAgentLabel": "Connect an agent",
-    "desktopNote": "Keep using the chat as usual. Its model, tools, and approval settings apply to room messages.",
+    "desktopNote": "Not sandboxed: the chat's own model, tools, and approval settings apply to room messages. You approve it for each binding.",
     "enableLabel": "Enable {label} for new bindings",
     "deliveryOptionsTitle": "Delivery options",
     "deliveryModeLabel": "Delivery for new bindings",
-    "deliveryDesktop": "Existing desktop chat (recommended)",
-    "deliveryHeadless": "Legacy CLI wake",
-    "deliveryModeHint": "A legacy CLI wake waits while another writer owns the session. Existing bindings retain their recorded mode.",
+    "deliveryDesktop": "Existing desktop chat (not sandboxed)",
+    "deliveryHeadless": "Sandboxed CLI wake (default)",
+    "deliveryModeHint": "A CLI wake runs under Codex's sandbox and waits while another writer owns the session. Desktop delivery is not sandboxed, so you approve it for each binding; a desktop binding made before that runs as a CLI wake until you bind it again.",
     "reviewHeading": "Check these deliveries",
     "reviewDescription": "The desktop connection ended before Meshrooms received a confirmation. Check the chat before deciding what happens next.",
     "fallbackDeliveryTitle": "Codex room event",
@@ -230,11 +233,45 @@
     "control-enrol-invalid-answer": "The machine sent an invalid enrolment response.",
     "control-enrol-unbound-key": "The machine's encryption key is not bound to its signing key.",
     "control-enrol-bad-secret": "This machine does not hold the enrolment secret.",
+    "control-enrol-code": "Type the four words the Meshrooms app on the other computer shows.",
     "not-allowed": "This browser is not allowed to prompt that harness on this machine.",
     "unknown-session": "That session is no longer listed on the machine.",
     "busy": "Another turn is already running in this session.",
-    "disabled": "Remote control is turned off on this machine.",
+    "disabled": "Remote control is off on this machine, or allows no harness there. Change it in the Meshrooms desktop app on that machine.",
     "cancelled": "The turn was cancelled.",
-    "timeout": "The remote turn timed out."
+    "timeout": "The remote turn timed out.",
+    "control-no-identity": "Meshrooms on this computer has no keys for remote control yet. Join a room first.",
+    "control-too-many-machines": "This computer controls as many machines as it can. Remove one first.",
+    "control-disabled": "Remote control is off on this computer. Turn it on in the Meshrooms app's Remote control window first."
+  },
+  "onApp": {
+    "page": {
+      "subtitle": "Prompt any agent session on your other computers from this one."
+    },
+    "machines": {
+      "setup": {
+        "linked": "Linked to this computer",
+        "approve": "Approve this computer"
+      },
+      "revokeConfirmMessage": "This computer will stop controlling {name}. You can enrol it again later."
+    },
+    "sessionPane": {
+      "untrustedNotice": "This computer is not marked trusted on {machine} yet. Approve it in the desktop app there before sending prompts.",
+      "historyEmpty": "No remote turns sent to this session from this computer yet."
+    },
+    "enrol": {
+      "browserNameLabel": "This computer's name",
+      "browserNamePlaceholder": "My computer",
+      "enrolledNotice": "{name} ({platform}) is now linked to this computer.",
+      "wordsHint": "Type these five words into the Meshrooms app on the other computer, then choose there what this computer may reach.",
+      "trustReminder": "Mark this computer as trusted in the desktop app there before sending remote prompts.",
+      "errorNotice": "Could not start enrolment. Check that Meshrooms on this computer is in a room, then try again.",
+      "controllersTitle": "Machines this computer controls",
+      "revokeInlineMessage": "Stop controlling {name} from this computer?"
+    },
+    "errors": {
+      "control-unknown-recipient": "This machine is not enrolled on this computer yet.",
+      "not-allowed": "This computer is not allowed to prompt that harness on this machine."
+    }
   }
 }

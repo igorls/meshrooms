@@ -9,6 +9,7 @@
  * The interface is what the screens need, in the shapes they already use (RoomStatus, SavedMessage, task, decision and
  * reaction operations, FileView), so neither page draws anything differently.
  */
+import type { NotifySettings } from './notify-catalog';
 import type { Task } from '../collab';
 import type { AgentAppListing } from './agent-app-listing';
 import type { TaskBody, TaskChange } from './board';
@@ -34,11 +35,18 @@ import type {
   OperatorResponsePacket,
 } from './operator-requests';
 import { identity, persistStorage, read, readArray, sign, write } from './storage';
+import type { CommandFlow } from './command-flow';
+import { answerFields } from './answer-fields';
+import { readDisplayName } from './prefs';
 import type { AttentionDigest } from './attention';
 import type { DigestPublisher } from './attention-digest';
 import { BACKGROUND_POLL_MS, BackgroundRooms, withDigests, announceRooms, announceVisibility, claimRoom, forgetRoom, holdConnection, onRoomsChanged, recordOpened, type RecentRoom } from './background';
 import { clearWaiting, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, type ReadPosition, type UnreadCount } from './unread';
-import { ROOM_CLOSED, type Command, type JoinRequest, type RoomStatus } from './protocol';
+import { ROOM_CLOSED, deviceId, type Command, type JoinRequest, type RoomStatus } from './protocol';
+import { desktopSync, forgetDesktopSync } from './desktop-join';
+import { createdRoomKey, isMemberBinding, type MemberBinding } from './roster-trust';
+import { auditFooterToSign } from './audit-footer';
+import type { LeaderRunHooks, OpenRoomOperatorOps } from './multi-tab';
 
 /**
  * Without status pushed over the relay socket, an open room polls status this often once admitted and connected: inside
@@ -166,7 +174,7 @@ export interface LocalAgents {
   create(input: { name: string; harness: HarnessId; model?: string }): Promise<LocalAgent>;
   remove(identityId: string): Promise<void>;
   /** Puts an identity into a room: it joins at once, or waits for the host (a guest's agent, when the room asks). */
-  putIntoRoom(roomId: string, identityId: string): Promise<{ state: 'connected' | 'waiting' }>;
+  putIntoRoom(roomId: string, identityId: string, shareWorkspace?: boolean): Promise<{ state: 'connected' | 'waiting' }>;
   /**
    * 'new': a new session, bound at once or started in the background (`starting`, then GET /agents says how it went).
    * A listed session's id: never bound from the page, only filed for the person to approve in the app (`pending`).
@@ -175,16 +183,63 @@ export interface LocalAgents {
   unbind(roomId: string, member: string): Promise<{ wakes: string }>;
 }
 /** The room service actions the screens send, besides what a RoomSession does. */
-export type RoomAction = Extract<Command['action'], 'create' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'agent-invite' | 'settings' | 'profile' | 'rename' | 'repositories' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'close' | 'pair-offer' | 'pair-redeem' | 'pair-cancel'>;
+export type RoomAction = Extract<Command['action'], 'create' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'agent-invite' | 'settings' | 'profile' | 'rename' | 'repositories' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'close' | 'pair-offer' | 'pair-redeem' | 'pair-cancel'> | 'share-workspace'
+  /** Not sent to the room service: the host confirms devices its roster does not list yet (BrowserPeers.confirmDevices). */
+  | 'trust-confirm';
 export type MessageNotificationLevel = 'mentions' | 'all' | 'off';
 /** Message notifications for this person's room on this computer, available from the desktop app's local page only. */
 export interface RoomNotifications {
   read(roomId: string): Promise<MessageNotificationLevel>;
   save(roomId: string, level: MessageNotificationLevel): Promise<MessageNotificationLevel>;
+  /** The person's notification switches on this computer, and every room's level (server/notifications.ts). */
+  settings(): Promise<LocalNotifySettings>;
+  /** Saves the switches (all of them at once) and, when given, the language the notifications are written in. */
+  saveSettings(input: { settings?: NotifySettings; locale?: string }): Promise<LocalNotifySettings>;
+  /** One notification through the app, so the person sees that they arrive. */
+  test(): Promise<void>;
+  /** The room this page shows in front, or none: the app tells nothing about it meanwhile. Said again every 20 s. */
+  viewing(roomId: string | null): Promise<void>;
+}
+/** `available`: the app posts notifications (a daemon started without the app does not). */
+export type LocalNotifySettings = { settings: NotifySettings; locale: string; rooms: Record<string, MessageNotificationLevel>; available?: boolean };
+/** A computer the person device controls, as its page sees it: never a key. */
+export type LocalMachine = { device: string; name: string; platform: string; enrolledAt: number };
+/** The person device's picture of the computers it controls (server/control-machines.ts view()). */
+export type LocalControlView = {
+  /** The service a new machine is enrolled on. */
+  origin: string;
+  state: 'connecting' | 'ready' | 'closed';
+  peers: { device: string; online: boolean; lastSeen?: number }[];
+  machines: LocalMachine[];
+  /** While it enrols: devices that offered themselves and aren't machines yet. */
+  offers: string[];
+  enrolling?: { expiresAt: number };
+};
+/**
+ * Remote control from the desktop app's page: the person device is the controller (it holds the keys and the socket),
+ * and the page makes the requests and reads the replies through it.
+ */
+export interface LocalControl {
+  view(): Promise<LocalControlView>;
+  /**
+   * Follows the person device: `change` with its picture at once and whenever it changes, and with each reply a machine
+   * sent (first those it still keeps from before, so a turn sent before the page loaded is finished). `failed` while it
+   * doesn't answer; it is asked again every few seconds. Returns how to stop.
+   */
+  watch(on: { change(view: LocalControlView, packets: { from: string; packet: unknown }[]): void; failed(): void }): () => void;
+  /** Starts enrolling a machine: the link to open on it. */
+  enrol(name: string): Promise<{ url: string; origin: string; expiresAt: number }>;
+  /** The five words to type on that machine, bound to the link and to the code its app shows (`code`, as typed). */
+  enrolWords(code: string): Promise<{ words: string }>;
+  cancelEnrol(): Promise<void>;
+  send(to: string, packet: unknown): Promise<void>;
+  remove(device: string): Promise<void>;
 }
 export interface RoomSource {
   /** The page the desktop app serves: the person device does the work. */
   readonly isLocal: boolean;
+  /** The person's other computers, controlled through the person device: only the local page (the hosted site holds its own socket). */
+  readonly control?: LocalControl;
   /** The footer's note on where this page runs. */
   readonly label: string;
   /** The person's agents on this computer: only the local page has them; the hosted site connects agents by link. */
@@ -192,18 +247,32 @@ export interface RoomSource {
   readonly notifications?: RoomNotifications;
   /** This device, the person's rooms and the name they last used. */
   start(): Promise<{ deviceId: string; recent: RecentRoom[]; name: string }>;
-  /** What the room service says about itself: whether creating a room needs an invite, the agents' bridge version, and (the local page) which room service new rooms are made on. */
-  health(): Promise<{ inviteRequired?: boolean; currentAgentVersion?: string; roomService?: string; accountSignIn?: boolean }>;
+  /**
+   * What the room service says about itself: whether creating a room needs an invite, the agents' bridge version, and (the
+   * local page) which room service new rooms are made on and the person device's id, which a phone it pairs proves.
+   */
+  health(): Promise<{ inviteRequired?: boolean; currentAgentVersion?: string; roomService?: string; accountSignIn?: boolean; deviceId?: string }>;
   /** Signing in with the BentoKit Account: only the hosted site has it, and only when health reports `accountSignIn`. */
   readonly account?: AccountSource;
   /** A room's title (and newcomer-history disclosure), or why it is gone. */
   room(roomId: string): Promise<{ title: string; historyForNewcomers?: boolean } | { closed: string }>;
   /** Opens a room: the events follow until `dispose`. `done` settles when the room stops (closed, lost or disposed). */
-  open(roomId: string, deviceId: string, events: RoomEvents): { done: Promise<void>; dispose(): void };
+  /**
+   * `hostPin`: the room host's key pin the room's link carried (`#h=`), which the room's roster must match. `freshPin`:
+   * the same, only when that link was opened in this page load (not kept from earlier): a device whose roster fell out of
+   * the history the room service keeps takes the room's current roster again only on it (roster-check.ts reanchorRoster).
+   */
+  open(roomId: string, deviceId: string, events: RoomEvents, options?: { hostPin?: string; freshPin?: string }): { done: Promise<void>; dispose(): void };
   /** A room service action, signed by this device (or by the person device, for the local page). */
   command(action: RoomAction, roomId: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Drops a closed room from the person's list. */
   forget(roomId: string): Promise<RecentRoom[]>;
+  /**
+   * Lists a room this device was admitted to without opening it (a phone a host let in), so a reload still offers it:
+   * only when `status`, the room service's answer the caller just had, names this device a member. `listed` once the
+   * stored list holds the room (`rooms`: the list, when this changed it); a storage failure rejects.
+   */
+  rememberJoined?(roomId: string, status: JoinedStatus): Promise<{ listed: boolean; rooms?: RecentRoom[] }>;
   /** Unread counts of the person's rooms, as known now. */
   counts(deviceId: string): Record<string, UnreadCount>;
   /** Follows counts and the room list, and keeps the person's other rooms connected, while a page is open. */
@@ -235,7 +304,37 @@ const upgradeError = (e: unknown) => (e as ApiError).status === 426 || (e as Api
 const isRecentRoom = (v: unknown): v is RecentRoom =>
   !!v && typeof v === 'object' && typeof (v as RecentRoom).id === 'string' && typeof (v as RecentRoom).title === 'string';
 const isString = (v: unknown): v is string => typeof v === 'string';
+/** What `rememberJoined` reads of a room's status: whether it names this device a member, and the room's title. */
+export type JoinedStatus = { readonly memberId?: unknown; readonly title?: unknown };
+/**
+ * Lists a room this device is a member of with the person's rooms: the list, or null when it already held the room by
+ * that title. Opening a room keeps its place in the list (only its title refreshes); a newly joined room goes first.
+ */
+const listRoom = (roomId: string, title: string) => navigator.locks.request('meshrooms-recent', async () => {
+  const all = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
+  const existing = all.find(r => r.id === roomId);
+  if (existing && existing.title === title) return null;
+  const nextRecent = (existing ? all.map(r => r.id === roomId ? { ...r, title } : r) : [{ id: roomId, title }, ...all]).slice(0, 64);
+  await write('recent-rooms', nextRecent);
+  return nextRecent;
+});
+/**
+ * The host pin of a room link opened in this page load (`open`'s freshPin), for the first room engine this tab runs as
+ * the room's leader, and only if it has not followed another tab's leader before: a tab that followed, or that runs a
+ * leader again later, re-anchors on nothing (roster-check.ts judgePastHistory). The leader never takes a pin from
+ * another tab.
+ */
+export function freshPinOnce(pin: string | undefined) {
+  let left = pin;
+  return {
+    take: () => { const taken = left; left = undefined; return taken; },
+    follower: () => { left = undefined; },
+  };
+}
 
+/** Device codes and companion statements (PBKDF2 at 600,000 rounds among them) load only when a link or request needs them. */
+const deviceCodes = () => import('./device-code-view');
+const commandFlow = () => import('./command-flow');
 /** The hosted site: this browser is the device. Its behaviour is the browser rooms' as they were, moved here. */
 export class BrowserSource implements RoomSource {
   readonly isLocal = false;
@@ -264,13 +363,14 @@ export class BrowserSource implements RoomSource {
   async start() {
     const device = await identity();
     const rooms = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
-    const profile = await read<string>('display-name', isString) || '';
+    // The earlier UI kept the name in the browser's database; the page now keeps it with its other preferences.
+    const profile = await read<string>('display-name', isString) || readDisplayName();
     return { deviceId: device.id, recent: rooms, name: profile };
   }
   async health() {
     const response = await fetch('/api/lobby/health', { signal: AbortSignal.timeout(10_000) });
     const health = await response.json().catch(() => ({})) as { inviteRequired?: unknown; currentAgentVersion?: unknown; accountSignIn?: unknown };
-    const admission = health?.inviteRequired === true ? await this.api.command('creation-status', crypto.randomUUID()) as unknown as { admitted?: boolean } : undefined;
+    const admission = health?.inviteRequired === true ? answerFields('creation-status', {}, await this.api.command('creation-status', crypto.randomUUID())) : undefined;
     return { ...(health?.inviteRequired === true && !admission?.admitted ? { inviteRequired: true } : {}), ...(typeof health?.currentAgentVersion === 'string' ? { currentAgentVersion: health.currentAgentVersion } : {}),
       ...(health?.accountSignIn === true ? { accountSignIn: true } : {}) };
   }
@@ -298,8 +398,12 @@ export class BrowserSource implements RoomSource {
   }
   /** Each open room's loop, woken when the person acts in that room. */
   private readonly refreshes = new Map<string, () => void>();
-  /** Live `BrowserPeers` engines by roomId so cross-room operator request surfaces can subscribe and respond. */
-  private readonly openPeers = new Map<string, BrowserPeers>();
+  /** Live room operator-request handles (leader `BrowserPeers` or follower RPC proxy) by roomId. */
+  private readonly openPeers = new Map<string, OpenRoomOperatorOps>();
+  /** Follower-mode command forwarders by roomId so mutations always execute on the leader tab. */
+  private readonly followerCommands = new Map<string, (action: RoomAction, payload: Record<string, unknown>) => Promise<Record<string, unknown>>>();
+  /** Rooms currently open in follower mode in this tab (must not clear leader-owned shared counts on leave). */
+  private readonly followerRooms = new Set<string>();
   private readonly operatorRequestListeners = new Set<(snapshot: OperatorRequestSnapshot) => void>();
 
   private notifyOperatorRequests() {
@@ -385,15 +489,99 @@ export class BrowserSource implements RoomSource {
     return entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
   }
   async command(action: RoomAction, roomId: string, payload: Record<string, unknown> = {}) {
-    const answer = await this.api.command(action, roomId, payload) as unknown as Record<string, unknown>;
+    const follower = this.followerCommands.get(roomId);
+    if (follower) return follower(action, payload);
+    // An admission this device makes, it certifies until the host's roster lists the device (BrowserPeers.vouch).
+    const peers = this.openPeers.get(roomId);
+    if (action === 'trust-confirm') {
+      // Each device with the key and member the person was shown: a device the service lists under another key or
+      // member by now is skipped.
+      const devices = Array.isArray(payload.devices)
+        ? payload.devices.filter((d): d is { id: string; publicKey: string; member: MemberBinding } => !!d && typeof d.id === 'string' && typeof d.publicKey === 'string' && isMemberBinding(d.member))
+          .map(d => ({ id: d.id, publicKey: d.publicKey, member: d.member }))
+        : [];
+      if (!peers?.confirmDevices) throw domainError('room-not-claimed', 'Open the room on this device before confirming its members.');
+      if (peers.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+      await peers.confirmDevices(devices);
+      this.refreshes.get(roomId)?.();
+      return {};
+    }
+    const admits = action === 'decide' && (payload.admit === true || (payload.admit === undefined && payload.decision === 'admit'));
+    // Until the host's first roster from this release is signed and taken, the host admits no one (BrowserPeers
+    // admissionsPaused): refused here, before the room service hears of it, so nothing is admitted that the host would
+    // not list. It takes a moment; the person admits again then. The host links no device and makes no agent link
+    // meanwhile either; another person's device does, unvouched.
+    if (peers && ((admits && peers.admissionsPaused?.()) || ((action === 'link' || (action === 'agent-invite' && payload.cancel !== true)) && peers.refusesAdmission?.()))) {
+      throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+    }
+    // Sharing the room's workspace with a member later (roster-workspace.ts): the host signs it into its next roster;
+    // the room service never hears of it. Never during the upgrade wait (admissionsPaused), as an admission.
+    if (action === 'share-workspace') {
+      if (peers?.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+      if (!peers?.shareWorkspace || typeof payload.memberId !== 'string') throw domainError('not-roster-host', 'Not the roster host.');
+      await peers.shareWorkspace(payload.memberId);
+      this.refreshes.get(roomId)?.();
+      return {};
+    }
+    const admitted = admits ? peers?.requestDevice?.(payload.requestId) : undefined;
+    // Local to this device, never sent: the key the person confirmed by words (phone pairing) or was shown with a join
+    // request, a room link's secret, the key the desktop app's proof binds its key with (pairing.ts pairBindKey), and
+    // whether the host shares the room's workspace with whom it admits (shareWorkspace, roster-workspace.ts).
+    const { expectKey, joinKey, bindKey, shareWorkspace, ...sent } = payload;
+    // History for newcomers is the host-signed roster's (state-boundary.ts): the roster host signs it first, and a device
+    // that is not the host refuses before the room service hears of it. The service keeps its copy, which nothing trusts.
+    if (action === 'settings' && typeof payload.historyForNewcomers === 'boolean') {
+      if (!peers?.setHistoryForNewcomers) throw domainError('not-roster-host', 'Not the roster host.');
+      await peers.setHistoryForNewcomers(payload.historyForNewcomers);
+    }
+    // An agent connect link carries a secret of its own (`k=`) that the agent proves its key with; the link's vouch keeps it.
+    const agentLinkKey = action === 'agent-invite' && payload.cancel !== true ? peers?.newAgentLinkKey?.() : undefined;
+    // Device codes, companion statements, a request's link proof and what this device vouches for are made and checked
+    // only here (command-flow.ts, loaded on first use).
+    const flow: CommandFlow | undefined = action === 'link' || action === 'request' || action === 'agent-invite' || admitted
+      ? { action, roomId, payload, sent, peers, admitted, expectKey, bindKey, joinKey, agentLinkKey, workspace: shareWorkspace === true, sign,
+        command: (a, p) => this.api.command(a as Command['action'], roomId, p), refresh: () => this.refreshes.get(roomId)?.() } : undefined;
+    const flows = flow && await commandFlow();
+    await flows?.beforeCommand(flow!);
+    // This device made the room: only such a device starts its first roster (BrowserPeers.maybePublishRoster). Kept
+    // before the service answers, as a create whose answer was lost may still have made the room.
+    if (action === 'create') await write(createdRoomKey((await identity()).id, roomId), Date.now()).catch(() => {});
+    // A removal is the host's from the moment it asks: its next rosters leave the devices out whatever the service does.
+    if (action === 'remove') await peers?.noteRemoval?.(payload);
+    // Removing the desktop app this browser paired with: its sync key and the app's pinned key go at once (desktop-join.ts),
+    // so no later link under that key is made from here; pairing again makes new ones.
+    if (action === 'remove' && typeof payload.deviceId === 'string') {
+      const paired = desktopSync();
+      if (paired && await deviceId(paired.app).catch(() => undefined) === payload.deviceId) forgetDesktopSync();
+    }
+    const served = await this.api.command(action as Command['action'], roomId, sent);
+    // Only what this command's callers read, and nothing else the service put in its answer (answer-fields.ts): a
+    // preview's or a revoke's `admitted` and `linked` are never read, and a link secret is only ever one made here.
+    const answer = answerFields(action, sent, served);
+    await flows?.afterCommand(flow!, answer);
+    if (agentLinkKey && typeof answer.token === 'string') {
+      // Shown to the page for the link it builds (`#<token>&k=<secret>`); the room service never had it.
+      this.refreshes.get(roomId)?.();
+      return { ...answer, joinKey: agentLinkKey };
+    }
     // What the person just did shows at once (an admitted request leaves the list), not at the next push or poll.
     if (action !== 'status') this.refreshes.get(roomId)?.();
     return answer;
   }
   forget(roomId: string) {
     clearPersistedVfsRoomMarker(roomId);
+    void Promise.all([identity(), deviceCodes()]).then(([self, codes]) => codes.forgetDeviceCode(self.id, roomId)).catch(() => {});
     try { localStorage.removeItem(`meshrooms:canvas-active:${roomId}`); } catch { /* Ignore. */ }
     return forgetRoom(roomId);
+  }
+  async rememberJoined(roomId: string, status: JoinedStatus) {
+    // A room this device is not a member of is never listed.
+    if (typeof status.memberId !== 'string' || !status.memberId) return { listed: false };
+    const updated = await listRoom(roomId, typeof status.title === 'string' ? status.title : '');
+    if (!updated) return { listed: true };
+    persistStorage(); // This browser now holds a room; ask it not to evict site storage.
+    announceRooms();
+    return { listed: true, rooms: updated };
   }
   counts(deviceId: string) { return publishedCounts(deviceId); }
   /** Digests are not followed here: the page's data plane watches them itself (attention-digest.ts watchDigests). */
@@ -406,16 +594,17 @@ export class BrowserSource implements RoomSource {
     const background = new BackgroundRooms(deviceId, openRoom);
     return () => { stopCounts(); stopRooms(); stopBeats(); background.dispose(); };
   }
-  leave(deviceId: string, roomId: string) { clearWaiting(deviceId, roomId); }
+  leave(deviceId: string, roomId: string) { if (!this.followerRooms.has(roomId)) clearWaiting(deviceId, roomId); }
   roomOrigin() { return location.origin; }
   avatar(roomId: string, memberId: string, hash: string) { return `/api/lobby/rooms/${roomId}/avatars/${memberId}?h=${hash}`; }
   readPref<T>(key: string) { return read<T>(key); }
   async writePref(key: string, value: unknown) { await write(key, value); }
 
-  open(urlRoom: string, deviceId: string, events: RoomEvents) {
+  open(urlRoom: string, deviceId: string, events: RoomEvents, options?: { hostPin?: string; freshPin?: string }) {
     let disposed = false, timer: ReturnType<typeof setTimeout> | undefined, wake: (() => void) | undefined, backoff = 0;
     let engine: BrowserPeers | undefined, lastRequest: JoinRequest | undefined;
     const api = this.api, abort = new AbortController();
+    const linkPin = freshPinOnce(options?.freshPin);
     const wakeNow = () => { clearTimeout(timer); timer = undefined; const resolve = wake; wake = undefined; resolve?.(); };
     const onVisible = () => { if (typeof document !== 'undefined' && document.visibilityState === 'visible' && backoff === 0) wakeNow(); };
     const onOnline = () => { if (backoff === 0) wakeNow(); };
@@ -427,15 +616,13 @@ export class BrowserSource implements RoomSource {
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     if (typeof addEventListener === 'function') addEventListener('online', onOnline);
-    const done = (async () => {
-      try {
-      await navigator.locks.request(`meshrooms-room:${urlRoom}`, { ifAvailable: true }, async lock => {
-        if (!lock) throw domainError('room-open-in-other-tab', 'This room is already open in another tab of this browser. Close that tab, then retry here.');
+    const runLeader = async (roomEvents: RoomEvents, hooks?: LeaderRunHooks) => {
         if (disposed) return;
         // The leader tab may hold this room in the background: it hands the connection over first.
         await holdConnection(urlRoom, async () => {
         if (disposed) return;
-        const session = crypto.randomUUID(); let cursor = 0, epoch = '', recorded = false, recordedTitle: string | undefined;
+        const session = crypto.randomUUID(); let cursor = 0, epoch = '', recorded = false, recordedTitle: string | undefined, codeForgotten = false;
+        const freshPin = linkPin.take();
         let latest: SavedMessage[] = [];
         // What needs the person here, for the bell and the room list of their other tabs (attention-digest.ts).
         let digest: DigestPublisher | undefined, digestStatus: RoomStatus | undefined;
@@ -443,15 +630,17 @@ export class BrowserSource implements RoomSource {
         engine = new BrowserPeers(api, urlRoom, deviceId, session, (m, c, added) => {
           latest = m;
           touch();
-          if (!disposed) events.messages(m, c, added);
-        }, message => { if (!disposed) events.network(message); }, (board, ops) => { touch(); if (!disposed) events.board(board, ops); }, view => { if (!disposed) events.files(view); },
-        records => { if (!disposed) events.activity(records); }, ops => { touch(); if (!disposed) events.decisions(ops); },
-        chips => { touch(); if (!disposed) events.reactions(chips); }, undefined,
+          if (!disposed) roomEvents.messages(m, c, added);
+        }, (message, code) => { if (!disposed) roomEvents.network(message, undefined, code ? domainError(code as DomainErrorCode, message) : undefined); }, (board, ops) => { touch(); if (!disposed) roomEvents.board(board, ops); }, view => { if (!disposed) roomEvents.files(view); },
+        records => { if (!disposed) roomEvents.activity(records); }, ops => { touch(); if (!disposed) roomEvents.decisions(ops); },
+        chips => { touch(); if (!disposed) roomEvents.reactions(chips); }, undefined,
         {
-          retractionsChanged: ops => { if (!disposed) events.retractions?.(ops); },
-          topicCurationChanged: state => { touch(); if (!disposed) events.topicCuration?.(state); },
+          ...(options?.hostPin ? { hostPin: options.hostPin } : {}),
+          ...(freshPin ? { freshPin } : {}),
+          retractionsChanged: ops => { if (!disposed) roomEvents.retractions?.(ops); },
+          topicCurationChanged: state => { touch(); if (!disposed) roomEvents.topicCuration?.(state); },
           operatorRequestsChanged: snap => {
-            if (!disposed) events.operatorRequests?.(snap);
+            if (!disposed) roomEvents.operatorRequests?.(snap);
             this.notifyOperatorRequests();
           },
         });
@@ -459,6 +648,7 @@ export class BrowserSource implements RoomSource {
         // This tab owns the room's records now: a background owner that lost the room can no longer write them.
         const fence = await claimRoom(deviceId, urlRoom);
         engine.fenced(fence);
+        await hooks?.onClaimed?.(fence);
         const peers = engine;
         withDigests(m => { if (!disposed) digest = m.publish(deviceId, urlRoom, peers, () => digestStatus, fence); });
         const vfsSession = createBrowserVfsSession({
@@ -469,6 +659,7 @@ export class BrowserSource implements RoomSource {
             peers.setVfsFrameHint(undefined);
             peers.setVfsRosterHint(undefined);
           },
+          mayOpen: () => peers.mayOpenWorkspace(),
         });
         // Lazy P2P Canvas loader: 0 canvas chunks/IDB/channels until the user opens Canvas or an admitted peer wakes the host.
         let canvasPromise: Promise<RoomSessionCanvas> | undefined;
@@ -483,6 +674,7 @@ export class BrowserSource implements RoomSource {
           canvasClosed = true;
           peers.setCanvasFrameHint(undefined);
           peers.setCanvasRevocationHint(undefined);
+          peers.setWorkspaceSharedHint(undefined);
           return canvasPromise ? canvasPromise.then(c => c.close()).catch(() => {}) : Promise.resolve();
         };
         const hasCanvasActive = () => {
@@ -493,7 +685,7 @@ export class BrowserSource implements RoomSource {
           }
         };
         const wakeCanvasIfActive = async (options?: { readonly skipInitialSync?: boolean }) => {
-          if (!hasCanvasActive()) return;
+          if (!hasCanvasActive() || !peers.mayOpenWorkspace()) return;
           try {
             const c = await loadCanvas();
             await c.activateFromPeer(options);
@@ -505,12 +697,17 @@ export class BrowserSource implements RoomSource {
           void wakeCanvasIfActive({ skipInitialSync: true });
         });
         peers.setCanvasRevocationHint(() => wakeCanvasIfActive({ skipInitialSync: true }));
+        peers.setWorkspaceSharedHint(() => {
+          vfsSession.resume();
+          void wakeCanvasIfActive();
+        });
         peers.setCanvasFrameHint(probeOnly => {
+          if (!peers.mayOpenWorkspace()) return false;
           if (probeOnly) return hasCanvasActive();
           void loadCanvas().then(c => c.activateFromPeer()).catch(() => {});
           return true;
         });
-        events.ready({
+        roomEvents.ready({
           send: (text, replyTo, files, thread, direct) => peers.send(text, replyTo, files, thread, direct),
           react: (messageId, emoji) => peers.react(messageId, emoji),
           retract: messageId => peers.retract(messageId),
@@ -560,7 +757,12 @@ export class BrowserSource implements RoomSource {
               return base;
             }
           },
-          signAudit: value => sign(value),
+          signAudit: async value => {
+            // Only this room's audit export footer, by this device: never a signature over anything a peer would trust.
+            const footer = auditFooterToSign(value, urlRoom, deviceId);
+            if (!footer) throw Object.assign(new Error('Only an audit export footer for this room can be signed here.'), { status: 400, code: 'invalid-audit-footer' });
+            return sign(footer);
+          },
           operatorRequests: () => peers.operatorRequests(),
           onOperatorRequests: listener => peers.onOperatorRequests(listener),
           respondOperatorRequest: (requestId, response) => peers.respondOperatorRequest(requestId, response),
@@ -571,8 +773,10 @@ export class BrowserSource implements RoomSource {
         });
         await engine.load();
         const stored = await readPosition(deviceId, urlRoom, latest.map(m => m.packet.body), fence);
-        if (!disposed) events.position(stored);
+        if (!disposed) roomEvents.position(stored);
         let upgradeFailure: ApiError | undefined;
+        let leaderReadyNotified = false;
+        const notifyLeaderReady = () => { if (!leaderReadyNotified && !disposed) { leaderReadyNotified = true; hooks?.onLeaderReady?.(); } };
         // A write that found another tab's claim stops the engine; then this tab stops polling and connecting too.
         // pushable: the service offers the relay socket, which pushes status. A service without it has no other way,
         // so the room polls at the rate it always had.
@@ -588,6 +792,10 @@ export class BrowserSource implements RoomSource {
             if (next.epoch === epoch && next.signals?.length) next = { ...next, signals: next.signals.filter(s => s.seq > cursor) };
             if (next.epoch !== epoch) cursor = 0;
             epoch = next.epoch;
+            if (!next.memberId || !codeForgotten) {
+              if (next.memberId) codeForgotten = true;
+              next = await (await deviceCodes()).ownRequestView(deviceId, urlRoom, next);
+            }
             if (!next.memberId && !next.request && lastRequest) {
               const prior = lastRequest;
               if (prior.state === 'expired' || prior.state === 'declined') next.request = prior;
@@ -596,15 +804,7 @@ export class BrowserSource implements RoomSource {
             lastRequest = next.request;
             if (next.memberId && (!recorded || next.title !== recordedTitle)) {
               const firstRecord = !recorded;
-              const updated = await navigator.locks.request('meshrooms-recent', async () => {
-                const all = await readArray<RecentRoom>('recent-rooms', isRecentRoom);
-                // Opening a room keeps its place in the list (only its title refreshes); a newly joined room goes first.
-                const existing = all.find(r => r.id === urlRoom);
-                if (existing && existing.title === next.title) return null;
-                const nextRecent = (existing ? all.map(r => r.id === urlRoom ? { ...r, title: next.title } : r) : [{ id: urlRoom, title: next.title }, ...all]).slice(0, 64);
-                await write('recent-rooms', nextRecent);
-                return nextRecent;
-              });
+              const updated = await listRoom(urlRoom, next.title);
               if (firstRecord) {
                 await recordOpened(urlRoom); // The background keeps the most recently opened rooms.
                 recorded = true;
@@ -613,21 +813,29 @@ export class BrowserSource implements RoomSource {
               recordedTitle = next.title;
               if (updated) {
                 announceRooms();
-                if (!disposed) events.recent(updated);
+                if (!disposed) roomEvents.recent(updated);
               }
               if (disposed) break;
             }
+            // What this device trusts goes with the status (BrowserPeers.prepareStatus): device records whose id is not
+            // their key's hash are dropped, and devices the room's roster does not vouch for are marked.
+            next = await engine.prepareStatus(next);
+            if (disposed) break;
             digestStatus = next;
             digest?.status(next);
-            events.status(next);
+            roomEvents.status(next);
             await engine.update(next);
             if (next.memberId && !disposed) {
               vfsSession.setAdmittedParams({
                 memberId: next.memberId,
-                isHost: next.ownerId === next.memberId,
+                // The roster's host device when there is a roster (the epoch and key gates judge it from the roster
+                // again at every roster taken); the service's word only where there is none. One from before
+                // capabilities counts (the upgrade wait): a roster exists, so the service's word does not.
+                isHost: peers.rosterHost() !== undefined ? peers.rosterHost() === deviceId : next.ownerId === next.memberId,
                 relayEnabled: Boolean(next.relayUrl || next.roster),
               });
             }
+            notifyLeaderReady();
             for (const signal of next.signals || []) cursor = Math.max(cursor, signal.seq);
             pushable = !!next.relayUrl;
             if (next.memberId && !watching) { watching = true; engine.watchStatus({ session, epoch, cursor }, () => wakeNow()); }
@@ -639,7 +847,7 @@ export class BrowserSource implements RoomSource {
               engine.stop(); publishCount(deviceId, urlRoom, undefined);
               digest?.stop(); // Its digest goes with the leader's next pass (background.ts).
               clearPersistedVfsRoomMarker(urlRoom);
-              if (!disposed) { events.closed((e as Error).message); void forgetRoom(urlRoom).then(rooms => { if (!disposed) events.recent(rooms); }); }
+              if (!disposed) { roomEvents.closed((e as Error).message); void forgetRoom(urlRoom).then(rooms => { if (!disposed) roomEvents.recent(rooms); }); }
               break;
             }
             // OPS-6: coordinator requires a newer client protocol; stop polling immediately instead of spin-retrying.
@@ -648,7 +856,7 @@ export class BrowserSource implements RoomSource {
               const message = err.message || 'This Meshrooms client is out of date. Reload to upgrade.';
               upgradeFailure = Object.assign(new Error(message), { status: 426, code: UPGRADE_REQUIRED });
               engine.stop();
-              if (!disposed) events.network(upgradeFailure.message, false, upgradeFailure);
+              if (!disposed) roomEvents.network(upgradeFailure.message, false, upgradeFailure);
               break;
             }
             // Over the service's rate limit: back off exponentially (honoring Retry-After when present), matching BackgroundRoom.
@@ -657,7 +865,8 @@ export class BrowserSource implements RoomSource {
               const retryAfterMs = (e as ApiError).retryAfterMs ?? 0;
               backoff = Math.min(Math.max(60_000, this.backoffBaseMs), Math.max(exp, retryAfterMs));
             }
-            if (!disposed) events.network((e as Error).message, false, e as ApiError);
+            if (!disposed) roomEvents.network((e as Error).message, false, e as ApiError);
+            notifyLeaderReady();
           }
           // With pushes, wait for the next one (the service pushes at least every 10 s); without, poll slowly when
           // hidden or after pushable fallback, and at the fast rate only while waiting to be admitted or connecting.
@@ -674,7 +883,7 @@ export class BrowserSource implements RoomSource {
           if (!disposed && !(engine.statusLive() && engine.hasPushedStatus()))
             await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(() => { timer = undefined; wake = undefined; resolve(); }, waitMs + backoff); });
         }
-        if (engine.lostRoom() && !disposed) events.lost();
+        if (engine.lostRoom() && !disposed) roomEvents.lost();
         digest?.stop();
         // Every write finishes before the connection is handed back to the background.
         await closeCanvas();
@@ -686,7 +895,41 @@ export class BrowserSource implements RoomSource {
         }
         if (upgradeFailure) throw upgradeFailure;
         });
-      });
+    };
+    const done = (async () => {
+      try {
+      if (typeof BroadcastChannel === 'function' && typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+        const { openMultiTabRoom } = await import('./multi-tab');
+        await openMultiTabRoom({
+          roomId: urlRoom,
+          deviceId,
+          events,
+          abort,
+          isDisposed: () => disposed,
+          runLeader,
+          command: (action, payload) => this.command(action, urlRoom, payload),
+          refresh,
+          setFollowerCommand: fn => {
+            if (fn) this.followerCommands.set(urlRoom, fn);
+            else this.followerCommands.delete(urlRoom);
+          },
+          setFollowerOps: ops => {
+            if (ops) this.openPeers.set(urlRoom, ops);
+            else if (this.openPeers.get(urlRoom) !== engine) this.openPeers.delete(urlRoom);
+          },
+          notifyOperatorRequests: () => this.notifyOperatorRequests(),
+          setIsFollower: active => {
+            if (active) linkPin.follower();
+            if (active) this.followerRooms.add(urlRoom);
+            else this.followerRooms.delete(urlRoom);
+          },
+        });
+      } else {
+        await navigator.locks.request(`meshrooms-room:${urlRoom}`, { ifAvailable: true }, async lock => {
+          if (!lock) throw domainError('room-open-in-other-tab', 'This room is already open in another tab of this browser. Close that tab, then retry here.');
+          await runLeader(events);
+        });
+      }
       } finally {
         if (engine && this.openPeers.get(urlRoom) === engine) {
           this.openPeers.delete(urlRoom);

@@ -14,20 +14,23 @@ import { Clock } from '../../../platform/clock';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
 import { Visibility } from '../../../platform/visibility';
 import { LocalAgentsStore } from '../../../state/local/local-agents-store';
+import { Button } from '../../../ui/button/button';
+import { CheckboxRow } from '../../../ui/checkbox-row/checkbox-row';
+import { DialogService } from '../../../ui/dialog/dialog';
+import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
 import { RichSlot } from '../../../ui/rich-text/rich-slot';
 import { RichText } from '../../../ui/rich-text/rich-text';
 import { LocalAgentRow } from './local-agent-row';
 import { LocalCopy } from './local-copy';
 import type {
-  CreateLocalAgentInput,
   HarnessId,
   HarnessSession,
   LocalAgent,
   LocalAgentFocusRequest,
   PendingSessionApproval,
 } from './local-agents.model';
-import { NewAgentForm } from './new-agent-form';
+import { openNewAgentDialog } from './new-agent-dialog';
 
 export { LocalAgentRow } from './local-agent-row';
 export { LocalCopy } from './local-copy';
@@ -43,7 +46,7 @@ export type {
   PendingSessionApproval,
   SessionListing,
 } from './local-agents.model';
-export { NewAgentForm } from './new-agent-form';
+export { NewAgentDialog, openNewAgentDialog } from './new-agent-dialog';
 export { SessionsList } from './sessions-list';
 
 const POLL_FAST_MS = 1_500;
@@ -54,7 +57,7 @@ const PENDING_APPROVAL_TTL_MS = 10 * 60_000;
   selector: 'mr-local-agents',
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [LocalCopy],
-  imports: [Notice, RichText, RichSlot, LocalAgentRow, NewAgentForm],
+  imports: [Button, CheckboxRow, Icon, Notice, RichText, RichSlot, LocalAgentRow],
   templateUrl: './local-agents.html',
   styleUrl: './local-agents.css',
 })
@@ -65,11 +68,16 @@ export class LocalAgents {
   private readonly copy = inject(LocalCopy);
   private readonly errorCopy = inject(ErrorCopy);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly dialogs = inject(DialogService);
 
   readonly roomId = input.required<string>();
   readonly selfName = input<string | undefined>(undefined);
   readonly active = input<boolean>(true);
   readonly focusRequest = input<LocalAgentFocusRequest | null>(null);
+  /** The host, with history for newcomers off: one tick shares the room's documents and canvas with the agents it adds. */
+  readonly offerShare = input<boolean>(false);
+  /** Unticked by default. */
+  protected readonly shareWorkspace = signal(false);
 
   readonly openAgentApps = output();
   readonly notice = output<string>();
@@ -86,7 +94,6 @@ export class LocalAgents {
   protected readonly expandedAgentId = signal<string | null>(null);
   protected readonly loadingHarness = signal<HarnessId | null>(null);
   protected readonly confirmingAgentId = signal<string | null>(null);
-  protected readonly newFormOpen = signal(false);
   protected readonly pendingByAgent = signal<Readonly<Partial<Record<string, PendingSessionApproval>>>>({});
 
   protected readonly introText = computed(() => {
@@ -200,7 +207,7 @@ export class LocalAgents {
 
   protected async addToRoom(agent: LocalAgent): Promise<void> {
     await this.runAction(async () => {
-      const res = await this.store.putIntoRoom(this.roomId(), agent.id);
+      const res = await this.store.putIntoRoom(this.roomId(), agent.id, this.offerShare() && this.shareWorkspace());
       if (!res) return;
       const t = this.text().notices;
       this.publishNotice(
@@ -266,13 +273,13 @@ export class LocalAgents {
     });
   }
 
-  protected async createAgent(input: CreateLocalAgentInput): Promise<void> {
-    await this.runAction(async () => {
-      const created = await this.store.createAgent(input);
-      if (created) {
-        this.publishNotice(this.copy.format(this.text().notices.created, { name: created.name }));
-      }
-    });
+  protected async openNewAgent(): Promise<void> {
+    this.actionError.set(null);
+    this.actionNotice.set(null);
+    const created = await openNewAgentDialog(this.dialogs).afterClosed();
+    if (created) {
+      this.publishNotice(this.copy.format(this.text().notices.created, { name: created.name }));
+    }
   }
 
   protected onOpenAgentApps(event: Event): void {

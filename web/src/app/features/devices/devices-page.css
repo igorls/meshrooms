@@ -52,6 +52,20 @@
   --devices-glow: var(--color-working);
 }
 
+/* In the mast's corner, in the mast's own ink, over the mesh drawn there. */
+.mr-devices-mast__close {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: var(--space-5);
+  inset-inline-end: var(--space-5);
+  color: var(--color-rail-secondary);
+}
+
+.mr-devices-mast__close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-rail-text) 12%, transparent);
+  color: var(--color-rail-text);
+}
+
 .mr-devices-mast__intro {
   grid-area: intro;
   display: grid;
@@ -337,10 +351,17 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* The page ends clear of the tab bar, and starts clear of the status bar. */
   .mr-devices-page {
     gap: var(--space-7);
-    padding-block: var(--space-5) var(--space-8);
+    padding-block: calc(var(--space-5) + env(safe-area-inset-top, 0px))
+      calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-8));
+  }
+
+  /* The tab bar leads back to the rooms. */
+  .mr-devices-mast__close {
+    display: none;
   }
 
   .mr-devices-mast {

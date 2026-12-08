@@ -1,5 +1,5 @@
 //! Joining a room from a meshrooms://join link (links.rs; internal/docs/design/desktop-first.md, "Join links open the
-//! app"). The hosted room page offers *Open in Meshrooms* once its browser has paired; the link names a room service
+//! app"). The hosted room page offers *Open in desktop app* once its browser has paired; the link names a room service
 //! (origin) and a room, nothing else, and anything can fire one, so nothing happens without the person:
 //!
 //! - A room this computer is already in opens at once, in the localhost UI (the tray's Open Meshrooms, at the room).
@@ -100,11 +100,13 @@ pub fn classify(status: &Value, rooms: &Value, origin: &str, room: &str) -> Rout
     Route::Ask { name }
 }
 
-/// One join. Only ids and what the window shows: a join link carries no secret.
+/// One join: ids, what the window shows, and the room link's secret and pin when the link carried them (links.rs
+/// LinkProof), which go to `person join` on its stdin and nowhere else: never into the view, a command line or a log.
 pub struct Pending {
     pub id: u64,
     pub origin: String,
     pub room: String,
+    proof: crate::links::LinkProof,
     name: String,
     title: Option<String>,
     /// Whether the title was read (or could not be): Join shows only then.
@@ -122,10 +124,19 @@ pub enum Refused {
     Nothing,
 }
 
-/// What Join hands the bridge: `person join <origin>/r/<room>`, whose stdin the caller fills with the app's proof.
+/// What Join hands the bridge: `person join <origin>/r/<room>`, whose stdin the caller fills with the app's proof and,
+/// on the next line, `fragment`: the room link's `k=…&h=…` (src/browser/join-proof.ts, the host pin), when it had them.
 pub struct Handover {
     pub id: u64,
     pub args: Vec<String>,
+    pub fragment: Option<String>,
+}
+
+impl Handover {
+    /// `person join`'s stdin: the app's proof, then the link's fragment (an empty line when it had none).
+    pub fn stdin(&self, app_proof: &str) -> String {
+        format!("{app_proof}\n{}\n", self.fragment.as_deref().unwrap_or(""))
+    }
 }
 
 /// The app's one join at a time. Pure: the window and the bridge are wired in below.
@@ -173,12 +184,12 @@ impl Joining {
     }
 
     /// A join link arrived. Refused while another join waits or runs; one that ended (or expired) is replaced.
-    pub fn offer(&mut self, origin: String, room: String, now: Instant) -> Result<u64, Refused> {
+    pub fn offer(&mut self, origin: String, room: String, proof: crate::links::LinkProof, now: Instant) -> Result<u64, Refused> {
         if self.live(now) {
             return Err(Refused::Busy);
         }
         self.next += 1;
-        self.pending = Some(Pending { id: self.next, origin, room, name: String::new(), title: None, titled: false, opened: now, stage: Stage::Checking });
+        self.pending = Some(Pending { id: self.next, origin, room, proof, name: String::new(), title: None, titled: false, opened: now, stage: Stage::Checking });
         Ok(self.next)
     }
 
@@ -232,7 +243,7 @@ impl Joining {
         let pending = self.pending.as_mut().expect("checked above");
         pending.stage = Stage::Sending;
         let args = vec!["person".into(), "join".into(), format!("{}/r/{}", pending.origin, pending.room)];
-        Ok(Handover { id: pending.id, args })
+        Ok(Handover { id: pending.id, args, fragment: pending.proof.fragment() })
     }
 
     /// The bridge's answer to `person join`. Returns whether the room is joined already (the caller opens it).
@@ -294,7 +305,9 @@ impl Joining {
     /// link's own origin (links.rs checked it is HTTPS, or plain HTTP on this machine).
     pub fn browser_page(&self) -> Option<String> {
         let p = self.pending.as_ref()?;
-        matches!(p.stage, Stage::NotPaired | Stage::OtherService { .. } | Stage::Confirm | Stage::Failed(_)).then(|| format!("{}/r/{}", p.origin, p.room))
+        // The link's secret and pin go with it, in the fragment, which the browser never sends to the room service.
+        let fragment = p.proof.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+        matches!(p.stage, Stage::NotPaired | Stage::OtherService { .. } | Stage::Confirm | Stage::Failed(_)).then(|| format!("{}/r/{}{fragment}", p.origin, p.room))
     }
 
     /// What the window shows: plain text only, which the page renders as text.
@@ -319,6 +332,8 @@ impl Joining {
             "id": p.id, "stage": stage, "origin": p.origin, "name": p.name,
             "title": p.title.clone().unwrap_or_else(|| format!("Room {}", &p.room[..8])), "known": p.title.is_some(), "titled": p.titled,
             "pairedName": paired_name, "pairedOrigin": paired_origin, "problem": problem,
+            // Whether the link pins the room's host: never the pin or the secret themselves.
+            "pinned": p.proof.pin.is_some(),
         })
     }
 }
@@ -363,8 +378,8 @@ fn trace(what: &str) {
 fn trace(_: &str) {}
 
 /// A join link arrived (links.rs). The person's status decides what happens; while another join waits, a notice says so.
-pub fn open(app: &AppHandle, origin: String, room: String) {
-    let offered = state(app).offer(origin.clone(), room.clone(), Instant::now());
+pub fn open(app: &AppHandle, origin: String, room: String, proof: crate::links::LinkProof) {
+    let offered = state(app).offer(origin.clone(), room.clone(), proof, Instant::now());
     let id = match offered {
         Ok(id) => id,
         Err(_) => {
@@ -469,13 +484,14 @@ pub fn confirm(app: &AppHandle, id: Option<u64>) -> Result<(), String> {
             None => Err(Refused::Nothing),
         }
     };
-    let Handover { id, args } = handed.map_err(refusal)?;
+    let handover = handed.map_err(refusal)?;
+    let id = handover.id;
     trace("asking to join");
     let app = app.clone();
     std::thread::spawn(move || {
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let refs: Vec<&str> = handover.args.iter().map(String::as_str).collect();
         let result = crate::pair::app_proof().and_then(|proof| {
-            crate::bridge(&app).and_then(|bridge| crate::bridge::cli_with_input(&bridge, &refs, Some(format!("{proof}\n").as_bytes())))
+            crate::bridge(&app).and_then(|bridge| crate::bridge::cli_with_input(&bridge, &refs, Some(handover.stdin(&proof).as_bytes())))
         });
         trace(if result.is_ok() { "asked" } else { "join failed" });
         let room = state(&app).pending.as_ref().filter(|p| p.id == id).map(|p| p.room.clone());
@@ -576,7 +592,7 @@ mod tests {
     }
 
     fn asking(joining: &mut Joining, now: Instant) -> u64 {
-        let id = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
         assert_eq!(joining.checked(id, Route::Ask { name: "Robin".into() }, now), Some(Route::Ask { name: "Robin".into() }));
         id
     }
@@ -596,9 +612,29 @@ mod tests {
         let handover = joining.confirm(id, now).unwrap();
         assert_eq!(handover.id, id);
         assert_eq!(handover.args, vec!["person".to_string(), "join".into(), format!("{ORIGIN}/r/{ROOM}")]);
+        assert_eq!(handover.fragment, None);
+        assert_eq!(handover.stdin("proof"), "proof\n\n");
         // Once: a second press does nothing.
         assert_eq!(joining.confirm(id, now).err(), Some(Refused::Nothing));
         assert_eq!(joining.view(now)["stage"], "sending");
+    }
+
+    #[test]
+    fn the_links_secret_and_pin_go_to_person_join_on_stdin_and_to_the_browser_page_never_to_the_view_or_the_command_line() {
+        let (mut joining, now) = (Joining::default(), Instant::now());
+        let key = "A".repeat(42) + "w";
+        let pin = "ab".repeat(16);
+        let proof = crate::links::LinkProof { key: Some(key.clone()), pin: Some(pin.clone()) };
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), proof, now).unwrap();
+        joining.checked(id, Route::Ask { name: "Robin".into() }, now);
+        joining.titles(id, &json!({ "rooms": [{ "roomId": ROOM, "title": "Launch" }] }));
+        let view = joining.view(now).to_string();
+        assert!(!view.contains(&key) && !view.contains(&pin), "{view}");
+        assert_eq!(joining.view(now)["pinned"], true);
+        assert_eq!(joining.browser_page().unwrap(), format!("{ORIGIN}/r/{ROOM}#k={key}&h={pin}"));
+        let handover = joining.confirm(id, now).unwrap();
+        assert!(handover.args.iter().all(|arg| !arg.contains(&key) && !arg.contains(&pin)));
+        assert_eq!(handover.stdin("proof"), format!("proof\nk={key}&h={pin}\n"));
     }
 
     #[test]
@@ -614,18 +650,18 @@ mod tests {
     #[test]
     fn one_join_at_a_time_until_it_ends_or_expires() {
         let (mut joining, now) = (Joining::default(), Instant::now());
-        let id = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
         // While the status is read, and while the window asks, another link is refused.
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now).err(), Some(Refused::Busy));
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).err(), Some(Refused::Busy));
         joining.checked(id, Route::Ask { name: "Robin".into() }, now);
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now).err(), Some(Refused::Busy));
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).err(), Some(Refused::Busy));
         joining.titles(id, &json!({}));
         let handover = joining.confirm(id, now).unwrap();
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now).err(), Some(Refused::Busy));
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).err(), Some(Refused::Busy));
         // Asked: still busy while the host decides.
         assert!(!joining.sent(handover.id, Ok(json!({ "roomId": ROOM, "state": "waiting" }))));
         assert!(joining.waiting(id));
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now).err(), Some(Refused::Busy));
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).err(), Some(Refused::Busy));
         // Rooms that aren't this one change nothing; the host letting it in ends it, and the room opens.
         assert!(!joining.progress(id, &json!([{ "roomId": "00000000-0000-4000-8000-000000000002", "state": "joined" }])));
         assert!(!joining.progress(id, &json!([{ "roomId": ROOM, "state": "waiting" }])));
@@ -635,9 +671,9 @@ mod tests {
         assert!(!joining.progress(id, &json!([{ "roomId": ROOM, "state": "joined" }])), "opened once");
         // Opened: the next link waits out the cooldown, and is then taken.
         joining.opened();
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now).err(), Some(Refused::Busy));
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).err(), Some(Refused::Busy));
         let now = now + OPEN_COOLDOWN;
-        let next = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+        let next = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
         assert_ne!(next, id);
         // A window left unanswered expires, and then gives way.
         joining.checked(next, Route::Ask { name: "Robin".into() }, now);
@@ -645,7 +681,7 @@ mod tests {
         let later = now + PENDING_FOR;
         assert_eq!(joining.view(later)["stage"], "expired");
         assert_eq!(joining.confirm(next, later).err(), Some(Refused::Expired));
-        assert!(joining.offer(ORIGIN.into(), ROOM.into(), later).is_ok());
+        assert!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), later).is_ok());
     }
 
     #[test]
@@ -653,20 +689,20 @@ mod tests {
         let now = Instant::now();
         for route in [Route::NotPaired, Route::OtherService { name: "Alex".into(), origin: "https://other.example".into() }, Route::Refuse("closed".into())] {
             let mut joining = Joining::default();
-            let id = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+            let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
             joining.checked(id, route, now);
-            assert!(joining.offer(ORIGIN.into(), ROOM.into(), now).is_ok());
+            assert!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).is_ok());
         }
         // A room that opened is the exception: the next link waits out the cooldown.
         let mut joining = Joining::default();
-        let id = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
         joining.checked(id, Route::Open, now);
         assert!(joining.begin_open(now));
         joining.opened();
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), now + OPEN_COOLDOWN / 2).err(), Some(Refused::Busy));
-        assert!(joining.offer(ORIGIN.into(), ROOM.into(), now + OPEN_COOLDOWN).is_ok());
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now + OPEN_COOLDOWN / 2).err(), Some(Refused::Busy));
+        assert!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now + OPEN_COOLDOWN).is_ok());
         let mut joining = Joining::default();
-        let id = joining.offer(ORIGIN.into(), ROOM.into(), now).unwrap();
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).unwrap();
         joining.checked(id, Route::OtherService { name: "Alex".into(), origin: "https://other.example".into() }, now);
         let view = joining.view(now);
         assert_eq!((view["stage"].as_str(), view["pairedName"].as_str(), view["pairedOrigin"].as_str()), (Some("other-service"), Some("Alex"), Some("https://other.example")));
@@ -724,7 +760,7 @@ mod tests {
         joining.cancel();
         assert!(!joining.waiting(id));
         assert!(!joining.progress(id, &json!([{ "roomId": ROOM, "state": "joined" }])), "a cancelled join never opens the room");
-        assert!(joining.offer(ORIGIN.into(), ROOM.into(), now).is_ok());
+        assert!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now).is_ok());
     }
 
     #[test]
@@ -748,7 +784,7 @@ mod tests {
         // A page firing a link every 10 ms for a minute, for a room the app is in.
         for tick in 0..6000u32 {
             let now = start + Duration::from_millis(10) * tick;
-            let Ok(id) = joining.offer(ORIGIN.into(), ROOM.into(), now) else { continue };
+            let Ok(id) = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), now) else { continue };
             accepted += 1;
             if joining.checked(id, Route::Open, now) == Some(Route::Open) && joining.begin_open(now) {
                 opens += 1;
@@ -761,13 +797,13 @@ mod tests {
         assert!(accepted <= 6 + 1 && opens == accepted, "{accepted} links taken, {opens} opens, in 60 s");
         // While an open is under way, another is dropped, not queued; and that room stays busy past the cooldown.
         let mut joining = Joining::default();
-        let id = joining.offer(ORIGIN.into(), ROOM.into(), start).unwrap();
+        let id = joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), start).unwrap();
         joining.checked(id, Route::Open, start);
         assert!(joining.begin_open(start));
         assert!(!joining.begin_open(start), "a second open while one is under way is dropped");
-        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), start + OPEN_COOLDOWN * 3).err(), Some(Refused::Busy), "still opening");
+        assert_eq!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), start + OPEN_COOLDOWN * 3).err(), Some(Refused::Busy), "still opening");
         joining.opened();
-        assert!(joining.offer(ORIGIN.into(), ROOM.into(), start + OPEN_COOLDOWN).is_ok());
+        assert!(joining.offer(ORIGIN.into(), ROOM.into(), Default::default(), start + OPEN_COOLDOWN).is_ok());
     }
 
     #[test]

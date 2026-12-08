@@ -338,6 +338,30 @@ test("requests beyond the upload limits never read files", async () => {
   expect(sent.filter(p => p.kind === 'file-done')).toHaveLength(2);
 });
 
+test('asking for a file is bounded: who may see it is looked up only for a held file with an upload slot free, and a hidden one is refused', async () => {
+  const held = png(1), ref = await attachmentRef(held, 'held.png'), sent: any[] = [];
+  let lookups = 0;
+  const visible = new Set<string>();
+  const store: FileStore = { has: sha => sha === ref.sha256, get: async () => held, put: async () => {} };
+  const channel = { readyState: 'open', bufferedAmount: 0, send: (data: string) => { sent.push(JSON.parse(data)); } };
+  const transfers = new FileTransfers({ roomId, store, channel: () => channel, peers: () => ['peer'],
+    referenced: (sha, peer) => { lookups++; return peer && visible.has(peer) ? ref : undefined; } });
+  // Asks for files this device does not hold, or at a bad offset: refused with no lookup.
+  for (let i = 0; i < 50; i++) transfers.handle('peer', { kind: 'file-want', roomId, sha256: i.toString(16).padStart(64, '0'), offset: 0 });
+  transfers.handle('peer', { kind: 'file-want', roomId, sha256: ref.sha256, offset: -1 });
+  expect(lookups).toBe(0);
+  // A held file no message the peer may see names (a message from before its join): refused after one lookup each.
+  transfers.handle('peer', { kind: 'file-want', roomId, sha256: ref.sha256, offset: 0 });
+  expect(lookups).toBe(1);
+  expect(sent.filter(p => p.kind === 'file-missing')).toHaveLength(52);
+  expect(sent.some(p => p.kind === 'file-done')).toBe(false);
+  // Visible to it: served, at most the file's bytes.
+  visible.add('peer');
+  transfers.handle('peer', { kind: 'file-want', roomId, sha256: ref.sha256, offset: 0 });
+  await Bun.sleep(20);
+  expect(sent.filter(p => p.kind === 'file-done')).toHaveLength(1);
+});
+
 test("a stalled source is not asked again before the retry delay", async () => {
   let now = 1_000_000; const asked: string[] = [];
   const ref = await attachmentRef(png(), 'wanted.png');

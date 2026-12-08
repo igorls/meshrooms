@@ -7,8 +7,9 @@
 // Chromium, so nothing opens on the desktop.
 //
 // It checks, in order: the hosted page offers only a hint before this browser paired; a join link before pairing says to
-// pair first and offers the room in the browser; pairing through the app's window; the page then offers "Open in
-// Meshrooms" with the app's join link; a link to a room the app is in opens the local page at that room; a link to a
+// pair first and offers the room in the browser; pairing through the app's window; the room's menu and the join page
+// then offer to open the room in the app, with the app's join link; a link to a room the app is in opens the local
+// page at that room; a link to a
 // room it isn't in asks first, refuses a second link meanwhile, joins once Join is pressed, waits for the host, and opens
 // the room once admitted; a link to another room service is refused.
 //
@@ -67,6 +68,8 @@ const openedLines = () => existsSync(opened) ? readFileSync(opened, 'utf8').spli
 const nextOpened = async (count, what) => (await until(() => openedLines().length > count && openedLines(), what))[count];
 /** After a room opens, the app refuses links for 10 s (join.rs OPEN_COOLDOWN), so a page firing links in a loop can't flood it. */
 const cooldown = () => new Promise(r => setTimeout(r, 11_000));
+/** The pairing window's confirming buttons wait 1.5 s after their step shows (links.rs ARMING). */
+const armed = () => new Promise(r => setTimeout(r, 1_700));
 
 const browser = await chromium.launch({ headless: true });
 const errors = [];
@@ -79,12 +82,28 @@ async function page(viewport = { width: 1365, height: 900 }) {
 async function snapshot(p, name) { await p.screenshot({ path: resolve(output, name), fullPage: true, animations: 'disabled' }); }
 async function createRoom(p, name, title) {
   await p.goto(`${origin}/rooms`);
-  await p.getByLabel('Your name', { exact: true }).fill(name);
-  await p.getByLabel('Room name', { exact: true }).fill(title);
-  if (process.env.MESHROOMS_TEST_INVITE) await p.getByLabel('Invite code', { exact: true }).fill(process.env.MESHROOMS_TEST_INVITE);
-  await p.getByRole('button', { name: 'Create room', exact: true }).click();
+  // A first room is made through the questions, one at a time (the name, the room's name, then an invite if one is asked
+  // for); a later one through the form behind the dashed row, with every field on it.
+  const form = p.locator('mr-create-room').first(), field = id => form.locator(`[data-create-field="${id}"]`);
+  await form.waitFor({ state: 'attached' });
+  const stepped = await form.evaluate(el => el.classList.contains('is-steps'));
+  const next = () => stepped ? p.keyboard.press('Enter') : undefined;
+  if (stepped && !(await field('name').isVisible())) await form.locator('[data-create-back]').click();
+  if (!stepped && !(await field('name').isVisible())) await p.locator('.mr-home__create-summary').click();
+  await field('name').fill(name);
+  await next();
+  await field('title').fill(title);
+  if (process.env.MESHROOMS_TEST_INVITE) { await next(); await field('invite').fill(process.env.MESHROOMS_TEST_INVITE); }
+  await form.locator('button[type="submit"]').click();
   await p.waitForURL(/\/r\//);
   return p.url().split('/r/')[1];
+}
+/** The room's way to the desktop app is in its header's menu: the entry there, with the menu open. */
+async function appEntry(p) {
+  await p.locator('mr-room-header .mr-room-actions-menu__trigger').click();
+  const entry = p.locator('[data-desktop-app-entry]');
+  await entry.waitFor();
+  return entry;
 }
 const joinHref = room => `meshrooms://join?${new URLSearchParams({ origin, room })}`;
 try {
@@ -99,9 +118,11 @@ try {
   await alex.getByRole('button', { name: 'Admit', exact: true }).click();
   await robin.locator('mr-composer').getByRole('combobox', { name: /^Message / }).waitFor({ timeout: 45_000 });
 
-  // Before pairing: the room page offers the Desktop app button, which opens the pairing dialog.
-  assert.equal(await robin.getByRole('link', { name: 'Open in Meshrooms' }).count(), 0);
-  await robin.getByRole('button', { name: 'Desktop app', exact: true }).click();
+  // Before pairing: the room's menu offers Desktop app, which opens the pairing dialog.
+  const before = await appEntry(robin);
+  assert.equal((await before.innerText()).trim(), 'Desktop app');
+  assert.equal(await before.getAttribute('href'), null);
+  await before.click();
   await robin.locator('mr-desktop-pairing-dialog').waitFor();
   await robin.locator('mr-desktop-pairing-dialog').getByRole('button', { name: 'Use the desktop app', exact: true }).waitFor();
   await snapshot(robin, 'join-link-room-hint.png');
@@ -110,7 +131,7 @@ try {
   await sam.goto(`${origin}/r/${second}`);
   await sam.getByRole('button', { name: 'Ask to join', exact: true }).waitFor();
   await sam.getByText('Have the desktop app?').waitFor();
-  assert.equal(await sam.getByRole('link', { name: 'Open in Meshrooms' }).count(), 0);
+  assert.equal(await sam.getByRole('link', { name: 'Open in the desktop app' }).count(), 0);
   await snapshot(sam, 'join-link-join-hint.png');
 
   // The app, in the background: it starts its daemon.
@@ -139,8 +160,11 @@ try {
   from = mark();
   hand(pairLink);
   await heard('pairing: asking', from);
+  // Next and Pair are refused until their step has shown for links.rs ARMING (1.5 s), as a click would be.
+  await armed();
   hand(`--dev-pair-phrase=${phrase}`);
   await heard('pairing: titles listed', from);
+  await armed();
   hand('--dev-pair-confirm');
   await heard('pairing: requests sent', from, 90_000);
   await robin.getByRole('button', { name: 'Confirm pairing', exact: true }).click();
@@ -149,18 +173,17 @@ try {
   await until(() => bridge('person', 'rooms').some(r => r.roomId === first && r.state === 'joined'), 'the app to be in the first room', 90_000);
   hand('--dev-pair-reject');
 
-  // Paired: the room page and the join page offer "Open in Meshrooms", a plain link to the app's join link.
+  // Paired: the room's menu and the join page offer to open the room in the app, a plain link to the app's join link.
   await robin.goto(`${origin}/r/${first}`);
-  const inRoom = robin.getByRole('link', { name: 'Open in Meshrooms', exact: true });
-  await inRoom.waitFor();
+  const inRoom = await appEntry(robin);
+  assert.equal((await inRoom.innerText()).trim(), 'Open in desktop app');
   assert.equal(await inRoom.getAttribute('href'), joinHref(first));
-  assert.equal(await robin.getByRole('button', { name: 'Desktop app' }).count(), 0);
   await snapshot(robin, 'join-link-room-open.png');
   await robin.setViewportSize({ width: 390, height: 844 });
   await snapshot(robin, 'join-link-room-open-mobile.png');
   await robin.setViewportSize({ width: 1365, height: 900 });
   await robin.goto(`${origin}/r/${second}`);
-  const onJoin = robin.getByRole('link', { name: 'Open in Meshrooms', exact: true });
+  const onJoin = robin.getByRole('link', { name: 'Open in the desktop app', exact: true });
   await onJoin.waitFor();
   assert.equal(await onJoin.getAttribute('href'), joinHref(second));
   // The browser's own way in stays.

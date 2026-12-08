@@ -8,6 +8,7 @@ import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
 import {
   DEFAULT_TIMELINE_VIEW,
   ENTRY_FIXTURE,
+  build5000Messages,
   defineDataPlaneContractSuite,
   makeFakeRoomSource,
   makeRoomStatus,
@@ -59,37 +60,7 @@ defineDataPlaneContractSuite('InThreadDataPlane / local', {
   createDriver: opts => createInThreadDriver(true, opts),
 });
 
-function build5000Messages(): SavedMessage[] {
-  const base = Date.UTC(2026, 10, 1, 9, 0, 0);
-  const msgs: SavedMessage[] = [];
-  const devSeq = new Map<string, number>();
-  for (let i = 0; i < 5000; i++) {
-    const isAgent = i % 3 !== 0;
-    const memberId = isAgent ? (i % 2 === 0 ? 'm-agent-1' : 'm-agent-2') : 'm-self';
-    const deviceId = isAgent ? (i % 2 === 0 ? 'dev-a1' : 'dev-a2') : 'dev-self';
-    const seq = (devSeq.get(deviceId) ?? 0) + 1;
-    devSeq.set(deviceId, seq);
-    const text =
-      i === 1234
-        ? 'Needle golden match for @Alex in #42'
-        : i % 10 === 0
-          ? `Status update **step ${String(i)}** for @Alex`
-          : `Routine log line ${String(i)} processing item`;
-    msgs.push(
-      makeSavedMessage({
-        id: `msg-${String(i).padStart(5, '0')}`,
-        deviceId,
-        memberId,
-        text,
-        at: base + i * 2000,
-        seq,
-      })
-    );
-  }
-  return msgs;
-}
-
-describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchmarks', () => {
+describe('M2 projection, bounded window, searchLoaded, and 5,000-message scaling', () => {
   it('projects every M2 TimelineRowView kind accurately with zero display copy', () => {
     const base = Date.UTC(2026, 10, 28, 10, 0, 0);
     const status = {
@@ -113,6 +84,7 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
         { id: 'ren-1', memberId: 'm-agent-1', by: 'm-self', from: 'Bot', to: 'Scout', at: base + 1000 },
       ],
       roomRenames: [{ id: 'room-ren-1', by: 'm-self', from: 'Kickoff', to: 'M2 Room', at: base + 1100 }],
+      handoffs: [{ id: 'handoff-1', memberId: 'm-agent-2', by: 'm-self', from: ['dev-old'], to: 'dev-new', at: base + 1200 }],
       settings: { ...DEFAULT_ROOM_SETTINGS, floor: 'people-and-agents' as const, historyForNewcomers: true },
       historyForNewcomers: true,
       repositories: ['acme/meshrooms'],
@@ -122,6 +94,8 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
       roleLeases: [],
       roleOptIns: [],
       agentInvites: [],
+      replacementsWaiting: [],
+      trust: { unconfirmed: [], waiting: false },
       expiresAt: undefined,
       relayUrl: undefined,
     };
@@ -278,6 +252,15 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
       from: 'Kickoff',
       to: 'M2 Room',
       at: base + 1100,
+    });
+    // Replace agent: the line names the agent by its member, which stayed the same across the handoff.
+    expect(projected.rows.find(r => r.kind === 'handoff-line')).toMatchObject({
+      key: 'rename:handoff-1',
+      memberId: 'm-agent-2',
+      memberName: 'Planner',
+      byName: 'Alex',
+      byIsSelf: true,
+      at: base + 1200,
     });
     expect(kinds.has('decision')).toBe(true);
     expect(kinds.has('stack')).toBe(true);
@@ -483,14 +466,15 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
     expect(newest.ops[0]?.op === 'reset' ? newest.ops[0].rows.length : 0).toBe(WINDOW_CAP);
   });
 
-  it('Vitest micro-benchmark: 5,000-message projection, incremental update, and searchLoaded stay within parallel-load ceilings and scale sub-quadratically', async () => {
+  it('5,000 messages: ingests them and a live one after, and searchLoaded finds a match outside the window and opens around it', async () => {
     const msgs = build5000Messages();
-    const members = [
-      { id: 'm-self', name: 'Alex', role: 'human' as const },
-      { id: 'm-agent-1', name: 'Scout', role: 'agent' as const, operatorId: 'm-self' },
-      { id: 'm-agent-2', name: 'Planner', role: 'agent' as const, operatorId: 'm-self' },
-    ];
-    const status = makeRoomStatus({ members });
+    const status = makeRoomStatus({
+      members: [
+        { id: 'm-self', name: 'Alex', role: 'human' },
+        { id: 'm-agent-1', name: 'Scout', role: 'agent', operatorId: 'm-self' },
+        { id: 'm-agent-2', name: 'Planner', role: 'agent', operatorId: 'm-self' },
+      ],
+    });
     const extra = makeSavedMessage({
       id: 'msg-05000',
       deviceId: 'dev-self',
@@ -499,169 +483,65 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message benchma
       at: msgs[msgs.length - 1].packet.body.at + 2000,
       seq: 5001,
     });
-    const nextMsgs = [...msgs, extra];
 
-    // Warm V8 TurboFan once on a throwaway plane before sampling steady-state 5,000-message timings
-    const warmFake = makeFakeRoomSource({ isLocal: false });
-    const warmPlane = new InThreadDataPlane(warmFake.source);
-    await warmPlane.start(ENTRY_FIXTURE);
-    await warmPlane.open('room-warm', {
-      zoom: 'focused',
-      expandedStacks: [],
-      expandedFolds: [],
-      viewerId: 'm-self',
-    });
-    warmFake.getEvents()?.status(status);
-    warmFake.getEvents()?.messages(msgs, []);
-    warmFake.getEvents()?.messages(nextMsgs, [], extra);
-    await warmPlane.searchLoaded('room-warm', 'needle golden');
-    await warmPlane.close('room-warm');
+    const fake = makeFakeRoomSource({ isLocal: false });
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start(ENTRY_FIXTURE);
+    await plane.open('room-1', { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' });
+    fake.getEvents()?.status(status);
+    fake.getEvents()?.messages(msgs, []);
+    fake.getEvents()?.messages([...msgs, extra], [], extra);
 
-    // Measure steady-state 5,000-message performance across 5 warm InThreadDataPlane runs (after 2 warmup runs)
-    // so parallel-worker OS preemption spikes do not skew the median.
-    const projSamples: number[] = [];
-    const incSamples: number[] = [];
-    const searchSamples: number[] = [];
-    let lastPlane!: InThreadDataPlane;
-    let matches: Awaited<ReturnType<InThreadDataPlane['searchLoaded']>> = [];
-
-    for (let run = 0; run < 7; run++) {
-      const fake = makeFakeRoomSource({ isLocal: false });
-      const plane = new InThreadDataPlane(fake.source);
-      await plane.start(ENTRY_FIXTURE);
-      await plane.open('room-1', {
-        zoom: 'focused',
-        expandedStacks: [],
-        expandedFolds: [],
-        viewerId: 'm-self',
-      });
-      fake.getEvents()?.status(status);
-
-      const tProjStart = performance.now();
-      fake.getEvents()?.messages(msgs, []);
-      const projElapsed = performance.now() - tProjStart;
-
-      const tIncStart = performance.now();
-      fake.getEvents()?.messages(nextMsgs, [], extra);
-      const incElapsed = performance.now() - tIncStart;
-
-      const tSearchStart = performance.now();
-      matches = await plane.searchLoaded('room-1', 'needle golden');
-      const searchElapsed = performance.now() - tSearchStart;
-
-      if (run >= 2) {
-        projSamples.push(projElapsed);
-        incSamples.push(incElapsed);
-        searchSamples.push(searchElapsed);
-      }
-
-      if (run < 6) {
-        await plane.close('room-1');
-      } else {
-        lastPlane = plane;
-      }
-    }
-
-    // Use lower quartile (2nd-fastest warm sample) rather than median so OS scheduler preemption
-    // during parallel 92-file Vitest runs does not skew steady-state timings, while still requiring
-    // multiple fast warm runs (not a single fluke).
-    const lowerQuartile = (arr: readonly number[]) => {
-      const sorted = [...arr].sort((a, b) => a - b);
-      return sorted[Math.min(1, sorted.length - 1)];
-    };
-    const projMs = lowerQuartile(projSamples);
-    const incMs = lowerQuartile(incSamples);
-    const searchMs = lowerQuartile(searchSamples);
-
+    const matches = await plane.searchLoaded('room-1', 'needle golden');
     expect(matches).toHaveLength(1);
     expect(matches[0].messageId).toBe('msg-01234');
 
     // Jump to the out-of-window match at msg-01234
-    const around = await lastPlane.page('room-1', { around: matches[0].key });
+    const around = await plane.page('room-1', { around: matches[0].key });
     expect(around.found).toBe(true);
     if (around.ops[0]?.op === 'reset') {
       expect(around.ops[0].rows.some(r => r.key === matches[0].key)).toBe(true);
     }
-    await lastPlane.close('room-1');
+    await plane.close('room-1');
+  });
 
-    // Per-function 5,000-message micro-benchmarks (04-performance.md §2 C3: <= 8 ms isolated;
-    // parallel CI ceiling <= 16 ms + CPU-speed-invariant sub-quadratic scaling check vs 1,000 msgs).
-    const statusParts = statusPartsOf(status);
+  it('projectSnapshot scales sub-quadratically from 1,000 to 5,000 messages (a ratio of two sizes in one process, not a time budget)', async () => {
+    // The time budgets for these paths run in their own command (bun run web:perf, in-thread-data-plane.perf.spec.ts):
+    // a correctness gate must not depend on how loaded the machine is. This check compares two sizes measured back to
+    // back, which cancels the machine's speed: 5x the messages must cost well under the 25x of O(N^2).
+    const msgs = build5000Messages();
     const smallMsgs = msgs.slice(0, 1000);
-    const fnProjSmallSamples: number[] = [];
-    const fnProjSamples: number[] = [];
-    const fnMatSamples: number[] = [];
-    const fnForYouSamples: number[] = [];
-    const fnFilesSamples: number[] = [];
+    const status = statusPartsOf(makeRoomStatus());
+    const project = (messages: readonly SavedMessage[]) => {
+      const started = performance.now();
+      new TimelineProjector().projectSnapshot({
+        messages,
+        taskOps: [],
+        decisionOps: [],
+        status,
+        reactions: [],
+        retractions: [],
+        readPosition: undefined,
+        view: { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' },
+        hasOlder: false,
+        loadingOlder: false,
+        isLocal: false,
+      });
+      return performance.now() - started;
+    };
+    let smallMs = Infinity;
+    let largeMs = Infinity;
     for (let run = 0; run < 10; run++) {
       await Promise.resolve();
-      const p = new TimelineProjector();
-      const tSmallA = performance.now();
-      p.projectSnapshot({
-        messages: smallMsgs,
-        taskOps: [],
-        decisionOps: [],
-        status: statusParts,
-        reactions: [],
-        retractions: [],
-        readPosition: undefined,
-        view: { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' },
-        hasOlder: false,
-        loadingOlder: false,
-        isLocal: false,
-      });
-      const tSmallB = performance.now();
-      const tA = performance.now();
-      const snap = p.projectSnapshot({
-        messages: msgs,
-        taskOps: [],
-        decisionOps: [],
-        status: statusParts,
-        reactions: [],
-        retractions: [],
-        readPosition: undefined,
-        view: { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' },
-        hasOlder: false,
-        loadingOlder: false,
-        isLocal: false,
-      });
-      const tB = performance.now();
-      snap.materialize(Math.max(0, snap.totalRows - WINDOW_CAP), snap.totalRows);
-      const tC = performance.now();
-      p.getMessagesForYou(msgs, [], members, 'm-self');
-      const tD = performance.now();
-      p.getSharedFiles(msgs, members);
-      const tE = performance.now();
-      // Skip 3 cold-JIT warmup runs when sampling 7 warm runs.
+      const small = project(smallMsgs);
+      const large = project(msgs);
+      // Skip 3 cold-JIT warmup runs; the fastest warm run of each size is the one least disturbed by other work.
       if (run >= 3) {
-        fnProjSmallSamples.push(tSmallB - tSmallA);
-        fnProjSamples.push(tB - tA);
-        fnMatSamples.push(tC - tB);
-        fnForYouSamples.push(tD - tC);
-        fnFilesSamples.push(tE - tD);
+        smallMs = Math.min(smallMs, small);
+        largeMs = Math.min(largeMs, large);
       }
     }
-
-    const fnProjSmallMs = lowerQuartile(fnProjSmallSamples);
-    const fnProjMs = lowerQuartile(fnProjSamples);
-    const fnMatMs = lowerQuartile(fnMatSamples);
-    const fnForYouMs = lowerQuartile(fnForYouSamples);
-    const fnFilesMs = lowerQuartile(fnFilesSamples);
-
-    console.info(
-      `[M2-bench 5000 msgs] ingest=${projMs.toFixed(2)}ms incremental=${incMs.toFixed(2)}ms searchLoaded=${searchMs.toFixed(2)}ms | per-fn: projectSnapshot(1k)=${fnProjSmallMs.toFixed(2)}ms projectSnapshot(5k)=${fnProjMs.toFixed(2)}ms materialize(600)=${fnMatMs.toFixed(2)}ms forYou=${fnForYouMs.toFixed(2)}ms files=${fnFilesMs.toFixed(2)}ms`
-    );
-
-    // Parallel-load wall-clock ceilings (catch O(N^2)/regression spikes without flaking under 92-file Vitest contention).
-    expect(fnProjMs).toBeLessThanOrEqual(16);
-    expect(fnMatMs).toBeLessThanOrEqual(16);
-    expect(fnForYouMs).toBeLessThanOrEqual(16);
-    expect(fnFilesMs).toBeLessThanOrEqual(16);
-    expect(incMs).toBeLessThanOrEqual(16);
-    expect(searchMs).toBeLessThan(10);
-    expect(projMs).toBeLessThanOrEqual(32);
-    // CPU-speed-invariant sub-quadratic check: 5x message count must scale well below 25x (O(N^2)).
-    expect(fnProjMs).toBeLessThanOrEqual(Math.max(fnProjSmallMs * 12, 4));
+    expect(largeMs).toBeLessThanOrEqual(Math.max(smallMs * 12, 4));
   });
 });
 
@@ -1221,5 +1101,53 @@ describe('InThreadDataPlane lazy projection lifecycle', () => {
 
     const offNotes = run('off');
     expect(offNotes.length).toBe(0);
+  });
+});
+
+describe('InThreadDataPlane host pins', () => {
+  it('passes the entry link host pin for a room to source.open, and none for other rooms', async () => {
+    const fake = makeFakeRoomSource();
+    const origOpen = fake.source.open.bind(fake.source);
+    const seen: { roomId: string; options: { hostPin?: string } | undefined }[] = [];
+    fake.source.open = (roomId, deviceId, ev, opts) => {
+      seen.push({ roomId, options: opts });
+      return origOpen(roomId, deviceId, ev, opts);
+    };
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start({ ...ENTRY_FIXTURE, hostPins: { 'room-1': 'pin-abc' } });
+    await plane.open('room-1', DEFAULT_TIMELINE_VIEW);
+    await plane.open('room-2', DEFAULT_TIMELINE_VIEW);
+    expect(seen).toEqual([
+      { roomId: 'room-1', options: { hostPin: 'pin-abc' } },
+      { roomId: 'room-2', options: undefined },
+    ]);
+  });
+
+  it('passes the pin of a link opened in this page load as fresh to the first open of its room only', async () => {
+    const fake = makeFakeRoomSource();
+    const origOpen = fake.source.open.bind(fake.source);
+    const seen: ({ hostPin?: string; freshPin?: string } | undefined)[] = [];
+    fake.source.open = (roomId, deviceId, ev, opts) => {
+      seen.push(opts);
+      return origOpen(roomId, deviceId, ev, opts);
+    };
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start({ ...ENTRY_FIXTURE, hostPins: { 'room-1': 'pin-abc' }, freshPins: { 'room-1': 'pin-abc' } });
+    await plane.open('room-1', DEFAULT_TIMELINE_VIEW);
+    await plane.close('room-1');
+    await plane.open('room-1', DEFAULT_TIMELINE_VIEW);
+    expect(seen).toEqual([{ hostPin: 'pin-abc', freshPin: 'pin-abc' }, { hostPin: 'pin-abc' }]);
+  });
+});
+
+describe('statusPartsOf trust', () => {
+  it('carries a stale, behind or lost room roster to the trust view, and none when the status has none', () => {
+    expect(statusPartsOf(makeRoomStatus({ trust: { unconfirmed: [], stale: true } })).trust).toEqual({ unconfirmed: [], waiting: false, stale: true });
+    expect(statusPartsOf(makeRoomStatus({ trust: { unconfirmed: ['d-1'], waiting: true, lost: true } })).trust).toEqual({ unconfirmed: ['d-1'], waiting: true, lost: true });
+    const plain = statusPartsOf(makeRoomStatus({ trust: { unconfirmed: [] } })).trust;
+    expect(plain.stale).toBeUndefined();
+    expect(plain.lost).toBeUndefined();
+    expect(statusPartsOf(makeRoomStatus({ trust: { unconfirmed: [], behind: true } })).trust).toEqual({ unconfirmed: [], waiting: false, behind: true });
+    expect(plain.behind).toBeUndefined();
   });
 });

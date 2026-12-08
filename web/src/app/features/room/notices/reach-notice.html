@@ -1,0 +1,19 @@
+@if (unreachable().length > 0) {
+  <section class="mr-reach-notice" role="status" [attr.aria-label]="text().notices.reachLabel" data-reach-notice>
+    <div class="mr-reach-notice__copy">
+      <svg mrIcon name="alert" class="mr-reach-notice__icon" [size]="16" [stroke]="1.8"></svg>
+      <div class="mr-reach-notice__text">
+        <strong class="mr-reach-notice__title">{{ title() }}</strong>
+        <p class="mr-reach-notice__body">{{ body() }}</p>
+      </div>
+    </div>
+    <div class="mr-reach-notice__actions">
+      <button mrButton variant="secondary" size="compact" type="button" (click)="show()">
+        {{ text().notices.reachReview }}
+      </button>
+      <button mrButton variant="text" size="compact" type="button" (click)="dismiss()">
+        {{ text().notices.reachDismiss }}
+      </button>
+    </div>
+  </section>
+}

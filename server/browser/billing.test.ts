@@ -10,7 +10,7 @@ import { browserHandler } from './http';
 import { BrowserLobby } from './lobby';
 import { roomsCli } from './rooms';
 import { CURRENT_SCHEMA_VERSION, listRooms, openAdmission } from './store';
-import { admitPerson, client, testOrigin as origin, type TestClient } from './test-client';
+import { admitPerson, client, currentProtocolHeader, testOrigin as origin, type TestClient } from './test-client';
 
 // Two issuers with keys of their own: the identity service (sign-in, deletions) and a stand-in for billing.
 const rsa = () => crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
@@ -413,7 +413,7 @@ test('a creation the plan refuses gives back the address\'s hourly creation, so 
   serve('acc_ana', { plan: 'solo', limits: { owned_rooms: 1 } });
   const createOverHttp = async () => {
     const body = JSON.stringify(await ana.signed('create', crypto.randomUUID(), { title: 'Room', name: 'Host', label: 'Laptop' }));
-    const response = await svc.call('/api/lobby', { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body });
+    const response = await svc.call('/api/lobby', { method: 'POST', headers: { origin, ...currentProtocolHeader, 'content-type': 'application/json' }, body });
     return [response.status, (await response.json() as { code?: string }).code];
   };
   expect((await createOverHttp())[0]).toBe(200);

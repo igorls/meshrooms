@@ -85,11 +85,11 @@
 
 .mr-find-bar__clear {
   position: absolute;
-  inset-inline-end: var(--space-2);
+  inset-inline-end: var(--space-1);
   display: grid;
   place-items: center;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 24px;
+  block-size: 24px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-round);
@@ -109,6 +109,15 @@
 .mr-find-bar__clear:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .mr-find-bar__clear::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((var(--target-min) - 100%) / -2));
+    inset-inline: min(0px, calc((var(--target-min) - 100%) / -2));
+  }
 }
 
 .mr-find-bar__input::placeholder {
@@ -150,13 +159,13 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-find-bar__input {
     font-size: var(--text-input-phone);
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-find-bar {
     padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
       max(var(--space-5), env(safe-area-inset-right, 0px));

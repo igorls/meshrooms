@@ -67,6 +67,8 @@ export class RulesTab {
   protected readonly historyForNewcomers = computed(
     () => this.settings()?.historyForNewcomers ?? this.roomStore?.historyForNewcomers() ?? false
   );
+  /** History for newcomers as the host asked for it, until its signed device list carries it. */
+  protected readonly historyAsked = computed(() => this.roomStore?.trust().asked?.history);
 
   protected readonly busy = computed(
     () => this.actionBusy() || (this.roomStore?.busy() ?? false) || (this.commands?.busy() ?? false)

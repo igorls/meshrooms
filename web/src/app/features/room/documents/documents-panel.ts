@@ -17,6 +17,7 @@ import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
 import { DocumentEditor } from './document-editor';
 import { DocumentsEmpty } from './documents-empty';
 import { vfsProblem } from './documents-errors';
+import { WorkspaceNotShared } from '../workspace/workspace-not-shared';
 import { defaultDocumentPath, docPathParts } from './documents-path';
 import {
   AUTO_COLLAPSE_THRESHOLD,
@@ -58,6 +59,7 @@ export type DocumentsViewMode = 'folders' | 'recent';
     TimeAgo,
     DocumentEditor,
     DocumentsEmpty,
+    WorkspaceNotShared,
   ],
   templateUrl: './documents-panel.html',
   styleUrl: './documents-panel.css',
@@ -81,6 +83,11 @@ export class DocumentsPanel {
   readonly closed = output();
 
   protected readonly vfs = computed(() => this.vfsOverride() ?? this.plane.vfs ?? null);
+  /**
+   * The room's documents are not shared with this device yet (history for newcomers off): the panel says so and asks
+   * nothing of the documents, which stay closed on this device until the host shares them.
+   */
+  protected readonly notShared = computed(() => !!this.roomStore?.trust().noWorkspace);
   protected readonly state = signal<VfsRoomState>({ status: 'loading', epoch: 0 });
   protected readonly docs = signal<readonly VfsDocSummary[]>([]);
   protected readonly showDeleted = signal(false);
@@ -187,14 +194,24 @@ export class DocumentsPanel {
     });
     effect(onCleanup => {
       const vfs = this.vfs(), roomId = this.roomId();
-      if (!vfs) return;
+      if (!vfs || this.notShared()) return;
       untracked(() => { this.refresh(vfs, roomId); });
       onCleanup(vfs.changes(roomId, () => { this.refresh(vfs, roomId); }));
+    });
+    // Whether the host has confirmed this device comes with the room's status, not as a document event: read the
+    // documents' state again when it changes.
+    let wasWaiting: boolean | undefined;
+    effect(() => {
+      const waiting = this.roomStore?.trust().waiting ?? false;
+      const changed = wasWaiting !== undefined && waiting !== wasWaiting;
+      wasWaiting = waiting;
+      const vfs = untracked(() => this.vfs());
+      if (changed && vfs && !untracked(() => this.notShared())) untracked(() => { this.refresh(vfs, this.roomId()); });
     });
     effect(() => {
       this.showDeleted();
       const vfs = untracked(() => this.vfs());
-      if (vfs) untracked(() => { this.refresh(vfs, this.roomId()); });
+      if (vfs && !untracked(() => this.notShared())) untracked(() => { this.refresh(vfs, this.roomId()); });
     });
   }
 

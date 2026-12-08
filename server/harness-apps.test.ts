@@ -11,9 +11,10 @@ afterEach(() => { for (const dir of clean.splice(0)) rmSync(dir, { recursive: tr
 function home() { const dir = mkdtempSync(join(tmpdir(), 'mr-apps-')); clean.push(dir); return dir; }
 const scans = [{ harness: 'codex' as const, label: 'Codex', detected: true, version: '0.163.0-alpha.10.2', sessionsAvailable: true }];
 
-test('new Codex bindings default to desktop only on macOS and headless on Windows/Linux; explicit preferences persist without changing binding records', async () => {
+test('new Codex bindings default to headless on every platform, macOS included; explicit preferences persist without changing binding records', async () => {
   const dir = home();
-  expect(harnessPreferences(dir, 'darwin').codex).toEqual({ enabled: true, codexDelivery: 'desktop' });
+  for (const platform of ['darwin', 'win32', 'linux'] as const) expect(defaultCodexDelivery(platform)).toBe('headless');
+  expect(harnessPreferences(dir, 'darwin').codex).toEqual({ enabled: true, codexDelivery: 'headless' });
   expect(harnessPreferences(dir, 'win32').codex).toEqual({ enabled: true, codexDelivery: 'headless' });
   expect(harnessPreferences(dir, 'linux').codex).toEqual({ enabled: true, codexDelivery: 'headless' });
   expect(harnessPreferences(dir).codex).toEqual({ enabled: true, codexDelivery: defaultCodexDelivery() });

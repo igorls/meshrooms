@@ -15,6 +15,14 @@ interface TestRow {
 
 const renderCounts = new Map<string, number>();
 
+function nextFrame(): Promise<void> {
+  return new Promise<void>(resolve => {
+    document.defaultView?.requestAnimationFrame(() => {
+      resolve();
+    });
+  });
+}
+
 async function settleLayout(durationMs = 80): Promise<void> {
   await new Promise<void>(resolve => {
     const anim = document.body.animate([], { duration: durationMs });
@@ -283,6 +291,63 @@ describe('mr-timeline (M2 virtualized transcript)', () => {
     const box = row!.getBoundingClientRect(), view = scroller.getBoundingClientRect();
     expect(box.bottom).toBeGreaterThan(view.top);
     expect(box.top).toBeLessThan(view.bottom);
+  });
+
+  it('keeps the row the reader is on in place while the width changes frame by frame (a side panel sliding open)', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    const host = fixture.componentInstance;
+    host.seed(150);
+    // Long enough to wrap, so every row's height depends on the width.
+    for (const key of host.rowKeys()) {
+      host.patchRow(key, { text: `${key}: ${'a message long enough to wrap onto more lines as the view narrows '.repeat(3)}` });
+    }
+    await fixture.whenStable();
+    await settleLayout();
+
+    const timeline = fixture.debugElement.children[0].children[0].componentInstance as Timeline<string>;
+    // Rows drawn once, then grown after they were measured (an image loading in, a message unfolding): the heights
+    // kept for this width are the ones from before, and a width never seen yet starts from those.
+    timeline.jumpTo('msg-60', 'start');
+    await fixture.whenStable();
+    await settleLayout();
+    for (let i = 55; i < 80; i++) {
+      host.patchRow(`msg-${String(i)}`, { text: `msg-${String(i)}: ${'a much longer message that has grown since it was first drawn '.repeat(8)}` });
+    }
+    await fixture.whenStable();
+    await settleLayout();
+    timeline.jumpTo('msg-90', 'start');
+    await fixture.whenStable();
+    await settleLayout();
+    host.atLiveEnd.set(false);
+    await fixture.whenStable();
+    await settleLayout();
+
+    const box = fixture.nativeElement.querySelector('.host-box') as HTMLElement;
+    const scroller = fixture.nativeElement.querySelector('section[role="log"]') as HTMLElement;
+    const rows = [...scroller.querySelectorAll<HTMLElement>('[data-key]')];
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = rows.find(r => r.getBoundingClientRect().top >= top) ?? rows[0];
+    const key = anchor.dataset['key'] ?? '';
+    const offsetOf = () => {
+      const el = scroller.querySelector<HTMLElement>(`[data-key="${key}"]`);
+      return el ? el.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null;
+    };
+    const before = offsetOf();
+    expect(before).not.toBeNull();
+
+    // Narrower each frame, across several width buckets none of which has been measured yet.
+    for (const width of [400, 370, 340, 310, 280, 260]) {
+      box.style.inlineSize = `${String(width)}px`;
+      // Checked on the very next frames, the ones the reader sees while the width moves.
+      await nextFrame();
+      await nextFrame();
+      const now = offsetOf();
+      expect(now, `at ${String(width)}px`).not.toBeNull();
+      expect(Math.abs((now ?? 0) - (before ?? 0)), `at ${String(width)}px`).toBeLessThan(3);
+    }
+    await fixture.whenStable();
+    await settleLayout(600);
+    expect(Math.abs((offsetOf() ?? 0) - (before ?? 0))).toBeLessThan(3);
   });
 
   it('pins focused row via rangeExtractor and records 40px width-bucket measurements', async () => {

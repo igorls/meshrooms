@@ -45,25 +45,6 @@ function makeTasksForAgents(count: number, now: number): Task[] {
 }
 
 describe('TaskBoard, TaskCard, TaskIssue, IssueChip', () => {
-  beforeAll(() => {
-    // A card's topic tag reads the pointer kind, which jsdom has no media queries for.
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        value: () => ({
-          matches: false,
-          media: '',
-          onchange: null,
-          addListener: () => {},
-          removeListener: () => {},
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-  });
-
   async function setup() {
     const calls: SessionCall[] = [];
     const plane: DataPlane = {

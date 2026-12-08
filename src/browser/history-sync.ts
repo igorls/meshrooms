@@ -4,7 +4,9 @@
  * Pure protocol logic shared by browsers (`peers.ts`), agent bridges (`server/browser-agent.ts`),
  * and future WormDB-backed native nodes:
  * - Each new message carries a signed `visibility` (`'members' | 'room'`), a per-author-device `seq`,
- *   and (for `'members'` messages) a signed `audienceUntil` (the newest `member.joinedAt` known at send time).
+ *   and (for `'members'` messages) a signed `audienceUntil`: the newest member join time of the author's verified roster
+ *   (host-signed admission times, `audienceRoster` naming the roster), or in a room with no roster the newest
+ *   `member.joinedAt` the room service reports.
  * - Peers exchange `history-have` version vectors + coalesced sparse sequence ranges on connect and serve
  *   only entries the requester is authorized to see, newest first in bounded chunks.
  * - Equivocation (two distinct message IDs for one `(deviceId, seq)`) and cross-device ID collisions are
@@ -15,6 +17,7 @@ import type { DirectOffer } from './direct';
 import { MAX_STORED_MESSAGES } from './history';
 import type { MessageVisibility, RoomStatus } from './protocol';
 import type { SignedRoster } from './relay-crypto';
+import type { RosterServeRule } from './history-roster';
 import { isRetracted, type RetractBody } from './retractions';
 
 /** Data channel messages over 20,000 chars are dropped; keep history packets comfortably below both that and the 32 KB relay cap. */
@@ -89,8 +92,19 @@ export type HistoryMessageBody = {
   offers?: DirectOffer[];
   visibility?: MessageVisibility;
   seq?: number;
-  /** For `'members'` messages: newest `member.joinedAt` known to the author at send time (same clock as `member.joinedAt`). */
+  /**
+   * For `'members'` messages: the newest join time known to the author at send time. With `audienceRoster`, the newest
+   * join time that verified roster records (a value of the roster's admission sequence, see rosterAudienceUntil); without it (rooms with no
+   * roster, and messages signed before rosters carried admission times), the newest `member.joinedAt` the room service
+   * reported (its clock).
+   */
   audienceUntil?: number;
+  /**
+   * The version of the verified roster `audienceUntil` was taken from. Its presence says `audienceUntil` is a value of
+   * the roster's admission sequence, compared only with roster join times; in a room with a roster, a members-only message without it is served to another member only
+   * if the roster shows that member admitted by the time the message was written (mayServeMessage).
+   */
+  audienceRoster?: number;
   threadId?: string;
   surface?: string;
   topicTag?: string;
@@ -205,6 +219,14 @@ export const validMessageSeq = (value: unknown): value is number | undefined =>
 
 export const validAudienceUntil = (value: unknown): value is number | undefined =>
   value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIME);
+
+/** `audienceRoster`: absent, or a roster version, and then only beside the `audienceUntil` it names the clock of. */
+export const validAudienceRoster = (value: unknown, audienceUntil: unknown): value is number | undefined =>
+  value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && audienceUntil !== undefined);
+
+/** Whether a message body's history fields (visibility, seq, audience) are well formed. */
+export const validHistoryFields = (b: { visibility?: unknown; seq?: unknown; audienceUntil?: unknown; audienceRoster?: unknown }): boolean =>
+  validMessageVisibility(b.visibility) && validMessageSeq(b.seq) && validAudienceUntil(b.audienceUntil) && validAudienceRoster(b.audienceRoster, b.audienceUntil);
 
 /** Rejects forged `seq` jumps far above the highest seq already held for that device. */
 export function withinSeqJump(seq: number | undefined, maxHeld: number): boolean {
@@ -714,8 +736,9 @@ export function memberJoinedAt(
 
 /**
  * Newest `member.joinedAt` across all current room members in `status`.
- * Authors sign this as `audienceUntil` on `'members'` messages so authorization compares
- * two timestamps from the room service's own clock, immune to delayed delivery and client clock skew.
+ * In a room with no roster (or a roster without admission times), authors sign this as `audienceUntil` on `'members'`
+ * messages so authorization compares two timestamps from the room service's own clock, immune to delayed delivery and
+ * client clock skew (messageAudience). With a roster that carries admission times, rosterAudienceUntil is used instead.
  */
 export function currentAudienceUntil(
   status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
@@ -734,13 +757,36 @@ export function currentAudienceUntil(
  *
  * Rules:
  * - Retracted stubs are never served.
- * - When a host-signed `verifiedRoster` is available, `requesterDeviceId -> memberId` is verified against it.
+ * - When a host-signed `verifiedRoster` is available, `requesterDeviceId -> memberId` is verified against it: a device it
+ *   does not list (one present only by a certificate included) is served nothing.
  * - `visibility: 'room'` entries are servable to any admitted device.
  * - `'members'` (and legacy entries without `visibility`) are servable to:
- *   1. The author member's own devices (companion devices always see their own member's messages).
- *   2. Same-member companion devices of this peer (`member.id === selfMemberId`) even when `entry.replicated`.
- *   3. Any admitted member whose `joinedAt` qualifies:
- *      - When the author signed `audienceUntil`: `joinedAt <= body.audienceUntil` (same clock, immune to delayed delivery).
+ *   1. The author member's own devices (companion devices always see their own member's messages). With a roster that
+ *      carries admission times, only if the member's recorded join time (rosterJoinedAt) is within the message's
+ *      audience: `joined <= audienceUntil` when the author took it from its roster (`audienceRoster`), otherwise (a
+ *      legacy message) `joined <= min(body.at, entry.receivedAt)`, `body.at` alone without a receipt time. A member
+ *      keeps its recorded time when it replaces a device; a newcomer the room service lists under a departed member's
+ *      id is not admitted as that member, and if a roster lists one under an id no roster recorded, it joined later.
+ *   2. Same-member companion devices of this peer: with a roster, the member the roster lists this device under
+ *      (`options.selfDeviceId`; `selfMemberId`, the room service's word, is not used), always (this device holds the
+ *      entry as that member); without one, `selfMemberId` when `entry.replicated`.
+ *   3. With a verified roster (this release's: its host signs every device's admission time), any other member with a
+ *      roster join time (rosterJoinedAt), never for a replicated entry (the room service's `joinedAt` is not read):
+ *      - When the author took `audienceUntil` from its roster (`audienceRoster` present): `joined <= audienceUntil`, two
+ *        values of the roster's admission sequence, so no clock is compared (rosterAudienceUntil).
+ *      - Otherwise (signed before rosters carried admission times, or by a peer from before them, so any `audienceUntil`
+ *        is on the room service's clock and possibly inflated): that audience is ignored, and the member must have been
+ *        admitted by the time the message was written, `joined <= min(body.at, entry.receivedAt)`. The author's signed
+ *        `at` cannot be changed by the service; this device's own `receivedAt` caps an author clock running ahead. An
+ *        entry without `receivedAt` goes to no other member. This legacy rule is the only one that compares a join time
+ *        with a wall clock (host vs author and this device): a newcomer the host stamps within that skew after the
+ *        message may get it, and one stamped after a host clock that ran ahead gets less.
+ *   4. Without a verified roster, in a room that has had one (`options.rosterRequired`), or for a message whose audience
+ *      was signed against a roster (`audienceRoster`): nobody.
+ *   5. In a room that has never had a roster (the room service's clock throughout), any admitted member whose `joinedAt`
+ *      qualifies:
+ *      - When the author signed `audienceUntil`: `joinedAt <= body.audienceUntil`, no further than AUDIENCE_AHEAD_MS past
+ *        the message's own time (same clock, immune to delayed delivery).
  *      - For older messages without `audienceUntil`: `joinedAt <= Math.min(entry.receivedAt ?? body.at, body.at)`
  *        (bounded by BOTH our receipt clock and the author's signed `at` so delayed delivery never leaks to later joiners).
  */
@@ -750,9 +796,40 @@ export function mayServeMessage(
   status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
   selfMemberId?: string,
   verifiedRoster?: SignedRoster,
+  options: ServeOptions = {},
 ): boolean {
-  return servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster)(entry);
+  return servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster, options)(entry);
 }
+
+/** What the serving device knows about itself beyond the room service's word (mayServeMessage). */
+export type ServeOptions = {
+  /**
+   * The serving device's own id. With a verified roster, the serving device's own member is the one the roster lists
+   * this device under (none if the roster does not list it), never `selfMemberId`, which is the room service's word.
+   */
+  selfDeviceId?: string;
+  /**
+   * The room has a host-signed roster (this device holds messages signed against one, or a host pin), though none is
+   * verified now: members-only messages then go to no other member, rather than by the room service's join times.
+   */
+  rosterRequired?: boolean;
+  /**
+   * The rules for a room with a verified roster (history-roster.ts rosterServeRule). A browser loads them with its roster
+   * checks, which it has always loaded before it holds a verified roster; without them, nothing is served.
+   */
+  rosterRule?: RosterServeRule;
+};
+
+/**
+ * Whether a room the serving device sees without a verified roster has had one: it holds a message whose audience was
+ * signed against a roster (`audienceRoster`), or a host pin. Derived from what the device keeps, so it persists.
+ */
+export function rosterSeen(messages: readonly Pick<HistoryStoredMessage, 'packet'>[], hostPin?: string): boolean {
+  return !!hostPin || messages.some(m => m.packet.body.audienceRoster !== undefined);
+}
+
+/** How far ahead of a message's own signed time its `audienceUntil` may reach (the service's and the author's clocks). */
+export const AUDIENCE_AHEAD_MS = 10 * 60_000;
 
 /**
  * `mayServeMessage` with the requester resolved once: the roster/device lookup, the member and its `joinedAt` do not
@@ -763,6 +840,7 @@ function servePolicy(
   status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
   selfMemberId?: string,
   verifiedRoster?: SignedRoster,
+  options: ServeOptions = {},
 ): (entry: Pick<HistoryStoredMessage, 'packet' | 'retracted' | 'receivedAt' | 'replicated'>) => boolean {
   let requesterMemberId: string | undefined;
   if (verifiedRoster) {
@@ -776,13 +854,36 @@ function servePolicy(
   }
   const requesterMember = status?.members?.find(m => m.id === requesterMemberId);
   if (!requesterMember) return () => false;
+  // One rule for join times: with a verified roster, the time it records for the member governs and the room service's
+  // `joinedAt` is not read (history-roster.ts rosterServeRule, loaded with the other roster checks; without them nothing
+  // is served). A verified roster is one from this release (rosterUsable), whose host signs an admission time for every
+  // device it lists; given one without times, the rule serves another member nothing. Only where no signed time exists,
+  // a room with no roster, does the service's `joinedAt` count (and once a room has had a roster, rosterRequired serves
+  // nobody without a verified one), so a floor from the kept rosters would have nothing left to bound here.
+  if (verifiedRoster) {
+    const rule = options.rosterRule?.(verifiedRoster, requesterMember.id, options.selfDeviceId);
+    if (!rule) return () => false;
+    return entry => !isRetracted(entry) && (entry.packet.body.visibility === 'room' || rule(entry));
+  }
   let joinedResolved = false;
   let joined: number | undefined;
+  const joinedAt = () => {
+    if (!joinedResolved) {
+      joined = memberJoinedAt(status, requesterMember.id);
+      joinedResolved = true;
+    }
+    return joined;
+  };
 
   return entry => {
     if (isRetracted(entry)) return false;
     const body = entry.packet.body;
     if (body.visibility === 'room') return true;
+
+    // A room that has had a roster is served by the roster's rules only: without one verified now, which member a
+    // device is would be the room service's word, so members-only messages go to nobody. Nor does an audience signed
+    // against a roster (the host's clock) compare with the room service's join times.
+    if (options.rosterRequired || body.audienceRoster !== undefined) return false;
 
     // A member's own messages are always visible to their companion devices.
     if (body.memberId === requesterMember.id) return true;
@@ -791,13 +892,14 @@ function servePolicy(
     // never to a different member (preventing multi-hop leaks to late joiners).
     if (entry.replicated) return selfMemberId !== undefined && requesterMember.id === selfMemberId;
 
-    if (!joinedResolved) { joined = memberJoinedAt(status, requesterMember.id); joinedResolved = true; }
-    if (joined === undefined) return false;
+    const j = joinedAt();
+    if (j === undefined) return false;
     if (body.audienceUntil !== undefined) {
-      return joined <= body.audienceUntil;
+      // An `audienceUntil` far past the message's own time (the service's newest `joinedAt` set ahead) reaches no further.
+      return j <= Math.min(body.audienceUntil, body.at + AUDIENCE_AHEAD_MS);
     }
     const receiptTime = entry.receivedAt ?? body.at;
-    return joined <= Math.min(receiptTime, body.at);
+    return j <= Math.min(receiptTime, body.at);
   };
 }
 
@@ -837,8 +939,9 @@ export function selectHistoryEntries(
   verifiedRoster?: SignedRoster,
   /** `analyzeHistory(messages)` when the caller already holds it for this exact array (it is O(N log N)). */
   analysis: HistoryAnalysis = analyzeHistory(messages),
+  options: ServeOptions = {},
 ): { entries: HistoryEntryPacket[]; more: boolean; nextCursor?: HistoryCursor } {
-  const mayServe = servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster);
+  const mayServe = servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster, options);
   const conflictHave = new Set(have.conflictIds ?? []);
   const legacyHave = new Set(have.legacyIds ?? []);
   const candidates: { msg: HistoryStoredMessage; cursor: HistoryCursor }[] = [];

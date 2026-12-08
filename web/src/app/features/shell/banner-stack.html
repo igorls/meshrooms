@@ -38,6 +38,29 @@
   </section>
 }
 
+@if (notifyPrompt()) {
+  @let prompt = notifyText().prompt;
+  <section
+    mrNotice animate.enter="is-entering" animate.leave="is-leaving"
+    tone="info"
+    live="status"
+    class="mr-banner-stack__banner"
+    data-notify-prompt
+    [attr.aria-label]="prompt.title"
+  >
+    <div class="mr-banner-stack__copy">
+      <strong>{{ prompt.title }}</strong>
+      <p>{{ prompt.body }}</p>
+    </div>
+    <button mrButton actions variant="primary" size="compact" type="button" data-notify-prompt-on (click)="turnOnNotifications.emit()">
+      {{ prompt.turnOn }}
+    </button>
+    <button mrButton actions variant="text" size="compact" type="button" data-notify-prompt-dismiss (click)="dismissNotifyPrompt.emit()">
+      {{ prompt.notNow }}
+    </button>
+  </section>
+}
+
 @if (showError()) {
   <div mrNotice animate.enter="is-entering" animate.leave="is-leaving" tone="error" live="alert" class="mr-banner-stack__banner">
     <span class="mr-banner-stack__copy">{{ errorMessage() }}</span>

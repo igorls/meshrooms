@@ -143,7 +143,7 @@ test.describe('Default-on lazy P2P Canvas between two people @canvas', () => {
     await guest.page.goto(`${coordinator.origin}/r/${roomId}`);
     await new LobbyPage(guest.page).requestJoin('Bob');
     await expect(hostRoom.requestRow('Bob')).toBeVisible({ timeout: 15_000 });
-    await hostRoom.admitButton('Bob').click();
+    await hostRoom.admitSharing('Bob');
     await expect(new RoomPageObject(guest.page).title()).toHaveText('Canvas Launch', { timeout: 15_000 });
 
     await new ComposerPage(guest.page).sendMessage('hello');

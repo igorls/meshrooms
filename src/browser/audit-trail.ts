@@ -20,11 +20,11 @@ import {
   canonicalJson,
   canonicalize,
   hashRosterBody,
-  verifyRoster,
   type RosterEntry,
   type SignFn,
   type SignedRoster,
 } from './relay-crypto';
+import { verifyRoster } from './roster-crypto';
 import type { RetractBody, RetractPacket } from './retractions';
 import type { TopicCurationOpBody, TopicCurationPacket } from './topic-curation';
 import { COMPACT_CURATION_AT } from './topic-curation';
@@ -456,7 +456,9 @@ async function buildActorDirectory(input: AuditRoomInput, verifiedRosters: reado
   }
   for (const d of input.formerDevices ?? []) {
     const role: AuditActorRole = d.role ?? memberRoles.get(d.memberId) ?? (d.memberId === input.ownerId ? 'human' : 'agent');
-    if (!rosterAttestedDevices.has(d.id) && (await keyMatchesDeviceId(d.id, d.publicKey))) {
+    // With a verified roster, a former device only it names as removed (roster-trust.ts rosterSigner).
+    const namedRemoved = !verifiedRosters.length || !!verifiedRosters.at(-1)?.body.removed.some(r => r.id === d.id);
+    if (!rosterAttestedDevices.has(d.id) && namedRemoved && (await keyMatchesDeviceId(d.id, d.publicKey))) {
       recordDeviceTenureInterval(
         deviceTenures,
         deviceLatestMember,
@@ -494,7 +496,8 @@ async function buildActorDirectory(input: AuditRoomInput, verifiedRosters: reado
           priorRetiredAt.set(key, prev !== undefined ? Math.min(prev, prior.retiredAt) : prior.retiredAt);
         }
       }
-      if (!rosterAttestedDevices.has(d.id)) {
+      // With a verified roster, a device only the room service lists signs nothing here (roster-trust.ts packetSender).
+      if (!rosterAttestedDevices.has(d.id) && !verifiedRosters.length) {
         recordDeviceTenureInterval(
           deviceTenures,
           deviceLatestMember,
@@ -658,20 +661,26 @@ async function evaluateRosterChain(
   let latestRosterHash: string | undefined;
   let prevVerified: SignedRoster | undefined;
   let prevChainVerified = false;
+  // A marked roster (relay-crypto.ts RosterBody.hv) was verified: no roster without the mark counts after it.
+  let markedSeen = false;
 
   for (let i = 0; i < rosters.length; i++) {
     const snap = rosters[i]!;
     const consecutive = prevVerified !== undefined && snap.body.version === prevVerified.body.version + 1;
 
     let check;
-    if (prevVerified === undefined) {
-      check = await verifyRoster(snap, { roomId });
+    if (markedSeen && snap.body.hv !== 1) {
+      // A roster without the head mark after a marked one is refused everywhere (roster-crypto.ts verifyRoster): across
+      // a version gap too, it is shown as refused, never as verified.
+      check = { ok: false as const, reason: 'Roster has no head' };
+    } else if (prevVerified === undefined) {
+      check = await verifyRoster(snap, { roomId, legacy: true });
     } else if (consecutive) {
-      check = await verifyRoster(snap, { roomId, previous: prevVerified });
+      check = await verifyRoster(snap, { roomId, previous: prevVerified, legacy: true });
     } else {
       // Non-consecutive gap (e.g. tab reloaded after a missed host transfer): verify this snapshot's own
       // host signature and key bindings (matching peers.ts ingest), while marking the chain non-continuous.
-      check = await verifyRoster(snap, { roomId });
+      check = await verifyRoster(snap, { roomId, legacy: true });
     }
 
     const accepted = check.ok;
@@ -711,6 +720,7 @@ async function evaluateRosterChain(
       verifiedRosters.push(snap);
       latestRosterHash = snapHash;
       prevVerified = snap;
+      if (snap.body.hv === 1) markedSeen = true;
     }
   }
 
@@ -722,10 +732,33 @@ async function evaluateRosterChain(
  * Chat messages are excluded unless `options.includeMessages === true`.
  * Cryptographic proofs are omitted unless `options.includeProofs === true`.
  */
+/**
+ * Topic assignments and deletions shown only on what this device holds: an operation on a message, task or decision it
+ * does not hold (one from before it joined that a peer pushed, say) is stored, never shown. Topic merges are kept.
+ */
+export function heldTargetsOnly(input: AuditRoomInput): AuditRoomInput {
+  const messages = new Set((input.messages ?? []).map(m => m.packet.body.id));
+  const copies = new Set((input.messages ?? []).map(m => `${(m.packet.body as { deviceId?: string }).deviceId}:${m.packet.body.id}`));
+  const tasks = new Set((input.taskOps ?? []).map(p => p.body.taskId));
+  const decisions = new Set((input.decisionOps ?? []).map(p => `${p.body.createdBy}:${p.body.decisionId}`));
+  const held = (kind: string, id: string) => (kind === 'message' ? messages : kind === 'task' ? tasks : kind === 'decision' ? decisions : undefined)?.has(id) === true;
+  return {
+    ...input,
+    topicCurationOps: (input.topicCurationOps ?? []).filter(p => {
+      const b = p.body as { kind: string; scope?: string; targetKind?: string; targetId?: string };
+      const assigns = b.kind === 'topic-assign' || (b.kind === 'topic-undo' && b.scope === 'assign');
+      return !assigns || (b.targetKind !== undefined && b.targetId !== undefined && held(b.targetKind, b.targetId));
+    }),
+    retractOps: (input.retractOps ?? []).filter(p => (p.body.targetDeviceId !== undefined
+      ? copies.has(`${p.body.targetDeviceId}:${p.body.target}`) : messages.has(p.body.target))),
+  };
+}
+
 export async function buildAuditTrail(
-  input: AuditRoomInput,
+  shown: AuditRoomInput,
   options: AuditBuildOptions = {},
 ): Promise<AuditTrailResult> {
+  const input = heldTargetsOnly(shown);
   const includeMessages = options.includeMessages === true;
   const includeProofs = options.includeProofs === true;
   const shouldVerifySignatures = options.verifySignatures !== false;

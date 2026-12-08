@@ -15,32 +15,34 @@ export class LocalAgentsPageObject {
     return this.rows().filter({ hasText: name });
   }
 
-  newAgentDisclosure(): Locator {
-    return this.root().locator('mr-new-agent-form details');
+  newAgentButton(): Locator {
+    return this.root().locator('.mr-local-agents__new button');
   }
 
-  harnessSelectTrigger(): Locator {
-    return this.root().locator('mr-new-agent-form mr-select [role="combobox"]');
+  newAgentDialog(): Locator {
+    return this.page.locator('mr-new-agent-dialog');
   }
 
-  async openNewAgentForm(): Promise<void> {
-    const details = this.newAgentDisclosure();
-    if (!(await details.evaluate(el => (el as HTMLDetailsElement).open))) {
-      await details.locator('summary').click();
+  appChoices(): Locator {
+    return this.newAgentDialog().locator('[role="option"]');
+  }
+
+  async openNewAgentDialog(): Promise<void> {
+    if (!(await this.newAgentDialog().isVisible())) {
+      await this.newAgentButton().click();
     }
   }
 
-  async selectHarness(optionText: string): Promise<void> {
-    await this.harnessSelectTrigger().click();
-    await this.page.locator('[role="listbox"] [role="option"]').filter({ hasText: optionText }).click();
+  async selectApp(label: string): Promise<void> {
+    await this.appChoices().filter({ hasText: label }).click();
   }
 
-  async createAgent(name: string, harnessLabel?: string): Promise<void> {
-    await this.openNewAgentForm();
-    await this.root().locator('mr-new-agent-form input[required]').fill(name);
-    if (harnessLabel) {
-      await this.selectHarness(harnessLabel);
+  async createAgent(name: string, appLabel?: string): Promise<void> {
+    await this.openNewAgentDialog();
+    await this.newAgentDialog().locator('input[name="agent-name"]').fill(name);
+    if (appLabel) {
+      await this.selectApp(appLabel);
     }
-    await this.root().locator('mr-new-agent-form button[type="submit"]').click();
+    await this.newAgentDialog().locator('button[type="submit"]').click();
   }
 }

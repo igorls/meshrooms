@@ -19,6 +19,12 @@
   }
 
   @if (agents().length > 0) {
+    @if (offerShare()) {
+      <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+      <label mrCheckboxRow data-local-agents-share [checked]="shareWorkspace()" (checkedChange)="shareWorkspace.set($event)">
+        {{ t.shareWorkspace }}
+      </label>
+    }
     <ul class="mr-local-agents__list">
       @for (agent of agents(); track agent.id) {
         <li
@@ -45,12 +51,12 @@
     </ul>
   }
 
-  <mr-new-agent-form
-    [harnesses]="harnesses()"
-    [busy]="busy()"
-    [(open)]="newFormOpen"
-    (createAgent)="createAgent($event)"
-  />
+  <div class="mr-local-agents__new">
+    <button type="button" mrButton variant="secondary" (click)="openNewAgent()">
+      <svg mrIcon name="plus" [size]="16" [stroke]="2.2" />
+      {{ t.newAgent.button }}
+    </button>
+  </div>
 
   <p class="mr-local-agents__foot mr-muted">
     <span mrRichText [text]="t.footerNote">

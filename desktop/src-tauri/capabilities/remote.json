@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remote-window",
-  "description": "The Remote control window may call the remote control commands and nothing else: no core or plugin permissions.",
+  "description": "The Remote control window may call the remote control commands and nothing else: no core or plugin permissions. It is the only window that may turn remote control on (remote_switch).",
   "windows": ["remote"],
   "permissions": [
     "allow-remote-view",
+    "allow-remote-switch",
     "allow-remote-allow",
     "allow-remote-trust",
     "allow-remote-revoke",

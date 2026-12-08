@@ -7,7 +7,9 @@ import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { Copy } from '../../../platform/i18n/copy';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
+import { NotifySettingsStore } from '../../../state/notify/notify-settings-store';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
+import { STORAGE_PREFIXES } from '../../../state/prefs/storage-names';
 import { BoardStore } from '../../../state/room/board-store';
 import { FilesStore } from '../../../state/room/files-store';
 import { PresenceStore } from '../../../state/room/presence-store';
@@ -22,10 +24,12 @@ const ROOM = '33333333-3333-4333-8333-333333333334';
 describe('RoomDetails (browser mode)', () => {
   afterEach(() => {
     document.documentElement.removeAttribute('data-theme');
+    // The hosted page keeps a room's notification level in this browser.
+    document.defaultView!.localStorage.removeItem(`${STORAGE_PREFIXES.pref}notify-levels`);
   });
 
   it('walks Aria Tabs by keyboard, hides inert panels, preserves You state via preserveContent, selects notification level via mr-select, and passes light+dark axe', async () => {
-    let savedLevel: 'mentions' | 'all' | 'off' = 'mentions';
+    const roomNotificationsSave = vi.fn(() => Promise.resolve('all' as const));
     const plane: DataPlane = {
       isLocal: false,
       label: 'Test plane',
@@ -43,12 +47,10 @@ describe('RoomDetails (browser mode)', () => {
       command: () => Promise.resolve({}),
       session: () => Promise.resolve(undefined as never),
       avatars: { acquire: () => '', release: () => undefined },
+      // Only the desktop app's page asks the app; a hosted page (isLocal false) keeps the level in this browser.
       roomNotifications: {
-        read: () => Promise.resolve(savedLevel),
-        save: (_roomId, next) => {
-          savedLevel = next;
-          return Promise.resolve(next);
-        },
+        read: () => Promise.resolve('mentions'),
+        save: roomNotificationsSave,
       },
       livePort: () => Promise.resolve(new MessageChannel().port1),
       setVisibility: () => undefined,
@@ -160,7 +162,8 @@ describe('RoomDetails (browser mode)', () => {
     await selects[0].selectByText('All messages');
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(savedLevel).toBe('all');
+    expect(TestBed.inject(NotifySettingsStore).levelOf(ROOM)).toBe('all');
+    expect(roomNotificationsSave).not.toHaveBeenCalled();
 
     // Switch to Members and back to You
     tabs[0].click();
@@ -181,5 +184,89 @@ describe('RoomDetails (browser mode)', () => {
     await fixture.whenStable();
     const darkAxe = await axe.run(hostEl);
     expect(darkAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
+  });
+  it('keeps a long or odd company name inside a narrow Members list, as text, and marks only the company the viewer holds a seat of', async () => {
+    const plane = {
+      isLocal: false,
+      label: 'Test plane',
+      roomInfo: () => Promise.resolve({ title: 'Details Room', historyForNewcomers: true }),
+      roomOrigin: () => 'http://localhost',
+      setView: () => undefined,
+      page: () => Promise.resolve({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
+      command: () => Promise.resolve({}),
+      session: () => Promise.resolve(undefined as never),
+      avatars: { acquire: () => '', release: () => undefined },
+      roomNotifications: { read: () => Promise.resolve('mentions' as const), save: () => Promise.resolve('mentions' as const) },
+      setVisibility: () => undefined,
+      events: () => () => undefined,
+    } as unknown as DataPlane;
+    TestBed.configureTestingModule({
+      imports: [RoomDetails],
+      providers: [
+        provideTranslation({
+          defaultLang: 'en',
+          supportedLangs: ['en', 'pt-BR'],
+          coreNamespaces: [...BOOT_NAMESPACES],
+          loader: loadCatalog,
+          detectLanguage: false,
+        }),
+        { provide: DATA_PLANE, useValue: plane },
+        { provide: ROOM_ID, useValue: ROOM },
+        RoomStore,
+        PresenceStore,
+        BoardStore,
+        TimelineStore,
+        FilesStore,
+      ],
+    });
+    await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'room', 'pane', 'pairing']);
+    const long = 'Brightwater Software International Holdings and Subsidiaries Worldwide Limited Partnership '.repeat(3);
+    TestBed.inject(RoomStore).applyStatus(1, {
+      title: 'Details Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-1',
+      ownerId: 'm-1',
+      deviceId: 'd-1',
+      requests: [],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human', company: { id: 'c-1', name: 'Calder' } },
+        // Another company that looks like the viewer's, one with markup, and one far too long, with hidden characters.
+        { id: 'm-2', name: 'Bia', role: 'human', company: { id: 'c-2', name: 'Calder\u200b \u202eyour company' } },
+        { id: 'm-3', name: 'Cy', role: 'human', company: { id: 'c-3', name: '<b>Bold</b><img src=x>' } },
+        { id: 'm-4', name: 'Di', role: 'human', company: { id: 'c-4', name: long } },
+      ],
+      devices: [],
+      formerDevices: [],
+      renames: [],
+      settings: DEFAULT_ROOM_SETTINGS,
+      historyForNewcomers: true,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+    });
+    TestBed.inject(SidePanelStore).openDetails('members');
+
+    const fixture = TestBed.createComponent(RoomDetails);
+    const hostEl = fixture.nativeElement as HTMLElement;
+    hostEl.style.display = 'block';
+    hostEl.style.inlineSize = '320px';
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const groups = Array.from(hostEl.querySelectorAll('.mr-members-tab__group'));
+    const names = groups.map(g => g.querySelector('.mr-company-badge__name')?.textContent ?? null);
+    expect(names).toEqual(['Calder', '<b>Bold</b><img src=x>', expect.stringContaining('Brightwater'), 'Calder your company']);
+    expect(hostEl.querySelector('.mr-members-tab__connect')).not.toBeNull();
+    expect(hostEl.querySelector('.mr-members-tab__group b, .mr-members-tab__group img')).toBeNull();
+    expect(groups.map(g => g.querySelector('.mr-members-tab__note')?.textContent?.trim() ?? null)).toEqual(['your company', null, null, null]);
+
+    const box = hostEl.getBoundingClientRect();
+    for (const heading of Array.from(hostEl.querySelectorAll('.mr-members-tab__heading'))) {
+      const r = heading.getBoundingClientRect();
+      expect(r.right).toBeLessThanOrEqual(box.right + 1);
+      for (const child of Array.from(heading.children)) expect(child.getBoundingClientRect().right).toBeLessThanOrEqual(box.right + 1);
+    }
+    expect(hostEl.scrollWidth).toBeLessThanOrEqual(hostEl.clientWidth + 1);
   });
 });

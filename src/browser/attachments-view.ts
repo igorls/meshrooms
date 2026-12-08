@@ -20,12 +20,11 @@ export function uploadName(file: { name?: string; type: string }, now = Date.now
 export const attachmentUrl = (roomId: string, id: string): string => `/api/node/attachments/${roomId}/${id}`;
 
 /**
- * Fitting a long page or a log on screen shrinks it to a sliver, so an image that would show at less than half the
- * width it could have opens at the viewer's width instead, scrolling down. A click switches to the other useful view:
- * actual size when the width still scales it down (phones), otherwise the whole image; a second click switches back.
+ * An image always opens whole, so you see what it is before reading it. A click zooms in, and the viewer then scrolls:
+ * a long page or a log, which fitting shrinks to a sliver, goes to the viewer's width and scrolls down; anything else
+ * goes to its actual size. A second click shows the whole image again. An image that already fits has no other view.
  */
 export function imageViews(image: { width: number; height: number }, stage: { width: number; height: number }): { start: ImageView; other?: ImageView } {
   const across = Math.min(stage.width / image.width, 1), whole = Math.min(across, stage.height / image.height);
-  if (whole < across / 2) return { start: 'width', other: across < 1 ? 'actual' : 'fit' };
-  return whole < 1 ? { start: 'fit', other: 'actual' } : { start: 'fit' };
+  return whole < 1 ? { start: 'fit', other: whole < across / 2 ? 'width' : 'actual' } : { start: 'fit' };
 }

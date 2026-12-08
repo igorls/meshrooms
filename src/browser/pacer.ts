@@ -113,6 +113,8 @@ export class IncomingGate {
 export const PRIMARY_CHANNEL_LABEL = 'meshrooms-browser-v1';
 /** Dedicated bulk file-transfer channel label; upgraded peers isolate file chunks here. */
 export const FILE_CHANNEL_LABEL = 'files';
+/** Maximum JSON text length for a packet on a chat or file data channel. */
+export const MAX_DATA_PACKET_CHARS = 20_000;
 /** Pre-negotiated unordered, zero-retransmit Canvas live-lane channel (`02` §4.2). */
 export const CANVAS_LIVE_CHANNEL_LABEL = 'meshrooms-canvas-live-v1';
 export const CANVAS_LIVE_CHANNEL_ID = 1001;

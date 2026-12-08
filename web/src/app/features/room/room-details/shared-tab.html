@@ -1,6 +1,15 @@
 @let sh = t().roomDetails.shared;
 
 <div class="mr-shared-tab__sections">
+  <!-- The images grid and its viewer load apart from the panel, when the tab opens. -->
+  @defer (on immediate) {
+    <section mrSharedImages (showMessage)="showMessage.emit($event)"></section>
+  } @placeholder {
+    <section class="mr-shared-tab__section" [attr.aria-label]="sh.imagesHeading">
+      <h3 class="mr-shared-tab__heading">{{ sh.imagesHeading }}</h3>
+    </section>
+  }
+
   <section class="mr-shared-tab__section" [attr.aria-label]="sh.filesHeading">
     <h3 class="mr-shared-tab__heading">
       <span>{{ sh.filesHeading }}</span>

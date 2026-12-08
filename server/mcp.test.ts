@@ -19,16 +19,17 @@ const recorder = () => { const calls: string[][] = []; return { calls, call: asy
 
 describe('MCP server — the tool list', () => {
   test('exposes exactly the wake subcommands, and nothing else', async () => {
-    // When VFS is explicitly disabled: exposes the 20 base room wake tools (VFS omitted).
+    // When VFS is explicitly disabled: exposes the 21 base room wake tools (VFS omitted).
     const baseOut: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, vfsEnabled: false, call: recorder().call });
     expect(baseOut.result.tools.map((t: { name: string }) => t.name)).toEqual([
       'listen', 'send', 'react', 'claim', 'tasks', 'task-add', 'task-update', 'decisions', 'vote', 'ask', 'decision-wait',
       'ask_operator', 'operator_request_wait', 'cancel_operator_request',
       'attachment', 'status',
       'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
+      'wake_needs_owner',
     ]);
 
-    // Default (VFS enabled by default): exposes all 28 room wake subcommands (base + 8 VFS tools).
+    // Default (VFS enabled by default): exposes all 29 room wake subcommands (base + 8 VFS tools).
     const out: any = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { room: ROOM, call: recorder().call });
     const names = out.result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual([
@@ -36,11 +37,12 @@ describe('MCP server — the tool list', () => {
       'ask_operator', 'operator_request_wait', 'cancel_operator_request',
       'attachment', 'status',
       'role-status', 'topic-assign', 'topic-merge', 'topic-undo',
+      'wake_needs_owner',
       'vfs-list', 'vfs-read', 'vfs-write', 'vfs-patch', 'vfs-history', 'vfs-diff', 'vfs-revert', 'vfs-delete',
     ]);
     // The commands that must never be reachable from a room: they are operator-only, and exposing
     // them would let room text reconfigure or stop the agent.
-    for (const forbidden of ['connect', 'watch', 'watch-stop', 'stop', 'profile', 'avatar', 'rooms', 'run', 'mcp', 'listen-loop', 'role-opt-in']) {
+    for (const forbidden of ['connect', 'watch', 'watch-stop', 'stop', 'profile', 'avatar', 'rooms', 'run', 'mcp', 'listen-loop', 'role-opt-in', 'reanchor']) {
       expect(names).not.toContain(forbidden);
     }
   });
@@ -87,7 +89,8 @@ describe('MCP server — the room is pinned', () => {
       t === 'ask_operator' ? 'ask-operator'
         : t === 'operator_request_wait' ? 'operator-request-wait'
           : t === 'cancel_operator_request' ? 'operator-request-cancel'
-            : t;
+            : t === 'wake_needs_owner' ? 'wake-needs-owner'
+              : t;
     for (const tool of MCP_TOOLS) {
       const argv = toolArgv(tool, {}, ROOM);
       expect(argv[0]).toBe(cliNameFor(tool));

@@ -268,6 +268,16 @@ export class Composer {
   protected readonly filesNote = computed(() => !this.sendInFlight() && this.chosenFiles().length > 0);
 
   protected readonly draftSaveFailed = this.drafts.saveFailed;
+  /** Nothing to say under the box: connected to someone, no problem with the draft, its files or the connection. */
+  protected readonly footerQuiet = computed(
+    () =>
+      !this.draftSaveFailed() &&
+      !this.filesNote() &&
+      !this.connectionProblem() &&
+      !this.upgradeRequired() &&
+      !this.signInRequired() &&
+      this.connectedCount() > 0
+  );
 
   constructor() {
     effect(() => {

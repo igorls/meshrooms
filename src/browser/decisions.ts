@@ -1,5 +1,6 @@
 import { domainError } from './errors';
 import { isValidTopicTag } from './work-topics';
+import { validStateAudience, type StateAudience } from './audience';
 
 /**
  * Browser-room decisions: a question the room settles by majority of people's votes. Agents open them (the multiplayer
@@ -39,16 +40,16 @@ export type DecisionBody = {
   closesAt: number | null; state: DecisionState; outcome?: Outcome; counted?: Counted[];
   /** Optional nested topic tag (`a/b/c`); absent when untagged. */
   topicTag?: string;
-};
+} & StateAudience;
 export type VoteBody = {
   kind: 'vote'; roomId: string; id: string; deviceId: string; memberId: string; at: number;
   createdBy: string; decisionId: string; revision: number; optionId: string | null; optionIds?: readonly string[]; comment: string;
-};
+} & StateAudience;
 export type DecisionPacket = { body: DecisionBody | VoteBody; signature: string };
 /** Unsigned envelope for exchanging decisions; each operation inside is verified against its own author's device. */
 export type DecisionSync = { kind: 'decisions'; roomId: string; ops: DecisionPacket[] };
 /** `former` lists members who left (from the room service's retired devices), so a departed agent is still known as one. */
-export type RoomMembers = { ownerId?: string; members: { id: string; role?: 'human' | 'agent'; operatorId?: string }[]; former?: { id: string; role?: 'human' | 'agent' }[] };
+export type RoomMembers = { ownerId?: string; members: { id: string; role?: 'human' | 'agent'; operatorId?: string; unconfirmed?: true }[]; former?: { id: string; role?: 'human' | 'agent' }[] };
 export type Vote = { op: string; memberId: string; optionId: string | null; optionIds?: readonly string[]; comment: string; at: number; counts: boolean };
 export type Decision = {
   /** `key` identifies the decision (creator and id); `id` is what people and agents quote. */
@@ -87,7 +88,7 @@ const MAX_TIME = 8_640_000_000_000_000;
 const uuid = (v: unknown) => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v);
 const optionId = (v: unknown) => typeof v === 'string' && /^[a-z0-9-]{1,36}$/.test(v);
 const text = (v: unknown, max: number, required = false) => typeof v === 'string' && v.length <= max && (!required || !!v.trim());
-const stamp = (b: any, roomId: string) => !!b && b.roomId === roomId && uuid(b.id) && uuid(b.decisionId) && uuid(b.memberId) && uuid(b.createdBy)
+const stamp = (b: any, roomId: string) => !!b && b.roomId === roomId && validStateAudience(b) && uuid(b.id) && uuid(b.decisionId) && uuid(b.memberId) && uuid(b.createdBy)
   && typeof b.deviceId === 'string' && /^[a-f0-9]{64}$/.test(b.deviceId) && Number.isSafeInteger(b.at) && b.at > 0 && b.at <= MAX_TIME
   && Number.isSafeInteger(b.revision) && b.revision >= 1 && b.revision <= 1_000_000;
 
@@ -147,18 +148,31 @@ export function validVoteBody(b: any, roomId: string): b is VoteBody {
 }
 
 const order = (a: { revision: number; id: string }, b: { revision: number; id: string }) => a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** Whether `b` comes after `a` among one member's votes: by revision and id, then (the same id from two devices) the lower device. */
+const later = (a: VoteBody, b: VoteBody) => order(a, b) < 0 || (order(a, b) === 0 && b.deviceId < a.deviceId);
 const sameOption = (a: DecisionOption, b: DecisionOption) => a.id === b.id && a.label === b.label && a.addedBy === b.addedBy;
 /** Who may change a decision's terms or close it: its creator, the creator's operator, or the host. */
 function steward(room: RoomMembers, creator: string, memberId: string) {
   if (memberId === creator || memberId === room.ownerId) return true;
-  return room.members.some(m => m.id === creator && m.role === 'agent' && m.operatorId === memberId);
+  return room.members.some(m => m.id === creator && !m.unconfirmed && m.role === 'agent' && m.operatorId === memberId);
 }
+
+/**
+ * What the fold finds a vote by: the decision it is cast on (its creator and id), its author's member and its id, as a
+ * close names the votes it counted (Counted: `vote` and `memberId`, on the close's own decision). Ids are chosen by
+ * their author, so one member's vote never stands in for another's, and a vote on one decision never for a vote on
+ * another, whichever device signed it.
+ */
+export const voteKey = (decision: { createdBy: string; decisionId: string }, memberId: string, id: string) =>
+  `${decision.createdBy}:${decision.decisionId}:${memberId}:${id}`;
 
 /**
  * Whether a close's outcome follows from the votes it pins: every pinned vote this device holds matches and is that
  * person's latest vote here (so an older, changed vote can't be pinned), no pinned voter is a known agent, and the tally,
  * voters and result are exactly what those votes give. `people` only describes the room when it closed (it never decides
- * the result), so it is checked for sense, not against today's membership, which would unsettle past outcomes.
+ * the result), so it is checked for sense, not against today's membership, which would unsettle past outcomes. A pinned
+ * vote is found by its decision, member and id (voteKey), so a vote on another decision, or another member's vote with
+ * the same id, is never taken for it.
  */
 function honestClose(next: DecisionBody, held: Map<string, VoteBody>, latest: Map<string, VoteBody>, room: RoomMembers) {
   const counted = next.counted!, outcome = next.outcome!, multiSelect = next.multiSelect === true;
@@ -170,16 +184,15 @@ function honestClose(next: DecisionBody, held: Map<string, VoteBody>, latest: Ma
       if (!ballotKey.startsWith(prefix)) continue;
       const ids = voteOptionIds(vote);
       if ((!multiSelect && ids.length > 1) || ids.length === 0 || !ids.every(id => next.options.some(o => o.id === id))) continue;
-      if (room.members.some(m => m.id === vote.memberId && (m.role ?? 'human') === 'human')) return false;
+      if (room.members.some(m => m.id === vote.memberId && !m.unconfirmed && (m.role ?? 'human') === 'human')) return false;
     }
   }
   for (const c of counted) {
     const cIds = c.optionIds ?? [c.optionId];
-    const vote = held.get(c.vote);
+    const vote = held.get(voteKey(next, c.memberId, c.vote));
     if (vote) {
       const vIds = voteOptionIds(vote);
-      if (vote.memberId !== c.memberId || vote.decisionId !== next.decisionId || vote.createdBy !== next.createdBy
-        || vIds.length !== cIds.length || !vIds.every((id, i) => id === cIds[i])) return false;
+      if (vIds.length !== cIds.length || !vIds.every((id, i) => id === cIds[i])) return false;
     }
     const newest = latest.get(`${next.createdBy}:${next.decisionId}:${c.memberId}`);
     if (newest && newest.id !== c.vote && (!vote || order(vote, newest) < 0)) return false;
@@ -230,13 +243,21 @@ export function tallyVotes(options: DecisionOption[], votes: Vote[], people: num
 
 /** The current decisions, oldest first. Votes from people count; agents' votes are advice. */
 export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMembers): Decision[] {
-  const people = room.members.filter(m => (m.role ?? 'human') === 'human');
-  const roleOf = (id: string) => room.members.find(m => m.id === id)?.role ?? (room.members.some(m => m.id === id) ? 'human' : undefined);
+  // A member no trusted device belongs to (rosterMemberView) is neither a person here nor anyone whose vote counts.
+  const confirmed = room.members.filter(m => !m.unconfirmed);
+  const people = confirmed.filter(m => (m.role ?? 'human') === 'human');
+  const roleOf = (id: string) => confirmed.find(m => m.id === id)?.role ?? (confirmed.some(m => m.id === id) ? 'human' : undefined);
   const chains = new Map<string, DecisionBody[]>(), ballots = new Map<string, VoteBody>(), held = new Map<string, VoteBody>();
   for (const op of ops) {
     const key = `${op.createdBy}:${op.decisionId}`;
     if (op.kind === 'decision') chains.set(key, [...(chains.get(key) || []), op]);
-    else { held.set(op.id, op); const ballot = `${key}:${op.memberId}`, seen = ballots.get(ballot); if (!seen || order(seen, op) < 0) ballots.set(ballot, op); }
+    else {
+      // Two votes under one member and id (only that member's own devices can sign them, a device keeping one per id):
+      // the same one on every device, for the pin (held) and for the member's latest (ballots) alike.
+      const k = voteKey(op, op.memberId, op.id), had = held.get(k);
+      if (!had || later(had, op)) held.set(k, op);
+      const ballot = `${key}:${op.memberId}`, seen = ballots.get(ballot); if (!seen || later(seen, op)) ballots.set(ballot, op);
+    }
   }
   const decisions: Decision[] = [];
   for (const [key, chain] of chains) {
@@ -257,11 +278,11 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
         op: v.id, memberId: v.memberId, optionId: ids[0] ?? null, ...(multiSelect ? { optionIds: ids } : {}),
         comment: v.comment, at: v.at, counts: roleOf(v.memberId) === 'human',
       };
-    });
+    }).sort((a, b) => a.at - b.at || (a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0)); // the same on every device
     const live = tallyVotes(current.options, votes, people.length, multiSelect);
-    const pinned = new Set((current.counted || []).map(c => c.vote));
-    const uncounted = current.state === 'closed' ? votes.filter(v => v.counts && voteOptionIds(v).length > 0 && !pinned.has(v.op)).length : 0;
-    const verified = [...pinned].every(op => held.has(op)) && !(current.state === 'closed' && pinned.size === 0 && uncounted > 0);
+    const pinned = new Set((current.counted || []).map(c => voteKey(current, c.memberId, c.vote)));
+    const uncounted = current.state === 'closed' ? votes.filter(v => v.counts && voteOptionIds(v).length > 0 && !pinned.has(voteKey(current, v.memberId, v.op))).length : 0;
+    const verified = [...pinned].every(k => held.has(k)) && !(current.state === 'closed' && pinned.size === 0 && uncounted > 0);
     decisions.push({ key, id: first.decisionId, question: current.question, context: current.context, mode: current.mode,
       ...(multiSelect ? { multiSelect: true } : {}), options: current.options, askAgents: current.askAgents,
       closesAt: current.closesAt, state: current.state, ...(current.outcome ? { outcome: current.outcome } : {}), ...(first.topicTag ? { topicTag: first.topicTag } : {}), createdBy: first.memberId, createdAt: first.at,
@@ -348,6 +369,12 @@ export const nextVoteRevision = (ops: (DecisionBody | VoteBody)[], decision: Pic
   1 + Math.max(0, ...ops.filter(o => o.kind === 'vote' && o.decisionId === decision.id && o.createdBy === decision.createdBy && o.memberId === memberId).map(o => o.revision));
 
 /**
+ * What a device keeps decision operations apart by: the signing device and the operation's id. Ids are chosen by their
+ * author, so one member's operation never shadows another's that carries the same id.
+ */
+export const decisionOpKey = (b: { deviceId: string; id: string }) => `${b.deviceId}:${b.id}`;
+
+/**
  * Which incoming operations a device keeps: votes only for decisions it holds (or that arrive alongside them), and at
  * most MAX_MEMBER_DECISION_OPS per member, so one member can't fill the room's shared cap.
  */
@@ -386,9 +413,9 @@ export function decisionWakes(ops: (DecisionBody | VoteBody)[], room: RoomMember
   const asked = decisions.filter(d => d.state === 'open' && d.createdBy !== agentId && mayWake(d.createdBy) && (d.askAgents === true || (Array.isArray(d.askAgents) && d.askAgents.includes(agentId)))
     && !d.votes.some(v => v.memberId === agentId) && fresh.some(o => mine(o, d)));
   // Wake on a verified outcome only; a close whose pinned votes are still arriving wakes once the last of them lands.
-  const pinned = (d: Decision) => new Set(ops.filter(o => mine(o, d) && (o as DecisionBody).state === 'closed').flatMap(o => (o as DecisionBody).counted?.map(c => c.vote) ?? []));
+  const pinned = (d: Decision) => new Set(ops.filter(o => mine(o, d) && (o as DecisionBody).state === 'closed').flatMap(o => (o as DecisionBody).counted?.map(c => voteKey(o as DecisionBody, c.memberId, c.vote)) ?? []));
   const resolved = decisions.filter(d => d.state === 'closed' && d.verified && d.createdBy === agentId
-    && fresh.some(o => (mine(o, d) && (o as DecisionBody).state === 'closed') || (o.kind === 'vote' && pinned(d).has(o.id))));
+    && fresh.some(o => (mine(o, d) && (o as DecisionBody).state === 'closed') || (o.kind === 'vote' && pinned(d).has(voteKey(o, o.memberId, o.id)))));
   const withdrawn = decisions.filter(d => d.state === 'withdrawn' && d.createdBy === agentId && fresh.some(o => mine(o, d) && (o as DecisionBody).state === 'withdrawn'));
   return { asked, resolved, withdrawn };
 }
@@ -402,12 +429,12 @@ export function decisionWakes(ops: (DecisionBody | VoteBody)[], room: RoomMember
 export function compactDecisions<T extends { body: DecisionBody | VoteBody }>(packets: T[]): T[] {
   const latest = new Map<string, VoteBody>(), pinned = new Set<string>();
   for (const { body: op } of packets) {
-    if (op.kind === 'decision') { for (const c of op.counted ?? []) pinned.add(c.vote); continue; }
+    if (op.kind === 'decision') { for (const c of op.counted ?? []) pinned.add(voteKey(op, c.memberId, c.vote)); continue; }
     const key = `${op.createdBy}:${op.decisionId}:${op.memberId}`, seen = latest.get(key);
     if (!seen || order(seen, op) < 0) latest.set(key, op);
   }
-  const keep = new Set([...latest.values()].map(v => v.id));
-  return packets.filter(({ body }) => body.kind === 'decision' || keep.has(body.id) || pinned.has(body.id));
+  const keep = new Set([...latest.values()].map(v => voteKey(v, v.memberId, v.id)));
+  return packets.filter(({ body }) => body.kind === 'decision' || keep.has(voteKey(body, body.memberId, body.id)) || pinned.has(voteKey(body, body.memberId, body.id)));
 }
 
 /**
@@ -425,16 +452,20 @@ export function decisionTaskTitle(question: string, chosen: string, max = 120): 
   return `${q.slice(0, budget - 1).trimEnd()}…${suffix}`;
 }
 
-/** Who may change a decision's terms or close it: its creator, the creator's operator, or the host. */
+/**
+ * Who may change a decision's terms or close it: its creator, the creator's operator, or the host. The operator is
+ * the one the roster gives: an agent the service lists that no trusted device belongs to (`unconfirmed`) has no
+ * operator here, so the service can't make anyone its steward (the same rule the fold applies to a close).
+ */
 export function isSteward(
   decision: Pick<Decision, 'createdBy'>,
   viewerId: string | undefined,
   ownerId: string | undefined,
-  members: readonly { id: string; role?: 'human' | 'agent'; operatorId?: string }[],
+  members: readonly { id: string; role?: 'human' | 'agent'; operatorId?: string; unconfirmed?: true }[],
 ): boolean {
   if (!viewerId) return false;
   if (viewerId === decision.createdBy || viewerId === ownerId) return true;
-  return members.some(m => m.id === decision.createdBy && m.role === 'agent' && m.operatorId === viewerId);
+  return members.some(m => m.id === decision.createdBy && !m.unconfirmed && m.role === 'agent' && m.operatorId === viewerId);
 }
 
 /** "Decided: Ship it", "Draw: A, B", "No votes", "Withdrawn", or the live state of an open decision. */

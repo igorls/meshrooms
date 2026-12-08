@@ -21,6 +21,7 @@ import { Disclosure } from '../../ui/disclosure/disclosure';
 import { Icon } from '../../ui/icon/icon';
 import { RichText } from '../../ui/rich-text/rich-text';
 import { CreateRoom } from '../create-room/create-room';
+import { GetRoom } from '../get-room/get-room';
 import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
 import { PhoneCodeEntry, PhoneLanding } from '../phone/phone';
 import { Inbox, RoomsShell } from '../shell/shell';
@@ -50,6 +51,7 @@ function parseIncomingPhone(raw: string | null | undefined): PhoneLink | 'invali
     RichText,
     RoomsShell,
     CreateRoom,
+    GetRoom,
     RecentRooms,
     PhoneCodeEntry,
     PhoneLanding,
@@ -103,6 +105,9 @@ export class RoomsHome {
     if (id !== null) return this.tones.tone(id);
     return this.seatShown() && this.draftTitle().trim() ? this.seatTone() : null;
   });
+
+  /** Arrived from the site's "Get a room" (/rooms?new): the room is made at once, and this page stands aside for it. */
+  protected readonly getRoom = this.route.snapshot.queryParamMap.has('new');
 
   protected readonly createOpen = signal(false);
   /** The room name as it is typed, so the map can seat the room before it exists. */
@@ -180,10 +185,6 @@ export class RoomsHome {
     }
 
     void this.boot();
-
-    if (this.route.snapshot.queryParamMap.has('new')) {
-      this.createOpen.set(true);
-    }
 
     // Opening the form puts the caret in its first empty field.
     let wasOpen = false;
@@ -289,8 +290,8 @@ export class RoomsHome {
   /** Connects a phone to the user's recent rooms from /rooms without opening a room first. */
   protected openConnectPhone(): void {
     const recent = this.rooms.recent();
-    const device = this.rooms.deviceId();
-    if (this.isLocal || recent.length === 0 || !device) return;
+    const device = this.rooms.pairingDevice();
+    if (recent.length === 0 || !device) return;
     void Promise.all([this.i18n.ensureNamespaces(['pairing']), import('../phone/phone-dialog')]).then(
       ([, { openPhoneDialog }]) => {
         openPhoneDialog(this.dialogs, {

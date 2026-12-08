@@ -86,7 +86,6 @@
   min-inline-size: 0;
   padding-block: var(--space-2);
   padding-inline: var(--space-3);
-  border: 1px solid var(--color-border-field);
   border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
@@ -282,7 +281,7 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-audit-dialog__head,
   .mr-audit-dialog__body {
     padding-inline: var(--space-5);

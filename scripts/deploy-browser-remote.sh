@@ -28,7 +28,6 @@ SITE_LINK=/var/www/meshrooms/current
 SITE_RELEASES=/var/www/meshrooms/releases
 ENV_FILE=/etc/meshrooms/browser.env
 DATA_DB=/var/lib/meshrooms-browser/admission.sqlite
-BACKUPS=/var/backups/meshrooms-browser
 SERVICE=meshrooms-browser
 ADMIN_SERVICE=meshrooms-admin
 LIVE_PORT=4320
@@ -39,6 +38,9 @@ UNIT_FILE=/etc/systemd/system/meshrooms-browser.service
 ADMIN_UNIT_FILE=/etc/systemd/system/meshrooms-admin.service
 BACKUP_UNIT_FILE=/etc/systemd/system/meshrooms-backup.service
 BACKUP_TIMER_FILE=/etc/systemd/system/meshrooms-backup.timer
+BACKUP_SERVICE=meshrooms-backup.service
+BACKUP_HOME=$ROOT/backup
+BACKUP_SCRIPT=$BACKUP_HOME/backup-admission.ts
 TURN_UNIT_FILE=/etc/systemd/system/meshrooms-turn.service
 STATE_DIR=/var/lib/meshrooms-deploy
 LEASE=$STATE_DIR/lease
@@ -363,6 +365,77 @@ ensure_asset_fallback_env() {
   fi
 }
 
+# The nightly backup is a pair the deploy installs together from the release it activates: the unit and timer, and the
+# copy of backup-admission.ts the unit runs ($BACKUP_SCRIPT, never the one under $APP_LINK). Switching or rolling back
+# the release then never leaves the unit running a script it does not match, in either direction.
+BACKUP_PAIR=("$BACKUP_UNIT_FILE" "$BACKUP_TIMER_FILE" "$BACKUP_SCRIPT")
+backup_pair_source() {
+  case $1 in
+    "$BACKUP_UNIT_FILE") echo "$release/deploy/systemd/meshrooms-backup.service" ;;
+    "$BACKUP_TIMER_FILE") echo "$release/deploy/systemd/meshrooms-backup.timer" ;;
+    "$BACKUP_SCRIPT") echo "$release/deploy/backup/backup-admission.ts" ;;
+  esac
+}
+
+# Save the installed pair in $1 before anything replaces it: a copy of each file there, and a manifest of which paths
+# existed. "complete" is written last; restore_backup_pair refuses a snapshot without it, so a failed snapshot never
+# turns into removing live files.
+snapshot_backup_pair() {
+  local saved=$1 target
+  : > "$saved/manifest" || return 1
+  for target in "${BACKUP_PAIR[@]}"; do
+    if [[ -L $target || ( -e $target && ! -f $target ) ]]; then
+      log "$target is not a regular file; look at it by hand"; return 1
+    elif [[ -f $target ]]; then
+      cp -p "$target" "$saved/$(basename "$target")" && printf 'existed %s\n' "$target" >> "$saved/manifest" || return 1
+    else
+      printf 'absent %s\n' "$target" >> "$saved/manifest" || return 1
+    fi
+  done
+  : > "$saved/complete"
+}
+
+# Install this release's pair. Each file goes in under a temporary name and is renamed into place.
+install_backup_pair() {
+  local target
+  install -d -m 0755 -o root -g root "$BACKUP_HOME" || return 1
+  for target in "${BACKUP_PAIR[@]}"; do
+    if ! install -m 0644 -o root -g root "$(backup_pair_source "$target")" "$target.new" ||
+       ! mv -f "$target.new" "$target"; then
+      rm -f -- "$target.new"
+      return 1
+    fi
+  done
+  systemctl daemon-reload
+}
+
+# Put back exactly what a complete snapshot in $1 recorded: the saved copy of each path that existed, and no file at
+# a path that did not. Without a complete snapshot it changes nothing and fails.
+restore_backup_pair() {
+  local saved=$1 state target failed=0
+  [[ -f $saved/complete ]] || { log "no complete snapshot of the nightly backup files in $saved; leaving them as they are"; return 1; }
+  while read -r state target; do
+    case $state in
+      existed) { cp -p "$saved/$(basename "$target")" "$target.restore" && mv -f "$target.restore" "$target"; } \
+        || { log "could not restore $target from $saved"; failed=1; } ;;
+      absent) rm -f -- "$target" "$target.new" || { log "could not remove $target"; failed=1; } ;;
+    esac
+  done < "$saved/manifest"
+  systemctl daemon-reload || { log "systemctl daemon-reload failed"; failed=1; }
+  return $failed
+}
+
+# Run the nightly backup service itself once and wait for it (Type=oneshot): exactly what the timer runs.
+run_nightly_backup() {
+  systemctl reset-failed "$BACKUP_SERVICE" 2>/dev/null || true
+  if systemctl start "$BACKUP_SERVICE" && [[ $(systemctl show -p Result --value "$BACKUP_SERVICE") == success ]]; then
+    log "$BACKUP_SERVICE completed a verified backup"
+    return 0
+  fi
+  journalctl -u "$BACKUP_SERVICE" -n 20 --no-pager -o cat >&2 || true
+  return 1
+}
+
 cmd_activate() {
   lock
   require_lease
@@ -379,20 +452,27 @@ cmd_activate() {
   if [[ -z $prev_app || -z $prev_site ]] && [[ ${MESHROOMS_ALLOW_NO_ROLLBACK:-0} != 1 ]]; then
     die "no previous symlink target to roll back to (app='$prev_app', site='$prev_site'); set MESHROOMS_ALLOW_NO_ROLLBACK=1 for a first deploy"
   fi
-  # A verified backup before anything changes, so a release that migrates the schema can be rolled back.
-  # Releases from before the backup script shipped don't carry it: use the live release's copy then.
-  local backup_script=$release/deploy/backup/backup-admission.ts
-  if [[ ! -f $backup_script && -n $prev_app && -f $prev_app/deploy/backup/backup-admission.ts ]]; then
-    backup_script=$prev_app/deploy/backup/backup-admission.ts
-    log "this release has no backup script; using the live release's $backup_script"
+  # A verified backup before anything changes, so a release that migrates the schema can be rolled back. It is the
+  # nightly backup service itself, run once with this release's pair installed, so it also proves tonight's timer
+  # works with this release. If it fails, the previous pair goes back and nothing else has changed.
+  local saved
+  saved=$(mktemp -d "/root/meshrooms-backup-pair-before-$sha.XXXXXX")
+  snapshot_backup_pair "$saved" || die "could not save the installed nightly backup files in $saved; nothing was changed"
+  if ! install_backup_pair; then
+    restore_backup_pair "$saved" || die "could not install this release's nightly backup files, nor put the previous ones back (they are in $saved); fix them by hand"
+    die "could not install this release's nightly backup files; the previous ones are back and nothing else was changed"
   fi
-  if [[ -f $DATA_DB && ! -f $backup_script ]]; then
-    log "WARNING: neither this release nor the live one has deploy/backup/backup-admission.ts; no pre-deploy backup"
-  elif [[ -f $DATA_DB ]]; then
-    "$BUN" "$backup_script" backup --db "$DATA_DB" --out "$BACKUPS" --keep-days 14 --keep-min 3 >&2 \
-      || die "the pre-deploy backup failed; nothing was changed"
+  if [[ -f $DATA_DB ]]; then
+    if ! run_nightly_backup; then
+      restore_backup_pair "$saved" || die "the pre-deploy backup ($BACKUP_SERVICE with this release's script) failed, and the previous backup files could not be put back (they are in $saved); fix them by hand"
+      die "the pre-deploy backup ($BACKUP_SERVICE with this release's script) failed; the previous backup files are back and nothing else was changed"
+    fi
   else
     log "no admission database at $DATA_DB yet; no pre-deploy backup"
+  fi
+  rm -rf -- "$saved"
+  if ! systemctl is-enabled --quiet meshrooms-backup.timer; then
+    log "WARNING: meshrooms-backup.timer is not enabled, so nothing backs up nightly; enable it once with: systemctl enable --now meshrooms-backup.timer"
   fi
   local record=/root/meshrooms-rollback-before-$sha.txt stamp
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -417,8 +497,6 @@ cmd_activate() {
   warn_drift "$NGINX_LIMITS" "$release/deploy/nginx/meshrooms-limits.conf"
   warn_drift "$UNIT_FILE" "$release/deploy/systemd/meshrooms-browser.service"
   warn_drift "$ADMIN_UNIT_FILE" "$release/deploy/systemd/meshrooms-admin.service" 1
-  warn_drift "$BACKUP_UNIT_FILE" "$release/deploy/systemd/meshrooms-backup.service" 1
-  warn_drift "$BACKUP_TIMER_FILE" "$release/deploy/systemd/meshrooms-backup.timer" 1
   warn_drift "$TURN_UNIT_FILE" "$release/deploy/systemd/meshrooms-turn.service" 1
 
   sync_asset_pool "$prev_app"
@@ -466,6 +544,10 @@ cmd_rollback() {
   [[ -n $app || -n $site ]] || die "$record has no previous targets"
   trap '' INT TERM
   restore "$app" "$site" "$revision"
+  # The nightly backup pair is not part of a release, so it stays; check it still works with what is live now.
+  if [[ -f $BACKUP_UNIT_FILE && -f $DATA_DB ]]; then
+    run_nightly_backup || die "rolled back to ${revision:-the previous release}, but $BACKUP_SERVICE fails now (journalctl -u $BACKUP_SERVICE); the nightly backup needs attention"
+  fi
 }
 
 # Keep the newest KEEP_RELEASES releases (by unpack time), plus the live and recorded rollback targets.

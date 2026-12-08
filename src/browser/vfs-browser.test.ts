@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { fakeStorage, installFakeIndexedDB } from './test-indexeddb';
 import { BrowserPeers } from './peers';
 import { Resync } from './pacer';
+import type { AgentHandoff } from './protocol';
 import { claimFence } from './storage';
 import {
   exportRawPublicKey,
@@ -12,6 +13,7 @@ import {
   type RosterBody,
   type SignedRoster,
 } from './relay-crypto';
+import { signDeviceCapability } from './roster-crypto';
 import { createBrowserVfsSession, type BrowserVfsController } from './vfs-browser';
 import { VfsRoomEngine, type VfsChangeEvent } from './vfs/engine';
 import { MemoryVfsStore, type VfsStore } from './vfs/store';
@@ -44,7 +46,8 @@ async function makeDeviceIdentity(roomId: string, memberId: string) {
     enc: encPublicKey,
     encVersion,
   });
-  return { id, memberId, publicKey, signFn, encKeys, encPublicKey, encVersion, encSig };
+  const cap = await signDeviceCapability(signFn, { room: roomId, deviceId: id, enc: encPublicKey, encVersion, at: 1 });
+  return { id, memberId, publicKey, signFn, encKeys, encPublicKey, encVersion, encSig, cap };
 }
 
 type FakeChannel = {
@@ -140,7 +143,7 @@ async function makeSignedRoster(
       sign: d.publicKey,
       enc: d.encPublicKey,
       encVersion: d.encVersion,
-      encSig: d.encSig,
+      encSig: d.encSig, cap: d.cap,
       role: 'human',
     })),
     removed: [],
@@ -228,6 +231,38 @@ describe('createBrowserVfsSession (RoomVfsApi contract conformance)', () => {
     stop();
     await vfs.write(created.nodeId, 'three\n');
     expect(events.filter(e => e.kind !== 'epoch-updated')).toHaveLength(2);
+  });
+
+  test('reports waiting-roster while the host roster leaves this device out, and waiting-epoch once it does not', async () => {
+    const roomId = crypto.randomUUID();
+    const memberId = crypto.randomUUID();
+    const dev = await makeDeviceIdentity(roomId, memberId);
+    let attachedEngine: any;
+    const vfs = createBrowserVfsSession({
+      roomId,
+      broadcast: () => undefined,
+      attachEngine: eng => {
+        attachedEngine = eng;
+      },
+    });
+    cleanups.push(() => vfs.close());
+    await vfs.ensureOpen({
+      memberId,
+      isHost: false,
+      deviceId: dev.id,
+      encPrivateKey: dev.encKeys.privateKey,
+      encVersion: dev.encVersion,
+      signFn: dev.signFn,
+      store: new MemoryVfsStore(),
+    });
+    expect(vfs.state()).toEqual({ status: 'waiting-epoch', epoch: 0 });
+
+    attachedEngine.noteRosterStanding(true);
+    expect(vfs.state()).toEqual({ status: 'waiting-roster', epoch: 0 });
+    await expect(vfs.write('notes/plan.md', 'x')).rejects.toMatchObject({ code: 'VFS_EPOCH_UNINITIALIZED' });
+
+    attachedEngine.noteRosterStanding(false);
+    expect(vfs.state()).toEqual({ status: 'waiting-epoch', epoch: 0 });
   });
 
   test('reverts, removes, restores as commits, and lists deleted docs only when asked', async () => {
@@ -347,7 +382,7 @@ describe('2-peer BrowserPeers <-> BrowserVfsSession live sync', () => {
           admittedAt: 1,
           enc: hostDev.encPublicKey,
           encVersion: hostDev.encVersion,
-          encSig: hostDev.encSig,
+          encSig: hostDev.encSig, cap: hostDev.cap,
         },
         {
           id: peerDev.id,
@@ -357,7 +392,7 @@ describe('2-peer BrowserPeers <-> BrowserVfsSession live sync', () => {
           admittedAt: 2,
           enc: peerDev.encPublicKey,
           encVersion: peerDev.encVersion,
-          encSig: peerDev.encSig,
+          encSig: peerDev.encSig, cap: peerDev.cap,
         },
       ],
     });
@@ -386,8 +421,8 @@ describe('2-peer BrowserPeers <-> BrowserVfsSession live sync', () => {
     };
     hostPeers.peers.set(peerDev.id, hostPeerEntry);
     peerPeers.peers.set(hostDev.id, peerPeerEntry);
-    hostPeers.connectChannel(hostPeerEntry, peerDev.id, hostChan);
-    peerPeers.connectChannel(peerPeerEntry, hostDev.id, peerChan);
+    hostPeers.channelVerified(hostPeerEntry, peerDev.id, hostChan);
+    peerPeers.channelVerified(peerPeerEntry, hostDev.id, peerChan);
 
     const hostVfs: BrowserVfsController = createBrowserVfsSession({
       roomId,
@@ -587,7 +622,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
           session: 's-host',
           enc: hostDev.encPublicKey,
           encVersion: hostDev.encVersion,
-          encSig: hostDev.encSig,
+          encSig: hostDev.encSig, cap: hostDev.cap,
         },
         ...(r.body.version >= 2
           ? [{
@@ -599,7 +634,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
               ...(peerOnlineSession ? { session: peerOnlineSession } : {}),
               enc: peerDev.encPublicKey,
               encVersion: peerDev.encVersion,
-              encSig: peerDev.encSig,
+              encSig: peerDev.encSig, cap: peerDev.cap,
             }]
           : []),
       ],
@@ -629,8 +664,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     const peerPeerEntry = { pc: { connectionState: 'connected', close() {} }, session: 's-host', started: Date.now(), sent: new Map(), resync: new Resync() };
     hostPeers.peers.set(peerDev.id, hostPeerEntry);
     peerPeers.peers.set(hostDev.id, peerPeerEntry);
-    hostPeers.connectChannel(hostPeerEntry, peerDev.id, hostChan);
-    peerPeers.connectChannel(peerPeerEntry, hostDev.id, peerChan);
+    hostPeers.channelVerified(hostPeerEntry, peerDev.id, hostChan);
+    peerPeers.channelVerified(peerPeerEntry, hostDev.id, peerChan);
 
     await peerPeers.update(baseStatus(peerDev, roster2, 's-peer'));
     await peerVfs.ensureOpen({
@@ -780,8 +815,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
 
@@ -797,8 +832,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     const peerPeerEntry = { pc: { connectionState: 'connected', close() {} }, session: 's-host', started: Date.now(), sent: new Map(), resync: new Resync() };
     hostPeers.peers.set(peerDev.id, hostPeerEntry);
     peerPeers.peers.set(hostDev.id, peerPeerEntry);
-    hostPeers.connectChannel(hostPeerEntry, peerDev.id, hostChan);
-    peerPeers.connectChannel(peerPeerEntry, hostDev.id, peerChan);
+    hostPeers.channelVerified(hostPeerEntry, peerDev.id, hostChan);
+    peerPeers.channelVerified(peerPeerEntry, hostDev.id, peerChan);
 
     let peerStoreOpens = 0;
     const peerMemStore = new MemoryVfsStore();
@@ -910,8 +945,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
 
@@ -1110,7 +1145,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       roster: r,
       members: [{ id: hostMember, name: 'Host', role: 'human' as const }],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
       ],
     });
 
@@ -1195,7 +1230,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       roster: r,
       members: [{ id: hostMember, name: 'Host', role: 'human' as const }],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
       ],
     });
     await hostPeers.update(makeStatus(roster1));
@@ -1215,6 +1250,68 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     expect(broadcasted).toHaveLength(1);
     const sentWraps = broadcasted[0]!.filter(p => p.kind === 'vfs-key-wrap');
     expect(sentWraps.every(w => (w as { toDeviceId?: string }).toDeviceId !== peerDev.id)).toBe(true);
+  });
+
+  test('the host rotates the document key for every device a roster removed (round 8: one that left by itself too), once each, a handoff included', async () => {
+    const roomId = crypto.randomUUID();
+    const hostMember = crypto.randomUUID();
+    const agentMember = crypto.randomUUID();
+    const hostDev = await makeDeviceIdentity(roomId, hostMember);
+    const oldAgent = await makeDeviceIdentity(roomId, agentMember);
+    const newAgent = await makeDeviceIdentity(roomId, agentMember);
+    const leaver = await makeDeviceIdentity(roomId, crypto.randomUUID());
+    const roster1 = await makeSignedRoster(roomId, hostDev, [hostDev, oldAgent, leaver], 1, '');
+    const nextRoster = async (prev: SignedRoster, devices: typeof hostDev[], removed: { id: string; at: number; revoked: boolean }[]) =>
+      signRoster({ ...(await makeSignedRoster(roomId, hostDev, devices, prev.body.version + 1, await hashRosterBody(prev.body))).body, removed }, hostDev.signFn);
+
+    const hostPeers = new BrowserPeers({} as never, roomId, hostDev.id, 's-host', () => {}, () => {}) as any;
+    hostPeers.fenced(await claimFence(`owner:${hostDev.id}:${roomId}`));
+    await hostPeers.load();
+    const store = new MemoryVfsStore();
+    const engine = await VfsRoomEngine.open({
+      roomId, store: await store.openRoom(roomId), selfMemberId: hostMember, selfDeviceId: hostDev.id, selfRole: 'human',
+      selfEncPrivateKey: hostDev.encKeys.privateKey, selfEncVersion: hostDev.encVersion, sign: hostDev.signFn, isHost: true,
+    });
+    cleanups.push(async () => { await engine.close(); await hostPeers.close(); });
+    const broadcasted: VfsPacket[][] = [];
+    hostPeers.sendVfsPackets = (pkts: readonly VfsPacket[]) => { broadcasted.push([...pkts]); return true; };
+    const status = (r: SignedRoster, handoffs?: AgentHandoff[]) => ({
+      roomId, title: 'Handoff Room', epoch: 'e1', hostOnline: true, deviceId: hostDev.id, memberId: hostMember, ownerId: hostMember, roster: r,
+      members: [{ id: hostMember, name: 'Host', role: 'human' as const }],
+      devices: [{ id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap }],
+      ...(handoffs ? { handoffs } : {}),
+    });
+    await hostPeers.update(status(roster1));
+    hostPeers.setVfsEngine(engine, { manageEpochs: true });
+    await waitFor(() => engine.keyring.activeEpoch === 1);
+
+    // A device that left by itself: retired, not revoked, no handoff. Whether it was revoked is the service's word for a
+    // removal the host did not make, so the key turns for it too (keyRotationDue), once.
+    const roster2 = await nextRoster(roster1, [hostDev, oldAgent], [{ id: leaver.id, at: Date.now(), revoked: false }]);
+    await hostPeers.update(status(roster2));
+    await waitFor(() => engine.keyring.activeEpoch === 2);
+    expect(engine.keyring.hasRotatedRetired(leaver.id)).toBe(true);
+    await hostPeers.update(status(roster2));
+    await Bun.sleep(50);
+    expect(engine.keyring.activeEpoch).toBe(2);
+
+    // The agent's old device is handed off: retired, not revoked, and the room lists the handoff. The key rotates.
+    broadcasted.length = 0;
+    const roster3 = await nextRoster(roster2, [hostDev, newAgent], [
+      { id: leaver.id, at: Date.now(), revoked: false }, { id: oldAgent.id, at: Date.now(), revoked: false },
+    ]);
+    const handoff: AgentHandoff = { id: crypto.randomUUID(), at: Date.now(), memberId: agentMember, by: hostMember, from: [oldAgent.id], to: newAgent.id };
+    await hostPeers.update(status(roster3, [handoff]));
+    await waitFor(() => engine.keyring.activeEpoch === 3 && broadcasted.length > 0);
+    const recipients = broadcasted.flat().flatMap(p => p.kind === 'vfs-key-wrap' ? Object.keys(p.chunk.body.wraps) : []);
+    expect(recipients).not.toContain(oldAgent.id);
+    expect(recipients).toContain(newAgent.id);
+    expect(engine.keyring.hasRotatedRetired(oldAgent.id)).toBe(true);
+    expect(engine.keyring.hasRotatedRevoked(oldAgent.id)).toBe(false);
+    // Seen again (the next status, a restart), it is not rotated for twice.
+    await hostPeers.update(status(roster3, [handoff]));
+    await Bun.sleep(50);
+    expect(engine.keyring.activeEpoch).toBe(3);
   });
 
   test('R2-Finding 4: permanentFailure and close() clear frame hint so subsequent vfs-* packets drop early', async () => {
@@ -1327,8 +1424,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
 
@@ -1422,7 +1519,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       roster,
       members: [{ id: memberId, name: 'Host', role: 'human' as const }],
       devices: [
-        { id: dev.id, publicKey: dev.publicKey, label: 'Host', memberId, admittedAt: 1, session: 's-1', enc: dev.encPublicKey, encVersion: dev.encVersion, encSig: dev.encSig },
+        { id: dev.id, publicKey: dev.publicKey, label: 'Host', memberId, admittedAt: 1, session: 's-1', enc: dev.encPublicKey, encVersion: dev.encVersion, encSig: dev.encSig, cap: dev.cap },
       ],
     });
     vfs.setAdmittedParams({
@@ -1502,8 +1599,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: stayMember, name: 'Stay', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: stayDev.id, publicKey: stayDev.publicKey, label: 'Stay', memberId: stayMember, admittedAt: 2, session: 's-stay', enc: stayDev.encPublicKey, encVersion: stayDev.encVersion, encSig: stayDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: stayDev.id, publicKey: stayDev.publicKey, label: 'Stay', memberId: stayMember, admittedAt: 2, session: 's-stay', enc: stayDev.encPublicKey, encVersion: stayDev.encVersion, encSig: stayDev.encSig, cap: stayDev.cap },
       ],
     });
     await hostPeers.update(makeStatus(roster1));
@@ -1564,8 +1661,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
     peerPeers.setVfsFrameHint(() => {});
@@ -1629,8 +1726,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       at: Date.now(),
       host: hostDev.id,
       devices: [
-        { id: hostDev.id, sign: hostDev.publicKey, enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, memberId: hostMember, role: 'human' as const },
-        { id: liveDev.id, sign: liveDev.publicKey, enc: liveDev.encPublicKey, encVersion: liveDev.encVersion, encSig: liveDev.encSig, memberId: liveMember, role: 'human' as const },
+        { id: hostDev.id, sign: hostDev.publicKey, enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap, memberId: hostMember, role: 'human' as const },
+        { id: liveDev.id, sign: liveDev.publicKey, enc: liveDev.encPublicKey, encVersion: liveDev.encVersion, encSig: liveDev.encSig, cap: liveDev.cap, memberId: liveMember, role: 'human' as const },
       ].sort((a, b) => a.id.localeCompare(b.id)),
       removed: [{ id: oldDev.id, at: Date.now() - 10_000, revoked: true }],
     };
@@ -1682,7 +1779,7 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       roster: r,
       members: [{ id: hostMember, name: 'Host', role: 'human' as const }],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
       ],
     });
 
@@ -1751,8 +1848,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     const guestPeerEntry = { pc: { connectionState: 'connected', close() {} }, session: 's-host', started: Date.now(), sent: new Map(), resync: new Resync() };
     hostPeers.peers.set(guestDev.id, hostPeerEntry);
     guestPeers.peers.set(hostDev.id, guestPeerEntry);
-    hostPeers.connectChannel(hostPeerEntry, guestDev.id, hostChan);
-    guestPeers.connectChannel(guestPeerEntry, hostDev.id, guestChan);
+    hostPeers.channelVerified(hostPeerEntry, guestDev.id, hostChan);
+    guestPeers.channelVerified(guestPeerEntry, hostDev.id, guestChan);
 
     let hostMarkerSet = false;
     const hostVfs = createBrowserVfsSession({
@@ -1790,8 +1887,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: guestMember, name: 'Guest', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: guestDev.id, publicKey: guestDev.publicKey, label: 'Guest', memberId: guestMember, admittedAt: 2, session: 's-guest', enc: guestDev.encPublicKey, encVersion: guestDev.encVersion, encSig: guestDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: guestDev.id, publicKey: guestDev.publicKey, label: 'Guest', memberId: guestMember, admittedAt: 2, session: 's-guest', enc: guestDev.encPublicKey, encVersion: guestDev.encVersion, encSig: guestDev.encSig, cap: guestDev.cap },
       ],
     });
 
@@ -1880,8 +1977,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
     peerPeers.setVfsFrameHint(() => {});
@@ -1963,8 +2060,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
-        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
+        { id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap },
       ],
     });
     peerPeers.setVfsFrameHint(() => {});
@@ -2038,9 +2135,9 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
         { id: peerMember, name: 'Peer', role: 'human' as const },
       ],
       devices: [
-        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig },
+        { id: hostDev.id, publicKey: hostDev.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host', enc: hostDev.encPublicKey, encVersion: hostDev.encVersion, encSig: hostDev.encSig, cap: hostDev.cap },
         ...(r.body.version === 1
-          ? [{ id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig }]
+          ? [{ id: peerDev.id, publicKey: peerDev.publicKey, label: 'Peer', memberId: peerMember, admittedAt: 2, session: 's-peer', enc: peerDev.encPublicKey, encVersion: peerDev.encVersion, encSig: peerDev.encSig, cap: peerDev.cap }]
           : []),
       ],
     });
@@ -2113,10 +2210,20 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
     expect(ackedCursors).toContain(103);
 
     // Part B: close() mid-flight during serveVfsHave -> resolves false cleanly with 0 errors and 0 fail() calls!
-    const hostPeersB = new BrowserPeers({} as never, roomId, hostDev.id, 's-host-b', () => {}, msg => errors.push(msg)) as any;
-    hostPeersB.fenced(await claimFence(`owner:${hostDev.id}:${roomId}:b`));
+    // A second host device: the first one keeps roster 2 as its anchor and would refuse roster 1 after a reload.
+    const hostDevB = await makeDeviceIdentity(roomId, hostMember);
+    const roster1B = await makeSignedRoster(roomId, hostDevB, [hostDevB, peerDev], 1, '');
+    const statusB = makeStatus(roster1);
+    statusB.roster = roster1B;
+    statusB.deviceId = hostDevB.id;
+    statusB.devices = [
+      { id: hostDevB.id, publicKey: hostDevB.publicKey, label: 'Host', memberId: hostMember, admittedAt: 1, session: 's-host-b', enc: hostDevB.encPublicKey, encVersion: hostDevB.encVersion, encSig: hostDevB.encSig, cap: hostDevB.cap },
+      ...statusB.devices.filter(d => d.id === peerDev.id),
+    ];
+    const hostPeersB = new BrowserPeers({} as never, roomId, hostDevB.id, 's-host-b', () => {}, msg => errors.push(msg)) as any;
+    hostPeersB.fenced(await claimFence(`owner:${hostDevB.id}:${roomId}`));
     await hostPeersB.load();
-    await hostPeersB.update(makeStatus(roster1));
+    await hostPeersB.update(statusB);
     hostPeersB.setVfsEngine(hostEngine, { manageEpochs: false });
     let frontierReached = false;
     let releaseFrontier!: () => void;

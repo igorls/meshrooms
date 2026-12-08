@@ -6,7 +6,7 @@
  * Documents panel works as in a browser: writes, deletes and restores are the page ops (`vfs-upsert`, `vfs-remove`,
  * `vfs-restore`), the engine calls a browser's panel makes; list, history, diff, revert and changes are the CLI's.
  *
- *   GET  .../vfs/state                          {roomId, epoch, cursor}: the active key epoch and the change cursor
+ *   GET  .../vfs/state                          {roomId, epoch, cursor, epochState}: the active key epoch, the change cursor and why documents wait
  *   GET  .../vfs/list?deleted=1                 {docs}
  *   GET  .../vfs/doc?target=&rev=               one whole document (deleted ones too), or an earlier revision
  *   GET  .../vfs/history?target=&limit=         {entries}, newest first

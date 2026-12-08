@@ -59,7 +59,7 @@ export class ShellPage {
 
   /** Settings, at the foot of the rail: on the self card, or on their own before there is one. */
   preferencesButton(): Locator {
-    return this.rail().locator('[data-settings]');
+    return this.rail().locator('[data-settings]:visible');
   }
 
   settingsDialog(): Locator {

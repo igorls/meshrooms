@@ -11,6 +11,7 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
+import { PhonePairingPageObject } from '../../pages/phone.page';
 import { RoomDetailsPage } from '../../pages/room-details.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
@@ -30,9 +31,17 @@ async function assertControlsNotClipped(page: Page, scopeName: string): Promise<
     );
     const issues: string[] = [];
     for (const el of controls) {
-      if (el.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+      if (el.closest('[inert], [hidden], [aria-hidden="true"], .sr-only')) continue;
       const closedDetails = el.closest('details:not([open])');
       if (closedDetails && !el.closest('summary')) continue;
+      let srClipped = false;
+      for (let p: Element | null = el; p && p !== document.body; p = p.parentElement) {
+        if (getComputedStyle(p).clipPath === 'inset(50%)') {
+          srClipped = true;
+          break;
+        }
+      }
+      if (srClipped) continue;
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       const r = el.getBoundingClientRect();
@@ -43,8 +52,10 @@ async function assertControlsNotClipped(page: Page, scopeName: string): Promise<
         (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) ||
         el.tagName.toLowerCase();
 
-      // Controls outside horizontal scrollers must remain inside the viewport width.
-      const inHorizScroller = Boolean(el.closest('.mr-scroll-x, .mr-needs-you__chips'));
+      // Controls outside explicit sideways scroll strips must remain inside the viewport width.
+      const inHorizScroller = Boolean(
+        el.closest('.mr-scroll-x, .mr-needs-you__chips, .mr-room-views, .mr-task-board__filters'),
+      );
       if (!inHorizScroller && (r.left < -1 || r.right > vw + 1)) {
         issues.push(`offscreen-x (${Math.round(r.left)}..${Math.round(r.right)} vs ${vw}): ${label}`);
       }
@@ -110,6 +121,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         const decisions = new DecisionsPage(page);
         const board = new BoardPage(page);
         const invite = new InviteDialogPageObject(page);
+        const phone = new PhonePairingPageObject(page);
         const mesh = new MeshDialogPageObject(page);
         const devices = new DevicesPageObject(page);
 
@@ -158,7 +170,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await assertControlsNotClipped(page, 'Composer decision form');
         await composer.decisionForm().locator('button[type="button"]').last().click();
 
-        // 4. InviteDialog across all 3 tabs + connect scripted agent
+        // 4. InviteDialog across both tabs, standalone PhoneDialog, + connect scripted agent
         await room.inviteButton().click();
         await expect(invite.dialog()).toBeVisible();
         await expectNoHorizontalOverflow(page);
@@ -171,14 +183,20 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await assertControlsNotClipped(page, 'InviteDialog Agent');
 
         const inviteText = await invite.createAgentInvite(LONG_AGENT_NAME);
-        const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(inviteText);
+        const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(inviteText);
         expect(match).toBeTruthy();
-
-        await tabs.nth(2).click();
-        await expect(invite.phonePanel()).toBeVisible();
-        await expectNoHorizontalOverflow(page);
-        await assertControlsNotClipped(page, 'InviteDialog Phone');
         await invite.close();
+        await expect(invite.dialog()).toBeHidden();
+
+        if (isMobile) {
+          await room.actionsMenuTrigger().click();
+        }
+        await page.locator('[data-connect-phone]:visible').first().click();
+        await expect(phone.dialog()).toBeVisible();
+        await expectNoHorizontalOverflow(page);
+        await assertControlsNotClipped(page, 'PhoneDialog');
+        await phone.close();
+        await expect(phone.dialog()).toBeHidden();
 
         // Connect agent -> AgentStrip + MeshDialog
         const scripted = agents.create();
@@ -204,12 +222,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await mesh.close();
 
         // 6. SidePane: Task Board -> This Work -> Room Details (Members/Shared/Rules/You) -> Decisions
-        if (isMobile) {
-          await room.actionsMenuTrigger().click();
-          await room.actionsMenu().locator('[value="tasks"]').click();
-        } else {
-          await room.openTasks();
-        }
+        await room.openTasks();
         await expect(board.root()).toBeVisible();
         await board.newTaskInput().fill(LONG_TASK_TITLE);
         await board.addTaskButton().click();
@@ -217,15 +230,10 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'TaskBoard');
         if (isMobile) {
-          await board.root().locator('button.mr-btn--close').click();
+          await room.closePanel();
         }
 
-        if (isMobile) {
-          await room.actionsMenuTrigger().click();
-          await room.actionsMenu().locator('[value="work"]').click();
-        } else {
-          await room.openThisWork();
-        }
+        await room.openThisWork();
         await expect(pane.workPanel()).toBeVisible();
         await expect(work.workRow(LONG_TASK_TITLE)).toBeVisible();
         await expectNoHorizontalOverflow(page);
@@ -235,7 +243,11 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'SidePane TaskDetail');
 
-        await pane.paneSwitch().getByRole('tab').nth(1).click();
+        if (isMobile) {
+          await room.viewTab('details').click();
+        } else {
+          await pane.paneSwitch().getByRole('tab').nth(1).click();
+        }
         await expect(details.root()).toBeVisible();
         const detailTabs = details.tabList().getByRole('tab');
         for (let i = 0; i < 4; i++) {
@@ -243,18 +255,13 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
           await expectNoHorizontalOverflow(page);
           await assertControlsNotClipped(page, `RoomDetails tab ${i}`);
         }
-        await pane.root().locator('button.mr-btn--close').click();
+        await room.closePanel();
 
-        if (isMobile) {
-          await room.actionsMenuTrigger().click();
-          await room.actionsMenu().locator('[value="decisions"]').click();
-        } else {
-          await room.openDecisions();
-        }
+        await room.openDecisions();
         await expect(decisions.panel()).toBeVisible();
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'Decisions');
-        await decisions.panel().locator('button.mr-btn--close').click();
+        await room.closePanel();
 
         // Check SelfCard settings dialog on desktop
         if (!isMobile) {

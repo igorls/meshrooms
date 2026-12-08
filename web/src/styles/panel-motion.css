@@ -1,6 +1,7 @@
 /* The room's side panels (room details and this work, tasks, decisions, documents, canvas) come in from the edge they
-   sit on and leave the same way. Opening, a panel slides a little way in from that edge as it fades in. Closing, the
-   conversation takes its width back at once and the panel slides out over it, so nothing waits on the panel to go.
+   sit on and leave the same way. Beside the conversation a panel slides its whole width and the conversation's edge
+   travels with it, both ways. Where a panel covers the conversation instead, it slides a little way in from that edge
+   as it fades in, and on closing the conversation is back at once while the panel slides out over it.
    Going from one panel to another, the new one is already in place and the old one dissolves off it.
 
    Each panel is hidden with the hidden attribute: on the component's own element, or on the aside inside it for the
@@ -9,10 +10,12 @@
 
 .mr-room-workspace {
   --panel-from: var(--panel-slide);
+  --panel-push: 100%;
 }
 
 .mr-room-workspace:dir(rtl) {
   --panel-from: calc(var(--panel-slide) * -1);
+  --panel-push: -100%;
 }
 
 .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
@@ -81,7 +84,7 @@
 }
 
 /* ...except on a phone, where it is a sheet over the whole page and leaves as one. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-room-workspace > mr-side-pane[hidden] {
     position: fixed;
     z-index: var(--z-popover);
@@ -100,11 +103,37 @@
   .mr-room-workspace > mr-side-pane[hidden] {
     border-inline-start: 1px solid var(--color-border);
   }
+
+  /* Beside the conversation a panel moves the room the way the rail does: opening, it slides in from past the edge
+     and the conversation's edge comes along with it; closing, it slides all the way out as the conversation's edge
+     follows it back (both edges driven by features/room/panel-push.ts, on the rail's timing). Nothing fades, so the
+     panel reads as one surface pushing the conversation aside. */
+  .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+  .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+    opacity: 1;
+    translate: var(--panel-push) 0;
+    transition:
+      translate var(--dur-layout) var(--ease-out),
+      display var(--dur-layout) allow-discrete;
+  }
+
+  .mr-room-workspace > mr-canvas-panel > aside {
+    transition: display var(--dur-layout) allow-discrete;
+  }
+
+  @starting-style {
+    .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+    .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside {
+      opacity: 1;
+      translate: none;
+    }
+  }
 }
 
 /* From one panel to another the room doesn't move: the new panel is there at once and the old one fades off it. */
 .mr-room-workspace.is-panel-switching > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
 .mr-room-workspace.is-panel-switching > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
+  opacity: 0;
   translate: none;
   transition:
     opacity var(--dur-panel-swap) var(--ease-in-out-soft),
@@ -117,5 +146,29 @@
   .mr-room-workspace.is-panel-switching > .mr-resize-handle {
     opacity: 1;
     translate: none;
+  }
+}
+
+/* Reduced motion fades panels in without sliding and closes them immediately without travel. */
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+  .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside {
+    transition: opacity var(--dur-panel-fade-in) var(--ease-out);
+  }
+
+  .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+  .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden],
+  .mr-room-workspace.is-panel-switching > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
+  .mr-room-workspace.is-panel-switching > :is(mr-decision-list, mr-documents-panel) > aside[hidden],
+  .mr-room-workspace > mr-canvas-panel > aside {
+    translate: none;
+    transition: none;
+  }
+
+  @starting-style {
+    .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel),
+    .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside {
+      translate: none;
+    }
   }
 }

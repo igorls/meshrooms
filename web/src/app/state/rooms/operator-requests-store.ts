@@ -111,6 +111,7 @@ export class OperatorRequestsStore {
   private readonly plane = inject(DATA_PLANE);
   private readonly bridge = inject(DataBridge);
   private readonly rooms = inject(RoomsStore);
+  private readonly badgeTaken = signal(false);
   private readonly clock = inject(Clock);
   private readonly pwa = inject(PwaService);
   private readonly auditPref = inject(OperatorAuditPref);
@@ -257,10 +258,16 @@ export class OperatorRequestsStore {
       onCleanup(release);
     });
 
-    // Update PWA app badge reactively whenever pending operator request count changes.
+    // The installed app's badge counts these requests until what tells the person outside the page is loaded
+    // (state/notify/notify-watch.ts), which then counts everything that waits on them and takes the badge over.
     effect(() => {
-      this.pwa.setAppBadge(this.pendingCount());
+      if (!this.badgeTaken()) this.pwa.setAppBadge(this.pendingCount());
     });
+  }
+
+  /** Whoever counts everything that waits on the person sets the app's badge from now on. */
+  takeBadge(): void {
+    this.badgeTaken.set(true);
   }
 
   /** Looks up the latest view for a request (whether still pending or already settled). */

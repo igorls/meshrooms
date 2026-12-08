@@ -238,7 +238,7 @@
   color: var(--color-agent);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-phone-pairing__body {
     padding-block: var(--space-6) var(--space-5);
     padding-inline: var(--space-6);

@@ -3,55 +3,76 @@
 @if (isHost() && requests().length > 0) {
   <section class="mr-room-requests" [attr.aria-label]="text().requests.sectionLabel">
     <h2 class="mr-room-requests__heading">
-      {{ text().requests.heading }}
-      <span class="mr-muted mr-tabular">{{ requests().length }}</span>
+      <!-- The signal rings again each time someone new knocks: the count is its key. -->
+      @for (n of [requests().length]; track n) {
+        <span class="mr-room-requests__signal" aria-hidden="true"></span>
+      }
+      <span>{{ text().requests.heading }}</span>
+      <span class="mr-room-requests__count mr-tabular">{{ requests().length }}</span>
     </h2>
-    @for (req of requests(); track req.id) {
-      <div class="mr-room-requests__row">
-        <div class="mr-room-requests__info">
-          <strong class="mr-room-requests__name"><bdi>{{ displayName(req) }}</bdi></strong>
-          <span class="mr-room-requests__detail mr-muted">
-            {{ kindLabel(req) }} · {{ req.device.label }} ·
-            <code mrCode kind="fingerprint" [mrTooltip]="keyTitle(req)">
-              {{ keyLabel(req) }}
-            </code>
-          </span>
-        </div>
-        <div class="mr-room-requests__actions">
-          <button
-            mrButton
-            variant="secondary"
-            size="compact"
-            type="button"
-            [disabled]="busy()"
-            (click)="decide.emit({ requestId: req.id, admit: false })"
-          >
-            {{ text().requests.decline }}
-          </button>
-          <button
-            mrButton
-            variant="danger"
-            size="compact"
-            type="button"
-            [disabled]="busy()"
-            (click)="decide.emit({ requestId: req.id, admit: false, block: true })"
-          >
-            {{ text().requests.declineAndBlock }}
-          </button>
-          @if (req.kind !== 'companion' || req.linkedMemberId) {
+    <ul class="mr-room-requests__list">
+      @for (req of requests(); track req.id) {
+        <li class="mr-room-requests__row">
+          <mr-avatar class="mr-room-requests__avatar" [member]="asMember(req)" size="sm" />
+          <div class="mr-room-requests__info">
+            <strong class="mr-room-requests__name"><bdi>{{ displayName(req) }}</bdi></strong>
+            <span class="mr-room-requests__detail">
+              {{ kindLabel(req) }} · {{ req.device.label }} ·
+              <code mrCode kind="fingerprint" [mrTooltip]="keyTitle(req)">
+                {{ keyLabel(req) }}
+              </code>
+            </span>
+            @if (req.kind === 'person') {
+              <span class="mr-room-requests__detail mr-muted">
+                {{ fromOwnLink(req) ? text().requests.fromYourLink : text().requests.notFromYourLink }}
+              </span>
+            }
+            @if (newMember(req)) {
+              <label class="mr-room-requests__share">
+                <input type="checkbox" [checked]="shareTicked(req)" (change)="tick(req.id, $any($event.target).checked)" />
+                <span>{{ text().requests.shareWorkspace }}</span>
+              </label>
+            }
+          </div>
+          <div class="mr-room-requests__actions">
             <button
               mrButton
-              variant="primary"
+              variant="quiet"
+              size="compact"
+              type="button"
+              class="mr-room-requests__block"
+              [disabled]="busy()"
+              (click)="decide.emit({ requestId: req.id, admit: false, block: true })"
+            >
+              {{ text().requests.declineAndBlock }}
+            </button>
+            <button
+              mrButton
+              variant="secondary"
               size="compact"
               type="button"
               [disabled]="busy()"
-              (click)="decide.emit({ requestId: req.id, admit: true })"
+              (click)="decide.emit({ requestId: req.id, admit: false })"
             >
-              {{ text().requests.admit }}
+              {{ text().requests.decline }}
             </button>
-          }
-        </div>
-      </div>
-    }
+            @if (req.kind !== 'companion' || req.linkedMemberId) {
+              <button
+                mrButton
+                variant="primary"
+                size="compact"
+                type="button"
+                class="mr-room-requests__admit"
+                [disabled]="busy()"
+                (click)="admit(req)"
+              >
+                <svg mrIcon name="check" [size]="16"></svg>
+                <span>{{ text().requests.admit }}</span>
+              </button>
+            }
+          </div>
+        </li>
+      }
+    </ul>
   </section>
 }

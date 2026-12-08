@@ -1,11 +1,19 @@
 <nav class="mr-mobile-rooms-bar__nav" [attr.aria-label]="text().nav.rooms">
-  <a routerLink="/rooms" class="mr-mobile-rooms-bar__link mr-focus-ring">
-    <span>{{ text().shell.yourRooms }}</span>
-    <mr-room-badges [count]="count()" [inline]="true" />
+  <a
+    routerLink="/rooms"
+    class="mr-mobile-rooms-bar__link mr-focus-ring"
+    [class.is-current]="page() === '/rooms'"
+    [attr.aria-current]="page() === '/rooms' ? 'page' : null"
+  >
+    <span class="mr-mobile-rooms-bar__icon">
+      <svg mrIcon name="rooms" [size]="22" />
+      <mr-room-badges class="mr-mobile-rooms-bar__count" [count]="summary()" [inline]="true" />
+    </span>
+    <span class="mr-mobile-rooms-bar__label">{{ text().shell.yourRooms }}</span>
   </a>
-  <a [routerLink]="isLocal() ? '/agent-apps' : '/devices'" class="mr-mobile-rooms-bar__link mr-focus-ring">
-    <span>{{ isLocal() ? text().nav.agentApps : text().nav.devices }}</span>
-  </a>
+
+  <mr-inbox class="mr-mobile-rooms-bar__inbox" surface="tab" />
+
   <button
     type="button"
     class="mr-mobile-rooms-bar__link mr-mobile-rooms-bar__requests mr-focus-ring"
@@ -13,28 +21,36 @@
     data-mobile-operator-requests
     (click)="requestOperatorInbox()"
   >
-    <svg mrIcon name="lock" [size]="15" />
-    <span>{{ text().shell.requests }}</span>
-    @if (pendingRequests() > 0) {
-      <span
-        class="mr-mobile-rooms-bar__badge mr-tabular"
-        [class.is-high-risk]="highRiskRequests()"
-      >
-        {{ pendingRequests() }}
-      </span>
-    }
+    <span class="mr-mobile-rooms-bar__icon">
+      <svg mrIcon name="lock" [size]="22" />
+      @if (pending() > 0) {
+        <span class="mr-mobile-rooms-bar__badge mr-tabular" [class.is-high-risk]="highRisk()">
+          {{ pending() }}
+        </span>
+      }
+    </span>
+    <span class="mr-mobile-rooms-bar__label">{{ text().shell.requests }}</span>
   </button>
-  <mr-inbox class="mr-mobile-rooms-bar__inbox" surface="rail" />
-  <button
-    type="button"
-    class="mr-mobile-rooms-bar__link mr-mobile-rooms-bar__create mr-focus-ring"
-    aria-haspopup="dialog"
-    data-create-room
-    [attr.aria-label]="text().shell.createRoom"
-    [mrTooltip]="text().shell.createRoom"
-    mrTooltipAria="none"
-    (click)="requestCreate()"
+
+  @if (isLocal()) {
+    <a
+      routerLink="/agent-apps"
+      class="mr-mobile-rooms-bar__link mr-focus-ring"
+      [class.is-current]="page() === '/agent-apps'"
+      [attr.aria-current]="page() === '/agent-apps' ? 'page' : null"
+    >
+      <span class="mr-mobile-rooms-bar__icon"><svg mrIcon name="terminal" [size]="22" /></span>
+      <span class="mr-mobile-rooms-bar__label">{{ text().nav.agentApps }}</span>
+    </a>
+  }
+
+  <a
+    routerLink="/devices"
+    class="mr-mobile-rooms-bar__link mr-focus-ring"
+    [class.is-current]="page() === '/devices'"
+    [attr.aria-current]="page() === '/devices' ? 'page' : null"
   >
-    <svg mrIcon name="plus" [size]="18"></svg>
-  </button>
+    <span class="mr-mobile-rooms-bar__icon"><svg mrIcon name="devices" [size]="22" /></span>
+    <span class="mr-mobile-rooms-bar__label">{{ text().nav.devices }}</span>
+  </a>
 </nav>

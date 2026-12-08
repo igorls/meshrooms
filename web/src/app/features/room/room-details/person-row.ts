@@ -9,16 +9,18 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import type { BrowserMember } from '@domain/browser/protocol';
+import { deviceFingerprint, type BrowserMember } from '@domain/browser/protocol';
+import type { ConfirmDevices, WaitingDevice } from './waiting-devices';
 import { Avatar } from '../../../ui/avatar/avatar';
 import { InlineConfirm } from '../../../ui/inline-confirm/inline-confirm';
 import { MemberMenu } from '../../../ui/member-menu/member-menu';
 import type { MemberMenuAction, MemberMenuTarget } from '../../../ui/member-menu/member-menu.model';
 import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
+import { WorkspaceShareConfirm } from '../workspace/workspace-share-confirm';
 
 @Component({
   selector: 'mr-person-row',
-  imports: [Avatar, InlineConfirm, MemberMenu],
+  imports: [Avatar, InlineConfirm, MemberMenu, WorkspaceShareConfirm],
   templateUrl: './person-row.html',
   styleUrl: './person-row.css',
 })
@@ -33,14 +35,26 @@ export class PersonRow {
   readonly isHostViewer = input<boolean>(false);
   readonly deviceCount = input<number>(0);
   readonly agentCount = input<number>(0);
+  /** One of this person's devices is listed but not yet confirmed by the host's roster. */
+  readonly deviceAwaitingHost = input<boolean>(false);
+  /** Those devices, with the key each is listed under. */
+  readonly awaitingDevices = input<readonly WaitingDevice[]>([]);
   readonly busy = input<boolean>(false);
   readonly avatarUrl = input<string | null | undefined>(undefined);
+  /** The room's documents and canvas are not shared with this person yet (history for newcomers off). */
+  readonly withoutWorkspace = input<boolean>(false);
 
   readonly transferHost = output<BrowserMember>();
   readonly removePicture = output<BrowserMember>();
   readonly removeMember = output<BrowserMember>();
+  /** The host confirms this person's devices its roster does not list yet. */
+  readonly confirmDevice = output<ConfirmDevices>();
+  /** The host shares the room's documents and canvas with this person (confirmed: it cannot be taken back). */
+  readonly shareWorkspace = output<BrowserMember>();
 
-  protected readonly confirming = signal<'transfer' | 'remove' | null>(null);
+  protected readonly confirming = signal<'transfer' | 'remove' | 'device' | 'share' | null>(null);
+  /** The devices, with their keys, as shown when the host chose to confirm them: exactly these are confirmed. */
+  protected readonly confirmingDevices = signal<readonly WaitingDevice[]>([]);
   private readonly memberMenu = viewChild(MemberMenu);
 
   protected readonly isSelf = computed(() => this.member().id === this.selfId());
@@ -86,6 +100,12 @@ export class PersonRow {
     if (this.canTransfer()) {
       actions.push({ id: 'transfer', label: rm.makeHost });
     }
+    if (this.isHostViewer() && this.awaitingDevices().length) {
+      actions.push({ id: 'confirm-device', label: rm.confirmDevice });
+    }
+    if (this.isHostViewer() && this.withoutWorkspace() && !this.isSelf()) {
+      actions.push({ id: 'share-workspace', label: rm.shareWorkspace });
+    }
     if (this.canRemovePicture()) {
       actions.push({ id: 'clear-avatar', label: rm.removePicture });
     }
@@ -120,7 +140,33 @@ export class PersonRow {
     } else if (actionId === 'clear-avatar') {
       this.removePicture.emit(this.member());
       this.restoreMenuFocus();
+    } else if (actionId === 'confirm-device') {
+      this.confirmingDevices.set(this.awaitingDevices());
+      this.confirming.set('device');
+    } else if (actionId === 'share-workspace') {
+      this.confirming.set('share');
     }
+  }
+
+  protected onConfirmShare(): void {
+    this.confirming.set(null);
+    this.shareWorkspace.emit(this.member());
+    this.restoreMenuFocus();
+  }
+
+  protected readonly confirmDeviceMessage = computed(() =>
+    this.paneCopy.format(this.t().roomDetails.members.confirmDeviceMessage, {
+      name: this.member().name,
+      fingerprints: this.confirmingDevices().map(d => deviceFingerprint(d.id)).join(', '),
+    })
+  );
+
+  protected onConfirmDevices(): void {
+    const devices = this.confirmingDevices();
+    this.confirming.set(null);
+    this.confirmingDevices.set([]);
+    this.confirmDevice.emit({ member: this.member(), devices });
+    this.restoreMenuFocus();
   }
 
   protected onConfirmTransfer(): void {

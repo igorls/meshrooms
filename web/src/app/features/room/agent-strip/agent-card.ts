@@ -1,4 +1,5 @@
 import { Component, inject, input, output } from '@angular/core';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
 import { Avatar } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
 import { StatusDot } from '../../../ui/status-dot/status-dot';
@@ -8,7 +9,7 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-agent-card',
-  imports: [Avatar, Button, StatusDot, Tooltip],
+  imports: [AgentMark, Avatar, Button, StatusDot, Tooltip],
   templateUrl: './agent-card.html',
   styleUrl: './agent-card.css',
   host: {

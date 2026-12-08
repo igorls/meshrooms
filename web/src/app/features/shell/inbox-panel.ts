@@ -24,7 +24,7 @@ import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Icon } from '../../ui/icon/icon';
 import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
 import { Tooltip } from '../../ui/tooltip/tooltip';
-import type { InboxItem, InboxRoom, InboxSection } from './inbox.model';
+import { plainExcerpt, type InboxItem, type InboxRoom, type InboxSection } from './inbox.model';
 
 /** The badge stops counting here: past it the exact number tells nobody anything. */
 const BADGE_MAX = 99;
@@ -309,7 +309,7 @@ export class InboxPanel {
       kind: m.how === 'needs-human' ? 'needs-input' : m.how,
       icon: m.how === 'needs-human' ? 'alert' : m.how === 'mention' ? 'at' : 'reply',
       title: this.copy.format(template, { name }),
-      detail: excerpt,
+      detail: plainExcerpt(excerpt),
       time: m.at === undefined ? null : clock.format(m.at),
       run: () => {
         store?.markSeen([messageMark(m.id)]);
@@ -359,7 +359,7 @@ export class InboxPanel {
       kind: d.how === 'needs-human' ? 'needs-input' : d.how,
       icon: d.how === 'needs-human' ? 'alert' : d.how === 'mention' ? 'at' : 'reply',
       title: this.copy.format(template, { name }),
-      detail: d.excerpt ?? null,
+      detail: plainExcerpt(d.excerpt),
       time,
       run: null,
       marks: [messageMark(d.id)],

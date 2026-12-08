@@ -18,6 +18,8 @@ export const fakeStorage = {
   failOnRequestOnly: false,
   /** When true, a read-write transaction that puts a Blob aborts with UnknownError, as WebKit does in an ephemeral session. */
   refuseBlobs: false,
+  /** Keys whose reads fail (the request errors with an UnknownError), as a damaged record can in a browser. */
+  failReads: new Set<string>(),
   db: undefined as FakeDatabase | undefined,
 };
 
@@ -54,7 +56,12 @@ class FakeTransaction {
       get: (key: string) => {
         const request = new FakeRequest<unknown>();
         this.pending++;
-        void this.started.then(() => setTimeout(() => { request.result = fakeStorage.records.get(key); try { request.onsuccess?.(); } finally { this.pending--; } }, 0));
+        void this.started.then(() => setTimeout(() => {
+          try {
+            if (fakeStorage.failReads.has(key)) { request.error = new DOMException('The record could not be read', 'UnknownError'); request.onerror?.(); }
+            else { request.result = fakeStorage.records.get(key); request.onsuccess?.(); }
+          } finally { this.pending--; }
+        }, 0));
         return request;
       },
     };

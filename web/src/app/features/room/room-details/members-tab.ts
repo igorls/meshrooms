@@ -1,5 +1,8 @@
+import { NgTemplateOutlet } from '@angular/common';
+import type { ConfirmDevices, WaitingDevice } from './waiting-devices';
 import { Component, ElementRef, computed, inject, input, output, signal, viewChild, viewChildren } from '@angular/core';
 import { deriveActivity, type AgentActivity } from '@domain/browser/activity';
+import { companyGroups, companyOf, type CompanyGroup } from '@domain/browser/company';
 import { cleanDisplayName, type BrowserMember } from '@domain/browser/protocol';
 import { activeRoleLease } from '@domain/browser/roles';
 import { sortRoomMembers } from '@domain/browser/work-stream';
@@ -11,15 +14,16 @@ import { PresenceStore } from '../../../state/room/presence-store';
 import { ROOM_ID } from '../../../state/room/room-context';
 import { RoomStore } from '../../../state/room/room-store';
 import { RoomCommands } from '../../../state/rooms/room-commands';
+import { CompanyBadge } from '../../../ui/company-badge/company-badge';
 import { Skeleton } from '../../../ui/skeleton/skeleton';
 import { PaneCopy } from '../side-pane/shared/shared';
 import { AgentRow, type ManagedAgentRoomInfo, type ReplyAuthorLink } from './agent-row';
-import { compressAvatarFile } from './avatar-upload';
+import { LoadFailure } from '../../../boot/load-failure';
 import { PersonRow } from './person-row';
 
 @Component({
   selector: 'section[mrMembersTab]',
-  imports: [AgentRow, PersonRow, Skeleton],
+  imports: [AgentRow, CompanyBadge, NgTemplateOutlet, PersonRow, Skeleton],
   templateUrl: './members-tab.html',
   styleUrl: './members-tab.css',
   host: {
@@ -35,6 +39,7 @@ export class MembersTab {
   private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly bridgeAgentsStore = inject(LocalAgentsStore, { optional: true });
   private readonly commands = inject(RoomCommands, { optional: true });
+  private readonly loadFailure = inject(LoadFailure);
   private readonly roomIdToken = inject(ROOM_ID, { optional: true }) ?? '';
 
   protected readonly t = this.paneCopy.text;
@@ -49,6 +54,7 @@ export class MembersTab {
   );
 
   readonly connectAgent = output();
+  readonly replaceAgent = output<BrowserMember>();
   readonly openTask = output<string>();
   readonly showMessage = output<string>();
   readonly openSessions = output<string>();
@@ -84,6 +90,38 @@ export class MembersTab {
   protected readonly reservedNames = computed(() =>
     (this.roomStore?.agentInvites() ?? []).map(i => i.name)
   );
+
+  protected readonly replacementsWaiting = computed<ReadonlySet<string>>(
+    () => new Set((this.roomStore?.replacementsWaiting() ?? []).map(r => r.replaceMemberId))
+  );
+
+  /** Members with a device the service lists that the host's roster has not confirmed yet. */
+  protected readonly awaitingHost = computed<ReadonlySet<string>>(() => new Set(this.awaitingDevices().keys()));
+
+  /** Those devices, by member, with the key each was listed under (what the host confirms, see onConfirmDevice). */
+  protected readonly awaitingDevices = computed<ReadonlyMap<string, readonly WaitingDevice[]>>(() => {
+    const waiting = new Set(this.roomStore?.trust().unconfirmed ?? []);
+    const out = new Map<string, WaitingDevice[]>();
+    if (!waiting.size) return out;
+    for (const device of this.devices()) {
+      if (!waiting.has(device.id) || !device.memberId) continue;
+      out.set(device.memberId, [...(out.get(device.memberId) ?? []), { id: device.id, publicKey: device.publicKey }]);
+    }
+    return out;
+  });
+
+  /** Members the room's documents and canvas are not shared with yet, by this device's verified roster (history off). */
+  protected readonly withoutWorkspace = computed<ReadonlySet<string>>(
+    () => new Set(this.roomStore?.trust().withoutWorkspace ?? [])
+  );
+
+  /**
+   * What the host may confirm for a member: only while this device holds a verified roster (`trust.host`). Without one,
+   * who hosts the room is the room service's word, and a confirmation would be refused.
+   */
+  protected awaitingDevicesFor(memberId: string): readonly WaitingDevice[] {
+    return this.roomStore?.trust().host ? this.awaitingDevices().get(memberId) ?? [] : [];
+  }
 
   protected readonly activeCuratorId = computed(
     () => activeRoleLease(this.roomStore?.roleLeases(), 'curator', this.now())?.memberId ?? null
@@ -125,6 +163,17 @@ export class MembersTab {
 
   protected readonly people = computed(() => this.roster().people);
   protected readonly agents = computed(() => this.roster().agents);
+
+  /** The members by company, when more than one company is in the room; otherwise the two plain lists show. */
+  protected readonly groups = computed(() => companyGroups(this.people(), this.agents(), this.selfId()));
+  protected readonly ownCompanyId = computed(
+    () => companyOf(this.selfMember(), new Map(this.people().map(p => [p.id, p])))?.id
+  );
+
+  protected groupLabel(group: CompanyGroup): string {
+    const rm = this.t().roomDetails.members;
+    return group.company ? this.paneCopy.format(rm.companySectionLabel, { company: group.company.name }) : rm.noCompanySectionLabel;
+  }
 
   protected readonly managedByMemberId = computed<ReadonlyMap<string, ManagedAgentRoomInfo>>(() => {
     const out = new Map<string, ManagedAgentRoomInfo>();
@@ -208,6 +257,40 @@ export class MembersTab {
     });
   }
 
+  /** Withdraws a used replacement link still waiting for the host; the agent stays as it is. */
+  protected async onCancelReplacement(member: BrowserMember): Promise<void> {
+    await this.runAction(async () => {
+      await this.commands?.run(this.roomId(), 'agent-invite', { replaceMemberId: member.id, cancel: true });
+      this.emitNotice(
+        this.paneCopy.format(this.t().roomDetails.members.replacementCancelledNotice, { name: member.name })
+      );
+    });
+  }
+
+  /**
+   * The host confirms a member's devices its roster does not list yet: its own decision on the key the room service
+   * names for them, as when it admits a request (BrowserPeers.confirmDevices). Nothing is sent to the service.
+   */
+  protected async onConfirmDevice(event: ConfirmDevices): Promise<void> {
+    const { member, devices } = event;
+    if (!devices.length) return;
+    await this.runAction(async () => {
+      // The devices with the keys the host was shown when it chose to confirm, under the member, role and operator it saw
+      // them under, not whatever the room lists by now.
+      const shownAs = { memberId: member.id, role: member.role === 'agent' ? 'agent' : 'human', ...(member.operatorId ? { operatorId: member.operatorId } : {}) };
+      await this.commands?.run(this.roomId(), 'trust-confirm', { devices: devices.map(d => ({ id: d.id, publicKey: d.publicKey, member: shownAs })) });
+      this.emitNotice(this.paneCopy.format(this.t().roomDetails.members.deviceConfirmedNotice, { name: member.name }));
+    });
+  }
+
+  /** The host shares the room's documents and canvas with a member, earlier ones included (roster-workspace.ts). */
+  protected async onShareWorkspace(member: BrowserMember): Promise<void> {
+    await this.runAction(async () => {
+      await this.commands?.shareWorkspace(this.roomId(), member.id);
+      this.emitNotice(this.paneCopy.format(this.t().roomDetails.members.sharedWorkspaceNotice, { name: member.name }));
+    });
+  }
+
   protected async onRemoveMember(member: BrowserMember): Promise<void> {
     await this.runAction(async () => {
       await this.commands?.removeMember(this.roomId(), member.id);
@@ -231,7 +314,13 @@ export class MembersTab {
     if (!file || !targetId) return;
 
     await this.runAction(async () => {
-      const avatar = await compressAvatarFile(file, this.t().roomDetails.you);
+      // The picture's code loads only when one is picked; if it cannot be fetched, the page says so.
+      const helper = await import('./avatar-upload').catch((error: unknown) => {
+        this.loadFailure.fromChunk(error);
+        return null;
+      });
+      if (!helper) return;
+      const avatar = await helper.compressAvatarFile(file, this.t().roomDetails.you);
       const payload = targetId === this.selfId() ? { avatar } : { avatar, memberId: targetId };
       await this.commands?.run(this.roomId(), 'profile', payload);
       this.emitNotice(this.t().roomDetails.members.pictureUpdated);

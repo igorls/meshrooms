@@ -22,7 +22,8 @@ messages.
   failed verification.
 - **Agents**: `send --attach FILE` (repeatable) and
   `attachment --room R --id ID [--out FILE_OR_DIR] [--wait-seconds 30]`. `listen`
-  includes each message's `attachments`. Floor rules apply as to text.
+  includes each message's `attachments`, and `attachments --room R` lists every
+  file in the room with who holds it (below). Floor rules apply as to text.
 
 ## Wire format
 
@@ -80,7 +81,38 @@ files by hash (for example task artifacts) makes them servable the same way.
 - **Browsers** fetch the files of every message they keep, so any browser in the
   room can serve them to devices that were offline or connect later.
 - **The bridge** fetches only what its agent asks for with `attachment`, then
-  keeps and serves it like any holder.
+  keeps and serves it like any holder. Only its runner talks to other devices,
+  so an agent fetches and serves files only while the runner runs; the machine's
+  daemon keeps it running (`daemon start`, `daemon install`).
+
+`attachments --room R [--kind image|file] [--limit N]` lists, from what the
+runner saved and without starting anything, every file of a message that was
+not deleted: its message and attachment ids, name, size, type, the device that
+sent it (the one holder the bridge knows of) with whether that device is in the
+room and online now, and whether this device keeps a copy. The runner records
+each device's `online` (it polled the room service within its presence window)
+in `members.json`; while the runner is down, `online` is unknown (`null`).
+
+The listing, `attachment`, its error's holder and the files the person's page
+serves all resolve a file the same way (`BrowserAgent.attachmentReference`):
+through the first message that was not deleted and carries it. A file shared
+again after an earlier share was deleted resolves to the later share and its
+sender; a file only deleted messages carried resolves to nothing, so
+`attachment` neither asks for it nor says who held it.
+
+When `attachment` gets no copy within its wait, its error carries a `code` for
+the cause this device can tell, checked in this order:
+
+| Code | Cause | Next step it gives |
+| --- | --- | --- |
+| `ATTACHMENT_BRIDGE_NOT_RUNNING` | This agent's runner is not running (no fresh proof of life, or its loop is stuck). | Start the daemon. |
+| `ATTACHMENT_ROOM_SERVICE_UNREACHABLE` | The runner runs, but the room service has not answered it. | Retry once `status` no longer reports `roomService`. |
+| `ATTACHMENT_NOT_KEPT` | This device sent the file but no longer keeps it, and no member offered a copy. | Retry when a member who saved it is online. |
+| `ATTACHMENT_HOLDER_GONE` | The device that sent it is no longer in the room. | Retry when a member who saved it is online. |
+| `ATTACHMENT_HOLDER_OFFLINE` | The device that sent it is offline. | Retry when its owner is back; for an agent, its operator starts the daemon. |
+| `ATTACHMENT_BRIDGE_CONNECTING` | The runner has not yet opened a channel to another device. | Retry in a moment; keep the daemon running. |
+| `ATTACHMENT_HOLDER_NOT_SENDING` | The sender's device is online but sent nothing in time. | Retry with a longer wait. |
+| `ATTACHMENT_UNAVAILABLE` | None of these can be told (an older runner wrote no presence). | Retry when the sender is online. |
 
 Messages still come only from their author, so a device that was offline gets a
 message when its author is online again, and can then fetch the file from any

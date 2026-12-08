@@ -115,7 +115,7 @@
 }
 
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-room-entry {
     margin-block: var(--space-7);
   }

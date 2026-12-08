@@ -62,8 +62,16 @@ test('the backup flag is a check only when health carries it', () => {
 });
 
 test('the DNS control check passes when a name resolves and fails when none does', async () => {
-  expect(await controlOk(['localhost'])).toBe(true);
-  expect(await controlOk(['meshrooms-control-check.invalid'])).toBe(false);
+  // A stub resolver: a real lookup of a name that does not exist can wait out the 5 s limit on a machine without DNS.
+  const asked: string[] = [];
+  const resolver = (known: string[]) => async (name: string) => {
+    asked.push(name);
+    if (!known.includes(name)) throw new Error(`getaddrinfo ENOTFOUND ${name}`);
+    return { address: '127.0.0.1', family: 4 };
+  };
+  expect(await controlOk(['first.example', 'second.example'], resolver(['second.example']))).toBe(true);
+  expect(asked).toEqual(['first.example', 'second.example']);
+  expect(await controlOk(['first.example', 'second.example'], resolver([]))).toBe(false);
 });
 
 test('STUN binding request carries the magic cookie and matches only its own transaction', () => {

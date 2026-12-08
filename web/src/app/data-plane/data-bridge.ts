@@ -6,6 +6,12 @@ import type { DataEvent, TimelineOp, TimelineWindow } from './protocol.model';
 export interface DataEventSink {
   applyEvents(events: readonly DataEvent[], context: { readonly hidden: boolean }): void;
   onResetNeeded?(roomId: string): void;
+  /**
+   * Every event as it arrives, also the ones the stores only get once the tab is visible again: for what watches
+   * without drawing anything, such as what tells the person outside the page (state/notify), whose whole point is the
+   * hidden tab. A sink that only watches leaves `applyEvents` empty.
+   */
+  peek?(events: readonly DataEvent[]): void;
 }
 
 const MAX_HELD_TIMELINE_OPS = 500;
@@ -108,6 +114,9 @@ export class DataBridge {
     const batch = this.queue;
     this.queue = [];
     const hidden = !this.visibility.visible();
+    if (batch.length > 0) {
+      for (const sink of [...this.sinks]) sink.peek?.(batch);
+    }
 
     if (hidden) {
       const immediate: DataEvent[] = [];
@@ -138,6 +147,8 @@ export class DataBridge {
   private isImmediateWhileHidden(event: DataEvent): boolean {
     switch (event.t) {
       case 'counts':
+      // What each room needs of the person: the bell, the app's badge and the notifications go by it while hidden too.
+      case 'digests':
       case 'recent':
       case 'network':
       case 'room.closed':

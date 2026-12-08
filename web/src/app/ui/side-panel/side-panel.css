@@ -61,3 +61,33 @@
     border-inline-start: 1px solid var(--color-border);
   }
 }
+
+/* On a phone a room's panel is one of its views, named and left by the row of views under the room header: the panel's
+   own name stays for assistive technology only, and its close button is not drawn. What a panel adds to its header
+   (its actions) keeps its row. */
+:host-context(.mr-room-workspace.is-phone) .mr-side-panel__header {
+  padding-block: 0;
+  border-block-end: 0;
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-side-panel__header:has(.mr-side-panel__actions > :not(.mr-btn--close)) {
+  padding-block: var(--space-3) 0;
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-side-panel__heading {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-side-panel__actions > .mr-btn--close {
+  display: none;
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-side-panel__body {
+  padding-inline: max(var(--space-6), env(safe-area-inset-left, 0px))
+    max(var(--space-6), env(safe-area-inset-right, 0px));
+}

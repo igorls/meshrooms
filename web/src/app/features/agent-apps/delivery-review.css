@@ -47,7 +47,7 @@
   gap: var(--space-3);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-delivery-review__group {
     padding-inline: var(--space-6);
   }

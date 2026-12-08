@@ -26,7 +26,7 @@ use login::LoginState;
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,6 +69,13 @@ struct Shell {
     login: CheckMenuItem<Wry>,
     /// "Check for updates" or "Restart to update" (update.rs).
     update: MenuItem<Wry>,
+    /// "Pause notifications", which says so while they are paused.
+    pause: Submenu<Wry>,
+    /// How much waits for the person (approvals, mentions, people at a door), as the tray shows it; and what it last drew.
+    attention: AtomicU64,
+    attention_shown: Mutex<Option<u64>>,
+    /// The person was told that the background service is down, and not yet that it is back.
+    service_told: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,12 +117,90 @@ fn report(app: &AppHandle, running: Option<bool>, line: &str) {
         let _ = shell.stop.set_enabled(running);
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some(format!("Meshrooms: {}", text::clean(line, 100))));
+        let _ = tray.set_tooltip(Some(tooltip(line, shell.attention.load(Ordering::Relaxed))));
     }
     let mut home = lock(&shell.home);
     home.running = running;
     home.detail = text::clean(line, 120);
     home.problem = notice.clone().or_else(|| running.is_none().then(|| text::clean(line, 300))).filter(|text| !text.is_empty());
+}
+
+/// The tray's tooltip: the status line and, while something waits for the person, how much.
+fn tooltip(line: &str, attention: u64) -> String {
+    let line = text::clean(line, 100);
+    if attention == 0 { format!("Meshrooms: {line}") } else { format!("Meshrooms: {attention} waiting for you · {line}") }
+}
+
+/// The tray's mark, with a dot in its corner while something waits for the person. macOS keeps its template mark (the
+/// menu bar recolors it, a dot included) and shows the count beside it instead.
+fn tray_image(attention: bool) -> tauri::Result<Image<'static>> {
+    let base = if cfg!(target_os = "macos") {
+        Image::from_bytes(include_bytes!("../icons/tray.png"))?
+    } else {
+        Image::from_bytes(include_bytes!("../icons/tray-color.png"))?
+    };
+    if !attention || cfg!(target_os = "macos") {
+        return Ok(base);
+    }
+    let (width, height) = (base.width(), base.height());
+    Ok(Image::new_owned(dotted(base.rgba(), width, height), width, height))
+}
+
+/// `rgba` with a filled dot in its top right corner, and a clear ring around the dot so it stands off the mark.
+fn dotted(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    let size = width.min(height) as f32;
+    let (radius, cx, cy) = (size * 0.24, width as f32 - size * 0.26, size * 0.26);
+    for y in 0..height {
+        for x in 0..width {
+            let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let at = ((y * width + x) * 4) as usize;
+            if at + 4 > out.len() {
+                continue;
+            }
+            if distance <= radius {
+                out[at..at + 4].copy_from_slice(&[229, 72, 77, 255]);
+            } else if distance <= radius + size * 0.07 {
+                out[at + 3] = 0;
+            }
+        }
+    }
+    out
+}
+
+/// What waits for the person, on the tray: approvals in the app, and in their rooms what is addressed to them and who
+/// is at a door. Nothing when they turned the count off (the Notifications page of Settings).
+fn show_attention(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let waiting = {
+        let home = lock(&shell.home);
+        home.approvals.unwrap_or(0) + home.rooms.as_ref().map_or(0, |rooms| rooms.iter().map(|room| room.mentions + room.waiting as u64).sum::<u64>())
+    };
+    let shown = if notify::prefs(app).badge { waiting } else { 0 };
+    shell.attention.store(shown, Ordering::Relaxed);
+    let mut last = lock(&shell.attention_shown);
+    if *last == Some(shown) {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("tray attention: {shown}");
+    if let Some(tray) = app.tray_by_id("main") {
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title((shown > 0).then(|| shown.min(99).to_string()));
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(image) = tray_image(shown > 0) {
+            let _ = tray.set_icon(Some(image));
+        }
+    }
+    *last = Some(shown);
+}
+
+/// The person's notification settings changed (notify.rs reads them with the feed): the Pause item says whether they are
+/// paused, and the tray's count follows its switch.
+pub(crate) fn notify_prefs_changed(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let _ = shell.pause.set_text(if notify::prefs(app).paused_until > 0 { "Notifications are paused" } else { "Pause notifications" });
+    show_attention(app);
 }
 
 /// One room per row of `bindings --json`: a submenu titled with the room and its wake state, holding the details.
@@ -270,6 +355,10 @@ fn refresh_locked(app: &AppHandle) {
                 *lock(&shell.failed_start) = Some(Instant::now());
                 notify(app, &format!("The daemon did not start: {error}"));
                 status = cli(app, &["daemon", "status"]);
+                // Nobody may be looking at the tray: say it once, until the service is back.
+                if !shell.service_told.swap(true, Ordering::Relaxed) {
+                    notify::service_down(app);
+                }
             }
         }
         let mut home = lock(&shell.home);
@@ -282,10 +371,15 @@ fn refresh_locked(app: &AppHandle) {
             if let Some(waiting) = status["approvalsWaiting"].as_u64() {
                 show_approvals(app, waiting);
             }
+            // Whether remote control is on here, for the status window's Remote control button (off until turned on).
+            lock(&shell.home).remote = status["remoteControl"]["enabled"].as_bool();
             if let Some(dir) = status["log"].as_str().map(Path::new).and_then(Path::parent).filter(|dir| dir.is_absolute()) {
                 *lock(&shell.log_dir) = Some(dir.to_path_buf());
             }
             if status["running"] == Value::Bool(true) {
+                if shell.service_told.swap(false, Ordering::Relaxed) {
+                    notify::service_up(app);
+                }
                 let version = status["version"].as_str().map(|version| format!(" (bridge {})", text::clean(version, 24))).unwrap_or_default();
                 report(app, Some(true), &format!("Daemon running{version}"));
             } else if shell.held.load(Ordering::Relaxed) {
@@ -298,6 +392,7 @@ fn refresh_locked(app: &AppHandle) {
     }
     show_rooms(app, cli(app, &["bindings", "--json"]).map(|list| room_rows(&list)));
     show_personal_rooms(app, cli(app, &["person", "rooms", "--json"]).and_then(|list| home::rooms(&list)));
+    show_attention(app);
     show_login(app);
 }
 
@@ -551,11 +646,20 @@ fn menu_action(app: &AppHandle, id: &str) {
         "remote" => remote::show(app),
         "refresh" => act(app, "Checking the background connection…", |_| Ok(())),
         "update" => update::act(app),
+        "pause:hour" => pause_notifications(app, "hour"),
+        "pause:tomorrow" => pause_notifications(app, "tomorrow"),
+        "pause:off" => pause_notifications(app, "off"),
         "quit" => app.exit(0),
         _ => if let Some(room) = id.strip_prefix("room:") {
             if let Err(error) = open_owned_room(app, room) { notify(app, &error); }
         },
     }
+}
+
+/// The tray's Pause notifications: for an hour, until tomorrow morning, or not any more. The daemon keeps the setting
+/// (`person notify-pause`), and the Notifications page of Settings shows the same pause.
+fn pause_notifications(app: &AppHandle, choice: &'static str) {
+    act(app, "Changing the notifications…", move |app| cli(app, &["person", "notify-pause", "--for", choice]).map(drop));
 }
 
 fn main() {
@@ -688,11 +792,13 @@ fn main() {
         .manage(Mutex::new(review::Reviewing::default()))
         .manage(Mutex::new(approvals::Approving::default()))
         .manage(Mutex::new(notify::Posted::default()))
+        // The person's notification settings as the feed last gave them (notify.rs).
+        .manage(Mutex::new(notify::Prefs::default()))
         .invoke_handler(tauri::generate_handler![
             home::home_view, home::home_action, home::home_window,
             pair::pair_view, pair::pair_check, pair::pair_verify, pair::pair_confirm, pair::pair_reject, pair::pair_cancel, pair::pair_unpair, pair::pair_close, pair::pair_open,
             control::control_view, control::control_check, control::control_verify, control::control_confirm, control::control_reject, control::control_close,
-            remote::remote_view, remote::remote_allow, remote::remote_trust, remote::remote_revoke, remote::remote_close,
+            remote::remote_view, remote::remote_switch, remote::remote_allow, remote::remote_trust, remote::remote_revoke, remote::remote_close,
             join::join_view, join::join_confirm, join::join_cancel, join::join_browse,
             review::review_view, review::review_pause, review::review_resume, review::review_close,
             approvals::approvals_view, approvals::approvals_approve, approvals::approvals_reject, approvals::approvals_custom_check, approvals::approvals_custom_make, approvals::approvals_custom_edit, approvals::approvals_close,
@@ -709,6 +815,11 @@ fn main() {
             let login = CheckMenuItem::with_id(app, "login", "Start at login", false, false, None::<&str>)?;
             let approvals_item = MenuItem::with_id(app, "approvals", approvals::tray_label(0), true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "update", "Check for updates", false, None::<&str>)?;
+            let pause_menu = Submenu::with_id_and_items(app, "pause", "Pause notifications", true, &[
+                &MenuItem::with_id(app, "pause:hour", "For 1 hour", true, None::<&str>)?,
+                &MenuItem::with_id(app, "pause:tomorrow", "Until tomorrow", true, None::<&str>)?,
+                &MenuItem::with_id(app, "pause:off", "Resume now", true, None::<&str>)?,
+            ])?;
             let menu = Menu::with_items(app, &[
                 &status,
                 &personal_rooms,
@@ -722,6 +833,7 @@ fn main() {
                 &MenuItem::with_id(app, "review", "Review your agents…", true, None::<&str>)?,
                 &approvals_item,
                 &MenuItem::with_id(app, "remote", "Remote control…", true, None::<&str>)?,
+                &pause_menu,
                 &MenuItem::with_id(app, "logs", "Open logs folder", true, None::<&str>)?,
                 &MenuItem::with_id(app, "unpair", "Unpair this computer…", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
@@ -747,14 +859,14 @@ fn main() {
                 stop,
                 login,
                 update: update_item,
+                pause: pause_menu,
+                attention: AtomicU64::new(0),
+                attention_shown: Mutex::new(None),
+                service_told: AtomicBool::new(false),
             });
             // macOS uses a monochrome template icon; Linux and Windows taskbars ignore template inversion and are
             // often dark, so they use the full-color tray mark for reliable contrast on both light and dark bars.
-            let tray_icon = if cfg!(target_os = "macos") {
-                Image::from_bytes(include_bytes!("../icons/tray.png"))?
-            } else {
-                Image::from_bytes(include_bytes!("../icons/tray-color.png"))?
-            };
+            let tray_icon = tray_image(false)?;
             TrayIconBuilder::with_id("main")
                 .icon(tray_icon)
                 .icon_as_template(cfg!(target_os = "macos"))
@@ -905,6 +1017,24 @@ mod tests {
         assert_eq!(rows[2].0, "Old: closed");
         assert_eq!(rows[3].1[0], "Wakes: unreadable (bad watch.json)");
         assert!(room_rows(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn the_tray_says_how_much_waits_and_marks_its_icon_with_a_dot_in_the_corner() {
+        assert_eq!(tooltip("Daemon running", 0), "Meshrooms: Daemon running");
+        assert_eq!(tooltip("Daemon running", 3), "Meshrooms: 3 waiting for you · Daemon running");
+        // A 32 px mark, all one colour: the dot is drawn top right, with a clear ring, and nothing else changes.
+        let (width, height) = (32u32, 32u32);
+        let base: Vec<u8> = std::iter::repeat([10u8, 20, 30, 255]).take((width * height) as usize).flatten().collect();
+        let dotted = dotted(&base, width, height);
+        let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 4] { let at = ((y * width + x) * 4) as usize; image[at..at + 4].try_into().unwrap() };
+        assert_eq!(dotted.len(), base.len());
+        assert_eq!(pixel(&dotted, 23, 8), [229, 72, 77, 255], "the dot");
+        assert_eq!(pixel(&dotted, 23, 17)[3], 0, "its clear ring");
+        assert_eq!(pixel(&dotted, 4, 28), [10, 20, 30, 255], "the mark is as it was");
+        assert_eq!(pixel(&dotted, 2, 2), [10, 20, 30, 255]);
+        // The real marks decode, with and without the dot.
+        assert!(tray_image(false).is_ok() && tray_image(true).is_ok());
     }
 
     #[cfg(target_os = "linux")]

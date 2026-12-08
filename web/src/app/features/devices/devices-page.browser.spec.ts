@@ -108,6 +108,7 @@ describe('DevicesPage (browser mode)', () => {
       ],
     });
     const enrolment = signal<ActiveEnrolment | null>(null);
+    const words = signal<string | null>(null);
     const busy = signal(false);
     const error = signal<unknown>(null);
     const supported = signal(true);
@@ -121,9 +122,17 @@ describe('DevicesPage (browser mode)', () => {
       sessions: sessions.asReadonly(),
       turns: turns.asReadonly(),
       enrolment: enrolment.asReadonly(),
+      words: words.asReadonly(),
+      codeChanged: () => words.set(null),
+      showWords: async (code: string) => {
+        words.set(code.trim() ? 'cobalt harbor lantern meadow quartz' : null);
+        return words();
+      },
       busy: busy.asReadonly(),
       error: error.asReadonly(),
       supported: supported.asReadonly(),
+      viaDevice: signal(false).asReadonly(),
+      serviceOrigin: signal('https://example.test').asReadonly(),
       loadMachines: async () => machines(),
       connect: async () => undefined,
       disconnect: () => undefined,
@@ -134,9 +143,8 @@ describe('DevicesPage (browser mode)', () => {
         }
         error.set(null);
         const created: ActiveEnrolment = {
-          url: ['meshrooms', `//control?v=1&origin=${encodeURIComponent(origin)}&name=${encodeURIComponent(browserName)}`].join(':'),
-          words: 'cobalt harbor lantern meadow quartz',
-          secret: new Uint8Array(32),
+          url: ['meshrooms', `//control?v=2&origin=${encodeURIComponent(origin)}&name=${encodeURIComponent(browserName)}`].join(':'),
+            secret: new Uint8Array(32),
           expiresAt: Date.now() + 900_000,
         };
         enrolment.set(created);
@@ -194,6 +202,8 @@ describe('DevicesPage (browser mode)', () => {
       isLocal: false,
       label: 'Browser',
       health: async () => ({}),
+      events: () => () => undefined,
+      setVisibility: () => undefined,
       control: {} as DataPlane['control'],
     };
 
@@ -340,13 +350,32 @@ describe('DevicesPage (browser mode)', () => {
     expect(await dialogHarness.getTitleText()).toBe('Control a machine');
 
     const dialogEl = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    // No words before the code the Meshrooms app on the other computer shows is typed here.
+    expect(dialogEl.querySelectorAll('.mr-word-grid__word').length).toBe(0);
+    const showWords = Array.from(dialogEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Show the words'
+    ) as HTMLButtonElement;
+    expect(showWords.disabled).toBe(true);
+    const codeInput = dialogEl.querySelector('input.mr-enrol__code') as HTMLInputElement;
+    codeInput.value = 'acorn actor adapt agent';
+    codeInput.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(showWords.disabled).toBe(false);
+    showWords.click();
+    await fixture.whenStable();
+    await expect.poll(() => dialogEl.querySelectorAll('.mr-word-grid__word').length).toBe(5);
     const words = Array.from(dialogEl.querySelectorAll('.mr-word-grid__word')).map(el =>
       el.textContent?.trim()
     );
     expect(words).toEqual(['cobalt', 'harbor', 'lantern', 'meadow', 'quartz']);
+    // Editing the code takes the words down at once: they were for the code as it was.
+    codeInput.value = 'acorn actor adapt alarm';
+    codeInput.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(dialogEl.querySelectorAll('.mr-word-grid__word').length).toBe(0);
 
     const copyHarness = await rootLoader.getHarness(CopyFieldHarness);
-    expect(await copyHarness.getValue()).toContain('//control?v=1');
+    expect(await copyHarness.getValue()).toContain('//control?v=2');
 
     // Simulate machine completing enrolment
     signals.machines.update(prev => [

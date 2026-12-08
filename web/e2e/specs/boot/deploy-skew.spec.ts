@@ -7,6 +7,9 @@ import { RoomPageObject } from '../../pages/room.page';
 import { ShellPage } from '../../pages/shell.page';
 
 test.describe('M1 deploy-skew & fallback routes @F12', () => {
+  // Block the PWA service worker so page.route() intercepts missing-chunk 404s instead of sw.js's asset cache.
+  test.use({ serviceWorkers: 'block' });
+
   test('surfaces Update available reload banner when a lazy route chunk is missing after deploy', async ({ page, coordinator }) => {
     const guards = await attachGuards(page, coordinator.origin, {
       allowStatuses: [/^404 \/assets\//],
@@ -119,7 +122,7 @@ test.describe('M1 deploy-skew & fallback routes @F12', () => {
           const showFull = page.locator('mr-prompt-card').getByRole('button', { name: /Show full/i });
           if (await showFull.isVisible()) await showFull.click();
           await expect(codeEl).toContainText('#');
-          const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(
+          const linkMatch = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(
             (await codeEl.textContent()) ?? ''
           );
           expect(linkMatch).toBeTruthy();

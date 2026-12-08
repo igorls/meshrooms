@@ -25,7 +25,7 @@ test('versions order as releases do, and only a version older than the current o
     expect(bridgeOutdated(running, current)).toBe(false);
   }
   expect(isVersion('0.2.0-beta.18')).toBe(true);
-  expect(bridgeUpdateCommand('0.2.0-beta.18')).toBe('bunx @wormdb/meshrooms@0.2.0-beta.18 daemon restart');
+  expect(bridgeUpdateCommand('0.2.0-beta.18')).toBe('bun x @wormdb/meshrooms@0.2.0-beta.18 daemon restart');
 });
 
 test('listen tells an agent of a newer bridge once per version, from what its runner heard, and never of an older one', () => {
@@ -38,7 +38,7 @@ test('listen tells an agent of a newer bridge once per version, from what its ru
   current('0.2.0-beta.18');
   const told = bridgeNotice(dir, '0.2.0-beta.17', 42);
   expect(told).toEqual({ bridgeUpdate: {
-    running: '0.2.0-beta.17', current: '0.2.0-beta.18', command: 'bunx @wormdb/meshrooms@0.2.0-beta.18 daemon restart',
+    running: '0.2.0-beta.17', current: '0.2.0-beta.18', command: 'bun x @wormdb/meshrooms@0.2.0-beta.18 daemon restart',
     note: expect.stringContaining('Tell your operator once'),
   } });
   expect(JSON.parse(readFileSync(join(live, BRIDGE_TOLD_FILE), 'utf8'))).toEqual({ version: '0.2.0-beta.18', at: 42 });

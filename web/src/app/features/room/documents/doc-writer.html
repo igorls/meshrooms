@@ -29,7 +29,7 @@
       class="mr-doc-writer__modes"
       data-documents-modes
       [options]="modeOptions()"
-      [value]="view"
+      [value]="choice()"
       (valueChange)="setMode($event)"
       [ariaLabel]="w.view"
       [groupLabel]="w.view"
@@ -65,22 +65,62 @@
         }
       </div>
     }
-    @if (canWiden()) {
+    <!-- What acts on the whole document, whichever way it shows: copy its text, open it wide. -->
+    <!-- In a narrow sheet (the side panel) Wrap lines and Copy show as icons; their names stay in the tooltip. -->
+    <div class="mr-doc-writer__end">
+      @let v = t().documents.viewer;
+      @if (codeShown()) {
+        <button
+          mrButton
+          variant="quiet"
+          size="compact"
+          type="button"
+          class="mr-doc-writer__act"
+          data-documents-wrap
+          [class.is-active]="wrap()"
+          [attr.aria-pressed]="wrap()"
+          [attr.aria-label]="v.wrap"
+          [mrTooltip]="v.wrap"
+          mrTooltipAria="none"
+          (click)="wrap.set(!wrap())"
+        >
+          <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: 'wrap' }" />
+          <span class="mr-doc-writer__act-label" aria-hidden="true">{{ v.wrap }}</span>
+        </button>
+      }
+      @let copied = isCopied();
       <button
         mrButton
-        variant="icon"
+        variant="quiet"
         size="compact"
         type="button"
-        class="mr-doc-writer__widen"
-        data-documents-widen
-        [attr.aria-label]="wide() ? w.collapse : w.expand"
-        [mrTooltip]="wide() ? w.collapse : w.expand"
+        class="mr-doc-writer__act"
+        data-documents-copy
+        [attr.aria-label]="copied ? v.copied : v.copy"
+        [mrTooltip]="copied ? v.copied : v.copy"
         mrTooltipAria="none"
-        (click)="widen.emit()"
+        (click)="copyText()"
       >
-        <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: wide() ? 'collapse' : 'expand' }" />
+        <svg mrIcon [name]="copied ? 'check' : 'copy'" [size]="15"></svg>
+        <span class="mr-doc-writer__act-label" aria-hidden="true">{{ copied ? v.copied : v.copy }}</span>
       </button>
-    }
+      @if (canWiden()) {
+        <button
+          mrButton
+          variant="icon"
+          size="compact"
+          type="button"
+          class="mr-doc-writer__widen"
+          data-documents-widen
+          [attr.aria-label]="wide() ? w.collapse : w.expand"
+          [mrTooltip]="wide() ? w.collapse : w.expand"
+          mrTooltipAria="none"
+          (click)="widen.emit()"
+        >
+          <ng-container [ngTemplateOutlet]="glyph" [ngTemplateOutletContext]="{ $implicit: wide() ? 'collapse' : 'expand' }" />
+        </button>
+      }
+    </div>
   </div>
 
   <div class="mr-doc-writer__sheet">
@@ -117,7 +157,9 @@
           [format]="format()"
           [wide]="wide() && view === 'view'"
           [hasHtmlViewer]="hasHtmlViewer()"
-          [(htmlMode)]="htmlMode"
+          [embedded]="true"
+          [(display)]="display"
+          [(wrapLines)]="wrap"
         >
           <ng-content select="[mrHtmlViewer]" ngProjectAs="[mrHtmlViewer]" />
         </mr-document-viewer>

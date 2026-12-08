@@ -29,7 +29,8 @@
  *   GET    /api/local/rooms                               rooms with title, state, members and presence, unread counts
  *   POST   /api/local/rooms {title, name, invite?, roomId?}  a new room on the default room service, hosted by the person device
  *   GET    /api/local/service                             where a new room is made, whether it needs an invite code,
- *                                                         and the agent bridge that service names as current
+ *                                                         the agent bridge that service names as current, and the
+ *                                                         person device's id (a phone the page pairs proves it)
  *   GET    /api/local/rooms/:id/messages?after=&limit=    oldest first; reading moves the room's read cursor
  *   GET    /api/local/rooms/:id/view?before=&limit=       the room as the page shows it (person.ts roomView)
  *   POST   /api/local/rooms/:id/send {text, replyTo?, requestId?, attachments?: [{sha256, name}]}
@@ -48,6 +49,10 @@
  *   GET    /api/local/events?after=<cursor>&wait=<s>      long poll, see EventFeed
  *   GET    /api/local/rooms/:id/notify                    the person's notification level for the room (notifications.ts)
  *   POST   /api/local/rooms/:id/notify {level}            mentions (the default), all or off; kept in the person folder
+ *   GET    /api/local/notify                              the person's notification settings on this computer and each room's level
+ *   POST   /api/local/notify {settings?, locale?}         saves them (all the switches at once); locked kinds stay on
+ *   POST   /api/local/notify/test                         one notification through the app, to see that they arrive
+ *   POST   /api/local/notify/viewing {roomId|null}        the room this page shows in front: nothing about it is told meanwhile
  *   GET    /api/local/rooms/:id/audit                     locally held signed room records for the Layer 1 audit trail
  *   POST   /api/local/rooms/:id/audit-sign {type:'footer',v:1,roomId,eventCount,chainHash,exportedAt,exporterDeviceId}
  *                                                         signs the fixed audit JSONL footer shape with this device key
@@ -55,6 +60,18 @@
  *   GET    /api/local/notifications?after=<cursor>        (control token only) the app's notification feed, see Notifier
  *   GET    /api/local/app/review                          (control token only) the bound agents, for the app's start notice
  *   POST   /api/local/app/rooms/:id/agents/:member/pause|resume   (control token only) the app's Review window
+ *   GET    /api/local/control                             the other computers this person device controls: the service,
+ *                                                         the connection to it, each machine and whether it is online
+ *   GET    /api/local/control/events?after=<cursor>&wait=<s>  long poll: that picture again when it changes, and the
+ *                                                         replies machines sent since the cursor (control-machines.ts)
+ *   POST   /api/local/control/enrolment {name}            starts enrolling a machine: the meshrooms://control link to
+ *                                                         open on it
+ *   POST   /api/local/control/enrolment/words {code}      the five words to type on it, bound to the link and to the
+ *                                                         code its app shows
+ *   DELETE /api/local/control/enrolment                   ends it
+ *   POST   /api/local/control/send {to, packet}           a controller's request (hello, sessions, prompt, cancel), sealed
+ *                                                         to a machine on the list by the person device
+ *   DELETE /api/local/control/machines/:device            stops controlling a machine
  *   /api/local/app/remote/...                             (control token only) remote control: its policy, controllers
  *                                                         and turns (remote-control.ts remoteRoute)
  *   POST   /api/local/session {ticket}                    (browser) a session token for the ticket
@@ -69,21 +86,29 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, replaceFile } from './browser-agent';
-import { canonicalize } from '../src/browser/relay-crypto';
+import { ADMISSION_UPGRADING_MESSAGE, NotOnRoster, PERSON_STATUS_FILE, REMOVALS_UNREADABLE_REFUSAL, ROSTER_HISTORY_UNREADABLE_MESSAGE, RemovalsUnreadable, VFS_CHANGED_FILE, admissionsPaused, hostsRoster, mayWantHistory, ownRosterMember, recordAgentLink, recordLocalAdmission, recordLocalRemoval, replaceFile, wantShare, writeWantedHistory, readRunnerTrust, roomServiceRefusal } from './browser-agent';
+import { JOIN_KEY, joinProof, newJoinKey, verifyJoinProof } from '../src/browser/join-proof';
+import { canonicalize, type SignedRoster } from '../src/browser/relay-crypto';
+import { type JoinRequest, deviceId as keyDeviceId, type RoomStatus } from '../src/browser/protocol';
+import { type MemberBinding, isMemberBinding } from '../src/browser/roster-trust';
+import { DEVICE_CODE, DEVICE_CODE_NOT_FOUND, DEVICE_CODE_UNVERIFIED, TooManyCodeRequests, linkCandidates, linkedByCode, type CodeLink } from '../src/browser/device-code';
+import { answerFields } from '../src/browser/answer-fields';
+import { signCompanionAttestation } from '../src/browser/companion-attest';
+import { verifiedPhoneLink } from '../src/browser/phone-pairing';
 import { isVersion } from '../src/browser/versions';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
 import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../src/browser/artifact-frame';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
 import { sniff } from '../src/attachments';
 import {
-  VIEW_LIMIT, listedAgents, localMessages, markReadUpTo, messagePage, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
+  VIEW_LIMIT, companionCodeRequest, forgetCompanionCode, listedAgents, localMessages, markReadUpTo, messagePage, personRoomStatus, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
   personHome, personAgent, personIdentity, storeUpload, uploadAllowed, wantFile, createRoom, defaultRoomService, type LocalMessage,
 } from './person';
 import { agentRoute, type AgentServices } from './local-agents';
 import { agentReview, pauseIdentity, resumeIdentity } from './agents';
-import { NotificationWatch, notifyLevel, setNotifyLevel } from './notifications';
+import { NotificationWatch, notifyLevel, notifyPrefs, notifySettings, saveNotifyPrefs, setNotifyLevel } from './notifications';
 import { machineRemoteDeps, remoteRoute, sweepPromptFiles, type RemoteDeps, type RemoteRouteContext } from './remote-control';
+import type { RemoteMachines } from './control-machines';
 
 export const LOCAL_API_PORT = 4310;
 /** The endpoint file, in the daemon's folder. */
@@ -112,6 +137,7 @@ const LOCAL_ERROR_CODES: readonly [RegExp, string][] = [
   [/^That session is not one /, 'session-not-found'],
   [/^Agents are not available in this version/, 'agents-unavailable'],
   [/^Remote control is not available in this version/, 'remote-unavailable'],
+  [/^Remote control is off on this computer\./, 'remote-control-off'],
   [/^Unknown local endpoint\./, 'not-found'],
   [/^The person on this machine has not joined that room\./, 'room-not-found'],
   [/^Use a room id /, 'invalid-room-id'],
@@ -147,6 +173,9 @@ const LOCAL_ERROR_CODES: readonly [RegExp, string][] = [
   [/^You have \d+ agents already\./, 'agent-limit'],
   [/^Another change to the agents is being made\./, 'agents-busy'],
   [/^Too many .+ in a short time\./, 'rate-limited'],
+  [/^The room’s device list is being upgraded\./, 'admission-roster-upgrading'],
+  [/^This device can't read the room's device list it keeps,/, 'roster-history-unreadable'],
+  [/^This device can't read the removals it recorded for this room,/, 'local-removals-unreadable'],
 ];
 
 const LOCAL_STATUS_CODES: Record<number, string> = {
@@ -240,14 +269,16 @@ type EventBody =
   | { type: 'message'; roomId: string; message: LocalMessage }
   | { type: 'members'; roomId: string; state: string; members: ReturnType<typeof roomMembers> }
   | { type: 'rooms'; roomIds: string[] }
-  /** Anything else of the room the page shows changed: its board, decisions, reactions, files, status, read position or a message deleted. */
+  /** Anything else of the room the page shows changed: its board, decisions, reactions, files, read position or a message deleted. */
   | { type: 'room'; roomId: string }
+  /** Lightweight room status / agent activity update (PERSON_STATUS_FILE): client refreshes `/status`, never the full `/view`. */
+  | { type: 'status'; roomId: string; waitingChanged?: boolean }
   /** The room's shared documents changed, or were opened (VFS_CHANGED_FILE): the page asks for the changes (local-vfs.ts). */
   | { type: 'vfs'; roomId: string };
 export type LocalEvent = { seq: number; at: string } & EventBody;
 const KEPT_EVENTS = 1_000;
-/** A room's files besides its history and roster whose changes the page hears of as one `room` event. */
-const ROOM_FILES = ['tasks.json', 'decisions.json', 'reactions.json', 'topic-curation.json', PERSON_STATUS_FILE, 'transfers.json', 'read.json'];
+/** A room's files besides its history, roster and status whose changes the page hears of as one `room` event. */
+const ROOM_FILES = ['tasks.json', 'decisions.json', 'reactions.json', 'topic-curation.json', 'transfers.json', 'read.json'];
 /**
  * The events behind GET /api/local/events, a long poll. The person's rooms are written by their runners, which are
  * other processes, so the feed looks at each room's files once a second (`poll`, by size and mtime first) and turns
@@ -259,7 +290,7 @@ export class EventFeed {
   readonly epoch = randomUUID().slice(0, 8);
   private seq = 0;
   private events: LocalEvent[] = [];
-  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string; vfs: string }>();
+  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string; status: string; waitingKey: string; vfs: string }>();
   private roomList = '';
   /** Waiting long polls, each with whose they are (a hash of its session token), so one token can't take every slot. */
   private waiters = new Map<() => void, string>();
@@ -284,11 +315,18 @@ export class EventFeed {
       const known = this.rooms.get(room.roomId);
       const messages = stamp(join(agent.dir, 'messages.json'));
       const members = ['members.json', 'admission.json', 'room-closed.json', 'runner-alive.json'].map(f => stamp(join(agent.dir, f))).join('|');
-      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
-      if (known && known.messages === messages && known.members === members && known.rest === rest && known.vfs === vfs) continue;
-      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', vfs: '' };
+      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), statusStamp = stamp(join(agent.dir, PERSON_STATUS_FILE)), vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
+      if (known && known.messages === messages && known.members === members && known.rest === rest && known.status === statusStamp && known.vfs === vfs) continue;
+      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', status: '', waitingKey: '', vfs: '' };
       if (known && known.rest !== rest) this.push({ type: 'room', roomId: room.roomId });
       if (known && known.vfs !== vfs) this.push({ type: 'vfs', roomId: room.roomId });
+      if (!known || known.status !== statusStamp) {
+        const ps = personRoomStatus(agent);
+        const waitingKey = JSON.stringify((ps?.requests ?? []).filter(r => r.state === 'pending').map(r => r.id));
+        if (known) this.push({ type: 'status', roomId: room.roomId, ...(waitingKey !== entry.waitingKey ? { waitingChanged: true } : {}) });
+        entry.waitingKey = waitingKey;
+        entry.status = statusStamp;
+      }
       entry.rest = rest; entry.vfs = vfs;
       if (!known || known.messages !== messages) {
         const all = localMessages(agent);
@@ -339,7 +377,7 @@ const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosni
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
 /** The page's policy, as the old local node's: its own scripts, styles and images (plus data/blob images for isolated previews), never framed. */
 export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30;
+const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30, CONTROL_SEND_BODY = 96 * 1024;
 /** Marks the page as served by the local API, so it talks to the person device (LocalSource) instead of the room service. */
 export const LOCAL_PAGE_FLAG = '<meta name="meshrooms-source" content="local" />';
 /** The page's routes, all answered with the built index.html: the room list, devices and one room. */
@@ -347,7 +385,31 @@ const PAGE_ROUTES = /^\/(?:|rooms|devices|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-
 /** Built assets: the UI build's hashed files, by name only. Nothing else in the folder is ever served. */
 const ASSET = /^\/assets\/[\w.-]{1,200}$/;
 /** Room service actions the page may ask the person device to sign. Never create, status or signal (the runner's). */
-export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'role-opt-in', 'transfer-host', 'close'] as const;
+export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'role-opt-in', 'transfer-host', 'close', 'pair-offer', 'pair-cancel', 'share-workspace', 'trust-confirm'] as const;
+/**
+ * What of the room service's answer to a page command goes back to the page: an agent link's token (shown once), a role
+ * opt-in, and what pairing a phone needs (whether a link let the device in, the request a pairing secret answers, how many
+ * a revoke withdrew, a typed code's expiry). Nothing else, so a field the service adds later stays with the device. The
+ * device a link linked is never taken from here: the command handler adds it only when this device checked its proof.
+ */
+export function pageAnswer(action: typeof PAGE_COMMANDS[number], result: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (action === 'agent-invite' && typeof result?.token === 'string') return { token: result.token };
+  if (action === 'role-opt-in' && result?.roleOptIn) return { roleOptIn: result.roleOptIn };
+  if (action === 'link') {
+    const preview = result?.preview as Record<string, unknown> | undefined;
+    const seen = preview && typeof preview === 'object' && typeof preview.requestId === 'string' && typeof preview.deviceId === 'string'
+      ? { preview: { requestId: preview.requestId, label: typeof preview.label === 'string' ? preview.label : '', publicKey: preview.publicKey,
+          deviceId: preview.deviceId, expiresAt: preview.expiresAt } }
+      : {};
+    return { ok: true, ...(typeof result?.admitted === 'boolean' ? { admitted: result.admitted } : {}), ...seen,
+      ...(typeof result?.revoked === 'number' ? { revoked: result.revoked } : {}) };
+  }
+  if (action === 'pair-offer') {
+    const offer = result?.offer as { expiresAt?: unknown } | undefined;
+    return typeof offer?.expiresAt === 'number' ? { offer: { expiresAt: offer.expiresAt } } : { ok: true };
+  }
+  return { ok: true };
+}
 /** Avatars are 16 KB at most in the room service; a proxied one is kept in memory, at most this many. */
 const AVATAR_BYTES = 16 * 1024, AVATAR_CACHE = 256, AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -410,11 +472,13 @@ export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFe
   remote?: RemoteDeps;
   /** The daemon's control socket (control-socket.ts), for the enrolment and status routes. */
   machine?: RemoteRouteContext['machine'];
+  /** The other computers this person device controls (control-socket.ts MachineControl.machines); without it /api/local/control answers 503. */
+  machines?: RemoteMachines;
   /** How the documents routes reach a room's runner (local-vfs.ts); vfsRpcCall unless a test says otherwise. */
   vfsRpc?: VfsRpc };
 /** What the handler may ask of the server it runs in: a longer idle timeout for one request (a remote turn). */
 export type RequestTimeouts = { timeout(request: Request, seconds: number): void };
-export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, vfsRpc }: LocalApiOptions) {
+export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
   const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
@@ -472,6 +536,23 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
         if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`, 'invalid-wait');
         return json(await feed.since(url.searchParams.get('after'), wait * 1000, request.signal, control ? 'control' : createHash('sha256').update(token!).digest('hex')));
       }
+      // The person's notification settings (notifications.ts), from the page's Settings or a local program. What they
+      // can't do is silence the locked kinds: an approval waiting is told whatever the page saved.
+      if (url.pathname === '/api/local/notify' && request.method === 'GET')
+        return json({ ...notifyPrefs(home), rooms: notifySettings(home), available: !!notifications });
+      if (url.pathname === '/api/local/notify' && request.method === 'POST') {
+        const input = await body(request);
+        return json({ ...saveNotifyPrefs(home, { ...(input.settings !== undefined ? { settings: input.settings } : {}), ...(input.locale !== undefined ? { locale: input.locale } : {}) }), rooms: notifySettings(home) });
+      }
+      if (url.pathname === '/api/local/notify/test' && request.method === 'POST') {
+        if (!notifications) fail(503, 'Notifications are not available in this version of Meshrooms.', 'notifications-unavailable');
+        notifications!.test();
+        return json({ sent: true });
+      }
+      if (url.pathname === '/api/local/notify/viewing' && request.method === 'POST') {
+        notifications?.viewing(control ? 'control' : createHash('sha256').update(token!).digest('hex'), (await body(request)).roomId);
+        return json({ ok: true });
+      }
       // The app's own: its notification feed, the bound agents for its start notice, and its Review window's Pause and
       // Resume. A local program's control token only, never the page's session token (local-agents.ts says why).
       if (url.pathname === '/api/local/notifications' || url.pathname === '/api/local/app/review' || url.pathname.startsWith('/api/local/app/rooms/')) {
@@ -480,7 +561,8 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
           if (!notifications) fail(503, 'Notifications are not available in this version of Meshrooms.', 'notifications-unavailable');
           const wait = Number(url.searchParams.get('wait') ?? 0);
           if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`, 'invalid-wait');
-          return json(await notifications!.notifier.wait(url.searchParams.get('after'), wait * 1000, request.signal));
+          // With the entries, what the app goes by for the notices it writes itself (the person's language, a pause).
+          return json({ ...await notifications!.notifier.wait(url.searchParams.get('after'), wait * 1000, request.signal), prefs: notifications!.appPrefs() });
         }
         if (url.pathname === '/api/local/app/review' && request.method === 'GET') return json(agentReview(home, Date.now(), startedAt));
         const app = /^\/api\/local\/app\/rooms\/([a-f0-9-]{36})\/agents\/([a-f0-9-]{36})\/(pause|resume)$/.exec(url.pathname);
@@ -491,6 +573,27 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
           const input = request.headers.get('content-type') ? await body(request) : {};
           return json(await resumeIdentity(app[1], app[2], agents!.deps, home, input.confirmHold));
         }
+        return fail(404, 'Unknown local endpoint.', 'not-found');
+      }
+      // The person's other computers (control-machines.ts): the page's Devices view is their controller, as a browser is
+      // on the hosted site, with the person device holding the keys and the socket. Who may control *this* computer stays
+      // the app's alone, just below.
+      if (url.pathname === '/api/local/control' || url.pathname.startsWith('/api/local/control/')) {
+        if (!machines) return fail(503, 'Remote control is not available in this version of Meshrooms.', 'control-unavailable');
+        const rest = url.pathname.slice('/api/local/control'.length), method = request.method;
+        if (rest === '' && method === 'GET') return json(machines.view());
+        if (rest === '/events' && method === 'GET') {
+          const wait = Number(url.searchParams.get('wait') ?? 25);
+          if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) fail(400, `Use wait between 0 and ${MAX_WAIT_SECONDS} seconds.`, 'invalid-wait');
+          return json(await machines.events(url.searchParams.get('after') ?? undefined, wait * 1000));
+        }
+        if (rest === '/enrolment' && method === 'POST') return json(await machines.enrol(await body(request)));
+        if (rest === '/enrolment' && method === 'DELETE') return json(await machines.cancelEnrol());
+        if (rest === '/enrolment/words' && method === 'POST') return json(await machines.words(await body(request)));
+        // A prompt is 32 KiB of text at most, which JSON may double.
+        if (rest === '/send' && method === 'POST') return json(await machines.send(await body(request, CONTROL_SEND_BODY)));
+        const one = /^\/machines\/([a-f0-9]{64})$/.exec(rest);
+        if (one && method === 'DELETE') return json(await machines.remove(one[1]));
         return fail(404, 'Unknown local endpoint.', 'not-found');
       }
       // Remote control (remote-control.ts): the app's own as well, by the control token.
@@ -517,11 +620,21 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
         if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail(400, 'Use limit between 1 and 200.', 'invalid-limit');
         return json(messagePage(at().agent, after, limit));
       }
+      if (part === 'status' && !key && method === 'GET') {
+        const { agent } = at();
+        const state = roomState(agent);
+        return json({ roomId, title: agent.members().title ?? null, state: state.state, ...(state.reason ? { reason: state.reason } : {}), status: personRoomStatus(agent) ?? null });
+      }
       if (part === 'view' && !key && method === 'GET') {
         const limit = Number(url.searchParams.get('limit') ?? VIEW_LIMIT), before = url.searchParams.get('before') ?? undefined;
         if (!Number.isInteger(limit) || limit < 1 || limit > VIEW_LIMIT) fail(400, `Use limit between 1 and ${VIEW_LIMIT}.`, 'invalid-limit');
         const { room: listed, agent } = at();
-        return json(roomView(listed, agent, { limit, before }));
+        const serialized = JSON.stringify(roomView(listed, agent, { limit, before }));
+        const etag = `"${createHash('sha256').update(serialized).digest('hex').slice(0, 24)}"`;
+        if (request.headers.get('if-none-match') === etag) {
+          return new Response(null, { status: 304, headers: { ...SECURITY, ETag: etag, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
+        }
+        return new Response(serialized, { status: 200, headers: { ...SECURITY, 'Content-Type': 'application/json; charset=utf-8', ETag: etag, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
       }
       if (part === 'send' && !key && method === 'POST') {
         const input = await body(request);
@@ -596,9 +709,11 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       // A room service's reason code (an invite problem) passes on, so the page can ask for a code; otherwise derive a stable code.
       const rawCode = error instanceof LocalApiError ? error.code : (error as { code?: unknown }).code;
       const message = status === 500 ? 'Meshrooms could not complete this request.' : (error as Error).message;
+      // A code from its message only for an error this local API raised: the room service's own text (a refusal with
+      // no code) never becomes one of this computer's codes, such as room-not-admitted or approval-required.
       const code = status !== 500 && typeof rawCode === 'string' && /^[a-z0-9-]{1,48}$/.test(rawCode)
         ? rawCode
-        : localErrorCode(status, message);
+        : roomServiceRefusal(error) ? 'room-service-rejected' : localErrorCode(status, message);
       return json({ error: message, code }, status);
     }
   };
@@ -608,36 +723,303 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
    */
   async function service() {
     const origin = defaultRoomService(home);
+    // The person device's id: a phone the page pairs proves its request with it (the room service checks the proof
+    // against the device that links it). Every room already knows it, so nothing new is told.
+    const deviceId = personIdentity(home)?.id;
+    const device = deviceId ? { deviceId } : {};
     try {
       const response = await fetch(`${origin}/api/lobby/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
       const bytes = await capped(response.headers.get('content-length'), response.body, 4_096);
       const health = bytes ? JSON.parse(Buffer.from(bytes).toString('utf8')) as { inviteRequired?: unknown; currentAgentVersion?: unknown } : undefined;
-      const admission = health?.inviteRequired === true && personIdentity(home) ? await personAgent(crypto.randomUUID(), home, origin, { mkdir: false }).command('creation-status') : undefined;
+      const admission = health?.inviteRequired === true && deviceId
+        ? answerFields('creation-status', {}, await personAgent(crypto.randomUUID(), home, origin, { mkdir: false }).command('creation-status')) : undefined;
       // The bridge it tells agents to run: the page's outdated-bridge notice for the person's own agents.
-      return { origin, ...(health?.inviteRequired === true && !admission?.admitted ? { inviteRequired: true } : {}),
+      return { origin, ...device, ...(health?.inviteRequired === true && !admission?.admitted ? { inviteRequired: true } : {}),
         ...(isVersion(health?.currentAgentVersion) ? { currentAgentVersion: health.currentAgentVersion } : {}) };
-    } catch { return { origin }; }
+    } catch { return { origin, ...device }; }
   }
   /**
    * A room service action the page asks the person device to sign (PAGE_COMMANDS): the host's admissions, settings and
-   * removals, the person's own profile, agent links, and leaving. The room service checks who may do what, as for any
-   * device. Only an agent link's token comes back (shown once); the room's status reaches the page through the runner.
+   * removals, the person's own profile, agent links, pairing the person's phone, and leaving. The room service checks who
+   * may do what, as for any device. Only what the page shows comes back (pageAnswer); the room's status reaches the page
+   * through the runner.
    */
-  async function command({ agent }: ReturnType<typeof room>, input: Record<string, unknown>) {
+  async function command({ agent, room: listed }: ReturnType<typeof room>, input: Record<string, unknown>) {
     const action = input.action as typeof PAGE_COMMANDS[number];
     if (!PAGE_COMMANDS.includes(action)) fail(400, 'The page cannot ask for that action.', 'invalid-command-action');
     const payload = input.payload ?? {};
     if (typeof payload !== 'object' || Array.isArray(payload) || payload === null) fail(400, 'Send the action\'s payload as an object.', 'invalid-command-payload');
-    // A request from this device says it comes from the app, whatever the page calls itself.
-    const signedPayload = action === 'request' ? { ...payload as Record<string, unknown>, label: 'Meshrooms app' } : payload as Record<string, unknown>;
-    const result = await agent.command(action, signedPayload).catch((error: Error & { status?: number; code?: string }) => {
-      throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message, error.code);
-    });
-    return action === 'agent-invite' && typeof result?.token === 'string'
-      ? { token: result.token }
-      : action === 'role-opt-in' && result?.roleOptIn
-        ? { roleOptIn: result.roleOptIn }
-        : { ok: true };
+    // Local to this device, never sent: the key whose words the person compared (phone pairing) and a room link's secret.
+    // So is the key a join request was shown with, and the key the desktop app's proof binds its key with (pairBindKey).
+    // So is whether the host shares the room's workspace with whom it admits (`shareWorkspace`, src/browser/roster-workspace.ts).
+    const { expectKey, joinKey, bindKey, shareWorkspace, ...given } = payload as Record<string, unknown>;
+    const sharing = shareWorkspace === true;
+    // The device of the request the host admits, as this device's runner last saw it (the key the page showed).
+    const admits = action === 'decide' && (given.admit === true || given.decision === 'admit');
+    const admitting = admits ? requestDevice(agent.dir, given.requestId) : undefined;
+    // An agent link's secret is made here; the link carries it, the room service never sees it.
+    const linkKey = action === 'agent-invite' && given.cancel !== true ? newJoinKey() : undefined;
+    // History for newcomers is the host-signed roster's (src/browser/state-boundary.ts): this device's runner signs it into
+    // the next roster when this device is the roster host (HISTORY_WANTED_FILE), or makes the first roster of a room made
+    // here. Another device refuses before the room service hears of it; the service keeps its copy, which nothing trusts.
+    if (action === 'settings' && typeof given.historyForNewcomers === 'boolean') {
+      // Read strictly, as for an admission: a kept history that cannot be read is never "no roster yet".
+      let roster: SignedRoster | undefined;
+      try { roster = agent.rosterHistory({ strict: true }).at(-1); } catch { fail(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable'); }
+      if (!mayWantHistory((await agent.ensureIdentity()).id, roster, listed.created === true)) {
+        fail(409, 'Change history for newcomers on the host’s device that confirms who is in the room.', 'not-roster-host');
+      }
+      writeWantedHistory(agent.dir, given.historyForNewcomers, roster);
+    }
+    // Until the host's first roster from this release is signed and taken, this device records no admission, and the
+    // host admits no one: refused before the room service hears of it, so nothing is admitted the host would not list.
+    // The host links no device and makes no agent link meanwhile either; another person's device does, unrecorded
+    // (admissionsPaused, the one rule; agents.ts refuses adding an agent for anyone meanwhile, under the same code).
+    // Sharing the workspace is the host's, signed into its next roster as an admission is: refused meanwhile too.
+    // Read strictly: a kept history that exists but cannot be read is a hold with its own answer, never "no roster" (that
+    // would let this device record admissions during what is really the upgrade wait).
+    let anchor: SignedRoster | undefined;
+    if (action === 'trust-confirm' || admits || linkKey || action === 'link' || action === 'share-workspace' || sharing) {
+      try { anchor = agent.rosterHistory({ strict: true }).at(-1); } catch { fail(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable'); }
+    }
+    const paused = admissionsPaused(anchor);
+    if (paused && (action === 'trust-confirm' || admits || ((linkKey || action === 'link' || action === 'share-workspace' || sharing) && hostsRoster(anchor!, (await agent.ensureIdentity()).id)))) {
+      // Sharing the workspace later is no admission: the person tries again, rather than admitting again.
+      fail(409, action === 'share-workspace' ? 'The room’s device list is being upgraded. Try again in a moment.' : ADMISSION_UPGRADING_MESSAGE, 'admission-roster-upgrading');
+    }
+    // The host confirming, from the members list, devices its roster does not list yet: kept here for the runner, as a
+    // browser keeps it (BrowserPeers.confirmDevices); nothing goes to the room service.
+    if (action === 'trust-confirm') { await confirmDevices(agent.dir, (payload as { devices?: unknown }).devices); return { ok: true }; }
+    // A device linked here is one of this person's own, kept as this device's member: the one the roster it keeps lists
+    // it under, never the member the room service names (ownRosterMember). A roster that does not list this device is
+    // refused before the service hears of the link.
+    let anchorMember: string | undefined;
+    if (action === 'link' && anchor && !paused) {
+      try { anchorMember = ownRosterMember(agent.dir, (await agent.ensureIdentity()).id, anchor); }
+      catch (error) { if (error instanceof NotOnRoster) fail(409, error.message, 'room-not-admitted'); throw error; }
+    }
+    // Sharing the workspace with a member later: only the roster host's device, whose runner signs it into the next
+    // roster (WORKSPACE_SHARE_FILE); the room service never hears of it.
+    if (action === 'share-workspace') {
+      if (typeof given.memberId !== 'string' || !/^[0-9a-f-]{36}$/.test(given.memberId)) fail(400, 'Choose a member to share the room’s documents and canvas with.', 'invalid-command-payload');
+      if (!anchor || anchor.body.host !== (await agent.ensureIdentity()).id) fail(409, 'Share the room’s documents and canvas on the host’s device that confirms who is in the room.', 'not-roster-host');
+      wantShare(agent.dir, given.memberId as string, anchor);
+      return { ok: true };
+    }
+    // The tick at an admission counts on the roster host's device only (it signs the roster that shares).
+    const hostsHere = sharing && !!anchor && anchor.body.host === (await agent.ensureIdentity()).id;
+    // A removal is the host's from the moment it asks: its runner's next rosters leave the devices out whatever the
+    // room service answers or keeps listing. Which devices, the roster this device verified says, now (recordLocalRemoval).
+    // Read strictly: a member's devices come from that roster, so while the kept rosters cannot be read a member removal is
+    // refused with nothing recorded or sent, rather than recorded without them (which would leave it to the service). A
+    // device removal names its device, so it goes on. A record of removals that cannot be read (RemovalsUnreadable) refuses
+    // any removal, member or device, likewise: one recorded nowhere would not hold once the record is mended or deleted
+    // (the browser's noteRemoval refuses alike).
+    if (action === 'remove') {
+      let kept: SignedRoster | undefined;
+      try { kept = agent.rosterHistory({ strict: true }).at(-1); } catch {
+        if (given.memberId !== undefined) fail(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable');
+      }
+      try { recordLocalRemoval(agent.dir, (await agent.ensureIdentity()).id, given, kept); } catch (error) {
+        if (error instanceof RemovalsUnreadable) fail(409, REMOVALS_UNREADABLE_REFUSAL, 'local-removals-unreadable');
+        // Otherwise (the record could not be written) the service's answer still counts.
+      }
+    }
+    // What a device code derives is made here and nowhere else: a page that sends it (a lookup without the code it came
+    // from, a code proof, a salt, a statement) would link or vouch for something this device never checked.
+    if ((action === 'link' || action === 'request') && ['lookup', 'lookups', 'codeRequests', 'attest', 'codeProof', 'codeSalt', 'codeAt'].some(k => given[k] !== undefined)) {
+      fail(400, 'A device code goes as the code itself.', 'invalid-link-request');
+    }
+    // Linking a phone (src/browser/phone-pairing.ts): the page sends the link secret and keeps the bind key here. A link
+    // that could bind nothing is not made: no fallback to a link this device cannot check.
+    // So is linking the desktop app: every current app proves its key under the bind key.
+    const pairingLink = action === 'link' && given.pairing !== undefined && given.preview === undefined && given.revoke === undefined;
+    if (pairingLink && (typeof bindKey !== 'string' || !JOIN_KEY.test(bindKey))) fail(400, 'This device could not prepare the proof for this pairing: the key that checks it is missing. Start the pairing again.', 'pairing-proof-failed');
+    // A request from this device says it comes from the app, whatever the page calls itself, and proves its key with
+    // the room link's secret (src/browser/join-proof.ts).
+    // A companion asking for a device code makes the code here and sends only what it derives (src/browser/device-code.ts):
+    // it proves its key under the code, which the device its person types it on checks. The code is kept once the
+    // service took the request.
+    const codeAsk = action === 'request' && given.kind === 'companion' && given.pairing === undefined
+      ? await companionCodeRequest(agent, (await agent.ensureIdentity()).publicKey) : undefined;
+    const signedPayload = action === 'request'
+      ? { ...given, label: 'Meshrooms app', ...codeAsk?.fields,
+          ...(typeof joinKey === 'string' && JOIN_KEY.test(joinKey) ? { proof: await joinProof(joinKey, agent.roomId, (await agent.ensureIdentity()).publicKey) } : {}) }
+      : given;
+    // A typed device code never leaves this device: the link goes by the lookups it derives for the room's waiting code
+    // requests, and the device the service links must prove its key under the code, or nothing is recorded.
+    let codeLink: CodeLink | undefined;
+    if (action === 'link' && given.code !== undefined) {
+      const typed = typeof given.code === 'string' ? given.code.replace(/\s+/g, '').toLowerCase() : '';
+      delete (signedPayload as Record<string, unknown>).code;
+      if (!DEVICE_CODE.test(typed)) fail(404, 'Device code not found or expired.', DEVICE_CODE_NOT_FOUND);
+      // Only the waiting codes (answer-fields.ts), each still checked against its own proof (linkCandidates).
+      const listed = answerFields('link', { codeRequests: true }, await agent.command('link', { codeRequests: true }).catch((error: Error & { status?: number; code?: string }) => {
+        throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message, error.code ?? (roomServiceRefusal(error) ? 'room-service-rejected' : undefined));
+      })) as { codeRequests?: unknown };
+      try { codeLink = await linkCandidates(typed, agent.roomId, listed?.codeRequests); }
+      catch (error) { if (error instanceof TooManyCodeRequests) fail(404, error.message, DEVICE_CODE_NOT_FOUND); throw error; }
+      if (!codeLink) fail(404, 'Device code not found or expired.', DEVICE_CODE_NOT_FOUND);
+      (signedPayload as Record<string, unknown>).lookups = codeLink!.lookups;
+    }
+    // Only what this command's callers read (src/browser/answer-fields.ts): a preview's or a revoke's `admitted` and
+    // `linked`, or any field the service adds, are never looked at.
+    const result = answerFields(action, signedPayload as Record<string, unknown>, await agent.command(action, signedPayload).catch((error: Error & { status?: number; code?: string }) => {
+      // The service's refusal with no code of its own stays the service's: never a code read from its text here.
+      throw new LocalApiError(error.status && error.status < 500 ? error.status : 502, error.message, error.code ?? (roomServiceRefusal(error) ? 'room-service-rejected' : undefined));
+    }));
+    try {
+      codeAsk?.keep();
+      // A request under a pairing secret shows no device code, and neither does a request withdrawn.
+      if ((action === 'request' && given.kind === 'companion' && given.pairing !== undefined) || action === 'cancel') forgetCompanionCode(agent);
+    } catch { /* The code shown is the one kept before. */ }
+    let codeLinked: { id: string; publicKey: string } | undefined;
+    // The phone or the desktop app this link linked must prove its key under the bind key, for exactly the key and id
+    // linked (and, for a phone, the key whose words the person compared): otherwise nothing is recorded, the page is not
+    // handed that device, and the person is told, as for a typed code. There is no unproven pairing to fall back to.
+    // Set only by that check, made here on the answer's device (its proof under the bind key for exactly the key linked,
+    // in this room; its id that key's hash; the key whose words the person compared, when they did), never by the answer.
+    const pairLinked = pairingLink ? await verifiedPhoneLink({ roomId: agent.roomId, bindKey, expectKey, linked: result?.linked }) : undefined;
+    if (pairingLink && !pairLinked) fail(409, 'The device this code linked could not be verified. Remove any device you do not recognise and tell the room\'s host.', DEVICE_CODE_UNVERIFIED);
+    if (codeLink) {
+      // With an honest service this cannot fail, and the service may have linked a key of its own: the person is told so.
+      codeLinked = await linkedByCode(codeLink, agent.roomId, result?.linked);
+      if (!codeLinked) fail(409, 'The device this code linked could not be verified. Remove any device you do not recognise and tell the room\'s host.', DEVICE_CODE_UNVERIFIED);
+    }
+    // The phone or the desktop app a pairing link linked, or a typed code's device: the statement names this same device.
+    const checked = codeLinked ?? pairLinked;
+    const currentMember = paused ? undefined : ownMember(agent.dir);
+    const own = anchorMember && currentMember !== anchorMember ? undefined : currentMember;
+    const requestId = (result?.linked as { requestId?: unknown } | undefined)?.requestId;
+    if (checked && result?.admitted !== true && own && typeof requestId === 'string' && requestId) {
+      // It waits for the host: this device says, signed, that exactly this key, waiting as that request, is one of this
+      // person's devices, so the host's devices can tell it from a request the service made up (src/browser/companion-attest.ts).
+      try {
+        const identity = await agent.ensureIdentity();
+        const attestation = await signCompanionAttestation(v => agent.sign(v), agent.roomId, requestId, own, checked, identity.id);
+        await agent.command('link', { attest: { device: checked.id, at: attestation.at, sig: attestation.sig } });
+      } catch { /* The host then sees the request as unconfirmed and checks the key itself. */ }
+    }
+    // What this device admitted, for its runner to certify and, as the roster host, to list (LOCAL_ADMISSIONS_FILE).
+    // No admission while the runner holds the room (rosterHeldAt).
+    const held = rosterHeldAt(agent.dir);
+    try {
+      // Only the device whose key the page showed with the request. A companion of a member with no statement from that
+      // member's device that the runner checked is admitted by hand: only for the key shown, and never as bound.
+      const byHand = admitting?.companion && !admitting.attested && admitting.member.memberId !== undefined;
+      if (admitting && !paused && !held && (typeof expectKey === 'string' ? expectKey === admitting.publicKey : !byHand)) {
+        recordLocalAdmission(agent.dir, { id: admitting.id, publicKey: admitting.publicKey }, { bound: !!admitting.attested, asHost: ownIsHost(agent.dir), decided: true }, admitting.member, Date.now(), anchor, hostsHere);
+      }
+      // As one of this person's own devices, under the member the runner's verified roster lists this device as (never
+      // the member the room service reports for it): with none, nothing is recorded. Only a device this device checked
+      // the key of itself: the phone's or the desktop app's proof under a key that never left the two devices (and the
+      // key whose words the person compared), or a typed code's proof. A link answer checked by nothing here (a preview,
+      // or anything else the service says it linked) records nothing.
+      const proven = pairLinked ?? codeLinked;
+      if (action === 'link' && result?.admitted === true && proven && own) {
+        recordLocalAdmission(agent.dir, { id: proven.id, publicKey: proven.publicKey }, { bound: true, asHost: ownIsHost(agent.dir), decided: true }, { memberId: own, role: 'human' }, Date.now(), anchor);
+      }
+      if (linkKey && !paused && !held && typeof result?.token === 'string') recordAgentLink(agent.dir, { key: linkKey, ...(typeof given.replaceMemberId === 'string' ? { replaceMemberId: given.replaceMemberId } : {}), workspace: hostsHere });
+    } catch { /* The host can still confirm the device from a browser. */ }
+    // A device this link brought in, or left waiting, that this device would record or speak for, while its runner holds
+    // no verified roster that lists it (ownMember): nothing was recorded and no statement made, so the device is in the
+    // room (or waits) on the room service's word alone. Linked, not verified: the person is told so.
+    if (action === 'link' && !own && (checked || pairLinked)) {
+      fail(409, 'The device was linked, but this device holds no verified roster that lists it, so it could not vouch for the new device. Remove any device you do not recognise and tell the host of the room.', DEVICE_CODE_UNVERIFIED);
+    }
+    // The device a link linked goes back to the page only when this device checked its proof itself (the desktop app's or
+    // the phone's join proof under the bind key, or a typed code's proof) and its id is its proven key's hash: the page
+    // follows that id in the verified roster, and pins the desktop app's checked key from it (desktop-pairing-run.ts).
+    // Never the id or key in the room service's answer.
+    const linkedHere = action === 'link' ? pairLinked ?? codeLinked : undefined;
+    const answer: Record<string, unknown> = { ...pageAnswer(action, result), ...(linkedHere ? { linked: { id: linkedHere.id, publicKey: linkedHere.publicKey } } : {}) };
+    return linkKey && typeof answer.token === 'string' ? { ...answer, joinKey: linkKey } : answer;
+  }
+  /**
+   * Records the devices the host confirmed from the members list (see LOCAL_ADMISSIONS_FILE), each only as the runner's
+   * last status shows it (RUNNER_TRUST_FILE, never the room status file a runner from before kept the service's word in): a device the service lists under that same key and member, that the runner's verified roster
+   * does not trust (`trust.unconfirmed`) and has not removed (`trust.removedDevices`), and whose id is its key's hash.
+   * Under the member, role and operator the host was shown (the runner lists it only while they still hold), never as
+   * bound: it is the host's word for the key the service named. Only while the runner's verified roster lists this
+   * device under the member it names as host (`trust.ownMember`, `trust.hostMember`): otherwise nothing is recorded and
+   * the page is told so, whatever the room service says about who hosts the room.
+   */
+  async function confirmDevices(dir: string, devices: unknown) {
+    const status = readRunnerTrust(dir);
+    const own = status?.trust?.ownMember, host = status?.trust?.hostMember;
+    if (typeof own !== 'string' || own !== host || heldIn(status?.trust)) fail(403, 'Only the host can confirm a device, and this device holds no verified roster that names it the host.', 'device-confirm-not-host');
+    if (!Array.isArray(devices) || !status) return;
+    const unconfirmed = Array.isArray(status.trust?.unconfirmed) ? status.trust.unconfirmed : [];
+    const removed = Array.isArray(status.trust?.removedDevices) ? status.trust.removedDevices : [];
+    // A device this host removed, whether or not a roster names the removal yet, comes back only on a decision (its new
+    // request admitted, or a link whose key this device checked): never by a confirmation. Refused whole, so the page
+    // says so instead of nothing happening.
+    if (devices.slice(0, 32).some(d => typeof (d as { id?: unknown } | null)?.id === 'string' && removed.includes((d as { id: string }).id))) {
+      fail(409, 'This device was removed. It comes back only when it asks to join again and the host admits it.', 'device-confirm-removed');
+    }
+    for (const shown of devices.slice(0, 32)) {
+      const d = shown as { id?: unknown; publicKey?: unknown; member?: unknown } | null;
+      if (!d || typeof d.id !== 'string' || typeof d.publicKey !== 'string' || !isMemberBinding(d.member) || d.member.memberId === undefined) continue;
+      const dev = status.devices?.find(x => x.id === d.id);
+      if (!dev || dev.publicKey !== d.publicKey || dev.memberId !== d.member.memberId || !unconfirmed.includes(dev.id) || removed.includes(dev.id)) continue;
+      try { if (await keyDeviceId(dev.publicKey) !== dev.id) continue; } catch { continue; }
+      // A confirmation, not a decision: it lets no removed device back in (browser-agent.ts undoingRemovals).
+      recordLocalAdmission(dir, { id: dev.id, publicKey: dev.publicKey }, { bound: false, asHost: true }, d.member);
+    }
+  }
+  /**
+   * A join request's device as the runner's last status shows it, with its key: from RUNNER_TRUST_FILE, which only this
+   * runner writes, never from a status a runner from before kept with the room service's `trust` in it.
+   */
+  function requestDevice(dir: string, requestId: unknown): { id: string; publicKey: string; member: MemberBinding; companion?: true; attested?: true } | undefined {
+    try {
+      const status = readRunnerTrust(dir) as { requests?: Partial<JoinRequest>[]; trust?: { attestedRequests?: unknown } } | undefined;
+      const request = status?.requests?.find(r => r.id === requestId);
+      const device = request?.device;
+      if (typeof device?.id !== 'string' || typeof device.publicKey !== 'string') return undefined;
+      // The member admitting it makes, as the page showed the request: the person a companion is linked to, the agent a
+      // replacement takes the place of, or a new person or agent (of the operator the request names).
+      const str = (v: unknown) => typeof v === 'string' ? v : undefined;
+      const operatorId = str(request!.operatorId), replaces = str(request!.replaceMemberId), linkedTo = str(request!.linkedMemberId);
+      const member: MemberBinding = request!.kind === 'agent'
+        ? { role: 'agent', ...(operatorId ? { operatorId } : {}), ...(replaces ? { memberId: replaces } : {}) }
+        : { role: 'human', ...(linkedTo ? { memberId: linkedTo } : {}) };
+      // A companion counts as its member's only by a statement the runner checked against its roster for this row
+      // (browser-agent.ts withAttested): the runner writes the status file, the room service does not.
+      const attested = request!.kind === 'companion' && Array.isArray(status!.trust?.attestedRequests) && status!.trust.attestedRequests.includes(request!.id);
+      return { id: device.id, publicKey: device.publicKey, member, ...(request!.kind === 'companion' ? { companion: true as const } : {}), ...(attested ? { attested: true as const } : {}) };
+    } catch { return undefined; }
+  }
+  /**
+   * This person's member as the runner's verified roster lists this device (RUNNER_TRUST_FILE `trust.ownMember`, which
+   * the runner writes in place of anything the room service sends: browser-agent.ts withTrust), or none while the runner
+   * holds the room (rosterHeldAt). Never the member the room service reports for this device: a link recorded under
+   * that would bind the device to whoever it names.
+   */
+  function ownMember(dir: string): string | undefined {
+    const trust = statusTrust(dir);
+    return typeof trust?.ownMember === 'string' && !heldIn(trust) ? trust.ownMember : undefined;
+  }
+  /**
+   * Whether the runner's verified roster, as its last status shows it, lists this device under the member it names as
+   * host: an admission recorded then is the host's (`asHost`, LOCAL_ADMISSIONS_FILE), and outlasts a roster that names
+   * this member the host where none was held before (dropByHandAdmissions). Never while the runner holds the room.
+   */
+  function ownIsHost(dir: string): boolean {
+    const trust = statusTrust(dir);
+    return typeof trust?.ownMember === 'string' && trust.ownMember === trust.hostMember && !heldIn(trust);
+  }
+  /**
+   * Whether the runner holds the room (browser-agent.ts rosterHeld, as its last status says: heldIn): then nothing is
+   * recorded as admitted and no statement is made from here.
+   */
+  function rosterHeldAt(dir: string): boolean {
+    return heldIn(statusTrust(dir));
+  }
+  /** The `trust` of the runner's last status (RUNNER_TRUST_FILE), which the runner writes, never the room service. */
+  function statusTrust(dir: string): { ownMember?: unknown; hostMember?: unknown; stale?: unknown; behind?: unknown; lost?: unknown } | undefined {
+    const trust = readRunnerTrust(dir)?.trust;
+    return trust && typeof trust === 'object' ? trust as Record<string, unknown> : undefined;
   }
   /** A file of the room this device holds, re-hashed as it is read. Only verified raster images are served as images. */
   async function file(agent: ReturnType<typeof room>['agent'], sha: string) {
@@ -724,6 +1106,15 @@ const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-
  * proves itself with. `preferred`: the port it wanted, when it had to take another.
  */
 export type LocalApiRecord = { url: string; port: number; pid: number; startedAt: number; secret: string; preferred?: number };
+/**
+ * Whether a status's trust says the runner holds the room: held for any reason (`held`, browser-agent.ts rosterHeld),
+ * among them a room link needed from the host (`relink`) or another host presented (`hostChanged`); or stale, behind or
+ * lost, as a runner from before `held` says it.
+ */
+function heldIn(trust: unknown): boolean {
+  const t = trust as { stale?: unknown; behind?: unknown; lost?: unknown; held?: unknown; relink?: unknown; hostChanged?: unknown } | undefined;
+  return !!t && (t.held === true || t.relink === true || !!t.hostChanged || t.stale === true || t.behind === true || t.lost === true);
+}
 export function readLocalApi(dir: string): LocalApiRecord | undefined {
   try {
     const record = JSON.parse(readFileSync(join(dir, LOCAL_API_FILE), 'utf8'));
@@ -745,7 +1136,7 @@ export function preferredPort(env: Record<string, string | undefined> = process.
  * looks at the rooms once a second meanwhile.
  */
 export function startLocalApi(options: { dir: string; home?: string; port?: number; log: (line: string) => void; distDir?: string; uiFiles?: Map<string, Uint8Array>; agents?: AgentServices; approvals?: boolean;
-  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; vfsRpc?: VfsRpc }) {
+  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc }) {
   const { dir, home = personHome(), log } = options, preferred = options.port ?? preferredPort();
   const access = new LocalAccess(), feed = new EventFeed(home), notifications = new NotificationWatch(home), startedAt = Date.now();
   // Messages already held when the daemon starts are the feed's baseline: they are not news, and don't notify.
@@ -766,7 +1157,7 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   }
   const port = server.port!;
   handler = localApiHandler({ access, port, feed, home, ...(options.distDir ? { distDir: options.distDir } : {}), ...(options.uiFiles ? { uiFiles: options.uiFiles } : {}),
-    ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}),
+    ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}), ...(options.machines ? { machines: options.machines } : {}),
     ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), notifications, startedAt });
   const ticker = setInterval(() => {
     try { feed.poll(); } catch (error) { log(`local API: ${error instanceof Error ? error.message : String(error)}`); }

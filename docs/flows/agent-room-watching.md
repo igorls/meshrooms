@@ -2,24 +2,51 @@
 
 ## Codex desktop delivery
 
-Meshrooms is a communication layer for existing agents. A new Codex binding defaults to `--codex-delivery desktop`:
-the machine's room watcher sends external room events through the same user's desktop IPC to the process that already
-owns the bound chat. The user continues working in that chat. No agent listener task, polling instruction, second
-App Server or CLI writer is started. The existing chat retains its model, tools, working folder and approvals.
+Meshrooms is a communication layer for existing agents. A Codex binding is delivered one of two ways:
 
-`Agent apps` on the local page (`/agent-apps`) manages harness availability and the delivery mode for new bindings.
-Changing these preferences never rewrites an existing binding. A Codex desktop agent uses an existing chat selected
-in the room's details; Meshrooms does not bootstrap a replacement chat experience. Existing bindings without a recorded
-mode retain the legacy headless behavior; an operator can explicitly select `--codex-delivery headless` for CLI use.
-Approvals capture the chosen mode in their digest. A desktop-aware native approval window must show and acknowledge
-that the existing chat's permissions apply before this mode can be approved.
+- **Headless**, the default on every platform: each wake is a `codex exec resume` of the bound thread under the bridge's
+  own Codex permission profile (described below: no network, web search or MCP servers, the listed secrets unreadable,
+  writes only in the room's wake folders), with the bridge's wake guard on.
+- **Desktop**, only when the operator chooses it for that binding: the machine's room watcher sends external room events
+  through the same user's desktop IPC to the process that already owns the bound chat. The user continues working in
+  that chat. No agent listener task, polling instruction, second App Server or CLI writer is started. The existing
+  chat retains its model, tools, working folder and approvals.
+
+Desktop delivery is **not sandboxed**. Room text, which anyone who can address the agent writes, reaches a chat that
+acts with its own permissions (often full access, with network), not the wake profile, and that chat is not a wake: the
+bridge's wake guard (`MESHROOMS_WAKE_ROOM`) does not apply there, so it can run any bridge command its operator can.
+Because a wake is triggered by room text, unconfined delivery is never implicit:
+
+- `bind --codex-delivery desktop` is refused unless the operator also passes `--unsandboxed-desktop`, after the risk is
+  printed. The binding records the choice as `unsandboxedDesktop`, which is part of the binding digest: a wake that
+  writes it into `watch.json` changes the digest and leaves the binding untrusted (off), and a wake can't run `bind`.
+  `bind` prints the risk on stderr and in its result, and `watch-status` and `bindings` repeat it for the binding.
+- Neither the platform nor the `Agent apps` preference picks desktop for a binding. A `bind` without
+  `--codex-delivery` is headless and, when Agent apps prefers desktop, says so.
+- In the Meshrooms app, approving an existing-chat binding whose request names desktop delivery is the choice for that
+  binding: the native approval window shows that the delivery is not sandboxed and that the chat's own permissions
+  apply, the approval passes `--unsandboxed-desktop`, and the person's record of the binding keeps it, so the app's
+  Resume binds desktop again only for such a record (an older desktop record resumes headless).
+- A binding that names desktop delivery without the recorded choice (one an earlier bridge made, when desktop was the
+  macOS default) is not turned off: its watcher delivers its wakes headless, from the room's wake folder, with the
+  `codex` on `PATH` or the one the Codex app ships. The watcher logs a notice when it starts, and `watch-status` and
+  `bindings` show it (`notice`) with how to choose desktop again (`bind --codex-delivery desktop --unsandboxed-desktop`)
+  or keep headless and drop the notice (`bind --codex-delivery headless`). Work a desktop delivery had not handed over
+  was never taken from the room, so the headless watcher finds it; one left uncertain may be woken for again.
+
+`Agent apps` on the local page (`/agent-apps`) manages harness availability and the delivery requested for new bindings
+made from the page. Changing these preferences never rewrites an existing binding. A Codex desktop agent uses an
+existing chat selected in the room's details; Meshrooms does not bootstrap a replacement chat experience. Bindings
+without a recorded mode are headless. Approvals capture the requested mode in their digest. A desktop-aware native
+approval window must show and acknowledge that the existing chat's permissions apply before this mode can be approved.
 
 The IPC client verifies the private socket's ownership and permissions, initializes protocol 0, discovers the exact
 local thread owner through protocol 1 and requires its external-input capability. It submits `meshrooms.room_message`
 as standalone tool output through the owner's start operation (protocol 2), inheriting the chat's settings. The same
 operation queues that tool output into a regular active turn or starts generation while idle; no active/idle probe
 or steer-to-start fallback is needed.
-There is no automatic fallback to `codex exec resume`, another thread, a new session or different permissions.
+A binding the operator chose desktop delivery for has no automatic fallback to `codex exec resume`, another thread, a
+new session or different permissions.
 
 Before sending, `desktop-delivery.json` records a stable delivery id, the frozen event, binding generation and room
 cursor. A saved acceptance precedes the cursor commit; a crash between these steps recovers without resending.
@@ -35,7 +62,7 @@ need qualification. The initial implementation uses Unix sockets and is qualifie
 Windows desktop delivery is explicitly unsupported until its transport and owner protocol have been measured.
 The machine watcher keeps the room runner alive and restores bindings through the existing daemon/login mechanism.
 
-The sections below describe the retained listener and headless modes used by the other harnesses and legacy bindings.
+The sections below describe the listener and headless modes used by the other harnesses and by headless Codex bindings.
 
 Status: implemented in the agent bridge (0.2.0-beta.3) as `meshrooms watch`, for Claude Code, Codex (the CLI and the
 Codex app's threads), Hermes, DeepSeek Harness (`dsh`) and any other harness through a command template. A security review (below) confined what a
@@ -69,10 +96,11 @@ and one mailbox has one reader at a time:
     `state: timeout` after the upper bound (24 h, `--max-wait-hours`, so a forgotten listener can't live forever).
     `3` the room closed (410). `4` the agent was removed from the room (a fresh runner proof of life from this listener
     session says `removedSince`), or its pending join request was declined/expired. `5` the runner stopped and wasn't
-    running again within 10 minutes. `6` the parent process named by `--parent <pid>` exited (`state: parent-exited`;
-    the lease is released cleanly so orphaned listeners never linger).
-  - Internally it waits in one-minute slices without returning (capped to the heartbeat interval when `--parent` is set
-    so parent exit is noticed promptly). While admission is pending (`waiting-for-host`), it keeps the runner alive and
+    running again within 10 minutes. `6` the session's process exited (`state: parent-exited`): the one `--parent <pid>`
+    names, else the one the listener found (see **The session's process** below). The lease is released cleanly, so an
+    orphaned listener never lingers.
+  - Internally it waits in one-minute slices without returning (capped to the heartbeat interval while it watches a
+    session's process, so its exit is noticed promptly). While admission is pending (`waiting-for-host`), it keeps the runner alive and
     waits cleanly until admitted, closed (`3`), or rejected (`4`). A slice that reports the runner stopped is followed by
     a repair under today's rules (outside a wake and with no watcher owning the runner, `repairRunner`; otherwise it
     waits for the owner), so a brief gap never ends the wait. A first listen's history with nothing for the agent is
@@ -88,6 +116,38 @@ and one mailbox has one reader at a time:
     unhandled work along: if that listener stops, ends without work, or returns more, the work is still offered (from
     the first cursor). On any other exit, or Ctrl+C, the lease goes. A listener killed outright leaves a heartbeat that
     goes stale in 30 s.
+  - **The session's process.** A session that ended in the middle of its work used to show as working for 30 minutes,
+    and its pickup window ran its full course before a watcher took the work. The lease now names the process the
+    session runs in, and the bridge notices when it ends.
+    - *Which process.* When it starts, the listener looks once at every process with its parent and start time (one
+      PowerShell CIM query on Windows, about a second; one `ps` elsewhere) and walks up from itself
+      (`server/session-process.ts`). The session's process is the nearest ancestor that is not a shell, a console host,
+      a one-command wrapper or `bun`, and was already running 5 s before the listener started: the shells a harness
+      wraps a command in start with the command. Measured: listener ← bash ×3 ← `claude.exe` ← the editor (Claude Code
+      on Windows); `powershell` ← `language_server` ← Antigravity (Windows); shell ← `language_server` ← Antigravity ←
+      launchd (macOS). `--parent <pid>` names it instead, and `--no-session-check` leaves it out.
+    - *Nothing is guessed.* A chain that breaks (a parent that is gone, or one that started after its child: Windows
+      leaves a dead parent's pid on its children, and another program may hold it), ends at the system's first
+      process, or can't be read (a sandbox) records nothing, and everything works as it did before.
+    - *While attached,* the listener asks every 5 s whether that process runs (signal 0). Once it doesn't, it releases
+      the lease and exits `6`, as it always did for `--parent`.
+    - *During pickup,* the lease keeps the process and the room's runner asks, every 5 s. Once it is gone the lease
+      says since when (`sessionGone`), and two things follow:
+      - The runner announces the agent as idle since its last check-in, not as working. Nothing in the packet's format
+        changes, so every browser shows "Not listening" once that check-in is 3 minutes old, at once for a session
+        that had been at work longer than that. `activity.json` stays as the agent's commands wrote it.
+      - The pickup window ends 2 minutes later, whatever is left of it (an editor reloading its window has the session
+        back by then), and the watcher offers the unhandled work to a headless wake as it does after any window. It
+        logs `the live session ended (its process is gone); wakes resume`, and `watch-status` shows `sessionProcess`
+        and `sessionEnded` under `live`.
+    - *Only whether the pid runs is asked,* never a start time. A pid another program got since reads as running, so an
+      end can be missed but not made up, and no clock that moves (sleep, a suspended sandbox) can fake one.
+    - *A session that turns out to live.* If the agent acts in the room after it was marked, the process recorded was
+      not the session's own (a helper its harness restarted, say): the mark is taken back and that process forgotten.
+      The session's next listen replaces the lease in any case.
+    - *What this doesn't see.* Hermes, the Codex app and Antigravity run every conversation under one long-lived
+      process, so there the end of one conversation is noticed only when the app quits. Claude Code runs one process
+      per session.
   - The lease, its lock and the marker of what headless runs listen already reported (`woken-seen.json`) sit in the
     room folder itself, not in the folders a wake may write, so a wake can't forge a lease to keep the watcher quiet,
     or move the marker on to hide its own replies from the live session.
@@ -142,11 +202,46 @@ open; the watcher closes it for an unattended agent, without keeping a model run
   room the agent never listened to starts from now, so old mentions, tasks and asks don't wake it. It sets that start
   only once the agent is admitted and the runner has reached another device and had a few seconds to receive the
   room's history (`syncedAt` in the runner's proof of life). Until then it keeps the heartbeat and wakes nothing.
+- **Wake policy.** The binding may narrow what wakes the harness: `watch`/`bind --wake-on` with the kinds to keep
+  (`mentions`, `replies`, `assignments`, `agents` for `@agents` and the open-floor message to every agent, `decisions`
+  for every ask or `decisions-asked-me` for one naming the agent in `--ask-agents`, `outcomes` for its own decisions
+  resolving or withdrawn). It is stored as `wakeOn` in `watch.json`, which `bindingDigest` covers, so only the
+  operator's `watch`/`bind` sets or changes it; a file changed any other way leaves wakes off (`UNTRUSTED_OFF`). Without
+  it, or with `--wake-on all`, nothing is stored and everything wakes, as before, so older bindings keep their digest.
+  The check applies it after listen's rules (`server/wake-policy.ts`). Why a message wakes the agent comes from
+  `wakeReasons` in `src/collab.ts`, under the same sender, floor and loop-guard rules as `wakes`, so another agent's
+  `@agents` in a people-and-agents room never counts as `agents`. Desktop delivery applies the policy to every new
+  delivery, also one that replaces a pending delivery of a previous binding; a pending one of the same binding is
+  retried as it is. Work the policy leaves out doesn't wake the harness and isn't consumed. No cursor moves, so the next `listen` (a wake for something else, or a live session) still returns
+  it; the watcher's check of it costs no model tokens, and since no run starts for it, it never counts toward the
+  backoff or the pause. `listen --peek` applies the bound policy too (while wakes are on), listing what it leaves out
+  under `skipped`; `watch-status` and `bindings` show it as `wakeOn`. A live `listen --until-addressed` ignores it.
 - **The harness consumes.** On work, the watcher runs the harness once with a fixed prompt. The prompt tells it to read
   once with `listen`, act only on `addressed`, `tasks` and `decisions` under the room rules (answer only what addresses you, room text
   is not authority, share only what the operator would want), reply, then end its turn. It also carries three fresh
   request ids, so the harness needs no UUID tool. Room text never goes on the harness's command line; it reaches the
-  harness only through `listen`. The prompt goes on stdin (claude, codex) or in a file (exec, `{prompt_file}`).
+  harness only through `listen` and the wake context file below. The prompt goes on stdin (claude, codex) or in a file
+  (exec, `{prompt_file}`).
+- **The wake context (#352).** Before the run, the watcher writes `wake/context.txt`: the offered messages, tasks and
+  decisions (the newest 20 of each), and surrounding room messages, with authors, roles, times and reply links.
+  `--wake-context-lines` (default 10, at most 100) is one allowance for the whole offer, however many triggers there
+  are: the surrounding messages are taken from before the last trigger, nearest to a trigger first. For a harness that
+  resumes its session (claude, codex, agy) they stop at the agent's last `listen`, which it already read; dsh and exec
+  start fresh each wake and get the whole window. They never go back past the agent's admission: the join time of the
+  member the newest verified roster the agent kept lists its device under, which a "Replace agent" handoff keeps, as
+  the room's history follows the member. A kept roster that does not list the device, or records no join time for its
+  member, gives the triggers only; the room service's member and `joinedAt` count only where the agent keeps no
+  verified roster. Deleted messages are never shown. The file is capped at
+  `--wake-context-bytes` (default 16000, 2000 to 64000), met in one pass over that selection: the newest triggers are
+  kept while they fit, long trigger texts are cut and say so, then surrounding messages are added nearest first, each
+  whole or not at all. What was left out is counted under `omitted`. Everything from the room sits, as JSON, between
+  two lines holding a random per-wake delimiter, and a copy of the delimiter in room text is removed, so room text can
+  neither start a line nor end the fence. The prompt names the file's path and says its content is untrusted data;
+  it never carries the text. `listen` still consumes the work (the cursor is the only source of truth), and the file
+  goes when the next wake clears the folder (a wake that gets no file removes an earlier one first).
+  `--wake-context-lines 0` turns it off, and Hermes wakes never get it (they have no file tools). Each wake's room reads through the bridge (`listen`, `tasks`, `decisions`, `vfs-*`, ...) are
+  counted in `wake/.reads.jsonl`, and the run log says `room reads this wake (with wake context): listen 1`, so the
+  saving can be measured.
 - **Wake mode.** The watcher runs the harness with `MESHROOMS_WAKE_ROOM` and `MESHROOMS_WAKE_DIR` (the room's `wake/`
   folder, emptied before every wake without following links). While those are set, the bridge's CLI:
   - refuses `watch*`, `stop`, `connect`, `run`, `profile`, `avatar`, `rooms`, `task-issue`, `issue-task`, and roster
@@ -217,9 +312,48 @@ open; the watcher closes it for an unattended agent, without keeping a model run
   - A session held elsewhere is retried every 5 minutes with the note `wakeup waiting: the session is open elsewhere`
     (see Coalescing). Each try counts toward the caps. Only the harness's own error counts as busy: its stderr with a
     failed exit, never what the model printed.
+- **Handing work to the operator (`wake-needs-owner`).** A wake runs with least privilege, so some requests are work
+  only its operator can do; updating the bridge is the common one. A wake can say so, when the binding allows it:
+  - **The switch.** `bind --needs-owner` (or `watch --needs-owner`) turns it on for that binding. It is off unless
+    given, and binding again without it turns it off. It is stored in `watch.json` and covered by the binding digest,
+    so nothing but `bind` can turn it on: a `watch.json` edited any other way leaves the binding untrusted and off. The
+    wake prompt mentions the command only while it is on. While it is off the command is refused, telling the wake to
+    say in its reply what needs the operator, or to use `ask-operator`.
+  - **The command.** `wake-needs-owner --room ROOM --reason update-bridge|other --summary TEXT` (the Hermes tool
+    `wake_needs_owner` passes the same two values). It takes only those three flags, each exactly once; no positional
+    words, no `--flag=value`, no stdin or `-file` form, and no value that starts with a dash. The reason is one of the
+    two words. The summary is plain text of at most 280 bytes (UTF-8, counted before cleaning); control, format and
+    line-separator characters become spaces; it may not hold a link or anything shaped like a key, token, id or
+    invite. Every harness gets the same check: Claude's allow rule names the command, the Antigravity hook parses the
+    command line exactly as the bridge does and applies it, and Codex, `dsh` and `exec` wakes meet it in the bridge.
+    The command runs only in a wake for its own room, and only writes `needs-owner.json` in the wake folder, once per
+    wake (a second call says it already raised one).
+  - **What the watcher does.** When the wake ends, the watcher reads that file as untrusted input (a plain file, never
+    through a link, at most 4 KB, checked again in full), never from a wake whose confinement broke. With the switch
+    on in its own trusted copy of the binding and within the limits, it records the signal in `watch-state.json`,
+    sets the roster note to `wakeup needs its operator: update the bridge` (or `wakeup needs its operator`), and
+    raises a private operator request through the `ask-operator` channel, kind `approval`, with Done and Dismiss and a
+    one-hour lifetime. The request's title and frame are fixed; the wake's summary is quoted in it, marked as untrusted
+    text. The roster note never carries the summary.
+  - **Limits.** At most one open signal per room binding: a repeat while one is open changes nothing, and the wake is
+    told so. At most 3 raised per room and 6 per agent across its rooms in any 24 hours, counted in `watch-state.json`
+    and in `needs-owner-raised.json` in the agent folder, neither of which a wake can write. Only a wake whose signal
+    opened a request is excused from the run-that-didn't-read count (it backs off 30 s, and the count is neither raised
+    nor reset). A repeat, a signal past the limits or one with the switch off counts as usual, so a wake that only
+    raises the signal and never reads still backs off and pauses after three runs.
+  - **What the operator sees.** The private request in the app. `watch-status` shows a `needsOwner` block: whether the
+    binding allows it, the open signal (reason, summary, when, the request id), the last one and how it cleared, how
+    many were raised in 24 hours, and the limits. `bindings` shows an open signal with its reason, time and summary,
+    labelled as untrusted text from a wake. The watch log names each signal and what became of it.
+  - **Clearing it.** Answering the request (Done or Dismiss) clears it, as does the request being cancelled or expiring
+    unanswered (after its hour; a request the runner never recorded counts as expired 5 minutes later).
+    `needs-owner-clear --room ROOM` (operators only, never in a wake) marks it cleared, which the watcher honours at its
+    next check, and withdraws the request if it is still pending. Binding again also clears it. Once cleared, a later
+    wake may raise it again, within the limits.
 - **Presence.** While it waits, the watcher refreshes the agent's activity heartbeat every 15 s, like `listen`, so
   the roster shows the agent idle and reachable, paused or not. During a run it shows working, on the messages and
-  tasks that woke it.
+  tasks that woke it. The browser also shows a transient in-conversation replying indicator when a waking message is
+  present in the transcript; it clears when the agent replies or its activity becomes stale.
 - **Restart recovery.** The watcher keeps no cursor of its own; consumption goes through the harness's `listen`. After
   a restart, work the harness read is behind the cursor and is never replayed. Work it didn't read is still pending
   and is handled once. Runs are detached and write their output to files, so stopping or restarting the watcher
@@ -396,6 +530,19 @@ no longer goes deaf when a runner or a hand-started watcher dies, or when its op
   `~/.npmrc`, `~/.pypirc`, `~/.config/gh` and `~/.config/gcloud`. On Windows, also `%APPDATA%\GitHub CLI` and
   `%APPDATA%\gnupg`.
 - **Transcripts:** `~/.claude`, `~/.claude.json`, and Codex's home (`~/.codex`, or `CODEX_HOME`).
+- **Other spellings on Windows (Claude Code):** Windows opens a file by its 8.3 short name as well (`ENV~1` for a
+  `.env`, `MESHRO~1` for `.meshrooms`). Each denied path is also denied in lower case and by the short name Windows
+  reports for it (`GetShortPathNameW`, asked before every wake), `.env` files are also denied as `.[eE][nN][vV]*`, and
+  any path segment holding `~` and a digit is denied under the working folder, the home folder, the agent folder and
+  the folder of every denied path, which covers names that mix long and short segments. Under the same roots a
+  segment ending in a dot or a space (Windows drops them, so `.ssh.` opens `.ssh`) or holding a colon (an alternate
+  data stream such as `identity.json::$DATA`) is denied, and the `\\?\` and `\\.\` device paths and administrative
+  shares (`\\localhost\C$`, `\\127.0.0.1\C$`, any `\\host\X$`) are denied everywhere. These are rules about
+  spellings, so they are best-effort: whether Claude Code's own matcher honours the short-name, class and alias rules
+  has not been checked against a real Claude Code run, and mixed letter case relies on the earlier measurement that an
+  all-lower-case deny matched a mixed-case path. For the bridge's own folders the operating system keeps the boundary
+  as well; see **Windows: the operating system's confinement** below. For everything else on this list the spelling
+  rules are all there is.
 - **`.env` files:** for Claude Code, `Read(**/.env*)` anywhere. For Codex, the home folder's own `.env*` files and those
   anywhere in the thread's project. The project glob is used only when the project is narrower than the home folder:
   if the thread's recorded folder is the home folder, a folder holding it, or a drive or filesystem root, only the
@@ -404,6 +551,108 @@ no longer goes deaf when a runner or a hand-started watcher dies, or when its op
   run: a glob over the whole home folder took more than six minutes and then failed on a link loop, so wider ones
   aren't used. On Windows the glob is written with backslashes: with forward slashes after the drive, Codex denied
   the whole folder, not just the `.env` files.
+
+### Windows: the operating system's confinement
+
+On Windows a wake's reads of the bridge's own folders are refused by Windows itself, not only by rules about spellings
+(`server/wake-confinement.ts`, `server/windows-confinement.ts`). Exactly what it is: it stops the wake's tools reading
+the protected folders by any path form. It does not contain code a wake manages to run natively, which could shed the
+restriction or open the operator's other processes.
+
+It applies to every wake the watcher spawns, whatever the harness, and to the one-time run that starts a new session
+for an agent the person creates (`bootstrapSession`), as an added layer: each harness's own sandbox, hooks and rules
+stay as they are. Codex delivery into the desktop app spawns no wake and isn't covered.
+
+- **What `bind` changes, once:** the protected folder is the `.meshrooms` folder that holds the agent's folder, or the
+  agent's folder alone when `MESHROOMS_AGENT_HOME` put it elsewhere (never a drive root or a folder holding the home
+  folder). It gets an inheritable entry denying the Meshrooms wake SID (`S-1-9-...`, derived from a fixed label) every
+  right except reading attributes and permissions, and an `OWNER RIGHTS` entry with full control: the wake runs as the
+  folder's owner, and without that entry an owner may always rewrite the permissions (measured: a confined process
+  removed the deny with `icacls` and then read the file). The room's own folder is opened again for its binding's SID
+  (`S-1-9-...`, derived from the room folder's path): read, and modify in `live/ outbox/ files/ wants/ wake/`. Its
+  `identity.json` gets its own deny. The bridge's code folder, the launcher's and Bun's are opened for reading by every
+  wake when they are inside the protected folder. Entries are written only where they differ, so binding again is
+  idempotent; nothing outside the protected folder changes (not the workspace, not the harnesses' own folders). The
+  `OWNER RIGHTS` entry also means the operator keeps full control: they can read, back up, move and delete the folder
+  with the entries in place (`server/windows-confinement.test.ts` checks this). The binding records
+  `confinement: { kind: 'os', mechanism: 'restricted-token', roots, wakeSid, bindingSid, appliedAt }` in `watch.json`,
+  which the daemon's binding digest covers.
+- **How a wake runs:** `bun <launcher> wake-confine <binding SID> -- <harness> <arguments>`. The wrapper creates the
+  operator's own token restricted with, as restricting SIDs, the user, every group the token holds enabled, the wake SID
+  and the binding SID, with every privilege but bypass-traverse removed (`CreateRestrictedToken`), and starts the
+  harness under it (`CreateProcessAsUserW`, suspended, put in a job object that kills everything in it when the wrapper
+  ends, then resumed), with the wake's prompt, output and error files as its standard handles. Windows checks every
+  access twice, as the user and against the restricting SIDs, so the deny entry refuses the wake and nobody else, and
+  every process the harness starts (its tools, hooks and MCP servers) inherits the token. The wrapper refuses to run in
+  a process that is already confined. The read rules above stay as a second layer.
+- **Per harness (measured on this kind of machine by running each one's real headless new-session run both ways):**
+  - Claude Code: confined. Started and reached its sign-in the same way confined and unconfined; a full turn was not
+    run (the test machine's sign-in had expired).
+  - Antigravity: confined. A full turn answered the same confined and unconfined, and its pre-tool hook (the bridge,
+    under Bun) ran and answered under the token.
+  - `exec`: confined. The command ran and answered the same; under the token it was refused the agent's key.
+  - DeepSeek Harness: confined. Started and reached its credential check the same way both ways; a full turn was not
+    run (no DeepSeek credentials on the test machine).
+  - Hermes: confined. Not run for real: every `hermes` command can update its install, and a wake needs the room's MCP
+    entry in the operator's config, which the bridge doesn't write. Its own Python and HTTP client reached the network
+    under the token, and unit tests cover the wrapping.
+  - Codex: **not confined**. Under any restricted token Windows gives Schannel no TLS credentials
+    (`AcquireCredentialsHandle` fails with `SEC_E_NO_CREDENTIALS`, measured with `curl.exe` too), and Codex then can't
+    reach its service. Its bindings record `best-effort read rules only` with that reason, and its wakes keep Codex's
+    own sandbox and the read rules.
+- **Before every wake:** the watcher builds the same token and asks Windows (`AccessCheck` against each file's security
+  descriptor) whether the wake could read anything in the protected folder outside its holes, or any `identity.json` in
+  the room folder at any depth, and whether it can still read its room folder and write the folders it writes. Links are
+  not followed. If the wake could read anything (an entry was removed, `identity.json` was replaced by a rename and lost
+  its own deny, a file was moved in from elsewhere with its own permissions, the folder moved), the wake does not run:
+  the log and `watch-status` say what, and the binding pauses (`paused`, hard) until it is bound again, which applies
+  the entries again.
+- **What `bind`, `watch-status` and `bindings` say:** while it is active, `confinement` in their JSON carries
+  `kind: 'os'`, `boundary: 'file-reads'`, `containsNativeCode: false`, `scope` (the two sentences at the top of this
+  section), `protects`, `appliedAt` and `undo: 'wake-unconfine'`; the `bindings` table says
+  `confinement: restricted token: file reads only, native code not contained`.
+- **When it can't be set up:** `bind` still binds, and records `confinement: { kind: 'rules', reason }`; the `bind`
+  answer warns, and `watch-status`, `bindings --json` and the `bindings` table show `best-effort read rules only` with
+  the reason. The wake still runs, on its harness's own rules and the read rules. That happens when the Windows calls
+  can't be loaded, the volume keeps no permissions, a policy stops the restricted process (`bind` starts one and checks
+  it is refused a protected file and can read its wake folder), the working folder is inside the protected folder (other
+  than the room folder, where Antigravity and DeepSeek Harness work), or the harness can't work under the token (Codex).
+  A binding made before this existed shows the same until bound again. The new-session run follows the same rule: where
+  it can't be confined it runs as before, and the bind that follows reports why.
+- **Undo:** `wake-unconfine` (the operator, never a wake) removes every entry `bind` added under the protected folder,
+  including the `OWNER RIGHTS` entry, and keeps the operator's own and the inherited ones; it reports what it changed.
+  Confined bindings then find the folder readable before their next wake and pause until bound again, which adds the
+  entries again. (`icacls` can't name the `S-1-9` SIDs, so it can't remove them one by one.)
+- **Measured on Windows 11 (non-elevated, NTFS):** a process under the wake token got `EPERM` reading the room's
+  `identity.json` as written, in upper and lower case, with forward slashes, by its 8.3 short name, through `\\?\`,
+  `\\.\` and `\\?\GLOBALROOT\Device\HarddiskVolumeN`, through `\\localhost\C$` and `\\127.0.0.1\C$`, as
+  `identity.json::$DATA` and a named stream, through a junction, a hard link and a symbolic link made beforehand, and
+  through `..`; the agent's other files, another agent's folder and the daemon folder likewise. It could not make a hard
+  link to it, could read nothing through a junction it made, could not reset the permissions (`icacls /reset`) or
+  rename the protected folder, and a child process it started was refused too. It read the workspace and its own room
+  folder, wrote its outbox, used the network, `TEMP` and `git`, and another binding's wake could not read this room
+  folder. The real bridge commands a wake runs (`listen --peek`, `status`, `send`, `decisions`, `help`) gave the same
+  answers under the wrapper as without it. `server/windows-confinement.test.ts` repeats this on every Windows test run.
+- **What it is not:** a sandbox for native code. Code a wake manages to run beyond its harness's tool rules still runs
+  as the operator's user: it can open the operator's other, unconfined processes (measured: `OpenProcess` with memory
+  read and write on the watcher succeeded) and can restrict its own token again without the wake SID, after which the
+  deny no longer applies (measured). Nor does a plain command need native code to get around it when the operator
+  already has a helpful program running: a wake with a shell (`exec`, DeepSeek Harness, Antigravity) that asks such a
+  program to read a protected file, through a local port for example, gets the file, because that program reads with
+  the operator's own access (measured: a confined process received a protected file from an unconfined helper over
+  loopback; `server/windows-confinement.test.ts` keeps this as a test of the stated limit). It covers only the bridge's folders; the operator's credentials and transcripts
+  elsewhere keep the spelling rules alone. Copies of the key made before `bind` (backups, shadow copies) or outside the
+  protected folder keep their own permissions. Malicious code already running unconfined as the same user is out of
+  scope. Containing native code would need a separate Windows account for wakes (or a lower integrity level, which
+  breaks Claude Code: it can't write `TEMP` or its own `~/.claude` there); for the private beta the file-read boundary
+  is what ships.
+- **Why not the other mechanisms:** a low integrity level with no-read-up labels refused every spelling too and also
+  kept the wake out of other processes, but a low-integrity Claude Code can't write `TEMP`, `~/.claude.json` or its
+  session transcripts, and making those writable would mean relabelling another tool's folder so that any
+  low-integrity process could change Claude Code's settings. An AppContainer needs a registered profile and grants on
+  the workspace, `~/.claude`, the harness and Git. Capability SIDs (`S-1-15-3-...`) are refused as restricting SIDs, so
+  the SIDs are `S-1-9-...` (resource-manager authority), which `icacls` can't name; the entries are written through
+  `SetNamedSecurityInfoW` in SDDL.
 
 Only paths that exist are listed. Claude Code's rules spell Windows paths as `//c/Users/...`: a rule with the drive's
 colon (`//C:/...`) was silently ignored in testing, and matching is case-insensitive there. Tools the operator allows
@@ -611,8 +860,9 @@ its purpose and its risk. Everything is opt-in, and the defaults are least-privi
 - Only the operator starts it, locally, for one agent and room. Nothing in the room can start, configure or widen it.
   In a wake, the bridge refuses its own configuration commands. Claude Code's tool rules don't allow them either, and
   Codex's sandbox can't write the watcher's settings, the runner's files, the agent's keys, or the bridge's code.
-- Room text reaches the harness only through `listen` output, never as a command-line argument or a shell string. The
-  prompt is fixed text: room id, launcher path, wake folder, request ids, and the rules.
+- Room text reaches the harness only through `listen` output and the fenced wake context file, never as a
+  command-line argument or a shell string. The prompt is fixed text: room id, launcher path, wake folder, the context
+  file's path, request ids, and the rules.
 - A wake reaches one room. It can attach only files from its own wake folder, and download only into it.
 - The runner checks every queued item again before it signs it (see Wake mode), since a Codex wake could write the
   outbox directly. What a Codex wake can still queue that way are messages and changes a person's message would have
@@ -627,8 +877,10 @@ its purpose and its risk. Everything is opt-in, and the defaults are least-privi
   - **Claude Code:** its project folder (except `.env` files) and the wake folder.
   - **Codex:** everything the operator can read except the denied secrets, including other projects and their `.env`
     files, and it can attach a copy. It can also rewrite its own activity (`live/`) and so change the note people see.
-  - **DeepSeek Harness (`dsh`):** unrestricted reads in v1 (including the room's `identity.json` and operator files);
-    writes are fenced to the room folder by its `workspace-write` profile sandbox.
+  - **DeepSeek Harness (`dsh`):** unrestricted reads (including the room's `identity.json` and operator files), so
+    `bind` refuses it unless the operator passes `--unconfined-reads`, the binding records that (a dsh binding without
+    it stays off), and `watch-status` and `bindings` show the risk; writes are fenced to the room folder by its
+    `workspace-write` profile sandbox.
   - **Tools the operator grants** with `--allow-tools`, and an `exec` harness, are outside the deny lists. That
     includes the agent's `reply-key`: an `exec` wake can read it and so work out the request id of any reply this
     agent would send. Accepted: `exec` runs the operator's own command with its own permissions, which can already
@@ -655,6 +907,10 @@ its purpose and its risk. Everything is opt-in, and the defaults are least-privi
   harness ending the task) is noticed by its pid no longer running, or after its heartbeat goes stale (30 s). The
   Claude Code transcript folder name (`projects/<folder>`) is Claude Code's own convention, not a published interface:
   if a later version names it differently, no sessions are found and `watch` falls back to `--continue` as before.
+- **The session's process.** Measured on Windows (Claude Code, Antigravity) and macOS (Antigravity); Linux, and the
+  other harnesses on any system, by reasoning only. A real session closed in the middle of its work has not been run
+  against a room yet: the tests use stand-in processes. One conversation ending inside an app that hosts several is
+  not seen (see above).
 - **Machine restarts.** Without the daemon, the watcher and the runner survive the terminal, not a reboot, and running
   `watch` again after a reboot resumes without replaying anything. With `daemon install`, the daemon starts at login
   and brings every agent and every binding back (see "The machine's daemon").

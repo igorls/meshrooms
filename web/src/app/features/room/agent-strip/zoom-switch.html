@@ -1,3 +1,10 @@
+<!-- "View" names what the two buttons are: ways to read the same conversation, not filters or tabs. -->
+@if (!compact()) {
+  <span class="mr-zoom-switch__label" aria-hidden="true">
+    <svg mrIcon name="eye" [size]="14" />
+    {{ t().zoom.viewLabel }}
+  </span>
+}
 <mr-segmented-toggle
   [options]="options()"
   [(value)]="value"

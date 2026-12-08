@@ -30,6 +30,8 @@ test.describe('Agent invite prompt & BentoKit #164 link-only flow @F8 @F14 @F31'
 
       const url = await invite.createAgentInvite('Bento');
       expect(url).toContain('/agent/');
+      // The whole link, with its secret: the agent proves its key with it.
+      expect(url).toMatch(/#[A-Za-z0-9_-]+&k=[A-Za-z0-9_-]{43}(&h=[0-9a-f]{32,64})?$/);
 
       const scripted = agents.create();
       await scripted.connect(url);

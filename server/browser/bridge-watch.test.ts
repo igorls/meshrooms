@@ -2,15 +2,16 @@ import { afterEach, expect, test } from 'bun:test';
 import type { Floor } from '../../src/collab';
 import { spawn } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { taskBody } from '../../src/browser/board';
 import { openDecision } from '../../src/browser/decisions';
 import { BrowserAgent, CLAIM_NOTE, claimBrowser, listenRemembering, noteDropped, outboxProblem, peekWork, queuedMaySpeak, sendBrowser, takeDropped, validMessageWork } from '../browser-agent';
 import { claimIssueTask, releaseIssueTask } from '../github-issues';
+import { windowsShortPath } from '../windows-path';
 import { agentCli, answeredItems, cwdExposes, envProject, insideDir, iso, newerThreadWarning, ourProcess, runnerOwner, startFromNow, wakeGuard, ALIVE_WITHIN_MS, START_SETTLE_MS } from '../agent-cli';
 import {
-  CLAUDE_DENIED, CODEX_DISABLED, CODEX_PROFILE, DEFAULT_DSH_PROFILE, HARNESSES, HOME_SECRETS, PAUSED_NOTE, STDOUT_MAX_BYTES, STDOUT_TAIL_BYTES, WATCH_TIMING, appendNoFollow, claudeReadRules, claudeRulePath, clearDir, codexBase, codexConfig, codexThread, fileTail, killTree, nonRoomTools, parsePsOutput, reapGroup,
+  CLAUDE_DENIED, CODEX_DISABLED, CODEX_PROFILE, DEFAULT_DSH_PROFILE, DSH_READ_RISK, HARNESSES, HOME_SECRETS, PAUSED_NOTE, STDOUT_MAX_BYTES, STDOUT_TAIL_BYTES, WATCH_TIMING, appendNoFollow, claudeReadRules, claudeRulePath, clearDir, codexBase, codexConfig, codexThread, fileTail, killTree, nonRoomTools, parsePsOutput, reapGroup,
   runFingerprint, sameRun, wakeReadDenies, agentHomesFile, codexEnvDenies, envProjectProblem, knownAgentHomes, recordAgentHome, stopOwnChild, type KillDeps, canonicalPath, emptyState, harnessInvocation, heredocMarker, launcherRules, newestCodexThread,
   openFresh, readHarnessOutput, hermesWakeEnv, requestIds, wakeEnv, TOOL_SCAN_LIMIT, TOOL_SCAN_OVERFLOW, resolveProgram, runProgram, sessionLedger, type SessionClaim, sessionKey, splitTemplate, wakeLedger, watchLoop, watchPrompt, writeFresh,
   type WatchConfig, type WatchDeps, type WatchState,
@@ -326,6 +327,23 @@ test('an approval wall pauses at once too — it is never a retryable failure', 
   expect(logs.some(line => line.includes('not retried'))).toBe(true);
 });
 
+test('a wake whose Windows confinement drifted does not run, and the binding pauses until it is bound again', async () => {
+  const r = room(); await listened(r);
+  const mention = r.say('@Wren are you there?');
+  const h = harness(r, { replies: true }), state = { value: emptyState() }, logs: string[] = [];
+  let tries = 0;
+  const drifted = { ...deps(r, h, { until: after(h, 3600), state, logs }),
+    run: async () => { tries++; return { exitCode: null, error: 'a wake could read identity.json', confinementDrift: 'a wake could read identity.json' }; } };
+  expect(await watchLoop(config(), drifted)).toBe('stopped');
+  expect(tries).toBe(1);
+  const reason = String(state.value.paused?.reason);
+  expect(reason).toContain('Windows confinement no longer holds');
+  expect(reason).toContain('bind again');
+  expect(state.value.paused?.hard).toBe(true);
+  expect(state.value.recentRuns?.at(-1)?.outcome).toBe('paused');
+  expect(replies(r, mention)).toBe(0);
+}, 30_000);
+
 test('a breach or approval-wall pause holds until the operator restarts the watcher, past the timed retry', async () => {
   const r = room(); await listened(r);
   r.say('@Wren are you there?');
@@ -576,7 +594,7 @@ test('Claude Code gets the prompt on stdin, may run only the wake subcommands, n
   expect(args.slice(0, 11)).toEqual(['-p', '--continue', '--output-format', 'json', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--setting-sources', '', '--add-dir', join(watchConfig().roomDir, 'wake')]);
   const named = harnessInvocation(watchConfig({ claudeSettings: ['user', 'local'] }), 'the prompt', '/tmp/prompt.txt', found).args;
   expect(named[named.indexOf('--setting-sources') + 1]).toBe('user,local');
-  expect(list('--disallowedTools')).toEqual([...CLAUDE_DENIED, 'Read(**/.env*)']);
+  expect(list('--disallowedTools')).toEqual([...CLAUDE_DENIED, ...claudeReadRules([], process.platform, { roots: [homedir(), watchConfig().agentHome] })]);
   const allowed = list('--allowedTools');
   expect(allowed).toEqual(launcherRules(L));
   expect(allowed).toContain(`Bash(bun "${L}" listen *)`);
@@ -603,6 +621,59 @@ test('Claude Code rule paths: lower-case drive without its colon on Windows, a l
   expect(claudeRulePath('C:\\Users\\me\\.ssh', 'win32')).toBe('//c/Users/me/.ssh');
   expect(claudeRulePath('/home/me/.ssh', 'linux')).toBe('//home/me/.ssh');
   expect(claudeReadRules([{ path: '/home/me/.aws', dir: true }], 'linux')).toEqual(['Read(//home/me/.aws/**)', 'Read(**/.env*)']);
+});
+
+test('on Windows, Claude Code read denies hold whatever the spelling: lower case, 8.3 short names, and any short-name segment under the protected roots', () => {
+  const shortNames: Record<string, string> = {
+    'C:\\Users\\Me\\.meshrooms\\agents-x\\rooms\\R\\identity.json': 'C:\\Users\\Me\\MESHRO~1\\AGENTS~1\\rooms\\R\\IDENTI~1.JSO',
+    'C:\\Users\\Me\\.ssh': 'C:\\Users\\Me\\SSH~1',
+  };
+  const rules = claudeReadRules([
+    { path: 'C:\\Users\\Me\\.meshrooms\\agents-x\\rooms\\R\\identity.json', dir: false },
+    { path: 'C:\\Users\\Me\\.ssh', dir: true },
+    { path: 'C:\\Users\\Me\\.aws', dir: true },
+  ], 'win32', { roots: ['C:\\Users\\Me', 'C:\\Users\\Me\\.meshrooms\\agents-x', 'D:\\Agents'], shortName: path => shortNames[path] });
+  // Every spelling of each denied path that can be listed: as it is, in lower case, by its short name.
+  for (const rule of ['Read(//c/Users/Me/.meshrooms/agents-x/rooms/R/identity.json)', 'Read(//c/users/me/.meshrooms/agents-x/rooms/r/identity.json)',
+    'Read(//c/Users/Me/MESHRO~1/AGENTS~1/rooms/R/IDENTI~1.JSO)', 'Read(//c/users/me/meshro~1/agents~1/rooms/r/identi~1.jso)',
+    'Read(//c/Users/Me/.ssh/**)', 'Read(//c/users/me/.ssh/**)', 'Read(//c/Users/Me/SSH~1/**)', 'Read(//c/users/me/ssh~1/**)',
+    'Read(//c/Users/Me/.aws/**)', 'Read(//c/users/me/.aws/**)']) expect(rules).toContain(rule);
+  // .env files in any case, and any segment with ~ and a digit: in the working folder, the home folder and other roots.
+  expect(rules).toContain('Read(**/.env*)');
+  expect(rules).toContain('Read(**/.[eE][nN][vV]*)');
+  for (let digit = 0; digit <= 9; digit++) {
+    for (const prefix of ['', '//c/Users/Me/', '//d/Agents/']) {
+      expect(rules).toContain(`Read(${prefix}**/*~${digit}*)`);
+      expect(rules).toContain(`Read(${prefix}**/*~${digit}*/**)`);
+    }
+  }
+  // A root inside another adds nothing; elsewhere the spelling rules are not needed.
+  if (process.platform === 'win32') expect(rules.some(rule => rule.startsWith('Read(//c/Users/Me/.meshrooms/agents-x/**/*~'))).toBe(false);
+  // Other Win32 aliases: segments Windows trims (a trailing dot or space), alternate data streams (a colon), under the
+  // same roots; device paths and administrative shares anywhere. Classes, never '?' or a bare '.', which would match all.
+  for (const prefix of ['', '//c/Users/Me/', '//d/Agents/']) for (const segment of ['*[.]', '*[ ]', '*[:]*']) {
+    expect(rules).toContain(`Read(${prefix}**/${segment})`);
+    expect(rules).toContain(`Read(${prefix}**/${segment}/**)`);
+  }
+  for (const prefix of ['//[?]/**', '//[.]/**', '//localhost/**', '//127.0.0.1/**', '//*/*[$]/**', '//*/*[$]']) expect(rules).toContain(`Read(${prefix})`);
+  expect(rules.some(rule => /\/\/\?|\/\/\.\//.test(rule))).toBe(false);
+  // The folder of every denied path is a protected root too, so one outside the listed roots is covered.
+  const elsewhere = claudeReadRules([{ path: 'E:\\Keys\\agent\\identity.json', dir: false }], 'win32', { roots: ['C:\\Users\\Me'], shortName: () => undefined });
+  expect(elsewhere).toContain('Read(//e/Keys/agent/**/*~1*)');
+  expect(elsewhere).toContain('Read(//e/Keys/agent/**/*[:]*)');
+  expect(new Set(rules).size).toBe(rules.length);
+  expect(claudeReadRules([{ path: '/home/me/.ssh', dir: true }], 'linux', { roots: ['/home/me'], shortName: () => '/x' })).toEqual(['Read(//home/me/.ssh/**)', 'Read(**/.env*)']);
+});
+
+test('a real 8.3 short name on this machine is denied too (Windows with 8.3 names only)', () => {
+  if (process.platform !== 'win32') return;
+  const dir = tempHome(), env = join(dir, '.env.local');
+  writeFileSync(env, 'SECRET=1');
+  const short = windowsShortPath(env);
+  if (!short) { console.log('skipped: 8.3 names are off on this volume'); return; }
+  expect(short).toMatch(/~\d/);
+  const rules = claudeReadRules([{ path: env, dir: false }], 'win32', { roots: [dir] });
+  expect(rules).toContain(`Read(${claudeRulePath(short, 'win32')})`);
 });
 
 test('a Codex wake runs under a permission profile of its own: the room\'s wake folders writable, secrets unreadable, no network, search, MCP servers or computer use', () => {
@@ -1499,15 +1570,22 @@ test('watch CLI validates dsh options (--profile, rejected flags) and records ds
     await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'dsh', '--command', 'dsh {prompt_file}'])).rejects.toThrow('--command is for --harness exec');
     await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'dsh', '--allow-tools', 'Read'])).rejects.toThrow('--allow-tools is for --harness claude');
 
-    // Valid dsh watch starts cleanly with a fake binary, pins cwd to room folder, and prints the dsh permissions block.
+    // DSH can't deny a read: binding it needs the operator to accept that by name, and the flag is for dsh only.
     const fakeBin = join(home, process.platform === 'win32' ? 'fake-dsh.exe' : 'fake-dsh');
     writeFileSync(fakeBin, '');
-    const bound = await agentCli(['watch', '--room', r.roomId, '--harness', 'dsh', '--profile', 'meshrooms-wake', '--harness-bin', fakeBin]) as Record<string, any>;
+    await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'dsh', '--profile', 'meshrooms-wake', '--harness-bin', fakeBin]))
+      .rejects.toThrow(`${DSH_READ_RISK} To bind it anyway, run the same command with --unconfined-reads.`);
+    await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'exec', '--command', 'x {prompt_file}', '--unconfined-reads'])).rejects.toThrow('--unconfined-reads is for --harness dsh');
+    expect(existsSync(join(r.agent.dir, 'watch.json'))).toBe(false);
+
+    // Valid dsh watch starts cleanly with a fake binary, pins cwd to room folder, and prints the dsh permissions block and the risk.
+    const bound = await agentCli(['watch', '--room', r.roomId, '--harness', 'dsh', '--profile', 'meshrooms-wake', '--harness-bin', fakeBin, '--unconfined-reads']) as Record<string, any>;
     try {
       expect(bound).toMatchObject({
         watching: true,
         harness: 'dsh',
         profile: 'meshrooms-wake',
+        risk: DSH_READ_RISK,
         workingFolder: r.agent.dir,
         session: 'fresh session per wake',
         permissions: {
@@ -1518,7 +1596,8 @@ test('watch CLI validates dsh options (--profile, rejected flags) and records ds
         },
       });
       const status = await agentCli(['watch-status', '--room', r.roomId]) as Record<string, any>;
-      expect(status).toMatchObject({ harness: 'dsh', profile: 'meshrooms-wake', workingFolder: r.agent.dir });
+      expect(status).toMatchObject({ harness: 'dsh', profile: 'meshrooms-wake', workingFolder: r.agent.dir, wakes: 'on', risk: DSH_READ_RISK });
+      expect(JSON.parse(readFileSync(join(r.agent.dir, 'watch.json'), 'utf8'))).toMatchObject({ harness: 'dsh', unconfinedReads: true });
     } finally {
       await agentCli(['watch-stop', '--room', r.roomId]).catch(() => {});
       if (typeof bound.pid === 'number') try { process.kill(bound.pid); } catch { /* Already stopped. */ }

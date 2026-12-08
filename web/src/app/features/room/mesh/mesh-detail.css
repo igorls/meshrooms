@@ -94,7 +94,7 @@
   gap: var(--space-3);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-mesh-detail {
     padding-block: var(--space-5) max(var(--space-6), env(safe-area-inset-bottom));
     padding-inline: var(--space-6);

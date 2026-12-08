@@ -95,7 +95,7 @@ async function inviteAgent(page: Page, agent: ScriptedAgent, name: string) {
   await invite.selectTab(/AI agent/i);
   const text = await invite.createAgentInvite(name);
   await invite.close();
-  const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(text);
+  const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(text);
   expect(match, 'agent invite link').toBeTruthy();
   agent.connect(match![0], { harness: 'claude', model: 'sonnet' });
   const admit = room.admitButton(name).first();

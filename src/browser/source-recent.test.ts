@@ -87,3 +87,46 @@ describe('BrowserSource recent-rooms title refresh', () => {
     }
   });
 });
+
+describe('BrowserSource.rememberJoined: a room a phone was admitted to, listed before it is opened', () => {
+  beforeEach(() => {
+    fakeStorage.records.clear();
+  });
+
+  const roomId = crypto.randomUUID();
+  /** A source whose room service counts what it is asked: keeping a room asks it nothing more. */
+  function counted() {
+    const asked: string[] = [];
+    const api = { command: async (action: string) => { asked.push(action); return {}; } } as unknown as BrowserApi;
+    return { source: new BrowserSource(api, 15, 100, 15), asked };
+  }
+
+  test('a status naming this device a member: the room is listed first, stored before it answers, and a reload offers it', async () => {
+    fakeStorage.records.set('recent-rooms', [{ id: 'older-room', title: 'Older' }]);
+    const { source, asked } = counted();
+    const listed = [{ id: roomId, title: 'Core Team' }, { id: 'older-room', title: 'Older' }];
+    expect(await source.rememberJoined(roomId, { memberId: 'm-1', title: 'Core Team' })).toEqual({ listed: true, rooms: listed });
+    // Stored by the time it answers, from the status the caller had: no second request.
+    expect(fakeStorage.records.get('recent-rooms')).toEqual(listed);
+    expect(asked).toEqual([]);
+    // Only the room is kept: nothing of a code or a key.
+    expect([...fakeStorage.records.keys()]).toEqual(['recent-rooms']);
+    // Asked again (a second check): listed, and the list stays as it is.
+    expect(await source.rememberJoined(roomId, { memberId: 'm-1', title: 'Core Team' })).toEqual({ listed: true });
+    // The page loaded again: the room is among this device's rooms (Recents).
+    expect((await counted().source.start()).recent).toEqual(listed);
+  });
+
+  test('a status naming no member (still waiting, declined or expired): nothing is listed or kept', async () => {
+    for (const status of [
+      { request: { id: 'r', state: 'pending', linkedMemberId: 'm-1' } },
+      { request: { id: 'r', state: 'declined' } },
+      { request: { id: 'r', state: 'expired' } },
+      { memberId: '' },
+      {},
+    ]) {
+      expect(await counted().source.rememberJoined(roomId, status)).toEqual({ listed: false });
+      expect(fakeStorage.records.size).toBe(0);
+    }
+  });
+});

@@ -32,6 +32,7 @@ export const STORAGE_KEYS = {
   roomTones: ROOM_TONES_KEY,
   localSession: `${P}local-session`,
   accountPending: `${P}account-pending`,
+  roomLink: `${P}room-link`,
   pwaInstallDismissed: `${P}pwa-install-dismissed`,
 } as const;
 

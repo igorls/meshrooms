@@ -109,7 +109,7 @@
   margin-inline-start: auto;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-op-toast {
     inset-block-start: var(--space-3);
     inset-inline: var(--space-4);

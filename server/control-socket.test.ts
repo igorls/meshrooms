@@ -7,20 +7,24 @@ import { browserHandler } from './browser/http';
 import { ControlService } from './browser/control';
 import { serviceWebsocket, type ServiceSocketData } from './browser/sockets';
 import { MachineControl } from './control-socket';
-import { CONTROLLERS_FILE, POLICY_FILE, readControllers, readPolicy, removeController, type TurnResult } from './remote-control';
+import { MACHINES_FILE, readMachines } from './control-machines';
+import { CONTROLLERS_FILE, POLICY_FILE, SWITCH_FILE, readControllers, readPolicy, readRemoteSwitch, removeController, setRemoteSwitch, type TurnResult } from './remote-control';
 import { PERSON_IDENTITY } from './person';
 import { testDirectory } from './test-directory';
 import {
-  CONTROL_SINGLE_BYTES, ControlClient, ControlSendError, controlLink, controlWords, enrolMac, openEnrolled, type ControlKeys, type ControlSelf, type EnrolledMachine,
+  CONTROL_SINGLE_BYTES, ControlClient, ControlSendError, controlCode, controlLink, controlWords, enrolMac, openEnrolled, type ControlKeys, type ControlSelf, type EnrolledMachine,
 } from '../src/browser/control-client';
 import { base64, controlRoom, deviceId, encode } from '../src/browser/protocol';
 import { encodeSecret, newSecret } from '../src/browser/pairing';
+import { PAIR_WORDS } from '../src/browser/pair-word-list';
 import { encryptRelayEnvelope, exportRawPublicKey, generateEncKeyPair, signEncBinding, type RelayEnvelope, type RosterEntry } from '../src/browser/relay-crypto';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 const until = async (check: () => boolean, ms = 5_000) => { for (const end = Date.now() + ms; !check() && Date.now() < end;) await Bun.sleep(10); return check(); };
 const fast = { minMs: 20, maxMs: 100, refusedMs: 100 };
+/** A code as the app's enrolment window makes one when it opens (control.rs new_code): four random pairing words. */
+const appCode = () => [...crypto.getRandomValues(new Uint8Array(4))].map(b => PAIR_WORDS[b]).join(' ');
 
 /** A device's keys: signing, and encryption bound to it for every room. `jwk` for the machine's identity.json. */
 async function keys() {
@@ -56,9 +60,11 @@ async function service() {
 }
 
 /** A machine: its person folder with an identity, and its control socket with a fake turn runner and listing. */
-async function machine(origin: string, admitted: Set<string>, options: { runTurn?: (input: any, deps: any) => Promise<TurnResult>; turns?: any; pollMs?: number } = {}) {
+async function machine(origin: string, admitted: Set<string>, options: { runTurn?: (input: any, deps: any) => Promise<TurnResult>; turns?: any; pollMs?: number; name?: string; off?: boolean } = {}) {
   const dir = testDirectory('control-socket'); cleanups.push(dir.cleanup);
   const home = join(dir.path, 'person'); mkdirSync(home, { recursive: true });
+  // The person turned remote control on in the app, unless the test is about it being off (a new install's default).
+  if (!options.off) setRemoteSwitch(home, true);
   const me = await keys();
   writeFileSync(join(home, PERSON_IDENTITY), await me.identityJson());
   admitted.add(me.id);
@@ -69,7 +75,7 @@ async function machine(origin: string, admitted: Set<string>, options: { runTurn
     return { state: 'done', turnId: '11111111-1111-4111-8111-111111111111', sessionId: input.sessionId, reply: `Echo: ${input.text}`, truncated: false };
   });
   const make = () => new MachineControl({
-    home, log: line => logs.push(line), backoff: fast, pollMs: options.pollMs ?? 50, machine: { name: 'Synthetic machine', platform: 'test' },
+    home, log: line => logs.push(line), backoff: fast, pollMs: options.pollMs ?? 50, machine: { name: options.name ?? 'Synthetic machine', platform: 'test' }, service: () => origin,
     scan: async () => [{ harness: 'claude', label: 'Claude Code', detected: true, sessionsAvailable: true }],
     remote: { home, locks: join(dir.path, 'locks'), machine: {} as never, scanner: { sessions: async harness => ({ harness, sessionsAvailable: true, sessions: [{ id: 's1', title: 'Synthetic session', folder: 'project', lastActiveAt: null }], truncated: false }) } },
     runTurn, ...(options.turns ? { turns: options.turns } : {}),
@@ -103,11 +109,14 @@ async function browser(origin: string, url: string, admitted: Set<string>) {
   cleanups.push(() => client.stop());
   client.start();
   await until(() => client.state === 'ready');
-  /** The fields of this browser's enrolment link, its secret, and the words it shows. */
-  const startEnrolment = async () => {
+  /**
+   * The fields of this browser's enrolment link and its secret; the app's window then shows its `code`, which the person
+   * types here, and `words` are what this browser shows for it.
+   */
+  const startEnrolment = async (code = appCode()) => {
     enrolling = newSecret();
     const fields = { origin, name: 'Laptop browser', device: me.id, sign: me.publicKey, enc: me.encPublicKey, encVersion: 1, encSig: me.encSig, secret: enrolling };
-    return { fields, link: controlLink(fields), words: await controlWords(enrolling, fields), secret: encodeSecret(enrolling) };
+    return { fields, link: controlLink(fields), code, words: await controlWords(enrolling, fields, code), secret: encodeSecret(enrolling) };
   };
   const request = async (to: string, body: Record<string, unknown>, at = Date.now(), expiresAt = at + 60_000, id: string = crypto.randomUUID()) => {
     await client.send(to, { v: 1, t: 'request', id, at, expiresAt, ...body });
@@ -121,8 +130,8 @@ async function enrolled(trusted = true, options: Parameters<typeof machine>[2] =
   const s = await service();
   const m = await machine(s.origin, s.admitted, options);
   const b = await browser(s.origin, s.url, s.admitted);
-  const { fields, words, secret } = await b.startEnrolment();
-  await m.control.enrol({ ...fields, secret, words, trusted });
+  const { fields, code, words, secret } = await b.startEnrolment();
+  await m.control.enrol({ ...fields, secret, code, words, trusted });
   expect(await until(() => b.machines.has(m.me.id))).toBe(true);
   return { s, m, b };
 }
@@ -133,15 +142,17 @@ test('enrolment: the person types the browser\'s words, the machine answers with
   // No controller yet: the machine isn't on the service.
   expect(m.control.status()).toMatchObject({ device: m.me.id, connections: [], enrolling: 0 });
   const b = await browser(s.origin, s.url, s.admitted);
-  const { fields, link, words, secret } = await b.startEnrolment();
-  expect(link).toStartWith('meshrooms://control?v=1&');
+  const { fields, link, code, words, secret } = await b.startEnrolment();
+  expect(link).toStartWith('meshrooms://control?v=2&');
   expect(words.split(' ')).toHaveLength(5);
-  // Other words, or none, add nothing.
-  await expect(m.control.enrol({ ...fields, secret, words: 'not the words' })).rejects.toMatchObject({ status: 400 });
-  await expect(m.control.enrol({ ...fields, secret: 'short', words })).rejects.toMatchObject({ status: 400 });
+  // Other words, or none, or no code, add nothing.
+  await expect(m.control.enrol({ ...fields, secret, code, words: 'not the words' })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...fields, secret: 'short', code, words })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...fields, secret, words })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...fields, secret, code: 'not a code', words })).rejects.toMatchObject({ status: 400 });
   expect(readControllers(m.home)).toEqual([]);
   // Typed with other case and spacing, as a person might.
-  const answer = await m.control.enrol({ ...fields, secret, words: `  ${words.toUpperCase().replace(/ /g, ',  ')} `, trusted: true }) as any;
+  const answer = await m.control.enrol({ ...fields, secret, code, words: `  ${words.toUpperCase().replace(/ /g, ',  ')} `, trusted: true }) as any;
   expect(answer).toMatchObject({ controller: { device: b.me.id, name: 'Laptop browser', origin: s.origin }, machine: { device: m.me.id } });
   expect(readPolicy(m.home).trusted).toEqual([b.me.id]);
   expect(await until(() => b.machines.has(m.me.id))).toBe(true);
@@ -214,8 +225,8 @@ test('a long reply travels in parts and arrives whole; malformed parts are dropp
   const s = await service();
   const m = await machine(s.origin, s.admitted, { runTurn: async (input: any) => ({ state: 'done', turnId: crypto.randomUUID(), sessionId: input.sessionId, reply: long, truncated: false }) });
   const b = await browser(s.origin, s.url, s.admitted);
-  const { fields, words, secret } = await b.startEnrolment();
-  await m.control.enrol({ ...fields, secret, words, trusted: true });
+  const { fields, code, words, secret } = await b.startEnrolment();
+  await m.control.enrol({ ...fields, secret, code, words, trusted: true });
   expect(await until(() => b.machines.has(m.me.id))).toBe(true);
   writeFileSync(join(m.home, POLICY_FILE), JSON.stringify({ enabled: true, harnesses: ['claude'], trusted: [b.me.id] }));
   expect(JSON.stringify({ reply: long }).length).toBeGreaterThan(10 * CONTROL_SINGLE_BYTES);
@@ -267,21 +278,80 @@ test('a controller removed on the machine is unlinked, and with none left the ma
   expect(lone.control.status().connections).toMatchObject([{ origin: s.origin }]);
 });
 
-test('the words bind the link: another service, name, device or key gives other words, and the machine refuses them', async () => {
-  const secret = newSecret(), a = await keys(), b = await keys();
+test("the words bind the link and the app's code: another service, name, device, key or code gives other words, and the machine refuses them", async () => {
+  const secret = newSecret(), a = await keys(), b = await keys(), code = appCode();
   const fields = { origin: 'https://rooms.example', name: 'Laptop browser', device: a.id, sign: a.publicKey };
-  const words = await controlWords(secret, fields);
+  const words = await controlWords(secret, fields, code);
   for (const changed of [{ origin: 'https://elsewhere.example' }, { name: 'Laptop browser ' }, { device: b.id }, { sign: b.publicKey }])
-    expect(await controlWords(secret, { ...fields, ...changed })).not.toBe(words);
-  expect(await controlWords(newSecret(), fields)).not.toBe(words);
+    expect(await controlWords(secret, { ...fields, ...changed }, code)).not.toBe(words);
+  expect(await controlWords(newSecret(), fields, code)).not.toBe(words);
+  // The same link with another window's code: other words.
+  let other = appCode();
+  while (other === code) other = appCode();
+  expect(await controlWords(secret, fields, other)).not.toBe(words);
   // The machine checks the words against the fields it is given: a link changed on its way is refused.
   const s = await service();
   const m = await machine(s.origin, s.admitted);
   const br = await browser(s.origin, s.url, s.admitted);
   const start = await br.startEnrolment();
-  await expect(m.control.enrol({ ...start.fields, name: 'Someone else', secret: start.secret, words: start.words })).rejects.toMatchObject({ status: 400 });
-  await expect(m.control.enrol({ ...start.fields, origin: 'https://elsewhere.example', secret: start.secret, words: start.words })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...start.fields, name: 'Someone else', secret: start.secret, code: start.code, words: start.words })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...start.fields, origin: 'https://elsewhere.example', secret: start.secret, code: start.code, words: start.words })).rejects.toMatchObject({ status: 403 });
   expect(readControllers(m.home)).toEqual([]);
+});
+
+test("a page that made the link but never saw the app's code can't produce words the machine takes", async () => {
+  const s = await service();
+  const m = await machine(s.origin, s.admitted);
+  // The page: its own keys and secret, a link naming the service this machine uses, and words it computes itself.
+  const page = await browser(s.origin, s.url, s.admitted);
+  const minted = await page.startEnrolment();
+  // The app's window opened and made its own code, which only the window shows.
+  const shown = appCode();
+  // Words the page shows without the code (none, or any it guesses): refused, nothing added.
+  const guesses = ['', ...Array.from({ length: 20 }, appCode)].filter(guess => guess !== shown);
+  for (const guess of guesses) {
+    const words = await controlWords(minted.fields.secret, minted.fields, guess);
+    await expect(m.control.enrol({ ...minted.fields, secret: minted.secret, code: shown, words })).rejects.toMatchObject({ status: 400 });
+  }
+  expect(readControllers(m.home)).toEqual([]);
+  // Only with the code the window showed, copied by the person into the page, do the words match.
+  const words = await controlWords(minted.fields.secret, minted.fields, shown);
+  await m.control.enrol({ ...minted.fields, secret: minted.secret, code: shown, words });
+  expect(readControllers(m.home).map(c => c.device)).toEqual([page.me.id]);
+});
+
+test('a code from an earlier window does not finish a later enrolment, and words typed for one window fail in the next', async () => {
+  const s = await service();
+  const m = await machine(s.origin, s.admitted);
+  const br = await browser(s.origin, s.url, s.admitted);
+  // The first window's code and the words for it; the window closed, a new link opened a new window with a new code.
+  const first = await br.startEnrolment();
+  let later = appCode();
+  while (later === first.code) later = appCode();
+  await expect(m.control.enrol({ ...first.fields, secret: first.secret, code: later, words: first.words })).rejects.toMatchObject({ status: 400 });
+  // A new link (new secret) with the old window's code and words: refused too.
+  const second = await br.startEnrolment(first.code);
+  await expect(m.control.enrol({ ...second.fields, secret: second.secret, code: later, words: first.words })).rejects.toMatchObject({ status: 400 });
+  await expect(m.control.enrol({ ...second.fields, secret: second.secret, code: later, words: second.words })).rejects.toMatchObject({ status: 400 });
+  expect(readControllers(m.home)).toEqual([]);
+  // The second link, with the code its own window shows and the words for it: let in.
+  const words = await controlWords(second.fields.secret, second.fields, later);
+  await m.control.enrol({ ...second.fields, secret: second.secret, code: later, words });
+  expect(readControllers(m.home).map(c => c.device)).toEqual([br.me.id]);
+});
+
+test("a link naming a room service this person doesn't use is refused, even with the right words", async () => {
+  const s = await service();
+  const m = await machine(s.origin, s.admitted);
+  const br = await browser(s.origin, s.url, s.admitted);
+  const start = await br.startEnrolment();
+  for (const origin of ['https://evil.example', 'https://meshrooms.ai.evil.example', 'https://meshrooms.ai:8443', 'http://127.0.0.2:1']) {
+    const fields = { ...start.fields, origin };
+    const words = await controlWords(start.fields.secret, fields, start.code);
+    await expect(m.control.enrol({ ...fields, secret: start.secret, code: start.code, words })).rejects.toMatchObject({ status: 403 });
+  }
+  expect(readControllers(m.home)).toEqual([]);
+  expect(m.control.status().connections).toEqual([]);
 });
 
 test("enrolment refuses bad input, never replaces a policy it can't read, and a second enrolment can take trust back", async () => {
@@ -289,7 +359,7 @@ test("enrolment refuses bad input, never replaces a policy it can't read, and a 
   const m = await machine(s.origin, s.admitted);
   const br = await browser(s.origin, s.url, s.admitted);
   const start = await br.startEnrolment();
-  const enrol = (extra: Record<string, unknown>) => m.control.enrol({ ...start.fields, secret: start.secret, words: start.words, ...extra });
+  const enrol = (extra: Record<string, unknown>) => m.control.enrol({ ...start.fields, secret: start.secret, code: start.code, words: start.words, ...extra });
   await expect(enrol({ sign: 'not a key' })).rejects.toMatchObject({ status: 400 });
   await expect(enrol({ trusted: 'yes' })).rejects.toMatchObject({ status: 400 });
   writeFileSync(join(m.home, POLICY_FILE), 'not json');
@@ -365,7 +435,7 @@ test('the enrolment window\'s choice of harnesses turns remote control on with t
   const m = await machine(s.origin, s.admitted);
   const br = await browser(s.origin, s.url, s.admitted);
   const start = await br.startEnrolment();
-  const enrol = (extra: Record<string, unknown>) => m.control.enrol({ ...start.fields, secret: start.secret, words: start.words, ...extra });
+  const enrol = (extra: Record<string, unknown>) => m.control.enrol({ ...start.fields, secret: start.secret, code: start.code, words: start.words, ...extra });
   await expect(enrol({ harnesses: 'claude' })).rejects.toMatchObject({ status: 400 });
   await expect(enrol({ harnesses: ['exec'] })).rejects.toMatchObject({ status: 400 });
   // Refused after the controller was added: it is taken back out.
@@ -383,4 +453,210 @@ test('the enrolment window\'s choice of harnesses turns remote control on with t
   await expect(enrol({ harnesses: ['exec'], trusted: false })).rejects.toMatchObject({ status: 400 });
   expect(readFileSync(join(m.home, CONTROLLERS_FILE), 'utf8')).toBe(before);
   expect(readPolicy(m.home)).toEqual({ enabled: false, harnesses: [], trusted: [br.me.id] });
+});
+
+// ---------------------------------------------------------------------------
+// The controller's side: a desktop app that controls other computers
+// ---------------------------------------------------------------------------
+
+type Machine = Awaited<ReturnType<typeof machine>>;
+/** The fields of a `meshrooms://control` link, as the other computer's app reads them. */
+const linkFields = (url: string) => {
+  const q = new URL(url.replace(/^meshrooms:\/\/control/, 'http://link/')).searchParams;
+  return { origin: q.get('origin')!, name: q.get('name')!, device: q.get('device')!, sign: q.get('sign')!, enc: q.get('enc')!, encVersion: Number(q.get('encVersion')), encSig: q.get('encSig')!, secret: q.get('secret')! };
+};
+/** One computer enrols another as the person would: the link from `from`, `to`'s code typed at `from`, its words typed at `to`. */
+async function controls(from: Machine, to: Machine, name: string) {
+  const { url } = await from.control.machines.enrol({ name });
+  const code = appCode(), { words } = await from.control.machines.words({ code });
+  await to.control.enrol({ ...linkFields(url), code, words, trusted: true, harnesses: ['claude'] });
+  expect(await until(() => from.control.machines.view().machines.some(m => m.device === to.me.id))).toBe(true);
+}
+const ask = async (from: Machine, to: string, body: Record<string, unknown>) => {
+  const id = crypto.randomUUID(), at = Date.now();
+  await from.control.machines.send({ to, packet: { v: 1, t: 'request', id, at, expiresAt: at + 60_000, ...body } });
+  return id;
+};
+/** The replies `m` has kept for its page to request `id`. */
+const heard = async (m: Machine, id: string, done: (r: any) => boolean = () => true) => {
+  let found: any[] = [];
+  expect(await until(() => { void m.control.machines.events(undefined).then(e => { found = e.packets.map(p => p.packet as any).filter(p => p.id === id); }); return found.some(done); })).toBe(true);
+  return found;
+};
+
+test('a desktop app controls another computer over its own socket: it enrols it, asks, and keeps the answers for its page', async () => {
+  const s = await service();
+  const a = await machine(s.origin, s.admitted, { name: 'Laptop' }), b = await machine(s.origin, s.admitted, { name: 'Office desktop' });
+  // Nothing enrolled either way: neither is on the service.
+  expect(a.control.machines.view()).toEqual({ enabled: true, origin: s.origin, state: 'closed', peers: [], machines: [], offers: [] });
+  expect(a.control.status().connections).toEqual([]);
+  await expect(a.control.machines.enrol({ name: '   ' })).rejects.toMatchObject({ status: 400 });
+
+  // No words before there is an enrolment.
+  await expect(a.control.machines.words({ code: appCode() })).rejects.toMatchObject({ status: 409 });
+  const { url, origin, expiresAt } = await a.control.machines.enrol({ name: 'Laptop app' });
+  const fields = linkFields(url);
+  expect(origin).toBe(s.origin);
+  expect(fields).toMatchObject({ origin: s.origin, name: 'Laptop app', device: a.me.id, sign: a.me.publicKey, enc: a.me.encPublicKey, encVersion: 1, encSig: a.me.encSig });
+  // The other computer's window shows its code; typed here, it gives the words to type there. A typo is caught here.
+  const code = appCode();
+  await expect(a.control.machines.words({ code: 'not the code' })).rejects.toMatchObject({ status: 400, code: 'control-enrol-code' });
+  const { words } = await a.control.machines.words({ code: `  ${code.toUpperCase()} ` });
+  expect(words.split(' ')).toHaveLength(5);
+  expect(controlCode(code)).toBe(code);
+  expect(a.control.machines.view()).toMatchObject({ enrolling: { expiresAt }, machines: [] });
+  // Enrolling puts it on the service, where the other computer's offer will find it.
+  expect(await until(() => a.control.machines.view().state === 'ready')).toBe(true);
+  // At the other computer, the person types the words; it answers with its keys under the link's secret.
+  await b.control.enrol({ ...fields, code, words, trusted: true, harnesses: ['claude'] });
+  expect(await until(() => a.control.machines.view().machines.length === 1)).toBe(true);
+  const view = a.control.machines.view();
+  expect(view).toMatchObject({ state: 'ready', machines: [{ device: b.me.id, name: 'Office desktop', platform: 'test' }], offers: [] });
+  expect(view.enrolling).toBeUndefined();
+  // The keys stay with the device: the file has them, the page's picture none.
+  expect(readMachines(a.home)).toMatchObject([{ device: b.me.id, sign: b.me.publicKey, enc: b.me.encPublicKey, origin: s.origin }]);
+  expect(JSON.stringify(view)).not.toContain(b.me.publicKey);
+  expect(JSON.stringify(view)).not.toContain(b.me.encPublicKey);
+  expect(await until(() => a.control.machines.view().peers.some(p => p.device === b.me.id && p.online))).toBe(true);
+
+  // A page that waits hears a reply as it comes.
+  const before = await a.control.machines.events(undefined);
+  const waiting = a.control.machines.events(before.cursor, 5_000);
+  const helloId = await ask(a, b.me.id, { op: 'hello' });
+  expect((await waiting).cursor).not.toBe(before.cursor);
+  const [hello] = await heard(a, helloId);
+  expect(hello).toMatchObject({ t: 'reply', ok: true, machine: { name: 'Office desktop' }, policy: { enabled: true, harnesses: ['claude'] }, trusted: true });
+  // A prompt runs there as this device's, and both of its answers come back in order.
+  const promptId = await ask(a, b.me.id, { op: 'prompt', harness: 'claude', sessionId: 's1', text: 'Are the tests green?' });
+  const turn = await heard(a, promptId, r => r.state === 'done');
+  expect(turn.map(r => r.state)).toEqual(['running', 'done']);
+  expect(turn[1]).toMatchObject({ reply: 'Echo: Are the tests green?', sessionId: 's1' });
+  expect(b.turns).toMatchObject([{ controller: a.me.id, harness: 'claude', sessionId: 's1', text: 'Are the tests green?' }]);
+  // Read once, a cursor gives only what came after it; another daemon's cursor reads everything again.
+  const now = await a.control.machines.events(undefined);
+  expect((await a.control.machines.events(now.cursor)).packets).toEqual([]);
+  expect(await a.control.machines.events('other.0.0')).toMatchObject({ reset: true, packets: now.packets });
+
+  // The page may only make a controller's requests, and only to a machine on the list.
+  const packet = { v: 1, t: 'request', id: crypto.randomUUID(), at: Date.now(), expiresAt: Date.now() + 60_000, op: 'hello' };
+  await expect(a.control.machines.send({ to: 'f'.repeat(64), packet })).rejects.toMatchObject({ status: 404, code: 'control-unknown-recipient' });
+  await expect(a.control.machines.send({ to: b.me.id, packet: { ...packet, t: 'enrolled' } })).rejects.toMatchObject({ status: 400 });
+  await expect(a.control.machines.send({ to: b.me.id, packet: { ...packet, op: 'enrol' } })).rejects.toMatchObject({ status: 400 });
+  // The other computer never asked to control this one: a request from it is not run.
+  expect(a.turns).toEqual([]);
+
+  // After the daemon starts again the machine is still there, from the file alone.
+  await a.restart();
+  expect(await until(() => a.control.machines.view().state === 'ready' && a.control.machines.view().peers.some(p => p.online))).toBe(true);
+  const [again] = await heard(a, await ask(a, b.me.id, { op: 'hello' }));
+  expect(again).toMatchObject({ ok: true });
+  // Removed: nothing more is sent to it, and with nothing left to control the socket closes.
+  expect(await a.control.machines.remove(b.me.id)).toEqual({ removed: true });
+  expect(await a.control.machines.remove(b.me.id)).toEqual({ removed: false });
+  await expect(ask(a, b.me.id, { op: 'hello' })).rejects.toMatchObject({ status: 404 });
+  expect(a.control.machines.view()).toMatchObject({ state: 'closed', machines: [] });
+  expect(a.control.status().connections).toEqual([]);
+});
+
+test('two desktop apps control each other on one socket each, and a browser still controls either', async () => {
+  const s = await service();
+  const a = await machine(s.origin, s.admitted, { name: 'Laptop' }), b = await machine(s.origin, s.admitted, { name: 'Office desktop' });
+  await controls(a, b, 'Laptop app');
+  await controls(b, a, 'Office app');
+  const web = await browser(s.origin, s.url, s.admitted);
+  const enrolment = await web.startEnrolment();
+  await a.control.enrol({ ...enrolment.fields, secret: enrolment.secret, code: enrolment.code, words: enrolment.words, trusted: true });
+  expect(await until(() => web.machines.has(a.me.id))).toBe(true);
+
+  // Each prompt runs on the computer it names, as the device that sent it.
+  const toB = await ask(a, b.me.id, { op: 'prompt', harness: 'claude', sessionId: 's1', text: 'for the office desktop' });
+  const toA = await ask(b, a.me.id, { op: 'prompt', harness: 'claude', sessionId: 's1', text: 'for the laptop' });
+  expect((await heard(a, toB, r => r.state === 'done')).at(-1)).toMatchObject({ reply: 'Echo: for the office desktop' });
+  expect((await heard(b, toA, r => r.state === 'done')).at(-1)).toMatchObject({ reply: 'Echo: for the laptop' });
+  expect(b.turns).toMatchObject([{ controller: a.me.id, text: 'for the office desktop' }]);
+  expect(a.turns).toMatchObject([{ controller: b.me.id, text: 'for the laptop' }]);
+  // A reply is never taken for a request, nor a request for a reply: each side's page got only its own answers.
+  expect((await a.control.machines.events(undefined)).packets.every(p => p.from === b.me.id && (p.packet as any).t === 'reply')).toBe(true);
+
+  // The browser's request to the laptop is answered as before, in the laptop's own domain.
+  const [hello] = await web.replyTo(await web.request(a.me.id, { op: 'hello' }));
+  expect(hello).toMatchObject({ ok: true, machine: { name: 'Laptop' } });
+  // The laptop removes the office desktop from what it controls; the office desktop still controls the laptop.
+  await a.control.machines.remove(b.me.id);
+  const [still] = await heard(b, await ask(b, a.me.id, { op: 'hello' }));
+  expect(still).toMatchObject({ ok: true, machine: { name: 'Laptop' } });
+  expect(JSON.parse(readFileSync(join(a.home, MACHINES_FILE), 'utf8'))).toEqual({ version: 1, machines: [] });
+});
+
+test('while remote control is off the machine is on no service, refuses enrolment before checking anything, and runs nothing', async () => {
+  const s = await service();
+  // A new install: nothing enrolled, so off until the person turns it on in the app.
+  const m = await machine(s.origin, s.admitted, { off: true });
+  expect(readRemoteSwitch(m.home)).toMatchObject({ enabled: false, by: 'install' });
+  const b = await browser(s.origin, s.url, s.admitted);
+  const { fields, code, words, secret } = await b.startEnrolment();
+  // The right words and code, from a service this computer uses: refused all the same, and nothing is kept.
+  await expect(m.control.enrol({ ...fields, secret, code, words, harnesses: ['claude'] })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/^Remote control is off on this computer\./) });
+  expect(readControllers(m.home)).toEqual([]);
+  expect(readPolicy(m.home)).toMatchObject({ enabled: false, harnesses: [] });
+  expect(m.control.status()).toMatchObject({ enabled: false, connections: [], enrolling: 0 });
+  // A controllers file written by hand doesn't put it on the service either.
+  writeFileSync(join(m.home, CONTROLLERS_FILE), JSON.stringify({ version: 1, controllers: [{ device: b.me.id, sign: b.me.publicKey, enc: b.me.encPublicKey, encVersion: 1, encSig: b.me.encSig, name: 'Laptop browser', origin: s.origin, addedAt: 1 }] }));
+  await m.control.refresh();
+  await Bun.sleep(200);
+  expect(m.control.status()).toMatchObject({ enabled: false, connections: [] });
+  // The person turns it on in the app: the same enrolment now goes through.
+  setRemoteSwitch(m.home, true);
+  await m.control.enrol({ ...fields, secret, code, words });
+  expect(await until(() => b.machines.has(m.me.id))).toBe(true);
+  expect(m.control.status()).toMatchObject({ enabled: true });
+});
+
+test('turning remote control off closes the socket, ends the enrolments waiting, and a request that still arrives runs nothing', async () => {
+  const s = await service();
+  // A slow poll: only what the test asks for reads the switch again.
+  const m = await machine(s.origin, s.admitted, { pollMs: 60_000 });
+  writeFileSync(join(m.home, POLICY_FILE), JSON.stringify({ enabled: true, harnesses: ['claude'], trusted: [] }));
+  const b = await browser(s.origin, s.url, s.admitted);
+  const first = await b.startEnrolment();
+  await m.control.enrol({ ...first.fields, secret: first.secret, code: first.code, words: first.words, trusted: true });
+  expect(await until(() => b.machines.has(m.me.id))).toBe(true);
+  // A second browser let in, whose answer still waits (it isn't online yet).
+  const c = await keys();
+  const pendingSecret = newSecret(), pendingCode = appCode();
+  const pending = { origin: s.origin, name: 'Phone browser', device: c.id, sign: c.publicKey, enc: c.encPublicKey, encVersion: 1, encSig: c.encSig };
+  await m.control.enrol({ ...pending, secret: encodeSecret(pendingSecret), code: pendingCode, words: await controlWords(pendingSecret, pending, pendingCode) });
+  // Neither has spoken yet, so both enrolments wait.
+  expect(m.control.status()).toMatchObject({ enabled: true, enrolling: 2, connections: [{ origin: s.origin }] });
+  // Off on disk, not yet seen by the socket: a request that arrives now is answered nothing and runs nothing.
+  writeFileSync(join(m.home, SWITCH_FILE), JSON.stringify({ version: 1, enabled: false, by: 'app', changedAt: 1 }));
+  const asked = await b.request(m.me.id, { op: 'prompt', harness: 'claude', sessionId: 's1', text: 'Synthetic prompt' });
+  await Bun.sleep(300);
+  expect(b.replies.filter(r => r.id === asked)).toEqual([]);
+  expect(m.turns).toEqual([]);
+  // The socket reads it (the route makes it at once): no connection, no enrolment waiting, nothing to send to.
+  await m.control.refresh();
+  expect(m.control.status()).toMatchObject({ enabled: false, connections: [], enrolling: 0 });
+  await expect(m.control.enrol({ ...pending, secret: encodeSecret(newSecret()), code: pendingCode, words: 'any words at all here' })).rejects.toMatchObject({ status: 409 });
+  // The controllers stay listed, to be removed in the app; they reach nothing until it is on again.
+  expect(readControllers(m.home).map(x => x.device).sort()).toEqual([b.me.id, c.id].sort());
+});
+
+test("this computer's control of others is off with the switch too: no enrolment, no request, and turning it off ends one under way", async () => {
+  const s = await service();
+  const a = await machine(s.origin, s.admitted, { off: true });
+  await expect(a.control.machines.enrol({ name: 'Laptop app' })).rejects.toMatchObject({ status: 409, code: 'control-disabled' });
+  await expect(a.control.machines.words({ code: appCode() })).rejects.toMatchObject({ status: 409, code: 'control-disabled' });
+  const packet = { v: 1, t: 'request', id: crypto.randomUUID(), at: Date.now(), expiresAt: Date.now() + 60_000, op: 'hello' };
+  await expect(a.control.machines.send({ to: 'f'.repeat(64), packet })).rejects.toMatchObject({ status: 409, code: 'control-disabled' });
+  expect(a.control.machines.view()).toMatchObject({ enabled: false, state: 'closed' });
+  setRemoteSwitch(a.home, true);
+  const { expiresAt } = await a.control.machines.enrol({ name: 'Laptop app' });
+  expect(a.control.machines.view()).toMatchObject({ enabled: true, enrolling: { expiresAt } });
+  expect(await until(() => a.control.status().connections.length === 1)).toBe(true);
+  setRemoteSwitch(a.home, false);
+  await a.control.refresh();
+  expect(a.control.machines.view()).toMatchObject({ enabled: false, state: 'closed' });
+  expect(a.control.machines.view().enrolling).toBeUndefined();
+  expect(a.control.status()).toMatchObject({ connections: [] });
 });

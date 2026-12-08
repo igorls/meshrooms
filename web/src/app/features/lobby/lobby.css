@@ -53,8 +53,18 @@
   }
 }
 
-@media (max-width: 760px) {
+/* The phone layout: the one action spans the column under the thumb, and language and appearance are in Settings, in
+   the header, so the page ends with what joining needs. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-lobby {
-    margin-block: var(--space-7);
+    margin-block: var(--space-5) var(--space-7);
+  }
+
+  .mr-lobby__submit > button {
+    flex: 1 1 auto;
+  }
+
+  .mr-lobby__prefs {
+    display: none;
   }
 }

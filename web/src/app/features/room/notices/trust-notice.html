@@ -1,0 +1,47 @@
+@if (lost()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="lost">
+    {{ text().notices.deviceListLost }}
+  </p>
+} @else if (hostChanged(); as changed) {
+  <div mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="host-changed">
+    <p>{{ text().notices.deviceListHostChanged }}</p>
+    <p class="mr-trust-notice__hosts">
+      <span>{{ hostLine(text().notices.deviceListHostKnown, changed.anchored) }}</span>
+      @if (changed.link) {
+        <span>{{ hostLine(text().notices.deviceListHostLink, changed.link) }}</span>
+      }
+    </p>
+  </div>
+} @else if (relink()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="relink">
+    {{ text().notices.deviceListRelink }}
+  </p>
+} @else if (askDropped()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="ask-dropped">
+    {{ text().notices.askDropped }}
+  </p>
+} @else if (unpublished() === 'full') {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="unpublished-full">
+    {{ text().notices.deviceListUnsentFull }}
+  </p>
+} @else if (unpublished() === 'retrying') {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="unpublished">
+    {{ text().notices.deviceListUnsent }}
+  </p>
+} @else if (stale()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="stale">
+    {{ text().notices.deviceListStale }}
+  </p>
+} @else if (behind()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="behind">
+    {{ text().notices.deviceListBehind }}
+  </p>
+} @else if (waiting()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice>
+    {{ waitingText() }}
+  </p>
+} @else if (ignoredRoster()) {
+  <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="ignored-roster">
+    {{ text().notices.deviceListIgnoredAsHost }}
+  </p>
+}

@@ -34,13 +34,11 @@
         <span>{{ text().header.invite }}</span>
       </button>
     }
-    @if (!isLocal()) {
-      <button mrMenuItem value="phone" type="button" aria-haspopup="dialog" data-connect-phone>
-        <svg mrIcon name="phone" [size]="16"></svg>
-        <span>{{ text().header.connectPhone }}</span>
-      </button>
-    }
-    @if (!wide()) {
+    <button mrMenuItem value="phone" type="button" aria-haspopup="dialog" data-connect-phone>
+      <svg mrIcon name="phone" [size]="16"></svg>
+      <span>{{ text().header.connectPhone }}</span>
+    </button>
+    @if (!wide() && !views()) {
       <button mrMenuItem value="work" type="button" [attr.aria-expanded]="workOpen()">
         <svg mrIcon name="info" [size]="16"></svg>
         <span>{{ text().header.thisWork }}</span>

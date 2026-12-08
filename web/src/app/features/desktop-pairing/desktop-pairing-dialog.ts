@@ -7,14 +7,19 @@ import { Button } from '../../ui/button/button';
 import { DIALOG_DATA, DIALOG_REF, type DialogRef, type DialogService } from '../../ui/dialog/dialog';
 import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
+import type { OpenRoomTrust } from '../../state/room/device-listing';
 import { DesktopPairing } from './desktop-pairing';
 import { DesktopPairingCopy } from './desktop-pairing-copy';
 
 /**
- * Why the dialog opened, when it isn't simply asked for: `needs-key`, Add to Meshrooms in a browser paired before sync
- * keys; `no-answer`, Add to Meshrooms that the app never answered (closed, too old, or unpaired since).
+ * Why the dialog opened, when it isn't simply asked for: `needs-key`, Add to desktop app in a browser paired before sync
+ * keys; `no-answer`, Add to desktop app that the app never answered (closed, too old, or unpaired since).
  */
-export type DesktopPairingDialogData = { readonly reason?: 'needs-key' | 'no-answer' };
+export type DesktopPairingDialogData = {
+  readonly reason?: 'needs-key' | 'no-answer';
+  /** The room the dialog was opened in: where the app is listed shows from its trust. */
+  readonly openRoom?: OpenRoomTrust;
+};
 
 export function openDesktopPairingDialog(dialogs: DialogService, data: DesktopPairingDialogData = {}): DialogRef {
   return dialogs.open<DesktopPairingDialog, DesktopPairingDialogData>(DesktopPairingDialog, {
@@ -48,6 +53,7 @@ export class DesktopPairingDialog {
 
   protected readonly t = computed(() => this.copy.text().desktopApp);
   protected readonly reason = this.data?.reason;
+  protected readonly openRoom = this.data?.openRoom;
   /** Paired, with a sync key of this browser's own device: rooms reach the app with one press. */
   protected readonly ready = computed(() => {
     const sync = this.prefs.desktopSync();

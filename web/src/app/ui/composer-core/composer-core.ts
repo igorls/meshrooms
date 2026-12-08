@@ -124,6 +124,10 @@ export class ComposerCore {
       const nextHeight = el.scrollHeight + el.offsetHeight - el.clientHeight;
       el.style.blockSize = `${String(nextHeight)}px`;
       parent.style.minBlockSize = '';
+      // The scrollbar shows only once the text outgrows the box's cap, never for a sub-pixel of rounding at one line.
+      el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? 'auto' : 'hidden';
+      // A draft in the box: on a phone the text keeps the whole width and the tools sit under it (composer-core.css).
+      parent.classList.toggle('is-filled', el.value.length > 0);
     },
   });
 

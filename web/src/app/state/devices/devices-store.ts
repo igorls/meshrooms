@@ -8,11 +8,12 @@ import { controlRoom } from '@domain/browser/protocol';
 import type { RelayEnvelope } from '@domain/browser/relay-crypto';
 import type { HarnessId, SessionListing } from '@domain/browser/source';
 import { DATA_PLANE } from '../../data-plane/data-plane';
-import type { ControlConnection } from '../../data-plane/protocol.model';
+import type { ControlConnection, ControlEnrolmentResult, ControlMachine } from '../../data-plane/protocol.model';
 import {
   ControlStorage,
   turnSessionKey,
   type EnrolledMachineRecord,
+  type MachineRecord,
   type RemoteTurnRecord,
 } from './control-storage';
 
@@ -30,12 +31,11 @@ export interface MachineHello {
   readonly trusted: boolean;
 }
 
-export interface ActiveEnrolment {
-  readonly url: string;
-  readonly words: string;
-  readonly secret: Uint8Array;
-  readonly expiresAt: number;
-}
+/**
+ * An enrolment this page started. The five words come later (`words`): only from the four-word code the Meshrooms app
+ * on the other computer shows once the link opens there.
+ */
+export type ActiveEnrolment = ControlEnrolmentResult;
 
 interface ReplyEnvelope {
   readonly v: 1;
@@ -74,7 +74,10 @@ export class DevicesStore {
   private readonly destroyRef = inject(DestroyRef);
   private readonly storage = new ControlStorage();
 
-  private readonly _machines = signal<readonly EnrolledMachineRecord[]>([]);
+  private readonly _machines = signal<readonly MachineRecord[]>([]);
+  /** The machines' keys, where this page holds them (the hosted site). The desktop app's person device keeps its own. */
+  private readonly keys = new Map<string, EnrolledMachineRecord>();
+  private readonly _serviceOrigin = signal(typeof location !== 'undefined' ? location.origin : '');
   private readonly _peers = signal<readonly ControlPeer[]>([]);
   private readonly _offers = signal<readonly string[]>([]);
   private readonly _connectionState = signal<ControlState>('closed');
@@ -82,6 +85,9 @@ export class DevicesStore {
   private readonly _sessions = signal<Readonly<Record<string, SessionListing>>>({});
   private readonly _turns = signal<Readonly<Record<string, readonly RemoteTurnRecord[]>>>({});
   private readonly _enrolment = signal<ActiveEnrolment | null>(null);
+  private readonly _words = signal<string | null>(null);
+  /** Bumped whenever the typed code changes or an enrolment starts or ends: a words answer from an earlier one is dropped. */
+  private wordsAttempt = 0;
   private readonly _busy = signal(false);
   private readonly _error = signal<unknown>(null);
 
@@ -93,9 +99,15 @@ export class DevicesStore {
   readonly sessions = this._sessions.asReadonly();
   readonly turns = this._turns.asReadonly();
   readonly enrolment = this._enrolment.asReadonly();
+  /** The five words for the Meshrooms app, once the person typed the code it shows; null before. */
+  readonly words = this._words.asReadonly();
   readonly busy = this._busy.asReadonly();
   readonly error = this._error.asReadonly();
   readonly supported = computed(() => !!this.plane.control);
+  /** Where machines are enrolled: this site, or on the desktop app's page the person's room service. */
+  readonly serviceOrigin = this._serviceOrigin.asReadonly();
+  /** The desktop app's page: the person device is the controller, and this page its screen. */
+  readonly viaDevice = computed(() => !!this.plane.control?.device);
 
   private connection: ControlConnection | undefined;
   private readonly pendingReplies = new Map<string, {
@@ -103,6 +115,8 @@ export class DevicesStore {
     reject: (err: Error) => void;
   }>();
   private readonly activePrompts = new Map<string, PendingPromptContext>();
+  /** The desktop app's person device has said it is enrolling, for the enrolment this page started. */
+  private deviceEnrolling = false;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -111,8 +125,17 @@ export class DevicesStore {
     });
   }
 
-  async loadMachines(): Promise<readonly EnrolledMachineRecord[]> {
+  async loadMachines(): Promise<readonly MachineRecord[]> {
+    const device = this.plane.control?.device;
+    if (device) {
+      const [list, origin] = await Promise.all([device.machines(), device.origin()]);
+      this._serviceOrigin.set(origin);
+      this._machines.set(list);
+      return list;
+    }
     const list = await this.storage.listMachines();
+    this.keys.clear();
+    for (const record of list) this.keys.set(record.device, record);
     this._machines.set(list);
     this.connection?.relink();
     return list;
@@ -132,7 +155,7 @@ export class DevicesStore {
         const offerIds = this._enrolment() ? this._offers() : [];
         return [...new Set([...machineIds, ...offerIds])].slice(0, 64);
       },
-      keysOf: device => this._machines().find(m => m.device === device),
+      keysOf: device => this.keys.get(device),
       domain: peer => controlRoom(peer),
       onPacket: (from, packet) => {
         void this.handlePacket(from, packet);
@@ -150,6 +173,9 @@ export class DevicesStore {
       },
       onState: state => {
         this._connectionState.set(state);
+      },
+      onMachines: (machines, enrolling) => {
+        this.machinesFromDevice(machines, enrolling);
       },
     });
     this.connection = conn;
@@ -172,6 +198,8 @@ export class DevicesStore {
     this._busy.set(true);
     this._error.set(null);
     try {
+      this.deviceEnrolling = false;
+      this.codeChanged();
       const created = await api.createEnrolment({ origin, name: browserName });
       this._enrolment.set(created);
       this.connection?.relink();
@@ -185,15 +213,67 @@ export class DevicesStore {
     }
   }
 
+  /**
+   * The five words for the code the Meshrooms app on the other computer shows. A wrong code shows no words (the
+   * store's error says why); the words themselves are only right for that app's code, so a page can't guess them.
+   */
+  async showWords(code: string): Promise<string | null> {
+    const api = this.plane.control, enrolment = this._enrolment();
+    if (!api || !enrolment) return null;
+    // Words shown for an earlier code must never stay up while this one is worked out.
+    this.codeChanged();
+    const attempt = this.wordsAttempt;
+    this._error.set(null);
+    try {
+      const words = await api.enrolmentWords(enrolment, code);
+      // The code was edited (or the enrolment changed) meanwhile: these words are for a code no longer typed.
+      if (attempt !== this.wordsAttempt || this._enrolment() !== enrolment) return null;
+      this._words.set(words);
+      return words;
+    } catch (error) {
+      if (attempt !== this.wordsAttempt || this._enrolment() !== enrolment) return null;
+      this._error.set(error);
+      return null;
+    }
+  }
+
+  /** The person edited the code: the words shown for the last one go at once, and any answer still on its way is dropped. */
+  codeChanged(): void {
+    this.wordsAttempt++;
+    this._words.set(null);
+  }
+
   cancelEnrolment(): void {
     this._enrolment.set(null);
+    this.codeChanged();
+    void this.plane.control?.device?.cancelEnrolment().catch(() => undefined);
     this.connection?.relink();
   }
 
   async removeMachine(deviceId: string): Promise<void> {
-    await this.storage.removeMachine(deviceId);
+    const device = this.plane.control?.device;
+    if (device) await device.remove(deviceId);
+    else await this.storage.removeMachine(deviceId);
+    this.keys.delete(deviceId);
     this._machines.update(list => list.filter(m => m.device !== deviceId));
     this.connection?.relink();
+  }
+
+  /**
+   * The desktop app's page: the person device enrolled a machine, dropped one, or its enrolment ended. A machine new to
+   * this page is asked what it is at once, as after an enrolment made here.
+   */
+  private machinesFromDevice(machines: readonly ControlMachine[], enrolling: boolean): void {
+    const before = new Set(this._machines().map(m => m.device));
+    const same = machines.length === before.size && machines.every(m => before.has(m.device));
+    if (!same) this._machines.set(machines);
+    const added = machines.filter(m => !before.has(m.device));
+    // Ended there: a machine came of it, or the device said it was enrolling and no longer is. An answer from just
+    // before the enrolment began says nothing about it.
+    if (enrolling) this.deviceEnrolling = true;
+    else if (this._enrolment() && (added.length > 0 || this.deviceEnrolling)) this._enrolment.set(null);
+    if (!this._enrolment()) this.deviceEnrolling = false;
+    for (const machine of added) void this.fetchHello(machine.device).catch(() => undefined);
   }
 
   async fetchHello(machineDevice: string): Promise<MachineHello | null> {
@@ -321,6 +401,7 @@ export class DevicesStore {
         enrolledAt: Date.now(),
       };
       await this.storage.saveMachine(record);
+      this.keys.set(record.device, record);
       this._machines.update(list => [
         ...list.filter(m => m.device !== record.device),
         record,
@@ -383,6 +464,23 @@ export class DevicesStore {
       if (pending) {
         this.pendingReplies.delete(reply.id);
         pending.resolve(reply);
+      }
+      return;
+    }
+
+    // A turn's result with nobody waiting for it: the page was loaded again while the turn ran, and the desktop app's
+    // person device kept the reply. The turn this page stored is finished by its id.
+    if (!promptCtx && reply.turnId && (reply.state === 'done' || reply.state === 'failed')) {
+      const updated = await this.storage.updateTurn(reply.turnId, {
+        status: reply.state,
+        ...(reply.reply !== undefined ? { reply: reply.reply } : {}),
+        ...(reply.truncated !== undefined ? { truncated: reply.truncated } : {}),
+        ...(reply.code !== undefined ? { errorCode: reply.code } : {}),
+        ...(reply.message !== undefined ? { errorMessage: reply.message } : {}),
+        updatedAt: Date.now(),
+      }).catch(() => undefined);
+      if (updated?.requestId === reply.id) {
+        await this.loadSessionTurns(updated.machineDevice, updated.harness, updated.sessionId);
       }
       return;
     }

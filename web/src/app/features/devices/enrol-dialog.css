@@ -49,3 +49,7 @@
   font-size: var(--text-meta);
   color: var(--color-text-muted);
 }
+
+.mr-enrol__code {
+  font-family: var(--font-mono-ui);
+}

@@ -30,6 +30,8 @@ export interface StorageSnapshot {
 }
 
 export interface SeededStorageInfo {
+  /** The record this release keeps the device's keys under (storage.ts identityRecord at DEVICE_CAPABILITY_LEVEL). */
+  identityKey: string;
   deviceId: string;
   publicKey: string;
   encPublicKey: string;
@@ -52,8 +54,9 @@ async function buildStorageSeederIife(): Promise<string> {
   const entryPath = join(tmpDir, 'entry.ts');
 
   const source = `
-import { identity, read, write } from ${JSON.stringify(resolve(repoRoot, 'src/browser/storage.ts'))};
-import { base64, encode } from ${JSON.stringify(resolve(repoRoot, 'src/browser/protocol.ts'))};
+import { identityRecord, read, write } from ${JSON.stringify(resolve(repoRoot, 'src/browser/storage.ts'))};
+import { base64, deviceId, encode } from ${JSON.stringify(resolve(repoRoot, 'src/browser/protocol.ts'))};
+import { DEVICE_CAPABILITY_LEVEL, exportRawPublicKey, generateEncKeyPair, signEncBinding } from ${JSON.stringify(resolve(repoRoot, 'src/browser/relay-crypto.ts'))};
 import {
   saveBoardDone,
   saveInviteHarness,
@@ -82,8 +85,25 @@ type SeedReq = {
   messageCount: number;
 };
 
+/**
+ * The device's keys as the released version keeps them: under \`identity\`, with no capability level (storage.ts
+ * identityRecord(0)), the same shape this release writes.
+ */
+async function releasedIdentity() {
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const publicKey = base64(await crypto.subtle.exportKey('raw', keys.publicKey));
+  const id = await deviceId(publicKey);
+  const encKeys = await generateEncKeyPair(false);
+  const encPublicKey = await exportRawPublicKey(encKeys.publicKey);
+  const signWithKeys = async (value: unknown) => base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, encode(value)));
+  const encSig = await signEncBinding(signWithKeys, { room: '*', deviceId: id, enc: encPublicKey, encVersion: 1 });
+  const record = { id, publicKey, keys, encKeys, encPublicKey, encVersion: 1, encSig };
+  await write(identityRecord(0), record);
+  return record;
+}
+
 async function seedReactStorageInBrowser(req: SeedReq) {
-  const id = await identity();
+  const id = await releasedIdentity();
   await write('display-name', req.displayName);
   await write('recent-rooms', [{ id: req.roomId, title: req.roomTitle }]);
   await write('rooms-opened', { [req.roomId]: 1764000000000 });
@@ -128,6 +148,7 @@ async function seedReactStorageInBrowser(req: SeedReq) {
   if (req.prefs.boardWidth !== undefined) saveBoardWidth(req.prefs.boardWidth);
 
   return {
+    identityKey: identityRecord(DEVICE_CAPABILITY_LEVEL),
     deviceId: id.id,
     publicKey: id.publicKey,
     encPublicKey: id.encPublicKey,
@@ -165,7 +186,8 @@ async function snapshotBrowserStorage() {
             r.onsuccess = () => res(r.result);
             r.onerror = () => rej(r.error);
           });
-          if (keyStr === 'identity' && val && typeof val === 'object') {
+          // Any level's record of the device's keys (storage.ts identityRecord): its public parts, and whether it holds key pairs.
+          if (/^identity(@[0-9]+)?$/.test(keyStr) && val && typeof val === 'object') {
             const v = val as Record<string, unknown>;
             const keysPair = v['keys'] as CryptoKeyPair | undefined;
             const encPair = v['encKeys'] as CryptoKeyPair | undefined;

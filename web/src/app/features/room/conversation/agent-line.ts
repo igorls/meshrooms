@@ -1,11 +1,14 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, ElementRef, computed, inject, input, output } from '@angular/core';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { MessageRowView, TopicCuratedView } from '../../../data-plane/protocol.model';
 import { Copy } from '../../../platform/i18n/copy';
 import { TopicStore } from '../../../state/room/topic-store';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
+import { Icon } from '../../../ui/icon/icon';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicBadge } from '../topics/topics';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
@@ -31,12 +34,15 @@ export function firstSentence(text: string, max = 140): string {
  */
 @Component({
   selector: 'mr-agent-line',
-  imports: [Avatar, Button, TimeAgo, TopicBadge, Tooltip],
+  imports: [AgentMark, Avatar, Button, Icon, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './agent-line.html',
   styleUrl: './agent-line.css',
+  // The whole line unfolds on a click; Show stays the one keyboard and screen-reader control, so no second tab stop.
+  host: { '(click)': 'onRowClick($event)' },
 })
 export class AgentLine {
   private readonly copy = inject(Copy);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   protected readonly topics = inject(TopicStore, { optional: true });
   protected readonly text = this.copy.select('room');
 
@@ -46,8 +52,10 @@ export class AgentLine {
   readonly admitted = input<boolean>(true);
   readonly busy = input<boolean>(false);
   readonly undoPending = input<boolean>(false);
-  /** The row to unfold: its key, and the DOM id the whole message will carry (focus moves there). */
-  readonly expand = output<{ readonly key: string; readonly domId: string }>();
+  /** The line was just folded back from the whole message: it animates in. */
+  readonly settling = input<boolean>(false);
+  /** The row to unfold: its key, the DOM id the whole message will carry (focus moves there), and the line's height. */
+  readonly expand = output<{ readonly key: string; readonly domId: string; readonly fromHeight: number }>();
   readonly undoTopic = output<Pick<TopicCuratedView, 'scope' | 'key'>>();
 
   protected readonly shownTopic = computed(() => {
@@ -93,6 +101,9 @@ export class AgentLine {
     if (curated) this.undoTopic.emit({ scope: curated.scope, key: curated.key });
   }
 
+  /** The agent app's mark beside the author's name, when the app is one Meshrooms knows. */
+  protected readonly harnessMark = computed(() => agentMarkFor(this.row().harnessLabel));
+
   protected readonly author = computed(() => {
     const r = this.row();
     return r.authorKnown && r.authorName ? r.authorName : this.text().rows.formerMember;
@@ -107,9 +118,22 @@ export class AgentLine {
     return this.copy.format(this.text().rows.forOperator, { operator: op });
   });
 
+  /** A click anywhere on the line unfolds it, except on its own controls (topic, Undo) or a selection being made. */
+  protected onRowClick(event: MouseEvent): void {
+    const target = event.target as Element | null;
+    if (target?.closest('button, a, mr-topic-badge')) return;
+    const selection = globalThis.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+    this.onShow();
+  }
+
   protected onShow(): void {
     const r = this.row();
-    this.expand.emit({ key: r.key, domId: r.isCanonical ? `message-${r.id}` : `message-${r.deviceId.slice(0, 12)}-${r.id}` });
+    this.expand.emit({
+      key: r.key,
+      domId: r.isCanonical ? `message-${r.id}` : `message-${r.deviceId.slice(0, 12)}-${r.id}`,
+      fromHeight: this.host.getBoundingClientRect().height,
+    });
   }
 
   protected readonly snippet = computed(() => {

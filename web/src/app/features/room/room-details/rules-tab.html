@@ -39,9 +39,9 @@
           </label>
 
           <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
-          <label mrCheckboxRow [checked]="historyForNewcomers()" [disabled]="busy()" (checkedChange)="onToggleSetting('historyForNewcomers', $event)">
+          <label mrCheckboxRow [checked]="historyAsked() ?? historyForNewcomers()" [disabled]="busy()" (checkedChange)="onToggleSetting('historyForNewcomers', $event)">
             <strong>{{ rules.historyForNewcomersTitle }}</strong>
-            <span>{{ rules.historyForNewcomersDetail }}</span>
+            <span>{{ historyAsked() === undefined ? rules.historyForNewcomersDetail : rules.historyForNewcomersPending }}</span>
           </label>
         </div>
 

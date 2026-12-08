@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BunFileVfsStore } from '../../../server/persistence/vfs-bunfile';
 import { testDirectory } from '../../../server/test-directory';
-import { base64, deviceId, encode } from '../protocol';
+import { base64, deviceId, encode, keyRotationDue } from '../protocol';
 import {
   exportRawPublicKey,
   generateEncKeyPair,
   hashRosterBody,
-  signDelegatedEntry,
   signEncBinding,
   signRoster,
   type RosterBody,
@@ -14,6 +13,7 @@ import {
   type SignFn,
   type SignedRoster,
 } from '../relay-crypto';
+import { signDelegatedEntry, signDeviceCapability } from '../roster-crypto';
 import {
   VFS_ENVELOPE_HEADER_BYTES,
   VFS_ENVELOPE_IV_BYTES,
@@ -137,6 +137,7 @@ async function toRosterEntry(peer: TestPeerIdentity, room = ROOM_ID): Promise<Ro
     enc: peer.encPub,
     encVersion: peer.encVersion,
     encSig,
+    cap: await signDeviceCapability(peer.sign, { room, deviceId: peer.id, enc: peer.encPub, encVersion: peer.encVersion, at: 1 }),
     memberId: peer.memberId,
     role: peer.role,
     ...(peer.operatorId ? { operatorId: peer.operatorId } : {}),
@@ -148,7 +149,7 @@ async function buildRoster(opts: {
   prev?: SignedRoster;
   host: TestPeerIdentity;
   peers: TestPeerIdentity[];
-  removed?: Array<{ id: string; at: number; revoked: boolean }>;
+  removed?: Array<{ id: string; at: number; revoked: boolean; cut?: true }>;
   at?: number;
 }): Promise<SignedRoster> {
   const devices = await Promise.all(opts.peers.map(p => toRosterEntry(p)));
@@ -496,8 +497,8 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     };
 
     const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
-    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id.slice(0, 16) });
-    const { engine: agent } = await openEngineForPeer({ peer: agentPeer, pinnedHost: hostPeer.id.slice(0, 16) });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id.slice(0, 32) });
+    const { engine: agent } = await openEngineForPeer({ peer: agentPeer, pinnedHost: hostPeer.id.slice(0, 32) });
 
     // Uninitialized peers fail closed with VFS_EPOCH_UNINITIALIZED; non-hosts cannot bootstrap Epoch 1.
     await expectErrorCode(
@@ -905,6 +906,221 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     await host.close();
     await guest.close();
     await agent.close();
+  });
+
+  test('a device retired by a handoff (not revoked) gets no Epoch-2 key, and its rotation is remembered', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const agentPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer, agentPeer] });
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true });
+    const { engine: guest } = await openEngineForPeer({ peer: guestPeer, pinnedHost: hostPeer.id });
+    const { engine: agent } = await openEngineForPeer({ peer: agentPeer, pinnedHost: hostPeer.id });
+    const boot = await host.bootstrapEpoch1(rosterV1);
+    await deliverKeyPackets(guest, boot.packets, rosterV1);
+    await deliverKeyPackets(agent, boot.packets, rosterV1);
+
+    // The agent's old device was handed off: retired, not revoked, so no cutoff is signed for it.
+    const rosterV2 = await buildRoster({
+      version: 2, prev: rosterV1, host: hostPeer, peers: [hostPeer, guestPeer],
+      removed: [{ id: agentPeer.id, at: 1_750_000_050_000, revoked: false }],
+    });
+    const rot = await host.rotateEpoch(rosterV2, { retiredIds: [agentPeer.id] });
+    expect(rot.epoch).toBe(2);
+    expect(rot.record.header.body.revocationCutoffs).toBeUndefined();
+    await deliverKeyPackets(guest, rot.packets, rosterV2);
+    await deliverKeyPackets(agent, rot.packets, rosterV2);
+    expect(guest.keyring.activeEpoch).toBe(2);
+    expect(agent.keyring.activeEpoch).toBe(1);
+    // Not among the recipients of the new key, and not rotated for again.
+    const recipients = rot.packets.flatMap(p => p.kind === 'vfs-key-wrap' ? Object.keys(p.chunk.body.wraps) : []);
+    expect(recipients).toEqual([guestPeer.id]);
+    // Remembered as rotated for its retirement, apart from revocations.
+    expect(host.keyring.hasRotatedRetired(agentPeer.id)).toBe(true);
+    expect(host.keyring.hasRotatedRevoked(agentPeer.id)).toBe(false);
+    const lookupV2 = makeSignerLookup(rosterV2, new Map([[hostPeer.id, hostPeer], [guestPeer.id, guestPeer], [agentPeer.id, agentPeer]]));
+    const after = await host.createDoc({ path: 'after.md', content: 'Written after the handoff', requestId: uuid(60) });
+    await deliverRecords([guest], after.outbound, lookupV2);
+    expect(guest.readDoc('after.md').text).toBe('Written after the handoff');
+    await expectErrorCode(agent.acceptRecord(after.outbound[0]!, lookupV2), 'VFS_EPOCH_UNKNOWN');
+    await host.close();
+    await guest.close();
+    await agent.close();
+  });
+
+  test('keyRotationDue (round 8, R8-4; round 9): every removal the signed roster lists is due once, whatever its revoked flag and whatever handoffs the service reports', () => {
+    const removed = [
+      { id: 'revoked', at: 10, revoked: true },
+      { id: 'handed-off', at: 11, revoked: false },
+      { id: 'left', at: 12, revoked: false },
+      { id: 'done', at: 13, revoked: true },
+    ];
+    const handoffs = [{ id: 'h', at: 1, memberId: 'm', by: 'o', from: ['handed-off'], to: 'new' }];
+    const none = { hasRotatedRevoked: () => false, hasTurnedForRemoval: () => false };
+    const turned = (pairs: string[]) => (id: string, at: number) => pairs.includes(`${id}@${at}`);
+    expect(keyRotationDue(removed, handoffs, { hasRotatedRevoked: id => id === 'done', hasTurnedForRemoval: turned(['done@13']) })).toEqual({ revoked: ['revoked'], retired: ['handed-off', 'left'] });
+    // The service leaving handoffs out, or making one up, changes nothing.
+    expect(keyRotationDue(removed, undefined, none)).toEqual({ revoked: ['revoked', 'done'], retired: ['handed-off', 'left'] });
+    expect(keyRotationDue(removed, [{ ...handoffs[0]!, from: ['left'] }], none)).toEqual(keyRotationDue(removed, undefined, none));
+    expect(keyRotationDue(removed, handoffs, { hasRotatedRevoked: () => true, hasTurnedForRemoval: () => true })).toEqual({ revoked: [], retired: [] });
+    // Turned for its retirement, then revoked: the revocation (and its cutoff) is still due. Revoked first, nothing more.
+    const later = [{ id: 'handed-off', at: 11, revoked: true }];
+    expect(keyRotationDue(later, handoffs, { hasRotatedRevoked: () => false, hasTurnedForRemoval: () => true })).toEqual({ revoked: ['handed-off'], retired: [] });
+    expect(keyRotationDue(later, handoffs, { hasRotatedRevoked: () => true, hasTurnedForRemoval: () => true })).toEqual({ revoked: [], retired: [] });
+    // Round 9: a removal at another time (listed again since) is due again, revoked or not, whatever earlier ones turned.
+    const again = [{ id: 'left', at: 20, revoked: false }, { id: 'done', at: 21, revoked: true }];
+    expect(keyRotationDue(again, undefined, { hasRotatedRevoked: () => true, hasTurnedForRemoval: turned(['left@12', 'done@13']) })).toEqual({ revoked: ['done'], retired: ['left'] });
+  });
+
+  test('round 9 (M1): a device removed, listed again on its key and given the key, then removed again, turns the key again, once, through a restart and for a host that missed the steps in between', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    for (const revoked of [true, false]) {
+      const v1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+      const store = new MemoryVfsStore();
+      const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+      const step2 = async (engine: VfsRoomEngine, r: SignedRoster) => {
+        const due = keyRotationDue(r.body.removed, undefined, engine.keyring);
+        if (due.revoked.length || due.retired.length) await engine.rotateEpoch(r, due.retired.length ? { retiredIds: due.retired } : undefined);
+        return due;
+      };
+      await host.bootstrapEpoch1(v1);
+      // Round 10: removals as a host names them now, marked `cut` (each turn signs that removal's cutoff).
+      const v2 = await buildRoster({ version: 2, prev: v1, host: hostPeer, peers: [hostPeer], removed: [{ id: guestPeer.id, at: 1_750_000_050_000, revoked, cut: true }] });
+      await step2(host, v2);
+      expect(host.keyring.activeEpoch).toBe(2);
+      const cutoffAfterFirst = host.keyring.getRevocationCutoff(guestPeer.id);
+      // Listed again on that exact key: no turn, and it is given the current key.
+      const v3 = await buildRoster({ version: 3, prev: v2, host: hostPeer, peers: [hostPeer, guestPeer] });
+      expect(await step2(host, v3)).toEqual({ revoked: [], retired: [] });
+      host.keyring.markDeviceGranted(guestPeer.id, 2, 1);
+      // Removed again: the key turns again, once, and signs a second cutoff for the second removal.
+      const v4 = await buildRoster({ version: 4, prev: v3, host: hostPeer, peers: [hostPeer], removed: [{ id: guestPeer.id, at: 1_750_000_090_000, revoked, cut: true }] });
+      expect(await step2(host, v4)).toEqual(revoked ? { revoked: [guestPeer.id], retired: [] } : { revoked: [], retired: [guestPeer.id] });
+      expect(host.keyring.activeEpoch).toBe(3);
+      // Round 10: the first cutoff still judges what was signed before the first removal; the second, what came between.
+      expect(host.keyring.revocationCutoffsOf(guestPeer.id).map(c => c.epoch)).toEqual([2, 3]);
+      expect(host.keyring.revocationCutoffsOf(guestPeer.id)[0]).toEqual(cutoffAfterFirst!);
+      expect(await step2(host, v4)).toEqual({ revoked: [], retired: [] });
+      await host.close();
+      // After a restart the kept roster is adopted again: nothing more.
+      const { engine: reloaded } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+      expect(await step2(reloaded, v4)).toEqual({ revoked: [], retired: [] });
+      expect(reloaded.keyring.activeEpoch).toBe(3);
+      await reloaded.close();
+      // A host that saw v2 and then only v4 (never the relisting) turns once for v4 as well.
+      const missedStore = new MemoryVfsStore();
+      const { engine: missed } = await openEngineForPeer({ peer: hostPeer, isHost: true, store: missedStore });
+      await missed.bootstrapEpoch1(v1);
+      await step2(missed, v2);
+      await step2(missed, v4);
+      expect(missed.keyring.activeEpoch).toBe(3);
+      expect(await step2(missed, v4)).toEqual({ revoked: [], retired: [] });
+      await missed.close();
+    }
+  });
+
+  test('round 9 (M1): left by itself, listed again, then removed by the host: the second removal signs the cutoff and turns the key; a holder that saw only the end does the same; old id-only marks leave the removal due', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const step2 = async (engine: VfsRoomEngine, r: SignedRoster) => {
+      const due = keyRotationDue(r.body.removed, undefined, engine.keyring);
+      if (due.revoked.length || due.retired.length) await engine.rotateEpoch(r, due.retired.length ? { retiredIds: due.retired } : undefined);
+      return due;
+    };
+    const v1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const v2 = await buildRoster({ version: 2, prev: v1, host: hostPeer, peers: [hostPeer], removed: [{ id: guestPeer.id, at: 1_750_000_050_000, revoked: false }] });
+    const v3 = await buildRoster({ version: 3, prev: v2, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const v4 = await buildRoster({ version: 4, prev: v3, host: hostPeer, peers: [hostPeer], removed: [{ id: guestPeer.id, at: 1_750_000_090_000, revoked: true }] });
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, store: new MemoryVfsStore() });
+    await host.bootstrapEpoch1(v1);
+    expect(await step2(host, v2)).toEqual({ revoked: [], retired: [guestPeer.id] });
+    expect(host.keyring.getRevocationCutoff(guestPeer.id)).toBeUndefined();
+    await step2(host, v3);
+    host.keyring.markDeviceGranted(guestPeer.id, 2, 1);
+    expect(await step2(host, v4)).toEqual({ revoked: [guestPeer.id], retired: [] });
+    expect(host.keyring.activeEpoch).toBe(3);
+    expect(host.keyring.getRevocationCutoff(guestPeer.id)?.epoch).toBe(3);
+    expect(await step2(host, v4)).toEqual({ revoked: [], retired: [] });
+    await host.close();
+    // A holder offline across all three steps: from v1 straight to v4, one turn, with the cutoff.
+    const { engine: offline } = await openEngineForPeer({ peer: hostPeer, isHost: true, store: new MemoryVfsStore() });
+    await offline.bootstrapEpoch1(v1);
+    expect(await step2(offline, v4)).toEqual({ revoked: [guestPeer.id], retired: [] });
+    expect(offline.keyring.activeEpoch).toBe(2);
+    expect(offline.keyring.getRevocationCutoff(guestPeer.id)?.epoch).toBe(2);
+    expect(await step2(offline, v4)).toEqual({ revoked: [], retired: [] });
+    await offline.close();
+    // Marks kept from before removal times were recorded (the id only) do not say which removal they were for (round 10):
+    // the removal is due, whether or not the device holds the current key, and one turn records it.
+    const { engine: upgraded } = await openEngineForPeer({ peer: hostPeer, isHost: true, store: new MemoryVfsStore() });
+    await upgraded.bootstrapEpoch1(await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] }));
+    upgraded.keyring.importSyncState({ rotatedRevokedIds: [], rotatedRetiredIds: [guestPeer.id], grantedDevices: {} });
+    const retiredV4 = v4.body.removed.map(r => ({ ...r, revoked: false }));
+    expect(keyRotationDue(retiredV4, undefined, upgraded.keyring)).toEqual({ revoked: [], retired: [guestPeer.id] });
+    upgraded.keyring.markRemovalsTurned(retiredV4);
+    expect(keyRotationDue(retiredV4, undefined, upgraded.keyring)).toEqual({ revoked: [], retired: [] });
+    await upgraded.close();
+  });
+
+  test('round 8 (R8-4): a removal signed without revoked (the service word) still turns the key, once, also after a reload', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer] });
+    const store = new MemoryVfsStore();
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+    await host.bootstrapEpoch1(rosterV1);
+    const rosterV2 = await buildRoster({
+      version: 2, prev: rosterV1, host: hostPeer, peers: [hostPeer],
+      removed: [{ id: guestPeer.id, at: 1_750_000_050_000, revoked: false }],
+    });
+    const due = keyRotationDue(rosterV2.body.removed, undefined, host.keyring);
+    expect(due).toEqual({ revoked: [], retired: [guestPeer.id] });
+    expect((await host.rotateEpoch(rosterV2, { retiredIds: due.retired })).epoch).toBe(2);
+    await host.close();
+    const { engine: reloaded } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+    expect(reloaded.keyring.activeEpoch).toBe(2);
+    expect(keyRotationDue(rosterV2.body.removed, undefined, reloaded.keyring)).toEqual({ revoked: [], retired: [] });
+    await reloaded.close();
+  });
+
+  test('a device retired by a handoff and revoked later gets a second rotation with a signed cutoff, also after a reload', async () => {
+    const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
+    const guestPeer = await createPeerIdentity({ memberId: GUEST_MEMBER, role: 'human' });
+    const agentPeer = await createPeerIdentity({ memberId: AGENT_MEMBER, role: 'agent', operatorId: HOST_MEMBER });
+    const rosterV1 = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer, guestPeer, agentPeer] });
+    const store = new MemoryVfsStore();
+    const { engine: host } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+    await host.bootstrapEpoch1(rosterV1);
+    const handoffs = [{ id: 'h', at: 1, memberId: AGENT_MEMBER, by: HOST_MEMBER, from: [agentPeer.id], to: 'new' }];
+    const rosterV2 = await buildRoster({
+      version: 2, prev: rosterV1, host: hostPeer, peers: [hostPeer, guestPeer],
+      removed: [{ id: agentPeer.id, at: 1_750_000_050_000, revoked: false }],
+    });
+    const retired = keyRotationDue(rosterV2.body.removed, handoffs, host.keyring);
+    expect(retired).toEqual({ revoked: [], retired: [agentPeer.id] });
+    expect((await host.rotateEpoch(rosterV2, { retiredIds: retired.retired })).epoch).toBe(2);
+    await host.close();
+
+    // Reloaded: the retirement's rotation is remembered, and nothing more is due for it.
+    const { engine: reloaded } = await openEngineForPeer({ peer: hostPeer, isHost: true, store });
+    expect(reloaded.keyring.activeEpoch).toBe(2);
+    expect(reloaded.keyring.hasRotatedRetired(agentPeer.id)).toBe(true);
+    expect(keyRotationDue(rosterV2.body.removed, handoffs, reloaded.keyring)).toEqual({ revoked: [], retired: [] });
+
+    // Revoked afterwards: a second rotation, with the revocation cutoff a revocation signs.
+    const rosterV3 = await buildRoster({
+      version: 3, prev: rosterV2, host: hostPeer, peers: [hostPeer, guestPeer],
+      removed: [{ id: agentPeer.id, at: 1_750_000_060_000, revoked: true }],
+    });
+    expect(keyRotationDue(rosterV3.body.removed, handoffs, reloaded.keyring)).toEqual({ revoked: [agentPeer.id], retired: [] });
+    const rot = await reloaded.rotateEpoch(rosterV3);
+    expect(rot.epoch).toBe(3);
+    expect(rot.record.header.body.revocationCutoffs?.[agentPeer.id]).toBeDefined();
+    expect(reloaded.keyring.getRevocationCutoff(agentPeer.id)).toBeDefined();
+    expect(reloaded.keyring.hasRotatedRevoked(agentPeer.id)).toBe(true);
+    expect(keyRotationDue(rosterV3.body.removed, handoffs, reloaded.keyring)).toEqual({ revoked: [], retired: [] });
+    await reloaded.close();
   });
 
   test('requestId idempotency replays existing receipt without duplicate ops, and emits passive change feed', async () => {
@@ -2696,6 +2912,7 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
     await lateRevoked.close();
   });
 
+  // Allow for durable file writes on the Windows runner across all three restarts.
   test('R2-H1: snapshot after restart preserves hasCheckpointBase across 250+ subsequent ops and second restart', async () => {
     const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });
     const roster = await buildRoster({ version: 1, host: hostPeer, peers: [hostPeer] });
@@ -2767,7 +2984,7 @@ describe('VfsRoomEngine — 3-Peer Mesh, Key Epochs, CRDT Sync & Crash Recovery'
 
     await host3.close();
     await store3.close();
-  });
+  }, 120_000);
 
   test('R2-H3: equivocation with dependent ops across two engines purges dropped dependent ops from store & frontier and converges across restart', async () => {
     const hostPeer = await createPeerIdentity({ memberId: HOST_MEMBER, role: 'human' });

@@ -310,7 +310,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-session__thread {
     max-block-size: 56dvh;
   }

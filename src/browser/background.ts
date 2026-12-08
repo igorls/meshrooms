@@ -3,7 +3,7 @@ import { BrowserApi, type ApiError } from './client';
 import { BrowserPeers } from './peers';
 import { ROOM_CLOSED, type RoomStatus } from './protocol';
 import { claimFence, read, write, type Fence } from './storage';
-import { clearWaiting, publishCount, publishedCounts, readPosition, waitingOf, type ReadPosition } from './unread';
+import { appOnline, clearWaiting, publishCount, publishedCounts, readPosition, waitingOf, type ReadPosition } from './unread';
 
 /**
  * Background rooms: while any Meshrooms tab is open, one tab per browser profile (the leader) also stays connected to
@@ -37,6 +37,13 @@ export const BACKGROUND_ROOMS = 10;
  * wake-up a minute (pages using WebRTC are exempt, but a room with nobody else online has no connection to exempt it).
  */
 export const HIDDEN_PAUSE_MS = 5 * 60_000;
+/**
+ * With notifications on in this browser, background rooms stay connected however long the tabs are hidden: what arrives
+ * while nobody looks is exactly what a notification is for. It costs the room service the status polls of a hidden
+ * browser (BACKGROUND_POLL_MS a room, none while the relay socket pushes), so it is on only while the person can be told.
+ */
+let keepWhileHidden = false;
+export function keepBackgroundWhileHidden(keep: boolean) { keepWhileHidden = keep; }
 /** A hidden leader hands over to a visible tab after this long, since hidden tabs' timers are throttled first. */
 const HIDDEN_LEADER_MS = 2 * 60_000;
 /** Visible tabs say so this often; a tab not heard from for longer than VISIBLE_STALE_MS may have been hidden. */
@@ -211,7 +218,7 @@ export class BackgroundRoom {
     const memberId = this.status?.memberId;
     if (!memberId || !this.position || this.stopping || !this.engine) return;
     // In rooms this person hosts, status lists who is waiting to join: they can admit them without opening the room first.
-    publishCount(this.deviceId, this.roomId, { ...this.engine.liteUnread(), waiting: waitingOf(this.status) });
+    publishCount(this.deviceId, this.roomId, { ...this.engine.liteUnread(), waiting: waitingOf(this.status), ...(appOnline(this.status) ? { app: true as const } : {}) });
   }
   private async run(fence: Fence) {
     const session = crypto.randomUUID();
@@ -358,7 +365,7 @@ export class BackgroundRooms {
   }
   /** Nobody has looked at a Meshrooms tab for HIDDEN_PAUSE_MS. */
   private paused() {
-    if (this.hiddenSince === undefined) return false;
+    if (this.hiddenSince === undefined || keepWhileHidden) return false;
     const lastSeen = Math.max(this.hiddenSince, this.othersVisibleAt);
     return Date.now() - lastSeen > HIDDEN_PAUSE_MS;
   }

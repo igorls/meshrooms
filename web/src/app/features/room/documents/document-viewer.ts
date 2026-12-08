@@ -37,8 +37,11 @@ export const MD_UNIT_STEP = 400;
 
 const COPIED_MS = 2_500;
 
-type SvgDisplayMode = 'preview' | 'source';
-export type HtmlDisplayMode = 'preview' | 'source';
+/** How a document with a rendered form shows: rendered (an HTML artifact, an SVG picture) or as its source. */
+export type DisplayMode = 'preview' | 'source';
+
+/** A cell that reads as a number: digits with optional sign, grouping, decimals, exponent or percent. */
+const NUMERIC_CELL = /^[-+−]?(?:\d[\d,_]*(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?%?$/i;
 
 /**
  * Multi-format read-only document viewer for Room VFS documents.
@@ -67,17 +70,23 @@ export class DocumentViewer {
   readonly path = input.required<string>();
   readonly format = input.required<DocFormat>();
   readonly wide = input(false);
-  /** Whether the host projects an interactive `[mrHtmlViewer]` preview slot with Preview/Source toggle. */
+  /** Whether the host projects an interactive `[mrHtmlViewer]` preview slot. */
   readonly hasHtmlViewer = input(false);
-  readonly htmlMode = model<HtmlDisplayMode>('preview');
+  /** Preview or Source, for HTML and SVG. */
+  readonly display = model<DisplayMode>('preview');
+  /**
+   * Inside the document writer: the writer's own row carries the Preview/Source switch and Copy, and its footer the
+   * format and line count, so the viewer keeps only what belongs to the view itself (Wrap lines, rows and columns).
+   */
+  readonly embedded = input(false);
+  /** Long code lines wrap instead of scrolling sideways; the writer sets it from its own row when embedded. */
+  readonly wrapLines = model(false);
 
-  protected readonly wrapLines = signal(false);
   protected readonly tableSort = signal<TableSort | null>(null);
   protected readonly rowLimit = signal(MAX_VISIBLE_TABLE_ROWS);
   protected readonly colLimit = signal(MAX_VISIBLE_TABLE_COLS);
   protected readonly lineLimit = signal(MAX_VISIBLE_CODE_LINES);
   protected readonly mdLimit = signal(MAX_VISIBLE_MD_UNITS);
-  protected readonly svgMode = signal<SvgDisplayMode>('preview');
   protected readonly svgLoadError = signal(false);
 
   private readonly copiedUntil = signal<number | null>(null);
@@ -137,6 +146,27 @@ export class DocumentViewer {
     Math.max(0, (this.delimited()?.columnCount ?? 0) - this.visibleColCount())
   );
 
+  /** Columns whose every filled cell on show is a number: drawn flush right in even figures, so the digits line up. */
+  protected readonly numericCols = computed<ReadonlySet<number>>(() => {
+    const rows = this.visibleRows();
+    const numeric = new Set<number>();
+    for (let col = 0; col < this.visibleColCount(); col++) {
+      let filled = false;
+      let allNumbers = true;
+      for (const row of rows) {
+        const cell = (row[col] ?? '').trim();
+        if (!cell) continue;
+        filled = true;
+        if (!NUMERIC_CELL.test(cell)) {
+          allNumbers = false;
+          break;
+        }
+      }
+      if (filled && allNumbers) numeric.add(col);
+    }
+    return numeric;
+  });
+
   protected readonly tableSummary = computed(() => {
     const table = this.delimited();
     if (!table) return '';
@@ -172,13 +202,13 @@ export class DocumentViewer {
 
   /** Opaque-origin `data:image/svg+xml;base64,...` URL (never a same-origin `blob:` URL). */
   protected readonly svgSrcUrl = computed<string | null>(() => {
-    if (this.format() !== 'svg' || this.svgMode() !== 'preview') return null;
+    if (this.format() !== 'svg' || this.display() !== 'preview') return null;
     const raw = this.text();
     if (!raw.trim() || !hasSvgRoot(raw)) return null;
     return toSvgDataUrl(raw);
   });
 
-  protected readonly svgModeOptions = computed<readonly SegmentedToggleOption<SvgDisplayMode>[]>(() => {
+  protected readonly svgModeOptions = computed<readonly SegmentedToggleOption<DisplayMode>[]>(() => {
     const v = this.t().documents.viewer;
     return [
       { value: 'preview', label: v.svgPreview },
@@ -186,35 +216,31 @@ export class DocumentViewer {
     ];
   });
 
-  protected readonly htmlModeOptions = computed<readonly SegmentedToggleOption<HtmlDisplayMode>[]>(() => {
-    const v = this.t().documents.viewer;
-    return [
-      { value: 'preview', label: v.htmlPreview },
-      { value: 'source', label: v.htmlSource },
-    ];
-  });
-
   constructor() {
-    // Reset per-document viewer controls when switching documents or formats.
+    // Reset per-document viewer controls when switching documents or formats. Not on the first run: the viewer is drawn
+    // again each time the writer leaves Edit, and the host's Preview/Source choice must survive that.
+    let shownKey: string | null = null;
     effect(() => {
-      this.path();
-      this.format();
+      const key = `${this.format()}|${this.path()}`;
+      const first = shownKey === null;
+      if (key === shownKey) return;
+      shownKey = key;
+      if (first) return;
       untracked(() => {
         this.tableSort.set(null);
         this.rowLimit.set(MAX_VISIBLE_TABLE_ROWS);
         this.colLimit.set(MAX_VISIBLE_TABLE_COLS);
         this.lineLimit.set(MAX_VISIBLE_CODE_LINES);
         this.mdLimit.set(MAX_VISIBLE_MD_UNITS);
-        this.svgMode.set('preview');
         this.svgLoadError.set(false);
-        this.htmlMode.set('preview');
+        this.display.set('preview');
       });
     });
 
     // Clear SVG error whenever document text or SVG display mode changes.
     effect(() => {
       this.text();
-      this.svgMode();
+      this.display();
       untracked(() => {
         this.svgLoadError.set(false);
       });

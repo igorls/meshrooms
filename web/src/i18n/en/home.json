@@ -39,6 +39,11 @@
   "stepBack": "Back",
   "localRoomServiceNote": "This room will be made on <b>{service}</b>, not the public Meshrooms service.",
   "inviteBetaNote": "Enter your beta invite once. Then create more rooms without a code. Joining a room from its link doesn’t need one.",
+  "settingsPages": {
+    "label": "Settings pages",
+    "general": "General",
+    "notifications": "Notifications"
+  },
   "desktopAppHeading": "Desktop app",
   "desktopAppHint": "Meshrooms works best with the desktop app: it keeps you in your rooms with no tab open.",
   "desktopAppButton": "Set up the desktop app",
@@ -57,5 +62,19 @@
   "accountCancelled": "Sign-in was cancelled.",
   "accountFailed": "Sign-in didn’t finish. Try again.",
   "accountOtherTab": "That sign-in was started in another tab or browser, so nothing changed. Sign in again here.",
-  "accountPrivacy": "Meshrooms’ servers keep only your account’s id, never your email or name. Your messages stay end-to-end encrypted."
+  "accountPrivacy": "Meshrooms’ servers keep only your account’s id, never your email or name. Your messages stay end-to-end encrypted.",
+  "getRoom": {
+    "making": "Making {room}…",
+    "makingHint": "It opens by itself in a moment.",
+    "unlockTitle": "Unlock {room}",
+    "unlockBody": "Meshrooms is in beta, so your first room needs an invite code.",
+    "unlockSubmit": "Open the room",
+    "unlocking": "Opening…",
+    "names": "You’ll be {person} in {room}. You can rename both inside.",
+    "anotherName": "Pick another name",
+    "hadAccess": "Had access before?",
+    "hadAccessLink": "Sign in from your rooms page",
+    "failedTitle": "Your room didn’t open",
+    "backToRooms": "Go to your rooms"
+  }
 }

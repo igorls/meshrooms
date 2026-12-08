@@ -2,6 +2,7 @@ import type { Task } from '@domain/collab';
 import type { ActivityRecord } from '@domain/browser/activity';
 import {
   BackgroundRooms,
+  keepBackgroundWhileHidden,
   announceVisibility,
   onRoomsChanged,
   type RecentRoom,
@@ -12,6 +13,7 @@ import { due, foldDecisions, type Decision, type DecisionBody, type VoteBody } f
 import { messageKey } from '@domain/browser/history-sync';
 import {
   BrowserSource,
+  type LocalControl,
   type RoomSession,
   type RoomSource,
 } from '@domain/browser/source';
@@ -29,6 +31,7 @@ import { isRetracted } from '@domain/browser/retractions';
 import type { TopicCurationState } from '@domain/browser/topic-curation';
 import { identity, readArray, sign } from '@domain/browser/storage';
 import {
+  appOnline,
   countUnread,
   onCountsChanged,
   publishedCounts,
@@ -255,6 +258,11 @@ export class InThreadDataPlane implements DataPlane {
 
   private deviceId = '';
   private origin = '';
+  /** Host pins from the entry link, by room id: a room opened under one waits for the host's roster. */
+  private hostPins: Readonly<Record<string, string>> = {};
+  /** The pins of a room link opened in this page load (EntryContext.freshPins): each given to the room's first open only. */
+  private freshPins = new Map<string, string>();
+  private joinKeys: Readonly<Record<string, string>> = {};
   private visible = true;
   private stopWatch: (() => void) | undefined;
   private background: BackgroundRooms | undefined;
@@ -305,7 +313,7 @@ export class InThreadDataPlane implements DataPlane {
         sessions: harness => agents.sessions(harness),
         create: input => agents.create(input),
         remove: id => agents.remove(id),
-        putIntoRoom: (roomId, identityId) => agents.putIntoRoom(roomId, identityId),
+        putIntoRoom: (roomId, identityId, shareWorkspace) => agents.putIntoRoom(roomId, identityId, shareWorkspace),
         bind: (roomId, member, session) => agents.bind(roomId, member, session),
         unbind: (roomId, member) => agents.unbind(roomId, member),
       };
@@ -328,10 +336,16 @@ export class InThreadDataPlane implements DataPlane {
       this.roomNotifications = {
         read: roomId => notifications.read(roomId),
         save: (roomId, level) => notifications.save(roomId, level),
+        settings: () => notifications.settings(),
+        saveSettings: input => notifications.saveSettings(input),
+        test: () => notifications.test(),
+        viewing: roomId => notifications.viewing(roomId),
       };
     }
 
-    if (!source.isLocal) {
+    if (source.control) {
+      this.control = this.buildDeviceControlApi(source.control);
+    } else if (!source.isLocal) {
       this.control = this.buildControlApi();
     }
   }
@@ -370,8 +384,18 @@ export class InThreadDataPlane implements DataPlane {
     },
   };
 
+  private openOptions(roomId: string): { hostPin: string; freshPin?: string } | undefined {
+    const hostPin = Object.hasOwn(this.hostPins, roomId) ? this.hostPins[roomId] : undefined;
+    const freshPin = this.freshPins.get(roomId);
+    this.freshPins.delete(roomId);
+    return hostPin ? { hostPin, ...(freshPin ? { freshPin } : {}) } : undefined;
+  }
+
   async start(entry: EntryContext): Promise<StartResult> {
     this.origin = typeof location !== 'undefined' ? location.origin : '';
+    this.hostPins = entry.hostPins;
+    this.freshPins = new Map(Object.entries(entry.freshPins ?? {}));
+    this.joinKeys = entry.joinKeys ?? {};
     const started = await this.source.start();
     this.deviceId = started.deviceId;
     this.lastRecent = started.recent;
@@ -601,7 +625,7 @@ export class InThreadDataPlane implements DataPlane {
         state.status = normalized;
         state.revs.status++;
         events.push({ t: 'room.status', roomId, rev: state.revs.status, parts: changed });
-        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.roomRenames !== undefined || changed.repositories !== undefined) {
+        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.roomRenames !== undefined || changed.handoffs !== undefined || changed.repositories !== undefined) {
           this.recomputeDecisions(state, events);
           this.recomputeTimeline(state, events);
           this.recomputeAttention(state, events);
@@ -759,7 +783,7 @@ export class InThreadDataPlane implements DataPlane {
         events.push({ t: 'room.lost', roomId });
         this.emit(events);
       },
-    });
+    }, this.openOptions(roomId));
 
     state.handle = handle;
     void handle.done
@@ -814,6 +838,13 @@ export class InThreadDataPlane implements DataPlane {
     const rooms = await this.source.forget(roomId);
     this.publishRecentIfChanged(rooms);
     return rooms;
+  }
+
+  async rememberJoined(roomId: string, status: { readonly memberId?: unknown; readonly title?: unknown }): Promise<boolean> {
+    if (!this.source.rememberJoined) return false;
+    const { listed, rooms } = await this.source.rememberJoined(roomId, status);
+    if (rooms) this.publishRecentIfChanged(rooms);
+    return listed;
   }
 
   setView(roomId: string, view: TimelineView): void {
@@ -962,7 +993,9 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   command<A extends RoomAction>(roomId: string, action: A, payload: PayloadOf<A>): Promise<AnswerOf<A>> {
-    return this.source.command(action, roomId, payload);
+    // A join request carries the proof made with the room link's secret (the source makes it; the secret stays here).
+    const joinKey = action === 'request' && Object.hasOwn(this.joinKeys, roomId) ? this.joinKeys[roomId] : undefined;
+    return this.source.command(action, roomId, joinKey ? { ...payload, joinKey } : payload);
   }
 
   async session<C extends SessionCall>(roomId: string, call: C): Promise<ResultOf<C>> {
@@ -1288,6 +1321,10 @@ export class InThreadDataPlane implements DataPlane {
     }
   }
 
+  keepBackground(keep: boolean): void {
+    if (this.source instanceof BrowserSource) keepBackgroundWhileHidden(keep);
+  }
+
   private publishCountsIfChanged(counts: Record<string, UnreadCount>): void {
     if (deepEqual(this.lastCounts, counts)) return;
     this.lastCounts = counts;
@@ -1301,7 +1338,8 @@ export class InThreadDataPlane implements DataPlane {
       isHost && state.status.requests.length > 0
         ? waitingOf({ requests: [...state.status.requests], members: [...state.status.members] })
         : undefined;
-    if (!state.readPosition && !waiting?.length) return;
+    const app = appOnline({ memberId: state.status.memberId, devices: [...state.status.devices] });
+    if (!state.readPosition && !waiting?.length && !app) return;
     const unread = state.readPosition
       ? countUnread(
           state.messages.map(m => m.packet.body),
@@ -1310,7 +1348,7 @@ export class InThreadDataPlane implements DataPlane {
           [...state.status.members]
         )
       : { unread: 0, mentions: 0 };
-    const next: UnreadCount = waiting?.length ? { ...unread, waiting } : unread;
+    const next: UnreadCount = { ...unread, ...(waiting?.length ? { waiting } : {}), ...(app ? { app: true as const } : {}) };
     if (deepEqual(state.lastPublishedCount, next)) return;
     state.lastPublishedCount = next;
     state.session.publishCount(next);
@@ -1384,7 +1422,9 @@ export class InThreadDataPlane implements DataPlane {
    */
   private closeDueDecisions(state: OpenRoomState): void {
     if (this.isLocal || state.closed || !state.session || !state.status?.memberId) return;
-    const selfId = state.status.memberId;
+    // The member this device signs as: the verified roster's (BrowserPeers.selfMemberId), never the room service's word
+    // alone, so whose decisions it closes follows the roster.
+    const selfId = state.status.trust.member ?? state.status.memberId;
     const session = state.session;
     const at = this.now();
     const deadlineReady =
@@ -1952,6 +1992,75 @@ export class InThreadDataPlane implements DataPlane {
     };
   }
 
+  /**
+   * Remote control on the desktop app's page: the person device is the controller, and this only carries the page's
+   * requests to it and reads back what it heard (a long poll, since the page reaches nothing but the app).
+   */
+  private buildDeviceControlApi(local: LocalControl): ControlPlaneApi {
+    const devicesOnly = (): Promise<never> =>
+      Promise.reject(new Error('On this page the person device holds the control keys.'));
+    return {
+      getSelf: devicesOnly,
+      openEnrolled: devicesOnly,
+      createEnrolment: async ({ name }) => {
+        const made = await local.enrol(name);
+        return { url: made.url, secret: new Uint8Array(0), expiresAt: made.expiresAt };
+      },
+      enrolmentWords: async (_enrolment, code) => (await local.enrolWords(code)).words,
+      device: {
+        origin: async () => (await local.view()).origin,
+        machines: async () => (await local.view()).machines,
+        remove: device => local.remove(device),
+        cancelEnrolment: () => local.cancelEnrol(),
+      },
+      connect: (callbacks: ControlConnectionCallbacks): Promise<ControlConnection> => {
+        let state: ControlConnection['state'] = 'closed';
+        let peers: ControlConnection['peers'] = { peers: [], offers: [] };
+        let unwatch: (() => void) | undefined;
+        const setState = (next: ControlConnection['state']) => {
+          if (next === state) return;
+          state = next;
+          callbacks.onState?.(next);
+        };
+        return Promise.resolve({
+          get state() {
+            return state;
+          },
+          get peers() {
+            return peers;
+          },
+          start: () => {
+            unwatch ??= local.watch({
+              change: (view, packets) => {
+                peers = { peers: view.peers, offers: view.offers };
+                // With no machine and no enrolment the device holds no socket, which is no fault: shown as ready,
+                // as the hosted site is with none enrolled.
+                const idle = view.state === 'closed' && view.machines.length === 0 && !view.enrolling;
+                setState(idle ? 'ready' : view.state);
+                callbacks.onPeers?.([...view.peers], [...view.offers]);
+                callbacks.onMachines?.(view.machines, !!view.enrolling);
+                for (const { from, packet } of packets) callbacks.onPacket(from, packet);
+              },
+              // The app doesn't answer (or the page signed out): shown as closed until it does.
+              failed: () => {
+                setState('closed');
+              },
+            });
+          },
+          stop: () => {
+            unwatch?.();
+            unwatch = undefined;
+            state = 'closed';
+          },
+          // The person device links what it must by itself.
+          relink: () => undefined,
+          askPeers: () => undefined,
+          send: (to, packet) => local.send(to, packet),
+        });
+      },
+    };
+  }
+
   private buildControlApi(): ControlPlaneApi {
     // Remote control's client loads when it's first used, so a page that never controls a machine doesn't download it.
     const control = () => import('@domain/browser/control-client');
@@ -1983,20 +2092,21 @@ export class InThreadDataPlane implements DataPlane {
           encSig: self.encSig,
           secret,
         };
-        const { controlLink, controlWords } = await control();
-        const url = controlLink(fields);
-        const words = await controlWords(secret, {
-          origin,
-          name,
-          device: self.id,
-          sign: self.publicKey,
-        });
+        const { controlLink } = await control();
         return {
-          url,
-          words,
+          url: controlLink(fields),
           secret,
           expiresAt: Date.now() + 15 * 60_000,
+          fields: { origin, name, device: self.id, sign: self.publicKey },
         };
+      },
+      enrolmentWords: async (enrolment, typed) => {
+        const { controlCode, controlWords } = await control();
+        const code = controlCode(typed);
+        if (!code || !enrolment.fields) {
+          throw domainError('control-enrol-code', 'Type the four words the Meshrooms app on the other computer shows.');
+        }
+        return controlWords(enrolment.secret, enrolment.fields, code);
       },
       openEnrolled: async (envelope, secret) => {
         const [self, { openEnrolled }] = await Promise.all([getSelf(), control()]);

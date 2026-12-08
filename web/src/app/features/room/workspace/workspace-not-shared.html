@@ -1,0 +1,20 @@
+@let w = t().workspace;
+@if (framed()) {
+  <aside
+    mrSidePanel
+    id="browser-canvas-not-shared"
+    [heading]="w.canvasHeading"
+    [closeLabel]="w.closeCanvas"
+    (dismiss)="closed.emit()"
+  >
+    <div class="mr-workspace-not-shared" role="status" data-workspace-not-shared>
+      <p class="mr-workspace-not-shared__title">{{ w.notSharedHeading }}</p>
+      <p class="mr-workspace-not-shared__body">{{ w.notSharedBody }}</p>
+    </div>
+  </aside>
+} @else {
+  <div class="mr-workspace-not-shared" role="status" data-workspace-not-shared>
+    <p class="mr-workspace-not-shared__title">{{ w.notSharedHeading }}</p>
+    <p class="mr-workspace-not-shared__body">{{ w.notSharedBody }}</p>
+  </div>
+}

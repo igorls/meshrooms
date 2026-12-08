@@ -22,6 +22,7 @@ import {
 import { deviceFingerprint } from '@domain/browser/protocol';
 import type { RecentRoom } from './phone.model';
 import { Clock } from '../../platform/clock';
+import { admittedListing, confirmDeviceLabel, deviceListing, waitingFor, type DeviceListing, type OpenRoomTrust } from '../../state/room/device-listing';
 import { Button } from '../../ui/button/button';
 import { Chip } from '../../ui/chip/chip';
 import { CodeDisplay } from '../../ui/code-display/code-display';
@@ -44,7 +45,8 @@ interface RoomChipItem {
 interface RoomResultItem {
   readonly id: string;
   readonly title: string;
-  readonly state: LinkState;
+  /** `joined` only once the room's roster lists the phone; linked and not listed yet, what it waits for. */
+  readonly state: LinkState | Exclude<DeviceListing, 'listed'>;
   readonly statusText: string;
 }
 
@@ -84,6 +86,8 @@ export class PhonePairing {
   readonly link = input<PairLinker | undefined>(undefined);
   readonly command = input<PairCommander | undefined>(undefined);
   readonly showLongCode = input<boolean>(true);
+  /** The room open on this device, if the pairing started from one: it shows when the phone is listed there. */
+  readonly openRoom = input<OpenRoomTrust | undefined>(undefined);
 
   readonly pendingChange = output<boolean>();
   readonly useCode = output();
@@ -96,6 +100,7 @@ export class PhonePairing {
   protected readonly qrUrl = this.pairingRun.qrUrl;
   protected readonly pending = this.pairingRun.pending;
 
+  private readonly confirmLabel = confirmDeviceLabel();
   protected readonly maxQrRooms = PHONE_MAX_ROOMS;
   protected readonly maxOfferRooms = OFFER_MAX_ROOMS;
   protected readonly placeholderDeadline = computed(() => Date.now() + PHONE_TTL_MS);
@@ -160,10 +165,23 @@ export class PhonePairing {
         r.shown.find(item => item.id === id)?.title ??
         roomList.find(item => item.id === id)?.title ??
         t.defaultRoomTitle;
+      // Waiting for the host to admit it: once the host did, what it waits for now, and `joined` once listed.
+      const listing = res.state === 'host' ? admittedListing(this.openRoom(), id, res.device)
+        : res.state !== 'joined' ? undefined : res.byHand ? 'confirm' : deviceListing(this.openRoom(), id, res.device);
+      const state = !listing ? res.state : listing === 'listed' ? 'joined' : listing;
       const statusText =
-        res.problem && res.state === 'failed' ? res.problem : t.linkState[res.state];
-      return { id, title, state: res.state, statusText };
+        res.problem && res.state === 'failed' ? res.problem : t.linkState[state];
+      return { id, title, state, statusText };
     });
+  });
+
+  /** Every room the phone was linked in lists it: only then is it connected. */
+  protected readonly allListed = computed(() => this.resultRows().every(row => row.state !== 'signing' && row.state !== 'confirm' && row.state !== 'pending' && row.state !== 'host'));
+
+  /** What the phone waits for where it is linked and not listed yet, naming the host's action as the members list does. */
+  protected readonly waitingText = computed(() => {
+    const waits = waitingFor(this.resultRows().map(row => row.state));
+    return waits ? this.phoneCopy.format(this.t().listing[waits], { action: this.confirmLabel() }) : '';
   });
 
   protected readonly expiredMessage = computed(() => {
@@ -198,6 +216,7 @@ export class PhonePairing {
         onNotice: msg => {
           this.notice.emit(msg);
         },
+        listing: (roomId, device) => deviceListing(this.openRoom(), roomId, device),
       });
     });
 

@@ -27,3 +27,7 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+.mr-local-agents__new {
+  display: flex;
+}

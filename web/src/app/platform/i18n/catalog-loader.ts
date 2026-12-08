@@ -1,5 +1,4 @@
 import { CATALOG } from '../../../i18n/catalog.generated';
-import { pseudoDictionary } from './pseudo';
 
 const served = new Set<string>();
 
@@ -15,7 +14,7 @@ export function loadCatalog(lang: string, ns: string): Promise<Record<string, un
     if (!enLoader) {
       return Promise.reject(new Error(`No catalogue ${lang}/${ns}`));
     }
-    return enLoader().then(dict => pseudoDictionary(dict));
+    return Promise.all([enLoader(), import('./pseudo')]).then(([dict, { pseudoDictionary }]) => pseudoDictionary(dict));
   }
 
   const load = catalogByLang[lang]?.[ns];

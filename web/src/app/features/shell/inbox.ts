@@ -39,6 +39,7 @@ const BADGE_MAX = 99;
   host: {
     class: 'mr-inbox',
     '[class.mr-inbox--rail]': "surface() === 'rail'",
+    '[class.mr-inbox--tab]': "surface() === 'tab'",
   },
 })
 export class Inbox {
@@ -53,8 +54,11 @@ export class Inbox {
   /** The bell's own copy, fetched as it is created: until it arrives the bell is named by the rail's "Needs you". */
   private readonly own = this.copy.select('inbox');
 
-  /** What the button is drawn on: the page's surface, or the navy of the rail and the rooms page's masthead. */
-  readonly surface = input<'page' | 'rail'>('page');
+  /**
+   * What the button is drawn on: the page's surface, the navy of the rail and the rooms page's masthead, or the
+   * phone's tab bar, where it is a tab like the others (the bell over its name).
+   */
+  readonly surface = input<'page' | 'rail' | 'tab'>('page');
   /** The room on the page, when there is one: its rows come from its own stores. */
   readonly roomId = input<string | null>(null);
   readonly roomTitle = input<string>('');

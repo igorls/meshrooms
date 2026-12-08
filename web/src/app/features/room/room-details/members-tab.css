@@ -2,13 +2,16 @@
   display: block;
 }
 
+/* One column no wider than the tab, so a long name (a company's, say) shortens instead of widening the list. */
 .mr-members-tab__sections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
 }
 
 .mr-members-tab__group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -49,4 +52,18 @@
 
 .mr-members-tab__connect:hover {
   text-decoration: underline;
+}
+
+.mr-members-tab__company {
+  font-size: var(--text-meta);
+  color: var(--color-text);
+}
+
+.mr-members-tab__note {
+  font-weight: 500;
+}
+
+/* An agent sits under the person who operates it. */
+.mr-members-tab__under {
+  padding-inline-start: var(--space-8);
 }

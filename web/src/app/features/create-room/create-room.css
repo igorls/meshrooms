@@ -21,7 +21,7 @@
   padding-block-start: var(--space-4);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host(.is-dialog) .mr-create-room__actions > * {
     flex: 1 1 0;
   }
@@ -133,7 +133,7 @@
 }
 
 /* On a phone the answer and its button each take the full width, and the message stays next to the field. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-flow__input,
   .mr-flow__next {
     flex: 1 1 100%;

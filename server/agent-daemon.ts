@@ -3,7 +3,8 @@
  * connected. For every agent folder in the registry (agent-homes.json) and every room in it, it keeps the room's runner
  * alive, and for every room whose binding (watch.json) is on, it keeps the room's watcher (`watch-run`) alive. Both stay
  * the separate, detached processes they always were: the daemon only starts, watches and replaces them, so a daemon that
- * restarts adopts what runs rather than cutting presence or a wake short.
+ * restarts adopts what runs rather than cutting presence or a wake short. One it adopts on an older version than the
+ * launcher starts (a `daemon restart` onto a newer one) is replaced once it is idle (see versionDue).
  *
  * While it runs it is their single owner: commands and watchers that would start or replace a runner or a watcher defer
  * to it (runnerOwner). Every start and stop still goes through the room's runner lock or watch lock and the same checks
@@ -13,10 +14,12 @@
  * bounded logs and bindings. agent-cli.ts wires the real processes in.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, truncateSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { agentHomesFile, knownAgentHomes, recordAgentHome, WATCH_CONFIG, type WatchConfig } from './agent-watch';
+import { compareVersions, isVersion } from '../src/browser/versions';
+import { liveHold, readLease, type LiveDeps } from './agent-live';
+import { agentHomesFile, DEFAULT_RUN_TIMEOUT_MINUTES, DSH_RISK_FLAG, knownAgentHomes, recordAgentHome, WATCH_CONFIG, WATCH_STATE, WATCH_TIMING, type WatchConfig } from './agent-watch';
 import { replaceFile } from './browser-agent';
 import { terminalSafe } from './terminal-text';
 
@@ -105,6 +108,11 @@ export const LEGACY_OFF = 'from an earlier watch; run watch again to turn on';
 /** Why a binding is off although watch.json says on: it changed after `watch` authorised it. */
 export const UNTRUSTED_OFF = 'changed outside watch; run watch again';
 /**
+ * Why a DeepSeek Harness binding is off although watch.json says on: it was made before binding dsh needed the operator
+ * to acknowledge that its wakes can read secrets (DSH_RISK_FLAG).
+ */
+export const DSH_UNACKNOWLEDGED_OFF = `DeepSeek Harness wakes can read the agent's key and your credentials; bind again with ${DSH_RISK_FLAG} to accept that`;
+/**
  * Where `watch` records each binding it authorises: in the daemon's own folder, never in the room folder,
  * one file per room folder holding a digest of the whole binding. No wake can read or write there (it is in
  * ~/.meshrooms, which wakes may not read, and it isn't one of the folders a Codex wake may write).
@@ -142,9 +150,14 @@ export function readBinding(roomDir: string, trustDir = daemonDir()): Binding | 
   let record: { roomDir?: unknown; digest?: unknown } | undefined;
   try { record = JSON.parse(readFileSync(bindingRecordPath(roomDir, trustDir), 'utf8')); } catch { /* Never authorised. */ }
   const trusted = record?.digest === digest && typeof record.roomDir === 'string' && foldDir(record.roomDir) === foldDir(roomDir);
-  return { enabled: enabled === true && trusted, stamp: digest.slice(0, 16), config: config as WatchConfig,
+  // A DeepSeek Harness binding runs only with the operator's acknowledgement of its unconfined reads in the authorised
+  // binding itself: one from before the flag lacks it, so its digest never matches a binding that has it, and it stays off.
+  const unacknowledged = config.harness === 'dsh' && config.unconfinedReads !== true;
+  return { enabled: enabled === true && trusted && !unacknowledged, stamp: digest.slice(0, 16), config: config as WatchConfig,
     ...(enabled === undefined ? { legacy: true } : {}),
-    ...(enabled === true && !trusted ? { untrusted: true, offReason: UNTRUSTED_OFF } : enabled !== true && typeof offReason === 'string' ? { offReason } : {}),
+    ...(enabled === true && !trusted ? { untrusted: true, offReason: UNTRUSTED_OFF }
+      : enabled === true && unacknowledged ? { offReason: DSH_UNACKNOWLEDGED_OFF }
+        : enabled !== true && typeof offReason === 'string' ? { offReason } : {}),
     ...(typeof config.harness === 'string' ? { harness: config.harness } : {}), ...(typeof config.session === 'string' ? { session: config.session } : {}) };
 }
 /**
@@ -186,6 +199,66 @@ export function migrateLegacyBinding(roomDir: string, trustDir = daemonDir()): '
   return disableBinding(roomDir, LEGACY_OFF, trustDir) ? 'off' : undefined;
 }
 
+/**
+ * The version a room's runner or watcher recorded when it started: runner.json (which whoever starts a runner writes)
+ * for the runner, watch-state.json (which the watcher writes as it starts) for the watcher, each only while it names
+ * `pid`. `recorded: false` when no record names that process (another process's, or none); `version` is left out when
+ * the record names it without a version (a bridge from before versions were recorded, or something unreadable).
+ */
+export function recordedVersion(roomDir: string, what: 'runner' | 'watcher', pid: number): { recorded: boolean; version?: string } {
+  let record: { pid?: unknown; version?: unknown } | undefined;
+  try { record = JSON.parse(readFileSync(join(roomDir, what === 'runner' ? 'runner.json' : WATCH_STATE), 'utf8')); } catch { return { recorded: false }; }
+  if (!record || typeof record !== 'object' || record.pid !== pid) return { recorded: false };
+  return { recorded: true, ...(isVersion(record.version) ? { version: record.version } : {}) };
+}
+/** Items queued to send younger than this hold a runner's replacement back; an older one is stuck, and stays queued across it. */
+export const OUTBOX_HOLD_MS = 10 * 60_000;
+/**
+ * Why replacing the room's runner or watcher with the launcher's version would cut work short now, or undefined when it
+ * is idle. Read from the room's files, with no process lookup but whether a pid runs (and the lease's own identity check
+ * for a listener whose heartbeat is late).
+ * - Both wait while a headless wake runs: the lease says `headless` (it holds no longer than the wake's own deadline).
+ * - The watcher also waits while its state has a wake between dispatch and end (an offer, or a run), for at most the
+ *   binding's run timeout and its grace: a wake is bounded by that. It is not held by a live session: it wakes nothing
+ *   then, and the lease and any work a listener returned stay in the room folder for the watcher that follows.
+ * - The runner also waits while a live listener is attached or in its pickup window (the live session uses it), and while
+ *   items wait in its outbox, for OUTBOX_HOLD_MS after the newest at most.
+ */
+export function replacementWait(roomDir: string, what: 'runner' | 'watcher', live: Pick<LiveDeps, 'now' | 'alive' | 'verify' | 'lastActed'>): string | undefined {
+  const now = live.now(), hold = liveHold(readLease(roomDir), live);
+  if (hold === 'headless') return 'a wake is running';
+  if (what === 'watcher') {
+    const read = (name: string) => { try { return JSON.parse(readFileSync(join(roomDir, name), 'utf8')); } catch { return undefined; } };
+    const state = read(WATCH_STATE), minutes = read(WATCH_CONFIG)?.runTimeoutMinutes;
+    const limit = (typeof minutes === 'number' && minutes > 0 ? Math.min(minutes, 240) : DEFAULT_RUN_TIMEOUT_MINUTES) * 60_000 + WATCH_TIMING.orphanGraceMs;
+    const recent = (at: unknown) => typeof at === 'number' && now - at < limit;
+    const run = state?.activeRun;
+    if (recent(state?.offer?.at) || (recent(run?.startedAt) && Number.isSafeInteger(run.pid) && live.alive(run.pid))) return 'a wake is running';
+    return undefined;
+  }
+  if (hold === 'attached') return 'a live session is attached';
+  if (hold === 'pickup') return "a live session's pickup window is open";
+  let queued: string[] = [];
+  try { queued = readdirSync(join(roomDir, 'outbox')).filter(name => name.endsWith('.json')); } catch { /* Nothing queued. */ }
+  const fresh = queued.some(name => { try { return now - lstatSync(join(roomDir, 'outbox', name)).mtimeMs < OUTBOX_HOLD_MS; } catch { return false; } });
+  return fresh ? 'messages are queued to send' : undefined;
+}
+/** Thrown by the stop of a replacement for the launcher's version that found the process busy again: nothing was signalled. */
+export class ReplacementDeferred extends Error {}
+/**
+ * The last step of a replacement for the launcher's version: under the live lease lock the room is checked once more
+ * (replacementWait), and only if it is still idle does `send` signal the process, with nothing awaited in between. A
+ * live listener attaches, hands back work and a headless wake begins only under that same lock (attachLive, pickupLive,
+ * beginHeadless), so none of them can start between this check and the signal. Throws ReplacementDeferred, having sent
+ * nothing, when the room is busy or the lock is held: the replacement is tried again once it is idle.
+ */
+export function signalIfIdle<T>(roomDir: string, what: 'runner' | 'watcher', live: Pick<LiveDeps, 'now' | 'alive' | 'verify' | 'lastActed' | 'lock'>, send: () => T): T {
+  const outcome = live.lock(() => { const why = replacementWait(roomDir, what, live); return why !== undefined ? { why } : { sent: send() }; });
+  if (outcome === 'busy') throw new ReplacementDeferred('the live session lock is held');
+  if ('why' in outcome) throw new ReplacementDeferred(outcome.why);
+  return outcome.sent;
+}
+
 
 export const DAEMON_TIMING = {
   /** How often every room is looked at: only its files, which is cheap. */
@@ -210,6 +283,8 @@ export const DAEMON_TIMING = {
   missingGraceMs: 60_000,
 };
 export type DaemonTiming = typeof DAEMON_TIMING;
+/** How many times the daemon tries to replace a process for the launcher's version before it leaves it (see versionDue). */
+export const MAX_UPGRADE_TRIES = 3;
 /** How long to wait before starting a process again after `failures` failures in a row. */
 export const restartDelay = (failures: number, timing: Pick<DaemonTiming, 'restartBaseMs' | 'restartMaxMs'> = DAEMON_TIMING) =>
   Math.min(timing.restartMaxMs, timing.restartBaseMs * 2 ** Math.max(0, failures - 1));
@@ -244,8 +319,12 @@ export type SupervisorDeps = {
   homes(): string[];
   rooms(home: string): RoomRef[];
   look(room: RoomRef, since: number): RoomLook;
-  /** repairRunner for the room, with the daemon as the owner; `onStart` receives a runner it starts. */
-  repairRunner(room: RoomRef, broken: boolean, onStart: (handle: Handle) => void): Promise<RepairOutcome>;
+  /**
+   * repairRunner for the room, with the daemon as the owner; `onStart` receives a runner it starts. A runner that runs
+   * another version than the launcher starts is replaced only when `replaceOutdated` says so for its pid (see versionDue),
+   * and its stop signals it only if it is still idle then (signalIfIdle; ReplacementDeferred otherwise).
+   */
+  repairRunner(room: RoomRef, broken: boolean, onStart: (handle: Handle) => void, replaceOutdated?: (pid: number) => boolean): Promise<RepairOutcome>;
   /** Stops the room's runner (only one its command line proves), under the runner lock. */
   stopRunner(room: RoomRef): Promise<boolean>;
   /**
@@ -268,7 +347,17 @@ export type SupervisorDeps = {
    * went off meanwhile or another process holds the lock.
    */
   startWatcher(room: RoomRef): Promise<{ pid: number; handle?: Handle; stamp?: string } | undefined>;
-  stopWatcher(room: RoomRef, pid: number, handle?: Handle): Promise<void>;
+  /**
+   * Stops the watcher. `forVersion`: a replacement for the launcher's version, which signals it only if it is still idle
+   * then (signalIfIdle) and otherwise throws ReplacementDeferred, having stopped nothing.
+   */
+  stopWatcher(room: RoomRef, pid: number, handle?: Handle, forVersion?: boolean): Promise<void>;
+  /** The version the launcher starts now; undefined from source, and then no process is replaced for its version. */
+  launcherVersion?(): string | undefined;
+  /** What the room's live runner or watcher (`pid`) recorded as its version (recordedVersion). */
+  runningVersion?(room: RoomRef, what: 'runner' | 'watcher', pid: number): { recorded: boolean; version?: string };
+  /** Why replacing the room's runner or watcher now would cut work short (replacementWait); undefined when it is idle. */
+  busy?(room: RoomRef, what: 'runner' | 'watcher'): string | undefined;
   rotateLogs(room: RoomRef): void;
   log(line: string): void;
   /** The daemon's heartbeat, with what it supervises; written after every room, so a slow tick never looks like a dead daemon. */
@@ -287,13 +376,30 @@ type Proc = {
   unsure?: boolean;
   /** It ended (or must be replaced): start it again as soon as its backoff allows, without waiting for the next look. */
   restartDue?: boolean;
+  /** The version the live process recorded (null: none it can be told by). */
+  version?: string | null;
+  /** It runs another version than the launcher: waiting to be replaced, newer (left), or no longer tried (given up). */
+  lag?: { to: string; state: 'waiting' | 'newer' | 'given-up'; waitingFor?: string; since: number };
+  /**
+   * Replacements for the launcher's version `to`: tried `tries` times (the next not before `nextAt`), `done` once one
+   * started a new process. Never more than once done, nor more than MAX_UPGRADE_TRIES tried: no restart loop.
+   */
+  upgrade?: { to: string; tries: number; nextAt: number; done?: boolean };
 };
 type Supervised = { ref: RoomRef; state: RoomState; reason?: string; dropStamp?: string; since: number; lastFull: number; runner: Proc; watcher: Proc;
   wakes: DaemonRoom['watcher']['wakes'];
   /** Since when it has been missing from what the daemon reads (see missingGraceMs); not supervised meanwhile. */
   missingSince?: number };
+/**
+ * A process that runs another version than the launcher starts (`to`): `waiting` to be replaced once it is idle
+ * (`waitingFor` says on what), `newer` than the launcher (left as it is), or `given-up`: replaced once for this version
+ * and still on another one (or MAX_UPGRADE_TRIES tries started nothing), so not replaced again until the daemon restarts.
+ */
+export type Replacement = { to: string; state: 'waiting' | 'newer' | 'given-up'; waitingFor?: string; since: string };
 export type ProcStatus = { pid: number | null; restarts: number; lastRestartAt: string | null; lastExit: { at: string; code: number | null; signal?: string | null; ranSeconds?: number } | null;
-  nextStartAt: string | null; log: string };
+  nextStartAt: string | null; log: string;
+  /** The version it recorded when it started, when the daemon can tell. */
+  version?: string | null; replacement?: Replacement };
 /** One room as `daemon status` reports it. */
 export type DaemonRoom = { roomId: string; home: string; state: RoomState; reason?: string; runner: ProcStatus; watcher: ProcStatus & { wakes: 'on' | 'off' | 'unbound' } };
 
@@ -323,14 +429,65 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     p.lastExit = { ...exit, ...(ranMs !== undefined ? { ranMs } : {}) };
     say(room, `the ${what} (pid ${p.handle!.pid}) exited (${exit.code ?? exit.signal ?? 'unknown'}) after ${seconds(ranMs ?? 0)}; `
       + `the next start waits until ${new Date(p.backoffUntil).toISOString()}`);
-    p.handle = undefined; p.pid = undefined; p.restartDue = true;
+    p.handle = undefined; p.pid = undefined; p.restartDue = true; p.version = undefined; p.lag = undefined;
   };
   const failed = (room: Supervised, what: string, p: Proc, error: unknown, now: number) => {
     p.failures++; p.backoffUntil = now + restartDelay(p.failures, timing); p.restartDue = true;
     say(room, `couldn't start the ${what}: ${error instanceof Error ? error.message : String(error)}; trying again after ${seconds(p.backoffUntil - now)}`);
   };
   /** Forgets the processes of a room it lets go or that `stop` stopped, without counting their end as a failure. */
-  const forget = (p: Proc) => { p.handle = undefined; p.pid = undefined; p.stamp = undefined; p.lookedAt = undefined; p.unsure = undefined; p.failures = 0; p.backoffUntil = undefined; p.restartDue = false; };
+  const forget = (p: Proc) => { p.handle = undefined; p.pid = undefined; p.stamp = undefined; p.lookedAt = undefined; p.unsure = undefined; p.failures = 0; p.backoffUntil = undefined; p.restartDue = false;
+    p.version = undefined; p.lag = undefined; };
+  /**
+   * Whether the room's live runner or watcher (`pid`) is to be replaced now because it runs an older version than the
+   * launcher starts (what `daemon restart` moved the daemon to). Never a downgrade: one newer than the launcher is left
+   * and logged. One whose version can't be told is replaced only when that can't loop: a runner (the daemon records the
+   * version of the runner it starts itself) or a watcher whose own record names it without a version; a watcher no record
+   * names (it may not have written one yet) is left. Each is replaced at most once per launcher version (this daemon
+   * starts every replacement from the same launcher): one that still runs another version afterwards is left and logged.
+   * A replacement that started nothing (the old process couldn't be confirmed and stopped, a lock was held) is tried
+   * again after fullCheckMs times the tries so far, MAX_UPGRADE_TRIES times at most. Not while that would cut work short
+   * (deps.busy): it waits, says so once, and is replaced at the first look it is idle.
+   */
+  function versionDue(room: Supervised, what: 'runner' | 'watcher', p: Proc, pid: number, now: number) {
+    const launcher = deps.launcherVersion?.(), seen = deps.runningVersion?.(room.ref, what, pid);
+    p.version = seen?.version ?? null;
+    const behind = !!launcher && isVersion(launcher) && !!seen && seen.version !== launcher && (seen.recorded || what === 'runner');
+    if (!behind) { p.lag = undefined; return false; }
+    const from = seen.version ?? 'an unrecorded version';
+    // Logged when it changes, not every tick.
+    const lag = (state: 'waiting' | 'newer' | 'given-up', waitingFor?: string) => {
+      const changed = p.lag?.state !== state || p.lag.waitingFor !== waitingFor || p.lag.to !== launcher;
+      p.lag = { to: launcher!, state, ...(waitingFor ? { waitingFor } : {}), since: p.lag?.since ?? now };
+      return changed;
+    };
+    if (seen.version && compareVersions(seen.version, launcher!) > 0) {
+      if (lag('newer')) say(room, `the ${what} (pid ${pid}) runs ${from}, newer than the launcher's ${launcher}: left as it is`);
+      return false;
+    }
+    const tried = p.upgrade?.to === launcher ? p.upgrade : undefined;
+    if (tried && (tried.done || tried.tries >= MAX_UPGRADE_TRIES)) {
+      if (lag('given-up')) say(room, `the ${what} (pid ${pid}) still runs ${from} after ${tried.done ? 'it was replaced' : `${tried.tries} tries to replace it`} with ${launcher}: `
+        + 'not replaced again until the daemon restarts');
+      return false;
+    }
+    const wait = deps.busy?.(room.ref, what) ?? (tried && now < tried.nextAt ? `the next try at ${new Date(tried.nextAt).toISOString()}` : undefined);
+    if (wait) {
+      if (lag('waiting', wait)) say(room, `the ${what} (pid ${pid}) on ${from} waits to be replaced with ${launcher} until it is idle (${wait})`);
+      return false;
+    }
+    const tries = (tried?.tries ?? 0) + 1;
+    p.upgrade = { to: launcher!, tries, nextAt: now + timing.fullCheckMs * tries }; p.lag = undefined;
+    say(room, `${what} on ${from} -> restarting on ${launcher}`);
+    return true;
+  }
+  /** A replacement whose stop found the process busy again (ReplacementDeferred): nothing stopped, the try not counted. */
+  function deferred(room: Supervised, what: 'runner' | 'watcher', p: Proc, reason: string, now: number) {
+    if (!p.upgrade) return;
+    p.upgrade.tries--; p.upgrade.nextAt = now;
+    p.lag = { to: p.upgrade.to, state: 'waiting', waitingFor: reason, since: now };
+    say(room, `the ${what} became busy before it was stopped (${reason}): not replaced now; tried again once it is idle`);
+  }
   async function stopWatcherOf(room: Supervised, look: RoomLook) {
     const p = room.watcher, found = p.handle?.pid ?? p.pid ?? (look.binding ? deps.findWatcher(room.ref) : undefined), pid = found === 'unknown' ? undefined : found;
     if (pid !== undefined) { await deps.stopWatcher(room.ref, pid, p.handle); say(room, `stopped the watcher (pid ${pid})`); }
@@ -377,11 +534,18 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     if (p.backoffUntil !== undefined && now < p.backoffUntil) return;
     if (!urgent && !(now - room.lastFull >= timing.fullCheckMs && lookup())) return;
     room.lastFull = now; p.restartDue = false; p.backoffUntil = undefined;
+    // Asked before the runner lock and again under it: decided once per pid and check.
+    let decided: { pid: number; replace: boolean } | undefined;
+    const replaceOutdated = (pid: number) => (decided?.pid === pid ? decided : decided = { pid, replace: versionDue(room, 'runner', p, pid, now) }).replace;
     try {
       const repair = await deps.repairRunner(room.ref, look.trouble !== undefined, handle => {
         p.handle = handle; p.pid = handle.pid; p.startedAt = deps.now(); room.since = p.startedAt;
-      });
+      }, replaceOutdated);
+      // What the runner it has now recorded; one that runs the launcher's version has nothing waiting.
+      const live = repair.pid ?? p.handle?.pid ?? p.pid;
+      if (live !== undefined && decided?.pid !== live) { p.version = deps.runningVersion?.(room.ref, 'runner', live).version ?? null; p.lag = undefined; }
       if (['started', 'restarted', 'replaced'].includes(repair.outcome)) {
+        if (decided?.replace && p.upgrade) p.upgrade.done = true;
         if (p.seen) { p.restarts++; p.lastRestartAt = now; }
         say(room, `${repair.outcome === 'started' ? 'started' : 'replaced'} the runner (pid ${repair.pid ?? 'unknown'})`);
       } else if (repair.outcome === 'kept' && repair.pid !== undefined && p.handle?.pid !== repair.pid) {
@@ -393,6 +557,7 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
       }
       p.seen = true;
     } catch (error) {
+      if (error instanceof ReplacementDeferred) { deferred(room, 'runner', p, error.message, now); return; }
       if (error instanceof StartSkipped) return;
       failed(room, 'runner', p, error, now);
     }
@@ -420,17 +585,32 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
       forget(p);
       return;
     }
+    let replacing: number | undefined;
     if (alive) {
-      if (p.stamp === binding!.stamp) return;
-      say(room, 'the binding changed: restarting the watcher');
-      await deps.stopWatcher(room.ref, (p.handle?.pid ?? p.pid)!, p.handle);
-      p.handle = undefined; p.pid = undefined; p.backoffUntil = undefined;
+      const pid = (p.handle?.pid ?? p.pid)!;
+      if (p.stamp === binding!.stamp) {
+        // The same binding on an older version (daemon restart moved the launcher on): stopped and started again through
+        // the same start as always, which reads the binding again under the watch lock and runs it only if it still is
+        // exactly what watch authorised. Nothing is authorised or rewritten here.
+        if (!versionDue(room, 'watcher', p, pid, now)) return;
+        replacing = pid;
+      } else say(room, 'the binding changed: restarting the watcher');
+      try { await deps.stopWatcher(room.ref, pid, p.handle, replacing !== undefined); }
+      catch (error) {
+        if (!(error instanceof ReplacementDeferred)) throw error;
+        deferred(room, 'watcher', p, error.message, now);
+        return;
+      }
+      p.handle = undefined; p.pid = undefined; p.backoffUntil = undefined; p.version = undefined; p.lag = undefined;
     }
     if (p.unsure || (p.backoffUntil !== undefined && now < p.backoffUntil)) return;
     try {
       const started = await deps.startWatcher(room.ref);
       if (!started) return;
       p.pid = started.pid; p.stamp = started.stamp ?? binding!.stamp; p.lookedAt = now;
+      // The stop couldn't confirm it (only its proof of life names it, say), and the start adopted it again: left as it is.
+      if (replacing !== undefined && started.pid === replacing) say(room, `the watcher (pid ${replacing}) couldn't be confirmed and stopped; it is left as it is for now`);
+      else if (replacing !== undefined && p.upgrade) p.upgrade.done = true;
       if (!started.handle) { p.handle = undefined; p.seen = true; return; }
       p.handle = started.handle; p.startedAt = deps.now();
       if (p.seen) { p.restarts++; p.lastRestartAt = now; }
@@ -479,7 +659,9 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
   const procStatus = (p: Proc, log: string): ProcStatus => ({ pid: p.handle?.pid ?? p.pid ?? null, restarts: p.restarts, lastRestartAt: iso(p.lastRestartAt),
     lastExit: p.lastExit ? { at: iso(p.lastExit.at)!, code: p.lastExit.code, ...(p.lastExit.signal ? { signal: p.lastExit.signal } : {}),
       ...(p.lastExit.ranMs !== undefined ? { ranSeconds: Math.round(p.lastExit.ranMs / 1000) } : {}) } : null,
-    nextStartAt: p.backoffUntil !== undefined && p.backoffUntil > deps.now() ? iso(p.backoffUntil) : null, log });
+    nextStartAt: p.backoffUntil !== undefined && p.backoffUntil > deps.now() ? iso(p.backoffUntil) : null, log,
+    ...(p.version !== undefined ? { version: p.version } : {}),
+    ...(p.lag ? { replacement: { to: p.lag.to, state: p.lag.state, ...(p.lag.waitingFor ? { waitingFor: p.lag.waitingFor } : {}), since: iso(p.lag.since)! } } : {}) });
   const status = (): DaemonRoom[] => [...rooms.values()].map(room => ({ roomId: room.ref.roomId, home: room.ref.home, state: room.state, ...(room.reason ? { reason: room.reason } : {}),
     runner: procStatus(room.runner, join(room.ref.dir, RUNNER_LOG)),
     watcher: { ...procStatus(room.watcher, join(room.ref.dir, WATCHER_LOG)), wakes: room.wakes } }));
@@ -527,6 +709,12 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
 export type DaemonRecord = { pid: number; startedAt: number; at: number; version: string; registry: string; homes?: string[]; script?: string; stoppedAt?: number; rooms: DaemonRoom[] };
 export function readDaemonRecord(dir = daemonDir()): DaemonRecord | undefined {
   try { const record = JSON.parse(readFileSync(join(dir, DAEMON_RECORD), 'utf8')); return record && typeof record === 'object' ? record : undefined; } catch { return undefined; }
+}
+/** What the daemon's record says about the room in `roomDir` (as `daemon status` lists it), if it supervises it. */
+export function daemonRoomOf(record: DaemonRecord | undefined, roomDir: string): DaemonRoom | undefined {
+  const rooms = Array.isArray(record?.rooms) ? record!.rooms : [];
+  return rooms.find(room => !!room && typeof room.home === 'string' && typeof room.roomId === 'string'
+    && foldKey(join(room.home, 'browser-agents', room.roomId)) === foldKey(roomDir));
 }
 export function writeDaemonRecord(dir: string, record: DaemonRecord) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });

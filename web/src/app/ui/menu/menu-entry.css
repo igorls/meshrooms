@@ -18,7 +18,7 @@
 }
 
 :host(:hover:not([aria-disabled='true'])),
-:host(.mr-menu-entry--active:not([aria-disabled='true'])) {
+:host(.mr-menu-entry--active:focus-visible:not([aria-disabled='true'])) {
   background: var(--color-accent-tint);
   color: var(--color-accent-ink);
 }

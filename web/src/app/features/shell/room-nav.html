@@ -44,28 +44,19 @@
     }
   </button>
 
-  @if (attentionRooms().length > 0) {
-    <h2 class="mr-room-nav__heading mr-room-nav__reveal is-attention" [mrTooltip]="tips().needsYouTip" mrTooltipPlacement="end">
-      <span>{{ text().shell.needsYou }}</span>
-      <span class="mr-room-nav__heading-count mr-tabular">{{ attentionRooms().length }}</span>
-    </h2>
-    @for (room of attentionRooms(); track room.id) {
-      <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
-      @if (room.isOpen && roomRail() && !collapsed()) {
-        <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
-      }
+  <h2 class="mr-room-nav__heading mr-room-nav__reveal">
+    <span>{{ text().shell.yourRooms }}</span>
+    @if (attentionCount() > 0) {
+      <span
+        class="mr-room-nav__heading-count mr-tabular"
+        [mrTooltip]="tips().needsYouTip"
+        mrTooltipPlacement="end"
+      >
+        {{ attentionCount() }}
+      </span>
     }
-    @if (otherRooms().length > 0) {
-      <span class="mr-room-nav__divider" aria-hidden="true"></span>
-      <h2 class="mr-room-nav__heading mr-room-nav__reveal">
-        <span>{{ text().shell.rooms }}</span>
-        <span class="mr-room-nav__heading-count mr-tabular">{{ otherRooms().length }}</span>
-      </h2>
-    }
-  } @else {
-    <h2 class="mr-room-nav__heading mr-room-nav__reveal">{{ text().shell.yourRooms }}</h2>
-  }
-  @for (room of otherRooms(); track room.id) {
+  </h2>
+  @for (room of entries(); track room.id) {
     <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
     @if (room.isOpen && roomRail() && !collapsed()) {
       <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
@@ -98,6 +89,21 @@
     </span>
     <span class="mr-room-nav__label mr-room-nav__reveal">{{ toolsLabel() }}</span>
   </a>
+  <!-- The desktop app has both: the agent apps on this computer, and the person's other computers. -->
+  @if (isLocal()) {
+    <a
+      class="mr-room-nav__item mr-room-nav__devices mr-focus-ring"
+      routerLink="/devices"
+      [mrTooltip]="collapsed() ? text().nav.devices : null"
+      mrTooltipPlacement="end"
+      mrTooltipAria="none"
+    >
+      <span class="mr-room-nav__icon" aria-hidden="true">
+        <svg mrIcon name="devices" [size]="16"></svg>
+      </span>
+      <span class="mr-room-nav__label mr-room-nav__reveal">{{ text().nav.devices }}</span>
+    </a>
+  }
 </nav>
 
 <ng-template #row let-room>
@@ -107,6 +113,7 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [href]="'/r/' + room.id"
+      [attr.aria-label]="room.title"
       [mrTooltip]="room.tip"
       mrTooltipPlacement="end"
       mrTooltipAria="none"
@@ -121,6 +128,7 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [routerLink]="['/r', room.id]"
+      [attr.aria-label]="room.title"
       [mrTooltip]="room.tip"
       mrTooltipPlacement="end"
       mrTooltipAria="none"

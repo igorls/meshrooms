@@ -10,6 +10,7 @@ export const I18N_NAMESPACES = [
   'invite',
   'local',
   'mesh',
+  'notify',
   'pairing',
   'pane',
   'requests',
@@ -48,6 +49,7 @@ export interface I18nTypes {
     status: {
       loading: string;
       waitingKey: string;
+      waitingRoster: string;
       hostNeedsUpdate: string;
       peersWithoutCanvas: I18nPluralForms;
       unavailable: string;
@@ -348,7 +350,15 @@ export interface I18nTypes {
       roomNotClaimed: string;
       hostTransferNoRoster: string;
       hostTransferNotHost: string;
+      notRosterHost: string;
+      deviceConfirmNotHost: string;
+      deviceConfirmRemoved: string;
       hostTransferTargetMissing: string;
+      hostTransferUnsent: string;
+      roomHeld: string;
+      agentEnrollmentRelayRequired: string;
+      admissionRosterUpgrading: string;
+      rosterHistoryUnreadable: string;
       roomServiceUnreachable: string;
       roomServiceRejected: string;
       roomServiceUnexpectedResponse: string;
@@ -370,11 +380,14 @@ export interface I18nTypes {
       localBlobUnavailable: string;
       localStatusUnsupported: string;
       localChangeDropped: string;
+      localRemovalsUnreadable: string;
       storageQuotaExceeded: string;
       storageWriteFailed: string;
       storageFenced: string;
       storageUnavailable: string;
       storageBlocked: string;
+      removalsUnreadable: string;
+      linkPinOther: string;
       browserCapabilitiesMissing: string;
       pairingInvalidDevice: string;
       pairingProofFailed: string;
@@ -392,6 +405,7 @@ export interface I18nTypes {
       controlEnrolInvalidAnswer: string;
       controlEnrolUnboundKey: string;
       controlEnrolBadSecret: string;
+      controlEnrolCode: string;
       operatorRequestNotJoined: string;
       operatorRequestNotAgent: string;
       operatorRequestNoOperator: string;
@@ -436,11 +450,16 @@ export interface I18nTypes {
       invalidPairingSecret: string;
       ambiguousPairing: string;
       deviceCodeNotFound: string;
+      deviceCodeUnverified: string;
+      deviceLinkedRoomClosed: string;
       deviceAlreadyLinked: string;
       agentInviteLimit: string;
       agentLimit: string;
       alreadyInRoom: string;
       agentInviteExpired: string;
+      replacedAgentDeparted: string;
+      operatorRequired: string;
+      invalidReplaceTarget: string;
       hostRequired: string;
       invalidDecision: string;
       invalidRemoveTarget: string;
@@ -681,6 +700,9 @@ export interface I18nTypes {
       linkLabel: string;
       copyAction: string;
       copiedAction: string;
+      codeLabel: string;
+      codeHint: string;
+      showWordsButton: string;
       wordsLabel: string;
       wordsHint: string;
       expiresPrefix: string;
@@ -774,12 +796,46 @@ export interface I18nTypes {
       'control-enrol-invalid-answer': string;
       'control-enrol-unbound-key': string;
       'control-enrol-bad-secret': string;
+      'control-enrol-code': string;
       'not-allowed': string;
       'unknown-session': string;
       busy: string;
       disabled: string;
       cancelled: string;
       timeout: string;
+      'control-no-identity': string;
+      'control-too-many-machines': string;
+      'control-disabled': string;
+    };
+    onApp: {
+      page: {
+        subtitle: string;
+      };
+      machines: {
+        setup: {
+          linked: string;
+          approve: string;
+        };
+        revokeConfirmMessage: string;
+      };
+      sessionPane: {
+        untrustedNotice: string;
+        historyEmpty: string;
+      };
+      enrol: {
+        browserNameLabel: string;
+        browserNamePlaceholder: string;
+        enrolledNotice: string;
+        wordsHint: string;
+        trustReminder: string;
+        errorNotice: string;
+        controllersTitle: string;
+        revokeInlineMessage: string;
+      };
+      errors: {
+        'control-unknown-recipient': string;
+        'not-allowed': string;
+      };
     };
   };
   home: {
@@ -823,6 +879,11 @@ export interface I18nTypes {
     stepBack: string;
     localRoomServiceNote: string;
     inviteBetaNote: string;
+    settingsPages: {
+      label: string;
+      general: string;
+      notifications: string;
+    };
     desktopAppHeading: string;
     desktopAppHint: string;
     desktopAppButton: string;
@@ -842,6 +903,20 @@ export interface I18nTypes {
     accountFailed: string;
     accountOtherTab: string;
     accountPrivacy: string;
+    getRoom: {
+      making: string;
+      makingHint: string;
+      unlockTitle: string;
+      unlockBody: string;
+      unlockSubmit: string;
+      unlocking: string;
+      names: string;
+      anotherName: string;
+      hadAccess: string;
+      hadAccessLink: string;
+      failedTitle: string;
+      backToRooms: string;
+    };
   };
   inbox: {
     title: string;
@@ -894,6 +969,7 @@ export interface I18nTypes {
       lead: string;
       linkLabel: string;
       copyLink: string;
+      shareLink: string;
       copied: string;
       factApproval: string;
       factExpiry: string;
@@ -915,6 +991,7 @@ export interface I18nTypes {
       nameLabel: string;
       namePlaceholder: string;
       nameHint: string;
+      shareWorkspace: string;
       doesHeading: string;
       doesJoin: string;
       doesJoinNamed: string;
@@ -993,6 +1070,25 @@ export interface I18nTypes {
       localLead: string;
       chooseLocalAgents: string;
     };
+    replace: {
+      title: string;
+      subtitle: string;
+      lead: string;
+      doesTakeOver: string;
+      doesTakeOverGuide: string;
+      doesOldStops: string;
+      createLink: string;
+      createPrompt: string;
+      cancel: string;
+      cancelledNotice: string;
+      cancelError: string;
+      step3Join: string;
+      step3Used: string;
+      usedGuestNote: string;
+      joinedHeading: string;
+      joinedNote: string;
+      joinedNotice: string;
+    };
     mesh: {
       approvalHost: string;
       approvalGuest: string;
@@ -1012,6 +1108,7 @@ export interface I18nTypes {
     fallbackRoomTitle: string;
     waitingApproval: string;
     addToRoom: string;
+    shareWorkspace: string;
     startNewSession: string;
     useExistingSession: string;
     stopWaking: string;
@@ -1030,22 +1127,28 @@ export interface I18nTypes {
     deleteConfirmAction: string;
     deleteButton: string;
     deleteAria: string;
-    newAgentSummary: string;
-    agentNameLabel: string;
-    agentNamePlaceholder: string;
-    harnessLabel: string;
-    harnessSearching: string;
-    harnessNone: string;
-    harnessInApp: string;
-    harnessNotFound: string;
-    harnessNotAvailable: string;
-    harnessWithReason: string;
-    execHint: string;
-    noUsableHarnesses: string;
-    modelLabel: string;
-    modelOptional: string;
-    modelPlaceholder: string;
-    createAgentButton: string;
+    newAgent: {
+      button: string;
+      title: string;
+      lead: string;
+      appLabel: string;
+      appSearching: string;
+      appReady: string;
+      appReadyWithReason: string;
+      appNotFound: string;
+      appNotAvailable: string;
+      appInMeshrooms: string;
+      noUsableApps: string;
+      nameLabel: string;
+      namePlaceholder: string;
+      nameHint: string;
+      modelLabel: string;
+      modelPlaceholder: string;
+      modelHint: string;
+      create: string;
+      creating: string;
+      failed: string;
+    };
     footerNote: string;
     manageAgentAppsLink: string;
     notices: {
@@ -1139,14 +1242,17 @@ export interface I18nTypes {
         done: string;
       };
       zoom: {
+        viewLabel: string;
         toolbarLabel: string;
         groupLabel: string;
         focusedFull: string;
         focusedCompact: string;
         focusedTitle: string;
+        focusedView: string;
         fullFull: string;
         fullCompact: string;
         fullTitle: string;
+        fullView: string;
       };
     };
     needsYou: {
@@ -1243,6 +1349,196 @@ export interface I18nTypes {
       activityNoCheckInFor: string;
     };
   };
+  notify: {
+    scope: {
+      desktop: string;
+      browser: string;
+    };
+    status: {
+      on: string;
+      ask: string;
+      turnOn: string;
+      blocked: string;
+      unsupported: string;
+      iosHint: string;
+      appMissing: string;
+      appQuiet: string;
+      test: string;
+      testSent: string;
+      testFailed: string;
+    };
+    master: {
+      title: string;
+      detail: string;
+    };
+    pause: {
+      heading: string;
+      hour: string;
+      tomorrow: string;
+      resume: string;
+      until: string;
+      hint: string;
+    };
+    tiers: {
+      urgent: string;
+      urgentHint: string;
+      forYou: string;
+      forYouHint: string;
+      info: string;
+      infoHint: string;
+    };
+    kinds: {
+      agentRequest: {
+        title: string;
+        detail: string;
+      };
+      joinRequest: {
+        title: string;
+        detail: string;
+      };
+      approval: {
+        title: string;
+        detail: string;
+      };
+      agentStopped: {
+        title: string;
+        detail: string;
+      };
+      agentSecurity: {
+        title: string;
+        detail: string;
+      };
+      mention: {
+        title: string;
+        detail: string;
+      };
+      reply: {
+        title: string;
+        detail: string;
+      };
+      needsPerson: {
+        title: string;
+        detail: string;
+      };
+      decision: {
+        title: string;
+        detail: string;
+      };
+      task: {
+        title: string;
+        detail: string;
+      };
+      agentUnreachable: {
+        title: string;
+        detail: string;
+      };
+      admitted: {
+        title: string;
+        detail: string;
+      };
+      agentsLive: {
+        title: string;
+        detail: string;
+      };
+      roomClosed: {
+        title: string;
+        detail: string;
+      };
+      remoteControl: {
+        title: string;
+        detail: string;
+      };
+      update: {
+        title: string;
+        detail: string;
+      };
+      service: {
+        title: string;
+        detail: string;
+      };
+      decisionClosed: {
+        title: string;
+        detail: string;
+      };
+      memberJoined: {
+        title: string;
+        detail: string;
+      };
+    };
+    rooms: {
+      heading: string;
+      hint: string;
+      empty: string;
+      levelLabel: string;
+      levels: {
+        mentions: string;
+        all: string;
+        off: string;
+      };
+    };
+    options: {
+      heading: string;
+      soundLabel: string;
+      sounds: {
+        all: string;
+        urgent: string;
+        none: string;
+      };
+      previewsTitle: string;
+      previewsDetail: string;
+      badgeTitle: string;
+      badgeDetailDesktop: string;
+      badgeDetailBrowser: string;
+    };
+    quiet: {
+      title: string;
+      detail: string;
+      from: string;
+      to: string;
+    };
+    state: {
+      loading: string;
+      saved: string;
+      readError: string;
+      saveError: string;
+    };
+    prompt: {
+      title: string;
+      body: string;
+      turnOn: string;
+      notNow: string;
+    };
+    note: {
+      mention: string;
+      mentionQuiet: string;
+      reply: string;
+      replyQuiet: string;
+      needsPerson: string;
+      needsPersonQuiet: string;
+      decision: string;
+      decisionQuiet: string;
+      task: string;
+      taskQuiet: string;
+      several: I18nPluralForms;
+      messages: I18nPluralForms;
+      joinPerson: string;
+      joinAgent: string;
+      joinDevice: string;
+      ask: string;
+      askHigh: string;
+      askQuiet: string;
+      asks: I18nPluralForms;
+      reach: string;
+      reachSeveral: I18nPluralForms;
+      roomClosed: string;
+      admitted: string;
+      someone: string;
+      anAgent: string;
+      aRoom: string;
+      testTitle: string;
+      testBody: string;
+    };
+  };
   pairing: {
     phone: {
       dialogTitle: string;
@@ -1275,6 +1571,7 @@ export interface I18nTypes {
       unusableError: string;
       twoDevicesError: string;
       doneHeading: string;
+      doneLinkedHeading: string;
       doneSubheading: string;
       roomsListLabel: string;
       defaultRoomTitle: string;
@@ -1293,6 +1590,7 @@ export interface I18nTypes {
       phoneShowsFourWords: string;
       footNote: string;
       connectedNotice: string;
+      linkedNotice: string;
       notAskedCode: string;
       notAskedQr: string;
       tooManyTries: string;
@@ -1311,6 +1609,9 @@ export interface I18nTypes {
         host: string;
         missing: string;
         failed: string;
+        signing: string;
+        confirm: string;
+        pending: string;
       };
     };
     landing: {
@@ -1335,6 +1636,8 @@ export interface I18nTypes {
       backHome: string;
       connectingHeading: string;
       checkComputerHeading: string;
+      hostWaitHeading: string;
+      hostWaitBody: string;
       compareWords: string;
       wordsGroupLabel: string;
       waitingLabel: string;
@@ -1355,6 +1658,7 @@ export interface I18nTypes {
       withdrawnReason: string;
       declinedReason: string;
       expiredReason: string;
+      requestFailed: string;
     };
     codeEntry: {
       summary: string;
@@ -1370,6 +1674,7 @@ export interface I18nTypes {
       startButton: string;
       pairedHeading: string;
       pairedBody: string;
+      pairedPendingBody: string;
       expiredNotice: string;
       phrasePrompt: string;
       phraseWordsLabel: string;
@@ -1388,6 +1693,9 @@ export interface I18nTypes {
         host: string;
         missing: string;
         failed: string;
+        signing: string;
+        confirm: string;
+        pending: string;
       };
     };
     history: {
@@ -1421,6 +1729,11 @@ export interface I18nTypes {
       pairAgain: string;
       close: string;
     };
+    listing: {
+      signing: string;
+      confirm: string;
+      pending: string;
+    };
   };
   pane: {
     sidePane: {
@@ -1450,6 +1763,7 @@ export interface I18nTypes {
       yourVote: string;
       unassigned: string;
       formerMember: string;
+      unknownCreator: string;
       you: string;
       youSubject: string;
       youObject: string;
@@ -1540,6 +1854,11 @@ export interface I18nTypes {
         agentsSectionLabel: string;
         agentsHeading: string;
         youSuffix: string;
+        yourCompany: string;
+        noCompanyHeading: string;
+        noCompanyNote: string;
+        companySectionLabel: string;
+        noCompanySectionLabel: string;
         hostBadge: string;
         curatorBadge: string;
         curatorBadgeTitle: string;
@@ -1554,6 +1873,16 @@ export interface I18nTypes {
         removePerson: string;
         removeAgent: string;
         renameAgent: string;
+        replaceAgent: string;
+        cancelReplacement: string;
+        deviceAwaitingHost: string;
+        confirmDevice: string;
+        confirmDeviceMessage: string;
+        deviceConfirmedNotice: string;
+        shareWorkspace: string;
+        confirmShareWorkspace: string;
+        sharedWorkspaceNotice: string;
+        workspaceNotShared: string;
         changePicture: string;
         setPicture: string;
         noAgentsLocal: string;
@@ -1598,6 +1927,7 @@ export interface I18nTypes {
         confirmRemoveMember: string;
         confirmRemoveMemberWithAgents: I18nPluralForms;
         removedNotice: string;
+        replacementCancelledNotice: string;
         transferredNotice: string;
         pictureUpdated: string;
         pictureRemoved: string;
@@ -1622,6 +1952,16 @@ export interface I18nTypes {
         filesEmpty: string;
         fileMeta: string;
         showMessage: string;
+        imagesHeading: string;
+        imagesEmpty: string;
+        imageOpenLabel: string;
+        imageLoad: string;
+        imageLoadLabel: string;
+        imageStateLabel: string;
+        imageOffline: string;
+        imageRetrying: string;
+        imageNotKept: string;
+        imageShowMessage: string;
         repositoriesHeading: string;
         repositoriesDescription: string;
         unpin: string;
@@ -1688,6 +2028,7 @@ export interface I18nTypes {
         hostApprovesDevicesSummaryOn: string;
         hostApprovesDevicesSummaryOff: string;
         historyForNewcomersTitle: string;
+        historyForNewcomersPending: string;
         historyForNewcomersDetail: string;
         historyForNewcomersOn: string;
         historyForNewcomersOff: string;
@@ -1755,10 +2096,8 @@ export interface I18nTypes {
         notifySaveError: string;
         browserNotificationsHeading: string;
         browserNotificationsHint: string;
-        browserNotificationsBlocked: string;
-        browserNotificationsToggleTitle: string;
-        browserNotificationsToggleDetail: string;
-        browserNotificationsEnabled: string;
+        notifyAlsoBrowser: string;
+        notifyMore: string;
         preferencesHeading: string;
         devicesHeading: string;
         devicesHintLocal: string;
@@ -1897,6 +2236,7 @@ export interface I18nTypes {
       unavailable: string;
       loading: string;
       waitingEpoch: string;
+      waitingRoster: string;
       failed: string;
       newDocument: string;
       nameLabel: string;
@@ -2087,6 +2427,12 @@ export interface I18nTypes {
         errorHideDetails: string;
         dismissError: string;
       };
+    };
+    workspace: {
+      notSharedHeading: string;
+      notSharedBody: string;
+      canvasHeading: string;
+      closeCanvas: string;
     };
     audit: {
       title: string;
@@ -2344,12 +2690,15 @@ export interface I18nTypes {
       canvas: string;
       thisWork: string;
       roomDetails: string;
+      viewChat: string;
+      views: string;
       panels: string;
       openInApp: string;
       desktopApp: string;
       addToApp: string;
       addingToApp: string;
       addedToApp: string;
+      addedToAppLinked: string;
       addedToAppHostApproves: string;
       addToAppRateLimited: string;
       invite: string;
@@ -2379,17 +2728,34 @@ export interface I18nTypes {
       liveCount: I18nPluralForms;
       newPerson: string;
       agentOperatedBy: string;
+      agentReplaces: string;
       formerMember: string;
       confirmedCompanion: string;
+      unconfirmedCompanion: string;
       waitingConfirmation: string;
       keyLabel: string;
       keyTitle: string;
+      fromYourLink: string;
+      notFromYourLink: string;
       decline: string;
       declineAndBlock: string;
       admit: string;
+      shareWorkspace: string;
     };
     notices: {
       roomExpiry: string;
+      deviceWaitingForHost: string;
+      deviceListStale: string;
+      deviceListBehind: string;
+      askDropped: string;
+      deviceListUnsent: string;
+      deviceListUnsentFull: string;
+      deviceListLost: string;
+      deviceListRelink: string;
+      deviceListHostChanged: string;
+      deviceListIgnoredAsHost: string;
+      deviceListHostKnown: string;
+      deviceListHostLink: string;
       roomPaused: string;
       resumeAgents: string;
       resumeAgentsMessage: string;
@@ -2405,6 +2771,27 @@ export interface I18nTypes {
       bridgeCopy: string;
       bridgeCopied: string;
       bridgeDismiss: string;
+      reachLabel: string;
+      reachTitle: I18nPluralForms;
+      reachOffline: string;
+      reachNotListening: string;
+      reachNoCheckIn: string;
+      reachSeveral: string;
+      reachMinutes: I18nPluralForms;
+      reachHours: I18nPluralForms;
+      reachDays: I18nPluralForms;
+      reachReview: string;
+      reachDismiss: string;
+      welcomeLabel: string;
+      welcomeTitle: string;
+      welcomeBody: string;
+      welcomeRoom: string;
+      welcomeYou: string;
+      welcomeRenameRoom: string;
+      welcomeRenameYou: string;
+      welcomeSave: string;
+      welcomeInvite: string;
+      welcomeDone: string;
     };
     zoom: {
       toolbarLabel: string;
@@ -2441,6 +2828,7 @@ export interface I18nTypes {
       emptyAloneBody: string;
       invitePerson: string;
       connectAgent: string;
+      agentReplying: string;
       newMessagesPill: I18nPluralForms;
       announceMessage: string;
       announceFiles: string;
@@ -2479,6 +2867,8 @@ export interface I18nTypes {
       outcomeViewThread: I18nPluralForms;
       outcomeOpenThread: string;
       deleteAction: string;
+      copyTextAction: string;
+      actionsLabel: string;
       deleteAriaLabel: string;
       deleteConfirmGroup: string;
       deleteConfirmMessage: string;
@@ -2515,6 +2905,8 @@ export interface I18nTypes {
       stackHideReplies: string;
       agentLineShow: string;
       agentLineShowAria: string;
+      agentLineHide: string;
+      agentLineHideAria: string;
       outcomeShowFull: I18nPluralForms;
       outcomeShowLess: string;
       outcomeEvidence: string;
@@ -2564,6 +2956,9 @@ export interface I18nTypes {
       renameSelfByOther: string;
       roomRenameBySelf: string;
       roomRenameByOther: string;
+      handoffBySelf: string;
+      handoffByOther: string;
+      handoffAgentFallback: string;
       decisionAriaLabel: string;
       decisionKindChoice: string;
       decisionKindPlan: string;
@@ -2805,18 +3200,19 @@ export interface I18nTypes {
 }
 
 export interface I18nKeys {
-  canvas: 'canvas:panelHeading' | 'canvas:closePanel' | 'canvas:backToConversation' | 'canvas:maximize' | 'canvas:restoreSize' | 'canvas:canvasSelectLabel' | 'canvas:defaultCanvasTitle' | 'canvas:newCanvas' | 'canvas:renameCanvas' | 'canvas:renameLabel' | 'canvas:save' | 'canvas:cancel' | 'canvas:archiveCanvas' | 'canvas:limitReached' | 'canvas:status.loading' | 'canvas:status.waitingKey' | 'canvas:status.hostNeedsUpdate' | 'canvas:status.peersWithoutCanvas' | 'canvas:status.unavailable' | 'canvas:undo' | 'canvas:redo' | 'canvas:viewModeLabel' | 'canvas:viewCanvas' | 'canvas:viewOutline' | 'canvas:surfaceLabel' | 'canvas:toolbarLabel' | 'canvas:tools.select' | 'canvas:tools.hand' | 'canvas:tools.note' | 'canvas:tools.text' | 'canvas:tools.shape' | 'canvas:tools.shapeRect' | 'canvas:tools.shapeEllipse' | 'canvas:tools.shapeDiamond' | 'canvas:tools.frame' | 'canvas:tools.connector' | 'canvas:tools.card' | 'canvas:zoom.controlsLabel' | 'canvas:zoom.out' | 'canvas:zoom.reset' | 'canvas:zoom.in' | 'canvas:zoom.fit' | 'canvas:empty.body' | 'canvas:empty.createCanvas' | 'canvas:empty.addNote' | 'canvas:empty.addFromRoom' | 'canvas:editor.label' | 'canvas:editor.placeholder' | 'canvas:inspector.label' | 'canvas:inspector.colorLabel' | 'canvas:inspector.textSizeLabel' | 'canvas:inspector.sizeS' | 'canvas:inspector.sizeM' | 'canvas:inspector.sizeL' | 'canvas:inspector.bringToFront' | 'canvas:inspector.sendToBack' | 'canvas:inspector.lock' | 'canvas:inspector.unlock' | 'canvas:inspector.connectTo' | 'canvas:inspector.delete' | 'canvas:inspector.openTask' | 'canvas:inspector.openDecision' | 'canvas:inspector.openDocument' | 'canvas:inspector.openMessage' | 'canvas:inspector.colors.neutral' | 'canvas:inspector.colors.slate' | 'canvas:inspector.colors.blue' | 'canvas:inspector.colors.green' | 'canvas:inspector.colors.amber' | 'canvas:inspector.colors.red' | 'canvas:inspector.colors.violet' | 'canvas:inspector.colors.teal' | 'canvas:picker.heading' | 'canvas:picker.close' | 'canvas:picker.searchLabel' | 'canvas:picker.searchPlaceholder' | 'canvas:picker.tasks' | 'canvas:picker.decisions' | 'canvas:picker.documents' | 'canvas:picker.empty' | 'canvas:outline.treeLabel' | 'canvas:outline.shortcutsHint' | 'canvas:outline.empty' | 'canvas:outline.goTo' | 'canvas:outline.moveMode' | 'canvas:outline.moveModeActive' | 'canvas:outline.connect' | 'canvas:outline.connectTargetLabel' | 'canvas:outline.connectConfirm' | 'canvas:outline.edit' | 'canvas:outline.delete' | 'canvas:outline.locked' | 'canvas:outline.connectorItem' | 'canvas:outline.kinds.frame' | 'canvas:outline.kinds.note' | 'canvas:outline.kinds.text' | 'canvas:outline.kinds.shape' | 'canvas:outline.kinds.connector' | 'canvas:outline.kinds.card' | 'canvas:renderer.defaultFrameTitle' | 'canvas:renderer.emptyNotePlaceholder' | 'canvas:renderer.cardNotHeld' | 'canvas:renderer.cardDeleted' | 'canvas:renderer.agentForOperator' | 'canvas:renderer.cardKinds.task' | 'canvas:renderer.cardKinds.decision' | 'canvas:renderer.cardKinds.document' | 'canvas:renderer.cardKinds.message' | 'canvas:renderer.cardStatuses.todo' | 'canvas:renderer.cardStatuses.doing' | 'canvas:renderer.cardStatuses.done' | 'canvas:renderer.cardStatuses.blocked' | 'canvas:renderer.cardStatuses.open' | 'canvas:renderer.cardStatuses.closed' | 'canvas:renderer.cardStatuses.withdrawn' | 'canvas:renderer.handIntents.idle' | 'canvas:renderer.handIntents.pointing' | 'canvas:renderer.handIntents.drawing' | 'canvas:renderer.handIntents.editing' | 'canvas:renderer.handIntents.reading' | 'canvas:announce.added' | 'canvas:announce.deleted' | 'canvas:announce.moved' | 'canvas:announce.connected' | 'canvas:announce.undone' | 'canvas:announce.redone' | 'canvas:announce.moveModeOn' | 'canvas:announce.moveModeOff' | 'canvas:announce.pasted';
-  common: 'common:appName' | 'common:actions.reload' | 'common:actions.reloadPage' | 'common:actions.cancel' | 'common:actions.confirm' | 'common:actions.close' | 'common:actions.dismiss' | 'common:actions.retry' | 'common:actions.tryAgain' | 'common:actions.menu' | 'common:actions.backToRooms' | 'common:notices.updateAvailable' | 'common:notices.updateDetail' | 'common:notices.pwaUpdateReady' | 'common:notices.chunkLoadFailed' | 'common:notices.retiredTitle' | 'common:notices.retired' | 'common:notices.notFoundTitle' | 'common:notices.notFoundBody' | 'common:notices.lostRoom' | 'common:notices.connectionInterrupted' | 'common:notices.connectionLocalInterrupted' | 'common:notices.signInAgainTitle' | 'common:notices.recoveryHintLive' | 'common:notices.recoveryHintApp' | 'common:notices.joinWaitingMore' | 'common:notices.openRoom' | 'common:notices.joinPerson' | 'common:notices.joinAgent' | 'common:notices.joinCompanion' | 'common:notices.joinCompanionAnon' | 'common:notices.someone' | 'common:notices.anAgent' | 'common:locale.label' | 'common:locale.browserDefault' | 'common:locale.english' | 'common:locale.ptBr' | 'common:theme.label' | 'common:theme.system' | 'common:theme.light' | 'common:theme.dark' | 'common:roomColor.label' | 'common:roomColor.change' | 'common:roomColor.hint' | 'common:roomColor.names.sky' | 'common:roomColor.names.teal' | 'common:roomColor.names.violet' | 'common:roomColor.names.amber' | 'common:roomColor.names.coral' | 'common:roomColor.names.cobalt' | 'common:nav.skipToContent' | 'common:nav.rooms' | 'common:nav.devices' | 'common:nav.agentApps' | 'common:shell.brandAriaLabel' | 'common:shell.collapseSidebar' | 'common:shell.expandSidebar' | 'common:shell.yourRooms' | 'common:shell.draft' | 'common:shell.createRoom' | 'common:shell.roomHost' | 'common:shell.roomMember' | 'common:shell.connectPhone' | 'common:shell.preferences' | 'common:shell.intro' | 'common:shell.unreadCount' | 'common:shell.mentionCount' | 'common:shell.waitingCount' | 'common:shell.waitingTabCount' | 'common:shell.needsYou' | 'common:shell.requests' | 'common:shell.requestsPending' | 'common:shell.rooms' | 'common:shell.joinRequestCount' | 'common:shell.mentionShort' | 'common:shell.jumpToRoom' | 'common:shell.jumpTitle' | 'common:shell.jumpPlaceholder' | 'common:shell.jumpEmpty' | 'common:shell.jumpCurrent' | 'common:shell.jumpHint' | 'common:shell.shortcutApple' | 'common:shell.shortcutOther' | 'common:shell.activeInRoom' | 'common:shell.agentWorking' | 'common:shell.moreWorking' | 'common:shell.openMesh' | 'common:shell.selfHosted' | 'common:shell.selfLocal' | 'common:shell.installApp' | 'common:shell.footerCaptionHosted' | 'common:shell.footerCaptionLocal' | 'common:select.empty' | 'common:select.placeholder' | 'common:time.justNow' | 'common:time.minutesAgo' | 'common:time.hoursAgo' | 'common:errors.boardInvalidRepository' | 'common:errors.boardFull' | 'common:errors.taskTitleInvalid' | 'common:errors.taskNotesTooLong' | 'common:errors.taskIssueInvalid' | 'common:errors.taskNotJoined' | 'common:errors.taskMemberLimit' | 'common:errors.decisionInvalid' | 'common:errors.decisionPlanReviewFixedOptions' | 'common:errors.decisionOptionEmpty' | 'common:errors.decisionConflictingAction' | 'common:errors.decisionNoChange' | 'common:errors.decisionOptionsLimit' | 'common:errors.decisionClosed' | 'common:errors.decisionOptionNotFound' | 'common:errors.decisionReasonTooLong' | 'common:errors.decisionsFull' | 'common:errors.decisionsMemberLimit' | 'common:errors.decisionNotJoined' | 'common:errors.attachmentEmpty' | 'common:errors.attachmentTooLarge' | 'common:errors.sendNotJoined' | 'common:errors.messageTextInvalid' | 'common:errors.messageTooManyAttachments' | 'common:errors.messageInvalidAttachments' | 'common:errors.replyTargetNotInBrowser' | 'common:errors.reactionsFull' | 'common:errors.reactionNotJoined' | 'common:errors.reactionInvalidEmoji' | 'common:errors.retractNotJoined' | 'common:errors.retractNotAuthor' | 'common:errors.messageNotInBrowser' | 'common:errors.directOfferInvalid' | 'common:errors.directFileChanged' | 'common:errors.directFileTooLarge' | 'common:errors.roomNotClaimed' | 'common:errors.hostTransferNoRoster' | 'common:errors.hostTransferNotHost' | 'common:errors.hostTransferTargetMissing' | 'common:errors.roomServiceUnreachable' | 'common:errors.roomServiceRejected' | 'common:errors.roomServiceUnexpectedResponse' | 'common:errors.roomUnavailable' | 'common:errors.roomOpenInOtherTab' | 'common:errors.rateLimited' | 'common:errors.upgradeRequired' | 'common:errors.roomClosed' | 'common:errors.inviteRequired' | 'common:errors.inviteInvalid' | 'common:errors.inviteUsed' | 'common:errors.inviteExpired' | 'common:errors.pairingNotFound' | 'common:errors.pairOfferNotFound' | 'common:errors.localSignInLinkFailed' | 'common:errors.localSessionExpired' | 'common:errors.localDaemonUnreachable' | 'common:errors.localRequestFailed' | 'common:errors.localBlobUnavailable' | 'common:errors.localStatusUnsupported' | 'common:errors.localChangeDropped' | 'common:errors.storageQuotaExceeded' | 'common:errors.storageWriteFailed' | 'common:errors.storageFenced' | 'common:errors.storageUnavailable' | 'common:errors.storageBlocked' | 'common:errors.browserCapabilitiesMissing' | 'common:errors.pairingInvalidDevice' | 'common:errors.pairingProofFailed' | 'common:errors.offerNoRooms' | 'common:errors.offerTypo' | 'common:errors.offerInvalidResponse' | 'common:errors.qrDataTooLarge' | 'common:errors.controlUnknownRecipient' | 'common:errors.controlTooLarge' | 'common:errors.controlOffline' | 'common:errors.controlNoAnswer' | 'common:errors.controlStopped' | 'common:errors.controlRejected' | 'common:errors.controlSendFailed' | 'common:errors.controlEnrolInvalidAnswer' | 'common:errors.controlEnrolUnboundKey' | 'common:errors.controlEnrolBadSecret' | 'common:errors.operatorRequestNotJoined' | 'common:errors.operatorRequestNotAgent' | 'common:errors.operatorRequestNoOperator' | 'common:errors.operatorRequestLimit' | 'common:errors.operatorRequestNotFound' | 'common:errors.operatorRequestNotHuman' | 'common:errors.operatorRequestExpired' | 'common:errors.operatorRequestSettled' | 'common:errors.operatorRequestInvalidOption' | 'common:errors.operatorRequestInvalid' | 'common:errors.invalidName' | 'common:errors.reservedName' | 'common:errors.nameTaken' | 'common:errors.invalidRequest' | 'common:errors.unexpectedAction' | 'common:errors.authFailed' | 'common:errors.admissionRequired' | 'common:errors.roomNotFound' | 'common:errors.invalidEncryptionKey' | 'common:errors.joinRequired' | 'common:errors.relayDisabled' | 'common:errors.invalidRoster' | 'common:errors.duplicateRequest' | 'common:errors.serviceFull' | 'common:errors.hostedRoomLimit' | 'common:errors.roomExists' | 'common:errors.requestNotPending' | 'common:errors.roomDeviceLimit' | 'common:errors.companionUnlinked' | 'common:errors.memberDeparted' | 'common:errors.memberDeviceLimit' | 'common:errors.operatorDeparted' | 'common:errors.deviceBlocked' | 'common:errors.declineCooldown' | 'common:errors.invalidPairing' | 'common:errors.invalidJoinKind' | 'common:errors.waitingRoomFull' | 'common:errors.waitingRoomAddressLimit' | 'common:errors.humanRequired' | 'common:errors.tooManyLinkFailures' | 'common:errors.invalidLinkRequest' | 'common:errors.invalidPairingSecret' | 'common:errors.ambiguousPairing' | 'common:errors.deviceCodeNotFound' | 'common:errors.deviceAlreadyLinked' | 'common:errors.agentInviteLimit' | 'common:errors.agentLimit' | 'common:errors.alreadyInRoom' | 'common:errors.agentInviteExpired' | 'common:errors.hostRequired' | 'common:errors.invalidDecision' | 'common:errors.invalidRemoveTarget' | 'common:errors.memberNotFound' | 'common:errors.hostCannotLeave' | 'common:errors.deviceNotFound' | 'common:errors.lastHostDevice' | 'common:errors.emptyProfileUpdate' | 'common:errors.staleEncryptionVersion' | 'common:errors.agentRequired' | 'common:errors.invalidRuntimeLabel' | 'common:errors.avatarTooLarge' | 'common:errors.unsupportedImageType' | 'common:errors.avatarDimensionsTooLarge' | 'common:errors.nameUnchanged' | 'common:errors.invalidRepository' | 'common:errors.repositoryLimit' | 'common:errors.invalidClaim' | 'common:errors.claimRequired' | 'common:errors.claimLimit' | 'common:errors.invalidSettings' | 'common:errors.recipientNotAdmitted' | 'common:errors.sessionStale' | 'common:errors.invalidSignal' | 'common:errors.signalQueueFull' | 'common:errors.serviceBusy' | 'common:errors.invalidMember' | 'common:errors.alreadyHost' | 'common:errors.staleRoster' | 'common:errors.unknownAction' | 'common:errors.invalidPairingCode' | 'common:errors.tooManyPairingFailures' | 'common:errors.invalidPairingRooms' | 'common:errors.tooManyOffers' | 'common:errors.invalidSession' | 'common:errors.nonceMismatch' | 'common:errors.invalidRelaySession' | 'common:errors.invalidEnvelopeBatch' | 'common:errors.invalidPollParams' | 'common:errors.wakeDisabled' | 'common:errors.invalidWakeRegistration' | 'common:errors.invalidSealedState' | 'common:errors.sealedStateTooLarge' | 'common:errors.deviceRemoved' | 'common:errors.createRateLimit' | 'common:errors.accountLoginExpired' | 'common:errors.accountLoginOtherDevice' | 'common:errors.accountLoginRefused' | 'common:errors.accountOtherLinked' | 'common:errors.accountLinkedElsewhere' | 'common:errors.accountRevoked' | 'common:errors.accountDeviceLimit' | 'common:errors.accountUnreachable' | 'common:errors.accountInvalidToken' | 'common:errors.badRequest' | 'common:errors.unauthorized' | 'common:errors.forbidden' | 'common:errors.notFound' | 'common:errors.methodNotAllowed' | 'common:errors.conflict' | 'common:errors.gone' | 'common:errors.requestTooLarge' | 'common:errors.unsupportedMediaType' | 'common:errors.badGateway' | 'common:errors.serviceUnavailable' | 'common:errors.internalError' | 'common:errors.serverError' | 'common:errors.bodyRequired' | 'common:errors.invalidJson' | 'common:errors.forbiddenRequest' | 'common:errors.unexpectedHost' | 'common:errors.unexpectedOrigin' | 'common:errors.upgradeFailed' | 'common:errors.agentBridgeUnavailable' | 'common:errors.uiNotBuilt' | 'common:errors.approvalRequired' | 'common:errors.controlTokenRequired' | 'common:errors.agentAppNotFound' | 'common:errors.invalidAppPreference' | 'common:errors.deliveryConflict' | 'common:errors.harnessNotFound' | 'common:errors.invalidBindRequest' | 'common:errors.invalidSessionId' | 'common:errors.execHasNoSessions' | 'common:errors.sessionNotFound' | 'common:errors.agentsUnavailable' | 'common:errors.remoteUnavailable' | 'common:errors.invalidRoomId' | 'common:errors.invalidInviteFormat' | 'common:errors.invalidMessage' | 'common:errors.invalidTopic' | 'common:errors.messageTooLarge' | 'common:errors.invalidReplyTarget' | 'common:errors.invalidRequestId' | 'common:errors.tooManyAttachments' | 'common:errors.invalidAttachment' | 'common:errors.attachmentNotFound' | 'common:errors.runnerBusy' | 'common:errors.invalidLimit' | 'common:errors.invalidCursor' | 'common:errors.invalidMessageId' | 'common:errors.messageNotFound' | 'common:errors.invalidReaction' | 'common:errors.invalidTask' | 'common:errors.taskNotFound' | 'common:errors.decisionNotFound' | 'common:errors.decisionAlreadySettled' | 'common:errors.roomNotAdmitted' | 'common:errors.fileNotFound' | 'common:errors.pendingUploadsLimit' | 'common:errors.invalidNotifyLevel' | 'common:errors.agentNotFound' | 'common:errors.agentNameTaken' | 'common:errors.agentsBusy' | 'common:imageViewer.previous' | 'common:imageViewer.next' | 'common:imageViewer.position';
-  devices: 'devices:page.title' | 'devices:page.subtitle' | 'devices:page.enrolButton' | 'devices:page.refreshButton' | 'devices:page.filterLabel' | 'devices:page.filterAll' | 'devices:page.filterOnline' | 'devices:page.filterTrusted' | 'devices:page.connection.ready' | 'devices:page.connection.connecting' | 'devices:page.connection.closed' | 'devices:page.connection.unsupported' | 'devices:offers.title' | 'devices:offers.subtitle' | 'devices:offers.controlAction' | 'devices:offers.deviceIdLabel' | 'devices:machines.title' | 'devices:machines.count' | 'devices:machines.state.ready' | 'devices:machines.state.checking' | 'devices:machines.openMachine' | 'devices:machines.finishSetup' | 'devices:machines.backToList' | 'devices:machines.details' | 'devices:machines.platformLabel' | 'devices:machines.setup.title' | 'devices:machines.setup.linked' | 'devices:machines.setup.online' | 'devices:machines.setup.approve' | 'devices:machines.setup.remote' | 'devices:machines.firstRun.open' | 'devices:machines.firstRun.link' | 'devices:machines.firstRun.compare' | 'devices:machines.emptyTitle' | 'devices:machines.emptyBody' | 'devices:machines.emptyFilteredTitle' | 'devices:machines.emptyFilteredBody' | 'devices:machines.online' | 'devices:machines.offline' | 'devices:machines.lastSeenPrefix' | 'devices:machines.trusted' | 'devices:machines.untrusted' | 'devices:machines.policyOff' | 'devices:machines.refreshMachine' | 'devices:machines.revokeMachine' | 'devices:machines.revokeConfirmTitle' | 'devices:machines.revokeConfirmMessage' | 'devices:machines.revokeConfirmAction' | 'devices:machines.harnessLabel' | 'devices:machines.harnessDetected' | 'devices:machines.harnessMissing' | 'devices:machines.harnessAllowed' | 'devices:machines.harnessBlocked' | 'devices:machines.sessionsHeading' | 'devices:machines.sessionsEmpty' | 'devices:machines.sessionsUnavailable' | 'devices:machines.untitledSession' | 'devices:machines.folderUnknown' | 'devices:machines.openSession' | 'devices:machines.selectedSession' | 'devices:machines.roomsServedLabel' | 'devices:machines.noRoomsServed' | 'devices:machines.loadSessions' | 'devices:sessionPane.eyebrow' | 'devices:sessionPane.emptyTitle' | 'devices:sessionPane.emptyBody' | 'devices:sessionPane.machineLabel' | 'devices:sessionPane.harnessLabel' | 'devices:sessionPane.folderLabel' | 'devices:sessionPane.roomsLabel' | 'devices:sessionPane.untrustedNotice' | 'devices:sessionPane.policyOffNotice' | 'devices:sessionPane.harnessBlockedNotice' | 'devices:sessionPane.offlineNotice' | 'devices:sessionPane.historyHeading' | 'devices:sessionPane.historyEmpty' | 'devices:sessionPane.promptLabel' | 'devices:sessionPane.promptPlaceholder' | 'devices:sessionPane.promptHint' | 'devices:sessionPane.promptTooLong' | 'devices:sessionPane.sendButton' | 'devices:sessionPane.sendingButton' | 'devices:sessionPane.cancelTurnButton' | 'devices:sessionPane.status.running' | 'devices:sessionPane.status.done' | 'devices:sessionPane.status.failed' | 'devices:sessionPane.status.truncated' | 'devices:sessionPane.replyLabel' | 'devices:sessionPane.errorFallback' | 'devices:enrol.title' | 'devices:enrol.description' | 'devices:enrol.browserNameLabel' | 'devices:enrol.browserNamePlaceholder' | 'devices:enrol.originLabel' | 'devices:enrol.generateButton' | 'devices:enrol.regenerateButton' | 'devices:enrol.linkLabel' | 'devices:enrol.copyAction' | 'devices:enrol.copiedAction' | 'devices:enrol.wordsLabel' | 'devices:enrol.wordsHint' | 'devices:enrol.expiresPrefix' | 'devices:enrol.pendingNotice' | 'devices:enrol.offersSeen' | 'devices:enrol.enrolledTitle' | 'devices:enrol.enrolledNotice' | 'devices:enrol.trustReminder' | 'devices:enrol.errorNotice' | 'devices:enrol.controllersTitle' | 'devices:enrol.controllersEmpty' | 'devices:enrol.markVerifiedAction' | 'devices:enrol.revokeAction' | 'devices:enrol.revokeInlineMessage' | 'devices:enrol.doneButton' | 'devices:enrol.cancelEnrolmentButton' | 'devices:localMachine.title' | 'devices:localMachine.subtitle' | 'devices:localMachine.checkAppsButton' | 'devices:localMachine.checkingAppsButton' | 'devices:localMachine.harnessSelectLabel' | 'devices:localMachine.sessionsHeading' | 'devices:localMachine.sessionsEmpty' | 'devices:localMachine.sessionsUnavailable' | 'devices:localMachine.stats.available' | 'devices:localMachine.stats.enabled' | 'devices:localMachine.stats.deliveriesToReview' | 'devices:localMachine.appsUnavailable' | 'devices:localMachine.savedNotice' | 'devices:localMachine.deliveryResolvedNotice' | 'devices:localMachine.appsGridLabel' | 'devices:localMachine.appStatus.disabled' | 'devices:localMachine.appStatus.customSetup' | 'devices:localMachine.appStatus.desktopAvailable' | 'devices:localMachine.appStatus.detected' | 'devices:localMachine.appStatus.setupNeeded' | 'devices:localMachine.versionLabel' | 'devices:localMachine.customHarnessHint' | 'devices:localMachine.desktopConnectionHint' | 'devices:localMachine.noVersionHint' | 'devices:localMachine.messagesArriveLabel' | 'devices:localMachine.desktopChatValue' | 'devices:localMachine.cliWakeValue' | 'devices:localMachine.connectAgentLabel' | 'devices:localMachine.desktopNote' | 'devices:localMachine.enableLabel' | 'devices:localMachine.deliveryOptionsTitle' | 'devices:localMachine.deliveryModeLabel' | 'devices:localMachine.deliveryDesktop' | 'devices:localMachine.deliveryHeadless' | 'devices:localMachine.deliveryModeHint' | 'devices:localMachine.reviewHeading' | 'devices:localMachine.reviewDescription' | 'devices:localMachine.fallbackDeliveryTitle' | 'devices:localMachine.timeUnavailable' | 'devices:localMachine.threadIdLabel' | 'devices:localMachine.markReceivedButton' | 'devices:localMachine.retryDeliveryButton' | 'devices:localMachine.confirmReceivedButton' | 'devices:localMachine.confirmRetryButton' | 'devices:localMachine.confirmReceivedWarning' | 'devices:localMachine.confirmRetryWarning' | 'devices:localMachine.roomDeliveryHeading' | 'devices:localMachine.roomDeliveryNote' | 'devices:localMachine.fallbackRoomTitle' | 'devices:localMachine.deliveryState.off' | 'devices:localMachine.deliveryState.markedReceived' | 'devices:localMachine.deliveryState.accepted' | 'devices:localMachine.deliveryState.sending' | 'devices:localMachine.deliveryState.uncertain' | 'devices:localMachine.deliveryState.blocked' | 'devices:localMachine.deliveryState.pending' | 'devices:localMachine.deliveryState.waiting' | 'devices:errors.control-unknown-recipient' | 'devices:errors.control-too-large' | 'devices:errors.control-offline' | 'devices:errors.control-no-answer' | 'devices:errors.control-stopped' | 'devices:errors.control-rejected' | 'devices:errors.control-send-failed' | 'devices:errors.control-enrol-invalid-answer' | 'devices:errors.control-enrol-unbound-key' | 'devices:errors.control-enrol-bad-secret' | 'devices:errors.not-allowed' | 'devices:errors.unknown-session' | 'devices:errors.busy' | 'devices:errors.disabled' | 'devices:errors.cancelled' | 'devices:errors.timeout';
-  home: 'home:openingHeading' | 'home:openingHosted' | 'home:openingLocal' | 'home:unavailableHosted' | 'home:unavailableLocal' | 'home:unavailableSignIn' | 'home:localStorageHint' | 'home:yourRoomsHeading' | 'home:startRoomHeading' | 'home:pairedSubtitle' | 'home:hostedSubtitle' | 'home:startSubtitle' | 'home:phoneHint' | 'home:createSummary' | 'home:yourNameLabel' | 'home:yourNameRequired' | 'home:yourNameMaxLength' | 'home:roomNameLabel' | 'home:roomNamePlaceholder' | 'home:roomNameRequired' | 'home:roomNameMaxLength' | 'home:inviteCodeLabel' | 'home:inviteCodePlaceholder' | 'home:inviteCodeRequired' | 'home:createSubmit' | 'home:creatingSubmit' | 'home:stepNameLabel' | 'home:stepRoomLabel' | 'home:stepInviteLabel' | 'home:stepNameAsk' | 'home:stepNameHint' | 'home:stepRoomAsk' | 'home:stepRoomHint' | 'home:stepInviteAsk' | 'home:stepInviteHint' | 'home:stepInviteRecover' | 'home:stepContinue' | 'home:stepBack' | 'home:localRoomServiceNote' | 'home:inviteBetaNote' | 'home:desktopAppHeading' | 'home:desktopAppHint' | 'home:desktopAppButton' | 'home:desktopAppPaired' | 'home:installAppHeading' | 'home:installAppHint' | 'home:installAppButton' | 'home:installIosHint' | 'home:accountHeading' | 'home:accountHint' | 'home:accountSignIn' | 'home:accountSignOut' | 'home:accountSignedIn' | 'home:accountSignedInAs' | 'home:accountRecovered' | 'home:accountCancelled' | 'home:accountFailed' | 'home:accountOtherTab' | 'home:accountPrivacy';
+  canvas: 'canvas:panelHeading' | 'canvas:closePanel' | 'canvas:backToConversation' | 'canvas:maximize' | 'canvas:restoreSize' | 'canvas:canvasSelectLabel' | 'canvas:defaultCanvasTitle' | 'canvas:newCanvas' | 'canvas:renameCanvas' | 'canvas:renameLabel' | 'canvas:save' | 'canvas:cancel' | 'canvas:archiveCanvas' | 'canvas:limitReached' | 'canvas:status.loading' | 'canvas:status.waitingKey' | 'canvas:status.waitingRoster' | 'canvas:status.hostNeedsUpdate' | 'canvas:status.peersWithoutCanvas' | 'canvas:status.unavailable' | 'canvas:undo' | 'canvas:redo' | 'canvas:viewModeLabel' | 'canvas:viewCanvas' | 'canvas:viewOutline' | 'canvas:surfaceLabel' | 'canvas:toolbarLabel' | 'canvas:tools.select' | 'canvas:tools.hand' | 'canvas:tools.note' | 'canvas:tools.text' | 'canvas:tools.shape' | 'canvas:tools.shapeRect' | 'canvas:tools.shapeEllipse' | 'canvas:tools.shapeDiamond' | 'canvas:tools.frame' | 'canvas:tools.connector' | 'canvas:tools.card' | 'canvas:zoom.controlsLabel' | 'canvas:zoom.out' | 'canvas:zoom.reset' | 'canvas:zoom.in' | 'canvas:zoom.fit' | 'canvas:empty.body' | 'canvas:empty.createCanvas' | 'canvas:empty.addNote' | 'canvas:empty.addFromRoom' | 'canvas:editor.label' | 'canvas:editor.placeholder' | 'canvas:inspector.label' | 'canvas:inspector.colorLabel' | 'canvas:inspector.textSizeLabel' | 'canvas:inspector.sizeS' | 'canvas:inspector.sizeM' | 'canvas:inspector.sizeL' | 'canvas:inspector.bringToFront' | 'canvas:inspector.sendToBack' | 'canvas:inspector.lock' | 'canvas:inspector.unlock' | 'canvas:inspector.connectTo' | 'canvas:inspector.delete' | 'canvas:inspector.openTask' | 'canvas:inspector.openDecision' | 'canvas:inspector.openDocument' | 'canvas:inspector.openMessage' | 'canvas:inspector.colors.neutral' | 'canvas:inspector.colors.slate' | 'canvas:inspector.colors.blue' | 'canvas:inspector.colors.green' | 'canvas:inspector.colors.amber' | 'canvas:inspector.colors.red' | 'canvas:inspector.colors.violet' | 'canvas:inspector.colors.teal' | 'canvas:picker.heading' | 'canvas:picker.close' | 'canvas:picker.searchLabel' | 'canvas:picker.searchPlaceholder' | 'canvas:picker.tasks' | 'canvas:picker.decisions' | 'canvas:picker.documents' | 'canvas:picker.empty' | 'canvas:outline.treeLabel' | 'canvas:outline.shortcutsHint' | 'canvas:outline.empty' | 'canvas:outline.goTo' | 'canvas:outline.moveMode' | 'canvas:outline.moveModeActive' | 'canvas:outline.connect' | 'canvas:outline.connectTargetLabel' | 'canvas:outline.connectConfirm' | 'canvas:outline.edit' | 'canvas:outline.delete' | 'canvas:outline.locked' | 'canvas:outline.connectorItem' | 'canvas:outline.kinds.frame' | 'canvas:outline.kinds.note' | 'canvas:outline.kinds.text' | 'canvas:outline.kinds.shape' | 'canvas:outline.kinds.connector' | 'canvas:outline.kinds.card' | 'canvas:renderer.defaultFrameTitle' | 'canvas:renderer.emptyNotePlaceholder' | 'canvas:renderer.cardNotHeld' | 'canvas:renderer.cardDeleted' | 'canvas:renderer.agentForOperator' | 'canvas:renderer.cardKinds.task' | 'canvas:renderer.cardKinds.decision' | 'canvas:renderer.cardKinds.document' | 'canvas:renderer.cardKinds.message' | 'canvas:renderer.cardStatuses.todo' | 'canvas:renderer.cardStatuses.doing' | 'canvas:renderer.cardStatuses.done' | 'canvas:renderer.cardStatuses.blocked' | 'canvas:renderer.cardStatuses.open' | 'canvas:renderer.cardStatuses.closed' | 'canvas:renderer.cardStatuses.withdrawn' | 'canvas:renderer.handIntents.idle' | 'canvas:renderer.handIntents.pointing' | 'canvas:renderer.handIntents.drawing' | 'canvas:renderer.handIntents.editing' | 'canvas:renderer.handIntents.reading' | 'canvas:announce.added' | 'canvas:announce.deleted' | 'canvas:announce.moved' | 'canvas:announce.connected' | 'canvas:announce.undone' | 'canvas:announce.redone' | 'canvas:announce.moveModeOn' | 'canvas:announce.moveModeOff' | 'canvas:announce.pasted';
+  common: 'common:appName' | 'common:actions.reload' | 'common:actions.reloadPage' | 'common:actions.cancel' | 'common:actions.confirm' | 'common:actions.close' | 'common:actions.dismiss' | 'common:actions.retry' | 'common:actions.tryAgain' | 'common:actions.menu' | 'common:actions.backToRooms' | 'common:notices.updateAvailable' | 'common:notices.updateDetail' | 'common:notices.pwaUpdateReady' | 'common:notices.chunkLoadFailed' | 'common:notices.retiredTitle' | 'common:notices.retired' | 'common:notices.notFoundTitle' | 'common:notices.notFoundBody' | 'common:notices.lostRoom' | 'common:notices.connectionInterrupted' | 'common:notices.connectionLocalInterrupted' | 'common:notices.signInAgainTitle' | 'common:notices.recoveryHintLive' | 'common:notices.recoveryHintApp' | 'common:notices.joinWaitingMore' | 'common:notices.openRoom' | 'common:notices.joinPerson' | 'common:notices.joinAgent' | 'common:notices.joinCompanion' | 'common:notices.joinCompanionAnon' | 'common:notices.someone' | 'common:notices.anAgent' | 'common:locale.label' | 'common:locale.browserDefault' | 'common:locale.english' | 'common:locale.ptBr' | 'common:theme.label' | 'common:theme.system' | 'common:theme.light' | 'common:theme.dark' | 'common:roomColor.label' | 'common:roomColor.change' | 'common:roomColor.hint' | 'common:roomColor.names.sky' | 'common:roomColor.names.teal' | 'common:roomColor.names.violet' | 'common:roomColor.names.amber' | 'common:roomColor.names.coral' | 'common:roomColor.names.cobalt' | 'common:nav.skipToContent' | 'common:nav.rooms' | 'common:nav.devices' | 'common:nav.agentApps' | 'common:shell.brandAriaLabel' | 'common:shell.collapseSidebar' | 'common:shell.expandSidebar' | 'common:shell.yourRooms' | 'common:shell.draft' | 'common:shell.createRoom' | 'common:shell.roomHost' | 'common:shell.roomMember' | 'common:shell.connectPhone' | 'common:shell.preferences' | 'common:shell.intro' | 'common:shell.unreadCount' | 'common:shell.mentionCount' | 'common:shell.waitingCount' | 'common:shell.waitingTabCount' | 'common:shell.needsYou' | 'common:shell.requests' | 'common:shell.requestsPending' | 'common:shell.rooms' | 'common:shell.joinRequestCount' | 'common:shell.mentionShort' | 'common:shell.jumpToRoom' | 'common:shell.jumpTitle' | 'common:shell.jumpPlaceholder' | 'common:shell.jumpEmpty' | 'common:shell.jumpCurrent' | 'common:shell.jumpHint' | 'common:shell.shortcutApple' | 'common:shell.shortcutOther' | 'common:shell.activeInRoom' | 'common:shell.agentWorking' | 'common:shell.moreWorking' | 'common:shell.openMesh' | 'common:shell.selfHosted' | 'common:shell.selfLocal' | 'common:shell.installApp' | 'common:shell.footerCaptionHosted' | 'common:shell.footerCaptionLocal' | 'common:select.empty' | 'common:select.placeholder' | 'common:time.justNow' | 'common:time.minutesAgo' | 'common:time.hoursAgo' | 'common:errors.boardInvalidRepository' | 'common:errors.boardFull' | 'common:errors.taskTitleInvalid' | 'common:errors.taskNotesTooLong' | 'common:errors.taskIssueInvalid' | 'common:errors.taskNotJoined' | 'common:errors.taskMemberLimit' | 'common:errors.decisionInvalid' | 'common:errors.decisionPlanReviewFixedOptions' | 'common:errors.decisionOptionEmpty' | 'common:errors.decisionConflictingAction' | 'common:errors.decisionNoChange' | 'common:errors.decisionOptionsLimit' | 'common:errors.decisionClosed' | 'common:errors.decisionOptionNotFound' | 'common:errors.decisionReasonTooLong' | 'common:errors.decisionsFull' | 'common:errors.decisionsMemberLimit' | 'common:errors.decisionNotJoined' | 'common:errors.attachmentEmpty' | 'common:errors.attachmentTooLarge' | 'common:errors.sendNotJoined' | 'common:errors.messageTextInvalid' | 'common:errors.messageTooManyAttachments' | 'common:errors.messageInvalidAttachments' | 'common:errors.replyTargetNotInBrowser' | 'common:errors.reactionsFull' | 'common:errors.reactionNotJoined' | 'common:errors.reactionInvalidEmoji' | 'common:errors.retractNotJoined' | 'common:errors.retractNotAuthor' | 'common:errors.messageNotInBrowser' | 'common:errors.directOfferInvalid' | 'common:errors.directFileChanged' | 'common:errors.directFileTooLarge' | 'common:errors.roomNotClaimed' | 'common:errors.hostTransferNoRoster' | 'common:errors.hostTransferNotHost' | 'common:errors.notRosterHost' | 'common:errors.deviceConfirmNotHost' | 'common:errors.deviceConfirmRemoved' | 'common:errors.hostTransferTargetMissing' | 'common:errors.hostTransferUnsent' | 'common:errors.roomHeld' | 'common:errors.agentEnrollmentRelayRequired' | 'common:errors.admissionRosterUpgrading' | 'common:errors.rosterHistoryUnreadable' | 'common:errors.roomServiceUnreachable' | 'common:errors.roomServiceRejected' | 'common:errors.roomServiceUnexpectedResponse' | 'common:errors.roomUnavailable' | 'common:errors.roomOpenInOtherTab' | 'common:errors.rateLimited' | 'common:errors.upgradeRequired' | 'common:errors.roomClosed' | 'common:errors.inviteRequired' | 'common:errors.inviteInvalid' | 'common:errors.inviteUsed' | 'common:errors.inviteExpired' | 'common:errors.pairingNotFound' | 'common:errors.pairOfferNotFound' | 'common:errors.localSignInLinkFailed' | 'common:errors.localSessionExpired' | 'common:errors.localDaemonUnreachable' | 'common:errors.localRequestFailed' | 'common:errors.localBlobUnavailable' | 'common:errors.localStatusUnsupported' | 'common:errors.localChangeDropped' | 'common:errors.localRemovalsUnreadable' | 'common:errors.storageQuotaExceeded' | 'common:errors.storageWriteFailed' | 'common:errors.storageFenced' | 'common:errors.storageUnavailable' | 'common:errors.storageBlocked' | 'common:errors.removalsUnreadable' | 'common:errors.linkPinOther' | 'common:errors.browserCapabilitiesMissing' | 'common:errors.pairingInvalidDevice' | 'common:errors.pairingProofFailed' | 'common:errors.offerNoRooms' | 'common:errors.offerTypo' | 'common:errors.offerInvalidResponse' | 'common:errors.qrDataTooLarge' | 'common:errors.controlUnknownRecipient' | 'common:errors.controlTooLarge' | 'common:errors.controlOffline' | 'common:errors.controlNoAnswer' | 'common:errors.controlStopped' | 'common:errors.controlRejected' | 'common:errors.controlSendFailed' | 'common:errors.controlEnrolInvalidAnswer' | 'common:errors.controlEnrolUnboundKey' | 'common:errors.controlEnrolBadSecret' | 'common:errors.controlEnrolCode' | 'common:errors.operatorRequestNotJoined' | 'common:errors.operatorRequestNotAgent' | 'common:errors.operatorRequestNoOperator' | 'common:errors.operatorRequestLimit' | 'common:errors.operatorRequestNotFound' | 'common:errors.operatorRequestNotHuman' | 'common:errors.operatorRequestExpired' | 'common:errors.operatorRequestSettled' | 'common:errors.operatorRequestInvalidOption' | 'common:errors.operatorRequestInvalid' | 'common:errors.invalidName' | 'common:errors.reservedName' | 'common:errors.nameTaken' | 'common:errors.invalidRequest' | 'common:errors.unexpectedAction' | 'common:errors.authFailed' | 'common:errors.admissionRequired' | 'common:errors.roomNotFound' | 'common:errors.invalidEncryptionKey' | 'common:errors.joinRequired' | 'common:errors.relayDisabled' | 'common:errors.invalidRoster' | 'common:errors.duplicateRequest' | 'common:errors.serviceFull' | 'common:errors.hostedRoomLimit' | 'common:errors.roomExists' | 'common:errors.requestNotPending' | 'common:errors.roomDeviceLimit' | 'common:errors.companionUnlinked' | 'common:errors.memberDeparted' | 'common:errors.memberDeviceLimit' | 'common:errors.operatorDeparted' | 'common:errors.deviceBlocked' | 'common:errors.declineCooldown' | 'common:errors.invalidPairing' | 'common:errors.invalidJoinKind' | 'common:errors.waitingRoomFull' | 'common:errors.waitingRoomAddressLimit' | 'common:errors.humanRequired' | 'common:errors.tooManyLinkFailures' | 'common:errors.invalidLinkRequest' | 'common:errors.invalidPairingSecret' | 'common:errors.ambiguousPairing' | 'common:errors.deviceCodeNotFound' | 'common:errors.deviceCodeUnverified' | 'common:errors.deviceLinkedRoomClosed' | 'common:errors.deviceAlreadyLinked' | 'common:errors.agentInviteLimit' | 'common:errors.agentLimit' | 'common:errors.alreadyInRoom' | 'common:errors.agentInviteExpired' | 'common:errors.replacedAgentDeparted' | 'common:errors.operatorRequired' | 'common:errors.invalidReplaceTarget' | 'common:errors.hostRequired' | 'common:errors.invalidDecision' | 'common:errors.invalidRemoveTarget' | 'common:errors.memberNotFound' | 'common:errors.hostCannotLeave' | 'common:errors.deviceNotFound' | 'common:errors.lastHostDevice' | 'common:errors.emptyProfileUpdate' | 'common:errors.staleEncryptionVersion' | 'common:errors.agentRequired' | 'common:errors.invalidRuntimeLabel' | 'common:errors.avatarTooLarge' | 'common:errors.unsupportedImageType' | 'common:errors.avatarDimensionsTooLarge' | 'common:errors.nameUnchanged' | 'common:errors.invalidRepository' | 'common:errors.repositoryLimit' | 'common:errors.invalidClaim' | 'common:errors.claimRequired' | 'common:errors.claimLimit' | 'common:errors.invalidSettings' | 'common:errors.recipientNotAdmitted' | 'common:errors.sessionStale' | 'common:errors.invalidSignal' | 'common:errors.signalQueueFull' | 'common:errors.serviceBusy' | 'common:errors.invalidMember' | 'common:errors.alreadyHost' | 'common:errors.staleRoster' | 'common:errors.unknownAction' | 'common:errors.invalidPairingCode' | 'common:errors.tooManyPairingFailures' | 'common:errors.invalidPairingRooms' | 'common:errors.tooManyOffers' | 'common:errors.invalidSession' | 'common:errors.nonceMismatch' | 'common:errors.invalidRelaySession' | 'common:errors.invalidEnvelopeBatch' | 'common:errors.invalidPollParams' | 'common:errors.wakeDisabled' | 'common:errors.invalidWakeRegistration' | 'common:errors.invalidSealedState' | 'common:errors.sealedStateTooLarge' | 'common:errors.deviceRemoved' | 'common:errors.createRateLimit' | 'common:errors.accountLoginExpired' | 'common:errors.accountLoginOtherDevice' | 'common:errors.accountLoginRefused' | 'common:errors.accountOtherLinked' | 'common:errors.accountLinkedElsewhere' | 'common:errors.accountRevoked' | 'common:errors.accountDeviceLimit' | 'common:errors.accountUnreachable' | 'common:errors.accountInvalidToken' | 'common:errors.badRequest' | 'common:errors.unauthorized' | 'common:errors.forbidden' | 'common:errors.notFound' | 'common:errors.methodNotAllowed' | 'common:errors.conflict' | 'common:errors.gone' | 'common:errors.requestTooLarge' | 'common:errors.unsupportedMediaType' | 'common:errors.badGateway' | 'common:errors.serviceUnavailable' | 'common:errors.internalError' | 'common:errors.serverError' | 'common:errors.bodyRequired' | 'common:errors.invalidJson' | 'common:errors.forbiddenRequest' | 'common:errors.unexpectedHost' | 'common:errors.unexpectedOrigin' | 'common:errors.upgradeFailed' | 'common:errors.agentBridgeUnavailable' | 'common:errors.uiNotBuilt' | 'common:errors.approvalRequired' | 'common:errors.controlTokenRequired' | 'common:errors.agentAppNotFound' | 'common:errors.invalidAppPreference' | 'common:errors.deliveryConflict' | 'common:errors.harnessNotFound' | 'common:errors.invalidBindRequest' | 'common:errors.invalidSessionId' | 'common:errors.execHasNoSessions' | 'common:errors.sessionNotFound' | 'common:errors.agentsUnavailable' | 'common:errors.remoteUnavailable' | 'common:errors.invalidRoomId' | 'common:errors.invalidInviteFormat' | 'common:errors.invalidMessage' | 'common:errors.invalidTopic' | 'common:errors.messageTooLarge' | 'common:errors.invalidReplyTarget' | 'common:errors.invalidRequestId' | 'common:errors.tooManyAttachments' | 'common:errors.invalidAttachment' | 'common:errors.attachmentNotFound' | 'common:errors.runnerBusy' | 'common:errors.invalidLimit' | 'common:errors.invalidCursor' | 'common:errors.invalidMessageId' | 'common:errors.messageNotFound' | 'common:errors.invalidReaction' | 'common:errors.invalidTask' | 'common:errors.taskNotFound' | 'common:errors.decisionNotFound' | 'common:errors.decisionAlreadySettled' | 'common:errors.roomNotAdmitted' | 'common:errors.fileNotFound' | 'common:errors.pendingUploadsLimit' | 'common:errors.invalidNotifyLevel' | 'common:errors.agentNotFound' | 'common:errors.agentNameTaken' | 'common:errors.agentsBusy' | 'common:imageViewer.previous' | 'common:imageViewer.next' | 'common:imageViewer.position';
+  devices: 'devices:page.title' | 'devices:page.subtitle' | 'devices:page.enrolButton' | 'devices:page.refreshButton' | 'devices:page.filterLabel' | 'devices:page.filterAll' | 'devices:page.filterOnline' | 'devices:page.filterTrusted' | 'devices:page.connection.ready' | 'devices:page.connection.connecting' | 'devices:page.connection.closed' | 'devices:page.connection.unsupported' | 'devices:offers.title' | 'devices:offers.subtitle' | 'devices:offers.controlAction' | 'devices:offers.deviceIdLabel' | 'devices:machines.title' | 'devices:machines.count' | 'devices:machines.state.ready' | 'devices:machines.state.checking' | 'devices:machines.openMachine' | 'devices:machines.finishSetup' | 'devices:machines.backToList' | 'devices:machines.details' | 'devices:machines.platformLabel' | 'devices:machines.setup.title' | 'devices:machines.setup.linked' | 'devices:machines.setup.online' | 'devices:machines.setup.approve' | 'devices:machines.setup.remote' | 'devices:machines.firstRun.open' | 'devices:machines.firstRun.link' | 'devices:machines.firstRun.compare' | 'devices:machines.emptyTitle' | 'devices:machines.emptyBody' | 'devices:machines.emptyFilteredTitle' | 'devices:machines.emptyFilteredBody' | 'devices:machines.online' | 'devices:machines.offline' | 'devices:machines.lastSeenPrefix' | 'devices:machines.trusted' | 'devices:machines.untrusted' | 'devices:machines.policyOff' | 'devices:machines.refreshMachine' | 'devices:machines.revokeMachine' | 'devices:machines.revokeConfirmTitle' | 'devices:machines.revokeConfirmMessage' | 'devices:machines.revokeConfirmAction' | 'devices:machines.harnessLabel' | 'devices:machines.harnessDetected' | 'devices:machines.harnessMissing' | 'devices:machines.harnessAllowed' | 'devices:machines.harnessBlocked' | 'devices:machines.sessionsHeading' | 'devices:machines.sessionsEmpty' | 'devices:machines.sessionsUnavailable' | 'devices:machines.untitledSession' | 'devices:machines.folderUnknown' | 'devices:machines.openSession' | 'devices:machines.selectedSession' | 'devices:machines.roomsServedLabel' | 'devices:machines.noRoomsServed' | 'devices:machines.loadSessions' | 'devices:sessionPane.eyebrow' | 'devices:sessionPane.emptyTitle' | 'devices:sessionPane.emptyBody' | 'devices:sessionPane.machineLabel' | 'devices:sessionPane.harnessLabel' | 'devices:sessionPane.folderLabel' | 'devices:sessionPane.roomsLabel' | 'devices:sessionPane.untrustedNotice' | 'devices:sessionPane.policyOffNotice' | 'devices:sessionPane.harnessBlockedNotice' | 'devices:sessionPane.offlineNotice' | 'devices:sessionPane.historyHeading' | 'devices:sessionPane.historyEmpty' | 'devices:sessionPane.promptLabel' | 'devices:sessionPane.promptPlaceholder' | 'devices:sessionPane.promptHint' | 'devices:sessionPane.promptTooLong' | 'devices:sessionPane.sendButton' | 'devices:sessionPane.sendingButton' | 'devices:sessionPane.cancelTurnButton' | 'devices:sessionPane.status.running' | 'devices:sessionPane.status.done' | 'devices:sessionPane.status.failed' | 'devices:sessionPane.status.truncated' | 'devices:sessionPane.replyLabel' | 'devices:sessionPane.errorFallback' | 'devices:enrol.title' | 'devices:enrol.description' | 'devices:enrol.browserNameLabel' | 'devices:enrol.browserNamePlaceholder' | 'devices:enrol.originLabel' | 'devices:enrol.generateButton' | 'devices:enrol.regenerateButton' | 'devices:enrol.linkLabel' | 'devices:enrol.copyAction' | 'devices:enrol.copiedAction' | 'devices:enrol.codeLabel' | 'devices:enrol.codeHint' | 'devices:enrol.showWordsButton' | 'devices:enrol.wordsLabel' | 'devices:enrol.wordsHint' | 'devices:enrol.expiresPrefix' | 'devices:enrol.pendingNotice' | 'devices:enrol.offersSeen' | 'devices:enrol.enrolledTitle' | 'devices:enrol.enrolledNotice' | 'devices:enrol.trustReminder' | 'devices:enrol.errorNotice' | 'devices:enrol.controllersTitle' | 'devices:enrol.controllersEmpty' | 'devices:enrol.markVerifiedAction' | 'devices:enrol.revokeAction' | 'devices:enrol.revokeInlineMessage' | 'devices:enrol.doneButton' | 'devices:enrol.cancelEnrolmentButton' | 'devices:localMachine.title' | 'devices:localMachine.subtitle' | 'devices:localMachine.checkAppsButton' | 'devices:localMachine.checkingAppsButton' | 'devices:localMachine.harnessSelectLabel' | 'devices:localMachine.sessionsHeading' | 'devices:localMachine.sessionsEmpty' | 'devices:localMachine.sessionsUnavailable' | 'devices:localMachine.stats.available' | 'devices:localMachine.stats.enabled' | 'devices:localMachine.stats.deliveriesToReview' | 'devices:localMachine.appsUnavailable' | 'devices:localMachine.savedNotice' | 'devices:localMachine.deliveryResolvedNotice' | 'devices:localMachine.appsGridLabel' | 'devices:localMachine.appStatus.disabled' | 'devices:localMachine.appStatus.customSetup' | 'devices:localMachine.appStatus.desktopAvailable' | 'devices:localMachine.appStatus.detected' | 'devices:localMachine.appStatus.setupNeeded' | 'devices:localMachine.versionLabel' | 'devices:localMachine.customHarnessHint' | 'devices:localMachine.desktopConnectionHint' | 'devices:localMachine.noVersionHint' | 'devices:localMachine.messagesArriveLabel' | 'devices:localMachine.desktopChatValue' | 'devices:localMachine.cliWakeValue' | 'devices:localMachine.connectAgentLabel' | 'devices:localMachine.desktopNote' | 'devices:localMachine.enableLabel' | 'devices:localMachine.deliveryOptionsTitle' | 'devices:localMachine.deliveryModeLabel' | 'devices:localMachine.deliveryDesktop' | 'devices:localMachine.deliveryHeadless' | 'devices:localMachine.deliveryModeHint' | 'devices:localMachine.reviewHeading' | 'devices:localMachine.reviewDescription' | 'devices:localMachine.fallbackDeliveryTitle' | 'devices:localMachine.timeUnavailable' | 'devices:localMachine.threadIdLabel' | 'devices:localMachine.markReceivedButton' | 'devices:localMachine.retryDeliveryButton' | 'devices:localMachine.confirmReceivedButton' | 'devices:localMachine.confirmRetryButton' | 'devices:localMachine.confirmReceivedWarning' | 'devices:localMachine.confirmRetryWarning' | 'devices:localMachine.roomDeliveryHeading' | 'devices:localMachine.roomDeliveryNote' | 'devices:localMachine.fallbackRoomTitle' | 'devices:localMachine.deliveryState.off' | 'devices:localMachine.deliveryState.markedReceived' | 'devices:localMachine.deliveryState.accepted' | 'devices:localMachine.deliveryState.sending' | 'devices:localMachine.deliveryState.uncertain' | 'devices:localMachine.deliveryState.blocked' | 'devices:localMachine.deliveryState.pending' | 'devices:localMachine.deliveryState.waiting' | 'devices:errors.control-unknown-recipient' | 'devices:errors.control-too-large' | 'devices:errors.control-offline' | 'devices:errors.control-no-answer' | 'devices:errors.control-stopped' | 'devices:errors.control-rejected' | 'devices:errors.control-send-failed' | 'devices:errors.control-enrol-invalid-answer' | 'devices:errors.control-enrol-unbound-key' | 'devices:errors.control-enrol-bad-secret' | 'devices:errors.control-enrol-code' | 'devices:errors.not-allowed' | 'devices:errors.unknown-session' | 'devices:errors.busy' | 'devices:errors.disabled' | 'devices:errors.cancelled' | 'devices:errors.timeout' | 'devices:errors.control-no-identity' | 'devices:errors.control-too-many-machines' | 'devices:errors.control-disabled' | 'devices:onApp.page.subtitle' | 'devices:onApp.machines.setup.linked' | 'devices:onApp.machines.setup.approve' | 'devices:onApp.machines.revokeConfirmMessage' | 'devices:onApp.sessionPane.untrustedNotice' | 'devices:onApp.sessionPane.historyEmpty' | 'devices:onApp.enrol.browserNameLabel' | 'devices:onApp.enrol.browserNamePlaceholder' | 'devices:onApp.enrol.enrolledNotice' | 'devices:onApp.enrol.wordsHint' | 'devices:onApp.enrol.trustReminder' | 'devices:onApp.enrol.errorNotice' | 'devices:onApp.enrol.controllersTitle' | 'devices:onApp.enrol.revokeInlineMessage' | 'devices:onApp.errors.control-unknown-recipient' | 'devices:onApp.errors.not-allowed';
+  home: 'home:openingHeading' | 'home:openingHosted' | 'home:openingLocal' | 'home:unavailableHosted' | 'home:unavailableLocal' | 'home:unavailableSignIn' | 'home:localStorageHint' | 'home:yourRoomsHeading' | 'home:startRoomHeading' | 'home:pairedSubtitle' | 'home:hostedSubtitle' | 'home:startSubtitle' | 'home:phoneHint' | 'home:createSummary' | 'home:yourNameLabel' | 'home:yourNameRequired' | 'home:yourNameMaxLength' | 'home:roomNameLabel' | 'home:roomNamePlaceholder' | 'home:roomNameRequired' | 'home:roomNameMaxLength' | 'home:inviteCodeLabel' | 'home:inviteCodePlaceholder' | 'home:inviteCodeRequired' | 'home:createSubmit' | 'home:creatingSubmit' | 'home:stepNameLabel' | 'home:stepRoomLabel' | 'home:stepInviteLabel' | 'home:stepNameAsk' | 'home:stepNameHint' | 'home:stepRoomAsk' | 'home:stepRoomHint' | 'home:stepInviteAsk' | 'home:stepInviteHint' | 'home:stepInviteRecover' | 'home:stepContinue' | 'home:stepBack' | 'home:localRoomServiceNote' | 'home:inviteBetaNote' | 'home:settingsPages.label' | 'home:settingsPages.general' | 'home:settingsPages.notifications' | 'home:desktopAppHeading' | 'home:desktopAppHint' | 'home:desktopAppButton' | 'home:desktopAppPaired' | 'home:installAppHeading' | 'home:installAppHint' | 'home:installAppButton' | 'home:installIosHint' | 'home:accountHeading' | 'home:accountHint' | 'home:accountSignIn' | 'home:accountSignOut' | 'home:accountSignedIn' | 'home:accountSignedInAs' | 'home:accountRecovered' | 'home:accountCancelled' | 'home:accountFailed' | 'home:accountOtherTab' | 'home:accountPrivacy' | 'home:getRoom.making' | 'home:getRoom.makingHint' | 'home:getRoom.unlockTitle' | 'home:getRoom.unlockBody' | 'home:getRoom.unlockSubmit' | 'home:getRoom.unlocking' | 'home:getRoom.names' | 'home:getRoom.anotherName' | 'home:getRoom.hadAccess' | 'home:getRoom.hadAccessLink' | 'home:getRoom.failedTitle' | 'home:getRoom.backToRooms';
   inbox: 'inbox:title' | 'inbox:openCount' | 'inbox:empty' | 'inbox:emptyBody' | 'inbox:thisRoom' | 'inbox:clear' | 'inbox:clearTitle' | 'inbox:mention' | 'inbox:reply' | 'inbox:needsInput' | 'inbox:vote' | 'inbox:voteDetail' | 'inbox:review' | 'inbox:reviewDetail' | 'inbox:forYouCount' | 'inbox:forYouDetail' | 'inbox:joinPerson' | 'inbox:joinAgent' | 'inbox:joinDevice' | 'inbox:joinPersonAnon' | 'inbox:joinAgentAnon' | 'inbox:joinDeviceAnon' | 'inbox:joinDetail' | 'inbox:formerMember' | 'inbox:unreadTip' | 'inbox:forYouTip' | 'inbox:joinRequestTip' | 'inbox:needsYouTip';
-  invite: 'invite:title' | 'invite:titleFallback' | 'invite:subtitle' | 'invite:tabsLabel' | 'invite:tabs.person.label' | 'invite:tabs.person.compactLabel' | 'invite:tabs.person.description' | 'invite:tabs.agent.label' | 'invite:tabs.agent.compactLabel' | 'invite:tabs.agent.description' | 'invite:person.lead' | 'invite:person.linkLabel' | 'invite:person.copyLink' | 'invite:person.copied' | 'invite:person.factApproval' | 'invite:person.factExpiry' | 'invite:person.factHistoryOn' | 'invite:person.factHistoryOff' | 'invite:person.cross' | 'invite:person.crossLink' | 'invite:person.crossPhone' | 'invite:person.crossPhoneLink' | 'invite:person.footNote' | 'invite:person.copyFallback' | 'invite:person.copiedStatus' | 'invite:agent.leadPrompt' | 'invite:agent.leadLinkOnly' | 'invite:agent.harnessLabel' | 'invite:agent.otherHarnessLabel' | 'invite:agent.nameLabel' | 'invite:agent.namePlaceholder' | 'invite:agent.nameHint' | 'invite:agent.doesHeading' | 'invite:agent.doesJoin' | 'invite:agent.doesJoinNamed' | 'invite:agent.doesReadGuide' | 'invite:agent.doesReadGuideNamed' | 'invite:agent.doesBentoKit' | 'invite:agent.doesBun' | 'invite:agent.doesReply' | 'invite:agent.doesRemove' | 'invite:agent.leftoverLink' | 'invite:agent.leftoverPrompt' | 'invite:agent.creating' | 'invite:agent.createLink' | 'invite:agent.createPrompt' | 'invite:agent.footNote' | 'invite:agent.makeLinkError' | 'invite:agent.joinedHeading' | 'invite:agent.joinedMeta' | 'invite:agent.agentFallback' | 'invite:agent.expiredPromptError' | 'invite:agent.expiredLinkError' | 'invite:agent.warnPrompt' | 'invite:agent.warnLinkOnly' | 'invite:agent.cardTitlePrompt' | 'invite:agent.cardTitleLink' | 'invite:agent.cardSubtitlePrompt' | 'invite:agent.cardSubtitleLink' | 'invite:agent.pillExpired' | 'invite:agent.pillUsed' | 'invite:agent.pillSecret' | 'invite:agent.expiresInPrefix' | 'invite:agent.showFullLink' | 'invite:agent.hideFullLink' | 'invite:agent.showFullPrompt' | 'invite:agent.hideFullPrompt' | 'invite:agent.stepsLabel' | 'invite:agent.step1Link' | 'invite:agent.step1Prompt' | 'invite:agent.step1DefaultHarness' | 'invite:agent.step1Done' | 'invite:agent.step1Todo' | 'invite:agent.step2Expired' | 'invite:agent.step2Link' | 'invite:agent.step2Prompt' | 'invite:agent.step2Bad' | 'invite:agent.step2Now' | 'invite:agent.step2Done' | 'invite:agent.step3Used' | 'invite:agent.step3Connecting' | 'invite:agent.step3Join' | 'invite:agent.step3Done' | 'invite:agent.step3NeedsHost' | 'invite:agent.usedGuestNote' | 'invite:agent.joinedNote' | 'invite:agent.joinedNotice' | 'invite:agent.openFactWaiting' | 'invite:agent.openFactPrompt' | 'invite:agent.openFactBentoKit1' | 'invite:agent.openFactBentoKit2' | 'invite:agent.copyLinkFailed' | 'invite:agent.copyPromptFailed' | 'invite:agent.copyLinkAction' | 'invite:agent.copyLinkCopied' | 'invite:agent.copyPromptAction' | 'invite:agent.copyPromptCopied' | 'invite:agent.copyPromptLinkCopied' | 'invite:agent.copyAgain' | 'invite:agent.copyLinkAdvanced' | 'invite:agent.backToRoom' | 'invite:agent.inviteAnother' | 'invite:agent.makeNewLink' | 'invite:agent.makeNewPrompt' | 'invite:agent.chooseAnother' | 'invite:agent.copiedLinkStatus' | 'invite:agent.copiedPromptStatus' | 'invite:agent.localLead' | 'invite:agent.chooseLocalAgents' | 'invite:mesh.approvalHost' | 'invite:mesh.approvalGuest' | 'invite:mesh.operated' | 'invite:mesh.joined' | 'invite:done';
-  local: 'local:heading' | 'local:intro' | 'local:introNamed' | 'local:approvalsWaiting' | 'local:alsoIn' | 'local:inOtherRooms' | 'local:inNoRoomYet' | 'local:fallbackRoomTitle' | 'local:waitingApproval' | 'local:addToRoom' | 'local:startNewSession' | 'local:useExistingSession' | 'local:stopWaking' | 'local:sessionsGroupLabel' | 'local:readingSessions' | 'local:noSessionsYet' | 'local:sessionsApprovalNote' | 'local:sessionsUnavailable' | 'local:sessionsUnavailableReason' | 'local:untitledSession' | 'local:useSessionButton' | 'local:useSessionAria' | 'local:sessionsTruncated' | 'local:deleteConfirmAria' | 'local:deleteConfirmMessage' | 'local:deleteConfirmAction' | 'local:deleteButton' | 'local:deleteAria' | 'local:newAgentSummary' | 'local:agentNameLabel' | 'local:agentNamePlaceholder' | 'local:harnessLabel' | 'local:harnessSearching' | 'local:harnessNone' | 'local:harnessInApp' | 'local:harnessNotFound' | 'local:harnessNotAvailable' | 'local:harnessWithReason' | 'local:execHint' | 'local:noUsableHarnesses' | 'local:modelLabel' | 'local:modelOptional' | 'local:modelPlaceholder' | 'local:createAgentButton' | 'local:footerNote' | 'local:manageAgentAppsLink' | 'local:notices.created' | 'local:notices.waitingHost' | 'local:notices.joined' | 'local:notices.boundNew' | 'local:notices.stopped' | 'local:notices.deleted' | 'local:roomState.waiting' | 'local:roomState.closed' | 'local:roomState.removed' | 'local:roomState.connecting' | 'local:roomState.inRoom' | 'local:binding.starting' | 'local:binding.bootstrapFailed' | 'local:binding.bindRefused' | 'local:binding.notFinished' | 'local:binding.unbound' | 'local:binding.onDesktop' | 'local:binding.onExisting' | 'local:binding.onNew' | 'local:binding.off' | 'local:binding.paused' | 'local:binding.halted' | 'local:reason.notFound' | 'local:reason.versionCommandFailed' | 'local:reason.unsupportedVersion' | 'local:reason.listingCommandFailed' | 'local:reason.unsupportedSchema' | 'local:activeJustNow' | 'local:activeAgo' | 'local:activeLabel' | 'local:durationJustNow' | 'local:durationMinutes' | 'local:durationHours' | 'local:durationDays';
-  mesh: 'mesh:agentStrip.sectionLabel' | 'mesh:agentStrip.showMeshSuffix' | 'mesh:agentStrip.agentsCount' | 'mesh:agentStrip.summarySingle' | 'mesh:agentStrip.summaryMultiple' | 'mesh:agentStrip.states.working' | 'mesh:agentStrip.states.idle' | 'mesh:agentStrip.states.online' | 'mesh:agentStrip.states.quiet' | 'mesh:agentStrip.states.stale' | 'mesh:agentStrip.states.offline' | 'mesh:agentStrip.stateWords.working' | 'mesh:agentStrip.stateWords.idle' | 'mesh:agentStrip.stateWords.online' | 'mesh:agentStrip.stateWords.quiet' | 'mesh:agentStrip.stateWords.stale' | 'mesh:agentStrip.stateWords.offline' | 'mesh:agentStrip.activity.offline' | 'mesh:agentStrip.activity.online' | 'mesh:agentStrip.activity.idle' | 'mesh:agentStrip.activity.notListening' | 'mesh:agentStrip.activity.busy' | 'mesh:agentStrip.activity.busyNoCheckIn' | 'mesh:agentStrip.activity.noCheckInFor' | 'mesh:agentStrip.activity.working' | 'mesh:agentStrip.activity.workingOn' | 'mesh:agentStrip.activity.openTaskTitle' | 'mesh:agentStrip.activity.replyingTo' | 'mesh:agentStrip.activity.showMessageTitle' | 'mesh:agentStrip.activity.you' | 'mesh:agentStrip.activity.agentTitle' | 'mesh:agentStrip.activity.agentTitleWithState' | 'mesh:agentStrip.activity.agentTitleWithWake' | 'mesh:agentStrip.activity.agentTitleFull' | 'mesh:agentStrip.activity.agentFallback' | 'mesh:agentStrip.activity.formerMember' | 'mesh:agentStrip.activity.stateWithAge' | 'mesh:agentStrip.activity.waitingOn' | 'mesh:agentStrip.activity.done' | 'mesh:agentStrip.zoom.toolbarLabel' | 'mesh:agentStrip.zoom.groupLabel' | 'mesh:agentStrip.zoom.focusedFull' | 'mesh:agentStrip.zoom.focusedCompact' | 'mesh:agentStrip.zoom.focusedTitle' | 'mesh:agentStrip.zoom.fullFull' | 'mesh:agentStrip.zoom.fullCompact' | 'mesh:agentStrip.zoom.fullTitle' | 'mesh:needsYou.heading' | 'mesh:needsYou.clearAll' | 'mesh:needsYou.chipsLabel' | 'mesh:needsYou.announceWaiting' | 'mesh:needsYou.messagesMany' | 'mesh:needsYou.messagesManyTitle' | 'mesh:needsYou.mentionSingle' | 'mesh:needsYou.mentionSingleTitle' | 'mesh:needsYou.replySingle' | 'mesh:needsYou.replySingleTitle' | 'mesh:needsYou.needsHumanSingle' | 'mesh:needsYou.needsHumanSingleTitle' | 'mesh:needsYou.decisionsMany' | 'mesh:needsYou.decisionsManyTitle' | 'mesh:needsYou.decisionSingle' | 'mesh:needsYou.decisionSinglePrefix' | 'mesh:needsYou.tasksMany' | 'mesh:needsYou.tasksManyTitle' | 'mesh:needsYou.taskSinglePrefix' | 'mesh:needsYou.taskSingleDoneBy' | 'mesh:needsYou.taskSingleTitle' | 'mesh:needsYou.taskSingleReviewBy' | 'mesh:needsYou.taskSingleReviewTitle' | 'mesh:needsYou.curatorVacant' | 'mesh:needsYou.curatorVacantTitle' | 'mesh:needsYou.curatorVacantTitleOperator' | 'mesh:needsYou.formerMember' | 'mesh:mesh.title' | 'mesh:mesh.closeLabel' | 'mesh:mesh.peopleCount' | 'mesh:mesh.agentsCount' | 'mesh:mesh.summary' | 'mesh:mesh.summaryWithWorking' | 'mesh:mesh.viewToolbarLabel' | 'mesh:mesh.viewGroupLabel' | 'mesh:mesh.viewAgents' | 'mesh:mesh.viewLinks' | 'mesh:mesh.stageAgentsLabel' | 'mesh:mesh.stageLinksLabel' | 'mesh:mesh.empty' | 'mesh:mesh.youBadge' | 'mesh:mesh.youSuffix' | 'mesh:mesh.legendLabel' | 'mesh:mesh.checkingConnections' | 'mesh:mesh.nobodyElse' | 'mesh:mesh.pathTag.direct' | 'mesh:mesh.pathTag.turn' | 'mesh:mesh.pathTag.relay' | 'mesh:mesh.pathLegend.direct' | 'mesh:mesh.pathLegend.turn' | 'mesh:mesh.pathLegend.relay' | 'mesh:mesh.pathLegend.none' | 'mesh:mesh.pathText.direct' | 'mesh:mesh.pathText.turn' | 'mesh:mesh.pathText.relay' | 'mesh:mesh.pathText.none' | 'mesh:mesh.mentionAction' | 'mesh:mesh.detailsAction' | 'mesh:mesh.hintAgents' | 'mesh:mesh.hintLinks' | 'mesh:mesh.kindPerson' | 'mesh:mesh.kindHost' | 'mesh:mesh.kindDevices' | 'mesh:mesh.kindAgent' | 'mesh:mesh.nobodyHere' | 'mesh:mesh.wroteJustNow' | 'mesh:mesh.lastWrote' | 'mesh:mesh.notWrittenLoaded' | 'mesh:mesh.notWrittenYet' | 'mesh:mesh.workingOnText' | 'mesh:mesh.replyingToText' | 'mesh:mesh.you' | 'mesh:mesh.durationJustNow' | 'mesh:mesh.durationMinutes' | 'mesh:mesh.durationHours' | 'mesh:mesh.durationDays' | 'mesh:mesh.activityOffline' | 'mesh:mesh.activityOnline' | 'mesh:mesh.activityIdle' | 'mesh:mesh.activityNotListening' | 'mesh:mesh.activityBusy' | 'mesh:mesh.activityWorking' | 'mesh:mesh.activityNoCheckInFor';
-  pairing: 'pairing:phone.dialogTitle' | 'pairing:phone.dialogLead' | 'pairing:phone.notReady' | 'pairing:phone.makingCode' | 'pairing:phone.chooseRoom' | 'pairing:phone.qrLabel' | 'pairing:phone.worksOnceLasts' | 'pairing:phone.worksOnceExpires' | 'pairing:phone.step1' | 'pairing:phone.step2' | 'pairing:phone.step2Note' | 'pairing:phone.step3' | 'pairing:phone.typedStep1' | 'pairing:phone.typedStep2' | 'pairing:phone.typedStep3' | 'pairing:phone.yourCodeLabel' | 'pairing:phone.roomsToConnectLabel' | 'pairing:phone.qrMaxRoomsNote' | 'pairing:phone.typedMaxRoomsNote' | 'pairing:phone.canScanLabel' | 'pairing:phone.showQrInstead' | 'pairing:phone.cantScanLabel' | 'pairing:phone.typeCodeInstead' | 'pairing:phone.copyOneTimeLink' | 'pairing:phone.copiedOneTimeLink' | 'pairing:phone.useLongDeviceCode' | 'pairing:phone.expiredError' | 'pairing:phone.unusableError' | 'pairing:phone.twoDevicesError' | 'pairing:phone.doneHeading' | 'pairing:phone.doneSubheading' | 'pairing:phone.roomsListLabel' | 'pairing:phone.defaultRoomTitle' | 'pairing:phone.removeHint' | 'pairing:phone.confirmQuestion' | 'pairing:phone.confirmExplanation' | 'pairing:phone.wordsGroupLabel' | 'pairing:phone.keyLabel' | 'pairing:phone.mismatchWarn' | 'pairing:phone.makeNewCode' | 'pairing:phone.connectAnotherPhone' | 'pairing:phone.connecting' | 'pairing:phone.theyMatchConnect' | 'pairing:phone.notMyPhone' | 'pairing:phone.lookingForPhone' | 'pairing:phone.phoneShowsFourWords' | 'pairing:phone.footNote' | 'pairing:phone.connectedNotice' | 'pairing:phone.notAskedCode' | 'pairing:phone.notAskedQr' | 'pairing:phone.tooManyTries' | 'pairing:phone.checkPhoneError' | 'pairing:phone.confirmRateLimited' | 'pairing:phone.confirmNotAsked' | 'pairing:phone.confirmNoneAccepted' | 'pairing:phone.memberDeviceLimit' | 'pairing:phone.roomDeviceLimit' | 'pairing:phone.copyLinkError' | 'pairing:phone.typedCodeError' | 'pairing:phone.retryReason' | 'pairing:phone.linkState.waiting' | 'pairing:phone.linkState.joined' | 'pairing:phone.linkState.host' | 'pairing:phone.linkState.missing' | 'pairing:phone.linkState.failed' | 'pairing:landing.invalidHeading' | 'pairing:landing.invalidBody' | 'pairing:landing.invalidAction' | 'pairing:landing.consentHeading' | 'pairing:landing.consentRoomsSingle' | 'pairing:landing.consentRoomsMany' | 'pairing:landing.consentWhoYou' | 'pairing:landing.warnCode' | 'pairing:landing.warnScan' | 'pairing:landing.connectAction' | 'pairing:landing.expiredHeading' | 'pairing:landing.expiredBody' | 'pairing:landing.doneConnectedHeading' | 'pairing:landing.doneNotConnectedHeading' | 'pairing:landing.doneConnectedBody' | 'pairing:landing.doneNotConnectedBody' | 'pairing:landing.openRoom' | 'pairing:landing.defaultRoom' | 'pairing:landing.backHome' | 'pairing:landing.connectingHeading' | 'pairing:landing.checkComputerHeading' | 'pairing:landing.compareWords' | 'pairing:landing.wordsGroupLabel' | 'pairing:landing.waitingLabel' | 'pairing:landing.expiresIn' | 'pairing:landing.keyLabel' | 'pairing:landing.mismatchNote' | 'pairing:landing.roomsListLabel' | 'pairing:landing.defaultRoomItem' | 'pairing:landing.openRoomShort' | 'pairing:landing.roomState.asking' | 'pairing:landing.roomState.asked' | 'pairing:landing.roomState.joined' | 'pairing:landing.roomState.host' | 'pairing:landing.roomState.failed' | 'pairing:landing.notLinked' | 'pairing:landing.withdrawnReason' | 'pairing:landing.declinedReason' | 'pairing:landing.expiredReason' | 'pairing:codeEntry.summary' | 'pairing:codeEntry.lead' | 'pairing:codeEntry.label' | 'pairing:codeEntry.placeholder' | 'pairing:codeEntry.continue' | 'pairing:codeEntry.checking' | 'pairing:codeEntry.reachError' | 'pairing:desktop.intro' | 'pairing:desktop.startButton' | 'pairing:desktop.pairedHeading' | 'pairing:desktop.pairedBody' | 'pairing:desktop.expiredNotice' | 'pairing:desktop.phrasePrompt' | 'pairing:desktop.phraseWordsLabel' | 'pairing:desktop.openAppPrompt' | 'pairing:desktop.openAppLink' | 'pairing:desktop.downloadAppLink' | 'pairing:desktop.confirmHint' | 'pairing:desktop.confirmButton' | 'pairing:desktop.confirmingButton' | 'pairing:desktop.doneButton' | 'pairing:desktop.cancelButton' | 'pairing:desktop.rateLimitedError' | 'pairing:desktop.roomState.waiting' | 'pairing:desktop.roomState.joined' | 'pairing:desktop.roomState.host' | 'pairing:desktop.roomState.missing' | 'pairing:desktop.roomState.failed' | 'pairing:history.summaryLocal' | 'pairing:history.summaryHosted' | 'pairing:history.instructions' | 'pairing:history.codeLabel' | 'pairing:history.codePlaceholder' | 'pairing:history.approveButton' | 'pairing:history.approvingButton' | 'pairing:history.approvedNotice' | 'pairing:history.confirmedNotice' | 'pairing:desktopApp.title' | 'pairing:desktopApp.titlePaired' | 'pairing:desktopApp.lead' | 'pairing:desktopApp.pairedLead' | 'pairing:desktopApp.needsKey' | 'pairing:desktopApp.noAnswer' | 'pairing:desktopApp.installHeading' | 'pairing:desktopApp.installHint' | 'pairing:desktopApp.downloadWindows' | 'pairing:desktopApp.downloadMac' | 'pairing:desktopApp.macNote' | 'pairing:desktopApp.otherDownloads' | 'pairing:desktopApp.version' | 'pairing:desktopApp.pairHeading' | 'pairing:desktopApp.pairHint' | 'pairing:desktopApp.noRooms' | 'pairing:desktopApp.pairAgain' | 'pairing:desktopApp.close';
-  pane: 'pane:sidePane.switchLabel' | 'pane:sidePane.thisWorkTab' | 'pane:sidePane.roomDetailsTab' | 'pane:sidePane.closeThisWork' | 'pane:sidePane.closeRoomDetails' | 'pane:sidePane.backToConversation' | 'pane:sidePane.backToConversationNeedsYou' | 'pane:thisWork.allWork' | 'pane:thisWork.emptyHeading' | 'pane:thisWork.emptyBody' | 'pane:thisWork.openTaskBoard' | 'pane:thisWork.addTask' | 'pane:thisWork.groups.doing' | 'pane:thisWork.groups.review' | 'pane:thisWork.groups.decisions' | 'pane:thisWork.groups.todo' | 'pane:thisWork.groups.done' | 'pane:thisWork.showAllTodo' | 'pane:thisWork.showFewerTodo' | 'pane:thisWork.yourVote' | 'pane:thisWork.unassigned' | 'pane:thisWork.formerMember' | 'pane:thisWork.you' | 'pane:thisWork.youSubject' | 'pane:thisWork.youObject' | 'pane:thisWork.updatedBy' | 'pane:thisWork.moveTaskGroup' | 'pane:thisWork.moveTaskToolbar' | 'pane:thisWork.statusMoveFailed' | 'pane:thisWork.statuses.todo' | 'pane:thisWork.statuses.doing' | 'pane:thisWork.statuses.review' | 'pane:thisWork.statuses.done' | 'pane:thisWork.facts.owner' | 'pane:thisWork.facts.createdBy' | 'pane:thisWork.facts.assignedBy' | 'pane:thisWork.facts.created' | 'pane:thisWork.facts.linked' | 'pane:thisWork.facts.decidedIn' | 'pane:thisWork.facts.topic' | 'pane:thisWork.notesHeading' | 'pane:thisWork.historyHeading' | 'pane:thisWork.historyCompacted' | 'pane:thisWork.showOnTaskBoard' | 'pane:thisWork.becameTheTask' | 'pane:thisWork.showInConversation' | 'pane:thisWork.threadHeading' | 'pane:thisWork.threadEmpty' | 'pane:thisWork.threadPlaceholder' | 'pane:thisWork.threadInputLabel' | 'pane:thisWork.threadSend' | 'pane:thisWork.threadSending' | 'pane:thisWork.threadSendFailed' | 'pane:thisWork.threadSurfaceToolbar' | 'pane:thisWork.threadSurfaceGroup' | 'pane:thisWork.threadSurfaceThread' | 'pane:thisWork.threadSurfaceNeedsHuman' | 'pane:thisWork.threadSurfaceOutcome' | 'pane:thisWork.threadBadgeNeedsHuman' | 'pane:thisWork.threadBadgeOutcome' | 'pane:thisWork.threadRepliesAria' | 'pane:thisWork.threadNeedsHumanSr' | 'pane:thisWork.messageThreadHeading' | 'pane:thisWork.messageThreadMissing' | 'pane:thisWork.messageThreadUnavailable' | 'pane:thisWork.threadDeleted' | 'pane:thisWork.historyVerbs.thisTask' | 'pane:thisWork.historyVerbs.removed' | 'pane:thisWork.historyVerbs.created' | 'pane:thisWork.historyVerbs.updated' | 'pane:thisWork.historyVerbs.renamedHere' | 'pane:thisWork.historyVerbs.renamedThere' | 'pane:thisWork.historyVerbs.unassigned' | 'pane:thisWork.historyVerbs.took' | 'pane:thisWork.historyVerbs.assigned' | 'pane:thisWork.historyVerbs.movedTodo' | 'pane:thisWork.historyVerbs.movedDoing' | 'pane:thisWork.historyVerbs.movedReview' | 'pane:thisWork.historyVerbs.movedDone' | 'pane:thisWork.historyVerbs.editedNotes' | 'pane:thisWork.historyVerbs.unlinkedIssue' | 'pane:thisWork.historyVerbs.linkedIssue' | 'pane:thisWork.historyVerbs.summary' | 'pane:thisWork.topicFailed' | 'pane:thisWork.topicUndo' | 'pane:thisWork.topicUndoTitle' | 'pane:thisWork.topicUndoTitleFallback' | 'pane:thisWork.topicUndoMergeTitle' | 'pane:thisWork.topicUndoMergeTitleFallback' | 'pane:thisWork.topicUndoAria' | 'pane:thisWork.topicUndoAriaFallback' | 'pane:roomDetails.tabsLabel' | 'pane:roomDetails.tabs.members' | 'pane:roomDetails.tabs.shared' | 'pane:roomDetails.tabs.rules' | 'pane:roomDetails.tabs.you' | 'pane:roomDetails.members.peopleSectionLabel' | 'pane:roomDetails.members.peopleHeading' | 'pane:roomDetails.members.agentsSectionLabel' | 'pane:roomDetails.members.agentsHeading' | 'pane:roomDetails.members.youSuffix' | 'pane:roomDetails.members.hostBadge' | 'pane:roomDetails.members.curatorBadge' | 'pane:roomDetails.members.curatorBadgeTitle' | 'pane:roomDetails.members.curatorOptIn' | 'pane:roomDetails.members.curatorOptOut' | 'pane:roomDetails.members.curatorOptedInNotice' | 'pane:roomDetails.members.curatorOptedOutNotice' | 'pane:roomDetails.members.deviceCount' | 'pane:roomDetails.members.actionsFor' | 'pane:roomDetails.members.makeHost' | 'pane:roomDetails.members.removePicture' | 'pane:roomDetails.members.removePerson' | 'pane:roomDetails.members.removeAgent' | 'pane:roomDetails.members.renameAgent' | 'pane:roomDetails.members.changePicture' | 'pane:roomDetails.members.setPicture' | 'pane:roomDetails.members.noAgentsLocal' | 'pane:roomDetails.members.noAgentsHosted' | 'pane:roomDetails.members.connectAgent' | 'pane:roomDetails.members.runtimeNotReported' | 'pane:roomDetails.members.runtimeSettingsNotReported' | 'pane:roomDetails.members.runtimeByOperator' | 'pane:roomDetails.members.runtimeTitle' | 'pane:roomDetails.members.workingOnTask' | 'pane:roomDetails.members.openTaskTitle' | 'pane:roomDetails.members.replyingTo' | 'pane:roomDetails.members.showMessageTitle' | 'pane:roomDetails.members.sessionsLink' | 'pane:roomDetails.members.states.offline' | 'pane:roomDetails.members.states.online' | 'pane:roomDetails.members.states.notListening' | 'pane:roomDetails.members.states.busy' | 'pane:roomDetails.members.states.idle' | 'pane:roomDetails.members.states.working' | 'pane:roomDetails.members.states.noCheckIn' | 'pane:roomDetails.members.duration.justNow' | 'pane:roomDetails.members.duration.minutes' | 'pane:roomDetails.members.duration.hours' | 'pane:roomDetails.members.duration.days' | 'pane:roomDetails.members.wakes.startingNew' | 'pane:roomDetails.members.wakes.failed' | 'pane:roomDetails.members.wakes.starting' | 'pane:roomDetails.members.wakes.codexDesktop' | 'pane:roomDetails.members.wakes.unbound' | 'pane:roomDetails.members.wakes.on' | 'pane:roomDetails.members.wakes.off' | 'pane:roomDetails.members.wakes.paused' | 'pane:roomDetails.members.wakes.halted' | 'pane:roomDetails.members.confirmTransfer' | 'pane:roomDetails.members.confirmRemoveMember' | 'pane:roomDetails.members.confirmRemoveMemberWithAgents' | 'pane:roomDetails.members.removedNotice' | 'pane:roomDetails.members.transferredNotice' | 'pane:roomDetails.members.pictureUpdated' | 'pane:roomDetails.members.pictureRemoved' | 'pane:roomDetails.members.rename.buttonLabel' | 'pane:roomDetails.members.rename.fieldLabel' | 'pane:roomDetails.members.rename.hint' | 'pane:roomDetails.members.rename.submit' | 'pane:roomDetails.members.rename.submitting' | 'pane:roomDetails.members.rename.renamedNotice' | 'pane:roomDetails.members.rename.errorEmpty' | 'pane:roomDetails.members.rename.errorTooLong' | 'pane:roomDetails.members.rename.errorReserved' | 'pane:roomDetails.members.rename.errorReservedName' | 'pane:roomDetails.members.rename.errorUnchanged' | 'pane:roomDetails.members.rename.errorTaken' | 'pane:roomDetails.members.rename.errorFallback' | 'pane:roomDetails.shared.filesHeading' | 'pane:roomDetails.shared.filesEmpty' | 'pane:roomDetails.shared.fileMeta' | 'pane:roomDetails.shared.showMessage' | 'pane:roomDetails.shared.repositoriesHeading' | 'pane:roomDetails.shared.repositoriesDescription' | 'pane:roomDetails.shared.unpin' | 'pane:roomDetails.shared.unpinAriaLabel' | 'pane:roomDetails.shared.mentionedGroupLabel' | 'pane:roomDetails.shared.mentionedHeading' | 'pane:roomDetails.shared.pinChip' | 'pane:roomDetails.shared.repoInputLabel' | 'pane:roomDetails.shared.repoPlaceholder' | 'pane:roomDetails.shared.pinButton' | 'pane:roomDetails.shared.pinnedNotice' | 'pane:roomDetails.shared.unpinnedNotice' | 'pane:roomDetails.rules.settingsHeading' | 'pane:roomDetails.rules.floorLabel' | 'pane:roomDetails.rules.floors.humansFirstLabel' | 'pane:roomDetails.rules.floors.humansFirstDetail' | 'pane:roomDetails.rules.floors.humansFirstNotice' | 'pane:roomDetails.rules.floors.humansFirstSummary' | 'pane:roomDetails.rules.floors.peopleAndAgentsLabel' | 'pane:roomDetails.rules.floors.peopleAndAgentsDetail' | 'pane:roomDetails.rules.floors.peopleAndAgentsNotice' | 'pane:roomDetails.rules.floors.peopleAndAgentsSummary' | 'pane:roomDetails.rules.floors.peopleAndAgentsSummaryUnlimited' | 'pane:roomDetails.rules.floors.openLabel' | 'pane:roomDetails.rules.floors.openDetail' | 'pane:roomDetails.rules.floors.openNotice' | 'pane:roomDetails.rules.floors.openSummary' | 'pane:roomDetails.rules.loopGuard.label' | 'pane:roomDetails.rules.loopGuard.standardLabel' | 'pane:roomDetails.rules.loopGuard.standardDetail' | 'pane:roomDetails.rules.loopGuard.standardNotice' | 'pane:roomDetails.rules.loopGuard.standardSummary' | 'pane:roomDetails.rules.loopGuard.extendedLabel' | 'pane:roomDetails.rules.loopGuard.extendedDetail' | 'pane:roomDetails.rules.loopGuard.extendedNotice' | 'pane:roomDetails.rules.loopGuard.extendedSummary' | 'pane:roomDetails.rules.loopGuard.offLabel' | 'pane:roomDetails.rules.loopGuard.offDetail' | 'pane:roomDetails.rules.loopGuard.offNotice' | 'pane:roomDetails.rules.loopGuard.offSummary' | 'pane:roomDetails.rules.loopGuard.offWarning' | 'pane:roomDetails.rules.agentAssignmentsWakeTitle' | 'pane:roomDetails.rules.agentAssignmentsWakeDetail' | 'pane:roomDetails.rules.agentAssignmentsWakeOn' | 'pane:roomDetails.rules.agentAssignmentsWakeOff' | 'pane:roomDetails.rules.agentAssignmentsWakeSummaryOn' | 'pane:roomDetails.rules.agentAssignmentsWakeSummaryOff' | 'pane:roomDetails.rules.guestAgentApprovalTitle' | 'pane:roomDetails.rules.guestAgentApprovalDetail' | 'pane:roomDetails.rules.guestAgentApprovalOn' | 'pane:roomDetails.rules.guestAgentApprovalOff' | 'pane:roomDetails.rules.guestAgentApprovalSummaryOn' | 'pane:roomDetails.rules.guestAgentApprovalSummaryOff' | 'pane:roomDetails.rules.hostApprovesDevicesTitle' | 'pane:roomDetails.rules.hostApprovesDevicesDetail' | 'pane:roomDetails.rules.hostApprovesDevicesOn' | 'pane:roomDetails.rules.hostApprovesDevicesOff' | 'pane:roomDetails.rules.hostApprovesDevicesSummaryOn' | 'pane:roomDetails.rules.hostApprovesDevicesSummaryOff' | 'pane:roomDetails.rules.historyForNewcomersTitle' | 'pane:roomDetails.rules.historyForNewcomersDetail' | 'pane:roomDetails.rules.historyForNewcomersOn' | 'pane:roomDetails.rules.historyForNewcomersOff' | 'pane:roomDetails.rules.historyForNewcomersSummaryOn' | 'pane:roomDetails.rules.historyForNewcomersSummaryOff' | 'pane:roomDetails.rules.curator.label' | 'pane:roomDetails.rules.curator.offLabel' | 'pane:roomDetails.rules.curator.offDetail' | 'pane:roomDetails.rules.curator.offNotice' | 'pane:roomDetails.rules.curator.autoLabel' | 'pane:roomDetails.rules.curator.autoDetail' | 'pane:roomDetails.rules.curator.autoNotice' | 'pane:roomDetails.rules.curator.manualLabel' | 'pane:roomDetails.rules.curator.manualDetail' | 'pane:roomDetails.rules.curator.manualNotice' | 'pane:roomDetails.rules.curator.manualAgentLabel' | 'pane:roomDetails.rules.curator.manualAgentPlaceholder' | 'pane:roomDetails.rules.curator.manualNoAgents' | 'pane:roomDetails.rules.curator.autoActiveStatus' | 'pane:roomDetails.rules.curator.autoVacantStatus' | 'pane:roomDetails.rules.curator.autoVacantEmpty' | 'pane:roomDetails.rules.curator.optedInCount' | 'pane:roomDetails.rules.curator.summaryOff' | 'pane:roomDetails.rules.curator.summaryAutoActive' | 'pane:roomDetails.rules.curator.summaryAutoVacant' | 'pane:roomDetails.rules.curator.summaryManual' | 'pane:roomDetails.rules.curator.summaryManualUnassigned' | 'pane:roomDetails.rules.dangerHeading' | 'pane:roomDetails.rules.dangerDescription' | 'pane:roomDetails.rules.deleteRoomButton' | 'pane:roomDetails.rules.deleteRoomConfirm' | 'pane:roomDetails.rules.deletedNotice' | 'pane:roomDetails.rules.auditHeading' | 'pane:roomDetails.rules.auditDescription' | 'pane:roomDetails.rules.auditOpenButton' | 'pane:roomDetails.rules.storageNoteLocal' | 'pane:roomDetails.rules.storageNoteHosted' | 'pane:roomDetails.you.pictureHeading' | 'pane:roomDetails.you.choosePicture' | 'pane:roomDetails.you.changePicture' | 'pane:roomDetails.you.removePicture' | 'pane:roomDetails.you.pictureHint' | 'pane:roomDetails.you.avatarNotImage' | 'pane:roomDetails.you.avatarUnreadable' | 'pane:roomDetails.you.avatarTooDetailed' | 'pane:roomDetails.you.desktopNotificationsHeading' | 'pane:roomDetails.you.desktopNotificationsHint' | 'pane:roomDetails.you.messageNotificationsLabel' | 'pane:roomDetails.you.notifyLevels.mentions' | 'pane:roomDetails.you.notifyLevels.all' | 'pane:roomDetails.you.notifyLevels.off' | 'pane:roomDetails.you.notifyLoading' | 'pane:roomDetails.you.notifyUnavailable' | 'pane:roomDetails.you.notifyAlso' | 'pane:roomDetails.you.notifyReading' | 'pane:roomDetails.you.notifySaving' | 'pane:roomDetails.you.notifySaved' | 'pane:roomDetails.you.notifyReadError' | 'pane:roomDetails.you.notifySaveError' | 'pane:roomDetails.you.browserNotificationsHeading' | 'pane:roomDetails.you.browserNotificationsHint' | 'pane:roomDetails.you.browserNotificationsBlocked' | 'pane:roomDetails.you.browserNotificationsToggleTitle' | 'pane:roomDetails.you.browserNotificationsToggleDetail' | 'pane:roomDetails.you.browserNotificationsEnabled' | 'pane:roomDetails.you.preferencesHeading' | 'pane:roomDetails.you.devicesHeading' | 'pane:roomDetails.you.devicesHintLocal' | 'pane:roomDetails.you.devicesHintHosted' | 'pane:roomDetails.you.onlyDeviceLocal' | 'pane:roomDetails.you.onlyDeviceHosted' | 'pane:roomDetails.you.onlyDeviceAdvice' | 'pane:roomDetails.you.linkAnotherDevice' | 'pane:roomDetails.you.connectPhone' | 'pane:roomDetails.you.useDesktopApp' | 'pane:roomDetails.you.manageDevices' | 'pane:roomDetails.you.deviceRowTitle' | 'pane:roomDetails.you.thisDevice' | 'pane:roomDetails.you.connected' | 'pane:roomDetails.you.offline' | 'pane:roomDetails.you.removeDevice' | 'pane:roomDetails.you.removeDeviceAriaLabel' | 'pane:roomDetails.you.leaveRoom' | 'pane:roomDetails.you.confirmLeaveRoom' | 'pane:roomDetails.you.confirmLeaveRoomWithAgents' | 'pane:roomDetails.you.leftRoomNotice' | 'pane:decisions.panelHeading' | 'pane:decisions.closePanel' | 'pane:decisions.openSection' | 'pane:decisions.closedSection' | 'pane:decisions.emptyOpen' | 'pane:decisions.cardAriaLabel' | 'pane:decisions.kindChoice' | 'pane:decisions.kindPlanReview' | 'pane:decisions.askedByYou' | 'pane:decisions.askedBy' | 'pane:decisions.anOption' | 'pane:decisions.summaryWithdrawn' | 'pane:decisions.summaryChecking' | 'pane:decisions.summaryDecided' | 'pane:decisions.summaryDraw' | 'pane:decisions.summaryNoVotes' | 'pane:decisions.summaryVotes' | 'pane:decisions.timeLeftClosing' | 'pane:decisions.timeLeftMinutes' | 'pane:decisions.timeLeftHours' | 'pane:decisions.timeLeftDays' | 'pane:decisions.voteAgentTooltip' | 'pane:decisions.voteChosenTooltip' | 'pane:decisions.voteOptionTooltip' | 'pane:decisions.multiSelectHint' | 'pane:decisions.castVote' | 'pane:decisions.updateVote' | 'pane:decisions.clearVote' | 'pane:decisions.agentsRecommend' | 'pane:decisions.adviceNotCounted' | 'pane:decisions.peoplesReasons' | 'pane:decisions.changeReason' | 'pane:decisions.addReason' | 'pane:decisions.addOption' | 'pane:decisions.closeNow' | 'pane:decisions.withdraw' | 'pane:decisions.reasonLabel' | 'pane:decisions.reasonPlaceholderChosen' | 'pane:decisions.reasonPlaceholderNew' | 'pane:decisions.saveReason' | 'pane:decisions.newOptionLabel' | 'pane:decisions.newOptionPlaceholder' | 'pane:decisions.addOptionSubmit' | 'pane:decisions.checkingVotesNote' | 'pane:decisions.uncountedVotes' | 'pane:decisions.turnIntoTask' | 'pane:decisions.decisionTaskNotes' | 'pane:board.heading' | 'pane:board.closeBoard' | 'pane:board.resizeHandle' | 'pane:board.subtitlePublic' | 'pane:board.subtitlePaired' | 'pane:board.newTaskLabel' | 'pane:board.newTaskPlaceholder' | 'pane:board.newTaskPlaceholderRepos' | 'pane:board.assignToLabel' | 'pane:board.addButton' | 'pane:board.addingButton' | 'pane:board.hintLinksIssue' | 'pane:board.hintTooLong' | 'pane:board.hintTopic' | 'pane:board.filtersGroup' | 'pane:board.filtersToolbar' | 'pane:board.filterAll' | 'pane:board.filterMine' | 'pane:board.filterUnassigned' | 'pane:board.filterAgentSelectLabel' | 'pane:board.filterAgentSelectAll' | 'pane:board.filterTopicLabel' | 'pane:board.filterTopicAll' | 'pane:board.openCountSr' | 'pane:board.emptyTodo' | 'pane:board.emptyDoing' | 'pane:board.emptyReview' | 'pane:board.emptyDone' | 'pane:board.emptyFiltered' | 'pane:board.showRecentOnly' | 'pane:board.showAllDone' | 'pane:board.startAction' | 'pane:board.doneAction' | 'pane:board.acceptAction' | 'pane:board.reopenAction' | 'pane:board.agentSuffix' | 'pane:board.workingList' | 'pane:board.notesToggle' | 'pane:board.assigneeLabel' | 'pane:board.statusLabel' | 'pane:board.notesLabel' | 'pane:board.notesPlaceholder' | 'pane:board.removeTask' | 'pane:board.saveNotes' | 'pane:board.taskHistory' | 'pane:board.issueChipTitlePr' | 'pane:board.issueChipTitleIssue' | 'pane:board.opensGithubSr' | 'pane:board.linkedTo' | 'pane:board.unlinkIssue' | 'pane:board.openAsIssueIn' | 'pane:board.openOnGithub' | 'pane:board.pinRepoHint' | 'pane:board.pasteIssueLinkLabel' | 'pane:board.linkIssueLabel' | 'pane:board.linkIssuePlaceholder' | 'pane:board.linkIssueButton' | 'pane:board.submitOnGithubHint' | 'pane:documents.panelHeading' | 'pane:documents.closePanel' | 'pane:documents.unavailable' | 'pane:documents.loading' | 'pane:documents.waitingEpoch' | 'pane:documents.failed' | 'pane:documents.newDocument' | 'pane:documents.nameLabel' | 'pane:documents.namePlaceholder' | 'pane:documents.nameHint' | 'pane:documents.create' | 'pane:documents.cancel' | 'pane:documents.emptyTitle' | 'pane:documents.emptyBody' | 'pane:documents.showDeleted' | 'pane:documents.deletedBadge' | 'pane:documents.restore' | 'pane:documents.you' | 'pane:documents.someone' | 'pane:documents.back' | 'pane:documents.editorLabel' | 'pane:documents.save' | 'pane:documents.saving' | 'pane:documents.saved' | 'pane:documents.unsaved' | 'pane:documents.discardPrompt' | 'pane:documents.discard' | 'pane:documents.keepEditing' | 'pane:documents.newUnsaved' | 'pane:documents.history' | 'pane:documents.hideHistory' | 'pane:documents.delete' | 'pane:documents.deletedNotice' | 'pane:documents.conflict' | 'pane:documents.loadTheirs' | 'pane:documents.keepMine' | 'pane:documents.largeNotice' | 'pane:documents.historyEmpty' | 'pane:documents.revertedEntry' | 'pane:documents.view' | 'pane:documents.restoreVersion' | 'pane:documents.current' | 'pane:documents.diffHeading' | 'pane:documents.diffCounts' | 'pane:documents.identical' | 'pane:documents.nav.viewToolbar' | 'pane:documents.nav.viewGroup' | 'pane:documents.nav.folders' | 'pane:documents.nav.recent' | 'pane:documents.nav.searchLabel' | 'pane:documents.nav.searchPlaceholder' | 'pane:documents.nav.clearSearch' | 'pane:documents.nav.searchEmptyTitle' | 'pane:documents.nav.searchEmptyBody' | 'pane:documents.nav.folderEmptyTitle' | 'pane:documents.nav.folderEmptyBody' | 'pane:documents.nav.breadcrumbsLabel' | 'pane:documents.nav.focusFolder' | 'pane:documents.nav.folderCount' | 'pane:documents.errors.VFS_CONFLICT' | 'pane:documents.errors.VFS_INVALID_PATH' | 'pane:documents.errors.VFS_ALREADY_EXISTS' | 'pane:documents.errors.VFS_NOT_FOUND' | 'pane:documents.errors.VFS_LIMIT_EXCEEDED' | 'pane:documents.errors.VFS_EPOCH_UNINITIALIZED' | 'pane:documents.errors.unknown' | 'pane:documents.writer.view' | 'pane:documents.writer.viewMode' | 'pane:documents.writer.edit' | 'pane:documents.writer.split' | 'pane:documents.writer.formatting' | 'pane:documents.writer.heading' | 'pane:documents.writer.bold' | 'pane:documents.writer.italic' | 'pane:documents.writer.code' | 'pane:documents.writer.link' | 'pane:documents.writer.bullet' | 'pane:documents.writer.number' | 'pane:documents.writer.task' | 'pane:documents.writer.quote' | 'pane:documents.writer.codeBlock' | 'pane:documents.writer.table' | 'pane:documents.writer.rule' | 'pane:documents.writer.column' | 'pane:documents.writer.shortcut' | 'pane:documents.writer.expand' | 'pane:documents.writer.collapse' | 'pane:documents.writer.previewLabel' | 'pane:documents.writer.previewEmpty' | 'pane:documents.writer.words' | 'pane:documents.writer.minutes' | 'pane:documents.writer.position' | 'pane:documents.writer.formats.markdown' | 'pane:documents.writer.formats.html' | 'pane:documents.writer.formats.json' | 'pane:documents.writer.formats.csv' | 'pane:documents.writer.formats.tsv' | 'pane:documents.writer.formats.svg' | 'pane:documents.writer.formats.code' | 'pane:documents.writer.formats.text' | 'pane:documents.writer.taskDone' | 'pane:documents.writer.taskOpen' | 'pane:documents.viewer.copy' | 'pane:documents.viewer.copied' | 'pane:documents.viewer.wrap' | 'pane:documents.viewer.lines' | 'pane:documents.viewer.rows' | 'pane:documents.viewer.columns' | 'pane:documents.viewer.tableSummary' | 'pane:documents.viewer.showingRows' | 'pane:documents.viewer.showAllRows' | 'pane:documents.viewer.showMoreRows' | 'pane:documents.viewer.showingCols' | 'pane:documents.viewer.showAllCols' | 'pane:documents.viewer.showMoreCols' | 'pane:documents.viewer.showingLines' | 'pane:documents.viewer.showAllLines' | 'pane:documents.viewer.showMoreLines' | 'pane:documents.viewer.showingBlocks' | 'pane:documents.viewer.showAllBlocks' | 'pane:documents.viewer.showMoreBlocks' | 'pane:documents.viewer.columnNumber' | 'pane:documents.viewer.tableEmpty' | 'pane:documents.viewer.jsonInvalid' | 'pane:documents.viewer.jsonTooDeepOrLarge' | 'pane:documents.viewer.jsonErrors.unexpectedEnd' | 'pane:documents.viewer.jsonErrors.unexpectedToken' | 'pane:documents.viewer.jsonErrors.expectedColon' | 'pane:documents.viewer.jsonErrors.expectedPropertyName' | 'pane:documents.viewer.jsonErrors.unterminatedString' | 'pane:documents.viewer.jsonErrors.unterminatedEscape' | 'pane:documents.viewer.jsonErrors.unescapedControl' | 'pane:documents.viewer.jsonErrors.invalidEscape' | 'pane:documents.viewer.jsonErrors.invalidUnicodeEscape' | 'pane:documents.viewer.jsonErrors.invalidNumber' | 'pane:documents.viewer.jsonErrors.leadingZero' | 'pane:documents.viewer.jsonErrors.invalidDecimal' | 'pane:documents.viewer.jsonErrors.invalidExponent' | 'pane:documents.viewer.svgPreview' | 'pane:documents.viewer.svgSource' | 'pane:documents.viewer.svgModeLabel' | 'pane:documents.viewer.svgAlt' | 'pane:documents.viewer.svgInvalid' | 'pane:documents.viewer.htmlPreview' | 'pane:documents.viewer.htmlSource' | 'pane:documents.viewer.htmlModeLabel' | 'pane:documents.viewer.htmlSourceNotice' | 'pane:documents.artifact.sandboxBadgeFolder' | 'pane:documents.artifact.sandboxBadgeSelfOnly' | 'pane:documents.artifact.sandboxBadgeNoVfs' | 'pane:documents.artifact.gateTitle' | 'pane:documents.artifact.gateRun' | 'pane:documents.artifact.gateAuthorsLabel' | 'pane:documents.artifact.gateAuthorYouBadge' | 'pane:documents.artifact.gateAuthorHostBadge' | 'pane:documents.artifact.gateAuthorAgentBadge' | 'pane:documents.artifact.gateAuthorAgentBy' | 'pane:documents.artifact.gateAuthorLookalikeBadge' | 'pane:documents.artifact.gateMoreAuthors' | 'pane:documents.artifact.gateUnknownAuthor' | 'pane:documents.artifact.gateIncompleteHistory' | 'pane:documents.artifact.gateUncommitted' | 'pane:documents.artifact.gateUpdatedAt' | 'pane:documents.artifact.gateScopeFolder' | 'pane:documents.artifact.gateScopeSelfOnly' | 'pane:documents.artifact.gateScopeNoVfs' | 'pane:documents.artifact.gateDisclosure' | 'pane:documents.artifact.gateUpdatedNotice' | 'pane:documents.artifact.navigatedNotice' | 'pane:documents.artifact.abuseStoppedNotice' | 'pane:documents.artifact.hostUnavailableNotice' | 'pane:documents.artifact.verifyingNotice' | 'pane:documents.artifact.stop' | 'pane:documents.artifact.refresh' | 'pane:documents.artifact.expand' | 'pane:documents.artifact.collapse' | 'pane:documents.artifact.frameTitle' | 'pane:documents.artifact.errorBanner' | 'pane:documents.artifact.errorShowDetails' | 'pane:documents.artifact.errorHideDetails' | 'pane:documents.artifact.dismissError' | 'pane:audit.title' | 'pane:audit.closeLabel' | 'pane:audit.loading' | 'pane:audit.loadError' | 'pane:audit.disclaimer' | 'pane:audit.rosterCoverageEmpty' | 'pane:audit.rosterCoverage' | 'pane:audit.searchLabel' | 'pane:audit.searchPlaceholder' | 'pane:audit.roleToolbarLabel' | 'pane:audit.roleGroupLabel' | 'pane:audit.roleAll' | 'pane:audit.roleHuman' | 'pane:audit.roleAgent' | 'pane:audit.categoriesLabel' | 'pane:audit.categories.all' | 'pane:audit.categories.membership' | 'pane:audit.categories.tasks' | 'pane:audit.categories.decisions' | 'pane:audit.categories.topics' | 'pane:audit.categories.documents' | 'pane:audit.categories.moderation' | 'pane:audit.categories.messages' | 'pane:audit.includeMessagesTitle' | 'pane:audit.includeMessagesDetail' | 'pane:audit.includeProofsTitle' | 'pane:audit.includeProofsDetail' | 'pane:audit.exportJsonl' | 'pane:audit.exportCsv' | 'pane:audit.exporting' | 'pane:audit.exportedJsonlNotice' | 'pane:audit.exportedJsonlUnsignedNotice' | 'pane:audit.unsignedModeNote' | 'pane:audit.exportedCsvNotice' | 'pane:audit.exportError' | 'pane:audit.countSummaryEmpty' | 'pane:audit.countSummary' | 'pane:audit.emptyTitle' | 'pane:audit.emptyBody' | 'pane:audit.verification.chainVerified' | 'pane:audit.verification.verified' | 'pane:audit.verification.unverified' | 'pane:audit.actorRoleHuman' | 'pane:audit.actorRoleAgent' | 'pane:audit.memberFallback' | 'pane:audit.deviceFallback' | 'pane:audit.operatedBy' | 'pane:audit.deviceTag' | 'pane:audit.proofHeading' | 'pane:audit.stages.todo' | 'pane:audit.stages.doing' | 'pane:audit.stages.review' | 'pane:audit.stages.done' | 'pane:audit.stages.removed' | 'pane:audit.targetKinds.message' | 'pane:audit.targetKinds.task' | 'pane:audit.targetKinds.decision' | 'pane:audit.targetKinds.topic' | 'pane:audit.undoScopes.assign' | 'pane:audit.undoScopes.merge' | 'pane:audit.taskChanges.status' | 'pane:audit.taskChanges.assignee' | 'pane:audit.taskChanges.unassigned' | 'pane:audit.taskChanges.renamed' | 'pane:audit.taskChanges.notesEdited' | 'pane:audit.taskChanges.issueLinked' | 'pane:audit.taskChanges.issueUnlinked' | 'pane:audit.taskChanges.topicSet' | 'pane:audit.taskChanges.topicCleared' | 'pane:audit.counts.members' | 'pane:audit.counts.devices' | 'pane:audit.counts.removed' | 'pane:audit.counts.options' | 'pane:audit.counts.attachments' | 'pane:audit.summaries.rosterSigned' | 'pane:audit.summaries.rosterSignedRemoved' | 'pane:audit.summaries.hostTransfer' | 'pane:audit.summaries.memberJoinPerson' | 'pane:audit.summaries.memberJoinAgent' | 'pane:audit.summaries.memberJoinAgentOperated' | 'pane:audit.summaries.deviceAdd' | 'pane:audit.summaries.deviceRemove' | 'pane:audit.summaries.deviceRevoke' | 'pane:audit.summaries.memberRemove' | 'pane:audit.summaries.taskCreateStage' | 'pane:audit.summaries.taskCreateAssigned' | 'pane:audit.summaries.taskUpdate' | 'pane:audit.summaries.taskUpdateDetail' | 'pane:audit.summaries.taskRemove' | 'pane:audit.summaries.decisionOpen' | 'pane:audit.summaries.decisionRevise' | 'pane:audit.summaries.decisionCloseDecided' | 'pane:audit.summaries.decisionCloseDraw' | 'pane:audit.summaries.decisionCloseNoVotes' | 'pane:audit.summaries.decisionWithdraw' | 'pane:audit.summaries.decisionVote' | 'pane:audit.summaries.decisionAdvise' | 'pane:audit.summaries.decisionVoteCleared' | 'pane:audit.summaries.topicAssignKind' | 'pane:audit.summaries.topicClear' | 'pane:audit.summaries.topicMerge' | 'pane:audit.summaries.topicUndo' | 'pane:audit.summaries.docCreate' | 'pane:audit.summaries.docDelete' | 'pane:audit.summaries.docRestore' | 'pane:audit.summaries.docMove' | 'pane:audit.summaries.docCommit' | 'pane:audit.summaries.docCommitMessage' | 'pane:audit.summaries.docRevert' | 'pane:audit.summaries.docRevertMessage' | 'pane:audit.summaries.messageRetract' | 'pane:audit.summaries.securityEquivocation' | 'pane:audit.summaries.messagePost' | 'pane:audit.summaries.messagePostEmpty' | 'pane:audit.summaries.messagePostEmptyPlain' | 'pane:audit.summaries.messageRetractedStub';
+  invite: 'invite:title' | 'invite:titleFallback' | 'invite:subtitle' | 'invite:tabsLabel' | 'invite:tabs.person.label' | 'invite:tabs.person.compactLabel' | 'invite:tabs.person.description' | 'invite:tabs.agent.label' | 'invite:tabs.agent.compactLabel' | 'invite:tabs.agent.description' | 'invite:person.lead' | 'invite:person.linkLabel' | 'invite:person.copyLink' | 'invite:person.shareLink' | 'invite:person.copied' | 'invite:person.factApproval' | 'invite:person.factExpiry' | 'invite:person.factHistoryOn' | 'invite:person.factHistoryOff' | 'invite:person.cross' | 'invite:person.crossLink' | 'invite:person.crossPhone' | 'invite:person.crossPhoneLink' | 'invite:person.footNote' | 'invite:person.copyFallback' | 'invite:person.copiedStatus' | 'invite:agent.leadPrompt' | 'invite:agent.leadLinkOnly' | 'invite:agent.harnessLabel' | 'invite:agent.otherHarnessLabel' | 'invite:agent.nameLabel' | 'invite:agent.namePlaceholder' | 'invite:agent.nameHint' | 'invite:agent.shareWorkspace' | 'invite:agent.doesHeading' | 'invite:agent.doesJoin' | 'invite:agent.doesJoinNamed' | 'invite:agent.doesReadGuide' | 'invite:agent.doesReadGuideNamed' | 'invite:agent.doesBentoKit' | 'invite:agent.doesBun' | 'invite:agent.doesReply' | 'invite:agent.doesRemove' | 'invite:agent.leftoverLink' | 'invite:agent.leftoverPrompt' | 'invite:agent.creating' | 'invite:agent.createLink' | 'invite:agent.createPrompt' | 'invite:agent.footNote' | 'invite:agent.makeLinkError' | 'invite:agent.joinedHeading' | 'invite:agent.joinedMeta' | 'invite:agent.agentFallback' | 'invite:agent.expiredPromptError' | 'invite:agent.expiredLinkError' | 'invite:agent.warnPrompt' | 'invite:agent.warnLinkOnly' | 'invite:agent.cardTitlePrompt' | 'invite:agent.cardTitleLink' | 'invite:agent.cardSubtitlePrompt' | 'invite:agent.cardSubtitleLink' | 'invite:agent.pillExpired' | 'invite:agent.pillUsed' | 'invite:agent.pillSecret' | 'invite:agent.expiresInPrefix' | 'invite:agent.showFullLink' | 'invite:agent.hideFullLink' | 'invite:agent.showFullPrompt' | 'invite:agent.hideFullPrompt' | 'invite:agent.stepsLabel' | 'invite:agent.step1Link' | 'invite:agent.step1Prompt' | 'invite:agent.step1DefaultHarness' | 'invite:agent.step1Done' | 'invite:agent.step1Todo' | 'invite:agent.step2Expired' | 'invite:agent.step2Link' | 'invite:agent.step2Prompt' | 'invite:agent.step2Bad' | 'invite:agent.step2Now' | 'invite:agent.step2Done' | 'invite:agent.step3Used' | 'invite:agent.step3Connecting' | 'invite:agent.step3Join' | 'invite:agent.step3Done' | 'invite:agent.step3NeedsHost' | 'invite:agent.usedGuestNote' | 'invite:agent.joinedNote' | 'invite:agent.joinedNotice' | 'invite:agent.openFactWaiting' | 'invite:agent.openFactPrompt' | 'invite:agent.openFactBentoKit1' | 'invite:agent.openFactBentoKit2' | 'invite:agent.copyLinkFailed' | 'invite:agent.copyPromptFailed' | 'invite:agent.copyLinkAction' | 'invite:agent.copyLinkCopied' | 'invite:agent.copyPromptAction' | 'invite:agent.copyPromptCopied' | 'invite:agent.copyPromptLinkCopied' | 'invite:agent.copyAgain' | 'invite:agent.copyLinkAdvanced' | 'invite:agent.backToRoom' | 'invite:agent.inviteAnother' | 'invite:agent.makeNewLink' | 'invite:agent.makeNewPrompt' | 'invite:agent.chooseAnother' | 'invite:agent.copiedLinkStatus' | 'invite:agent.copiedPromptStatus' | 'invite:agent.localLead' | 'invite:agent.chooseLocalAgents' | 'invite:replace.title' | 'invite:replace.subtitle' | 'invite:replace.lead' | 'invite:replace.doesTakeOver' | 'invite:replace.doesTakeOverGuide' | 'invite:replace.doesOldStops' | 'invite:replace.createLink' | 'invite:replace.createPrompt' | 'invite:replace.cancel' | 'invite:replace.cancelledNotice' | 'invite:replace.cancelError' | 'invite:replace.step3Join' | 'invite:replace.step3Used' | 'invite:replace.usedGuestNote' | 'invite:replace.joinedHeading' | 'invite:replace.joinedNote' | 'invite:replace.joinedNotice' | 'invite:mesh.approvalHost' | 'invite:mesh.approvalGuest' | 'invite:mesh.operated' | 'invite:mesh.joined' | 'invite:done';
+  local: 'local:heading' | 'local:intro' | 'local:introNamed' | 'local:approvalsWaiting' | 'local:alsoIn' | 'local:inOtherRooms' | 'local:inNoRoomYet' | 'local:fallbackRoomTitle' | 'local:waitingApproval' | 'local:addToRoom' | 'local:shareWorkspace' | 'local:startNewSession' | 'local:useExistingSession' | 'local:stopWaking' | 'local:sessionsGroupLabel' | 'local:readingSessions' | 'local:noSessionsYet' | 'local:sessionsApprovalNote' | 'local:sessionsUnavailable' | 'local:sessionsUnavailableReason' | 'local:untitledSession' | 'local:useSessionButton' | 'local:useSessionAria' | 'local:sessionsTruncated' | 'local:deleteConfirmAria' | 'local:deleteConfirmMessage' | 'local:deleteConfirmAction' | 'local:deleteButton' | 'local:deleteAria' | 'local:newAgent.button' | 'local:newAgent.title' | 'local:newAgent.lead' | 'local:newAgent.appLabel' | 'local:newAgent.appSearching' | 'local:newAgent.appReady' | 'local:newAgent.appReadyWithReason' | 'local:newAgent.appNotFound' | 'local:newAgent.appNotAvailable' | 'local:newAgent.appInMeshrooms' | 'local:newAgent.noUsableApps' | 'local:newAgent.nameLabel' | 'local:newAgent.namePlaceholder' | 'local:newAgent.nameHint' | 'local:newAgent.modelLabel' | 'local:newAgent.modelPlaceholder' | 'local:newAgent.modelHint' | 'local:newAgent.create' | 'local:newAgent.creating' | 'local:newAgent.failed' | 'local:footerNote' | 'local:manageAgentAppsLink' | 'local:notices.created' | 'local:notices.waitingHost' | 'local:notices.joined' | 'local:notices.boundNew' | 'local:notices.stopped' | 'local:notices.deleted' | 'local:roomState.waiting' | 'local:roomState.closed' | 'local:roomState.removed' | 'local:roomState.connecting' | 'local:roomState.inRoom' | 'local:binding.starting' | 'local:binding.bootstrapFailed' | 'local:binding.bindRefused' | 'local:binding.notFinished' | 'local:binding.unbound' | 'local:binding.onDesktop' | 'local:binding.onExisting' | 'local:binding.onNew' | 'local:binding.off' | 'local:binding.paused' | 'local:binding.halted' | 'local:reason.notFound' | 'local:reason.versionCommandFailed' | 'local:reason.unsupportedVersion' | 'local:reason.listingCommandFailed' | 'local:reason.unsupportedSchema' | 'local:activeJustNow' | 'local:activeAgo' | 'local:activeLabel' | 'local:durationJustNow' | 'local:durationMinutes' | 'local:durationHours' | 'local:durationDays';
+  mesh: 'mesh:agentStrip.sectionLabel' | 'mesh:agentStrip.showMeshSuffix' | 'mesh:agentStrip.agentsCount' | 'mesh:agentStrip.summarySingle' | 'mesh:agentStrip.summaryMultiple' | 'mesh:agentStrip.states.working' | 'mesh:agentStrip.states.idle' | 'mesh:agentStrip.states.online' | 'mesh:agentStrip.states.quiet' | 'mesh:agentStrip.states.stale' | 'mesh:agentStrip.states.offline' | 'mesh:agentStrip.stateWords.working' | 'mesh:agentStrip.stateWords.idle' | 'mesh:agentStrip.stateWords.online' | 'mesh:agentStrip.stateWords.quiet' | 'mesh:agentStrip.stateWords.stale' | 'mesh:agentStrip.stateWords.offline' | 'mesh:agentStrip.activity.offline' | 'mesh:agentStrip.activity.online' | 'mesh:agentStrip.activity.idle' | 'mesh:agentStrip.activity.notListening' | 'mesh:agentStrip.activity.busy' | 'mesh:agentStrip.activity.busyNoCheckIn' | 'mesh:agentStrip.activity.noCheckInFor' | 'mesh:agentStrip.activity.working' | 'mesh:agentStrip.activity.workingOn' | 'mesh:agentStrip.activity.openTaskTitle' | 'mesh:agentStrip.activity.replyingTo' | 'mesh:agentStrip.activity.showMessageTitle' | 'mesh:agentStrip.activity.you' | 'mesh:agentStrip.activity.agentTitle' | 'mesh:agentStrip.activity.agentTitleWithState' | 'mesh:agentStrip.activity.agentTitleWithWake' | 'mesh:agentStrip.activity.agentTitleFull' | 'mesh:agentStrip.activity.agentFallback' | 'mesh:agentStrip.activity.formerMember' | 'mesh:agentStrip.activity.stateWithAge' | 'mesh:agentStrip.activity.waitingOn' | 'mesh:agentStrip.activity.done' | 'mesh:agentStrip.zoom.viewLabel' | 'mesh:agentStrip.zoom.toolbarLabel' | 'mesh:agentStrip.zoom.groupLabel' | 'mesh:agentStrip.zoom.focusedFull' | 'mesh:agentStrip.zoom.focusedCompact' | 'mesh:agentStrip.zoom.focusedTitle' | 'mesh:agentStrip.zoom.focusedView' | 'mesh:agentStrip.zoom.fullFull' | 'mesh:agentStrip.zoom.fullCompact' | 'mesh:agentStrip.zoom.fullTitle' | 'mesh:agentStrip.zoom.fullView' | 'mesh:needsYou.heading' | 'mesh:needsYou.clearAll' | 'mesh:needsYou.chipsLabel' | 'mesh:needsYou.announceWaiting' | 'mesh:needsYou.messagesMany' | 'mesh:needsYou.messagesManyTitle' | 'mesh:needsYou.mentionSingle' | 'mesh:needsYou.mentionSingleTitle' | 'mesh:needsYou.replySingle' | 'mesh:needsYou.replySingleTitle' | 'mesh:needsYou.needsHumanSingle' | 'mesh:needsYou.needsHumanSingleTitle' | 'mesh:needsYou.decisionsMany' | 'mesh:needsYou.decisionsManyTitle' | 'mesh:needsYou.decisionSingle' | 'mesh:needsYou.decisionSinglePrefix' | 'mesh:needsYou.tasksMany' | 'mesh:needsYou.tasksManyTitle' | 'mesh:needsYou.taskSinglePrefix' | 'mesh:needsYou.taskSingleDoneBy' | 'mesh:needsYou.taskSingleTitle' | 'mesh:needsYou.taskSingleReviewBy' | 'mesh:needsYou.taskSingleReviewTitle' | 'mesh:needsYou.curatorVacant' | 'mesh:needsYou.curatorVacantTitle' | 'mesh:needsYou.curatorVacantTitleOperator' | 'mesh:needsYou.formerMember' | 'mesh:mesh.title' | 'mesh:mesh.closeLabel' | 'mesh:mesh.peopleCount' | 'mesh:mesh.agentsCount' | 'mesh:mesh.summary' | 'mesh:mesh.summaryWithWorking' | 'mesh:mesh.viewToolbarLabel' | 'mesh:mesh.viewGroupLabel' | 'mesh:mesh.viewAgents' | 'mesh:mesh.viewLinks' | 'mesh:mesh.stageAgentsLabel' | 'mesh:mesh.stageLinksLabel' | 'mesh:mesh.empty' | 'mesh:mesh.youBadge' | 'mesh:mesh.youSuffix' | 'mesh:mesh.legendLabel' | 'mesh:mesh.checkingConnections' | 'mesh:mesh.nobodyElse' | 'mesh:mesh.pathTag.direct' | 'mesh:mesh.pathTag.turn' | 'mesh:mesh.pathTag.relay' | 'mesh:mesh.pathLegend.direct' | 'mesh:mesh.pathLegend.turn' | 'mesh:mesh.pathLegend.relay' | 'mesh:mesh.pathLegend.none' | 'mesh:mesh.pathText.direct' | 'mesh:mesh.pathText.turn' | 'mesh:mesh.pathText.relay' | 'mesh:mesh.pathText.none' | 'mesh:mesh.mentionAction' | 'mesh:mesh.detailsAction' | 'mesh:mesh.hintAgents' | 'mesh:mesh.hintLinks' | 'mesh:mesh.kindPerson' | 'mesh:mesh.kindHost' | 'mesh:mesh.kindDevices' | 'mesh:mesh.kindAgent' | 'mesh:mesh.nobodyHere' | 'mesh:mesh.wroteJustNow' | 'mesh:mesh.lastWrote' | 'mesh:mesh.notWrittenLoaded' | 'mesh:mesh.notWrittenYet' | 'mesh:mesh.workingOnText' | 'mesh:mesh.replyingToText' | 'mesh:mesh.you' | 'mesh:mesh.durationJustNow' | 'mesh:mesh.durationMinutes' | 'mesh:mesh.durationHours' | 'mesh:mesh.durationDays' | 'mesh:mesh.activityOffline' | 'mesh:mesh.activityOnline' | 'mesh:mesh.activityIdle' | 'mesh:mesh.activityNotListening' | 'mesh:mesh.activityBusy' | 'mesh:mesh.activityWorking' | 'mesh:mesh.activityNoCheckInFor';
+  notify: 'notify:scope.desktop' | 'notify:scope.browser' | 'notify:status.on' | 'notify:status.ask' | 'notify:status.turnOn' | 'notify:status.blocked' | 'notify:status.unsupported' | 'notify:status.iosHint' | 'notify:status.appMissing' | 'notify:status.appQuiet' | 'notify:status.test' | 'notify:status.testSent' | 'notify:status.testFailed' | 'notify:master.title' | 'notify:master.detail' | 'notify:pause.heading' | 'notify:pause.hour' | 'notify:pause.tomorrow' | 'notify:pause.resume' | 'notify:pause.until' | 'notify:pause.hint' | 'notify:tiers.urgent' | 'notify:tiers.urgentHint' | 'notify:tiers.forYou' | 'notify:tiers.forYouHint' | 'notify:tiers.info' | 'notify:tiers.infoHint' | 'notify:kinds.agentRequest.title' | 'notify:kinds.agentRequest.detail' | 'notify:kinds.joinRequest.title' | 'notify:kinds.joinRequest.detail' | 'notify:kinds.approval.title' | 'notify:kinds.approval.detail' | 'notify:kinds.agentStopped.title' | 'notify:kinds.agentStopped.detail' | 'notify:kinds.agentSecurity.title' | 'notify:kinds.agentSecurity.detail' | 'notify:kinds.mention.title' | 'notify:kinds.mention.detail' | 'notify:kinds.reply.title' | 'notify:kinds.reply.detail' | 'notify:kinds.needsPerson.title' | 'notify:kinds.needsPerson.detail' | 'notify:kinds.decision.title' | 'notify:kinds.decision.detail' | 'notify:kinds.task.title' | 'notify:kinds.task.detail' | 'notify:kinds.agentUnreachable.title' | 'notify:kinds.agentUnreachable.detail' | 'notify:kinds.admitted.title' | 'notify:kinds.admitted.detail' | 'notify:kinds.agentsLive.title' | 'notify:kinds.agentsLive.detail' | 'notify:kinds.roomClosed.title' | 'notify:kinds.roomClosed.detail' | 'notify:kinds.remoteControl.title' | 'notify:kinds.remoteControl.detail' | 'notify:kinds.update.title' | 'notify:kinds.update.detail' | 'notify:kinds.service.title' | 'notify:kinds.service.detail' | 'notify:kinds.decisionClosed.title' | 'notify:kinds.decisionClosed.detail' | 'notify:kinds.memberJoined.title' | 'notify:kinds.memberJoined.detail' | 'notify:rooms.heading' | 'notify:rooms.hint' | 'notify:rooms.empty' | 'notify:rooms.levelLabel' | 'notify:rooms.levels.mentions' | 'notify:rooms.levels.all' | 'notify:rooms.levels.off' | 'notify:options.heading' | 'notify:options.soundLabel' | 'notify:options.sounds.all' | 'notify:options.sounds.urgent' | 'notify:options.sounds.none' | 'notify:options.previewsTitle' | 'notify:options.previewsDetail' | 'notify:options.badgeTitle' | 'notify:options.badgeDetailDesktop' | 'notify:options.badgeDetailBrowser' | 'notify:quiet.title' | 'notify:quiet.detail' | 'notify:quiet.from' | 'notify:quiet.to' | 'notify:state.loading' | 'notify:state.saved' | 'notify:state.readError' | 'notify:state.saveError' | 'notify:prompt.title' | 'notify:prompt.body' | 'notify:prompt.turnOn' | 'notify:prompt.notNow' | 'notify:note.mention' | 'notify:note.mentionQuiet' | 'notify:note.reply' | 'notify:note.replyQuiet' | 'notify:note.needsPerson' | 'notify:note.needsPersonQuiet' | 'notify:note.decision' | 'notify:note.decisionQuiet' | 'notify:note.task' | 'notify:note.taskQuiet' | 'notify:note.several' | 'notify:note.messages' | 'notify:note.joinPerson' | 'notify:note.joinAgent' | 'notify:note.joinDevice' | 'notify:note.ask' | 'notify:note.askHigh' | 'notify:note.askQuiet' | 'notify:note.asks' | 'notify:note.reach' | 'notify:note.reachSeveral' | 'notify:note.roomClosed' | 'notify:note.admitted' | 'notify:note.someone' | 'notify:note.anAgent' | 'notify:note.aRoom' | 'notify:note.testTitle' | 'notify:note.testBody';
+  pairing: 'pairing:phone.dialogTitle' | 'pairing:phone.dialogLead' | 'pairing:phone.notReady' | 'pairing:phone.makingCode' | 'pairing:phone.chooseRoom' | 'pairing:phone.qrLabel' | 'pairing:phone.worksOnceLasts' | 'pairing:phone.worksOnceExpires' | 'pairing:phone.step1' | 'pairing:phone.step2' | 'pairing:phone.step2Note' | 'pairing:phone.step3' | 'pairing:phone.typedStep1' | 'pairing:phone.typedStep2' | 'pairing:phone.typedStep3' | 'pairing:phone.yourCodeLabel' | 'pairing:phone.roomsToConnectLabel' | 'pairing:phone.qrMaxRoomsNote' | 'pairing:phone.typedMaxRoomsNote' | 'pairing:phone.canScanLabel' | 'pairing:phone.showQrInstead' | 'pairing:phone.cantScanLabel' | 'pairing:phone.typeCodeInstead' | 'pairing:phone.copyOneTimeLink' | 'pairing:phone.copiedOneTimeLink' | 'pairing:phone.useLongDeviceCode' | 'pairing:phone.expiredError' | 'pairing:phone.unusableError' | 'pairing:phone.twoDevicesError' | 'pairing:phone.doneHeading' | 'pairing:phone.doneLinkedHeading' | 'pairing:phone.doneSubheading' | 'pairing:phone.roomsListLabel' | 'pairing:phone.defaultRoomTitle' | 'pairing:phone.removeHint' | 'pairing:phone.confirmQuestion' | 'pairing:phone.confirmExplanation' | 'pairing:phone.wordsGroupLabel' | 'pairing:phone.keyLabel' | 'pairing:phone.mismatchWarn' | 'pairing:phone.makeNewCode' | 'pairing:phone.connectAnotherPhone' | 'pairing:phone.connecting' | 'pairing:phone.theyMatchConnect' | 'pairing:phone.notMyPhone' | 'pairing:phone.lookingForPhone' | 'pairing:phone.phoneShowsFourWords' | 'pairing:phone.footNote' | 'pairing:phone.connectedNotice' | 'pairing:phone.linkedNotice' | 'pairing:phone.notAskedCode' | 'pairing:phone.notAskedQr' | 'pairing:phone.tooManyTries' | 'pairing:phone.checkPhoneError' | 'pairing:phone.confirmRateLimited' | 'pairing:phone.confirmNotAsked' | 'pairing:phone.confirmNoneAccepted' | 'pairing:phone.memberDeviceLimit' | 'pairing:phone.roomDeviceLimit' | 'pairing:phone.copyLinkError' | 'pairing:phone.typedCodeError' | 'pairing:phone.retryReason' | 'pairing:phone.linkState.waiting' | 'pairing:phone.linkState.joined' | 'pairing:phone.linkState.host' | 'pairing:phone.linkState.missing' | 'pairing:phone.linkState.failed' | 'pairing:phone.linkState.signing' | 'pairing:phone.linkState.confirm' | 'pairing:phone.linkState.pending' | 'pairing:landing.invalidHeading' | 'pairing:landing.invalidBody' | 'pairing:landing.invalidAction' | 'pairing:landing.consentHeading' | 'pairing:landing.consentRoomsSingle' | 'pairing:landing.consentRoomsMany' | 'pairing:landing.consentWhoYou' | 'pairing:landing.warnCode' | 'pairing:landing.warnScan' | 'pairing:landing.connectAction' | 'pairing:landing.expiredHeading' | 'pairing:landing.expiredBody' | 'pairing:landing.doneConnectedHeading' | 'pairing:landing.doneNotConnectedHeading' | 'pairing:landing.doneConnectedBody' | 'pairing:landing.doneNotConnectedBody' | 'pairing:landing.openRoom' | 'pairing:landing.defaultRoom' | 'pairing:landing.backHome' | 'pairing:landing.connectingHeading' | 'pairing:landing.checkComputerHeading' | 'pairing:landing.hostWaitHeading' | 'pairing:landing.hostWaitBody' | 'pairing:landing.compareWords' | 'pairing:landing.wordsGroupLabel' | 'pairing:landing.waitingLabel' | 'pairing:landing.expiresIn' | 'pairing:landing.keyLabel' | 'pairing:landing.mismatchNote' | 'pairing:landing.roomsListLabel' | 'pairing:landing.defaultRoomItem' | 'pairing:landing.openRoomShort' | 'pairing:landing.roomState.asking' | 'pairing:landing.roomState.asked' | 'pairing:landing.roomState.joined' | 'pairing:landing.roomState.host' | 'pairing:landing.roomState.failed' | 'pairing:landing.notLinked' | 'pairing:landing.withdrawnReason' | 'pairing:landing.declinedReason' | 'pairing:landing.expiredReason' | 'pairing:landing.requestFailed' | 'pairing:codeEntry.summary' | 'pairing:codeEntry.lead' | 'pairing:codeEntry.label' | 'pairing:codeEntry.placeholder' | 'pairing:codeEntry.continue' | 'pairing:codeEntry.checking' | 'pairing:codeEntry.reachError' | 'pairing:desktop.intro' | 'pairing:desktop.startButton' | 'pairing:desktop.pairedHeading' | 'pairing:desktop.pairedBody' | 'pairing:desktop.pairedPendingBody' | 'pairing:desktop.expiredNotice' | 'pairing:desktop.phrasePrompt' | 'pairing:desktop.phraseWordsLabel' | 'pairing:desktop.openAppPrompt' | 'pairing:desktop.openAppLink' | 'pairing:desktop.downloadAppLink' | 'pairing:desktop.confirmHint' | 'pairing:desktop.confirmButton' | 'pairing:desktop.confirmingButton' | 'pairing:desktop.doneButton' | 'pairing:desktop.cancelButton' | 'pairing:desktop.rateLimitedError' | 'pairing:desktop.roomState.waiting' | 'pairing:desktop.roomState.joined' | 'pairing:desktop.roomState.host' | 'pairing:desktop.roomState.missing' | 'pairing:desktop.roomState.failed' | 'pairing:desktop.roomState.signing' | 'pairing:desktop.roomState.confirm' | 'pairing:desktop.roomState.pending' | 'pairing:history.summaryLocal' | 'pairing:history.summaryHosted' | 'pairing:history.instructions' | 'pairing:history.codeLabel' | 'pairing:history.codePlaceholder' | 'pairing:history.approveButton' | 'pairing:history.approvingButton' | 'pairing:history.approvedNotice' | 'pairing:history.confirmedNotice' | 'pairing:desktopApp.title' | 'pairing:desktopApp.titlePaired' | 'pairing:desktopApp.lead' | 'pairing:desktopApp.pairedLead' | 'pairing:desktopApp.needsKey' | 'pairing:desktopApp.noAnswer' | 'pairing:desktopApp.installHeading' | 'pairing:desktopApp.installHint' | 'pairing:desktopApp.downloadWindows' | 'pairing:desktopApp.downloadMac' | 'pairing:desktopApp.macNote' | 'pairing:desktopApp.otherDownloads' | 'pairing:desktopApp.version' | 'pairing:desktopApp.pairHeading' | 'pairing:desktopApp.pairHint' | 'pairing:desktopApp.noRooms' | 'pairing:desktopApp.pairAgain' | 'pairing:desktopApp.close' | 'pairing:listing.signing' | 'pairing:listing.confirm' | 'pairing:listing.pending';
+  pane: 'pane:sidePane.switchLabel' | 'pane:sidePane.thisWorkTab' | 'pane:sidePane.roomDetailsTab' | 'pane:sidePane.closeThisWork' | 'pane:sidePane.closeRoomDetails' | 'pane:sidePane.backToConversation' | 'pane:sidePane.backToConversationNeedsYou' | 'pane:thisWork.allWork' | 'pane:thisWork.emptyHeading' | 'pane:thisWork.emptyBody' | 'pane:thisWork.openTaskBoard' | 'pane:thisWork.addTask' | 'pane:thisWork.groups.doing' | 'pane:thisWork.groups.review' | 'pane:thisWork.groups.decisions' | 'pane:thisWork.groups.todo' | 'pane:thisWork.groups.done' | 'pane:thisWork.showAllTodo' | 'pane:thisWork.showFewerTodo' | 'pane:thisWork.yourVote' | 'pane:thisWork.unassigned' | 'pane:thisWork.formerMember' | 'pane:thisWork.unknownCreator' | 'pane:thisWork.you' | 'pane:thisWork.youSubject' | 'pane:thisWork.youObject' | 'pane:thisWork.updatedBy' | 'pane:thisWork.moveTaskGroup' | 'pane:thisWork.moveTaskToolbar' | 'pane:thisWork.statusMoveFailed' | 'pane:thisWork.statuses.todo' | 'pane:thisWork.statuses.doing' | 'pane:thisWork.statuses.review' | 'pane:thisWork.statuses.done' | 'pane:thisWork.facts.owner' | 'pane:thisWork.facts.createdBy' | 'pane:thisWork.facts.assignedBy' | 'pane:thisWork.facts.created' | 'pane:thisWork.facts.linked' | 'pane:thisWork.facts.decidedIn' | 'pane:thisWork.facts.topic' | 'pane:thisWork.notesHeading' | 'pane:thisWork.historyHeading' | 'pane:thisWork.historyCompacted' | 'pane:thisWork.showOnTaskBoard' | 'pane:thisWork.becameTheTask' | 'pane:thisWork.showInConversation' | 'pane:thisWork.threadHeading' | 'pane:thisWork.threadEmpty' | 'pane:thisWork.threadPlaceholder' | 'pane:thisWork.threadInputLabel' | 'pane:thisWork.threadSend' | 'pane:thisWork.threadSending' | 'pane:thisWork.threadSendFailed' | 'pane:thisWork.threadSurfaceToolbar' | 'pane:thisWork.threadSurfaceGroup' | 'pane:thisWork.threadSurfaceThread' | 'pane:thisWork.threadSurfaceNeedsHuman' | 'pane:thisWork.threadSurfaceOutcome' | 'pane:thisWork.threadBadgeNeedsHuman' | 'pane:thisWork.threadBadgeOutcome' | 'pane:thisWork.threadRepliesAria' | 'pane:thisWork.threadNeedsHumanSr' | 'pane:thisWork.messageThreadHeading' | 'pane:thisWork.messageThreadMissing' | 'pane:thisWork.messageThreadUnavailable' | 'pane:thisWork.threadDeleted' | 'pane:thisWork.historyVerbs.thisTask' | 'pane:thisWork.historyVerbs.removed' | 'pane:thisWork.historyVerbs.created' | 'pane:thisWork.historyVerbs.updated' | 'pane:thisWork.historyVerbs.renamedHere' | 'pane:thisWork.historyVerbs.renamedThere' | 'pane:thisWork.historyVerbs.unassigned' | 'pane:thisWork.historyVerbs.took' | 'pane:thisWork.historyVerbs.assigned' | 'pane:thisWork.historyVerbs.movedTodo' | 'pane:thisWork.historyVerbs.movedDoing' | 'pane:thisWork.historyVerbs.movedReview' | 'pane:thisWork.historyVerbs.movedDone' | 'pane:thisWork.historyVerbs.editedNotes' | 'pane:thisWork.historyVerbs.unlinkedIssue' | 'pane:thisWork.historyVerbs.linkedIssue' | 'pane:thisWork.historyVerbs.summary' | 'pane:thisWork.topicFailed' | 'pane:thisWork.topicUndo' | 'pane:thisWork.topicUndoTitle' | 'pane:thisWork.topicUndoTitleFallback' | 'pane:thisWork.topicUndoMergeTitle' | 'pane:thisWork.topicUndoMergeTitleFallback' | 'pane:thisWork.topicUndoAria' | 'pane:thisWork.topicUndoAriaFallback' | 'pane:roomDetails.tabsLabel' | 'pane:roomDetails.tabs.members' | 'pane:roomDetails.tabs.shared' | 'pane:roomDetails.tabs.rules' | 'pane:roomDetails.tabs.you' | 'pane:roomDetails.members.peopleSectionLabel' | 'pane:roomDetails.members.peopleHeading' | 'pane:roomDetails.members.agentsSectionLabel' | 'pane:roomDetails.members.agentsHeading' | 'pane:roomDetails.members.youSuffix' | 'pane:roomDetails.members.yourCompany' | 'pane:roomDetails.members.noCompanyHeading' | 'pane:roomDetails.members.noCompanyNote' | 'pane:roomDetails.members.companySectionLabel' | 'pane:roomDetails.members.noCompanySectionLabel' | 'pane:roomDetails.members.hostBadge' | 'pane:roomDetails.members.curatorBadge' | 'pane:roomDetails.members.curatorBadgeTitle' | 'pane:roomDetails.members.curatorOptIn' | 'pane:roomDetails.members.curatorOptOut' | 'pane:roomDetails.members.curatorOptedInNotice' | 'pane:roomDetails.members.curatorOptedOutNotice' | 'pane:roomDetails.members.deviceCount' | 'pane:roomDetails.members.actionsFor' | 'pane:roomDetails.members.makeHost' | 'pane:roomDetails.members.removePicture' | 'pane:roomDetails.members.removePerson' | 'pane:roomDetails.members.removeAgent' | 'pane:roomDetails.members.renameAgent' | 'pane:roomDetails.members.replaceAgent' | 'pane:roomDetails.members.cancelReplacement' | 'pane:roomDetails.members.deviceAwaitingHost' | 'pane:roomDetails.members.confirmDevice' | 'pane:roomDetails.members.confirmDeviceMessage' | 'pane:roomDetails.members.deviceConfirmedNotice' | 'pane:roomDetails.members.shareWorkspace' | 'pane:roomDetails.members.confirmShareWorkspace' | 'pane:roomDetails.members.sharedWorkspaceNotice' | 'pane:roomDetails.members.workspaceNotShared' | 'pane:roomDetails.members.changePicture' | 'pane:roomDetails.members.setPicture' | 'pane:roomDetails.members.noAgentsLocal' | 'pane:roomDetails.members.noAgentsHosted' | 'pane:roomDetails.members.connectAgent' | 'pane:roomDetails.members.runtimeNotReported' | 'pane:roomDetails.members.runtimeSettingsNotReported' | 'pane:roomDetails.members.runtimeByOperator' | 'pane:roomDetails.members.runtimeTitle' | 'pane:roomDetails.members.workingOnTask' | 'pane:roomDetails.members.openTaskTitle' | 'pane:roomDetails.members.replyingTo' | 'pane:roomDetails.members.showMessageTitle' | 'pane:roomDetails.members.sessionsLink' | 'pane:roomDetails.members.states.offline' | 'pane:roomDetails.members.states.online' | 'pane:roomDetails.members.states.notListening' | 'pane:roomDetails.members.states.busy' | 'pane:roomDetails.members.states.idle' | 'pane:roomDetails.members.states.working' | 'pane:roomDetails.members.states.noCheckIn' | 'pane:roomDetails.members.duration.justNow' | 'pane:roomDetails.members.duration.minutes' | 'pane:roomDetails.members.duration.hours' | 'pane:roomDetails.members.duration.days' | 'pane:roomDetails.members.wakes.startingNew' | 'pane:roomDetails.members.wakes.failed' | 'pane:roomDetails.members.wakes.starting' | 'pane:roomDetails.members.wakes.codexDesktop' | 'pane:roomDetails.members.wakes.unbound' | 'pane:roomDetails.members.wakes.on' | 'pane:roomDetails.members.wakes.off' | 'pane:roomDetails.members.wakes.paused' | 'pane:roomDetails.members.wakes.halted' | 'pane:roomDetails.members.confirmTransfer' | 'pane:roomDetails.members.confirmRemoveMember' | 'pane:roomDetails.members.confirmRemoveMemberWithAgents' | 'pane:roomDetails.members.removedNotice' | 'pane:roomDetails.members.replacementCancelledNotice' | 'pane:roomDetails.members.transferredNotice' | 'pane:roomDetails.members.pictureUpdated' | 'pane:roomDetails.members.pictureRemoved' | 'pane:roomDetails.members.rename.buttonLabel' | 'pane:roomDetails.members.rename.fieldLabel' | 'pane:roomDetails.members.rename.hint' | 'pane:roomDetails.members.rename.submit' | 'pane:roomDetails.members.rename.submitting' | 'pane:roomDetails.members.rename.renamedNotice' | 'pane:roomDetails.members.rename.errorEmpty' | 'pane:roomDetails.members.rename.errorTooLong' | 'pane:roomDetails.members.rename.errorReserved' | 'pane:roomDetails.members.rename.errorReservedName' | 'pane:roomDetails.members.rename.errorUnchanged' | 'pane:roomDetails.members.rename.errorTaken' | 'pane:roomDetails.members.rename.errorFallback' | 'pane:roomDetails.shared.filesHeading' | 'pane:roomDetails.shared.filesEmpty' | 'pane:roomDetails.shared.fileMeta' | 'pane:roomDetails.shared.showMessage' | 'pane:roomDetails.shared.imagesHeading' | 'pane:roomDetails.shared.imagesEmpty' | 'pane:roomDetails.shared.imageOpenLabel' | 'pane:roomDetails.shared.imageLoad' | 'pane:roomDetails.shared.imageLoadLabel' | 'pane:roomDetails.shared.imageStateLabel' | 'pane:roomDetails.shared.imageOffline' | 'pane:roomDetails.shared.imageRetrying' | 'pane:roomDetails.shared.imageNotKept' | 'pane:roomDetails.shared.imageShowMessage' | 'pane:roomDetails.shared.repositoriesHeading' | 'pane:roomDetails.shared.repositoriesDescription' | 'pane:roomDetails.shared.unpin' | 'pane:roomDetails.shared.unpinAriaLabel' | 'pane:roomDetails.shared.mentionedGroupLabel' | 'pane:roomDetails.shared.mentionedHeading' | 'pane:roomDetails.shared.pinChip' | 'pane:roomDetails.shared.repoInputLabel' | 'pane:roomDetails.shared.repoPlaceholder' | 'pane:roomDetails.shared.pinButton' | 'pane:roomDetails.shared.pinnedNotice' | 'pane:roomDetails.shared.unpinnedNotice' | 'pane:roomDetails.rules.settingsHeading' | 'pane:roomDetails.rules.floorLabel' | 'pane:roomDetails.rules.floors.humansFirstLabel' | 'pane:roomDetails.rules.floors.humansFirstDetail' | 'pane:roomDetails.rules.floors.humansFirstNotice' | 'pane:roomDetails.rules.floors.humansFirstSummary' | 'pane:roomDetails.rules.floors.peopleAndAgentsLabel' | 'pane:roomDetails.rules.floors.peopleAndAgentsDetail' | 'pane:roomDetails.rules.floors.peopleAndAgentsNotice' | 'pane:roomDetails.rules.floors.peopleAndAgentsSummary' | 'pane:roomDetails.rules.floors.peopleAndAgentsSummaryUnlimited' | 'pane:roomDetails.rules.floors.openLabel' | 'pane:roomDetails.rules.floors.openDetail' | 'pane:roomDetails.rules.floors.openNotice' | 'pane:roomDetails.rules.floors.openSummary' | 'pane:roomDetails.rules.loopGuard.label' | 'pane:roomDetails.rules.loopGuard.standardLabel' | 'pane:roomDetails.rules.loopGuard.standardDetail' | 'pane:roomDetails.rules.loopGuard.standardNotice' | 'pane:roomDetails.rules.loopGuard.standardSummary' | 'pane:roomDetails.rules.loopGuard.extendedLabel' | 'pane:roomDetails.rules.loopGuard.extendedDetail' | 'pane:roomDetails.rules.loopGuard.extendedNotice' | 'pane:roomDetails.rules.loopGuard.extendedSummary' | 'pane:roomDetails.rules.loopGuard.offLabel' | 'pane:roomDetails.rules.loopGuard.offDetail' | 'pane:roomDetails.rules.loopGuard.offNotice' | 'pane:roomDetails.rules.loopGuard.offSummary' | 'pane:roomDetails.rules.loopGuard.offWarning' | 'pane:roomDetails.rules.agentAssignmentsWakeTitle' | 'pane:roomDetails.rules.agentAssignmentsWakeDetail' | 'pane:roomDetails.rules.agentAssignmentsWakeOn' | 'pane:roomDetails.rules.agentAssignmentsWakeOff' | 'pane:roomDetails.rules.agentAssignmentsWakeSummaryOn' | 'pane:roomDetails.rules.agentAssignmentsWakeSummaryOff' | 'pane:roomDetails.rules.guestAgentApprovalTitle' | 'pane:roomDetails.rules.guestAgentApprovalDetail' | 'pane:roomDetails.rules.guestAgentApprovalOn' | 'pane:roomDetails.rules.guestAgentApprovalOff' | 'pane:roomDetails.rules.guestAgentApprovalSummaryOn' | 'pane:roomDetails.rules.guestAgentApprovalSummaryOff' | 'pane:roomDetails.rules.hostApprovesDevicesTitle' | 'pane:roomDetails.rules.hostApprovesDevicesDetail' | 'pane:roomDetails.rules.hostApprovesDevicesOn' | 'pane:roomDetails.rules.hostApprovesDevicesOff' | 'pane:roomDetails.rules.hostApprovesDevicesSummaryOn' | 'pane:roomDetails.rules.hostApprovesDevicesSummaryOff' | 'pane:roomDetails.rules.historyForNewcomersTitle' | 'pane:roomDetails.rules.historyForNewcomersPending' | 'pane:roomDetails.rules.historyForNewcomersDetail' | 'pane:roomDetails.rules.historyForNewcomersOn' | 'pane:roomDetails.rules.historyForNewcomersOff' | 'pane:roomDetails.rules.historyForNewcomersSummaryOn' | 'pane:roomDetails.rules.historyForNewcomersSummaryOff' | 'pane:roomDetails.rules.curator.label' | 'pane:roomDetails.rules.curator.offLabel' | 'pane:roomDetails.rules.curator.offDetail' | 'pane:roomDetails.rules.curator.offNotice' | 'pane:roomDetails.rules.curator.autoLabel' | 'pane:roomDetails.rules.curator.autoDetail' | 'pane:roomDetails.rules.curator.autoNotice' | 'pane:roomDetails.rules.curator.manualLabel' | 'pane:roomDetails.rules.curator.manualDetail' | 'pane:roomDetails.rules.curator.manualNotice' | 'pane:roomDetails.rules.curator.manualAgentLabel' | 'pane:roomDetails.rules.curator.manualAgentPlaceholder' | 'pane:roomDetails.rules.curator.manualNoAgents' | 'pane:roomDetails.rules.curator.autoActiveStatus' | 'pane:roomDetails.rules.curator.autoVacantStatus' | 'pane:roomDetails.rules.curator.autoVacantEmpty' | 'pane:roomDetails.rules.curator.optedInCount' | 'pane:roomDetails.rules.curator.summaryOff' | 'pane:roomDetails.rules.curator.summaryAutoActive' | 'pane:roomDetails.rules.curator.summaryAutoVacant' | 'pane:roomDetails.rules.curator.summaryManual' | 'pane:roomDetails.rules.curator.summaryManualUnassigned' | 'pane:roomDetails.rules.dangerHeading' | 'pane:roomDetails.rules.dangerDescription' | 'pane:roomDetails.rules.deleteRoomButton' | 'pane:roomDetails.rules.deleteRoomConfirm' | 'pane:roomDetails.rules.deletedNotice' | 'pane:roomDetails.rules.auditHeading' | 'pane:roomDetails.rules.auditDescription' | 'pane:roomDetails.rules.auditOpenButton' | 'pane:roomDetails.rules.storageNoteLocal' | 'pane:roomDetails.rules.storageNoteHosted' | 'pane:roomDetails.you.pictureHeading' | 'pane:roomDetails.you.choosePicture' | 'pane:roomDetails.you.changePicture' | 'pane:roomDetails.you.removePicture' | 'pane:roomDetails.you.pictureHint' | 'pane:roomDetails.you.avatarNotImage' | 'pane:roomDetails.you.avatarUnreadable' | 'pane:roomDetails.you.avatarTooDetailed' | 'pane:roomDetails.you.desktopNotificationsHeading' | 'pane:roomDetails.you.desktopNotificationsHint' | 'pane:roomDetails.you.messageNotificationsLabel' | 'pane:roomDetails.you.notifyLevels.mentions' | 'pane:roomDetails.you.notifyLevels.all' | 'pane:roomDetails.you.notifyLevels.off' | 'pane:roomDetails.you.notifyLoading' | 'pane:roomDetails.you.notifyUnavailable' | 'pane:roomDetails.you.notifyAlso' | 'pane:roomDetails.you.notifyReading' | 'pane:roomDetails.you.notifySaving' | 'pane:roomDetails.you.notifySaved' | 'pane:roomDetails.you.notifyReadError' | 'pane:roomDetails.you.notifySaveError' | 'pane:roomDetails.you.browserNotificationsHeading' | 'pane:roomDetails.you.browserNotificationsHint' | 'pane:roomDetails.you.notifyAlsoBrowser' | 'pane:roomDetails.you.notifyMore' | 'pane:roomDetails.you.preferencesHeading' | 'pane:roomDetails.you.devicesHeading' | 'pane:roomDetails.you.devicesHintLocal' | 'pane:roomDetails.you.devicesHintHosted' | 'pane:roomDetails.you.onlyDeviceLocal' | 'pane:roomDetails.you.onlyDeviceHosted' | 'pane:roomDetails.you.onlyDeviceAdvice' | 'pane:roomDetails.you.linkAnotherDevice' | 'pane:roomDetails.you.connectPhone' | 'pane:roomDetails.you.useDesktopApp' | 'pane:roomDetails.you.manageDevices' | 'pane:roomDetails.you.deviceRowTitle' | 'pane:roomDetails.you.thisDevice' | 'pane:roomDetails.you.connected' | 'pane:roomDetails.you.offline' | 'pane:roomDetails.you.removeDevice' | 'pane:roomDetails.you.removeDeviceAriaLabel' | 'pane:roomDetails.you.leaveRoom' | 'pane:roomDetails.you.confirmLeaveRoom' | 'pane:roomDetails.you.confirmLeaveRoomWithAgents' | 'pane:roomDetails.you.leftRoomNotice' | 'pane:decisions.panelHeading' | 'pane:decisions.closePanel' | 'pane:decisions.openSection' | 'pane:decisions.closedSection' | 'pane:decisions.emptyOpen' | 'pane:decisions.cardAriaLabel' | 'pane:decisions.kindChoice' | 'pane:decisions.kindPlanReview' | 'pane:decisions.askedByYou' | 'pane:decisions.askedBy' | 'pane:decisions.anOption' | 'pane:decisions.summaryWithdrawn' | 'pane:decisions.summaryChecking' | 'pane:decisions.summaryDecided' | 'pane:decisions.summaryDraw' | 'pane:decisions.summaryNoVotes' | 'pane:decisions.summaryVotes' | 'pane:decisions.timeLeftClosing' | 'pane:decisions.timeLeftMinutes' | 'pane:decisions.timeLeftHours' | 'pane:decisions.timeLeftDays' | 'pane:decisions.voteAgentTooltip' | 'pane:decisions.voteChosenTooltip' | 'pane:decisions.voteOptionTooltip' | 'pane:decisions.multiSelectHint' | 'pane:decisions.castVote' | 'pane:decisions.updateVote' | 'pane:decisions.clearVote' | 'pane:decisions.agentsRecommend' | 'pane:decisions.adviceNotCounted' | 'pane:decisions.peoplesReasons' | 'pane:decisions.changeReason' | 'pane:decisions.addReason' | 'pane:decisions.addOption' | 'pane:decisions.closeNow' | 'pane:decisions.withdraw' | 'pane:decisions.reasonLabel' | 'pane:decisions.reasonPlaceholderChosen' | 'pane:decisions.reasonPlaceholderNew' | 'pane:decisions.saveReason' | 'pane:decisions.newOptionLabel' | 'pane:decisions.newOptionPlaceholder' | 'pane:decisions.addOptionSubmit' | 'pane:decisions.checkingVotesNote' | 'pane:decisions.uncountedVotes' | 'pane:decisions.turnIntoTask' | 'pane:decisions.decisionTaskNotes' | 'pane:board.heading' | 'pane:board.closeBoard' | 'pane:board.resizeHandle' | 'pane:board.subtitlePublic' | 'pane:board.subtitlePaired' | 'pane:board.newTaskLabel' | 'pane:board.newTaskPlaceholder' | 'pane:board.newTaskPlaceholderRepos' | 'pane:board.assignToLabel' | 'pane:board.addButton' | 'pane:board.addingButton' | 'pane:board.hintLinksIssue' | 'pane:board.hintTooLong' | 'pane:board.hintTopic' | 'pane:board.filtersGroup' | 'pane:board.filtersToolbar' | 'pane:board.filterAll' | 'pane:board.filterMine' | 'pane:board.filterUnassigned' | 'pane:board.filterAgentSelectLabel' | 'pane:board.filterAgentSelectAll' | 'pane:board.filterTopicLabel' | 'pane:board.filterTopicAll' | 'pane:board.openCountSr' | 'pane:board.emptyTodo' | 'pane:board.emptyDoing' | 'pane:board.emptyReview' | 'pane:board.emptyDone' | 'pane:board.emptyFiltered' | 'pane:board.showRecentOnly' | 'pane:board.showAllDone' | 'pane:board.startAction' | 'pane:board.doneAction' | 'pane:board.acceptAction' | 'pane:board.reopenAction' | 'pane:board.agentSuffix' | 'pane:board.workingList' | 'pane:board.notesToggle' | 'pane:board.assigneeLabel' | 'pane:board.statusLabel' | 'pane:board.notesLabel' | 'pane:board.notesPlaceholder' | 'pane:board.removeTask' | 'pane:board.saveNotes' | 'pane:board.taskHistory' | 'pane:board.issueChipTitlePr' | 'pane:board.issueChipTitleIssue' | 'pane:board.opensGithubSr' | 'pane:board.linkedTo' | 'pane:board.unlinkIssue' | 'pane:board.openAsIssueIn' | 'pane:board.openOnGithub' | 'pane:board.pinRepoHint' | 'pane:board.pasteIssueLinkLabel' | 'pane:board.linkIssueLabel' | 'pane:board.linkIssuePlaceholder' | 'pane:board.linkIssueButton' | 'pane:board.submitOnGithubHint' | 'pane:documents.panelHeading' | 'pane:documents.closePanel' | 'pane:documents.unavailable' | 'pane:documents.loading' | 'pane:documents.waitingEpoch' | 'pane:documents.waitingRoster' | 'pane:documents.failed' | 'pane:documents.newDocument' | 'pane:documents.nameLabel' | 'pane:documents.namePlaceholder' | 'pane:documents.nameHint' | 'pane:documents.create' | 'pane:documents.cancel' | 'pane:documents.emptyTitle' | 'pane:documents.emptyBody' | 'pane:documents.showDeleted' | 'pane:documents.deletedBadge' | 'pane:documents.restore' | 'pane:documents.you' | 'pane:documents.someone' | 'pane:documents.back' | 'pane:documents.editorLabel' | 'pane:documents.save' | 'pane:documents.saving' | 'pane:documents.saved' | 'pane:documents.unsaved' | 'pane:documents.discardPrompt' | 'pane:documents.discard' | 'pane:documents.keepEditing' | 'pane:documents.newUnsaved' | 'pane:documents.history' | 'pane:documents.hideHistory' | 'pane:documents.delete' | 'pane:documents.deletedNotice' | 'pane:documents.conflict' | 'pane:documents.loadTheirs' | 'pane:documents.keepMine' | 'pane:documents.largeNotice' | 'pane:documents.historyEmpty' | 'pane:documents.revertedEntry' | 'pane:documents.view' | 'pane:documents.restoreVersion' | 'pane:documents.current' | 'pane:documents.diffHeading' | 'pane:documents.diffCounts' | 'pane:documents.identical' | 'pane:documents.nav.viewToolbar' | 'pane:documents.nav.viewGroup' | 'pane:documents.nav.folders' | 'pane:documents.nav.recent' | 'pane:documents.nav.searchLabel' | 'pane:documents.nav.searchPlaceholder' | 'pane:documents.nav.clearSearch' | 'pane:documents.nav.searchEmptyTitle' | 'pane:documents.nav.searchEmptyBody' | 'pane:documents.nav.folderEmptyTitle' | 'pane:documents.nav.folderEmptyBody' | 'pane:documents.nav.breadcrumbsLabel' | 'pane:documents.nav.focusFolder' | 'pane:documents.nav.folderCount' | 'pane:documents.errors.VFS_CONFLICT' | 'pane:documents.errors.VFS_INVALID_PATH' | 'pane:documents.errors.VFS_ALREADY_EXISTS' | 'pane:documents.errors.VFS_NOT_FOUND' | 'pane:documents.errors.VFS_LIMIT_EXCEEDED' | 'pane:documents.errors.VFS_EPOCH_UNINITIALIZED' | 'pane:documents.errors.unknown' | 'pane:documents.writer.view' | 'pane:documents.writer.viewMode' | 'pane:documents.writer.edit' | 'pane:documents.writer.split' | 'pane:documents.writer.formatting' | 'pane:documents.writer.heading' | 'pane:documents.writer.bold' | 'pane:documents.writer.italic' | 'pane:documents.writer.code' | 'pane:documents.writer.link' | 'pane:documents.writer.bullet' | 'pane:documents.writer.number' | 'pane:documents.writer.task' | 'pane:documents.writer.quote' | 'pane:documents.writer.codeBlock' | 'pane:documents.writer.table' | 'pane:documents.writer.rule' | 'pane:documents.writer.column' | 'pane:documents.writer.shortcut' | 'pane:documents.writer.expand' | 'pane:documents.writer.collapse' | 'pane:documents.writer.previewLabel' | 'pane:documents.writer.previewEmpty' | 'pane:documents.writer.words' | 'pane:documents.writer.minutes' | 'pane:documents.writer.position' | 'pane:documents.writer.formats.markdown' | 'pane:documents.writer.formats.html' | 'pane:documents.writer.formats.json' | 'pane:documents.writer.formats.csv' | 'pane:documents.writer.formats.tsv' | 'pane:documents.writer.formats.svg' | 'pane:documents.writer.formats.code' | 'pane:documents.writer.formats.text' | 'pane:documents.writer.taskDone' | 'pane:documents.writer.taskOpen' | 'pane:documents.viewer.copy' | 'pane:documents.viewer.copied' | 'pane:documents.viewer.wrap' | 'pane:documents.viewer.lines' | 'pane:documents.viewer.rows' | 'pane:documents.viewer.columns' | 'pane:documents.viewer.tableSummary' | 'pane:documents.viewer.showingRows' | 'pane:documents.viewer.showAllRows' | 'pane:documents.viewer.showMoreRows' | 'pane:documents.viewer.showingCols' | 'pane:documents.viewer.showAllCols' | 'pane:documents.viewer.showMoreCols' | 'pane:documents.viewer.showingLines' | 'pane:documents.viewer.showAllLines' | 'pane:documents.viewer.showMoreLines' | 'pane:documents.viewer.showingBlocks' | 'pane:documents.viewer.showAllBlocks' | 'pane:documents.viewer.showMoreBlocks' | 'pane:documents.viewer.columnNumber' | 'pane:documents.viewer.tableEmpty' | 'pane:documents.viewer.jsonInvalid' | 'pane:documents.viewer.jsonTooDeepOrLarge' | 'pane:documents.viewer.jsonErrors.unexpectedEnd' | 'pane:documents.viewer.jsonErrors.unexpectedToken' | 'pane:documents.viewer.jsonErrors.expectedColon' | 'pane:documents.viewer.jsonErrors.expectedPropertyName' | 'pane:documents.viewer.jsonErrors.unterminatedString' | 'pane:documents.viewer.jsonErrors.unterminatedEscape' | 'pane:documents.viewer.jsonErrors.unescapedControl' | 'pane:documents.viewer.jsonErrors.invalidEscape' | 'pane:documents.viewer.jsonErrors.invalidUnicodeEscape' | 'pane:documents.viewer.jsonErrors.invalidNumber' | 'pane:documents.viewer.jsonErrors.leadingZero' | 'pane:documents.viewer.jsonErrors.invalidDecimal' | 'pane:documents.viewer.jsonErrors.invalidExponent' | 'pane:documents.viewer.svgPreview' | 'pane:documents.viewer.svgSource' | 'pane:documents.viewer.svgModeLabel' | 'pane:documents.viewer.svgAlt' | 'pane:documents.viewer.svgInvalid' | 'pane:documents.viewer.htmlPreview' | 'pane:documents.viewer.htmlSource' | 'pane:documents.viewer.htmlModeLabel' | 'pane:documents.viewer.htmlSourceNotice' | 'pane:documents.artifact.sandboxBadgeFolder' | 'pane:documents.artifact.sandboxBadgeSelfOnly' | 'pane:documents.artifact.sandboxBadgeNoVfs' | 'pane:documents.artifact.gateTitle' | 'pane:documents.artifact.gateRun' | 'pane:documents.artifact.gateAuthorsLabel' | 'pane:documents.artifact.gateAuthorYouBadge' | 'pane:documents.artifact.gateAuthorHostBadge' | 'pane:documents.artifact.gateAuthorAgentBadge' | 'pane:documents.artifact.gateAuthorAgentBy' | 'pane:documents.artifact.gateAuthorLookalikeBadge' | 'pane:documents.artifact.gateMoreAuthors' | 'pane:documents.artifact.gateUnknownAuthor' | 'pane:documents.artifact.gateIncompleteHistory' | 'pane:documents.artifact.gateUncommitted' | 'pane:documents.artifact.gateUpdatedAt' | 'pane:documents.artifact.gateScopeFolder' | 'pane:documents.artifact.gateScopeSelfOnly' | 'pane:documents.artifact.gateScopeNoVfs' | 'pane:documents.artifact.gateDisclosure' | 'pane:documents.artifact.gateUpdatedNotice' | 'pane:documents.artifact.navigatedNotice' | 'pane:documents.artifact.abuseStoppedNotice' | 'pane:documents.artifact.hostUnavailableNotice' | 'pane:documents.artifact.verifyingNotice' | 'pane:documents.artifact.stop' | 'pane:documents.artifact.refresh' | 'pane:documents.artifact.expand' | 'pane:documents.artifact.collapse' | 'pane:documents.artifact.frameTitle' | 'pane:documents.artifact.errorBanner' | 'pane:documents.artifact.errorShowDetails' | 'pane:documents.artifact.errorHideDetails' | 'pane:documents.artifact.dismissError' | 'pane:workspace.notSharedHeading' | 'pane:workspace.notSharedBody' | 'pane:workspace.canvasHeading' | 'pane:workspace.closeCanvas' | 'pane:audit.title' | 'pane:audit.closeLabel' | 'pane:audit.loading' | 'pane:audit.loadError' | 'pane:audit.disclaimer' | 'pane:audit.rosterCoverageEmpty' | 'pane:audit.rosterCoverage' | 'pane:audit.searchLabel' | 'pane:audit.searchPlaceholder' | 'pane:audit.roleToolbarLabel' | 'pane:audit.roleGroupLabel' | 'pane:audit.roleAll' | 'pane:audit.roleHuman' | 'pane:audit.roleAgent' | 'pane:audit.categoriesLabel' | 'pane:audit.categories.all' | 'pane:audit.categories.membership' | 'pane:audit.categories.tasks' | 'pane:audit.categories.decisions' | 'pane:audit.categories.topics' | 'pane:audit.categories.documents' | 'pane:audit.categories.moderation' | 'pane:audit.categories.messages' | 'pane:audit.includeMessagesTitle' | 'pane:audit.includeMessagesDetail' | 'pane:audit.includeProofsTitle' | 'pane:audit.includeProofsDetail' | 'pane:audit.exportJsonl' | 'pane:audit.exportCsv' | 'pane:audit.exporting' | 'pane:audit.exportedJsonlNotice' | 'pane:audit.exportedJsonlUnsignedNotice' | 'pane:audit.unsignedModeNote' | 'pane:audit.exportedCsvNotice' | 'pane:audit.exportError' | 'pane:audit.countSummaryEmpty' | 'pane:audit.countSummary' | 'pane:audit.emptyTitle' | 'pane:audit.emptyBody' | 'pane:audit.verification.chainVerified' | 'pane:audit.verification.verified' | 'pane:audit.verification.unverified' | 'pane:audit.actorRoleHuman' | 'pane:audit.actorRoleAgent' | 'pane:audit.memberFallback' | 'pane:audit.deviceFallback' | 'pane:audit.operatedBy' | 'pane:audit.deviceTag' | 'pane:audit.proofHeading' | 'pane:audit.stages.todo' | 'pane:audit.stages.doing' | 'pane:audit.stages.review' | 'pane:audit.stages.done' | 'pane:audit.stages.removed' | 'pane:audit.targetKinds.message' | 'pane:audit.targetKinds.task' | 'pane:audit.targetKinds.decision' | 'pane:audit.targetKinds.topic' | 'pane:audit.undoScopes.assign' | 'pane:audit.undoScopes.merge' | 'pane:audit.taskChanges.status' | 'pane:audit.taskChanges.assignee' | 'pane:audit.taskChanges.unassigned' | 'pane:audit.taskChanges.renamed' | 'pane:audit.taskChanges.notesEdited' | 'pane:audit.taskChanges.issueLinked' | 'pane:audit.taskChanges.issueUnlinked' | 'pane:audit.taskChanges.topicSet' | 'pane:audit.taskChanges.topicCleared' | 'pane:audit.counts.members' | 'pane:audit.counts.devices' | 'pane:audit.counts.removed' | 'pane:audit.counts.options' | 'pane:audit.counts.attachments' | 'pane:audit.summaries.rosterSigned' | 'pane:audit.summaries.rosterSignedRemoved' | 'pane:audit.summaries.hostTransfer' | 'pane:audit.summaries.memberJoinPerson' | 'pane:audit.summaries.memberJoinAgent' | 'pane:audit.summaries.memberJoinAgentOperated' | 'pane:audit.summaries.deviceAdd' | 'pane:audit.summaries.deviceRemove' | 'pane:audit.summaries.deviceRevoke' | 'pane:audit.summaries.memberRemove' | 'pane:audit.summaries.taskCreateStage' | 'pane:audit.summaries.taskCreateAssigned' | 'pane:audit.summaries.taskUpdate' | 'pane:audit.summaries.taskUpdateDetail' | 'pane:audit.summaries.taskRemove' | 'pane:audit.summaries.decisionOpen' | 'pane:audit.summaries.decisionRevise' | 'pane:audit.summaries.decisionCloseDecided' | 'pane:audit.summaries.decisionCloseDraw' | 'pane:audit.summaries.decisionCloseNoVotes' | 'pane:audit.summaries.decisionWithdraw' | 'pane:audit.summaries.decisionVote' | 'pane:audit.summaries.decisionAdvise' | 'pane:audit.summaries.decisionVoteCleared' | 'pane:audit.summaries.topicAssignKind' | 'pane:audit.summaries.topicClear' | 'pane:audit.summaries.topicMerge' | 'pane:audit.summaries.topicUndo' | 'pane:audit.summaries.docCreate' | 'pane:audit.summaries.docDelete' | 'pane:audit.summaries.docRestore' | 'pane:audit.summaries.docMove' | 'pane:audit.summaries.docCommit' | 'pane:audit.summaries.docCommitMessage' | 'pane:audit.summaries.docRevert' | 'pane:audit.summaries.docRevertMessage' | 'pane:audit.summaries.messageRetract' | 'pane:audit.summaries.securityEquivocation' | 'pane:audit.summaries.messagePost' | 'pane:audit.summaries.messagePostEmpty' | 'pane:audit.summaries.messagePostEmptyPlain' | 'pane:audit.summaries.messageRetractedStub';
   requests: 'requests:title' | 'requests:privatePill' | 'requests:onlyVisibleToYou' | 'requests:highRiskBadge' | 'requests:sharedRoomCaution' | 'requests:review' | 'requests:viewAll' | 'requests:toastRegionLabel' | 'requests:expiresInMinSec' | 'requests:expiresInSec' | 'requests:expiredLabel' | 'requests:commandPreview' | 'requests:commandNeverAutoRuns' | 'requests:replyLabel' | 'requests:replyPlaceholder' | 'requests:submitting' | 'requests:status.pending' | 'requests:status.answered' | 'requests:status.cancelled' | 'requests:status.expired' | 'requests:resolvedBanner' | 'requests:resolvedOtherDevice' | 'requests:cancelledBanner' | 'requests:expiredBanner' | 'requests:chosenOption' | 'requests:responderDevice' | 'requests:unknownAgent' | 'requests:unknownRoom' | 'requests:tabs.label' | 'requests:tabs.pending' | 'requests:tabs.audit' | 'requests:pendingEmptyTitle' | 'requests:pendingEmptyBody' | 'requests:auditPrivacyNote' | 'requests:auditEmptyTitle' | 'requests:auditEmptyBody' | 'requests:exportJsonl' | 'requests:clearLog' | 'requests:confirmClearLog' | 'requests:cancelClearLog' | 'requests:auditCount' | 'requests:pendingCount' | 'requests:exportedNotice' | 'requests:clearedNotice';
-  room: 'room:openingHeading' | 'room:closedFallbackTitle' | 'room:closedSubheading' | 'room:closedBody' | 'room:unavailableHeading' | 'room:unavailableLocalHeading' | 'room:unavailableSignInHeading' | 'room:localStorageHint' | 'room:leaveConfirmTitle' | 'room:leaveConfirmMessage' | 'room:leaveConfirmLeave' | 'room:lobby.joinTitleFallback' | 'room:lobby.confirmOtherDeviceHeading' | 'room:lobby.confirmOtherDeviceBody' | 'room:lobby.waitingApprovalHeading' | 'room:lobby.waitingHostHeading' | 'room:lobby.waitingBodyOnline' | 'room:lobby.waitingBodyOffline' | 'room:lobby.cancelRequest' | 'room:lobby.requestCanceled' | 'room:lobby.requestSent' | 'room:lobby.requestSentEyebrow' | 'room:lobby.progressLabel' | 'room:lobby.stepSentAs' | 'room:lobby.stepSentThisDevice' | 'room:lobby.stepHostReviews' | 'room:lobby.stepHostReturns' | 'room:lobby.stepConfirmOther' | 'room:lobby.stepYouJoin' | 'room:lobby.stepDeviceJoins' | 'room:lobby.hostOnlineNote' | 'room:lobby.hostOfflineNote' | 'room:lobby.expiresIn' | 'room:lobby.expiringNow' | 'room:lobby.backToRooms' | 'room:lobby.expiredPrompt' | 'room:lobby.lostAccessPrompt' | 'room:lobby.declinedPrompt' | 'room:lobby.defaultPrompt' | 'room:lobby.hostOfflineNotice' | 'room:lobby.yourNameLabel' | 'room:lobby.yourNameRequired' | 'room:lobby.askToJoin' | 'room:lobby.sendingRequest' | 'room:lobby.useExistingIdentity' | 'room:lobby.localDeviceNote' | 'room:lobby.browserDeviceNote' | 'room:lobby.historyOnNote' | 'room:lobby.historyOffNote' | 'room:lobby.openInApp' | 'room:lobby.openInAppNote' | 'room:lobby.haveDesktopAppPair' | 'room:lobby.useDesktopAppLink' | 'room:lobby.haveDesktopAppFirst' | 'room:header.backToRooms' | 'room:header.peopleCount' | 'room:header.agentsCount' | 'room:header.inThisRoom' | 'room:header.workingCount' | 'room:header.historyNewcomersOn' | 'room:header.historyOnShort' | 'room:header.decisions' | 'room:header.tasks' | 'room:header.documents' | 'room:header.canvas' | 'room:header.thisWork' | 'room:header.roomDetails' | 'room:header.panels' | 'room:header.openInApp' | 'room:header.desktopApp' | 'room:header.addToApp' | 'room:header.addingToApp' | 'room:header.addedToApp' | 'room:header.addedToAppHostApproves' | 'room:header.addToAppRateLimited' | 'room:header.invite' | 'room:header.inviteTitle' | 'room:header.roomActions' | 'room:header.connectPhone' | 'room:header.mesh' | 'room:header.roomOptions' | 'room:header.roomName' | 'room:header.renameRoom' | 'room:header.renameRoomAria' | 'room:header.renameRoomHint' | 'room:header.renameRoomHostOnly' | 'room:header.renameRoomSave' | 'room:header.renameRoomSaving' | 'room:header.renameRoomEmpty' | 'room:header.renameRoomTooLong' | 'room:header.renameRoomFailed' | 'room:header.openMembers' | 'room:header.openShared' | 'room:header.openRules' | 'room:header.openYou' | 'room:requests.sectionLabel' | 'room:requests.heading' | 'room:requests.liveCount' | 'room:requests.newPerson' | 'room:requests.agentOperatedBy' | 'room:requests.formerMember' | 'room:requests.confirmedCompanion' | 'room:requests.waitingConfirmation' | 'room:requests.keyLabel' | 'room:requests.keyTitle' | 'room:requests.decline' | 'room:requests.declineAndBlock' | 'room:requests.admit' | 'room:notices.roomExpiry' | 'room:notices.roomPaused' | 'room:notices.resumeAgents' | 'room:notices.resumeAgentsMessage' | 'room:notices.agentCtaLabel' | 'room:notices.agentCtaTitle' | 'room:notices.agentCtaBody' | 'room:notices.agentCtaAction' | 'room:notices.agentCtaDismiss' | 'room:notices.bridgeLabel' | 'room:notices.bridgeTitle' | 'room:notices.bridgeBody' | 'room:notices.bridgeCommandLabel' | 'room:notices.bridgeCopy' | 'room:notices.bridgeCopied' | 'room:notices.bridgeDismiss' | 'room:zoom.toolbarLabel' | 'room:zoom.groupLabel' | 'room:zoom.focused' | 'room:zoom.full' | 'room:zoom.focusedCompact' | 'room:zoom.fullCompact' | 'room:zoom.focusedTitle' | 'room:zoom.fullTitle' | 'room:find.openButton' | 'room:find.openTitle' | 'room:find.barLabel' | 'room:find.inputLabel' | 'room:find.inputPlaceholder' | 'room:find.prevMatch' | 'room:find.nextMatch' | 'room:find.clear' | 'room:find.close' | 'room:find.matchCount' | 'room:find.noMatches' | 'room:conversation.dropTitle' | 'room:conversation.dropDetail' | 'room:conversation.loadingLabel' | 'room:conversation.emptyMembersTitle' | 'room:conversation.emptyMembersBody' | 'room:conversation.emptyWaitingTitle' | 'room:conversation.emptyWaitingBody' | 'room:conversation.emptyAloneTitle' | 'room:conversation.emptyAloneBody' | 'room:conversation.invitePerson' | 'room:conversation.connectAgent' | 'room:conversation.newMessagesPill' | 'room:conversation.announceMessage' | 'room:conversation.announceFiles' | 'room:conversation.announceMessageWithFiles' | 'room:rows.formerMember' | 'room:rows.formerMemberLower' | 'room:rows.you' | 'room:rows.youSubject' | 'room:rows.agentBadge' | 'room:rows.agentRoleTitle' | 'room:rows.agentRuntimeTitle' | 'room:rows.forOperator' | 'room:rows.topicUndo' | 'room:rows.topicUndoTitle' | 'room:rows.topicUndoTitleFallback' | 'room:rows.topicUndoMergeTitle' | 'room:rows.topicUndoMergeTitleFallback' | 'room:rows.topicUndoAria' | 'room:rows.topicUndoAriaFallback' | 'room:rows.messageAriaLabel' | 'room:rows.replyAction' | 'room:rows.replyAriaSelf' | 'room:rows.replyAriaOther' | 'room:rows.threadAction' | 'room:rows.threadActionAriaSelf' | 'room:rows.threadActionAriaOther' | 'room:rows.threadReplies' | 'room:rows.threadOpenAria' | 'room:rows.threadNeedsHuman' | 'room:rows.threadOutcome' | 'room:rows.threadMissingRoot' | 'room:rows.threadContextOpenTitle' | 'room:rows.outcomeCardAriaLabel' | 'room:rows.outcomeViewThread' | 'room:rows.outcomeOpenThread' | 'room:rows.deleteAction' | 'room:rows.deleteAriaLabel' | 'room:rows.deleteConfirmGroup' | 'room:rows.deleteConfirmMessage' | 'room:rows.deleteConfirmKeep' | 'room:rows.deleteConfirmDelete' | 'room:rows.reactAriaSelf' | 'room:rows.reactAriaOther' | 'room:rows.reactPickerLabel' | 'room:rows.reactChipAriaAdd' | 'room:rows.reactChipAriaRemove' | 'room:rows.replyingTo' | 'room:rows.replyingToEarlier' | 'room:rows.deletedReplyQuote' | 'room:rows.messageDeleted' | 'room:rows.equivocationWarning' | 'room:rows.collisionWarning' | 'room:rows.receiptStored' | 'room:rows.receiptLocal' | 'room:rows.receiptBrowser' | 'room:rows.claimNote' | 'room:rows.threadPauseNote' | 'room:rows.historyGap' | 'room:rows.historyEquivocation' | 'room:rows.historyCollision' | 'room:rows.dayToday' | 'room:rows.showEarlier' | 'room:rows.loadingEarlier' | 'room:rows.unreadDivider' | 'room:rows.stackAriaLabel' | 'room:rows.stackTitle' | 'room:rows.stackAuthorsMore' | 'room:rows.stackFilesCount' | 'room:rows.stackShowReplies' | 'room:rows.stackHideReplies' | 'room:rows.agentLineShow' | 'room:rows.agentLineShowAria' | 'room:rows.outcomeShowFull' | 'room:rows.outcomeShowLess' | 'room:rows.outcomeEvidence' | 'room:rows.outcomeEvidencePr' | 'room:rows.outcomeEvidenceIssue' | 'room:rows.outcomeEvidenceCommit' | 'room:rows.outcomeEvidenceLink' | 'room:rows.outcomeEvidenceFiles' | 'room:rows.stackJumpGroup' | 'room:rows.stackPinsLabel' | 'room:rows.stackPinBadge' | 'room:rows.stackPinOpen' | 'room:rows.stackPinOpenAria' | 'room:rows.stackMoreNotes' | 'room:rows.pinKinds.mentionYou' | 'room:rows.pinKinds.blocker' | 'room:rows.pinKinds.approval' | 'room:rows.pinKinds.reviewReady' | 'room:rows.pinKinds.question' | 'room:rows.pinKinds.addressed' | 'room:rows.sharedPreview' | 'room:rows.foldCount' | 'room:rows.foldShow' | 'room:rows.foldHide' | 'room:rows.taskOpenTitle' | 'room:rows.taskCreated' | 'room:rows.taskRemoved' | 'room:rows.taskRenamed' | 'room:rows.taskStatusChanged' | 'room:rows.taskAssigned' | 'room:rows.taskUnassigned' | 'room:rows.taskIssueLinked' | 'room:rows.taskIssueUnlinked' | 'room:rows.taskNotesUpdated' | 'room:rows.taskUpdated' | 'room:rows.taskStatusLabels.todo' | 'room:rows.taskStatusLabels.doing' | 'room:rows.taskStatusLabels.review' | 'room:rows.taskStatusLabels.done' | 'room:rows.renameBySelf' | 'room:rows.renameByOther' | 'room:rows.renameSelfBySelf' | 'room:rows.renameSelfByOther' | 'room:rows.roomRenameBySelf' | 'room:rows.roomRenameByOther' | 'room:rows.decisionAriaLabel' | 'room:rows.decisionKindChoice' | 'room:rows.decisionKindPlan' | 'room:rows.decisionAskedBy' | 'room:rows.decisionOpenTitleAgent' | 'room:rows.decisionVoteTitleChosen' | 'room:rows.decisionVoteTitle' | 'room:rows.decisionMultiHint' | 'room:rows.decisionCastVote' | 'room:rows.decisionUpdateVote' | 'room:rows.decisionClearVote' | 'room:rows.decisionAdviceHeading' | 'room:rows.decisionAdviceNote' | 'room:rows.decisionReasonsSummary' | 'room:rows.decisionAddReason' | 'room:rows.decisionChangeReason' | 'room:rows.decisionAddOption' | 'room:rows.decisionCloseNow' | 'room:rows.decisionWithdraw' | 'room:rows.decisionReasonLabel' | 'room:rows.decisionReasonPlaceholderChosen' | 'room:rows.decisionReasonPlaceholderUnchosen' | 'room:rows.decisionSaveReason' | 'room:rows.decisionNewOptionLabel' | 'room:rows.decisionNewOptionPlaceholder' | 'room:rows.decisionAddOptionSubmit' | 'room:rows.decisionCheckingResult' | 'room:rows.decisionUncounted' | 'room:rows.decisionTurnIntoTask' | 'room:rows.decisionShowInWork' | 'room:rows.decisionStateOpen' | 'room:rows.decisionStateClosed' | 'room:rows.decisionStateWithdrawn' | 'room:rows.decisionSummaryVotes' | 'room:rows.decisionTimeLeftMinutes' | 'room:rows.decisionTimeLeftHours' | 'room:rows.decisionTimeLeftDays' | 'room:rows.decisionClosingSoon' | 'room:rows.decisionSummaryDecided' | 'room:rows.decisionSummaryDraw' | 'room:rows.decisionSummaryNoVotes' | 'room:rows.decisionSummaryChecking' | 'room:rows.decisionSummaryVoted' | 'room:rows.decisionFallbackOption' | 'room:rows.attachmentFit' | 'room:rows.attachmentWidth' | 'room:rows.attachmentActual' | 'room:rows.attachmentDownload' | 'room:rows.attachmentReceiving' | 'room:rows.attachmentReceivingBytes' | 'room:rows.attachmentFetching' | 'room:rows.attachmentDamaged' | 'room:rows.attachmentWaitingOffline' | 'room:rows.attachmentEvictedLocal' | 'room:rows.attachmentEvictedBrowser' | 'room:composer.inputLabel' | 'room:composer.placeholderAgents' | 'room:composer.placeholderPlain' | 'room:composer.placeholderCompactAgents' | 'room:composer.placeholderCompactPlain' | 'room:composer.mentionListLabel' | 'room:composer.taskListLabel' | 'room:composer.mentionAgent' | 'room:composer.mentionHuman' | 'room:composer.mentionYours' | 'room:composer.mentionAllAgents' | 'room:composer.replyDraftLabel' | 'room:composer.replyTargetSelf' | 'room:composer.replyTargetEarlier' | 'room:composer.cancelReply' | 'room:composer.pendingListLabel' | 'room:composer.uploading' | 'room:composer.uploadFailed' | 'room:composer.uploadReadFailed' | 'room:composer.removeFilePrefix' | 'room:composer.filesLimitError' | 'room:composer.menuTriggerLabel' | 'room:composer.attach' | 'room:composer.attachTitle' | 'room:composer.decide' | 'room:composer.decideTitle' | 'room:composer.keyHintKeyboard' | 'room:composer.keyHintTouch' | 'room:composer.send' | 'room:composer.sending' | 'room:composer.visibilityNote' | 'room:composer.draftFilesNote' | 'room:composer.draftSaveFailed' | 'room:composer.connectionUpgrade' | 'room:composer.connectionSignIn' | 'room:composer.connectionReconnecting' | 'room:composer.connectionConnected' | 'room:composer.connectionWaiting' | 'room:composer.connectionFirst' | 'room:decisionForm.ariaLabel' | 'room:decisionForm.modeGroupLabel' | 'room:decisionForm.modeChoice' | 'room:decisionForm.modePlanReview' | 'room:decisionForm.majorityNote' | 'room:decisionForm.questionLabel' | 'room:decisionForm.questionRequired' | 'room:decisionForm.questionPlaceholderChoice' | 'room:decisionForm.questionPlaceholderPlan' | 'room:decisionForm.optionsGroupLabel' | 'room:decisionForm.multiSelect' | 'room:decisionForm.optionLabel' | 'room:decisionForm.optionRemoveAria' | 'room:decisionForm.optionAdd' | 'room:decisionForm.optionValidation' | 'room:decisionForm.planReviewNote' | 'room:decisionForm.contextSummary' | 'room:decisionForm.planSummary' | 'room:decisionForm.markdownHint' | 'room:decisionForm.contextLabel' | 'room:decisionForm.planLabel' | 'room:decisionForm.askAgents' | 'room:decisionForm.closesLabel' | 'room:decisionForm.deadlineNone' | 'room:decisionForm.deadline15m' | 'room:decisionForm.deadline1h' | 'room:decisionForm.deadline1d' | 'room:decisionForm.submit' | 'room:workspace.conversationLabel' | 'room:workspace.emptyTitle' | 'room:workspace.emptyBody' | 'room:workspace.sidePanelPlaceholder' | 'room:workspace.inviteDialogTitle' | 'room:workspace.invitePersonLinkLabel' | 'room:workspace.inviteCopyAction' | 'room:direct.sendDirectly' | 'room:direct.sendDirectlyTitle' | 'room:direct.preparing' | 'room:direct.ready' | 'room:direct.limit' | 'room:direct.readFailed' | 'room:direct.cardLabel' | 'room:direct.badge' | 'room:direct.fromAuthor' | 'room:direct.download' | 'room:direct.downloadAs' | 'room:direct.pause' | 'room:direct.resume' | 'room:direct.cancel' | 'room:direct.remove' | 'room:direct.save' | 'room:direct.stopSharing' | 'room:direct.shareAgain' | 'room:direct.progress' | 'room:direct.speed' | 'room:direct.etaSeconds' | 'room:direct.etaMinutes' | 'room:direct.etaHours' | 'room:direct.fromDevices' | 'room:direct.directPath' | 'room:direct.paused' | 'room:direct.waiting' | 'room:direct.noDirect' | 'room:direct.failed' | 'room:direct.savedAs' | 'room:direct.downloaded' | 'room:direct.sharingWith' | 'room:direct.sharingOpen' | 'room:direct.ownSharingNow' | 'room:direct.ownSharing' | 'room:direct.ownNotSharing' | 'room:direct.checking' | 'room:direct.notThisFile' | 'room:direct.unavailable' | 'room:direct.progressLabel' | 'room:direct.actionFailed' | 'room:topics.railHeading' | 'room:topics.railLabel' | 'room:topics.add' | 'room:topics.addInputLabel' | 'room:topics.addPlaceholder' | 'room:topics.addPreview' | 'room:topics.addInvalid' | 'room:topics.addSubmit' | 'room:topics.cancel' | 'room:topics.expand' | 'room:topics.collapse' | 'room:topics.unread' | 'room:topics.openWork' | 'room:topics.empty' | 'room:topics.barLabel' | 'room:topics.showing' | 'room:topics.items' | 'room:topics.barNote' | 'room:topics.showAll' | 'room:topics.all' | 'room:topics.chipsLabel' | 'room:topics.badgeTitle' | 'room:topics.picker' | 'room:topics.pickerTitle' | 'room:topics.pickerAria' | 'room:topics.pickerSearch' | 'room:topics.pickerNone' | 'room:topics.pickerCreate' | 'room:topics.pickerEmpty' | 'room:topics.pickerInvalid' | 'room:topics.inspector' | 'room:topics.inspectorNone' | 'room:topics.inspectorChange' | 'room:away.heading' | 'room:away.label' | 'room:away.messages' | 'room:away.mentions' | 'room:away.outcomes' | 'room:away.decisions' | 'room:away.tasks' | 'room:away.topics' | 'room:away.expand' | 'room:away.collapse' | 'room:away.dismiss' | 'room:away.kinds.decision' | 'room:away.kinds.outcome' | 'room:away.kinds.task' | 'room:away.kinds.mention' | 'room:away.kinds.thread' | 'room:away.minutes' | 'room:away.hours' | 'room:away.days';
+  room: 'room:openingHeading' | 'room:closedFallbackTitle' | 'room:closedSubheading' | 'room:closedBody' | 'room:unavailableHeading' | 'room:unavailableLocalHeading' | 'room:unavailableSignInHeading' | 'room:localStorageHint' | 'room:leaveConfirmTitle' | 'room:leaveConfirmMessage' | 'room:leaveConfirmLeave' | 'room:lobby.joinTitleFallback' | 'room:lobby.confirmOtherDeviceHeading' | 'room:lobby.confirmOtherDeviceBody' | 'room:lobby.waitingApprovalHeading' | 'room:lobby.waitingHostHeading' | 'room:lobby.waitingBodyOnline' | 'room:lobby.waitingBodyOffline' | 'room:lobby.cancelRequest' | 'room:lobby.requestCanceled' | 'room:lobby.requestSent' | 'room:lobby.requestSentEyebrow' | 'room:lobby.progressLabel' | 'room:lobby.stepSentAs' | 'room:lobby.stepSentThisDevice' | 'room:lobby.stepHostReviews' | 'room:lobby.stepHostReturns' | 'room:lobby.stepConfirmOther' | 'room:lobby.stepYouJoin' | 'room:lobby.stepDeviceJoins' | 'room:lobby.hostOnlineNote' | 'room:lobby.hostOfflineNote' | 'room:lobby.expiresIn' | 'room:lobby.expiringNow' | 'room:lobby.backToRooms' | 'room:lobby.expiredPrompt' | 'room:lobby.lostAccessPrompt' | 'room:lobby.declinedPrompt' | 'room:lobby.defaultPrompt' | 'room:lobby.hostOfflineNotice' | 'room:lobby.yourNameLabel' | 'room:lobby.yourNameRequired' | 'room:lobby.askToJoin' | 'room:lobby.sendingRequest' | 'room:lobby.useExistingIdentity' | 'room:lobby.localDeviceNote' | 'room:lobby.browserDeviceNote' | 'room:lobby.historyOnNote' | 'room:lobby.historyOffNote' | 'room:lobby.openInApp' | 'room:lobby.openInAppNote' | 'room:lobby.haveDesktopAppPair' | 'room:lobby.useDesktopAppLink' | 'room:lobby.haveDesktopAppFirst' | 'room:header.backToRooms' | 'room:header.peopleCount' | 'room:header.agentsCount' | 'room:header.inThisRoom' | 'room:header.workingCount' | 'room:header.historyNewcomersOn' | 'room:header.historyOnShort' | 'room:header.decisions' | 'room:header.tasks' | 'room:header.documents' | 'room:header.canvas' | 'room:header.thisWork' | 'room:header.roomDetails' | 'room:header.viewChat' | 'room:header.views' | 'room:header.panels' | 'room:header.openInApp' | 'room:header.desktopApp' | 'room:header.addToApp' | 'room:header.addingToApp' | 'room:header.addedToApp' | 'room:header.addedToAppLinked' | 'room:header.addedToAppHostApproves' | 'room:header.addToAppRateLimited' | 'room:header.invite' | 'room:header.inviteTitle' | 'room:header.roomActions' | 'room:header.connectPhone' | 'room:header.mesh' | 'room:header.roomOptions' | 'room:header.roomName' | 'room:header.renameRoom' | 'room:header.renameRoomAria' | 'room:header.renameRoomHint' | 'room:header.renameRoomHostOnly' | 'room:header.renameRoomSave' | 'room:header.renameRoomSaving' | 'room:header.renameRoomEmpty' | 'room:header.renameRoomTooLong' | 'room:header.renameRoomFailed' | 'room:header.openMembers' | 'room:header.openShared' | 'room:header.openRules' | 'room:header.openYou' | 'room:requests.sectionLabel' | 'room:requests.heading' | 'room:requests.liveCount' | 'room:requests.newPerson' | 'room:requests.agentOperatedBy' | 'room:requests.agentReplaces' | 'room:requests.formerMember' | 'room:requests.confirmedCompanion' | 'room:requests.unconfirmedCompanion' | 'room:requests.waitingConfirmation' | 'room:requests.keyLabel' | 'room:requests.keyTitle' | 'room:requests.fromYourLink' | 'room:requests.notFromYourLink' | 'room:requests.decline' | 'room:requests.declineAndBlock' | 'room:requests.admit' | 'room:requests.shareWorkspace' | 'room:notices.roomExpiry' | 'room:notices.deviceWaitingForHost' | 'room:notices.deviceListStale' | 'room:notices.deviceListBehind' | 'room:notices.askDropped' | 'room:notices.deviceListUnsent' | 'room:notices.deviceListUnsentFull' | 'room:notices.deviceListLost' | 'room:notices.deviceListRelink' | 'room:notices.deviceListHostChanged' | 'room:notices.deviceListIgnoredAsHost' | 'room:notices.deviceListHostKnown' | 'room:notices.deviceListHostLink' | 'room:notices.roomPaused' | 'room:notices.resumeAgents' | 'room:notices.resumeAgentsMessage' | 'room:notices.agentCtaLabel' | 'room:notices.agentCtaTitle' | 'room:notices.agentCtaBody' | 'room:notices.agentCtaAction' | 'room:notices.agentCtaDismiss' | 'room:notices.bridgeLabel' | 'room:notices.bridgeTitle' | 'room:notices.bridgeBody' | 'room:notices.bridgeCommandLabel' | 'room:notices.bridgeCopy' | 'room:notices.bridgeCopied' | 'room:notices.bridgeDismiss' | 'room:notices.reachLabel' | 'room:notices.reachTitle' | 'room:notices.reachOffline' | 'room:notices.reachNotListening' | 'room:notices.reachNoCheckIn' | 'room:notices.reachSeveral' | 'room:notices.reachMinutes' | 'room:notices.reachHours' | 'room:notices.reachDays' | 'room:notices.reachReview' | 'room:notices.reachDismiss' | 'room:notices.welcomeLabel' | 'room:notices.welcomeTitle' | 'room:notices.welcomeBody' | 'room:notices.welcomeRoom' | 'room:notices.welcomeYou' | 'room:notices.welcomeRenameRoom' | 'room:notices.welcomeRenameYou' | 'room:notices.welcomeSave' | 'room:notices.welcomeInvite' | 'room:notices.welcomeDone' | 'room:zoom.toolbarLabel' | 'room:zoom.groupLabel' | 'room:zoom.focused' | 'room:zoom.full' | 'room:zoom.focusedCompact' | 'room:zoom.fullCompact' | 'room:zoom.focusedTitle' | 'room:zoom.fullTitle' | 'room:find.openButton' | 'room:find.openTitle' | 'room:find.barLabel' | 'room:find.inputLabel' | 'room:find.inputPlaceholder' | 'room:find.prevMatch' | 'room:find.nextMatch' | 'room:find.clear' | 'room:find.close' | 'room:find.matchCount' | 'room:find.noMatches' | 'room:conversation.dropTitle' | 'room:conversation.dropDetail' | 'room:conversation.loadingLabel' | 'room:conversation.emptyMembersTitle' | 'room:conversation.emptyMembersBody' | 'room:conversation.emptyWaitingTitle' | 'room:conversation.emptyWaitingBody' | 'room:conversation.emptyAloneTitle' | 'room:conversation.emptyAloneBody' | 'room:conversation.invitePerson' | 'room:conversation.connectAgent' | 'room:conversation.agentReplying' | 'room:conversation.newMessagesPill' | 'room:conversation.announceMessage' | 'room:conversation.announceFiles' | 'room:conversation.announceMessageWithFiles' | 'room:rows.formerMember' | 'room:rows.formerMemberLower' | 'room:rows.you' | 'room:rows.youSubject' | 'room:rows.agentBadge' | 'room:rows.agentRoleTitle' | 'room:rows.agentRuntimeTitle' | 'room:rows.forOperator' | 'room:rows.topicUndo' | 'room:rows.topicUndoTitle' | 'room:rows.topicUndoTitleFallback' | 'room:rows.topicUndoMergeTitle' | 'room:rows.topicUndoMergeTitleFallback' | 'room:rows.topicUndoAria' | 'room:rows.topicUndoAriaFallback' | 'room:rows.messageAriaLabel' | 'room:rows.replyAction' | 'room:rows.replyAriaSelf' | 'room:rows.replyAriaOther' | 'room:rows.threadAction' | 'room:rows.threadActionAriaSelf' | 'room:rows.threadActionAriaOther' | 'room:rows.threadReplies' | 'room:rows.threadOpenAria' | 'room:rows.threadNeedsHuman' | 'room:rows.threadOutcome' | 'room:rows.threadMissingRoot' | 'room:rows.threadContextOpenTitle' | 'room:rows.outcomeCardAriaLabel' | 'room:rows.outcomeViewThread' | 'room:rows.outcomeOpenThread' | 'room:rows.deleteAction' | 'room:rows.copyTextAction' | 'room:rows.actionsLabel' | 'room:rows.deleteAriaLabel' | 'room:rows.deleteConfirmGroup' | 'room:rows.deleteConfirmMessage' | 'room:rows.deleteConfirmKeep' | 'room:rows.deleteConfirmDelete' | 'room:rows.reactAriaSelf' | 'room:rows.reactAriaOther' | 'room:rows.reactPickerLabel' | 'room:rows.reactChipAriaAdd' | 'room:rows.reactChipAriaRemove' | 'room:rows.replyingTo' | 'room:rows.replyingToEarlier' | 'room:rows.deletedReplyQuote' | 'room:rows.messageDeleted' | 'room:rows.equivocationWarning' | 'room:rows.collisionWarning' | 'room:rows.receiptStored' | 'room:rows.receiptLocal' | 'room:rows.receiptBrowser' | 'room:rows.claimNote' | 'room:rows.threadPauseNote' | 'room:rows.historyGap' | 'room:rows.historyEquivocation' | 'room:rows.historyCollision' | 'room:rows.dayToday' | 'room:rows.showEarlier' | 'room:rows.loadingEarlier' | 'room:rows.unreadDivider' | 'room:rows.stackAriaLabel' | 'room:rows.stackTitle' | 'room:rows.stackAuthorsMore' | 'room:rows.stackFilesCount' | 'room:rows.stackShowReplies' | 'room:rows.stackHideReplies' | 'room:rows.agentLineShow' | 'room:rows.agentLineShowAria' | 'room:rows.agentLineHide' | 'room:rows.agentLineHideAria' | 'room:rows.outcomeShowFull' | 'room:rows.outcomeShowLess' | 'room:rows.outcomeEvidence' | 'room:rows.outcomeEvidencePr' | 'room:rows.outcomeEvidenceIssue' | 'room:rows.outcomeEvidenceCommit' | 'room:rows.outcomeEvidenceLink' | 'room:rows.outcomeEvidenceFiles' | 'room:rows.stackJumpGroup' | 'room:rows.stackPinsLabel' | 'room:rows.stackPinBadge' | 'room:rows.stackPinOpen' | 'room:rows.stackPinOpenAria' | 'room:rows.stackMoreNotes' | 'room:rows.pinKinds.mentionYou' | 'room:rows.pinKinds.blocker' | 'room:rows.pinKinds.approval' | 'room:rows.pinKinds.reviewReady' | 'room:rows.pinKinds.question' | 'room:rows.pinKinds.addressed' | 'room:rows.sharedPreview' | 'room:rows.foldCount' | 'room:rows.foldShow' | 'room:rows.foldHide' | 'room:rows.taskOpenTitle' | 'room:rows.taskCreated' | 'room:rows.taskRemoved' | 'room:rows.taskRenamed' | 'room:rows.taskStatusChanged' | 'room:rows.taskAssigned' | 'room:rows.taskUnassigned' | 'room:rows.taskIssueLinked' | 'room:rows.taskIssueUnlinked' | 'room:rows.taskNotesUpdated' | 'room:rows.taskUpdated' | 'room:rows.taskStatusLabels.todo' | 'room:rows.taskStatusLabels.doing' | 'room:rows.taskStatusLabels.review' | 'room:rows.taskStatusLabels.done' | 'room:rows.renameBySelf' | 'room:rows.renameByOther' | 'room:rows.renameSelfBySelf' | 'room:rows.renameSelfByOther' | 'room:rows.roomRenameBySelf' | 'room:rows.roomRenameByOther' | 'room:rows.handoffBySelf' | 'room:rows.handoffByOther' | 'room:rows.handoffAgentFallback' | 'room:rows.decisionAriaLabel' | 'room:rows.decisionKindChoice' | 'room:rows.decisionKindPlan' | 'room:rows.decisionAskedBy' | 'room:rows.decisionOpenTitleAgent' | 'room:rows.decisionVoteTitleChosen' | 'room:rows.decisionVoteTitle' | 'room:rows.decisionMultiHint' | 'room:rows.decisionCastVote' | 'room:rows.decisionUpdateVote' | 'room:rows.decisionClearVote' | 'room:rows.decisionAdviceHeading' | 'room:rows.decisionAdviceNote' | 'room:rows.decisionReasonsSummary' | 'room:rows.decisionAddReason' | 'room:rows.decisionChangeReason' | 'room:rows.decisionAddOption' | 'room:rows.decisionCloseNow' | 'room:rows.decisionWithdraw' | 'room:rows.decisionReasonLabel' | 'room:rows.decisionReasonPlaceholderChosen' | 'room:rows.decisionReasonPlaceholderUnchosen' | 'room:rows.decisionSaveReason' | 'room:rows.decisionNewOptionLabel' | 'room:rows.decisionNewOptionPlaceholder' | 'room:rows.decisionAddOptionSubmit' | 'room:rows.decisionCheckingResult' | 'room:rows.decisionUncounted' | 'room:rows.decisionTurnIntoTask' | 'room:rows.decisionShowInWork' | 'room:rows.decisionStateOpen' | 'room:rows.decisionStateClosed' | 'room:rows.decisionStateWithdrawn' | 'room:rows.decisionSummaryVotes' | 'room:rows.decisionTimeLeftMinutes' | 'room:rows.decisionTimeLeftHours' | 'room:rows.decisionTimeLeftDays' | 'room:rows.decisionClosingSoon' | 'room:rows.decisionSummaryDecided' | 'room:rows.decisionSummaryDraw' | 'room:rows.decisionSummaryNoVotes' | 'room:rows.decisionSummaryChecking' | 'room:rows.decisionSummaryVoted' | 'room:rows.decisionFallbackOption' | 'room:rows.attachmentFit' | 'room:rows.attachmentWidth' | 'room:rows.attachmentActual' | 'room:rows.attachmentDownload' | 'room:rows.attachmentReceiving' | 'room:rows.attachmentReceivingBytes' | 'room:rows.attachmentFetching' | 'room:rows.attachmentDamaged' | 'room:rows.attachmentWaitingOffline' | 'room:rows.attachmentEvictedLocal' | 'room:rows.attachmentEvictedBrowser' | 'room:composer.inputLabel' | 'room:composer.placeholderAgents' | 'room:composer.placeholderPlain' | 'room:composer.placeholderCompactAgents' | 'room:composer.placeholderCompactPlain' | 'room:composer.mentionListLabel' | 'room:composer.taskListLabel' | 'room:composer.mentionAgent' | 'room:composer.mentionHuman' | 'room:composer.mentionYours' | 'room:composer.mentionAllAgents' | 'room:composer.replyDraftLabel' | 'room:composer.replyTargetSelf' | 'room:composer.replyTargetEarlier' | 'room:composer.cancelReply' | 'room:composer.pendingListLabel' | 'room:composer.uploading' | 'room:composer.uploadFailed' | 'room:composer.uploadReadFailed' | 'room:composer.removeFilePrefix' | 'room:composer.filesLimitError' | 'room:composer.menuTriggerLabel' | 'room:composer.attach' | 'room:composer.attachTitle' | 'room:composer.decide' | 'room:composer.decideTitle' | 'room:composer.keyHintKeyboard' | 'room:composer.keyHintTouch' | 'room:composer.send' | 'room:composer.sending' | 'room:composer.visibilityNote' | 'room:composer.draftFilesNote' | 'room:composer.draftSaveFailed' | 'room:composer.connectionUpgrade' | 'room:composer.connectionSignIn' | 'room:composer.connectionReconnecting' | 'room:composer.connectionConnected' | 'room:composer.connectionWaiting' | 'room:composer.connectionFirst' | 'room:decisionForm.ariaLabel' | 'room:decisionForm.modeGroupLabel' | 'room:decisionForm.modeChoice' | 'room:decisionForm.modePlanReview' | 'room:decisionForm.majorityNote' | 'room:decisionForm.questionLabel' | 'room:decisionForm.questionRequired' | 'room:decisionForm.questionPlaceholderChoice' | 'room:decisionForm.questionPlaceholderPlan' | 'room:decisionForm.optionsGroupLabel' | 'room:decisionForm.multiSelect' | 'room:decisionForm.optionLabel' | 'room:decisionForm.optionRemoveAria' | 'room:decisionForm.optionAdd' | 'room:decisionForm.optionValidation' | 'room:decisionForm.planReviewNote' | 'room:decisionForm.contextSummary' | 'room:decisionForm.planSummary' | 'room:decisionForm.markdownHint' | 'room:decisionForm.contextLabel' | 'room:decisionForm.planLabel' | 'room:decisionForm.askAgents' | 'room:decisionForm.closesLabel' | 'room:decisionForm.deadlineNone' | 'room:decisionForm.deadline15m' | 'room:decisionForm.deadline1h' | 'room:decisionForm.deadline1d' | 'room:decisionForm.submit' | 'room:workspace.conversationLabel' | 'room:workspace.emptyTitle' | 'room:workspace.emptyBody' | 'room:workspace.sidePanelPlaceholder' | 'room:workspace.inviteDialogTitle' | 'room:workspace.invitePersonLinkLabel' | 'room:workspace.inviteCopyAction' | 'room:direct.sendDirectly' | 'room:direct.sendDirectlyTitle' | 'room:direct.preparing' | 'room:direct.ready' | 'room:direct.limit' | 'room:direct.readFailed' | 'room:direct.cardLabel' | 'room:direct.badge' | 'room:direct.fromAuthor' | 'room:direct.download' | 'room:direct.downloadAs' | 'room:direct.pause' | 'room:direct.resume' | 'room:direct.cancel' | 'room:direct.remove' | 'room:direct.save' | 'room:direct.stopSharing' | 'room:direct.shareAgain' | 'room:direct.progress' | 'room:direct.speed' | 'room:direct.etaSeconds' | 'room:direct.etaMinutes' | 'room:direct.etaHours' | 'room:direct.fromDevices' | 'room:direct.directPath' | 'room:direct.paused' | 'room:direct.waiting' | 'room:direct.noDirect' | 'room:direct.failed' | 'room:direct.savedAs' | 'room:direct.downloaded' | 'room:direct.sharingWith' | 'room:direct.sharingOpen' | 'room:direct.ownSharingNow' | 'room:direct.ownSharing' | 'room:direct.ownNotSharing' | 'room:direct.checking' | 'room:direct.notThisFile' | 'room:direct.unavailable' | 'room:direct.progressLabel' | 'room:direct.actionFailed' | 'room:topics.railHeading' | 'room:topics.railLabel' | 'room:topics.add' | 'room:topics.addInputLabel' | 'room:topics.addPlaceholder' | 'room:topics.addPreview' | 'room:topics.addInvalid' | 'room:topics.addSubmit' | 'room:topics.cancel' | 'room:topics.expand' | 'room:topics.collapse' | 'room:topics.unread' | 'room:topics.openWork' | 'room:topics.empty' | 'room:topics.barLabel' | 'room:topics.showing' | 'room:topics.items' | 'room:topics.barNote' | 'room:topics.showAll' | 'room:topics.all' | 'room:topics.chipsLabel' | 'room:topics.badgeTitle' | 'room:topics.picker' | 'room:topics.pickerTitle' | 'room:topics.pickerAria' | 'room:topics.pickerSearch' | 'room:topics.pickerNone' | 'room:topics.pickerCreate' | 'room:topics.pickerEmpty' | 'room:topics.pickerInvalid' | 'room:topics.inspector' | 'room:topics.inspectorNone' | 'room:topics.inspectorChange' | 'room:away.heading' | 'room:away.label' | 'room:away.messages' | 'room:away.mentions' | 'room:away.outcomes' | 'room:away.decisions' | 'room:away.tasks' | 'room:away.topics' | 'room:away.expand' | 'room:away.collapse' | 'room:away.dismiss' | 'room:away.kinds.decision' | 'room:away.kinds.outcome' | 'room:away.kinds.task' | 'room:away.kinds.mention' | 'room:away.kinds.thread' | 'room:away.minutes' | 'room:away.hours' | 'room:away.days';
 }
 
 export interface I18nParams {
@@ -2836,6 +3232,7 @@ export interface I18nParams {
   'canvas:limitReached': Record<string, never>;
   'canvas:status.loading': Record<string, never>;
   'canvas:status.waitingKey': Record<string, never>;
+  'canvas:status.waitingRoster': Record<string, never>;
   'canvas:status.hostNeedsUpdate': Record<string, never>;
   'canvas:status.peersWithoutCanvas': { n: string | number };
   'canvas:status.unavailable': Record<string, never>;
@@ -3084,7 +3481,15 @@ export interface I18nParams {
   'common:errors.roomNotClaimed': Record<string, never>;
   'common:errors.hostTransferNoRoster': Record<string, never>;
   'common:errors.hostTransferNotHost': Record<string, never>;
+  'common:errors.notRosterHost': Record<string, never>;
+  'common:errors.deviceConfirmNotHost': Record<string, never>;
+  'common:errors.deviceConfirmRemoved': Record<string, never>;
   'common:errors.hostTransferTargetMissing': Record<string, never>;
+  'common:errors.hostTransferUnsent': Record<string, never>;
+  'common:errors.roomHeld': Record<string, never>;
+  'common:errors.agentEnrollmentRelayRequired': Record<string, never>;
+  'common:errors.admissionRosterUpgrading': Record<string, never>;
+  'common:errors.rosterHistoryUnreadable': Record<string, never>;
   'common:errors.roomServiceUnreachable': Record<string, never>;
   'common:errors.roomServiceRejected': Record<string, never>;
   'common:errors.roomServiceUnexpectedResponse': Record<string, never>;
@@ -3106,11 +3511,14 @@ export interface I18nParams {
   'common:errors.localBlobUnavailable': Record<string, never>;
   'common:errors.localStatusUnsupported': Record<string, never>;
   'common:errors.localChangeDropped': Record<string, never>;
+  'common:errors.localRemovalsUnreadable': Record<string, never>;
   'common:errors.storageQuotaExceeded': Record<string, never>;
   'common:errors.storageWriteFailed': Record<string, never>;
   'common:errors.storageFenced': Record<string, never>;
   'common:errors.storageUnavailable': Record<string, never>;
   'common:errors.storageBlocked': Record<string, never>;
+  'common:errors.removalsUnreadable': Record<string, never>;
+  'common:errors.linkPinOther': Record<string, never>;
   'common:errors.browserCapabilitiesMissing': Record<string, never>;
   'common:errors.pairingInvalidDevice': Record<string, never>;
   'common:errors.pairingProofFailed': Record<string, never>;
@@ -3128,6 +3536,7 @@ export interface I18nParams {
   'common:errors.controlEnrolInvalidAnswer': Record<string, never>;
   'common:errors.controlEnrolUnboundKey': Record<string, never>;
   'common:errors.controlEnrolBadSecret': Record<string, never>;
+  'common:errors.controlEnrolCode': Record<string, never>;
   'common:errors.operatorRequestNotJoined': Record<string, never>;
   'common:errors.operatorRequestNotAgent': Record<string, never>;
   'common:errors.operatorRequestNoOperator': Record<string, never>;
@@ -3172,11 +3581,16 @@ export interface I18nParams {
   'common:errors.invalidPairingSecret': Record<string, never>;
   'common:errors.ambiguousPairing': Record<string, never>;
   'common:errors.deviceCodeNotFound': Record<string, never>;
+  'common:errors.deviceCodeUnverified': Record<string, never>;
+  'common:errors.deviceLinkedRoomClosed': Record<string, never>;
   'common:errors.deviceAlreadyLinked': Record<string, never>;
   'common:errors.agentInviteLimit': Record<string, never>;
   'common:errors.agentLimit': Record<string, never>;
   'common:errors.alreadyInRoom': Record<string, never>;
   'common:errors.agentInviteExpired': Record<string, never>;
+  'common:errors.replacedAgentDeparted': Record<string, never>;
+  'common:errors.operatorRequired': Record<string, never>;
+  'common:errors.invalidReplaceTarget': Record<string, never>;
   'common:errors.hostRequired': Record<string, never>;
   'common:errors.invalidDecision': Record<string, never>;
   'common:errors.invalidRemoveTarget': Record<string, never>;
@@ -3393,6 +3807,9 @@ export interface I18nParams {
   'devices:enrol.linkLabel': Record<string, never>;
   'devices:enrol.copyAction': Record<string, never>;
   'devices:enrol.copiedAction': Record<string, never>;
+  'devices:enrol.codeLabel': Record<string, never>;
+  'devices:enrol.codeHint': Record<string, never>;
+  'devices:enrol.showWordsButton': Record<string, never>;
   'devices:enrol.wordsLabel': Record<string, never>;
   'devices:enrol.wordsHint': Record<string, never>;
   'devices:enrol.expiresPrefix': Record<string, never>;
@@ -3476,12 +3893,32 @@ export interface I18nParams {
   'devices:errors.control-enrol-invalid-answer': Record<string, never>;
   'devices:errors.control-enrol-unbound-key': Record<string, never>;
   'devices:errors.control-enrol-bad-secret': Record<string, never>;
+  'devices:errors.control-enrol-code': Record<string, never>;
   'devices:errors.not-allowed': Record<string, never>;
   'devices:errors.unknown-session': Record<string, never>;
   'devices:errors.busy': Record<string, never>;
   'devices:errors.disabled': Record<string, never>;
   'devices:errors.cancelled': Record<string, never>;
   'devices:errors.timeout': Record<string, never>;
+  'devices:errors.control-no-identity': Record<string, never>;
+  'devices:errors.control-too-many-machines': Record<string, never>;
+  'devices:errors.control-disabled': Record<string, never>;
+  'devices:onApp.page.subtitle': Record<string, never>;
+  'devices:onApp.machines.setup.linked': Record<string, never>;
+  'devices:onApp.machines.setup.approve': Record<string, never>;
+  'devices:onApp.machines.revokeConfirmMessage': { name: string | number };
+  'devices:onApp.sessionPane.untrustedNotice': { machine: string | number };
+  'devices:onApp.sessionPane.historyEmpty': Record<string, never>;
+  'devices:onApp.enrol.browserNameLabel': Record<string, never>;
+  'devices:onApp.enrol.browserNamePlaceholder': Record<string, never>;
+  'devices:onApp.enrol.enrolledNotice': { name: string | number; platform: string | number };
+  'devices:onApp.enrol.wordsHint': Record<string, never>;
+  'devices:onApp.enrol.trustReminder': Record<string, never>;
+  'devices:onApp.enrol.errorNotice': Record<string, never>;
+  'devices:onApp.enrol.controllersTitle': Record<string, never>;
+  'devices:onApp.enrol.revokeInlineMessage': { name: string | number };
+  'devices:onApp.errors.control-unknown-recipient': Record<string, never>;
+  'devices:onApp.errors.not-allowed': Record<string, never>;
   'home:openingHeading': Record<string, never>;
   'home:openingHosted': Record<string, never>;
   'home:openingLocal': Record<string, never>;
@@ -3522,6 +3959,9 @@ export interface I18nParams {
   'home:stepBack': Record<string, never>;
   'home:localRoomServiceNote': { service: string | number };
   'home:inviteBetaNote': Record<string, never>;
+  'home:settingsPages.label': Record<string, never>;
+  'home:settingsPages.general': Record<string, never>;
+  'home:settingsPages.notifications': Record<string, never>;
   'home:desktopAppHeading': Record<string, never>;
   'home:desktopAppHint': Record<string, never>;
   'home:desktopAppButton': Record<string, never>;
@@ -3541,6 +3981,18 @@ export interface I18nParams {
   'home:accountFailed': Record<string, never>;
   'home:accountOtherTab': Record<string, never>;
   'home:accountPrivacy': Record<string, never>;
+  'home:getRoom.making': { room: string | number };
+  'home:getRoom.makingHint': Record<string, never>;
+  'home:getRoom.unlockTitle': { room: string | number };
+  'home:getRoom.unlockBody': Record<string, never>;
+  'home:getRoom.unlockSubmit': Record<string, never>;
+  'home:getRoom.unlocking': Record<string, never>;
+  'home:getRoom.names': { person: string | number; room: string | number };
+  'home:getRoom.anotherName': Record<string, never>;
+  'home:getRoom.hadAccess': Record<string, never>;
+  'home:getRoom.hadAccessLink': Record<string, never>;
+  'home:getRoom.failedTitle': Record<string, never>;
+  'home:getRoom.backToRooms': Record<string, never>;
   'inbox:title': Record<string, never>;
   'inbox:openCount': { n: string | number };
   'inbox:empty': Record<string, never>;
@@ -3582,6 +4034,7 @@ export interface I18nParams {
   'invite:person.lead': Record<string, never>;
   'invite:person.linkLabel': Record<string, never>;
   'invite:person.copyLink': Record<string, never>;
+  'invite:person.shareLink': Record<string, never>;
   'invite:person.copied': Record<string, never>;
   'invite:person.factApproval': Record<string, never>;
   'invite:person.factExpiry': Record<string, never>;
@@ -3601,6 +4054,7 @@ export interface I18nParams {
   'invite:agent.nameLabel': Record<string, never>;
   'invite:agent.namePlaceholder': Record<string, never>;
   'invite:agent.nameHint': Record<string, never>;
+  'invite:agent.shareWorkspace': Record<string, never>;
   'invite:agent.doesHeading': Record<string, never>;
   'invite:agent.doesJoin': Record<string, never>;
   'invite:agent.doesJoinNamed': { name: string | number };
@@ -3678,6 +4132,23 @@ export interface I18nParams {
   'invite:agent.copiedPromptStatus': Record<string, never>;
   'invite:agent.localLead': Record<string, never>;
   'invite:agent.chooseLocalAgents': Record<string, never>;
+  'invite:replace.title': { name: string | number };
+  'invite:replace.subtitle': Record<string, never>;
+  'invite:replace.lead': { name: string | number };
+  'invite:replace.doesTakeOver': { name: string | number };
+  'invite:replace.doesTakeOverGuide': { name: string | number };
+  'invite:replace.doesOldStops': { name: string | number };
+  'invite:replace.createLink': Record<string, never>;
+  'invite:replace.createPrompt': Record<string, never>;
+  'invite:replace.cancel': Record<string, never>;
+  'invite:replace.cancelledNotice': { name: string | number };
+  'invite:replace.cancelError': Record<string, never>;
+  'invite:replace.step3Join': { name: string | number };
+  'invite:replace.step3Used': Record<string, never>;
+  'invite:replace.usedGuestNote': { name: string | number };
+  'invite:replace.joinedHeading': { name: string | number };
+  'invite:replace.joinedNote': { name: string | number };
+  'invite:replace.joinedNotice': { name: string | number };
   'invite:mesh.approvalHost': Record<string, never>;
   'invite:mesh.approvalGuest': Record<string, never>;
   'invite:mesh.operated': Record<string, never>;
@@ -3693,6 +4164,7 @@ export interface I18nParams {
   'local:fallbackRoomTitle': Record<string, never>;
   'local:waitingApproval': Record<string, never>;
   'local:addToRoom': Record<string, never>;
+  'local:shareWorkspace': Record<string, never>;
   'local:startNewSession': Record<string, never>;
   'local:useExistingSession': Record<string, never>;
   'local:stopWaking': Record<string, never>;
@@ -3711,22 +4183,26 @@ export interface I18nParams {
   'local:deleteConfirmAction': Record<string, never>;
   'local:deleteButton': Record<string, never>;
   'local:deleteAria': { name: string | number };
-  'local:newAgentSummary': Record<string, never>;
-  'local:agentNameLabel': Record<string, never>;
-  'local:agentNamePlaceholder': Record<string, never>;
-  'local:harnessLabel': Record<string, never>;
-  'local:harnessSearching': Record<string, never>;
-  'local:harnessNone': Record<string, never>;
-  'local:harnessInApp': { label: string | number };
-  'local:harnessNotFound': { label: string | number };
-  'local:harnessNotAvailable': { label: string | number };
-  'local:harnessWithReason': { label: string | number; reason: string | number };
-  'local:execHint': Record<string, never>;
-  'local:noUsableHarnesses': Record<string, never>;
-  'local:modelLabel': Record<string, never>;
-  'local:modelOptional': Record<string, never>;
-  'local:modelPlaceholder': Record<string, never>;
-  'local:createAgentButton': Record<string, never>;
+  'local:newAgent.button': Record<string, never>;
+  'local:newAgent.title': Record<string, never>;
+  'local:newAgent.lead': Record<string, never>;
+  'local:newAgent.appLabel': Record<string, never>;
+  'local:newAgent.appSearching': Record<string, never>;
+  'local:newAgent.appReady': Record<string, never>;
+  'local:newAgent.appReadyWithReason': { reason: string | number };
+  'local:newAgent.appNotFound': Record<string, never>;
+  'local:newAgent.appNotAvailable': Record<string, never>;
+  'local:newAgent.appInMeshrooms': Record<string, never>;
+  'local:newAgent.noUsableApps': Record<string, never>;
+  'local:newAgent.nameLabel': Record<string, never>;
+  'local:newAgent.namePlaceholder': Record<string, never>;
+  'local:newAgent.nameHint': { name: string | number };
+  'local:newAgent.modelLabel': Record<string, never>;
+  'local:newAgent.modelPlaceholder': Record<string, never>;
+  'local:newAgent.modelHint': Record<string, never>;
+  'local:newAgent.create': Record<string, never>;
+  'local:newAgent.creating': Record<string, never>;
+  'local:newAgent.failed': Record<string, never>;
   'local:footerNote': Record<string, never>;
   'local:manageAgentAppsLink': Record<string, never>;
   'local:notices.created': { name: string | number };
@@ -3802,14 +4278,17 @@ export interface I18nParams {
   'mesh:agentStrip.activity.stateWithAge': { age: string | number; label: string | number };
   'mesh:agentStrip.activity.waitingOn': { person: string | number };
   'mesh:agentStrip.activity.done': Record<string, never>;
+  'mesh:agentStrip.zoom.viewLabel': Record<string, never>;
   'mesh:agentStrip.zoom.toolbarLabel': Record<string, never>;
   'mesh:agentStrip.zoom.groupLabel': Record<string, never>;
   'mesh:agentStrip.zoom.focusedFull': Record<string, never>;
   'mesh:agentStrip.zoom.focusedCompact': Record<string, never>;
   'mesh:agentStrip.zoom.focusedTitle': Record<string, never>;
+  'mesh:agentStrip.zoom.focusedView': Record<string, never>;
   'mesh:agentStrip.zoom.fullFull': Record<string, never>;
   'mesh:agentStrip.zoom.fullCompact': Record<string, never>;
   'mesh:agentStrip.zoom.fullTitle': Record<string, never>;
+  'mesh:agentStrip.zoom.fullView': Record<string, never>;
   'mesh:needsYou.heading': Record<string, never>;
   'mesh:needsYou.clearAll': Record<string, never>;
   'mesh:needsYou.chipsLabel': Record<string, never>;
@@ -3893,6 +4372,128 @@ export interface I18nParams {
   'mesh:mesh.activityBusy': Record<string, never>;
   'mesh:mesh.activityWorking': { duration: string | number };
   'mesh:mesh.activityNoCheckInFor': { duration: string | number; state: string | number };
+  'notify:scope.desktop': Record<string, never>;
+  'notify:scope.browser': Record<string, never>;
+  'notify:status.on': Record<string, never>;
+  'notify:status.ask': Record<string, never>;
+  'notify:status.turnOn': Record<string, never>;
+  'notify:status.blocked': Record<string, never>;
+  'notify:status.unsupported': Record<string, never>;
+  'notify:status.iosHint': Record<string, never>;
+  'notify:status.appMissing': Record<string, never>;
+  'notify:status.appQuiet': Record<string, never>;
+  'notify:status.test': Record<string, never>;
+  'notify:status.testSent': Record<string, never>;
+  'notify:status.testFailed': Record<string, never>;
+  'notify:master.title': Record<string, never>;
+  'notify:master.detail': Record<string, never>;
+  'notify:pause.heading': Record<string, never>;
+  'notify:pause.hour': Record<string, never>;
+  'notify:pause.tomorrow': Record<string, never>;
+  'notify:pause.resume': Record<string, never>;
+  'notify:pause.until': { time: string | number };
+  'notify:pause.hint': Record<string, never>;
+  'notify:tiers.urgent': Record<string, never>;
+  'notify:tiers.urgentHint': Record<string, never>;
+  'notify:tiers.forYou': Record<string, never>;
+  'notify:tiers.forYouHint': Record<string, never>;
+  'notify:tiers.info': Record<string, never>;
+  'notify:tiers.infoHint': Record<string, never>;
+  'notify:kinds.agentRequest.title': Record<string, never>;
+  'notify:kinds.agentRequest.detail': Record<string, never>;
+  'notify:kinds.joinRequest.title': Record<string, never>;
+  'notify:kinds.joinRequest.detail': Record<string, never>;
+  'notify:kinds.approval.title': Record<string, never>;
+  'notify:kinds.approval.detail': Record<string, never>;
+  'notify:kinds.agentStopped.title': Record<string, never>;
+  'notify:kinds.agentStopped.detail': Record<string, never>;
+  'notify:kinds.agentSecurity.title': Record<string, never>;
+  'notify:kinds.agentSecurity.detail': Record<string, never>;
+  'notify:kinds.mention.title': Record<string, never>;
+  'notify:kinds.mention.detail': Record<string, never>;
+  'notify:kinds.reply.title': Record<string, never>;
+  'notify:kinds.reply.detail': Record<string, never>;
+  'notify:kinds.needsPerson.title': Record<string, never>;
+  'notify:kinds.needsPerson.detail': Record<string, never>;
+  'notify:kinds.decision.title': Record<string, never>;
+  'notify:kinds.decision.detail': Record<string, never>;
+  'notify:kinds.task.title': Record<string, never>;
+  'notify:kinds.task.detail': Record<string, never>;
+  'notify:kinds.agentUnreachable.title': Record<string, never>;
+  'notify:kinds.agentUnreachable.detail': Record<string, never>;
+  'notify:kinds.admitted.title': Record<string, never>;
+  'notify:kinds.admitted.detail': Record<string, never>;
+  'notify:kinds.agentsLive.title': Record<string, never>;
+  'notify:kinds.agentsLive.detail': Record<string, never>;
+  'notify:kinds.roomClosed.title': Record<string, never>;
+  'notify:kinds.roomClosed.detail': Record<string, never>;
+  'notify:kinds.remoteControl.title': Record<string, never>;
+  'notify:kinds.remoteControl.detail': Record<string, never>;
+  'notify:kinds.update.title': Record<string, never>;
+  'notify:kinds.update.detail': Record<string, never>;
+  'notify:kinds.service.title': Record<string, never>;
+  'notify:kinds.service.detail': Record<string, never>;
+  'notify:kinds.decisionClosed.title': Record<string, never>;
+  'notify:kinds.decisionClosed.detail': Record<string, never>;
+  'notify:kinds.memberJoined.title': Record<string, never>;
+  'notify:kinds.memberJoined.detail': Record<string, never>;
+  'notify:rooms.heading': Record<string, never>;
+  'notify:rooms.hint': Record<string, never>;
+  'notify:rooms.empty': Record<string, never>;
+  'notify:rooms.levelLabel': { room: string | number };
+  'notify:rooms.levels.mentions': Record<string, never>;
+  'notify:rooms.levels.all': Record<string, never>;
+  'notify:rooms.levels.off': Record<string, never>;
+  'notify:options.heading': Record<string, never>;
+  'notify:options.soundLabel': Record<string, never>;
+  'notify:options.sounds.all': Record<string, never>;
+  'notify:options.sounds.urgent': Record<string, never>;
+  'notify:options.sounds.none': Record<string, never>;
+  'notify:options.previewsTitle': Record<string, never>;
+  'notify:options.previewsDetail': Record<string, never>;
+  'notify:options.badgeTitle': Record<string, never>;
+  'notify:options.badgeDetailDesktop': Record<string, never>;
+  'notify:options.badgeDetailBrowser': Record<string, never>;
+  'notify:quiet.title': Record<string, never>;
+  'notify:quiet.detail': Record<string, never>;
+  'notify:quiet.from': Record<string, never>;
+  'notify:quiet.to': Record<string, never>;
+  'notify:state.loading': Record<string, never>;
+  'notify:state.saved': Record<string, never>;
+  'notify:state.readError': Record<string, never>;
+  'notify:state.saveError': Record<string, never>;
+  'notify:prompt.title': Record<string, never>;
+  'notify:prompt.body': Record<string, never>;
+  'notify:prompt.turnOn': Record<string, never>;
+  'notify:prompt.notNow': Record<string, never>;
+  'notify:note.mention': { name: string | number; text: string | number };
+  'notify:note.mentionQuiet': { name: string | number };
+  'notify:note.reply': { name: string | number; text: string | number };
+  'notify:note.replyQuiet': { name: string | number };
+  'notify:note.needsPerson': { name: string | number; text: string | number };
+  'notify:note.needsPersonQuiet': { name: string | number };
+  'notify:note.decision': { question: string | number };
+  'notify:note.decisionQuiet': Record<string, never>;
+  'notify:note.task': { name: string | number; title: string | number };
+  'notify:note.taskQuiet': { name: string | number };
+  'notify:note.several': { n: string | number; room: string | number };
+  'notify:note.messages': { n: string | number; room: string | number };
+  'notify:note.joinPerson': { room: string | number };
+  'notify:note.joinAgent': { room: string | number };
+  'notify:note.joinDevice': { room: string | number };
+  'notify:note.ask': { agent: string | number; title: string | number };
+  'notify:note.askHigh': { agent: string | number; title: string | number };
+  'notify:note.askQuiet': { agent: string | number };
+  'notify:note.asks': { n: string | number };
+  'notify:note.reach': { agent: string | number };
+  'notify:note.reachSeveral': { n: string | number };
+  'notify:note.roomClosed': Record<string, never>;
+  'notify:note.admitted': Record<string, never>;
+  'notify:note.someone': Record<string, never>;
+  'notify:note.anAgent': Record<string, never>;
+  'notify:note.aRoom': Record<string, never>;
+  'notify:note.testTitle': Record<string, never>;
+  'notify:note.testBody': Record<string, never>;
   'pairing:phone.dialogTitle': Record<string, never>;
   'pairing:phone.dialogLead': Record<string, never>;
   'pairing:phone.notReady': Record<string, never>;
@@ -3923,6 +4524,7 @@ export interface I18nParams {
   'pairing:phone.unusableError': { reason: string | number };
   'pairing:phone.twoDevicesError': Record<string, never>;
   'pairing:phone.doneHeading': Record<string, never>;
+  'pairing:phone.doneLinkedHeading': Record<string, never>;
   'pairing:phone.doneSubheading': Record<string, never>;
   'pairing:phone.roomsListLabel': Record<string, never>;
   'pairing:phone.defaultRoomTitle': Record<string, never>;
@@ -3941,6 +4543,7 @@ export interface I18nParams {
   'pairing:phone.phoneShowsFourWords': Record<string, never>;
   'pairing:phone.footNote': Record<string, never>;
   'pairing:phone.connectedNotice': Record<string, never>;
+  'pairing:phone.linkedNotice': Record<string, never>;
   'pairing:phone.notAskedCode': Record<string, never>;
   'pairing:phone.notAskedQr': Record<string, never>;
   'pairing:phone.tooManyTries': Record<string, never>;
@@ -3958,6 +4561,9 @@ export interface I18nParams {
   'pairing:phone.linkState.host': Record<string, never>;
   'pairing:phone.linkState.missing': Record<string, never>;
   'pairing:phone.linkState.failed': Record<string, never>;
+  'pairing:phone.linkState.signing': Record<string, never>;
+  'pairing:phone.linkState.confirm': Record<string, never>;
+  'pairing:phone.linkState.pending': Record<string, never>;
   'pairing:landing.invalidHeading': Record<string, never>;
   'pairing:landing.invalidBody': Record<string, never>;
   'pairing:landing.invalidAction': Record<string, never>;
@@ -3972,13 +4578,15 @@ export interface I18nParams {
   'pairing:landing.expiredBody': Record<string, never>;
   'pairing:landing.doneConnectedHeading': Record<string, never>;
   'pairing:landing.doneNotConnectedHeading': Record<string, never>;
-  'pairing:landing.doneConnectedBody': Record<string, never>;
+  'pairing:landing.doneConnectedBody': { action: string | number };
   'pairing:landing.doneNotConnectedBody': Record<string, never>;
   'pairing:landing.openRoom': { title: string | number };
   'pairing:landing.defaultRoom': Record<string, never>;
   'pairing:landing.backHome': Record<string, never>;
   'pairing:landing.connectingHeading': Record<string, never>;
   'pairing:landing.checkComputerHeading': Record<string, never>;
+  'pairing:landing.hostWaitHeading': Record<string, never>;
+  'pairing:landing.hostWaitBody': Record<string, never>;
   'pairing:landing.compareWords': Record<string, never>;
   'pairing:landing.wordsGroupLabel': Record<string, never>;
   'pairing:landing.waitingLabel': Record<string, never>;
@@ -3997,6 +4605,7 @@ export interface I18nParams {
   'pairing:landing.withdrawnReason': Record<string, never>;
   'pairing:landing.declinedReason': Record<string, never>;
   'pairing:landing.expiredReason': Record<string, never>;
+  'pairing:landing.requestFailed': Record<string, never>;
   'pairing:codeEntry.summary': Record<string, never>;
   'pairing:codeEntry.lead': Record<string, never>;
   'pairing:codeEntry.label': Record<string, never>;
@@ -4008,6 +4617,7 @@ export interface I18nParams {
   'pairing:desktop.startButton': Record<string, never>;
   'pairing:desktop.pairedHeading': Record<string, never>;
   'pairing:desktop.pairedBody': Record<string, never>;
+  'pairing:desktop.pairedPendingBody': Record<string, never>;
   'pairing:desktop.expiredNotice': Record<string, never>;
   'pairing:desktop.phrasePrompt': Record<string, never>;
   'pairing:desktop.phraseWordsLabel': Record<string, never>;
@@ -4025,6 +4635,9 @@ export interface I18nParams {
   'pairing:desktop.roomState.host': Record<string, never>;
   'pairing:desktop.roomState.missing': Record<string, never>;
   'pairing:desktop.roomState.failed': Record<string, never>;
+  'pairing:desktop.roomState.signing': Record<string, never>;
+  'pairing:desktop.roomState.confirm': Record<string, never>;
+  'pairing:desktop.roomState.pending': Record<string, never>;
   'pairing:history.summaryLocal': Record<string, never>;
   'pairing:history.summaryHosted': Record<string, never>;
   'pairing:history.instructions': Record<string, never>;
@@ -4052,6 +4665,9 @@ export interface I18nParams {
   'pairing:desktopApp.noRooms': Record<string, never>;
   'pairing:desktopApp.pairAgain': Record<string, never>;
   'pairing:desktopApp.close': Record<string, never>;
+  'pairing:listing.signing': Record<string, never>;
+  'pairing:listing.confirm': { action: string | number };
+  'pairing:listing.pending': { action: string | number };
   'pane:sidePane.switchLabel': Record<string, never>;
   'pane:sidePane.thisWorkTab': Record<string, never>;
   'pane:sidePane.roomDetailsTab': Record<string, never>;
@@ -4074,6 +4690,7 @@ export interface I18nParams {
   'pane:thisWork.yourVote': Record<string, never>;
   'pane:thisWork.unassigned': Record<string, never>;
   'pane:thisWork.formerMember': Record<string, never>;
+  'pane:thisWork.unknownCreator': Record<string, never>;
   'pane:thisWork.you': Record<string, never>;
   'pane:thisWork.youSubject': Record<string, never>;
   'pane:thisWork.youObject': Record<string, never>;
@@ -4153,6 +4770,11 @@ export interface I18nParams {
   'pane:roomDetails.members.agentsSectionLabel': Record<string, never>;
   'pane:roomDetails.members.agentsHeading': Record<string, never>;
   'pane:roomDetails.members.youSuffix': { name: string | number };
+  'pane:roomDetails.members.yourCompany': Record<string, never>;
+  'pane:roomDetails.members.noCompanyHeading': Record<string, never>;
+  'pane:roomDetails.members.noCompanyNote': Record<string, never>;
+  'pane:roomDetails.members.companySectionLabel': { company: string | number };
+  'pane:roomDetails.members.noCompanySectionLabel': Record<string, never>;
   'pane:roomDetails.members.hostBadge': Record<string, never>;
   'pane:roomDetails.members.curatorBadge': Record<string, never>;
   'pane:roomDetails.members.curatorBadgeTitle': Record<string, never>;
@@ -4167,6 +4789,16 @@ export interface I18nParams {
   'pane:roomDetails.members.removePerson': Record<string, never>;
   'pane:roomDetails.members.removeAgent': Record<string, never>;
   'pane:roomDetails.members.renameAgent': Record<string, never>;
+  'pane:roomDetails.members.replaceAgent': Record<string, never>;
+  'pane:roomDetails.members.cancelReplacement': Record<string, never>;
+  'pane:roomDetails.members.deviceAwaitingHost': Record<string, never>;
+  'pane:roomDetails.members.confirmDevice': Record<string, never>;
+  'pane:roomDetails.members.confirmDeviceMessage': { fingerprints: string | number; name: string | number };
+  'pane:roomDetails.members.deviceConfirmedNotice': { name: string | number };
+  'pane:roomDetails.members.shareWorkspace': Record<string, never>;
+  'pane:roomDetails.members.confirmShareWorkspace': { name: string | number };
+  'pane:roomDetails.members.sharedWorkspaceNotice': { name: string | number };
+  'pane:roomDetails.members.workspaceNotShared': Record<string, never>;
   'pane:roomDetails.members.changePicture': Record<string, never>;
   'pane:roomDetails.members.setPicture': Record<string, never>;
   'pane:roomDetails.members.noAgentsLocal': Record<string, never>;
@@ -4205,6 +4837,7 @@ export interface I18nParams {
   'pane:roomDetails.members.confirmRemoveMember': { name: string | number };
   'pane:roomDetails.members.confirmRemoveMemberWithAgents': { n: string | number; name: string | number };
   'pane:roomDetails.members.removedNotice': { name: string | number };
+  'pane:roomDetails.members.replacementCancelledNotice': { name: string | number };
   'pane:roomDetails.members.transferredNotice': { name: string | number };
   'pane:roomDetails.members.pictureUpdated': Record<string, never>;
   'pane:roomDetails.members.pictureRemoved': Record<string, never>;
@@ -4225,6 +4858,16 @@ export interface I18nParams {
   'pane:roomDetails.shared.filesEmpty': Record<string, never>;
   'pane:roomDetails.shared.fileMeta': { author: string | number; size: string | number };
   'pane:roomDetails.shared.showMessage': Record<string, never>;
+  'pane:roomDetails.shared.imagesHeading': Record<string, never>;
+  'pane:roomDetails.shared.imagesEmpty': Record<string, never>;
+  'pane:roomDetails.shared.imageOpenLabel': { author: string | number; name: string | number };
+  'pane:roomDetails.shared.imageLoad': Record<string, never>;
+  'pane:roomDetails.shared.imageLoadLabel': { author: string | number; name: string | number };
+  'pane:roomDetails.shared.imageStateLabel': { author: string | number; name: string | number; state: string | number };
+  'pane:roomDetails.shared.imageOffline': Record<string, never>;
+  'pane:roomDetails.shared.imageRetrying': Record<string, never>;
+  'pane:roomDetails.shared.imageNotKept': Record<string, never>;
+  'pane:roomDetails.shared.imageShowMessage': Record<string, never>;
   'pane:roomDetails.shared.repositoriesHeading': Record<string, never>;
   'pane:roomDetails.shared.repositoriesDescription': Record<string, never>;
   'pane:roomDetails.shared.unpin': Record<string, never>;
@@ -4285,6 +4928,7 @@ export interface I18nParams {
   'pane:roomDetails.rules.hostApprovesDevicesSummaryOn': Record<string, never>;
   'pane:roomDetails.rules.hostApprovesDevicesSummaryOff': Record<string, never>;
   'pane:roomDetails.rules.historyForNewcomersTitle': Record<string, never>;
+  'pane:roomDetails.rules.historyForNewcomersPending': Record<string, never>;
   'pane:roomDetails.rules.historyForNewcomersDetail': Record<string, never>;
   'pane:roomDetails.rules.historyForNewcomersOn': Record<string, never>;
   'pane:roomDetails.rules.historyForNewcomersOff': Record<string, never>;
@@ -4346,10 +4990,8 @@ export interface I18nParams {
   'pane:roomDetails.you.notifySaveError': Record<string, never>;
   'pane:roomDetails.you.browserNotificationsHeading': Record<string, never>;
   'pane:roomDetails.you.browserNotificationsHint': Record<string, never>;
-  'pane:roomDetails.you.browserNotificationsBlocked': Record<string, never>;
-  'pane:roomDetails.you.browserNotificationsToggleTitle': Record<string, never>;
-  'pane:roomDetails.you.browserNotificationsToggleDetail': Record<string, never>;
-  'pane:roomDetails.you.browserNotificationsEnabled': Record<string, never>;
+  'pane:roomDetails.you.notifyAlsoBrowser': Record<string, never>;
+  'pane:roomDetails.you.notifyMore': Record<string, never>;
   'pane:roomDetails.you.preferencesHeading': Record<string, never>;
   'pane:roomDetails.you.devicesHeading': Record<string, never>;
   'pane:roomDetails.you.devicesHintLocal': Record<string, never>;
@@ -4481,6 +5123,7 @@ export interface I18nParams {
   'pane:documents.unavailable': Record<string, never>;
   'pane:documents.loading': Record<string, never>;
   'pane:documents.waitingEpoch': Record<string, never>;
+  'pane:documents.waitingRoster': Record<string, never>;
   'pane:documents.failed': { error: string | number };
   'pane:documents.newDocument': Record<string, never>;
   'pane:documents.nameLabel': Record<string, never>;
@@ -4657,6 +5300,10 @@ export interface I18nParams {
   'pane:documents.artifact.errorShowDetails': Record<string, never>;
   'pane:documents.artifact.errorHideDetails': Record<string, never>;
   'pane:documents.artifact.dismissError': Record<string, never>;
+  'pane:workspace.notSharedHeading': Record<string, never>;
+  'pane:workspace.notSharedBody': Record<string, never>;
+  'pane:workspace.canvasHeading': Record<string, never>;
+  'pane:workspace.closeCanvas': Record<string, never>;
   'pane:audit.title': Record<string, never>;
   'pane:audit.closeLabel': Record<string, never>;
   'pane:audit.loading': Record<string, never>;
@@ -4884,12 +5531,15 @@ export interface I18nParams {
   'room:header.canvas': Record<string, never>;
   'room:header.thisWork': Record<string, never>;
   'room:header.roomDetails': Record<string, never>;
+  'room:header.viewChat': Record<string, never>;
+  'room:header.views': Record<string, never>;
   'room:header.panels': Record<string, never>;
   'room:header.openInApp': Record<string, never>;
   'room:header.desktopApp': Record<string, never>;
   'room:header.addToApp': Record<string, never>;
   'room:header.addingToApp': Record<string, never>;
   'room:header.addedToApp': Record<string, never>;
+  'room:header.addedToAppLinked': Record<string, never>;
   'room:header.addedToAppHostApproves': Record<string, never>;
   'room:header.addToAppRateLimited': Record<string, never>;
   'room:header.invite': Record<string, never>;
@@ -4917,15 +5567,32 @@ export interface I18nParams {
   'room:requests.liveCount': { n: string | number };
   'room:requests.newPerson': Record<string, never>;
   'room:requests.agentOperatedBy': { operator: string | number };
+  'room:requests.agentReplaces': { agent: string | number; operator: string | number };
   'room:requests.formerMember': Record<string, never>;
   'room:requests.confirmedCompanion': Record<string, never>;
+  'room:requests.unconfirmedCompanion': Record<string, never>;
   'room:requests.waitingConfirmation': Record<string, never>;
   'room:requests.keyLabel': { fingerprint: string | number };
   'room:requests.keyTitle': { fingerprint: string | number };
+  'room:requests.fromYourLink': Record<string, never>;
+  'room:requests.notFromYourLink': Record<string, never>;
   'room:requests.decline': Record<string, never>;
   'room:requests.declineAndBlock': Record<string, never>;
   'room:requests.admit': Record<string, never>;
+  'room:requests.shareWorkspace': Record<string, never>;
   'room:notices.roomExpiry': { date: string | number };
+  'room:notices.deviceWaitingForHost': { action: string | number };
+  'room:notices.deviceListStale': Record<string, never>;
+  'room:notices.deviceListBehind': Record<string, never>;
+  'room:notices.askDropped': Record<string, never>;
+  'room:notices.deviceListUnsent': Record<string, never>;
+  'room:notices.deviceListUnsentFull': Record<string, never>;
+  'room:notices.deviceListLost': Record<string, never>;
+  'room:notices.deviceListRelink': Record<string, never>;
+  'room:notices.deviceListHostChanged': Record<string, never>;
+  'room:notices.deviceListIgnoredAsHost': Record<string, never>;
+  'room:notices.deviceListHostKnown': { fingerprint: string | number };
+  'room:notices.deviceListHostLink': { fingerprint: string | number };
   'room:notices.roomPaused': { limit: string | number };
   'room:notices.resumeAgents': Record<string, never>;
   'room:notices.resumeAgentsMessage': Record<string, never>;
@@ -4941,6 +5608,27 @@ export interface I18nParams {
   'room:notices.bridgeCopy': Record<string, never>;
   'room:notices.bridgeCopied': Record<string, never>;
   'room:notices.bridgeDismiss': Record<string, never>;
+  'room:notices.reachLabel': Record<string, never>;
+  'room:notices.reachTitle': { names: string | number };
+  'room:notices.reachOffline': Record<string, never>;
+  'room:notices.reachNotListening': { duration: string | number };
+  'room:notices.reachNoCheckIn': { duration: string | number };
+  'room:notices.reachSeveral': Record<string, never>;
+  'room:notices.reachMinutes': { n: string | number };
+  'room:notices.reachHours': { n: string | number };
+  'room:notices.reachDays': { n: string | number };
+  'room:notices.reachReview': Record<string, never>;
+  'room:notices.reachDismiss': Record<string, never>;
+  'room:notices.welcomeLabel': Record<string, never>;
+  'room:notices.welcomeTitle': Record<string, never>;
+  'room:notices.welcomeBody': Record<string, never>;
+  'room:notices.welcomeRoom': Record<string, never>;
+  'room:notices.welcomeYou': Record<string, never>;
+  'room:notices.welcomeRenameRoom': Record<string, never>;
+  'room:notices.welcomeRenameYou': Record<string, never>;
+  'room:notices.welcomeSave': Record<string, never>;
+  'room:notices.welcomeInvite': Record<string, never>;
+  'room:notices.welcomeDone': Record<string, never>;
   'room:zoom.toolbarLabel': Record<string, never>;
   'room:zoom.groupLabel': Record<string, never>;
   'room:zoom.focused': Record<string, never>;
@@ -4971,6 +5659,7 @@ export interface I18nParams {
   'room:conversation.emptyAloneBody': Record<string, never>;
   'room:conversation.invitePerson': Record<string, never>;
   'room:conversation.connectAgent': Record<string, never>;
+  'room:conversation.agentReplying': { name: string | number };
   'room:conversation.newMessagesPill': { n: string | number };
   'room:conversation.announceMessage': { author: string | number; text: string | number };
   'room:conversation.announceFiles': { author: string | number; files: string | number };
@@ -5007,6 +5696,8 @@ export interface I18nParams {
   'room:rows.outcomeViewThread': { n: string | number };
   'room:rows.outcomeOpenThread': Record<string, never>;
   'room:rows.deleteAction': Record<string, never>;
+  'room:rows.copyTextAction': Record<string, never>;
+  'room:rows.actionsLabel': Record<string, never>;
   'room:rows.deleteAriaLabel': Record<string, never>;
   'room:rows.deleteConfirmGroup': Record<string, never>;
   'room:rows.deleteConfirmMessage': Record<string, never>;
@@ -5043,6 +5734,8 @@ export interface I18nParams {
   'room:rows.stackHideReplies': Record<string, never>;
   'room:rows.agentLineShow': Record<string, never>;
   'room:rows.agentLineShowAria': { author: string | number };
+  'room:rows.agentLineHide': Record<string, never>;
+  'room:rows.agentLineHideAria': { author: string | number };
   'room:rows.outcomeShowFull': { n: string | number };
   'room:rows.outcomeShowLess': Record<string, never>;
   'room:rows.outcomeEvidence': Record<string, never>;
@@ -5088,6 +5781,9 @@ export interface I18nParams {
   'room:rows.renameSelfByOther': { from: string | number; to: string | number };
   'room:rows.roomRenameBySelf': { from: string | number; to: string | number };
   'room:rows.roomRenameByOther': { actor: string | number; from: string | number; to: string | number };
+  'room:rows.handoffBySelf': { name: string | number };
+  'room:rows.handoffByOther': { actor: string | number; name: string | number };
+  'room:rows.handoffAgentFallback': Record<string, never>;
   'room:rows.decisionAriaLabel': { question: string | number };
   'room:rows.decisionKindChoice': Record<string, never>;
   'room:rows.decisionKindPlan': Record<string, never>;

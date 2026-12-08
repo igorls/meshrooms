@@ -34,8 +34,13 @@ export type VfsSaved = Omit<VfsWriteResult, 'outbound'>;
 export type VfsReverted = Omit<VfsRevertResult, 'outbound'>;
 export type VfsRemoved = Omit<VfsDeleteResult, 'outbound'>;
 
+/**
+ * `waiting-roster`: the room's documents have no key here yet because the host's roster does not list this device: the
+ * host's device confirms it once online. `waiting-epoch`: no key yet for another reason (the room has none, or a member
+ * has not granted it).
+ */
 export type VfsRoomState = {
-  readonly status: 'loading' | 'waiting-epoch' | 'ready' | 'unavailable';
+  readonly status: 'loading' | 'waiting-epoch' | 'waiting-roster' | 'ready' | 'unavailable';
   readonly epoch: number;
   readonly error?: string;
 };
@@ -70,6 +75,7 @@ export type BrowserVfsOpenParams = {
   relayEnabled?: boolean;
   /** Optional explicit device credentials (defaults to browser `identity()` + `sign`). */
   deviceId?: string;
+  signPublicKey?: string;
   encPrivateKey?: CryptoKey;
   encVersion?: number;
   signFn?: SignFn;
@@ -98,6 +104,12 @@ export type BrowserVfsSessionOptions = {
   markPersistedEpochHint?: () => void;
   clearPersistedEpochHint?: () => void;
   now?: () => number;
+  /**
+   * Whether this device may open the room's documents now. False while the verified roster has not shared the room's
+   * documents and canvas with it (history for newcomers off) or while it has a roster anchor it has not verified yet: it
+   * opens no store and no engine, and opens them at the next activation once this says yes.
+   */
+  mayOpen?: () => boolean;
 };
 
 export interface BrowserVfsRuntime {
@@ -112,6 +124,8 @@ export interface BrowserVfsController extends RoomSessionVfs {
   setAdmittedParams(params: BrowserVfsOpenParams): void;
   /** Activates lazy VFS open if admitted parameters are already known (idempotent). */
   activate(opts?: { reason?: BrowserVfsActivateReason }): Promise<void>;
+  /** Opens again what an earlier activation could not open while `mayOpen` said no; nothing if it was never activated. */
+  resume(): void;
   /** Opens the VFS store + `VfsRoomEngine` with backoff & permanent-failure guards. */
   ensureOpen(params: BrowserVfsOpenParams): Promise<void>;
   /** Attaches an already-opened `VfsRoomEngine` directly (primarily for deterministic tests). */
@@ -171,6 +185,16 @@ function describeError(err: unknown): string {
 
 function isPermanentOpenError(err: unknown): boolean {
   return err instanceof VfsError && PERMANENT_OPEN_ERROR_CODES.has(err.code);
+}
+
+/** Where an open engine's documents stand: ready with a key, or waiting for one (and why). */
+function engineStatus(engine: VfsRoomEngine): VfsRoomState['status'] {
+  if (engine.keyring.activeEpoch >= 1) return 'ready';
+  return engine.epochState === 'waiting-for-roster' ? 'waiting-roster' : 'waiting-epoch';
+}
+
+function isWaiting(status: VfsRoomState['status']): boolean {
+  return status === 'waiting-epoch' || status === 'waiting-roster';
 }
 
 function sameState(a: VfsRoomState, b: VfsRoomState): boolean {
@@ -246,8 +270,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
     if (!engine) return;
     const epoch = engine.keyring.activeEpoch;
     if (epoch >= 1) markPersistedEpochHint();
-    const nextStatus: VfsRoomState['status'] = epoch >= 1 ? 'ready' : 'waiting-epoch';
-    updateState({ status: nextStatus, epoch }, emitSyntheticIfChanged);
+    updateState({ status: engineStatus(engine), epoch }, emitSyntheticIfChanged);
   };
 
   const wireEngine = (
@@ -266,8 +289,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
       if (event.kind === 'epoch-updated') {
         const epoch = nextEngine.keyring.activeEpoch;
         if (epoch >= 1) markPersistedEpochHint();
-        const nextStatus: VfsRoomState['status'] = epoch >= 1 ? 'ready' : 'waiting-epoch';
-        currentState = { status: nextStatus, epoch };
+        currentState = { status: engineStatus(nextEngine), epoch };
         lastEmittedState = currentState;
       }
       const cursor = event.cursor > lastCursor ? event.cursor : ++lastCursor;
@@ -281,7 +303,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
 
   const requireEngine = (): VfsRoomEngine => {
     if (closed || !engine) {
-      if (currentState.status === 'waiting-epoch') {
+      if (isWaiting(currentState.status)) {
         throw new VfsError('VFS_EPOCH_UNINITIALIZED', "The room's documents are not set up yet.");
       }
       throw new VfsError(
@@ -295,7 +317,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
   const requireWritableEngine = (): VfsRoomEngine => {
     const active = requireEngine();
     const epoch = active.keyring.activeEpoch;
-    if (epoch < 1 || currentState.status === 'waiting-epoch') {
+    if (epoch < 1 || isWaiting(currentState.status)) {
       throw new VfsError('VFS_EPOCH_UNINITIALIZED', "The room's documents are not set up yet.");
     }
     if (currentState.status !== 'ready') {
@@ -343,6 +365,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
       return;
     }
     if (openPromise) return openPromise;
+    if (options.mayOpen && !options.mayOpen()) return;
     if (now() < nextOpenAttemptAt) return;
     openPromise = (async () => {
       let store: VfsStore | undefined;
@@ -353,12 +376,14 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
           params.deviceId && params.encPrivateKey && params.signFn
             ? {
                 id: params.deviceId,
+                publicKey: params.signPublicKey,
                 encPrivateKey: params.encPrivateKey,
                 encVersion: params.encVersion ?? 1,
                 signFn: params.signFn,
               }
             : await identity().then(i => ({
                 id: i.id,
+                publicKey: i.publicKey,
                 encPrivateKey: i.encKeys.privateKey,
                 encVersion: i.encVersion,
                 signFn: sign,
@@ -401,6 +426,7 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
           store: roomStore,
           selfMemberId: params.memberId,
           selfDeviceId: id.id,
+          selfSignPublicKey: id.publicKey,
           selfRole: 'human',
           selfEncPrivateKey: id.encPrivateKey,
           selfEncVersion: id.encVersion,
@@ -468,6 +494,11 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
 
   return {
     state(): VfsRoomState {
+      // Whether the host's roster lists this device can change without a document event: read it again while waiting.
+      if (engine && !closed && isWaiting(currentState.status)) {
+        const status = engineStatus(engine);
+        if (isWaiting(status) && status !== currentState.status) currentState = { ...currentState, status };
+      }
       return currentState;
     },
 
@@ -496,6 +527,11 @@ export function createBrowserVfsSession(options: BrowserVfsSessionOptions): Brow
 
     activate(opts?: { reason?: BrowserVfsActivateReason }): Promise<void> {
       return activateImpl(opts?.reason ?? 'user');
+    },
+
+    resume(): void {
+      if (!activated || engine || !admittedParams || closed || permanentFailure) return;
+      void ensureOpenImpl(admittedParams, allowBootstrapEpoch1 ? 'user' : 'revocation-check');
     },
 
     attachOpenedEngine(nextEngine, owned) {

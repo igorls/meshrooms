@@ -32,7 +32,7 @@ const ALLOWLIST_EXACT = [
   'XXXX-XXXX-XXXX-XXXX',
   'Hermes Agent',
   'Claude Code',
-  'XXXXX-XXXXX',
+  'XXXX-XXXX-XXXX-XXXX',
   'Antigravity',
   'Ctrl/Cmd+F',
   'Codex CLI',
@@ -241,7 +241,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await inviteTabs.nth(1).click();
       allLeaks.push(...(await collectPseudoLeaks(page, 'Invite Agent')));
       const link = await invite.createAgentInvite(FIXTURE_AGENT);
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
 
@@ -393,7 +393,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       }
       await invite.selectTab(/agente/i);
       const link = await invite.createAgentInvite(FIXTURE_AGENT);
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
 

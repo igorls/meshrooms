@@ -12,10 +12,13 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { ADMISSION_FILE, BrowserAgent, PERSON_STATUS_FILE, RUNNER_ALIVE, parseRoomUrl, pickDecision, replaceFile, roomClosed, safeIso, type PersonStatus } from './browser-agent';
+import { deviceCodeLive, deviceCodeRequest, isDeviceCodeAsk, newDeviceCodeAsk, type DeviceCodeAsk } from '../src/browser/device-code';
+import { ADMISSION_FILE, COMPANION_CODE_FILE, BrowserAgent, PERSON_STATUS_FILE, RUNNER_ALIVE, parseRoomUrl, pickDecision, recordReanchorPin, relinkState, replaceFile, roomClosed, roomClosedAnswer, safeIso, type PersonStatus, type RelinkState } from './browser-agent';
 import { agentHomesFile } from './agent-watch';
+import { writeNewIdentity } from './identity-keys';
 import { MAX_MESSAGE_ATTACHMENTS, attachmentRef, isSha256, shownText, type AttachmentRef } from '../src/browser/files';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
+import { HOST_PIN, joinProof } from '../src/browser/join-proof';
 import { foldBoard, taskBody, validTaskBody, type TaskChange } from '../src/browser/board';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { castVote, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
@@ -24,8 +27,8 @@ import { isRetracted } from '../src/browser/retractions';
 import { countUnread, mentionable } from '../src/browser/unread';
 import { digestOf, type DigestItem } from '../src/browser/attention';
 import { digestMessages } from '../src/browser/attention-digest';
-import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
-import { PUBLIC_ROOM_SERVICE, sameRoomService } from '../src/browser/protocol';
+import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairBindKey, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
+import { PUBLIC_ROOM_SERVICE, PUBLIC_ROOM_SERVICES, sameRoomService } from '../src/browser/protocol';
 import { validateThreadFields } from '../src/browser/work-threads';
 import { isValidTopicTag } from '../src/browser/work-topics';
 import {
@@ -67,7 +70,7 @@ export async function initPerson(home = personHome()) {
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
   const publicKey = b64(await crypto.subtle.exportKey('raw', keys.publicKey));
   const id = createHash('sha256').update(Buffer.from(publicKey, 'base64')).digest('hex');
-  try { writeFileSync(personIdentityFile(home), JSON.stringify({ id, publicKey, privateJwk: await crypto.subtle.exportKey('jwk', keys.privateKey) }), { mode: 0o600, flag: 'wx' }); }
+  try { writeNewIdentity(personIdentityFile(home), { id, publicKey, privateJwk: await crypto.subtle.exportKey('jwk', keys.privateKey) }); }
   catch (error) { if ((error as { code?: string }).code !== 'EEXIST') throw error; return { created: false, deviceId: personIdentity(home)!.id, home }; }
   return { created: true, deviceId: id, home };
 }
@@ -91,28 +94,111 @@ const validRoom = (r: unknown): r is PersonRoom => {
 export function personRooms(home = personHome()): PersonRoom[] {
   try { const rooms = JSON.parse(readFileSync(join(home, PERSON_ROOMS), 'utf8')); return Array.isArray(rooms) ? rooms.filter(validRoom) : []; } catch { return []; }
 }
-/** Adds or updates a room in the list, and writes the room's own room.json, which the daemon looks for. */
-export function recordPersonRoom(room: PersonRoom, home = personHome()) {
+/**
+ * Adds or updates a room in the list, and writes the room's own room.json, which the daemon looks for. `hostPin`: the pin
+ * of the link the room was joined from (`h=`, relay-crypto.ts parseHostPin), kept in room.json, where this device's
+ * runner and every command read it (startBridge, personAgent): no roster another host signed is taken for the room. A
+ * pin already kept stays; a link pinned to another host is refused (pinConflict), before anything is asked.
+ */
+export function recordPersonRoom(room: PersonRoom, home = personHome(), hostPin?: string) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const rooms = personRooms(home), at = rooms.findIndex(r => r.roomId === room.roomId);
   const next = at < 0 ? [...rooms, room] : rooms.map((r, i) => i === at ? { ...r, ...room, joinedAt: r.joinedAt } : r);
   const agent = personAgent(room.roomId, home, room.origin);
-  replaceFile(join(agent.dir, PERSON_ROOM), JSON.stringify({ origin: room.origin, roomId: room.roomId, person: true }));
+  const kept = keptHostPin(agent.dir);
+  // A link never replaces the pin kept, nor names a new host: one pinned to another host is refused, always.
+  const conflict = pinConflict(kept, hostPin, currentHost(agent), relinkState(agent.dir));
+  if (conflict) throw new Error(conflict);
+  const pin = kept ?? hostPin;
+  replaceFile(join(agent.dir, PERSON_ROOM), JSON.stringify({ origin: room.origin, roomId: room.roomId, person: true, ...(pin ? { hostPin: pin } : {}) }));
   replaceFile(join(home, PERSON_ROOMS), JSON.stringify(next, null, 2));
-  return agent;
+  return pin && pin !== agent.hostPin ? personAgent(room.roomId, home, room.origin) : agent;
 }
-/** The person device's peer in one room. `origin` is read from the room's room.json when not given. */
+/**
+ * The host pin a person room's room.json keeps. Unreadable or in any other shape than a link's (HOST_PIN), it is no pin,
+ * and `null` says so: the room was pinned once, so nothing unpinned is taken in its place (personAgent refuses).
+ */
+function keptHostPin(dir: string): string | null | undefined {
+  const pin = readJson<{ hostPin?: unknown }>(join(dir, PERSON_ROOM))?.hostPin;
+  if (pin === undefined) return undefined;
+  return typeof pin === 'string' && HOST_PIN.test(pin) ? pin : null;
+}
+/**
+ * The host of the newest roster this device's runner verified and kept for the room (after a handoff, the new host), else
+ * the host its kept chain reached (roster-anchor.json), if any.
+ */
+function currentHost(agent: BrowserAgent): string | undefined {
+  let host: string | undefined;
+  try { host = agent.rosterHistory().at(-1)?.body.host; } catch { host = undefined; }
+  if (host) return host;
+  try { return agent.rosterAnchorHost(); } catch { return undefined; }
+}
+/**
+ * Why a link pinned to `pin` can't be used for a room that keeps `kept`: pins of one host are prefixes of its id. A link
+ * the room's current host made (`host`, from a roster this device verified, as after a handoff) is no conflict. With no
+ * pin kept (a room this device created, or joined from a link without one), the verified host is what the link must name:
+ * a link naming another host is refused, and its pin is never stored.
+ */
+export function pinConflict(kept: string | null | undefined, pin: string | undefined, host?: string, state?: RelinkState) {
+  if (kept === null) return "This room's saved host pin cannot be read. Remove the room and join it again from a room link.";
+  if (state?.kind === 'hostChanged' && pin && !(state.anchored.startsWith(pin) || pin.startsWith(state.anchored))) {
+    return `The room service presents this room under a different host than the one this device trusts, and this device can't tell whether the host really changed. Host this device trusts: ${state.anchored.slice(0, 32)}. Host this room link names: ${pin.slice(0, 32)}. A room link never changes the host. Ask the host, outside the room, to read out their host fingerprint: if it is the one this device trusts, the host did not change. A new invite is safe only if the fingerprint the host gave you directly matches the one the invite names.`;
+  }
+  if (!pin || host?.startsWith(pin)) return undefined;
+  if (kept) {
+    if (kept.startsWith(pin) || pin.startsWith(kept)) return undefined;
+    return "This room link names another host than the one this device joined the room with, so it was not used. Ask the room's host for the link again.";
+  }
+  if (!host) return undefined;
+  return "This room link names another host than the one this device holds the room under, so it was not used. Ask the room's host for the link again.";
+}
+/** The person device's peer in one room. `origin` is read from the room's room.json when not given, as is its host pin. */
 export function personAgent(roomId: string, home = personHome(), origin?: string, options: { mkdir?: boolean } = {}) {
   if (!UUID.test(roomId)) throw new Error('Use a room id like the one person rooms prints.');
   const from = origin ?? personRooms(home).find(r => r.roomId === roomId)?.origin;
   if (!from) throw new Error('The person on this machine has not joined that room. Join it from its link, in the Meshrooms app.');
-  return new BrowserAgent(home, from, roomId, { ...options, person: { identityFile: personIdentityFile(home) } });
+  const kept = keptHostPin(join(home, 'browser-agents', roomId));
+  if (kept === null) throw new Error(pinConflict(null, undefined));
+  return new BrowserAgent(home, from, roomId, { ...options, person: { identityFile: personIdentityFile(home) }, ...(kept ? { hostPin: kept } : {}) });
 }
 
 const readJson = <T>(path: string): T | undefined => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
 /** Where the room's request stands as the runner last heard it, while this device isn't admitted. */
-export type Admission = { state: 'pending' | 'admitted' | 'declined' | 'expired' | 'none'; kind?: string; code?: string; expiresAt?: number; at: number };
+export type Admission = { state: 'pending' | 'admitted' | 'declined' | 'expired' | 'none'; kind?: string; linkedMemberId?: string; expiresAt?: number; at: number };
 export const admission = (agent: BrowserAgent) => readJson<Admission>(join(agent.dir, ADMISSION_FILE));
+/**
+ * The device code this device made for its companion request in the room (src/browser/device-code.ts), with its salt and
+ * when it was made by this machine's clock. Kept here alone: the request carries only what is derived from it. Written
+ * once the room service took the request, so a failed request leaves the code shown before (and its lookup) as they were.
+ */
+export { COMPANION_CODE_FILE };
+/** A companion request's device code fields, and `keep` to call once the room service accepted the request. */
+export async function companionCodeRequest(agent: BrowserAgent, publicKey: string, now = Date.now()) {
+  const ask = newDeviceCodeAsk(now);
+  return { fields: await deviceCodeRequest(ask, agent.roomId, publicKey), keep: () => replaceFile(join(agent.dir, COMPANION_CODE_FILE), JSON.stringify(ask)) };
+}
+export const forgetCompanionCode = (agent: BrowserAgent) => rmSync(join(agent.dir, COMPANION_CODE_FILE), { force: true });
+/** The kept code request, live or not. */
+export const companionAsk = (agent: BrowserAgent): DeviceCodeAsk | undefined => {
+  const ask = readJson<unknown>(join(agent.dir, COMPANION_CODE_FILE));
+  return isDeviceCodeAsk(ask) ? ask : undefined;
+};
+/** The code this device shows: the kept one, for ten minutes by this machine's clock (deviceCodeLive), then none. */
+export function companionCode(agent: BrowserAgent, now = Date.now()): string | undefined {
+  const ask = companionAsk(agent);
+  return ask && deviceCodeLive(ask, now) ? ask.code : undefined;
+}
+/**
+ * A pending companion request of this device asks for a typed code when a code is kept for it (a request under a pairing
+ * secret forgets it): the code shown with it is the one made here, while it is live. `expired`: the code was kept but its
+ * ten minutes are over, so the request is expired here whatever the room service says.
+ */
+const codeOf = (agent: BrowserAgent, request: { kind?: unknown; state?: unknown; linkedMemberId?: unknown } | undefined, now = Date.now()): { code?: string; expired?: true } => {
+  if (request?.kind !== 'companion' || request.state !== 'pending' || request.linkedMemberId) return {};
+  const ask = companionAsk(agent);
+  if (!ask) return {};
+  return deviceCodeLive(ask, now) ? { code: ask.code } : { expired: true };
+};
 /**
  * The room as the person device holds it: `joined` once admitted; `waiting` for the host (or, for a companion, for one of
  * the person's devices to link it, with the code to give it); `declined` or `expired` (join again); `closed` by its host;
@@ -127,7 +213,10 @@ export function roomState(agent: BrowserAgent): { state: RoomState; code?: strin
   if (agent.members().memberId) return { state: 'joined' };
   const request = admission(agent);
   if (!request) return { state: 'starting' };
-  if (request.state === 'pending') return { state: 'waiting', ...(request.code ? { code: request.code } : {}) };
+  if (request.state === 'pending') {
+    const { code, expired } = codeOf(agent, request);
+    return expired ? { state: 'expired' } : { state: 'waiting', ...(code ? { code } : {}) };
+  }
   return { state: request.state === 'declined' || request.state === 'expired' ? request.state : 'starting' };
 }
 
@@ -154,21 +243,34 @@ export async function joinRoom(input: { url: string; kind: 'person' | 'companion
   if (known && !sameRoomService(known.origin, link.origin)) throw new Error(`This person is already in that room through ${known.origin}.`);
   const origin = known?.origin ?? paired?.origin ?? link.origin;
   const agent = personAgent(roomId, home, origin);
+  // A link pinned to another host than the one this device keeps or holds the room under asks nothing, and is never
+  // taken as a new host (pinConflict). A device of this room that was away longer than the room service keeps the room's
+  // device lists (its runner says it needs a link from the same host, relinkState) takes the roster again on this link,
+  // once (reanchor.json); a host that changed meanwhile is never taken from a link.
+  const conflict = pinConflict(agent.hostPin, link.hostPin, currentHost(agent), relinkState(agent.dir));
+  if (conflict) throw new Error(conflict);
+  if (known && link.hostPin && agent.members().memberId && relinkState(agent.dir)?.kind === 'relink') recordReanchorPin(agent.dir, link.hostPin);
   // Admitted already: the runner's own record says so, and no status poll from here disturbs its presence.
   let status: any = agent.members().memberId ? { memberId: agent.members().memberId, title: agent.members().title } : undefined;
   if (!status) {
     status = await agent.command('status', { session: randomUUID() });
     if (status?.roomId !== roomId || status?.deviceId !== identity.id) throw new Error('The room service gave an unexpected answer, so nothing was asked.');
-    if (!status.memberId && status.request?.state !== 'pending') {
-      await agent.command('request', { kind: input.kind, name, label: input.label });
+    // A companion code request whose code this machine retired (its ten minutes are over) asks anew, for a new code.
+    if (!status.memberId && (status.request?.state !== 'pending' || (input.kind === 'companion' && codeOf(agent, status.request).expired))) {
+      // The room link's secret proves this key to the host who made the link (src/browser/join-proof.ts). A companion
+      // proves it under the device code it makes too, which its person types on another of their devices.
+      const coded = input.kind === 'companion' ? await companionCodeRequest(agent, identity.publicKey) : undefined;
+      const proof = link.joinKey ? { proof: await joinProof(link.joinKey, roomId, identity.publicKey) } : {};
+      await agent.command('request', { kind: input.kind, name, label: input.label, ...coded?.fields, ...proof });
+      coded?.keep();
       status = await agent.command('status', { session: randomUUID() });
     }
   }
-  recordPersonRoom({ roomId, origin, kind: known?.kind ?? input.kind, ...(input.kind === 'person' ? { name } : known?.name ? { name: known.name } : {}), joinedAt: Date.now() }, home);
-  const runner = await ensureRunner(agent);
-  const request = status.request;
-  return { roomId, title: status.title ?? null, deviceId: identity.id, state: status.memberId ? 'joined' : request?.state === 'pending' ? 'waiting' : request?.state ?? 'waiting',
-    ...(request?.code && !status.memberId ? { code: request.code } : {}), runner: runner.outcome, runnerPid: runner.pid ?? null };
+  const pinned = recordPersonRoom({ roomId, origin, kind: known?.kind ?? input.kind, ...(input.kind === 'person' ? { name } : known?.name ? { name: known.name } : {}), joinedAt: Date.now() }, home, link.hostPin);
+  const runner = await ensureRunner(pinned);
+  const request = status.request, { code, expired } = status.memberId ? {} : codeOf(agent, request);
+  return { roomId, title: status.title ?? null, deviceId: identity.id, state: status.memberId ? 'joined' : expired ? 'expired' : request?.state === 'pending' ? 'waiting' : request?.state ?? 'waiting',
+    ...(code ? { code } : {}), runner: runner.outcome, runnerPid: runner.pid ?? null };
 }
 
 /** A room service's origin as a pairing or a new room names it: HTTPS, or plain HTTP on this machine only, and no path. */
@@ -189,6 +291,21 @@ export function defaultRoomService(home = personHome(), env: Record<string, stri
   if (env.MESHROOMS_ROOM_SERVICE) return roomService(env.MESHROOMS_ROOM_SERVICE);
   const made = personRooms(home).filter(r => r.kind === 'person' && r.created === true);
   return made.length ? made.reduce((a, b) => b.joinedAt >= a.joinedAt ? b : a).origin : PUBLIC_ROOM_SERVICE;
+}
+
+/**
+ * The room services this app's person already has a relationship with, which a `meshrooms://control` or
+ * `meshrooms://pair` link may name: the public service's addresses (PUBLIC_ROOM_SERVICES), the one the app is paired
+ * with (pairing.json), and the one its new rooms are made on (`service`, by default defaultRoomService: the
+ * MESHROOMS_ROOM_SERVICE setting, or the service of a room the person created here). Never one a link brought by
+ * itself: an origin a page names is accepted only when it is already one of these.
+ */
+export function knownServices(home = personHome(), service: () => string = () => defaultRoomService(home)) {
+  const known = new Set<string>(PUBLIC_ROOM_SERVICES);
+  const paired = pairedWith(home)?.origin;
+  try { if (paired) known.add(roomService(paired)); } catch { /* A pairing.json that names no origin adds none. */ }
+  try { known.add(roomService(service())); } catch { /* Likewise a setting that names none. */ }
+  return [...known];
 }
 
 /** Why a room at `origin` can't be joined by an app paired with someone at another room service. */
@@ -237,7 +354,7 @@ export type PairedRoom = { roomId: string; state: 'joined' | 'waiting' | 'failed
  * One person per app: the first pairing records who paired it (pairing.json). Later pairings from the same browser
  * device at the same room service add rooms; any other is refused until the app is unpaired (`person unpair`).
  */
-export async function pairRooms(input: { origin: unknown; rooms: unknown; name: unknown; device: unknown; secret: unknown; syncKey?: unknown }, ensureRunner: Ensure,
+export async function pairRooms(input: { origin: unknown; rooms: unknown; name: unknown; device: unknown; secret: unknown; syncKey?: unknown; bindWith?: Uint8Array }, ensureRunner: Ensure,
   home = personHome()) {
   const origin = roomService(input.origin);
   if (typeof input.device !== 'string' || !DEVICE_ID.test(input.device)) throw new Error('Give the browser\'s device id as 64 lowercase hex characters.');
@@ -245,7 +362,9 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
   // `syncKey`: the sync key a v=3 pairing link carried (`person pair`, after the secret on stdin); none from an add.
   const given = input.syncKey === undefined || input.syncKey === '' ? undefined : decodeSecret(input.syncKey);
   if (!given && input.syncKey !== undefined && input.syncKey !== '') throw new Error('Give the sync key from the browser (32 bytes, base64url).');
-  given?.fill(0);
+  // The key each request's `proof` binds this device's key with (pairing.ts pairBindKey): the pairing's sync key, or
+  // the one an add link was made with. A v=2 pairing has none, and its requests carry no proof.
+  const bindWith = input.bindWith ?? given;
   const sync = given ? input.syncKey as string : undefined;
   let paired = pairedWith(home);
   // A claim no room ever confirmed (the browser never linked, and every request expired or was declined) has lapsed:
@@ -280,7 +399,10 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
         // by the room service, and one under another proof (an earlier pairing) is replaced.
         if (!status.memberId && !(status.request?.state === 'pending' && status.request.linkedMemberId)) {
           const pairing = createHmac('sha256', secret).update(pairingMessage(roomId, identity.publicKey, device)).digest('hex');
-          await agent.command('request', { kind: 'companion', name: 'Companion device', label: APP_DEVICE_LABEL, pairing });
+          const proof = bindWith ? await joinProof(await pairBindKey(bindWith, roomId), roomId, identity.publicKey) : undefined;
+          await agent.command('request', { kind: 'companion', name: 'Companion device', label: APP_DEVICE_LABEL, pairing, ...(proof ? { proof } : {}) });
+          // A request under a pairing shows no device code: one an earlier request made here is gone with it.
+          forgetCompanionCode(agent);
         }
       }
       recordPersonRoom({ roomId, origin: at, kind: known?.kind ?? 'companion', name: known?.name ?? name, joinedAt: Date.now() }, home);
@@ -292,6 +414,7 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
     }
   }
   secret.fill(0);
+  given?.fill(0);
   // The app is claimed by this browser only once a room took its request (or already had this device): a pairing whose
   // every room failed claims nothing. Its sync key is kept only if it asked somewhere: the browser keeps the key only once
   // it linked a room, and a key it never kept would push out one it holds.
@@ -313,7 +436,7 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
 }
 
 /**
- * `person add`: a meshrooms://add link from the paired browser's *Add to Meshrooms* (src/browser/pairing.ts addLink). Only
+ * `person add`: a meshrooms://add link from the paired browser's *Add to desktop app* (src/browser/pairing.ts addLink). Only
  * the paired browser device at the paired room service, with a MAC under one of this app's sync keys, from the last
  * ADD_TTL_MS, adds a room; then this device asks there as a companion with the room secret the browser links with, as
  * a pairing does. Nothing is asked otherwise.
@@ -336,8 +459,8 @@ export async function addRoom(input: { origin: unknown; room: unknown; device: u
   }
   if (!key) throw new Error('This link was not made by the browser this app is paired with, so nothing was asked. Pair again from that browser.');
   const secret = await roomSecret(key, room, at);
-  key.fill(0);
-  const result = await pairRooms({ origin, rooms: room, name: paired.name, device: paired.device, secret: encodeSecret(secret) }, ensureRunner, home);
+  const result = await pairRooms({ origin, rooms: room, name: paired.name, device: paired.device, secret: encodeSecret(secret), bindWith: key }, ensureRunner, home)
+    .finally(() => key!.fill(0));
   secret.fill(0);
   return result.rooms[0]!;
 }
@@ -415,24 +538,49 @@ export async function cappedText(response: Response, limit: number) {
 
 /** How unpairing would go in one room, as the room service has it now. */
 type UnpairRoom = { roomId: string; title: string | null; soleHost: boolean };
-/** Answers that mean the room is gone for this device: closed (410), or unknown to the service (404). */
-const roomGone = (error: unknown) => [404, 410].includes((error as { status?: number }).status ?? 0);
+/**
+ * Answers that mean the room is gone for this device, in the room service's own words: closed (410 room-closed,
+ * roomClosedAnswer), or unknown to it (404 room-not-found). Any other 404 or 410 (a proxy's page, a path that moved) is
+ * an ordinary failure: the room is not taken as left.
+ */
+export const roomGone = (error: unknown) => roomClosedAnswer(error)
+  || ((error as { status?: unknown } | undefined)?.status === 404 && (error as { code?: unknown }).code === 'room-not-found');
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 /**
+ * Whether this device is the room's only host device, by the roster its runner verified and kept, never the room
+ * service's word: the kept roster's host (as its anchor names it) is this device, and the roster lists no other device of
+ * the host's member. Undefined when it keeps no roster; a kept roster that cannot be read counts as hosting.
+ */
+function soleHostByRoster(agent: BrowserAgent, self: string): boolean | undefined {
+  let kept: ReturnType<BrowserAgent['rosterHistory']>[number] | undefined;
+  try { kept = agent.rosterHistory({ strict: true }).at(-1); } catch { return true; }
+  if (!kept) return undefined;
+  let host: string | undefined;
+  try { host = agent.rosterAnchorHost() ?? kept.body.host; } catch { host = kept.body.host; }
+  if (host !== self) return false;
+  const member = kept.body.devices.find(d => d.id === self)?.memberId;
+  return !kept.body.devices.some(d => d.id !== self && d.memberId === member && d.role !== 'agent');
+}
+/** The room service's own word on it, only for a room whose runner keeps no roster yet. */
+const soleHostByService = (status: any) => !!status?.memberId && status.memberId === status.ownerId
+  && (status?.devices ?? []).filter((d: { memberId?: string }) => d.memberId === status.ownerId).length <= 1;
+/**
  * The rooms whose only host device is this one: unpairing takes the key, so those rooms would lose their host. Read from
- * the room service (status), never from what a runner last wrote. A room that can't be read is `unreachable`.
+ * the roster this device's runner verified and kept (soleHostByRoster); from the room service (status) only for a room
+ * with none, never from what a runner last wrote. A room that can't be read is `unreachable`; one the service says is
+ * gone is still this device's to host when its kept roster says so.
  */
 async function unpairRooms(home: string) {
   const identity = personIdentity(home);
   const rooms: UnpairRoom[] = [], unreachable: { roomId: string; error: string }[] = [];
   for (const { room, agent } of identity ? listedAgents(home) : []) {
+    const byRoster = soleHostByRoster(agent, identity!.id);
     try {
       const status = await agent.command('status', { session: randomUUID() });
-      const hostDevices = (status?.devices ?? []).filter((d: { memberId?: string }) => d.memberId === status.ownerId).length;
       rooms.push({ roomId: room.roomId, title: typeof status?.title === 'string' ? pairingName(status.title) || null : null,
-        soleHost: !!status?.memberId && status.memberId === status.ownerId && hostDevices <= 1 });
+        soleHost: byRoster ?? soleHostByService(status) });
     } catch (error) {
-      if (roomGone(error)) rooms.push({ roomId: room.roomId, title: null, soleHost: false });
+      if (roomGone(error)) rooms.push({ roomId: room.roomId, title: null, soleHost: !!byRoster });
       else unreachable.push({ roomId: room.roomId, error: message(error) });
     }
   }
@@ -469,20 +617,21 @@ export async function unpairPerson(stop: (agent: BrowserAgent) => Promise<StopOu
   const rooms: { roomId: string; title: string | null; state: 'left' | 'kept' | 'failed'; error?: string }[] = [];
   for (const { room, agent } of listed) {
     let title: string | null = null;
+    // The roster this device's runner verified and kept says whether it is the only host device; the service's word only
+    // for a room with no kept roster. Hosting by its roster, a "gone" answer does not skip the check.
+    const byRoster = soleHostByRoster(agent, identity!.id);
+    const soleHost = () => rooms.push(options.anyway ? { roomId: room.roomId, title, state: 'kept' }
+      : { roomId: room.roomId, title, state: 'failed', error: 'This computer is the room\'s only host device. Unpair anyway to leave it without a host.' });
     try {
       const status = await agent.command('status', { session: randomUUID() });
       title = typeof status?.title === 'string' ? pairingName(status.title) || null : null;
-      const hostDevices = (status?.devices ?? []).filter((d: { memberId?: string }) => d.memberId === status.ownerId).length;
-      if (status?.memberId && status.memberId === status.ownerId && hostDevices <= 1) {
-        rooms.push(options.anyway ? { roomId: room.roomId, title, state: 'kept' }
-          : { roomId: room.roomId, title, state: 'failed', error: 'This computer is the room\'s only host device. Unpair anyway to leave it without a host.' });
-        continue;
-      }
+      if (byRoster ?? soleHostByService(status)) { soleHost(); continue; }
       if (status?.memberId) await agent.command('remove', { deviceId: identity!.id });
       else if (status?.request?.state === 'pending') await agent.command('cancel', { requestId: status.request.id });
       rooms.push({ roomId: room.roomId, title, state: 'left' });
     } catch (error) {
-      rooms.push(roomGone(error) ? { roomId: room.roomId, title, state: 'left' } : { roomId: room.roomId, title, state: 'failed', error: message(error) });
+      if (roomGone(error) && byRoster) soleHost();
+      else rooms.push(roomGone(error) ? { roomId: room.roomId, title, state: 'left' } : { roomId: room.roomId, title, state: 'failed', error: message(error) });
     }
   }
   const kept = rooms.filter(r => r.state === 'kept').map(({ roomId, title }) => ({ roomId, title }));
@@ -584,7 +733,15 @@ export function roomMembers(agent: BrowserAgent) {
     online: devices.some(d => d.memberId === m.id && d.online === true) }));
 }
 /** The room as the person device's runner last heard it from the room service (see PERSON_STATUS_FILE). */
-export const personRoomStatus = (agent: BrowserAgent) => readJson<PersonStatus>(join(agent.dir, PERSON_STATUS_FILE));
+export function personRoomStatus(agent: BrowserAgent): PersonStatus | undefined {
+  const status = readJson<PersonStatus>(join(agent.dir, PERSON_STATUS_FILE));
+  if (!status?.request) return status;
+  // The device code shown with this device's own companion request is the one it made, for its ten minutes; one the
+  // service names is dropped, and a request whose code was retired here is expired.
+  const { code: _fromService, ...request } = status.request as typeof status.request & { code?: unknown };
+  const { code, expired } = status.memberId ? {} : codeOf(agent, request);
+  return { ...status, request: { ...request, ...(expired ? { state: 'expired' as const } : {}), ...(code ? { code } : {}) } as typeof status.request };
+}
 /**
  * The room for the local API's room list. `connected`: the room's runner proved it is alive within the last 15 s.
  * `mentions`: unread messages for the person (an @mention or a reply to them). `waiting`: in a room they host, who is
@@ -942,6 +1099,8 @@ export function personStatus(home = personHome()) {
   const paired = pairedWith(home);
   return { initialized: !!identity, deviceId: identity?.id ?? null, home, rooms: rooms.length,
     pairedWith: paired ? { name: paired.name, origin: paired.origin } : null,
+    // The services a pairing or remote control link may name: the app refuses any other before a window opens.
+    services: knownServices(home),
     joined: rooms.filter(r => r.state === 'joined').length, waiting: rooms.filter(r => r.state === 'waiting').length,
     ...(identity ? {} : { next: 'Run person init to make this machine\'s person.' }) };
 }

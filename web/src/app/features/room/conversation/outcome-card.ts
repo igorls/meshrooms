@@ -14,6 +14,8 @@ import { ThreadStore } from '../../../state/room/thread-store';
 import { Attachments } from '../../../ui/attachments/attachments';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
 import { buildAttachmentViews } from './attachment-views';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
@@ -75,7 +77,7 @@ interface OutcomeReactionView {
 
 @Component({
   selector: 'mr-outcome-card',
-  imports: [Avatar, Attachments, Button, Icon, Markdown, ReactionChip, TimeAgo, Tooltip],
+  imports: [AgentMark, Avatar, Attachments, Button, Icon, Markdown, ReactionChip, TimeAgo, Tooltip],
   templateUrl: './outcome-card.html',
   styleUrl: './outcome-card.css',
 })
@@ -113,6 +115,9 @@ export class OutcomeCard {
     const r = this.row();
     return r.isCanonical ? `message-${r.id}` : `message-${r.deviceId.slice(0, 12)}-${r.id}`;
   });
+
+  /** The agent app's mark beside the author's name, when the app is one Meshrooms knows. */
+  protected readonly harnessMark = computed(() => agentMarkFor(this.row().harnessLabel));
 
   protected readonly authorLabel = computed(() => {
     const r = this.row();

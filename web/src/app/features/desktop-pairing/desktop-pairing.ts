@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output } from '@angular/core';
 import { PAIRING_MAX_ROOMS } from '@domain/browser/pairing';
+import { admittedListing, confirmDeviceLabel, deviceListing, waitingFor, type OpenRoomTrust } from '../../state/room/device-listing';
 import { Button } from '../../ui/button/button';
 import { CodeDisplay } from '../../ui/code-display/code-display';
 import { Notice } from '../../ui/notice/notice';
@@ -37,12 +38,35 @@ export class DesktopPairing {
   readonly name = input.required<string>();
   readonly device = input<string | undefined>(undefined);
   readonly linker = input<DesktopLinker | undefined>(undefined);
+  /** The room open on this device, if the dialog opened in one: it shows when the app is listed there. */
+  readonly openRoom = input<OpenRoomTrust | undefined>(undefined);
 
   readonly activeChange = output<boolean>();
 
   protected readonly text = this.copy.text;
   protected readonly run = this.service.run;
   protected readonly downloadUrl = this.service.downloadUrl;
+  private readonly confirmLabel = confirmDeviceLabel();
+
+  /**
+   * The rows as shown: a linked room says `joined` only once its roster lists the app; until then what the app waits
+   * for (the host's device signing, the host confirming it by hand, or, for a room not open here, either).
+   */
+  protected readonly rows = computed(() => (this.run()?.rooms ?? []).map(row => {
+    if (row.state === 'host') {
+      // Waiting for the host to admit it: once the host did, what it waits for now, and `joined` once listed.
+      const admitted = admittedListing(this.openRoom(), row.id, row.device);
+      return !admitted ? row : { ...row, state: admitted === 'listed' ? 'joined' as const : admitted };
+    }
+    if (row.state !== 'joined') return row;
+    const listing = row.byHand ? 'confirm' : deviceListing(this.openRoom(), row.id, row.device);
+    return listing === 'listed' ? row : { ...row, state: listing };
+  }));
+  /** What the app still waits for where it is linked and not listed, naming the host's action as the members list does. */
+  protected readonly waitingText = computed(() => {
+    const waits = waitingFor(this.rows().map(row => row.state));
+    return waits ? this.copy.format(this.text().listing[waits], { action: this.confirmLabel() }) : '';
+  });
 
   protected readonly introText = computed(() => {
     const count = Math.min(this.rooms().length, PAIRING_MAX_ROOMS);

@@ -170,6 +170,11 @@ export async function startDaemon(
 
   const script = `
     import { startLocalApi, requestBrowserLink } from './server/local-api.ts';
+    import { RemoteMachines } from './server/control-machines.ts';
+    // The controller's side as the daemon has it, with no socket behind it: nothing is enrolled here.
+    const offline = () => { throw Object.assign(new Error('This daemon stands in for the app: it has no control socket.'), { status: 409, code: 'control-no-identity' }); };
+    const machines = new RemoteMachines({ home: ${JSON.stringify(homeDir)}, log: () => {}, service: () => 'http://127.0.0.1:1', enabled: () => false,
+      transport: { identity: async () => offline(), send: async () => offline(), sync: async () => {}, askPeers: () => {} } });
     const agents = {
       deps: {} as never,
       scanner: {
@@ -190,7 +195,7 @@ export async function startDaemon(
         }),
       },
     };
-    const srv = startLocalApi({ dir: ${JSON.stringify(apiDir)}, home: ${JSON.stringify(homeDir)}, port: 0, distDir: ${JSON.stringify(distDir)}, log: () => {}, agents });
+    const srv = startLocalApi({ dir: ${JSON.stringify(apiDir)}, home: ${JSON.stringify(homeDir)}, port: 0, distDir: ${JSON.stringify(distDir)}, log: () => {}, agents, machines });
     const link = await requestBrowserLink(${JSON.stringify(apiDir)}, () => true);
     console.log(JSON.stringify({ origin: srv.url, ticketUrl: link.url }));
     process.stdin.resume();

@@ -77,7 +77,7 @@ describe('DesktopPairingDialog', () => {
 
   it('tells a paired browser how rooms reach the app, and can pair again', async () => {
     storage().setItem(PAIRED_FLAG, '1');
-    storage().setItem(SYNC_KEY, JSON.stringify({ device: DEVICE, key: 'A'.repeat(42) + 'A' }));
+    storage().setItem(SYNC_KEY, JSON.stringify({ device: DEVICE, key: 'A'.repeat(42) + 'A', app: 'app-key' }));
     await mount({});
     expect(el.querySelector('#mr-desktop-app-title')?.textContent).toContain('Meshrooms on this computer');
     expect(el.textContent).toContain('This browser is paired with the app.');
@@ -85,9 +85,15 @@ describe('DesktopPairingDialog', () => {
     (el.querySelector('[data-desktop-app-pair-again]') as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(el.querySelector('mr-desktop-pairing')).toBeTruthy();
+    // A pairing as the release kept it, with no app key pinned, is not one: the dialog pairs.
+    TestBed.resetTestingModule();
+    storage().setItem(SYNC_KEY, JSON.stringify({ device: DEVICE, key: 'A'.repeat(42) + 'A' }));
+    await mount({});
+    expect(el.textContent).not.toContain('This browser is paired with the app.');
+    expect(el.querySelector('mr-desktop-pairing')).toBeTruthy();
   });
 
-  it('says why it opened when Add to Meshrooms couldn’t finish, and asks for a room before pairing', async () => {
+  it('says why it opened when Add to desktop app couldn’t finish, and asks for a room before pairing', async () => {
     storage().setItem(PAIRED_FLAG, '1');
     await mount({ reason: 'needs-key' });
     expect(el.querySelector('[data-desktop-app-reason]')?.textContent).toContain('Pair it once more to turn that on');

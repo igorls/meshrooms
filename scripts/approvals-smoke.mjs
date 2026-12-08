@@ -21,10 +21,12 @@
 // Needs `bun run build` (the daemon serves dist/ to the local page), `bun run build:bridge` (the development app runs
 // it), the development app (`cargo build` in desktop/src-tauri; its path in MESHROOMS_DESKTOP_APP), Playwright with
 // Chromium, and a room service:
-//   MESHROOMS_BROWSER_PORT=14337 MESHROOMS_BROWSER_DATA=<scratch> bun run server/browser/main.ts
+//   MESHROOMS_RELAY_ENABLED=1 MESHROOMS_RELAY_SECRET="$(openssl rand -hex 32)" \
+//     MESHROOMS_BROWSER_PORT=14337 MESHROOMS_BROWSER_DATA=<scratch> bun run server/browser/main.ts
 //   MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14337 MESHROOMS_DESKTOP_APP=<exe> node scripts/approvals-smoke.mjs
 // Screenshots and logs go to .impeccable/review (MESHROOMS_SMOKE_OUT to choose another folder).
 import { createRequire } from 'node:module';
+import { personInvite, waitForVerifiedMember } from './desktop-smoke-membership.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -87,7 +89,7 @@ const appEnv = { ...env, MESHROOMS_DEV_NOTIFIED: notified, MESHROOMS_DEV_OPENED:
 const person = join(scratch, '.meshrooms', 'person'), daemonDir = join(scratch, '.meshrooms', 'daemon');
 const bridgeWith = (input, ...args) => {
   const run = spawnSync(bunPath, ['--no-env-file', script, ...args], { env, encoding: 'utf8', timeout: 120_000, cwd: scratch, ...(input === undefined ? {} : { input }) });
-  if (run.status !== 0) throw new Error(`${args.join(' ')} failed: ${run.stderr || run.stdout}`);
+  if (run.status !== 0) throw new Error(`${args.slice(0, 2).join(' ')} failed: ${run.stderr || run.stdout}`);
   return JSON.parse(run.stdout.trim().split('\n').at(-1));
 };
 const bridge = (...args) => bridgeWith(undefined, ...args);
@@ -135,12 +137,19 @@ async function page(viewport = { width: 1365, height: 1000 }) {
 try {
   const alex = await page();
   await alex.goto(`${origin}/rooms`);
-  await alex.getByLabel('Your name', { exact: true }).fill('Alex');
-  await alex.getByLabel('Room name', { exact: true }).fill('Approvals check');
-  if (process.env.MESHROOMS_TEST_INVITE) await alex.getByLabel('Invite code', { exact: true }).fill(process.env.MESHROOMS_TEST_INVITE);
-  await alex.getByRole('button', { name: 'Create room', exact: true }).click();
+  // The first room is made through the questions, one at a time: the name, the room's name, then an invite if one is asked for.
+  const field = name => alex.locator(`mr-create-room [data-create-field="${name}"]`);
+  await field('name').fill('Alex');
+  await field('name').press('Enter');
+  await field('title').fill('Approvals check');
+  if (process.env.MESHROOMS_TEST_INVITE) {
+    await field('title').press('Enter');
+    await field('invite').fill(process.env.MESHROOMS_TEST_INVITE);
+  }
+  await alex.locator('mr-create-room button[type="submit"]').click();
   await alex.waitForURL(/\/r\//);
-  const roomUrl = alex.url(), roomId = roomUrl.split('/r/')[1];
+  const roomUrl = await personInvite(alex, until);
+  const roomId = new URL(roomUrl).pathname.split('/r/')[1];
 
   // The daemon, with the app's approval routes on, from the bridge the app runs.
   daemon = spawn(bunPath, ['--no-env-file', script, 'daemon', 'run', '--approvals'], { env, stdio: ['ignore', daemonLog, daemonLog], windowsHide: true, cwd: scratch });
@@ -150,6 +159,7 @@ try {
   await alex.getByRole('button', { name: 'Admit', exact: true }).click();
   await until(() => bridge('person', 'rooms').some(r => r.roomId === roomId && r.state === 'joined'), 'the person device to be admitted', 90_000);
 
+  await waitForVerifiedMember(api, proofOf(api), roomId, until);
   // The app, in the background: it reads the feed, and the tray counts what waits.
   shell = spawn(app, ['--background'], { env: appEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   for (const stream of [shell.stdout, shell.stderr]) stream.on('data', chunk => { said += chunk.toString(); writeSync(appLog, chunk); });
@@ -160,7 +170,8 @@ try {
   let from = mark();
   const elm = bridge('agent', 'request', '--name', 'Elm', '--harness', 'claude', '--model', 'sonnet');
   const notice = await until(() => notices().find(n => n.target.kind === 'app'), 'the approval notice', 90_000);
-  assert.deepEqual(notice, { title: 'Meshrooms · Approval waiting', body: notice.body, target: { kind: 'app' } });
+  // The notice carries its tier and tag now (server/notifications.ts): an approval is urgent, tagged 'approvals', not silent.
+  assert.deepEqual(notice, { title: 'Meshrooms · Approval waiting', body: notice.body, target: { kind: 'app' }, tier: 'urgent', tag: 'approvals', silent: false });
   await heard('tray approvals: 1 waiting', from, 30_000);
   from = mark();
   await hand('--dev-notify-click=last');

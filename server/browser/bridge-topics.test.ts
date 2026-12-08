@@ -70,7 +70,7 @@ function setupAgentRoom() {
   const state = { stop: false };
   agent.command = (async (action: string) => {
     if (action !== 'status') return {};
-    if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+    if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
     return { memberId: wren, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'open' } };
   }) as BrowserAgent['command'];
 
@@ -332,9 +332,9 @@ describe('Agent Bridge CLI + runner end-to-end topicTag support', () => {
     cleanups.push(() => webhook.stop(true));
     await relayWakeRegister(cloudAgent, `http://127.0.0.1:${webhook.port}/hook`, 'relay-topic-key');
     const status = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
-    const roster = await buildNextHostRoster(status, hostId.id, status.roster, v => host.sign(v));
+    const roster = await buildNextHostRoster(status, hostId.id, status.roster, v => host.sign(v), undefined, undefined, () => true);
     await host.command('roster-publish', { roster: roster! });
-    const secret = await cloudAgent.exportKeySecret(hostId.id.slice(0, 16));
+    const secret = await cloudAgent.exportKeySecret(hostId.id.slice(0, 32));
 
     const prevKey = process.env.MESHROOMS_AGENT_KEY;
     const prevWakeRoom = process.env.MESHROOMS_WAKE_ROOM;

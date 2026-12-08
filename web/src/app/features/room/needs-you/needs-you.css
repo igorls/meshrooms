@@ -91,7 +91,7 @@
 }
 
 /* Phone: one 44px row, and the chips scroll sideways rather than wrap. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-needs-you {
     padding-inline: var(--space-5);
   }

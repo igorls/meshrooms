@@ -253,6 +253,10 @@ fn check(app: &AppHandle, asked: bool) {
                 updating.ready = Some((update, bytes));
                 updating.last = Some((now, true));
             }
+            // With nothing open it installs on its own in a moment; with a window open it waits for the person.
+            if !quiet(windows_shown(app), actions_running(app)) {
+                crate::notify::update_ready(app, &version);
+            }
             set(app, Phase::Ready { version });
         }
         // The version whose install failed waits for the next regular check, not the retry after a failed one.

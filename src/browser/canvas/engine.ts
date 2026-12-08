@@ -35,7 +35,9 @@ import { validateTextScalars, type FugueMaxDoc } from '../vfs/fuguemax';
 import { compareOrderKeys } from '../vfs/move-tree';
 import {
   computeRevocationPrefixCidDigest,
+  coveringRevocationCutoff,
   isRecordAllowedByRevocationCutoff,
+  judgeByRevocationCutoffs,
   type VfsRevocationCutoff,
   type VfsRevocationCutoffRecord,
 } from '../vfs/keyring';
@@ -63,6 +65,8 @@ import {
   CANVAS_OP_LOG_MAX_RECORDS,
   CANVAS_PENDING_MAX_EPOCH_AHEAD,
   CANVAS_PENDING_MAX_GLOBAL,
+  CANVAS_CUTOFF_PENDING_MAX_GLOBAL,
+  CANVAS_CUTOFF_PENDING_MAX_PER_MEMBER,
   CANVAS_PENDING_MAX_PER_DEVICE,
   CANVAS_PENDING_TTL_MS,
   CANVAS_PENDING_UNVERIFIED_MAX_GLOBAL,
@@ -275,6 +279,7 @@ export type CanvasRoomEngineOptions = {
   store: VfsRoomStore;
   selfMemberId: string;
   selfDeviceId: string;
+  selfSignPublicKey?: string;
   selfRole: CanvasActorRole;
   sign: SignFn;
   /** Preferred opaque envelope crypto adapter (avoids exposing raw room key bytes, `01` §6.1 / N2). */
@@ -285,6 +290,11 @@ export type CanvasRoomEngineOptions = {
   getActiveEpoch: () => number;
   /** Optional revocation cutoff lookup so pre-cutoff historical records from departed devices still sync (S3). */
   getRevocationCutoff?: (deviceId: string) => VfsRevocationCutoffRecord | undefined;
+  /**
+   * Round 10: every held canvas cutoff of a device (one per removal turn). Each record is judged by the one with the
+   * smallest epoch above its own; when omitted, `getRevocationCutoff` stands for a single one.
+   */
+  getRevocationCutoffs?: (deviceId: string) => VfsRevocationCutoffRecord[];
   /**
    * Optional active admitted agent-role member count from the verified room roster (PR #315 S2).
    * When provided, each agent receives `floor(agentPool / max(1, admittedAgents, activeAgents))`
@@ -324,7 +334,8 @@ type PendingCanvasRecord = {
   memberId: string;
   /** Original arrival timestamp — NEVER refreshed on retry so the 5-minute TTL always fires (R2-S4). */
   receivedAt: number;
-  reason: 'missing-key' | 'lamport-gap';
+  /** `cutoff` (round 10): a removed device's verified record waiting for the cutoff of its removal. */
+  reason: 'missing-key' | 'lamport-gap' | 'cutoff';
   /** Minimum local Lamport required before a `lamport-gap` entry can be admitted without re-verifying (R2-S4). */
   requiredLamport?: number;
 };
@@ -582,6 +593,7 @@ export async function createCanvasEngineFromVfs(options: {
     store: options.store,
     selfMemberId: options.vfsEngine.selfMemberId,
     selfDeviceId: options.vfsEngine.selfDeviceId,
+    selfSignPublicKey: options.vfsEngine.selfSignPublicKey,
     selfRole: options.vfsEngine.selfRole,
     sign: options.sign,
     crypto: {
@@ -591,17 +603,19 @@ export async function createCanvasEngineFromVfs(options: {
     },
     getActiveEpoch: () => options.vfsEngine.activeEpoch,
     getRevocationCutoff: (deviceId) => options.vfsEngine.getCanvasRevocationCutoff(deviceId),
+    getRevocationCutoffs: (deviceId) => options.vfsEngine.getCanvasRevocationCutoffs(deviceId),
     ...(options.getAdmittedAgentCount ? { getAdmittedAgentCount: options.getAdmittedAgentCount } : {}),
     deviceSealKey: options.deviceSealKey,
     now: options.now,
   });
   options.vfsEngine.registerCanvasRevocationHooks({
     computeCutoffs: (revokedDeviceIds) => engine.computeRevocationCutoffs(revokedDeviceIds),
-    reconcileCutoffs: (cutoffs) => engine.reconcileRevocationCutoffs(cutoffs),
+    reconcileCutoffs: (deviceIds) => engine.reconcileRevocationCutoffs(deviceIds),
   });
-  const existingCutoffs = options.vfsEngine.getAllCanvasRevocationCutoffs();
-  if (Object.keys(existingCutoffs).length > 0) {
-    await engine.reconcileRevocationCutoffs(existingCutoffs);
+  // Round 10: at open, each held record by the cutoff that covers its epoch (a device listed again keeps what it wrote since).
+  const existingCutoffIds = Object.keys(options.vfsEngine.getAllCanvasRevocationCutoffs());
+  if (existingCutoffIds.length > 0) {
+    await engine.reconcileRevocationCutoffs(existingCutoffIds);
   }
   return engine;
 }
@@ -610,6 +624,7 @@ export class CanvasRoomEngine {
   readonly roomId: string;
   readonly selfMemberId: string;
   readonly selfDeviceId: string;
+  private readonly selfSignPublicKey?: string;
   readonly selfRole: CanvasActorRole;
 
   private readonly store: VfsRoomStore;
@@ -617,6 +632,7 @@ export class CanvasRoomEngine {
   private readonly roomCrypto: CanvasRoomCrypto;
   private readonly getActiveEpoch: () => number;
   private readonly getRevocationCutoff?: (deviceId: string) => VfsRevocationCutoffRecord | undefined;
+  private readonly getRevocationCutoffs?: (deviceId: string) => VfsRevocationCutoffRecord[];
   private readonly getAdmittedAgentCount?: () => number | undefined;
   private readonly deviceSealKey: Uint8Array;
   private readonly now: () => number;
@@ -654,7 +670,7 @@ export class CanvasRoomEngine {
   private pendingRecords = new Map<string, PendingCanvasRecord>();
   /** Separate bounded pending buffer for UNVERIFIED `missing-key` records so forged packets cannot evict verified entries (R3-N5, R4-N1). */
   private unverifiedPendingRecords = new Map<string, PendingCanvasRecord>();
-  /** Devices whose digest-form revocation cutoff prefix (`1..cutoff.seq`) has been cryptographically verified (R3-B1). */
+  /** `deviceId:cutoffEpoch` whose digest-form revocation cutoff prefix (`1..cutoff.seq`) has been verified (R3-B1, round 10). */
   private verifiedRevocationPrefixes = new Set<string>();
   /** Compact in-memory `seq -> metadata` index for disk-backed unfolded `cvq:` quarantine records (envelopes live in KV, R5-S1). */
   private stagedRevocationPrefixes = new Map<string, Map<number, StagedRevocationEntry>>();
@@ -679,6 +695,7 @@ export class CanvasRoomEngine {
     this.store = opts.store;
     this.selfMemberId = opts.selfMemberId;
     this.selfDeviceId = opts.selfDeviceId;
+    this.selfSignPublicKey = opts.selfSignPublicKey;
     this.selfRole = opts.selfRole;
     this.sign = opts.sign;
     if (opts.crypto) {
@@ -690,6 +707,7 @@ export class CanvasRoomEngine {
     }
     this.getActiveEpoch = opts.getActiveEpoch;
     this.getRevocationCutoff = opts.getRevocationCutoff;
+    this.getRevocationCutoffs = opts.getRevocationCutoffs;
     this.getAdmittedAgentCount = opts.getAdmittedAgentCount;
     this.deviceSealKey = opts.deviceSealKey;
     this.now = opts.now ?? (() => Date.now());
@@ -1437,6 +1455,26 @@ export class CanvasRoomEngine {
     };
   }
 
+  /** Every held canvas cutoff of `deviceId` (round 10). */
+  private cutoffsOf(deviceId: string): VfsRevocationCutoffRecord[] {
+    if (this.getRevocationCutoffs) return this.getRevocationCutoffs(deviceId);
+    const one = this.getRevocationCutoff?.(deviceId);
+    return one ? [one] : [];
+  }
+
+  /**
+   * Round 10: whether a held record stays, by the held cutoff that covers its epoch; a record none covers stays (it was
+   * taken when its device was listed, or before this device learned of a removal; the cutoff of that removal decides it
+   * when it arrives).
+   */
+  private async isHeldRecordKept(rec: { deviceId: string; epoch: number; seq: number; lamport: number; cid: string }): Promise<boolean> {
+    const cutoffs = this.cutoffsOf(rec.deviceId);
+    if (cutoffs.length === 0) return true;
+    const cutoff = coveringRevocationCutoff(cutoffs, rec.epoch);
+    if (!cutoff) return true;
+    return this.isStoredRecordAllowedByCutoff(rec, cutoff);
+  }
+
   private async isStoredRecordAllowedByCutoff(
     rec: { deviceId: string; epoch: number; seq: number; lamport: number; cid: string },
     cutoff: VfsRevocationCutoffRecord | undefined,
@@ -1444,7 +1482,8 @@ export class CanvasRoomEngine {
     if (!cutoff) return false;
     if (!isRecordAllowedByRevocationCutoff(cutoff, rec)) return false;
     if (cutoff.contiguousCidDigest !== undefined && cutoff.seq > 0 && rec.seq <= cutoff.seq) {
-      if (this.verifiedRevocationPrefixes.has(rec.deviceId)) return true;
+      const prefixKey = `${rec.deviceId}:${cutoff.epoch}`;
+      if (this.verifiedRevocationPrefixes.has(prefixKey)) return true;
       const bySeq = this.seqToCids.get(rec.deviceId);
       if (!bySeq) return false;
       const prefixCids: string[] = [];
@@ -1455,7 +1494,7 @@ export class CanvasRoomEngine {
       }
       const digest = await computeRevocationPrefixCidDigest(prefixCids);
       if (digest === cutoff.contiguousCidDigest) {
-        this.verifiedRevocationPrefixes.add(rec.deviceId);
+        this.verifiedRevocationPrefixes.add(prefixKey);
         return true;
       }
       return false;
@@ -1481,25 +1520,18 @@ export class CanvasRoomEngine {
       const filteredOps: CanvasFoldOpInput[] = [];
       let dropped = false;
       for (const op of existing.ops) {
-        const signer = await signerLookup(op.body.deviceId);
-        if (signer?.revoked) {
-          const cutoff = this.getRevocationCutoff?.(op.body.deviceId);
-          // R4-S3 / R5-S2: When the host published a canvas cutoff, strictly reconcile already-held ops against it.
-          // When no canvas cutoff was published (flag-off host), keep already-held pre-removal records intact while
-          // still rejecting new inbound records in `acceptRecordUnlocked` (see `docs/flows/canvas-substrate.md` for
-          // the known newcomer trade-off when a room host runs without `MESHROOMS_CANVAS`).
-          if (cutoff) {
-            const cid = op.cid ?? '';
-            const ok = cid
-              ? await this.isStoredRecordAllowedByCutoff(
-                  { deviceId: op.body.deviceId, epoch: op.body.epoch, seq: op.body.seq, lamport: op.body.lamport, cid },
-                  cutoff,
-                )
-              : false;
-            if (!ok) {
-              dropped = true;
-              continue;
-            }
+        // R4-S3 / R5-S2 / round 10: a held op is checked against the held cutoff that covers its epoch, whatever its
+        // device is now (listed again or not). With no covering cutoff (none published, or not received yet) it stays,
+        // while new inbound records are judged in `acceptRecordUnlocked` (see `docs/flows/canvas-substrate.md` for the
+        // known newcomer trade-off when a room host runs without `MESHROOMS_CANVAS`).
+        if (this.cutoffsOf(op.body.deviceId).length > 0) {
+          const cid = op.cid ?? '';
+          const ok = cid
+            ? await this.isHeldRecordKept({ deviceId: op.body.deviceId, epoch: op.body.epoch, seq: op.body.seq, lamport: op.body.lamport, cid })
+            : false;
+          if (!ok) {
+            dropped = true;
+            continue;
           }
         }
         filteredOps.push(op);
@@ -1539,9 +1571,13 @@ export class CanvasRoomEngine {
             const envBytes = unpackLocalCanvasOp(storedOp).rawEnvBytes;
             if (!this.roomCrypto.hasKey(meta.epoch)) return null;
             const signer = signerLookup ? await signerLookup(meta.deviceId) : undefined;
-            const pubKey = signer?.signPublicKey ?? meta.signerPublicKey;
-            const memberId = signer?.memberId ?? meta.signerMemberId;
-            const role: CanvasActorRole = signer?.role ?? meta.authorRole ?? 'human';
+            // Round 10: a held record is checked against the member and role it was taken under (verified then, kept
+            // sealed on this device), not the device's member now: a device admitted again as a new member keeps what it
+            // wrote before. The key is the device's own (its id is the key's hash); the cutoffs below still judge it.
+            // Older local index entries omit their own public key. The device can verify its own work offline.
+            const pubKey = meta.signerPublicKey || (meta.deviceId === this.selfDeviceId ? this.selfSignPublicKey : undefined) || signer?.signPublicKey;
+            const memberId = meta.signerMemberId || signer?.memberId;
+            const role: CanvasActorRole = meta.authorRole ?? signer?.role ?? 'human';
             if (!pubKey || !memberId) return null;
             const opened = await openCanvasRecord({
               bytes: envBytes,
@@ -1556,18 +1592,12 @@ export class CanvasRoomEngine {
               signerPublicKey: pubKey,
               signerMemberId: memberId,
             });
-            // R3-B1 / R4-S3: Enforce host-signed canvas revocation cutoff during hydration when present;
-            // keep already-held pre-removal records when the host runs without canvas (no canvas cutoff).
-            if (signer?.revoked) {
-              const cutoff = this.getRevocationCutoff?.(meta.deviceId);
-              if (cutoff) {
-                const allowed = await this.isStoredRecordAllowedByCutoff(
-                  { deviceId: meta.deviceId, epoch: meta.epoch, seq: meta.seq, lamport: opened.body.lamport, cid: opened.cid },
-                  cutoff,
-                );
-                if (!allowed) return null;
-              }
-            }
+            // R3-B1 / R4-S3 / round 10: enforce the host-signed canvas cutoff that covers the record's epoch during
+            // hydration, whatever its device is now; keep held records no cutoff covers.
+            const kept = await this.isHeldRecordKept(
+              { deviceId: meta.deviceId, epoch: meta.epoch, seq: meta.seq, lamport: opened.body.lamport, cid: opened.cid },
+            );
+            if (!kept) return null;
             return { meta, envBytes, pubKey, memberId, role, opened };
           } catch {
             return null;
@@ -2109,7 +2139,7 @@ export class CanvasRoomEngine {
     packet: CanvasRecordPacket;
     signerLookup: VfsSignerLookup;
     memberId: string;
-    reason: 'missing-key' | 'lamport-gap';
+    reason: 'missing-key' | 'lamport-gap' | 'cutoff';
     requiredLamport?: number;
     receivedAt?: number;
   }): void {
@@ -2119,10 +2149,10 @@ export class CanvasRoomEngine {
     const targetMap = params.reason === 'missing-key' ? this.unverifiedPendingRecords : this.pendingRecords;
     const perMemberCap = params.reason === 'missing-key'
       ? CANVAS_PENDING_UNVERIFIED_MAX_PER_MEMBER
-      : CANVAS_PENDING_MAX_PER_DEVICE;
+      : params.reason === 'cutoff' ? CANVAS_CUTOFF_PENDING_MAX_PER_MEMBER : CANVAS_PENDING_MAX_PER_DEVICE;
     const globalCap = params.reason === 'missing-key'
       ? CANVAS_PENDING_UNVERIFIED_MAX_GLOBAL
-      : CANVAS_PENDING_MAX_GLOBAL;
+      : params.reason === 'cutoff' ? CANVAS_CUTOFF_PENDING_MAX_GLOBAL : CANVAS_PENDING_MAX_GLOBAL;
     const existing = targetMap.get(params.packet.cid);
     const receivedAt = existing?.receivedAt ?? params.receivedAt ?? this.now();
     if (existing) {
@@ -2131,9 +2161,17 @@ export class CanvasRoomEngine {
       existing.requiredLamport = params.requiredLamport;
       return;
     }
+    // Round 12: a waiting cutoff record and a lamport-gap record count against budgets of their own kind, so one kind
+    // never evicts the other.
+    const sameKind = (entry: PendingCanvasRecord) => (entry.reason === 'cutoff') === (params.reason === 'cutoff');
     let memberCount = 0;
+    let kindCount = 0;
     let oldestMemberCid: string | undefined;
+    let oldestKindCid: string | undefined;
     for (const [cid, entry] of targetMap) {
+      if (!sameKind(entry)) continue;
+      kindCount++;
+      if (oldestKindCid === undefined) oldestKindCid = cid;
       if (entry.memberId === params.memberId) {
         memberCount++;
         if (oldestMemberCid === undefined) oldestMemberCid = cid;
@@ -2141,11 +2179,17 @@ export class CanvasRoomEngine {
     }
     if (memberCount >= perMemberCap && oldestMemberCid) {
       targetMap.delete(oldestMemberCid);
+      kindCount--;
+      if (oldestKindCid === oldestMemberCid) oldestKindCid = undefined;
     }
-    while (targetMap.size >= globalCap) {
-      const oldest = targetMap.keys().next().value;
-      if (oldest !== undefined) targetMap.delete(oldest);
-      else break;
+    while (kindCount >= globalCap) {
+      if (oldestKindCid === undefined) {
+        for (const [cid, entry] of targetMap) if (sameKind(entry)) { oldestKindCid = cid; break; }
+      }
+      if (oldestKindCid === undefined) break;
+      targetMap.delete(oldestKindCid);
+      oldestKindCid = undefined;
+      kindCount--;
     }
     targetMap.set(params.packet.cid, {
       packet: params.packet,
@@ -2191,6 +2235,9 @@ export class CanvasRoomEngine {
         if (entry.requiredLamport !== undefined && this.lamport < entry.requiredLamport) {
           continue;
         }
+        // Round 10: a record waiting for its removal's cutoff is tried again only when a cutoff of its device arrived
+        // or its device is listed again (`drainCutoffPending`), not on every pass.
+        if (entry.reason === 'cutoff') continue;
         this.pendingRecords.delete(cid);
         try {
           const res = await this.acceptRecordUnlocked(entry.packet, entry.signerLookup, true, entry.receivedAt);
@@ -2227,7 +2274,7 @@ export class CanvasRoomEngine {
     };
   }
 
-  async handleHave(have: CanvasHavePacket): Promise<CanvasOpsPacket | null> {
+  async handleHave(have: CanvasHavePacket, signerLookup?: VfsSignerLookup): Promise<CanvasOpsPacket | null> {
     if (!isCanvasHavePacket(have, this.roomId)) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid canvas-have packet.');
     }
@@ -2276,6 +2323,28 @@ export class CanvasRoomEngine {
     const peerConflicts = new Set(have.conflictIds ?? []);
     const missing: Array<{ meta: StoredCanvasRecordMeta; phase: number }> = [];
     let scannedCount = 0;
+    // Round 10 (E6): never offer a record this device would not take itself now (its covering cutoff refuses it, or its
+    // device is removed and no held cutoff covers it), so a refusal on the other side does not repeat each exchange.
+    const offerable = new Map<string, boolean | ((meta: StoredCanvasRecordMeta) => boolean)>();
+    const mayOffer = async (meta: StoredCanvasRecordMeta): Promise<boolean> => {
+      let rule = offerable.get(meta.deviceId);
+      if (rule === undefined) {
+        const cutoffs = this.cutoffsOf(meta.deviceId);
+        const signer = signerLookup ? await signerLookup(meta.deviceId) : undefined;
+        const listed = signer ? (signer.listed ?? !signer.revoked) : true;
+        if (cutoffs.length === 0 && listed) {
+          rule = true;
+        } else {
+          rule = (m: StoredCanvasRecordMeta) => {
+            const cutoff = coveringRevocationCutoff(cutoffs, m.epoch);
+            if (cutoff) return isRecordAllowedByRevocationCutoff(cutoff, m);
+            return listed;
+          };
+        }
+        offerable.set(meta.deviceId, rule);
+      }
+      return rule === true ? true : rule === false ? false : rule(meta);
+    };
 
     for (const meta of this.recordMetaByCid.values()) {
       scannedCount++;
@@ -2287,9 +2356,11 @@ export class CanvasRoomEngine {
       const peerHead = have.heads[meta.deviceId] ?? 0;
       const isConflict = (this.seqToCids.get(meta.deviceId)?.get(meta.seq)?.size ?? 0) > 1;
       if (meta.seq > peerHead || (isConflict && !peerConflicts.has(meta.cid))) {
+        if (!(await mayOffer(meta))) continue;
         missing.push({ meta, phase });
       }
     }
+    if (missing.length === 0 && !have.cursor) return null;
 
     // Prioritize open canvas (phase 0) first (`01` §6.2), then other canvases (phase 1), ascending receipt order.
     missing.sort((a, b) => (a.phase !== b.phase ? a.phase - b.phase : a.meta.receivedOrder - b.meta.receivedOrder));
@@ -2389,26 +2460,22 @@ export class CanvasRoomEngine {
       throw new VfsError('VFS_INVALID_SIGNATURE', `Unknown roster signer for device ${packet.deviceId}.`);
     }
 
-    // R2-B3: Enforce the exact VFS host-signed CID-committed revocation cutoff rule for revoked/departed devices.
-    let revocationCutoff: VfsRevocationCutoffRecord | undefined;
-    if (signer.revoked) {
-      revocationCutoff = this.getRevocationCutoff?.(packet.deviceId);
-      if (
-        !revocationCutoff
-        || !signer.signPublicKey
-        || !isRecordAllowedByRevocationCutoff(revocationCutoff, {
-          epoch: packet.epoch,
-          seq: packet.seq,
-          lamport: 0,
-          cid: packet.cid,
-        })
-      ) {
-        throw new VfsError(
-          'VFS_EPOCH_UNAUTHORIZED',
-          `Rejected post-cutoff canvas record from revoked device ${packet.deviceId}.`,
-          { status: 403 },
-        );
-      }
+    // R2-B3 / round 10: judged by the held canvas cutoff that covers the record's epoch, whatever its device is now; a
+    // record none covers is taken from a listed device and waits (verified, below) for one removed with a cutoff.
+    const deviceCutoffs = this.cutoffsOf(packet.deviceId);
+    const judged = judgeByRevocationCutoffs(
+      deviceCutoffs,
+      { epoch: packet.epoch, seq: packet.seq, lamport: 0, cid: packet.cid },
+      signer,
+    );
+    const revocationCutoff: VfsRevocationCutoffRecord | undefined = judged.cutoff;
+    const awaitsCutoff = judged.verdict === 'pending';
+    if (!awaitsCutoff && (judged.verdict !== 'accept' || (revocationCutoff && !signer.signPublicKey))) {
+      throw new VfsError(
+        'VFS_EPOCH_UNAUTHORIZED',
+        `Rejected post-cutoff canvas record from revoked device ${packet.deviceId}.`,
+        { status: 403 },
+      );
     }
 
     if (!this.roomCrypto.hasKey(packet.epoch)) {
@@ -2449,6 +2516,20 @@ export class CanvasRoomEngine {
       signerMemberId: signer.memberId,
     });
 
+    if (awaitsCutoff) {
+      // Round 10 (E4): authentic, but its removal's cutoff has not arrived. Held in the bounded verified buffer (per-device
+      // and global caps, 5-minute TTL), never stored or folded, never remembered as refused; tried again when a cutoff of
+      // its device arrives or it is listed again, and offered again by the next exchange if it was dropped.
+      this.holdPendingRecord({
+        packet,
+        signerLookup,
+        memberId: signer.memberId,
+        reason: 'cutoff',
+        receivedAt: originalReceivedAt,
+      });
+      return { accepted: false, duplicate: false, equivocationDetected: false, pending: true, cid: packet.cid };
+    }
+
     // R2-B3 / R3-B1 / R5-S1: Post-decrypt revocation cutoff enforcement with authentic `body.lamport`
     // AND disk-backed unfolded digest-prefix verification (envelopes live in KV under `cvq:`, keeping only
     // compact `seq -> cid` metadata in RAM so >1 MiB prefixes and >15-min slow syncs verify cleanly!).
@@ -2472,7 +2553,7 @@ export class CanvasRoomEngine {
         revocationCutoff.contiguousCidDigest !== undefined
         && revocationCutoff.seq > 0
         && packet.seq <= revocationCutoff.seq
-        && !this.verifiedRevocationPrefixes.has(packet.deviceId)
+        && !this.verifiedRevocationPrefixes.has(`${packet.deviceId}:${revocationCutoff.epoch}`)
       ) {
         let staged = this.stagedRevocationPrefixes.get(packet.deviceId);
         // Count already-held contiguous seqs + already-staged contiguous seqs for this device.
@@ -2591,17 +2672,25 @@ export class CanvasRoomEngine {
             { status: 403 },
           );
         }
-        this.verifiedRevocationPrefixes.add(packet.deviceId);
-        // Extract earlier disk-backed quarantined entries (excluding current `packet.seq`) to promote cleanly.
+        this.verifiedRevocationPrefixes.add(`${packet.deviceId}:${revocationCutoff.epoch}`);
+        // Extract earlier disk-backed quarantined entries (excluding current `packet.seq`) to promote cleanly; round 10:
+        // only those this cutoff judges (an entry another removal's cutoff covers waits for that one's prefix).
+        const judgedHere = (entry: StagedRevocationEntry) => coveringRevocationCutoff(deviceCutoffs, entry.epoch)?.epoch === revocationCutoff.epoch;
         promoteVerifiedPrefixEntries = staged
           ? [...staged.entries()]
-              .filter(([s]) => s !== packet.seq)
+              .filter(([s, entry]) => s !== packet.seq && judgedHere(entry))
               .sort(([a], [b]) => a - b)
               .map(([, entry]) => entry)
           : [];
         const currentReplaced = staged?.get(packet.seq);
-        this.stagedRevocationPrefixMeta.delete(packet.deviceId);
-        this.stagedRevocationPrefixes.delete(packet.deviceId);
+        if (staged) {
+          staged.delete(packet.seq);
+          for (const entry of promoteVerifiedPrefixEntries) staged.delete(entry.seq);
+        }
+        if (!staged || staged.size === 0) {
+          this.stagedRevocationPrefixMeta.delete(packet.deviceId);
+          this.stagedRevocationPrefixes.delete(packet.deviceId);
+        }
         if (currentReplaced) {
           await this.store.kvDelete(currentReplaced.qKey);
           this.untrackCanvasKeyUsage(currentReplaced.qKey);
@@ -2890,19 +2979,32 @@ export class CanvasRoomEngine {
    * so replicas whose roster lagged purge post-removal records and converge identically with newcomers (R3-B1).
    */
   async reconcileRevocationCutoffs(
-    cutoffs: Readonly<Record<string, VfsRevocationCutoffRecord>>,
+    devices: Iterable<string> | Readonly<Record<string, VfsRevocationCutoffRecord>>,
   ): Promise<void> {
-    const entries = Object.entries(cutoffs);
-    if (entries.length === 0) return;
+    const deviceIds = [...new Set(
+      typeof (devices as Iterable<string>)[Symbol.iterator] === 'function'
+        ? (devices as Iterable<string>)
+        : Object.keys(devices as Record<string, VfsRevocationCutoffRecord>),
+    )];
+    if (deviceIds.length === 0) return;
+    const given = typeof (devices as Iterable<string>)[Symbol.iterator] === 'function'
+      ? undefined
+      : devices as Readonly<Record<string, VfsRevocationCutoffRecord>>;
     await this.serialize(async () => {
       const affectedCanvases = new Set<string>();
-      for (const [devId, cutoff] of entries) {
+      for (const devId of deviceIds) {
+        // Round 10: every held cutoff of the device; a record is judged by the one that covers its epoch.
+        const held = this.getRevocationCutoffs || this.getRevocationCutoff
+          ? this.cutoffsOf(devId)
+          : (given?.[devId] ? [given[devId]!] : []);
+        if (held.length === 0) continue;
         await this.clearStagedRevocationPrefix(devId);
         // Drop disallowed pending records.
         for (const map of [this.pendingRecords, this.unverifiedPendingRecords]) {
           for (const [cid, entry] of map) {
             if (entry.packet.deviceId !== devId) continue;
-            if (!isRecordAllowedByRevocationCutoff(cutoff, {
+            const cutoff = coveringRevocationCutoff(held, entry.packet.epoch);
+            if (cutoff && !isRecordAllowedByRevocationCutoff(cutoff, {
               epoch: entry.packet.epoch,
               seq: entry.packet.seq,
               lamport: 0,
@@ -2912,10 +3014,11 @@ export class CanvasRoomEngine {
             }
           }
         }
-        // Inspect held records from `devId` and purge any excluded by the host-signed canvas cutoff.
+        // Inspect held records from `devId` and purge any excluded by the host-signed canvas cutoff that covers them.
         const heldForDev = [...this.recordMetaByCid.values()].filter(m => m.deviceId === devId);
         for (const meta of heldForDev) {
-          const allowed = await this.isStoredRecordAllowedByCutoff(
+          const cutoff = coveringRevocationCutoff(held, meta.epoch);
+          const allowed = !cutoff || await this.isStoredRecordAllowedByCutoff(
             { deviceId: meta.deviceId, epoch: meta.epoch, seq: meta.seq, lamport: meta.lamport, cid: meta.cid },
             cutoff,
           );
@@ -2952,7 +3055,37 @@ export class CanvasRoomEngine {
           await this.updateHeadFromCache(canvasId, cache, last.signerMemberId, this.now());
         }
       }
+      await this.drainCutoffPendingUnlocked(deviceIds);
     });
+  }
+
+  /**
+   * Round 10: tries again the records of `deviceIds` that wait for their removal's cutoff (after a cutoff arrived, or
+   * when the caller knows a device was listed again). Each is judged afresh, as an offer arriving now would be: taken,
+   * refused, or left waiting until its TTL. `signerLookup`, when given, replaces the one each record arrived with.
+   */
+  async drainCutoffPending(deviceIds: Iterable<string>, signerLookup?: VfsSignerLookup): Promise<number> {
+    return this.serialize(() => this.drainCutoffPendingUnlocked(deviceIds, signerLookup));
+  }
+
+  private async drainCutoffPendingUnlocked(deviceIds: Iterable<string>, signerLookup?: VfsSignerLookup): Promise<number> {
+    this.pruneExpiredPending();
+    const ids = new Set(deviceIds);
+    let applied = 0;
+    for (const [cid, entry] of [...this.pendingRecords.entries()]) {
+      if (entry.reason !== 'cutoff' || !ids.has(entry.packet.deviceId)) continue;
+      this.pendingRecords.delete(cid);
+      try {
+        const res = await this.acceptRecordUnlocked(entry.packet, signerLookup ?? entry.signerLookup, true, entry.receivedAt);
+        if (res.accepted) applied++;
+      } catch {
+        // Refused now that its cutoff is known: dropped, as a fresh offer would be.
+      }
+    }
+    if (applied > 0) {
+      for (const meta of this.recordMetaByCid.values()) if (ids.has(meta.deviceId)) this.hydrated.delete(meta.canvasId);
+    }
+    return applied;
   }
 
   /** Computes host-signed CID-committed revocation cutoffs for the canvas family (matching `VfsRoomEngine.computeRevocationCutoffs`, R2-B3). */

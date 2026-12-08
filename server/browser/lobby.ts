@@ -2,21 +2,26 @@ import type { Database } from 'bun:sqlite';
 import { AGENT_LOOP_GUARD_PRESETS, CLAIM_TTL_MS, DEFAULT_AGENT_LOOP_GUARD, FLOORS, NEW_ROOM_FLOOR, type AgentLoopGuardPreset, type Claim, type Floor } from '../../src/collab';
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
 import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
-import { importEncPublicKey, verifyEncBinding, verifyRoster } from '../../src/browser/relay-crypto';
-import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage } from '../../src/browser/pairing';
+import { canonicalJson, importEncPublicKey, verifyEncBinding, type DeviceCapability, type RosterEntry } from '../../src/browser/relay-crypto';
+import { verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster } from '../../src/browser/roster-crypto';
+import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage, APP_DEVICE_LABEL, OFFER_VERSION } from '../../src/browser/pairing';
+import { JOIN_PROOF } from '../../src/browser/join-proof';
+import { DEVICE_CODE_LOOKUP, DEVICE_CODE_PROOF, DEVICE_CODE_SALT, MAX_CODE_REQUESTS } from '../../src/browser/device-code';
 import { MAX_ROOM_AUDIT_ENTRIES, type RoomAuditAction, type RoomAuditEntry, type RoomAuditListResult, type RoomAuditMeta } from '../../src/browser/room-audit-chain';
 import { admitBetaDevice, betaDevices, betaPerson, betaRevoked, consumeInvite, inviteMessages } from './invites';
 import { KEEP_ACTIVE_MS, type RoomBilling } from './billing';
-import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, computeCommandHashSync, deleteRetiredDevice, getRetiredDevice, getRoomRoster, listRetiredDevices, listRoomAuditEntries, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, activityKept, keepRoomsActive, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, roomUsed, saveRoom, saveRoomRoster, upsertRetiredDevice, type ClosedReason } from './store';
+import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, clearRoomDelegations, computeCommandHashSync, deleteRetiredDevice, getRetiredDevice, getRoomRoster, listRetiredDevices, listRoomAuditEntries, listRoomDelegations, pruneRoomDelegations, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, activityKept, keepRoomsActive, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, roomUsed, saveRoom, saveRoomDelegation, saveRoomRoster, saveRosterHistory, listRosterChain, upsertRetiredDevice, type ClosedReason } from './store';
 
 /** Only a hash of an agent link's token is kept; the link itself is shown once to the person who made it. */
-type StoredInvite = { tokenHash: string; operatorId: string; name: string; expiresAt: number };
+type StoredInvite = { tokenHash: string; operatorId: string; name: string; expiresAt: number;
+  /** A "Replace agent" link: whoever uses it takes this agent's place, keeping its member (see `handOff` in run). */
+  replaceMemberId?: string };
 /** Cooldown (`until` timestamp) or permanent block (`until: null`) recorded when the host declines a join request. */
 type BlockedDevice = { deviceId: string; until: number | null };
-type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
+type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; handoffs?: AgentHandoff[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
 /** How long a declined device waits before asking to join the same room again. */
 export const DECLINE_COOLDOWN_MS = 5 * 60_000;
 /** Maximum decline cooldown / block entries retained per room. */
@@ -36,6 +41,8 @@ export const MAX_ROOM_DEVICES = 48;
 export const DEVICES_PER_MEMBER = 4;
 /** Device codes a device may get wrong in a room per window before `link` answers 429 (codes are 64 bits and expire anyway). */
 export const LINK_FAILURES = 8, LINK_FAILURE_WINDOW = 600_000;
+/** `roster-chain` answers a device may get per room per minute (a catch-up takes at most ROSTER_HISTORY_KEEP / ROSTER_CHAIN_MAX_STEPS). */
+export const ROSTER_CHAIN_PER_MINUTE = 30;
 /** Pairing offers (`pair-offer`) the service holds at once, and the wrong lookups one device or address may try per window. */
 export const MAX_OFFERS = 512, OFFER_FAILURES = 8;
 type Offer = { device: string; name: string; rooms: string[]; expiresAt: number; redeemedBy?: string };
@@ -94,6 +101,7 @@ const settingsOf = (room: Room): RoomSettings => ({ ...DEFAULT_ROOM_SETTINGS, ..
  * `idleDays` is how long a room lives without an admitted device opening it (default 30).
  */
 export type LobbyOptions = { origin: string; /** Agents one person may operate in one room (default AGENTS_PER_OPERATOR). */ agentsPerOperator?: number; /** Other origins of this service, accepted like `origin`. */ aliases?: string[]; now?: () => number; stunUrls?: string[]; turnUrls?: string[]; turnSecret?: string;
+  /** Seconds a TURN credential works for new allocations (default TURN_TTL_DEFAULT; TURN_TTL_MIN to TURN_TTL_MAX). */ turnTtlSeconds?: number;
   relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number;
   /** Rolling per-room cap on Layer 2 metadata audit log entries (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`). */ maxAuditEntriesPerRoom?: number };
 /**
@@ -118,8 +126,14 @@ const MEMORY_PRUNE_INTERVAL = SIGNAL_TTL_MS;
 const RECEIPT_PRUNE_INTERVAL = 60_000;
 /** Deduplication needs a fingerprint of a command, not a retained copy of SDP or device codes. */
 const fingerprint = (c: SignedCommand['command']) => createHash('sha256').update(JSON.stringify({ ...c, at: 0 })).digest('hex');
-/** TURN credentials last at least an hour; the expiry is rounded up to ten minutes so a room keeps one username meanwhile. */
-const TURN_LIFETIME = 3600, TURN_STEP = 600;
+/**
+ * How long a TURN credential works for a new relay allocation, in seconds (`MESHROOMS_TURN_TTL_SECONDS`). Every status
+ * carries a fresh one and clients take it for each new connection, so this only bounds how long a copied credential
+ * stays usable, for example by a member who was since removed. An allocation made in time keeps refreshing past it.
+ */
+export const TURN_TTL_DEFAULT = 900, TURN_TTL_MIN = 300, TURN_TTL_MAX = 86_400;
+/** The expiry is rounded up to this step so a room keeps one username meanwhile: a third of the lifetime, at most ten minutes. */
+export const turnStep = (ttl: number) => Math.min(600, Math.floor(ttl / 3));
 /**
  * How long a device counts as present after its last status poll. Bridges up to 0.2.0-beta.3 poll only after a whole
  * pass that makes their connection offers one peer at a time, so in a busy room a pass outlasted a 10 s window: the
@@ -128,6 +142,14 @@ const TURN_LIFETIME = 3600, TURN_STEP = 600;
 export const PRESENCE_MS = 25_000;
 
 /** SQLite stores admission only. Signaling/presence expire in memory; no chat passes through this service. */
+/**
+ * A joining device's proof that it holds the secret of the link it joined with (src/browser/join-proof.ts), kept with
+ * the device for the member who made the link to check. The service cannot check it (it never sees the secret) and
+ * only keeps its shape; anything else is dropped.
+ */
+const joinProofOf = (payload: Record<string, unknown>): { joinProof?: string } =>
+  typeof payload.proof === 'string' && JOIN_PROOF.test(payload.proof) ? { joinProof: payload.proof } : {};
+
 export class BrowserLobby {
   private db: Database;
   private now: () => number;
@@ -142,6 +164,7 @@ export class BrowserLobby {
   private epoch = crypto.randomUUID();
   /** Wrong device codes per room and device, in memory like presence: a bound on guessing, not a record. */
   private linkFailures = new Map<string, { count: number; since: number }>();
+  private rosterChainCalls = new Map<string, { count: number; since: number }>();
   /** Which address each waiting request came from (`room:request`), in memory like presence: a bound, never stored. */
   private requestAddresses = new Map<string, string>();
   /** When each room's activity was last written and committed; see touch(). */
@@ -154,6 +177,11 @@ export class BrowserLobby {
   private pendingForget = new Set<string>();
   /** Devices removed by the transaction in progress; cleared from presence/signals only if that transaction commits. */
   private pendingDropDevices: { roomId: string; deviceIds: Set<string> }[] = [];
+  /**
+   * Waiting requests from an app older than the service's minimum that a command tried to complete: refused, and dropped
+   * after the command whether it commits or not (the refusal rolls back the command's own transaction).
+   */
+  private pendingOutdated: { roomId: string; requestId: string }[] = [];
   /** Audit entries recorded by the transaction in progress; delivered to listeners only if that transaction commits. */
   private pendingAuditEntries: RoomAuditEntry[] = [];
   /** Last time global in-memory maps (presence, linkFailures, signals) were swept on a status poll. */
@@ -320,6 +348,10 @@ export class BrowserLobby {
     if (!this.isAdmittedDevice(roomId, id)) fail(403, 'Room admission is required.');
     this.touchStatus(roomId, this.now());
   }
+  /** The host's admitted devices in `roomId`. */
+  private hostDevices(roomId: string): string[] {
+    return (this.db.query('SELECT device_id FROM room_devices WHERE room_id = ? AND is_host = 1 AND retired = 0').all(roomId) as { device_id: string }[]).map(r => r.device_id);
+  }
   /** Returns the set of currently admitted device ids in `roomId`. */
   admittedDeviceIds(roomId: string): Set<string> {
     const rows = this.db.query('SELECT device_id FROM room_devices WHERE room_id = ? AND retired = 0').all(roomId) as { device_id: string }[];
@@ -360,6 +392,23 @@ export class BrowserLobby {
   getRoomRoster(roomId: string): SignedRoster | null {
     return getRoomRoster<SignedRoster>(this.db, roomId);
   }
+  /**
+   * Who devices are in `roomId`, for the relay's wake policy: each admitted device's member, whether that member is a
+   * person, and an agent's operator. Devices not admitted there are left out; an unknown room gives an empty map.
+   */
+  memberships(roomId: string, deviceIds: Iterable<string>): Map<string, { memberId: string; human: boolean; operatorId?: string }> {
+    const found = new Map<string, { memberId: string; human: boolean; operatorId?: string }>();
+    const row = this.db.query('SELECT body FROM rooms WHERE id=?').get(roomId) as { body: string } | null;
+    if (!row) return found;
+    const room = JSON.parse(row.body) as Room;
+    for (const id of deviceIds) {
+      const device = room.devices.find(d => d.id === id);
+      const member = device && room.members.find(m => m.id === device.memberId);
+      if (!member) continue;
+      found.set(id, { memberId: member.id, human: (member.role ?? 'human') === 'human', ...(member.operatorId ? { operatorId: member.operatorId } : {}) });
+    }
+    return found;
+  }
   private get idleMs() { return (this.options.idleDays ?? 30) * DAY; }
   private activityInterval() { return Math.min(ACTIVITY_WRITE_INTERVAL, this.idleMs / 4); }
   /** Records that the service is running, so a later start knows how long it was down. */
@@ -379,10 +428,21 @@ export class BrowserLobby {
   /** Reads a real table, so a missing or unreadable database file fails the health check. */
   healthy() { this.db.query('SELECT 1 FROM rooms LIMIT 1').get(); return true; }
   /**
-   * Grandfathers existing room hosts into beta_admissions via the indexed `room_devices` projection without scanning or
-   * parsing `rooms.body`. Normal restarts where all hosts are already admitted perform zero writes.
+   * Grandfathers the hosts of rooms from before invites into beta_admissions, once: on the first start with invites
+   * required, and only on a database that never admitted, revoked or invited anyone (one that did ran the gate before).
+   * The `grandfathered` marker in service_state then keeps every later start from doing it again, so whoever hosts a room
+   * later (after a host transfer, or a device linked to a revoked person) is never made a creator by a restart: room
+   * creation comes only from a redeemed invite. Uses the indexed `room_devices` projection, never `rooms.body`.
    */
   private grandfatherHosts() {
+    if (this.db.query("SELECT 1 FROM service_state WHERE key='grandfathered'").get()) return;
+    const gated = !!this.db.query('SELECT 1 FROM beta_admissions UNION ALL SELECT 1 FROM beta_revocations UNION ALL SELECT 1 FROM creation_invites LIMIT 1').get();
+    this.db.transaction(() => {
+      if (!gated) this.grandfatherOnce();
+      this.db.query("INSERT OR IGNORE INTO service_state (key, at) VALUES ('grandfathered', ?)").run(this.now());
+    }).immediate();
+  }
+  private grandfatherOnce() {
     const pendingRooms = this.db.query(
       `SELECT DISTINCT rd.room_id
        FROM room_devices rd
@@ -390,19 +450,16 @@ export class BrowserLobby {
        LEFT JOIN beta_revocations br ON br.device = rd.device_id
        WHERE rd.is_host = 1 AND rd.is_human = 1 AND rd.retired = 0 AND ba.device IS NULL AND br.device IS NULL`
     ).all() as { room_id: string }[];
-    if (!pendingRooms.length) return;
-    this.db.transaction(() => {
-      const hostStmt = this.db.query(
-        // A host the operator revoked (invites.ts revoke-person) stays revoked across restarts.
-        'SELECT device_id FROM room_devices WHERE room_id = ? AND is_host = 1 AND is_human = 1 AND retired = 0 AND device_id NOT IN (SELECT device FROM beta_revocations)'
-      );
-      for (const { room_id } of pendingRooms) {
-        const hosts = (hostStmt.all(room_id) as { device_id: string }[]).map(row => row.device_id);
-        if (!hosts.length) continue;
-        const person = hosts.map(d => betaPerson(this.db, d)).find(Boolean) ?? hosts[0];
-        if (person) this.admitCreator(hosts, person, true);
-      }
-    }).immediate();
+    const hostStmt = this.db.query(
+      // A host the operator revoked (invites.ts revoke-person) stays revoked.
+      'SELECT device_id FROM room_devices WHERE room_id = ? AND is_host = 1 AND is_human = 1 AND retired = 0 AND device_id NOT IN (SELECT device FROM beta_revocations)'
+    );
+    for (const { room_id } of pendingRooms) {
+      const hosts = (hostStmt.all(room_id) as { device_id: string }[]).map(row => row.device_id);
+      if (!hosts.length) continue;
+      const person = hosts.map(d => betaPerson(this.db, d)).find(Boolean) ?? hosts[0];
+      if (person) this.admitCreator(hosts, person, true);
+    }
   }
   /**
    * Devices linked before beta redemption belong to the same person too. Never follow agent operators or names.
@@ -466,6 +523,20 @@ export class BrowserLobby {
     const row = this.db.query('SELECT body FROM rooms WHERE id=?').get(id) as { body: string } | null;
     if (row) return JSON.parse(row.body);
     return this.roomUnavailable(id);
+  }
+  /** Drops waiting requests a command was refused for completing (run, `refuseOutdated`), in a transaction of their own. */
+  private dropOutdated(drops: { roomId: string; requestId: string }[]) {
+    const rooms = new Set(drops.map(d => d.roomId));
+    this.db.transaction(() => {
+      for (const roomId of rooms) {
+        const row = this.db.query('SELECT body FROM rooms WHERE id=?').get(roomId) as { body: string } | null;
+        const room = row ? JSON.parse(row.body) as Room : undefined, gone = new Set(drops.filter(d => d.roomId === roomId).map(d => d.requestId));
+        if (!room?.requests.some(r => gone.has(r.id))) continue;
+        room.requests = room.requests.filter(r => !gone.has(r.id));
+        saveRoom(this.db, room, false);
+      }
+    }).immediate();
+    for (const roomId of rooms) for (const host of this.hostDevices(roomId)) this.changed(roomId, host);
   }
   /**
    * An admitted device opened or used the room: it stays for another idle period. Called inside a write transaction;
@@ -666,15 +737,23 @@ export class BrowserLobby {
    * `admit`, when given, runs once the request is valid and its device authenticated, right before the command, with no
    * await in between: a quota it takes (see http.ts) is taken by exactly the requests that run. It may throw a LobbyError.
    */
-  /** Validates optional ECDH `enc` + `encVersion` + `encSig` fields before entering the synchronous write transaction. */
+  /**
+   * Validates optional ECDH `enc` + `encVersion` + `encSig` fields before entering the synchronous write transaction, and
+   * the device's capability statement (`cap`, src/browser/relay-crypto.ts DeviceCapability), which comes only with them
+   * and must be the device's own statement for this room and that key. The service stores and relays it; members check
+   * it again, so dropping or replaying one only ever leaves a device unlisted.
+   */
   private async parseEncFields(
     publicKey: string,
     id: string,
     roomId: string,
     payload: Record<string, unknown>,
-  ): Promise<{ enc: string; encVersion: number; encSig: string } | undefined> {
-    const { enc, encVersion, encSig } = payload;
-    if (enc === undefined && encVersion === undefined && encSig === undefined) return undefined;
+  ): Promise<{ enc: string; encVersion: number; encSig: string; cap?: DeviceCapability } | undefined> {
+    const { enc, encVersion, encSig, cap } = payload;
+    if (enc === undefined && encVersion === undefined && encSig === undefined) {
+      if (cap !== undefined) fail(400, 'Invalid device capability.');
+      return undefined;
+    }
     if (typeof enc !== 'string' || enc.length !== 88 || typeof encVersion !== 'number' || !Number.isInteger(encVersion) || encVersion < 1 || typeof encSig !== 'string' || encSig.length !== 88) {
       fail(400, 'Invalid device encryption key metadata.');
     }
@@ -684,7 +763,30 @@ export class BrowserLobby {
       const profileBound = await verifyEncBinding(publicKey, { room: '*', deviceId: id, enc, encVersion }, encSig);
       if (!profileBound) fail(400, 'Invalid device encryption key signature.');
     }
-    return { enc, encVersion, encSig };
+    if (cap === undefined) return { enc, encVersion, encSig };
+    if (!await verifyDeviceCapability(publicKey, { room: roomId, deviceId: id, enc, encVersion }, cap)) fail(400, 'Invalid device capability.');
+    const { level, at, sig } = cap as DeviceCapability;
+    return { enc, encVersion, encSig, cap: { level, at, sig } };
+  }
+  /**
+   * `roster-chain {since, include?}`: the rosters kept after version `since` (src/browser/roster-check.ts catchUpRoster),
+   * for a device of the room that missed them. They are signed, so the service only stores and hands them out. Bounded
+   * by ROSTER_CHAIN_MAX_STEPS and ROSTER_CHAIN_MAX_BYTES per answer, and ROSTER_CHAIN_PER_MINUTE answers per device and room.
+   */
+  private rosterChain(roomId: string, deviceId: string, payload: Record<string, unknown>): RosterChainAnswer {
+    if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
+    const room = this.load(roomId);
+    if (!room.devices.some(d => d.id === deviceId)) fail(403, 'Room admission is required.');
+    const { since, include } = payload;
+    if (typeof since !== 'number' || !Number.isSafeInteger(since) || since < 0 || (include !== undefined && include !== true)) fail(400, 'Ask for the rosters after a version number.');
+    const key = `${roomId}:${deviceId}`, now = this.now(), seen = this.rosterChainCalls.get(key);
+    const window = seen && now - seen.since < 60_000 ? seen : { since: now, count: 0 };
+    if (window.count >= ROSTER_CHAIN_PER_MINUTE) fail(429, 'Too many roster requests. Try again in a minute.');
+    this.rosterChainCalls.set(key, { since: window.since, count: window.count + 1 });
+    if (this.rosterChainCalls.size > 10_000) for (const [k, v] of this.rosterChainCalls) if (now - v.since >= 60_000) this.rosterChainCalls.delete(k);
+    const current = getRoomRoster<SignedRoster>(this.db, roomId)?.body.version ?? 0;
+    const { steps, complete } = listRosterChain(this.db, roomId, since as number, { include: include === true, maxSteps: ROSTER_CHAIN_MAX_STEPS, maxBytes: ROSTER_CHAIN_MAX_BYTES });
+    return { roomId, since: since as number, current, steps: steps as RosterChainStep[], complete };
   }
   /** Returns hash-chained metadata audit entries for an admitted human member of `roomId`. */
   private auditList(roomId: string, deviceId: string, payload: Record<string, unknown>): RoomAuditListResult {
@@ -706,7 +808,8 @@ export class BrowserLobby {
       viewer: { isHost: actor.memberId === room.ownerId, memberId: actor.memberId },
     });
   }
-  async execute(input: SignedCommand, address?: string, admit?: () => void): Promise<RoomStatus | RoomAuditListResult | ({ roomId: string; token?: string } & CommandAnswer)> {
+  /** `declared`: the protocol version the command's sender declared (http.ts), kept with a request it files. */
+  async execute(input: SignedCommand, address?: string, admit?: () => void, declared?: number): Promise<RoomStatus | RoomAuditListResult | RosterChainAnswer | ({ roomId: string; token?: string } & CommandAnswer)> {
     const c = input?.command;
     if (!c || c.protocol !== browserProtocol || !this.origins.has(c.origin) || !uuid(c.id) || !uuid(c.roomId) || !Number.isSafeInteger(c.at) || Math.abs(this.now() - c.at) > 60_000 || !c.payload || typeof c.payload !== 'object' || Array.isArray(c.payload)) fail(400, 'This request has expired or is invalid. Try again.');
     // Remote control's id and the account endpoint's name no room, and no room may take them.
@@ -718,11 +821,12 @@ export class BrowserLobby {
     if (c.action === 'creation-status') return { roomId: c.roomId, admitted: !this.inviteRequired || !!betaPerson(this.db, id) };
     if (c.action === 'status') return this.snapshot(this.load(c.roomId), id, c.payload, c.origin);
     if (c.action === 'audit-list') return this.auditList(c.roomId, id, c.payload);
+    if (c.action === 'roster-chain') return this.rosterChain(c.roomId, id, c.payload);
     if (c.action === 'pair-offer' || c.action === 'pair-redeem' || c.action === 'pair-cancel') return this.pairOffer(c, id, address);
     // A room's creation or an admission checks its owner's plan: a statement the service doesn't hold is fetched first.
     if (this.billing?.enforced && (c.action === 'create' || c.action === 'decide' || c.action === 'link')) await this.billing.prepare(c.action, c.roomId, id);
     // Async cryptographic validation of optional device `enc` keys or `roster-publish` runs before the synchronous IMMEDIATE transaction.
-    let prevalidatedEnc: { enc: string; encVersion: number; encSig: string } | undefined;
+    let prevalidatedEnc: { enc: string; encVersion: number; encSig: string; cap?: DeviceCapability } | undefined;
     if (c.action === 'create' || c.action === 'request' || c.action === 'agent-redeem' || c.action === 'profile') {
       if (c.action === 'profile') {
         const room = this.load(c.roomId);
@@ -738,24 +842,51 @@ export class BrowserLobby {
       const room = this.load(c.roomId);
       if (!room.devices.some(d => d.id === id)) fail(403, 'Room admission is required.');
       const existing = getRoomRoster<SignedRoster>(this.db, c.roomId);
-      const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing ?? undefined });
+      // A legacy roster (no head mark) is taken only while the stored one is legacy: once a marked one is stored, never again.
+      const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing ?? undefined, legacy: true });
       if (!verdict.ok) fail(400, `Invalid roster: ${verdict.reason}`);
       prevalidatedRoster = { roster: c.payload.roster as SignedRoster, expectedPrevVersion: existing?.body.version ?? 0 };
+    }
+    let prevalidatedDelegation: { entry: RosterEntry; rosterVersion: number } | undefined;
+    if (c.action === 'roster-delegate') {
+      // A device's certificate for a device the roster does not list yet (src/browser/roster-trust.ts). The service checks
+      // it as members will, so it carries only certificates that verify against the roster it holds; members check again.
+      if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
+      const room = this.load(c.roomId);
+      if (!room.devices.some(d => d.id === id)) fail(403, 'Room admission is required.');
+      const entry = c.payload.entry as RosterEntry | undefined;
+      let size = Infinity;
+      try { size = canonicalJson(entry).length; } catch { /* refused below */ }
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || size > 8_192) fail(400, 'Invalid certificate.');
+      if (entry.cert?.by !== id) fail(403, 'A device certifies only in its own name.');
+      const roster = getRoomRoster<SignedRoster>(this.db, c.roomId);
+      if (!roster) fail(409, 'This room has no roster yet.');
+      const target = room.devices.find(d => d.id === entry.id);
+      if (!target || target.publicKey !== entry.sign) fail(409, 'That device is not in the room.');
+      const member = room.members.find(m => m.id === target.memberId);
+      const role = member?.role === 'agent' ? 'agent' : 'human';
+      if (entry.memberId !== target.memberId || entry.role !== role || (role === 'agent' && entry.operatorId !== member?.operatorId)) fail(400, 'This certificate does not match the device.');
+      const verdict = await verifyDelegatedRosterEntry(entry, roster, c.roomId, { requireBase: true });
+      if (!verdict.ok) fail(400, `Invalid certificate: ${verdict.reason}`);
+      prevalidatedDelegation = { entry, rosterVersion: roster.body.version };
     }
     // After verification, all mutating read/modify/write work is synchronous in one IMMEDIATE transaction so an operator
     // command writing the same file in between can't invalidate what this one read.
     try {
-      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster);
+      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster, prevalidatedDelegation, declared);
       for (const [room, at] of this.pending) { this.active.set(room, at); this.liveRooms.add(room); }
       for (const room of this.pendingForget) this.forget(room);
       for (const { roomId, deviceIds } of this.pendingDropDevices) this.dropDevices(roomId, deviceIds);
       if (this.pendingReceiptPrune !== undefined) this.lastReceiptPrune = this.pendingReceiptPrune;
       if (this.pendingAuditEntries.length) this.emitAuditEntries(this.pendingAuditEntries);
-      // A signal is news for its recipient only; anything else may be news for everyone in the room.
+      // A signal is news for its recipient only, and a knock on the waiting room (`request`, `cancel`) for the host's
+      // devices only: only they see requests, and anyone holding the link may knock. Anything else may be news for everyone.
       if (c.action === 'signal') this.changed(c.roomId, typeof c.payload.to === 'string' ? c.payload.to : undefined);
+      else if (c.action === 'request' || c.action === 'cancel') for (const host of this.hostDevices(c.roomId)) this.changed(c.roomId, host);
       else this.changed(c.roomId);
       return result;
     } finally {
+      if (this.pendingOutdated.length) this.dropOutdated(this.pendingOutdated.splice(0));
       this.pending.clear();
       this.pendingForget.clear();
       this.pendingDropDevices = [];
@@ -768,8 +899,10 @@ export class BrowserLobby {
     id: string,
     input: SignedCommand,
     address?: string,
-    prevalidatedEnc?: { enc: string; encVersion: number; encSig: string },
+    prevalidatedEnc?: { enc: string; encVersion: number; encSig: string; cap?: DeviceCapability },
     prevalidatedRoster?: { roster: SignedRoster; expectedPrevVersion: number },
+    prevalidatedDelegation?: { entry: RosterEntry; rosterVersion: number },
+    declared?: number,
   ): RoomStatus | ({ roomId: string; token?: string } & CommandAnswer) {
     return this.db.transaction(() => {
       const serialized = fingerprint(c);
@@ -839,8 +972,60 @@ export class BrowserLobby {
         if (actor) this.touch(room.id);
         let devicesChanged = false;
         const activeInvites = () => (room.invites || []).filter(i => i.expiresAt > this.now());
-        const pending = (requestId: unknown) => room.requests.find(r => r.id === requestId && r.state === 'pending' && r.expiresAt > this.now()) || fail(409, 'This request is no longer waiting.');
-        const admit = (r: JoinRequest) => {
+        // A "Replace agent" link reserves no name: the place it hands on keeps its member's name.
+        const namingInvites = () => activeInvites().filter(i => !i.replaceMemberId);
+        /**
+         * "Replace agent": `device` takes the place of the agent `seat`, in one step. The member stays (id, name, picture,
+         * joinedAt, so its tasks, mentions, claims and history stay its own); the devices it had leave the room now, as a
+         * device that left from itself does (not revoked: their earlier signed records still verify, and nothing they sign
+         * after this verifies, see signerOf), and their sockets and signals go after the commit. Nothing moves to the
+         * new device but the place: no key, no wake registration, and the old agent app's runtime settings are cleared
+         * for the new one to report its own.
+         */
+        const handOff = (seat: BrowserMember, device: BrowserDevice, by: string) => {
+          const at = this.now();
+          const from = room.devices.filter(d => d.memberId === seat.id);
+          room.devices = [...room.devices.filter(d => d.memberId !== seat.id), { ...device, memberId: seat.id, admittedAt: at }];
+          // Every other replacement of this agent was issued for the devices that just left: its approvals still waiting and
+          // its unused links go in this same step, so none of them can move the place again later.
+          room.requests = room.requests.filter(r => r.device.id !== device.id && !from.some(d => d.id === r.device.id) && !(r.replaceMemberId === seat.id && r.state === 'pending'));
+          if (room.invites) room.invites = room.invites.filter(i => i.replaceMemberId !== seat.id);
+          for (const d of from) upsertRetiredDevice(this.db, room.id, { id: d.id, publicKey: d.publicKey, memberId: seat.id, role: 'agent', retiredAt: at });
+          deleteRetiredDevice(this.db, room.id, device.id);
+          this.pendingDropDevices.push({ roomId: room.id, deviceIds: new Set(from.map(d => d.id)) });
+          for (const field of AGENT_RUNTIME_FIELDS) delete seat[field];
+          delete seat.bridge;
+          const handoff: AgentHandoff = { id: crypto.randomUUID(), at, memberId: seat.id, by, from: from.map(d => d.id), to: device.id };
+          room.handoffs = [...(room.handoffs || []).filter(h => room.members.some(m => m.id === h.memberId)), handoff].slice(-MAX_HANDOFFS);
+          devicesChanged = true;
+          return { memberId: seat.id, admittedAt: at, replaced: from.length };
+        };
+        /** The agent a "Replace agent" link or request names, while it is still here and still operated by `operatorId`. */
+        const seatFor = (memberId: string, operatorId: string) => {
+          const seat = room.members.find(m => m.id === memberId && m.role === 'agent');
+          return seat && seat.operatorId === operatorId && room.devices.some(d => d.memberId === seat.id) ? seat : undefined;
+        };
+        /**
+         * A request made by an app older than the service now accepts (none recorded: made before versions were kept) is
+         * never admitted or linked: the service raised its minimum because that app's requests are no longer safe to
+         * complete. Its completer is refused plainly and the request goes; its maker is told to update on its next call.
+         */
+        const outdated = (r: JoinRequest) => (r.protocol ?? 1) < this.minProtocolVersion;
+        const refuseOutdated = (r: JoinRequest): never => {
+          this.pendingOutdated.push({ roomId: room.id, requestId: r.id });
+          return fail(409, 'This request is no longer waiting: it came from an app that is out of date.', 'request-not-pending');
+        };
+        const pending =(requestId: unknown) => room.requests.find(r => r.id === requestId && r.state === 'pending' && r.expiresAt > this.now()) || fail(409, 'This request is no longer waiting.');
+        const admit = (r: JoinRequest): { memberId: string; admittedAt: number; replaced?: number } => {
+          if (outdated(r)) refuseOutdated(r);
+          if (r.replaceMemberId) {
+            // A guest's "Replace agent" link the host approves: the swap happens now, not when the link was used.
+            const seat = r.kind === 'agent' && r.operatorId && isPerson(room, r.operatorId) ? seatFor(r.replaceMemberId, r.operatorId) : undefined;
+            if (!seat) fail(409, 'The agent this request replaces is no longer in the room.');
+            const done = handOff(seat, r.device, r.operatorId!);
+            r.state = 'admitted';
+            return done;
+          }
           if (room.devices.length >= MAX_ROOM_DEVICES) fail(429, 'This room has reached its device limit.');
           if (r.kind === 'companion' && !r.linkedMemberId) fail(409, 'Confirm this device from its existing identity first.');
           if (r.linkedMemberId) {
@@ -849,7 +1034,7 @@ export class BrowserLobby {
             if (room.devices.filter(d => d.memberId === r.linkedMemberId).length >= DEVICES_PER_MEMBER) fail(429, `Each person can have up to ${DEVICES_PER_MEMBER} devices in this room. Remove one first.`);
           }
           if (r.kind === 'agent' && (!r.operatorId || !isPerson(room, r.operatorId))) fail(409, 'This agent’s operator is no longer in the room.');
-          if (!r.linkedMemberId) nameAvailable(room, r.name, activeInvites());
+          if (!r.linkedMemberId) nameAvailable(room, r.name, namingInvites());
           // The owner's plan: people per room and per account, and devices per person. Agents never count.
           const refusal = this.billing?.admission(this.db, room, r, this.now());
           if (refusal) fail(refusal.status, refusal.message, refusal.code);
@@ -871,7 +1056,7 @@ export class BrowserLobby {
             const person = room.devices.filter(d => d.memberId === memberId && d.id !== r.device.id).map(d => betaPerson(this.db, d.id)).find(Boolean);
             if (person) this.admitCreator(r.device.id, person);
           }
-          r.state = 'admitted'; delete r.code; delete r.pairing;
+          r.state = 'admitted'; delete r.lookup; delete r.codeProof; delete r.pairing;
           return { memberId, admittedAt };
         };
         switch (c.action) {
@@ -892,15 +1077,45 @@ export class BrowserLobby {
             // for the other. The proof is bound to this device's key, this room and the browser device that may link it.
             const pairing = c.payload.pairing;
             if (pairing !== undefined && (c.payload.kind !== 'companion' || typeof pairing !== 'string' || !PAIRING_PROOF.test(pairing))) fail(400, 'Only a companion request carries a pairing, as 64 lowercase hex characters.');
-            const current = room.requests.find(r => r.device.id === id && r.state === 'pending' && r.expiresAt > now);
+            // A phone (src/browser/phone-pairing.ts) says so (`phone: true`), and proves its key with the join proof under
+            // the bind key, which only the trusted device can check: it is kept with the request and returned with the
+            // link. Its pairing proof is made under the link secret the trusted device links with, never under the code's
+            // secret. A pairing request without the mark is the desktop app's (pairing.ts), which labels itself so; any
+            // other is a phone from before the bind key, and is refused, so it reloads.
+            const phone = c.payload.phone;
+            if (phone !== undefined && (phone !== true || pairing === undefined || typeof c.payload.proof !== 'string' || !JOIN_PROOF.test(c.payload.proof))) {
+              fail(400, 'Only a phone asking under a pairing marks itself so, and proves its key.');
+            }
+            if (pairing !== undefined && phone === undefined && c.payload.label !== APP_DEVICE_LABEL) fail(426, 'This Meshrooms client is out of date. Reload to upgrade.', UPGRADE_REQUIRED);
+            // A companion asking for a code its person types elsewhere makes the code itself and sends what it derives
+            // (src/browser/device-code.ts): the lookup it is linked by, and the proof of its key. A client from before
+            // that asks for the service to make a code, which binds no key: refused, so it reloads or updates.
+            // It also sends the salt and time it derived them with, and its proof in a field of its own (`codeProof`): a
+            // room link's proof (`proof`) may go beside it.
+            const { lookup, codeProof, codeSalt, codeAt } = c.payload;
+            const codeFields = [lookup, codeProof, codeSalt, codeAt].filter(v => v !== undefined).length;
+            if (codeFields && (c.payload.kind !== 'companion' || pairing !== undefined || codeFields !== 4
+              || typeof lookup !== 'string' || !DEVICE_CODE_LOOKUP.test(lookup) || typeof codeProof !== 'string' || !DEVICE_CODE_PROOF.test(codeProof)
+              || typeof codeSalt !== 'string' || !DEVICE_CODE_SALT.test(codeSalt) || typeof codeAt !== 'number' || !Number.isSafeInteger(codeAt) || codeAt <= 0)) {
+              fail(400, 'Only a companion request asking for a device code carries a lookup, a code proof, a salt and a time.');
+            }
+            if (c.payload.kind === 'companion' && pairing === undefined && !codeFields) fail(426, 'Adding a device by code needs the current Meshrooms. Reload the page or update the app.');
+            // One this device made from an app out of date is not kept: it asks anew, under the version it declares now.
+            const current = room.requests.find(r => r.device.id === id && r.state === 'pending' && r.expiresAt > now && !outdated(r));
             // A request still waiting is kept, unless this device now pairs with a browser (another one, or for the first
             // time): then it asks anew under the new proof. One a person already linked waits for the host as it is.
-            if (current && (pairing === undefined || current.pairing === pairing || current.linkedMemberId)) break;
+            // A companion that asks again with another device code (it made a new one) asks anew too, unless linked.
+            const sameAsk = lookup === undefined ? pairing === undefined || current?.pairing === pairing : current?.lookup === lookup;
+            if (current && (sameAsk || current.linkedMemberId)) {
+              // The same device asking again may now prove its key (a newer app): the proof is kept with the request.
+              if (!current.device.joinProof) Object.assign(current.device, joinProofOf(c.payload));
+              break;
+            }
             room.requests = room.requests.filter(r => r.device.id !== id && r.state === 'pending' && r.expiresAt > now);
             if (!['person', 'companion'].includes(String(c.payload.kind))) fail(400, 'Choose how to join.');
             const kind = c.payload.kind as JoinRequest['kind'];
             const name = memberName(c.payload.name);
-            if (kind === 'person') nameAvailable(room, name, activeInvites());
+            if (kind === 'person') nameAvailable(room, name, namingInvites());
             // Each kind waits in its own share of the waiting room, so a flood of one (throwaway keys asking as companions,
             // say) never keeps a person, or an agent, from asking. They expire after ten minutes; the host can decline them.
             if (room.requests.filter(r => r.kind === kind).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later, or ask the host to clear it.');
@@ -916,8 +1131,10 @@ export class BrowserLobby {
             // and inflate backups. Host/member decisions (`member.admit`, `member.decline`, `member.block`, `device.link`)
             // record the requester's targetDeviceId once acted upon.
             room.requests.push({ id: c.id, name, kind, state: 'pending', expiresAt: now + 600_000,
-              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc },
-              ...(kind === 'companion' ? typeof pairing === 'string' ? { pairing } : { code: randomBytes(8).toString('hex') } : {}) });
+              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) },
+              ...(kind === 'companion' ? typeof pairing === 'string' ? { pairing, ...(phone === true ? { phone: true as const } : {}) }
+                : { lookup: lookup as string, codeProof: codeProof as string, codeSalt: codeSalt as string, codeAt: codeAt as number } : {}),
+              ...(declared !== undefined ? { protocol: declared } : {}) });
             break;
           }
           case 'link': {
@@ -933,18 +1150,51 @@ export class BrowserLobby {
               this.linkFailures.set(failures, { count: (current?.count ?? 0) + 1, since: current?.since ?? this.now() });
               return fail(404, message, code);
             };
-            const { code, pairing, preview, revoke } = c.payload;
-            if (code !== undefined && pairing !== undefined) fail(400, 'Link with a device code or a pairing secret, not both.');
+            const { code, lookup, lookups, codeRequests, attest, pairing, preview, revoke, phone } = c.payload;
+            // A device code itself is never sent any more: a client that sends one is from before codes were bound to
+            // the new device's key (src/browser/device-code.ts), and reloads or updates. So is a single lookup.
+            if (code !== undefined || lookup !== undefined) fail(426, 'Adding a device by code needs the current Meshrooms. Reload the page or update the app.');
+            if ([lookups, codeRequests, attest, pairing].filter(v => v !== undefined).length > 1) fail(400, 'Link with a device code or a pairing secret, not both.');
+            if (codeRequests !== undefined) {
+              // The salts and times of the room's waiting code requests, so a device the person types a code into can derive
+              // their lookups (device-code.ts). Not linked by anyone yet; the newest MAX_CODE_REQUESTS, which is all a
+              // device derives for (it refuses a longer list rather than pick).
+              if (codeRequests !== true) fail(400, 'Ask for the waiting device codes with codeRequests: true.');
+              answer.codeRequests = room.requests
+                .filter(r => r.kind === 'companion' && r.lookup && r.codeSalt && typeof r.codeAt === 'number' && !r.linkedMemberId && r.state === 'pending' && r.expiresAt > this.now() && !outdated(r))
+                .sort((a, b) => b.expiresAt - a.expiresAt).slice(0, MAX_CODE_REQUESTS)
+                .map(r => ({ deviceId: r.device.id, publicKey: r.device.publicKey, salt: r.codeSalt!, at: r.codeAt! }));
+              break;
+            }
+            if (attest !== undefined) {
+              // A person's signed statement that the companion they linked by its code, which waits for the host, is theirs
+              // (src/browser/companion-attest.ts). Kept with the request for the host's devices, which check it against
+              // their roster: the service only keeps it with the person's own linked request, signed by this device.
+              const a = attest as { device?: unknown; at?: unknown; sig?: unknown } | null;
+              if (!a || typeof a !== 'object' || typeof a.device !== 'string' || typeof a.at !== 'number' || !Number.isSafeInteger(a.at) || a.at <= 0
+                || typeof a.sig !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(a.sig)) fail(400, 'Attest a device by its id, a time and a signature.');
+              const target = room.requests.find(r => r.kind === 'companion' && r.device.id === a!.device && r.linkedMemberId === actor.memberId && r.state === 'pending' && r.expiresAt > this.now());
+              if (!target) fail(404, 'That device is not waiting as one of yours.', 'request-not-pending');
+              if (outdated(target!)) refuseOutdated(target!);
+              target!.attestation = { by: id, at: a!.at as number, sig: a!.sig as string };
+              break;
+            }
             // `preview` shows the request that answers the secret without linking it; `revoke` drops the unused ones. Both
             // need the secret (a device code is shown to the person on the device that asks, nothing to preview there).
             if ((preview !== undefined && preview !== true) || (revoke !== undefined && revoke !== true) || (preview && revoke) || ((preview || revoke) && pairing === undefined)) fail(400, 'Preview or revoke a pairing secret, one at a time.');
+            // A phone is linked by the link secret (`phone: true`, src/browser/phone-pairing.ts), and only phones' requests
+            // answer it; a pairing without the mark links only the desktop app's. Only a phone is previewed: a device
+            // that previews without the mark is from before the bind key and would link a key it cannot check, so it
+            // is refused and reloads (or the app updates).
+            if (phone !== undefined && (phone !== true || pairing === undefined)) fail(400, 'Only a pairing link is marked as a phone link.');
+            if (preview && phone === undefined) fail(426, 'This Meshrooms client is out of date. Reload to upgrade.', UPGRADE_REQUIRED);
             let r: JoinRequest | undefined;
             if (pairing !== undefined) {
               // The browser that made the secret links the app's request by it. Each waiting pairing's proof is made again
               // here from the secret, with that request's own device key and this room, and compared in constant time.
               const secret = typeof pairing === 'string' && PAIRING_SECRET.test(pairing) ? Buffer.from(pairing, 'base64url') : undefined;
               if (!secret || secret.length !== 32 || secret.toString('base64url') !== pairing) fail(400, 'This pairing secret is not valid.');
-              const waiting = room.requests.filter(r => r.kind === 'companion' && r.pairing && r.state === 'pending' && r.expiresAt > this.now());
+              const waiting = room.requests.filter(r => r.kind === 'companion' && r.pairing && !!r.phone === (phone === true) && r.state === 'pending' && r.expiresAt > this.now());
               const matches = waiting.filter(r => {
                 // The linking device's own id: only the browser device the pairing link named can link it.
                 const proof = Buffer.from(createHmac('sha256', secret!).update(pairingMessage(room.id, r.device.publicKey, id)).digest('hex'));
@@ -961,24 +1211,44 @@ export class BrowserLobby {
                 break;
               }
               if (!matches.length) miss('The desktop app has not asked to join this room yet, or the pairing expired.', PAIRING_NOT_FOUND);
+              // A request filed under an older protocol is never linked, and never counts: one the service filed, or an old
+              // client's, does not stand in the way of the current one. It goes after this command (dropOutdated).
+              const current = matches.filter(m => !outdated(m));
+              for (const m of matches) if (outdated(m)) this.pendingOutdated.push({ roomId: room.id, requestId: m.id });
+              if (!current.length) refuseOutdated(matches[0]!);
               // Two requests can't hold proofs from one secret unless something is wrong: link neither.
-              if (matches.length > 1) fail(409, 'More than one device answers this pairing, so none was linked. Pair again.');
-              r = matches[0];
+              if (current.length > 1) fail(409, 'More than one device answers this pairing, so none was linked. Pair again.');
+              r = current[0];
               if (preview) {
                 answer.preview = { requestId: r.id, label: r.device.label, publicKey: r.device.publicKey, deviceId: r.device.id, expiresAt: r.expiresAt };
                 break;
               }
             } else {
-              r = typeof code === 'string' && /^[a-f0-9]{16}$/.test(code)
-                ? room.requests.find(r => r.kind === 'companion' && r.code === code && r.state === 'pending' && r.expiresAt > this.now()) : undefined;
-              if (!r) miss('Device code not found or expired.');
+              // The lookups derived from the typed code, one per waiting code request the device was listed. A lookup links
+              // once: it goes with the link below, so the same lookup again (a replay, or a second tab) finds nothing and
+              // counts as a miss.
+              if (!Array.isArray(lookups) || !lookups.length || lookups.length > MAX_CODE_REQUESTS || !lookups.every(l => typeof l === 'string' && DEVICE_CODE_LOOKUP.test(l))) {
+                fail(400, 'Link a device code by its lookups.');
+              }
+              const wanted = (lookups as string[]).map(l => Buffer.from(l));
+              const found = room.requests.filter(r => r.kind === 'companion' && r.lookup && r.state === 'pending' && r.expiresAt > this.now()
+                && wanted.some(w => r.lookup!.length === w.length && timingSafeEqual(Buffer.from(r.lookup!), w)));
+              if (!found.length) miss('Device code not found or expired.');
+              // As for a pairing: a request filed under an older protocol is never linked, and never counts.
+              const current = found.filter(m => !outdated(m));
+              for (const m of found) if (outdated(m)) this.pendingOutdated.push({ roomId: room.id, requestId: m.id });
+              if (!current.length) refuseOutdated(found[0]!);
+              if (current.length > 1) fail(409, 'More than one device answers this code, so none was linked. Ask again on the new device.');
+              r = current[0];
             }
             r = r!;
             if (r.linkedMemberId && r.linkedMemberId !== actor.memberId) fail(409, 'That device is already linked.');
             const alreadyLinkedToSelf = r.linkedMemberId === actor.memberId;
             r.linkedMemberId = actor.memberId;
-            // A pairing secret links once: the request now belongs to this person, whatever the host decides.
-            delete r.pairing;
+            // A pairing secret, or a device code's lookup, links once: the request now belongs to this person, whatever the
+            // host decides.
+            const codeProofOf = r.codeProof;
+            delete r.pairing; delete r.lookup; delete r.codeProof;
             // The host admitted the person; adding their own devices is their call. The code is the secret and the
             // request is linked to the linker's own member, so a link can only ever add a device to the linker. The host
             // keeps the say over a device it removed (its key stays in `retired_devices`), and over every device with hostApprovesDevices.
@@ -986,6 +1256,13 @@ export class BrowserLobby {
             if (isHost || (!settingsOf(room).hostApprovesDevices && !removedBefore && isPerson(room, actor.memberId) && r.kind === 'companion' && r.linkedMemberId === actor.memberId)) admit(r);
             // Whether the device is in now, or waits for the host: the browser that paired says which.
             answer.admitted = r.state === 'admitted';
+            // Which device, so the device that linked it can certify it (src/browser/roster-trust.ts), with the proof its
+            // request carried, which binds its key for the browser that paired it (src/browser/pairing.ts pairBindKey) or
+            // under the typed device code (src/browser/device-code.ts). Admitted or waiting for the host: the device that
+            // linked it checks the proof either way, and says so when it fails.
+            // The request's id, which a person's statement for a device left waiting names (src/browser/companion-attest.ts).
+            answer.linked = { id: r.device.id, publicKey: r.device.publicKey, requestId: r.id, ...(r.device.joinProof ? { joinProof: r.device.joinProof } : {}),
+              ...(codeProofOf ? { codeProof: codeProofOf } : {}) };
             // Skip no-op re-links of an already-linked waiting companion request so repeated calls cannot rotate audit history.
             if (r.state === 'admitted' || !alreadyLinkedToSelf) {
               this.recordAudit(
@@ -1003,13 +1280,43 @@ export class BrowserLobby {
           case 'agent-invite': {
             if (!actor || !isPerson(room, actor.memberId)) fail(403, 'Only people in this room can connect agents.');
             const invites = activeInvites();
+            const { replaceMemberId, cancel } = c.payload;
+            if (cancel !== undefined && (cancel !== true || replaceMemberId === undefined)) fail(400, 'Cancel a replacement link by the agent it replaces.');
+            if (replaceMemberId !== undefined) {
+              // "Replace agent": a link that hands this agent's place to another agent app. Only the person who operates the
+              // agent makes one (the host of an agent someone else operates is refused: it would bring another agent app
+              // under that person's name), one per agent at a time; a new one, or `cancel`, ends the last.
+              if (!uuid(replaceMemberId)) fail(400, 'Choose the agent to replace.');
+              const target = room.members.find(m => m.id === replaceMemberId && m.role === 'agent');
+              if (!target || !room.devices.some(d => d.memberId === target.id)) fail(404, 'That agent is not in this room.');
+              if (target.operatorId !== actor.memberId) fail(403, 'Only the person who connected this agent can replace it.');
+              const rest = invites.filter(i => i.replaceMemberId !== target.id);
+              const openBefore = rest.length !== invites.length;
+              if (cancel) {
+                // Cancelling also withdraws a link already used and still waiting for the host: a leaked link stops here.
+                const waiting = room.requests.filter(r => r.replaceMemberId === target.id && r.state === 'pending');
+                room.invites = rest;
+                if (waiting.length) room.requests = room.requests.filter(r => !waiting.includes(r));
+                saveRoom(this.db, room, false);
+                return { roomId: room.id, cancelled: openBefore || waiting.length > 0 };
+              }
+              if (rest.filter(i => i.operatorId === actor.memberId).length >= INVITES_PER_PERSON) fail(429, 'You already have four unused agent links. Use one or wait for them to expire.');
+              const token = randomBytes(32).toString('base64url');
+              const mintedAt = this.now();
+              const expiresAt = mintedAt + INVITE_TTL;
+              room.invites = [...rest, { tokenHash: tokenHash(token), operatorId: actor.memberId, name: target.name, expiresAt, replaceMemberId: target.id }];
+              saveRoom(this.db, room, false);
+              if (!openBefore) this.recordAudit(room.id, 'invite.agent_mint', actor.memberId, id, { expiresAt, replace: true }, cmdHash(), { targetMemberId: target.id }, mintedAt);
+              return { roomId: room.id, token };
+            }
             const name = memberName(c.payload.name, 64);
             // Replacing the operator's own unused invite for the same name lets them regenerate a lost link or switch
             // agent apps without keeping the name (or an invite slot) locked for 15 minutes; the old token is invalidated.
             const folded = foldDisplayName(name);
-            const replacedExisting = invites.some(i => i.operatorId === actor.memberId && foldDisplayName(i.name) === folded);
-            const remaining = invites.filter(i => !(i.operatorId === actor.memberId && foldDisplayName(i.name) === folded));
-            nameAvailable(room, name, remaining);
+            const regenerates = (i: StoredInvite) => !i.replaceMemberId && i.operatorId === actor.memberId && foldDisplayName(i.name) === folded;
+            const replacedExisting = invites.some(regenerates);
+            const remaining = invites.filter(i => !regenerates(i));
+            nameAvailable(room, name, remaining.filter(i => !i.replaceMemberId));
             if (remaining.filter(i => i.operatorId === actor.memberId).length >= INVITES_PER_PERSON) fail(429, 'You already have four unused agent links. Use one or wait for them to expire.');
             if (room.members.filter(m => m.role === 'agent' && m.operatorId === actor.memberId).length >= this.agentsPerOperator) fail(429, `You already have ${this.agentsPerOperator} agents in this room.`);
             const token = randomBytes(32).toString('base64url');
@@ -1042,7 +1349,30 @@ export class BrowserLobby {
             const invite = typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token) ? invites.find(i => i.tokenHash === tokenHash(token)) : undefined;
             if (!invite || !isPerson(room, invite.operatorId)) fail(410, 'This agent link was already used or has expired. Ask for a new one.');
             const remainingInvites = invites.filter(i => i !== invite);
-            nameAvailable(room, invite.name, remainingInvites);
+            // A device the room revoked comes back only by the host's decision, whoever's link it holds: admitting it here
+            // would drop its revoked record, and members would take what it signs again.
+            const revokedBefore = !!getRetiredDevice(this.db, room.id, id)?.revoked;
+            if (invite.replaceMemberId) {
+              // A "Replace agent" link: no name to check and no new agent to count, the place is the agent's already.
+              const seat = seatFor(invite.replaceMemberId, invite.operatorId);
+              if (!seat) fail(410, 'The agent this link replaces is no longer in the room. Ask for a new link.');
+              room.invites = remainingInvites;
+              room.requests = room.requests.filter(r => r.device.id !== id);
+              const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) };
+              const redeemedAt = this.now();
+              if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
+                // As for any guest's agent, the host decides whether this agent app comes in; the agent keeps its place
+                // (and its device) until then.
+                if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
+                room.requests.push({ id: c.id, name: seat.name, kind: 'agent', state: 'pending', expiresAt: redeemedAt + 600_000, device, operatorId: invite.operatorId, replaceMemberId: seat.id, ...(declared !== undefined ? { protocol: declared } : {}) });
+                this.recordAudit(room.id, 'invite.agent_redeem', null, id, { operatorId: invite.operatorId, admitted: false, replace: true }, cmdHash(), { targetMemberId: seat.id, targetDeviceId: id }, redeemedAt);
+                break;
+              }
+              const done = handOff(seat, device, invite.operatorId);
+              this.recordAudit(room.id, 'invite.agent_redeem', seat.id, id, { operatorId: invite.operatorId, admitted: true, replaced: done.replaced }, cmdHash(), { targetMemberId: seat.id, targetDeviceId: id }, done.admittedAt);
+              break;
+            }
+            nameAvailable(room, invite.name, remainingInvites.filter(i => !i.replaceMemberId));
             // Checked again here: links made before the operator's earlier agents joined must not exceed the limit.
             const operated = room.members.filter(m => m.role === 'agent' && m.operatorId === invite.operatorId).length
               + room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now() && r.operatorId === invite.operatorId).length;
@@ -1050,12 +1380,12 @@ export class BrowserLobby {
             if (room.devices.length >= MAX_ROOM_DEVICES) fail(429, 'This room has reached its device limit.');
             room.invites = remainingInvites;
             room.requests = room.requests.filter(r => r.device.id !== id);
-            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc };
-            if (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId) {
-              // The link was used, but the host decides whether a guest's agent enters.
+            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) };
+            if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
+              // The link was used, but the host decides whether a guest's agent enters (and whether a revoked device does).
               if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
               const redeemedAt = this.now();
-              room.requests.push({ id: c.id, name: invite.name, kind: 'agent', state: 'pending', expiresAt: redeemedAt + 600_000, device, operatorId: invite.operatorId });
+              room.requests.push({ id: c.id, name: invite.name, kind: 'agent', state: 'pending', expiresAt: redeemedAt + 600_000, device, operatorId: invite.operatorId, ...(declared !== undefined ? { protocol: declared } : {}) });
               this.recordAudit(
                 room.id,
                 'invite.agent_redeem',
@@ -1112,13 +1442,14 @@ export class BrowserLobby {
                   kind: r.kind,
                   role: r.kind === 'agent' ? 'agent' : 'human',
                   ...(r.operatorId ? { operatorId: r.operatorId } : {}),
+                  ...(admitted.replaced !== undefined ? { replaced: admitted.replaced } : {}),
                 },
                 cmdHash(),
                 { targetMemberId: admitted.memberId, targetDeviceId: r.device.id },
                 admitted.admittedAt,
               );
             } else if (isDecline) {
-              r.state = 'declined'; delete r.code; delete r.pairing;
+              r.state = 'declined'; delete r.lookup; delete r.codeProof; delete r.pairing;
               const now = this.now();
               const active = (room.blocked || []).filter(b => b.deviceId !== r.device.id && (b.until === null || b.until > now));
               active.push({ deviceId: r.device.id, until: block ? null : now + DECLINE_COOLDOWN_MS });
@@ -1173,8 +1504,8 @@ export class BrowserLobby {
               }
               for (const gone of room.members.filter(m => !present(m.id))) this.db.query('DELETE FROM avatars WHERE room=? AND member=?').run(room.id, gone.id);
               room.members = room.members.filter(m => present(m.id));
-              room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)));
-              if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId));
+              room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)) && !(r.replaceMemberId && !present(r.replaceMemberId)));
+              if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId) && (!i.replaceMemberId || present(i.replaceMemberId)));
               this.pendingDropDevices.push({ roomId: room.id, deviceIds: new Set(removed.map(d => d.id)) });
               const retiredAt = this.now();
               for (const d of removed) {
@@ -1242,8 +1573,8 @@ export class BrowserLobby {
             }
             for (const gone of room.members.filter(m => !present(m.id))) this.db.query('DELETE FROM avatars WHERE room=? AND member=?').run(room.id, gone.id);
             room.members = room.members.filter(m => present(m.id));
-            room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)));
-            if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId));
+            room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)) && !(r.replaceMemberId && !present(r.replaceMemberId)));
+            if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId) && (!i.replaceMemberId || present(i.replaceMemberId)));
             this.pendingDropDevices.push({ roomId: room.id, deviceIds: new Set(removed.map(d => d.id)) });
             // A device removed from another one is revoked: peers accept nothing more it signs, even relayed by a member
             // (see signerOf). Its member's agents that leave with it follow it. A device leaving from itself is trusted
@@ -1296,9 +1627,13 @@ export class BrowserLobby {
               if (actor.encVersion !== undefined && prevalidatedEnc.encVersion < actor.encVersion) {
                 fail(409, 'Encryption key version cannot move backwards.');
               }
+              // A capability statement is bound to the key it was signed with: a new key without one drops the old one.
+              const sameKey = actor.enc === prevalidatedEnc.enc && actor.encVersion === prevalidatedEnc.encVersion;
               actor.enc = prevalidatedEnc.enc;
               actor.encVersion = prevalidatedEnc.encVersion;
               actor.encSig = prevalidatedEnc.encSig;
+              if (prevalidatedEnc.cap) actor.cap = prevalidatedEnc.cap;
+              else if (!sameKey) delete actor.cap;
               devicesChanged = true;
             }
             if (runtimeFields.length) {
@@ -1342,7 +1677,7 @@ export class BrowserLobby {
             }
             const name = memberName(c.payload.name, member.role === 'agent' ? 64 : 80);
             if (name === member.name) fail(400, member.role === 'agent' ? 'That is already its name.' : 'That is already your name.');
-            nameAvailable(room, name, activeInvites(), member.id);
+            nameAvailable(room, name, namingInvites(), member.id);
             const notice: RenameNotice = { id: crypto.randomUUID(), at: this.now(), memberId: member.id, by: actor.memberId, from: member.name, to: name };
             member.name = name;
             room.renames = [...(room.renames || []).filter(r => room.members.some(m => m.id === r.memberId)), notice].slice(-MAX_RENAME_NOTICES);
@@ -1634,8 +1969,10 @@ export class BrowserLobby {
             if ((target.role ?? 'human') !== 'human') fail(400, 'Only a person can host a room, not an agent.');
             const previousHostMemberId = room.ownerId;
             room.ownerId = target.id;
+            // The room counts on an admitted person's eight rooms: the new host's, when they are one, else it stays on whoever
+            // it counted for (its creator), so handing rooms to people who never redeemed an invite frees no place.
             const newOwnerPerson = room.devices.filter(d => d.memberId === target.id).map(d => betaPerson(this.db, d.id)).find(Boolean);
-            if (newOwnerPerson) room.ownerPerson = newOwnerPerson; else delete room.ownerPerson;
+            if (newOwnerPerson) room.ownerPerson = newOwnerPerson;
             this.recordAudit(
               room.id,
               'host.transfer',
@@ -1667,6 +2004,13 @@ export class BrowserLobby {
             }
             const publishedAt = this.now();
             saveRoomRoster(this.db, room.id, roster.body.version, roster, publishedAt);
+            // The host counts its roster delivered only on the roster itself, never on a bare success.
+            answer.roster = roster;
+            // Kept for the devices that miss it (roster-chain).
+            saveRosterHistory(this.db, room.id, roster as never, current as never);
+            // Certificates were made against the roster this one replaces, and no longer verify: their devices are
+            // certified again against this one (or it lists them).
+            clearRoomDelegations(this.db, room.id);
             this.recordAudit(
               room.id,
               'roster.publish',
@@ -1682,6 +2026,16 @@ export class BrowserLobby {
               {},
               publishedAt,
             );
+            break;
+          }
+          case 'roster-delegate': {
+            if (!actor) fail(403, 'Room admission is required.');
+            if (!prevalidatedDelegation) fail(400, 'Invalid certificate.');
+            const { entry, rosterVersion } = prevalidatedDelegation;
+            // Checked again in the transaction: the roster or the device may have changed since.
+            if ((getRoomRoster<SignedRoster>(this.db, room.id)?.body.version ?? 0) !== rosterVersion) fail(409, 'A newer roster was already published. Refresh and try again.');
+            if (!room.devices.some(d => d.id === entry.id && d.publicKey === entry.sign && d.memberId === entry.memberId)) fail(409, 'That device is not in the room.');
+            saveRoomDelegation(this.db, room.id, entry.id, entry, this.now());
             break;
           }
           case 'close': {
@@ -1705,7 +2059,8 @@ export class BrowserLobby {
           }
           default: fail(400, 'Unknown room action.');
         }
-        if (c.action !== 'signal' && c.action !== 'close' && c.action !== 'roster-publish') saveRoom(this.db, room, devicesChanged);
+        if (c.action !== 'signal' && c.action !== 'close' && c.action !== 'roster-publish' && c.action !== 'roster-delegate') saveRoom(this.db, room, devicesChanged);
+        if (devicesChanged) pruneRoomDelegations(this.db, room.id, room.devices);
       }
       const now = this.now();
       const result = { roomId: c.roomId, ...answer };
@@ -1732,6 +2087,9 @@ export class BrowserLobby {
     for (const [key, value] of this.offerFailures) if (now - value.since > LINK_FAILURE_WINDOW) this.offerFailures.delete(key);
     const lookup = c.payload.lookup;
     if (typeof lookup !== 'string' || !OFFER_LOOKUP.test(lookup)) fail(400, 'This pairing code is not valid.');
+    // An offer or a redeem from before codes were derived slowly (src/browser/pairing.ts OFFER_VERSION) would file or
+    // find the code under a lookup the room service could work the code out from: refused, so the client reloads.
+    if (c.action !== 'pair-cancel' && c.payload.v !== OFFER_VERSION) fail(426, 'This Meshrooms client is out of date. Reload to upgrade.', UPGRADE_REQUIRED);
     const key = createHash('sha256').update(lookup).digest('hex');
     if (c.action === 'pair-cancel') {
       const offer = this.offers.get(key);
@@ -1833,10 +2191,16 @@ export class BrowserLobby {
     const result: RoomStatus = { roomId: room.id, title: room.title, epoch: this.epoch, deviceId: id, hostOnline: room.devices.some(d => d.memberId === room.ownerId && !!online(d)), historyForNewcomers: settings.historyForNewcomers };
     const actor = room.devices.find(d => d.id === id);
     if (!actor) {
-      const request = room.requests.find(r => r.device.id === id);
-      // A pairing proof is shown to nobody, the device that sent it included: it never needs it back.
-      const shown = request && (({ pairing, ...rest }) => rest)(request);
-      result.request = shown?.state === 'pending' && shown.expiresAt <= now ? { ...shown, state: 'expired', code: undefined } : shown;
+      // A request still waiting under an older protocol than the service takes is not shown, as if gone: it is never
+      // completed, and the updated app asks anew.
+      const request = room.requests.find(r => r.device.id === id && (r.state !== 'pending' || (r.protocol ?? 1) >= this.minProtocolVersion));
+      // A pairing proof, or a device code's lookup, is shown to nobody, the device that sent it included: it never needs it
+      // back. A code the service made for a request from before codes were bound to keys is not shown either.
+      const shown = request && (({ pairing, lookup, code, codeProof, codeSalt, codeAt, protocol, ...rest }) => rest)(request);
+      result.request = shown?.state === 'pending' && shown.expiresAt <= now ? { ...shown, state: 'expired' } : shown;
+      // A device whose agent's place went to another agent app learns that, and when; not who has it now.
+      const handoff = request ? undefined : room.handoffs?.slice().reverse().find(h => h.from.includes(id));
+      if (handoff) result.replaced = { at: handoff.at };
       return result;
     }
     if (!uuid(payload.session)) fail(400, 'Invalid browser session.');
@@ -1861,8 +2225,11 @@ export class BrowserLobby {
       });
     if (room.renames?.length) result.renames = room.renames;
     if (room.roomRenames?.length) result.roomRenames = room.roomRenames;
+    const handoffs = room.handoffs?.filter(h => result.members!.some(m => m.id === h.memberId));
+    if (handoffs?.length) result.handoffs = handoffs;
     result.devices = room.devices.map(d => ({ ...d, session: online(d) }));
-    if (actor.memberId === room.ownerId) result.requests = room.requests.filter(r => r.state === 'pending' && r.expiresAt > now).map(r => { const { code, pairing, ...rest } = r; return rest; });
+    // One from an app below the service's minimum is not listed: admitting it is refused (run, `outdated`).
+    if (actor.memberId === room.ownerId) result.requests = room.requests.filter(r => r.state === 'pending' && r.expiresAt > now && (r.protocol ?? 1) >= this.minProtocolVersion).map(r => { const { code, lookup, codeProof, codeSalt, codeAt, pairing, protocol, ...rest } = r; return rest; });
     const keepMoreRetired = settings.historyForNewcomers || !!room.historyEverEnabled;
     const formerDevices = listRetiredDevices(this.db, room.id, keepMoreRetired ? MAX_HISTORY_FORMER_DEVICES : MAX_FORMER_DEVICES);
     if (formerDevices.length) result.formerDevices = formerDevices;
@@ -1875,7 +2242,12 @@ export class BrowserLobby {
     const roleOptIns = liveRoleOptIns(room);
     if (roleOptIns.length) result.roleOptIns = roleOptIns;
     const invites = (room.invites || []).filter(i => i.operatorId === actor.memberId && i.expiresAt > now);
-    if (invites.length) result.agentInvites = invites.map(({ name, expiresAt }) => ({ name, expiresAt }));
+    // A "Replace agent" link shows its agent's current name, which a rename since may have changed.
+    if (invites.length) result.agentInvites = invites.map(({ name, expiresAt, replaceMemberId }) => replaceMemberId
+      ? { name: room.members.find(m => m.id === replaceMemberId)?.name ?? name, expiresAt, replaceMemberId } : { name, expiresAt });
+    // A used replacement link waiting for the host: its operator still sees it, to cancel it.
+    const waiting = room.requests.filter(r => r.replaceMemberId && r.operatorId === actor.memberId && r.state === 'pending' && r.expiresAt > now);
+    if (waiting.length) result.replacementsWaiting = waiting.map(r => ({ replaceMemberId: r.replaceMemberId!, expiresAt: r.expiresAt }));
     const key = `${room.id}:${id}`;
     const matchedEpoch = payload.epoch === this.epoch;
     const cursor = matchedEpoch && typeof payload.cursor === 'number' && Number.isSafeInteger(payload.cursor) && payload.cursor > 0 ? payload.cursor : 0;
@@ -1901,19 +2273,27 @@ export class BrowserLobby {
     if (this.relayEnabled) {
       result.relayUrl = this.relayUrlFor(origin);
       const roster = getRoomRoster<SignedRoster>(this.db, room.id);
-      if (roster) result.roster = roster;
+      if (roster) {
+        result.roster = roster;
+        // Certificates for devices in the room now under the same key, made against this roster. Members verify each.
+        const delegations = listRoomDelegations<RosterEntry>(this.db, room.id)
+          .filter(e => e.cert?.base?.version === roster.body.version && room.devices.some(d => d.id === e.id && d.publicKey === e.sign && d.memberId === e.memberId));
+        if (delegations.length) result.delegations = delegations;
+      }
     }
     return result;
   }
   /**
    * TURN credentials are per room, not per device, so the relay's per-user quota bounds a room however many throwaway
-   * keys join it; and a room with one device has nobody to relay to, so it gets none.
+   * keys join it; and a room with one device has nobody to relay to, so it gets none. A credential is bound to the
+   * room and its expiry only, so it stays short (TURN_TTL_DEFAULT) rather than outliving a member's removal by long.
    */
   private iceServers(room: Room): RTCIceServer[] {
     const servers: RTCIceServer[] = [];
     if (this.options.stunUrls?.length) servers.push({ urls: this.options.stunUrls });
     if (this.options.turnUrls?.length && this.options.turnSecret && room.devices.length >= 2) {
-      const expiry = Math.ceil((Math.floor(this.now() / 1000) + TURN_LIFETIME) / TURN_STEP) * TURN_STEP;
+      const ttl = this.options.turnTtlSeconds ?? TURN_TTL_DEFAULT, step = turnStep(ttl);
+      const expiry = Math.ceil((Math.floor(this.now() / 1000) + ttl) / step) * step;
       const username = `${expiry}:${room.id}`;
       servers.push({ urls: this.options.turnUrls, username, credential: createHmac('sha1', this.options.turnSecret).update(username).digest('base64') });
     }

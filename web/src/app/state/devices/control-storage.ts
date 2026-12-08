@@ -11,6 +11,9 @@ export interface EnrolledMachineRecord extends EnrolledMachine {
   readonly enrolledAt: number;
 }
 
+/** A machine as the screens show it. The desktop app's page has only this much: the person device keeps the keys. */
+export type MachineRecord = Pick<EnrolledMachineRecord, 'device' | 'name' | 'platform' | 'enrolledAt'>;
+
 export type RemoteTurnStatus = 'running' | 'done' | 'failed';
 
 export interface RemoteTurnRecord {

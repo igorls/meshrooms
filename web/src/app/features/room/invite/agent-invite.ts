@@ -19,13 +19,16 @@ import {
   type PromptHarness,
 } from '@domain/browser/agent-prompt';
 import { AGENT_LINK_TTL, agentLinkState, inviteSteps } from '@domain/browser/invite-state';
-import type { AgentInvite as ProtocolAgentInvite, BrowserMember } from '@domain/browser/protocol';
+import type { AgentHandoff, AgentInvite as ProtocolAgentInvite, BrowserMember } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
 import { Clock } from '../../../platform/clock';
 import { ErrorCopy } from '../../../platform/i18n/error-copy';
 import { Formatters } from '../../../platform/i18n/formatters';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Button } from '../../../ui/button/button';
+import { CheckboxRow } from '../../../ui/checkbox-row/checkbox-row';
 import { Field } from '../../../ui/field/field';
 import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
@@ -33,13 +36,33 @@ import { RichText } from '../../../ui/rich-text/rich-text';
 import { Steps } from '../../../ui/steps/steps';
 import type { StepItem } from '../../../ui/steps/steps.model';
 import { InviteCopy } from './invite-copy';
-import type { AgentInviteLink, InviteAgentSeat } from './invite.model';
+import type { AgentInviteLink, InviteAgentSeat, ReplaceAgentTarget } from './invite.model';
 import { PromptCard } from './prompt-card';
+
+/** A link secret has its shape: 43 base64url characters (32 bytes). */
+export function isLinkSecret(joinKey: unknown): joinKey is string {
+  return typeof joinKey === 'string' && /^[A-Za-z0-9_-]{43}$/.test(joinKey);
+}
+
+/**
+ * The fragment of an agent connect link: the token, `k=` the link secret, then `h=` the host pin when it has its shape
+ * (32 to 64 hex characters). Every part is encoded, so a value cannot carry an `&` or `=` that would add or repeat a
+ * parameter. A link without its secret is never made: the agent could not prove its key, and the room service would
+ * be left to vouch for it. So a missing or malformed secret throws rather than being left out.
+ */
+export function agentLinkFragment(token: string, joinKey: unknown, pin: unknown): string {
+  if (!isLinkSecret(joinKey)) throw new Error('An agent link needs its link secret.');
+  return [
+    encodeURIComponent(token),
+    `k=${encodeURIComponent(joinKey)}`,
+    ...(typeof pin === 'string' && /^[0-9a-f]{32,64}$/.test(pin) ? [`h=${encodeURIComponent(pin)}`] : []),
+  ].join('&');
+}
 
 @Component({
   selector: 'mr-agent-invite',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Listbox, Option, Button, Field, Icon, Notice, RichText, Steps, PromptCard],
+  imports: [Listbox, Option, AgentMark, Button, CheckboxRow, Field, Icon, Notice, RichText, Steps, PromptCard],
   templateUrl: './agent-invite.html',
   styleUrl: './agent-invite.css',
 })
@@ -60,8 +83,18 @@ export class AgentInvite {
   readonly host = input<boolean>(false);
   readonly viewerMemberId = input<string | undefined>(undefined);
   readonly agentVersion = input.required<string>();
+  /** The host device's pin the link carries (`&h=`), so the agent checks the room's roster against it. */
+  readonly hostPin = input<string | undefined>(undefined);
   readonly members = input<readonly BrowserMember[]>([]);
   readonly agentInvites = input<readonly ProtocolAgentInvite[]>([]);
+  readonly handoffs = input<readonly AgentHandoff[]>([]);
+  /**
+   * Replace agent: the link hands this agent's place to the agent app that uses it. The name is the agent's own, and the
+   * link counts as used once the room reports a handoff for it that it hadn't before.
+   */
+  readonly replace = input<ReplaceAgentTarget | undefined>(undefined);
+  /** History for newcomers is off and this is the host: it ticks whether the agent gets the room's documents and canvas. */
+  readonly offerShare = input<boolean>(false);
 
   readonly openLocalAgents = output();
   readonly done = output();
@@ -74,20 +107,31 @@ export class AgentInvite {
 
   protected readonly harness = signal<PromptHarness>(this.prefs.inviteHarness());
   protected readonly agentName = signal('');
+  /** Unticked by default: the agent gets the room's documents and canvas only if the host ticks it. */
+  protected readonly shareWorkspace = signal(false);
   protected readonly creating = signal(false);
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly link = signal<AgentInviteLink | null>(null);
   protected readonly copied = signal<'prompt' | 'link' | null>(null);
+  protected readonly cancelling = signal(false);
   private readonly seenListed = signal(false);
+  /** Handoffs the room had reported when the replacement link was made: a new one is this link's. */
+  private readonly handoffsBefore = signal<ReadonlySet<string>>(new Set());
 
   private joinedAnnounced = false;
 
   protected readonly harnessOptions = computed(() => {
     const a = this.text().agent;
-    return PROMPT_HARNESS_META.map(meta => ({
-      id: meta.id,
-      label: meta.id === 'other' ? a.otherHarnessLabel : meta.label,
-    }));
+    return PROMPT_HARNESS_META.map(meta => {
+      const mark = agentMarkFor(meta.id);
+      return {
+        id: meta.id,
+        label: meta.id === 'other' ? a.otherHarnessLabel : meta.label,
+        mark,
+        // A known app with no brand mark (Muse) shows its badge letter in the mark's place; "Something else" stays text.
+        letter: mark || meta.id === 'other' ? null : meta.badge,
+      };
+    });
   });
 
   protected readonly selectedHarnesses = computed<PromptHarness[]>(() => [this.harness()]);
@@ -97,13 +141,22 @@ export class AgentInvite {
   protected readonly listedInvite = computed(() => {
     const current = this.link();
     if (!current) return undefined;
-    return this.agentInvites().find(i => i.name === current.name);
+    const replace = this.replace();
+    return this.agentInvites().find(i =>
+      replace ? i.replaceMemberId === replace.memberId : !i.replaceMemberId && i.name === current.name
+    );
   });
 
   protected readonly joinedMember = computed(() => {
     const current = this.link();
     const viewer = this.viewerMemberId();
     if (!current) return undefined;
+    const replace = this.replace();
+    if (replace) {
+      const before = this.handoffsBefore();
+      const handedOn = this.handoffs().some(h => h.memberId === replace.memberId && !before.has(h.id));
+      return handedOn ? this.members().find(m => m.id === replace.memberId) : undefined;
+    }
     return this.members().find(
       m => m.role === 'agent' && m.name === current.name && (!viewer || m.operatorId === viewer)
     );
@@ -137,6 +190,11 @@ export class AgentInvite {
 
   protected readonly doesPrimaryText = computed(() => {
     const a = this.text().agent;
+    const replace = this.replace();
+    if (replace) {
+      const r = this.text().replace;
+      return this.copy.format(this.linkOnly() ? r.doesTakeOver : r.doesTakeOverGuide, { name: replace.name });
+    }
     const trimmed = this.agentName().trim();
     if (this.linkOnly()) {
       return trimmed ? this.copy.format(a.doesJoinNamed, { name: trimmed }) : a.doesJoin;
@@ -147,7 +205,10 @@ export class AgentInvite {
   protected readonly leftoverNotice = computed(() => {
     const a = this.text().agent;
     const now = this.clock.minute();
-    const invites = this.agentInvites().filter(i => i.expiresAt > now);
+    const replace = this.replace();
+    const invites = this.agentInvites().filter(
+      i => i.expiresAt > now && (replace ? i.replaceMemberId === replace.memberId : !i.replaceMemberId)
+    );
     const latest = invites.at(-1);
     if (!latest) return null;
     const time = this.formatters.current().time.format(latest.expiresAt);
@@ -155,8 +216,23 @@ export class AgentInvite {
     return this.copy.format(tpl, { name: latest.name, time });
   });
 
+  /** Replace agent's own copy, where it differs from connecting a new agent. */
+  protected readonly replaceText = computed(() => (this.replace() ? this.text().replace : null));
+
+  protected readonly replaceLead = computed(() => {
+    const replace = this.replace();
+    return replace ? this.copy.format(this.text().replace.lead, { name: replace.name }) : null;
+  });
+
+  protected readonly doesLastText = computed(() => {
+    const replace = this.replace();
+    return replace
+      ? this.copy.format(this.text().replace.doesOldStops, { name: replace.name })
+      : this.text().agent.doesRemove;
+  });
+
   protected readonly joinedHeading = computed(() =>
-    this.copy.format(this.text().agent.joinedHeading, {
+    this.copy.format((this.replaceText() ?? this.text().agent).joinedHeading, {
       name: this.link()?.name ?? this.text().agent.agentFallback,
     })
   );
@@ -170,7 +246,7 @@ export class AgentInvite {
   });
 
   protected readonly joinedNoteText = computed(() =>
-    this.copy.format(this.text().agent.joinedNote, {
+    this.copy.format((this.replaceText() ?? this.text().agent).joinedNote, {
       name: this.link()?.name ?? this.text().agent.agentFallback,
     })
   );
@@ -182,7 +258,7 @@ export class AgentInvite {
   });
 
   protected readonly usedGuestText = computed(() =>
-    this.copy.format(this.text().agent.usedGuestNote, {
+    this.copy.format((this.replaceText() ?? this.text().agent).usedGuestNote, {
       name: this.link()?.name ?? this.text().agent.agentFallback,
     })
   );
@@ -219,6 +295,7 @@ export class AgentInvite {
     if (!current) return [];
     const state = this.linkState();
     const [s1, s2, s3] = inviteSteps(state, !!this.copied());
+    const step3 = this.replaceText() ?? a;
     const only = isLinkOnlyHarness(current.harness);
     const meta = PROMPT_HARNESS_META.find(m => m.id === current.harness);
     const harnessLabel = meta && meta.id !== 'other' ? meta.label : a.step1DefaultHarness;
@@ -245,10 +322,10 @@ export class AgentInvite {
         status: s3,
         label:
           state === 'used'
-            ? this.copy.format(a.step3Used, { name: current.name })
+            ? this.copy.format(step3.step3Used, { name: current.name })
             : s3 === 'now'
               ? this.copy.format(a.step3Connecting, { name: current.name })
-              : this.copy.format(a.step3Join, { name: current.name }),
+              : this.copy.format(step3.step3Join, { name: current.name }),
         note: s3 === 'done' ? a.step3Done : s3 === 'now' && !this.host() ? a.step3NeedsHost : undefined,
       },
     ];
@@ -260,7 +337,7 @@ export class AgentInvite {
     effect(() => {
       const current = this.link();
       const state = this.linkState();
-      this.seat.emit(current && !this.isLocal() ? { name: current.name, joined: state === 'joined' } : null);
+      this.seat.emit(current ? { name: current.name, joined: state === 'joined' } : null);
     });
 
     effect(() => {
@@ -284,7 +361,9 @@ export class AgentInvite {
 
       if (current && state === 'joined' && !this.joinedAnnounced) {
         this.joinedAnnounced = true;
-        this.notice.emit(this.copy.format(this.text().agent.joinedNotice, { name: current.name }));
+        this.notice.emit(
+          this.copy.format((this.replaceText() ?? this.text().agent).joinedNotice, { name: current.name })
+        );
       }
     });
 
@@ -309,21 +388,35 @@ export class AgentInvite {
     event.preventDefault();
     if (this.creating()) return;
     const chosenHarness = this.harness();
-    const chosenName = (this.agentName().trim() || defaultAgentName(chosenHarness) || this.text().agent.agentFallback).trim();
+    const replace = this.replace();
+    const chosenName = replace
+      ? replace.name
+      : (this.agentName().trim() || defaultAgentName(chosenHarness) || this.text().agent.agentFallback).trim();
     const only = isLinkOnlyHarness(chosenHarness);
 
     this.creating.set(true);
     this.errorMessage.set(null);
     this.joinedAnnounced = false;
     this.seenListed.set(false);
+    this.handoffsBefore.set(new Set(this.handoffs().map(h => h.id)));
     try {
-      const answer = (await this.plane.command(this.roomId(), 'agent-invite', {
-        name: chosenName,
-      })) as unknown as { readonly token?: string };
+      const answer = (await this.plane.command(
+        this.roomId(),
+        'agent-invite',
+        replace
+          ? { replaceMemberId: replace.memberId }
+          : { name: chosenName, ...(this.offerShare() && this.shareWorkspace() ? { shareWorkspace: true } : {}) }
+      )) as unknown as { readonly token?: string; readonly joinKey?: string };
       const token = answer.token;
-      if (!token) throw new Error(this.text().agent.makeLinkError);
+      // No link is shown without its secret: when no key came back (this device's engine was not there to make one),
+      // the dialog says it could not make the link.
+      if (!token || !isLinkSecret(answer.joinKey)) throw new Error(this.text().agent.makeLinkError);
 
-      const url = `${this.roomOrigin()}/agent/${encodeURIComponent(this.roomId())}#${encodeURIComponent(token)}`;
+      // After the token, what only the link carries: the secret the agent proves its key with (`k=`, made on this
+      // device; the source drops any the service's answer holds) and the host's pin (`h=`). Neither goes to the room
+      // service. Each part is checked for its shape and encoded, so none can add a parameter of its own.
+      const fragment = agentLinkFragment(token, answer.joinKey, this.hostPin());
+      const url = `${this.roomOrigin()}/agent/${encodeURIComponent(this.roomId())}#${fragment}`;
       const prompt = only
         ? undefined
         : agentPrompt({
@@ -377,6 +470,22 @@ export class AgentInvite {
       this.text().agent.copiedLinkStatus,
       this.text().agent.copyLinkFailed
     );
+  }
+
+  /** Replace agent: ends the unused replacement link; the agent stays as it is. */
+  protected async cancelReplacement(): Promise<void> {
+    const replace = this.replace();
+    if (!replace || this.cancelling()) return;
+    this.cancelling.set(true);
+    try {
+      await this.plane.command(this.roomId(), 'agent-invite', { replaceMemberId: replace.memberId, cancel: true });
+      this.reset();
+      this.notice.emit(this.copy.format(this.text().replace.cancelledNotice, { name: replace.name }));
+    } catch (err) {
+      this.notice.emit(this.errorCopy.messageFor(err, this.text().replace.cancelError));
+    } finally {
+      this.cancelling.set(false);
+    }
   }
 
   protected reset(): void {

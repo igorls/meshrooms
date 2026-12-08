@@ -30,7 +30,7 @@ test.describe('Composer # task mentions & clickable task chips @F5 @mobile', () 
     await board.newTaskInput().fill('Ship task chips');
     await board.addTaskButton().click();
     await expect(board.taskCard('Ship task chips')).toBeVisible({ timeout: 10_000 });
-    await board.closeButton().click();
+    await room.closePanel();
     await expect(board.root()).toBeHidden();
 
     // Type # to trigger autocomplete, pick with Enter, and send the message.
@@ -54,7 +54,15 @@ test.describe('Composer # task mentions & clickable task chips @F5 @mobile', () 
     const chip = row.locator('button.md-task-ref').first();
     await expect(chip).toBeVisible({ timeout: 10_000 });
     await expect(chip).toContainText('Ship task chips');
-    await expect(chip).toHaveAttribute('title', 'Ship task chips');
+    await expect(chip).not.toHaveAttribute('title');
+    await expect
+      .poll(() =>
+        chip.evaluate(el => {
+          const id = el.getAttribute('aria-describedby')?.split(/\s+/)[0];
+          return (id && el.ownerDocument.getElementById(id)?.textContent) ?? null;
+        }),
+      )
+      .toBe('Ship task chips');
 
     // Clicking the chip opens the side panel focused on that task.
     await chip.click();

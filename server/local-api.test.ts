@@ -1,22 +1,42 @@
+import { companionRoster } from '../src/browser/test-companion-roster';
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   EventFeed, LOCAL_API_FILE, LOCAL_PAGE_FLAG, LocalAccess, MAX_PENDING_TICKETS, MAX_SESSIONS, MAX_WAITERS, MAX_WAITERS_PER_TOKEN, PAGE_CSP, SESSION_IDLE_MS, SESSION_TTL_MS, TICKET_TTL_MS, helloProof, localApiHandler, localControlToken, readLocalApi,
   requestBrowserLink, startLocalApi,
 } from './local-api';
-import { MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
+import { COMPANION_CODE_FILE, MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, companionAsk, companionCode, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
 import type { AttachmentRef } from '../src/browser/files';
-import { PERSON_STATUS_FILE, VFS_CHANGED_FILE, personStatusOf } from './browser-agent';
+import { HISTORY_WANTED_FILE, PASS_DEADLINES, PERSON_STATUS_FILE, STATUS_HEARTBEAT_WRITE_MS, VFS_CHANGED_FILE, personStatusOf, personStatusSemanticKey, readAgentLinks, readLocalAdmissions, wantedHistory, LOCAL_ADMISSIONS_FILE, ROOM_LINK_KEY_FILE, RUNNER_TRUST_FILE, runnerTrustOf, dropByHandAdmissions, newRoomLinkKey, pageOwnerId, pageTrust, recordLocalAdmission, requestsByLink, roomLinkKey } from './browser-agent';
+import { ACTIVITY_RESEND_MS, PACKET_STALE_MS } from '../src/browser/activity';
 import type { VfsRpc } from './local-vfs';
 import { testDirectory } from './test-directory';
+import { MACHINES_FILE, RemoteMachines } from './control-machines';
 import { retractedStub } from '../src/browser/retractions';
 import { BrowserLobby } from './browser/lobby';
 import { browserHandler } from './browser/http';
 import { mintInvite } from './browser/invites';
 import { CURRENT_AGENT_VERSION } from './browser/agent-version';
+import { joinProof, newJoinKey, roomLinkFragment, verifyJoinProof } from '../src/browser/join-proof';
+import { DEVICE_CODE, deviceCodeKeys, deviceCodeRequest, newDeviceCodeAsk, verifyDeviceCodeProof } from '../src/browser/device-code';
+import { verifyCompanionAttestation } from '../src/browser/companion-attest';
+import { newSecret, pairBindKey } from '../src/browser/pairing';
+import { DOMAIN_ERROR_CODES, LOCAL_ONLY_CODES, SERVICE_DOMAIN_CODES } from '../src/browser/errors';
+import { LOCAL_API_CODES } from './local-api-codes';
+import { phoneKeys } from '../src/browser/phone-pairing';
+import { deviceId, type JoinRequest, type RoomStatus } from '../src/browser/protocol';
+import { TrustedDevices } from '../src/browser/roster-trust';
+import { hostArrival } from '../src/browser/roster-check';
+import type { RosterEntry, SignedRoster } from '../src/browser/relay-crypto';
 
+/** The status a runner writes for its page, and what of it the local API decides from (RUNNER_TRUST_FILE). */
+const runnerWrote = (dir: string, status: unknown) => {
+  writeFileSync(join(dir, PERSON_STATUS_FILE), JSON.stringify(status));
+  writeFileSync(join(dir, RUNNER_TRUST_FILE), JSON.stringify(runnerTrustOf(status as RoomStatus)));
+};
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 const roomId = crypto.randomUUID(), me = crypto.randomUUID(), alex = crypto.randomUUID(), wren = crypto.randomUUID();
@@ -215,7 +235,7 @@ test('the page\'s room: its view without secrets, the read position, changes the
   const token = await signIn(), get = async (path: string) => (await call(path, { headers: as(token) })).json() as Promise<any>;
   const post = (path: string, body: unknown) => call(`/api/local/rooms/${roomId}/${path}`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
   // The runner's status, as it keeps it: no signals, no ICE servers (TURN credentials), devices online instead of sessions.
-  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify(personStatusOf({ roomId, title: 'Design review', epoch: 'e1', hostOnline: true, deviceId: 'b'.repeat(64), memberId: me, ownerId: alex,
+  runnerWrote(agent.dir, (personStatusOf({ roomId, title: 'Design review', epoch: 'e1', hostOnline: true, deviceId: 'b'.repeat(64), memberId: me, ownerId: alex,
     members: [{ id: alex, name: 'Alex' }, { id: me, name: 'Robin' }], devices: [{ id: 'a'.repeat(64), publicKey: 'k', label: 'Desktop', memberId: alex, admittedAt: 1, session: crypto.randomUUID() }],
     signals: [{ seq: 1, from: 'a'.repeat(64), session: 's', targetSession: 't', description: { type: 'offer', sdp: 'v=0' } }], iceServers: [{ urls: 'turn:turn.example', username: 'u', credential: 'turn-secret' }] },
     ['a'.repeat(64)], {})));
@@ -291,11 +311,18 @@ test('the page\'s room: its view without secrets, the read position, changes the
 });
 
 /** A stand-in room service on loopback for the person's rooms: avatars as `avatars` says, and every command it is sent. */
-async function fakeService(avatars: Record<string, () => Response>) {
+async function fakeService(avatars: Record<string, () => Response>, answer: (signed: any) => Record<string, unknown> = () => ({})) {
   const commands: any[] = [];
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => {
     const url = new URL(request.url);
-    if (url.pathname === '/api/lobby' && request.method === 'POST') { commands.push(await request.json()); return Response.json({ roomId: 'ok' }); }
+    if (url.pathname === '/api/lobby' && request.method === 'POST') {
+      const signed = await request.json();
+      commands.push(signed);
+      const answered = answer(signed);
+      // A test refuses a command by answering a status of its own.
+      if (typeof answered.refuse === 'number') return Response.json({ error: typeof answered.error === 'string' ? answered.error : 'Refused.', ...(typeof answered.code === 'string' ? { code: answered.code } : {}) }, { status: answered.refuse });
+      return Response.json({ roomId: 'ok', ...answered });
+    }
     const avatar = /\/avatars\/([a-f0-9-]{36})$/.exec(url.pathname);
     return avatar && avatars[avatar[1]] ? avatars[avatar[1]]() : new Response('no', { status: 404 });
   } });
@@ -410,6 +437,104 @@ test('a command the page asks for is signed for the room in its path, by the per
   expect(settings.command).toMatchObject({ action: 'settings', payload: { floor: 'open', roomId: elsewhere } });
   expect(request.command).toMatchObject({ action: 'request', payload: { kind: 'person', name: 'Robin', label: 'Meshrooms app' } });
   expect(transfer.command).toMatchObject({ action: 'transfer-host', payload: { memberId: elsewhere } });
+});
+
+test('history for newcomers is asked for only on the roster\'s host, or on the device that made a room with no roster yet, stamped with the roster version', async () => {
+  const service = await fakeService({});
+  const room = await personWithRoom();
+  const agent = recordPersonRoom({ roomId, origin: service.origin, kind: 'person', name: 'Robin', joinedAt: 1_000 }, room.home);
+  const { call, as, signIn } = await served({ ...room, agent });
+  const token = await signIn();
+  const file = join(agent.dir, HISTORY_WANTED_FILE);
+  const ask = (on: boolean) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'settings', payload: { historyForNewcomers: on } }) });
+  const rosters = (...list: { version: number; host: string }[]) => writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify(list.map(({ version, host }) =>
+    ({ body: { v: 1, room: roomId, version, prev: '', at: 1000 + version, host, devices: [], removed: [] }, signature: 's' }))));
+  // A room joined from a link, with no roster yet: not this device's to set; nothing is written, nothing is sent.
+  expect(await (await ask(true)).json()).toMatchObject({ code: 'not-roster-host' });
+  expect(existsSync(file)).toBe(false);
+  // Made here: the first roster is this device's, so it may.
+  recordPersonRoom({ roomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
+  expect((await ask(true)).status).toBe(200);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: true, rosterVersion: 0 });
+  // Once a roster names another host, the mark of having made the room counts for nothing.
+  rmSync(file);
+  rosters({ version: 1, host: 'f'.repeat(64) });
+  expect(await (await ask(false)).json()).toMatchObject({ code: 'not-roster-host' });
+  expect(existsSync(file)).toBe(false);
+  // This device hosts the roster: written against the version it holds.
+  rosters({ version: 1, host: 'f'.repeat(64) }, { version: 2, host: personIdentity(room.home)!.id });
+  expect((await ask(false)).status).toBe(200);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: false, rosterVersion: 2 });
+  expect(service.commands.filter(c => c.command.action === 'settings')).toHaveLength(2);
+});
+
+test('the runner carries a wanted setting to its next roster until a roster carries it, and drops it when this device no longer hosts', () => {
+  const dir = testDirectory('history-wanted');
+  cleanups.push(dir.cleanup);
+  const file = join(dir.path, HISTORY_WANTED_FILE);
+  const roster = (version: number) => ({ body: { v: 1, room: roomId, version, prev: '', at: 1, host: 'h', devices: [], removed: [] }, signature: 's' }) as never;
+  const put = (value: unknown) => writeFileSync(file, JSON.stringify(value));
+  put({ on: true, rosterVersion: 3 });
+  expect(wantedHistory(dir.path, roster(3), true)).toBe(true);
+  expect(existsSync(file)).toBe(true);
+  // A runner still behind the version the page saw waits.
+  expect(wantedHistory(dir.path, roster(2), true)).toBeUndefined();
+  expect(existsSync(file)).toBe(true);
+  // A roster signed meanwhile without it: carried to the next pass, re-stamped (review ruling: lost requests are carried).
+  expect(wantedHistory(dir.path, roster(4), true)).toBe(true);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: true, rosterVersion: 4 });
+  // Once a roster carries it, the file goes.
+  const carrying = { body: { v: 1, room: roomId, version: 5, prev: '', at: 1, host: 'h', devices: [], removed: [], historyForNewcomers: true }, signature: 's' } as never;
+  expect(wantedHistory(dir.path, carrying, true)).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
+  // Not this device's to host: dropped. Without a stamp (an older file, or one written by hand): dropped.
+  put({ on: true, rosterVersion: 3 });
+  expect(wantedHistory(dir.path, roster(3), false)).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
+  put({ on: true });
+  expect(wantedHistory(dir.path, roster(3), true)).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
+  // The first roster of a room made here: version 0.
+  put({ on: false, rosterVersion: 0 });
+  expect(wantedHistory(dir.path, undefined, true)).toBe(false);
+});
+
+test('the page pairs the person\'s phone through the person device, and gets back only what pairing shows', async () => {
+  const preview = { requestId: 'req-1', label: 'iPhone', publicKey: 'pk', deviceId: 'b'.repeat(64), expiresAt: 9_000, extra: 'kept by the device' };
+  const service = await fakeService({}, signed => {
+    const { action, payload } = signed.command;
+    if (action === 'link') return payload.preview ? { preview, secret: 'never' } : payload.revoke ? { revoked: 1 } : { admitted: true, linked: 'never' };
+    if (action === 'pair-offer') return { offer: { expiresAt: 7_000, rooms: ['never'] } };
+    if (action === 'pair-cancel') return { cancelled: true };
+    if (action === 'agent-invite') return { token: 'tok' };
+    return {};
+  });
+  const { call, as, token, home } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => {
+    const response = await call(`/api/local/rooms/${roomId}/command`,
+      { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const pairing = 'p'.repeat(43);
+  expect(await command('link', { pairing, preview: true })).toEqual({ status: 200, body: { ok: true, preview: { requestId: 'req-1', label: 'iPhone', publicKey: 'pk', deviceId: 'b'.repeat(64), expiresAt: 9_000 } } });
+  // A link by the pairing secret alone, with no key to check the device's proof under, is not made; one whose answer
+  // names no device that proves its key is refused, and the page gets nothing of the answer.
+  const before = service.commands.length;
+  expect(await command('link', { pairing })).toMatchObject({ status: 400, body: { code: 'pairing-proof-failed' } });
+  expect(service.commands.length).toBe(before);
+  expect(await command('link', { pairing, bindKey: 'B'.repeat(43) })).toMatchObject({ status: 409, body: { code: 'device-code-unverified' } });
+  expect(await command('link', { pairing, revoke: true })).toEqual({ status: 200, body: { ok: true, revoked: 1 } });
+  expect(await command('pair-offer', { lookup: 'l'.repeat(43), rooms: [roomId] })).toEqual({ status: 200, body: { offer: { expiresAt: 7_000 } } });
+  expect(await command('pair-cancel', { lookup: 'l'.repeat(43) })).toEqual({ status: 200, body: { ok: true } });
+  // An agent link's secret is made on this device for the link it builds; the room service never had it.
+  const invite = await command('agent-invite', { name: 'Helper' });
+  expect(invite).toEqual({ status: 200, body: { token: 'tok', joinKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) } });
+  expect(JSON.stringify(service.commands.map(c => c.command))).not.toContain(invite.body.joinKey as string);
+  // Every one is the person device's, signed for this room. Redeeming a code is a new device's, never the page's.
+  const identity = personIdentity(home)!;
+  for (const signed of service.commands) expect([signed.command.roomId, signed.publicKey]).toEqual([roomId, identity.publicKey]);
+  expect((await command('pair-redeem', { lookup: 'l'.repeat(43) })).status).toBe(400);
 });
 
 test('the events long poll reports new messages and member changes in order, and a stale cursor resets', async () => {
@@ -813,7 +938,8 @@ test('the page creates a room on the person\'s room service, which says whether 
   recordPersonRoom({ roomId, origin: service, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
   const { call, as, signIn, origin } = await served(room), token = await signIn();
   // It also names the bridge the service wants agents on: the page's outdated-bridge notice for the person's own agents.
-  expect(await (await call('/api/local/service', { headers: as(token) })).json()).toEqual({ origin: service, inviteRequired: true, currentAgentVersion: CURRENT_AGENT_VERSION });
+  // And the person device's id, which a phone the page pairs proves its request with.
+  expect(await (await call('/api/local/service', { headers: as(token) })).json()).toEqual({ origin: service, deviceId: personIdentity(room.home)!.id, inviteRequired: true, currentAgentVersion: CURRENT_AGENT_VERSION });
   const create = (body: Record<string, unknown>) => call('/api/local/rooms', { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
   // Without a code, the service's reason passes on, so the page asks for one.
   const refused = await create({ title: 'Launch', name: 'Robin' });
@@ -923,4 +1049,947 @@ test('the feed tells the page when the room\'s documents change, and nothing els
   const after = feed.cursor;
   feed.poll();
   expect(feed.cursor).toBe(after);
+});
+
+test('the page drives the person\'s other computers through the person device: its session only, never a key, and only a controller\'s requests', async () => {
+  const room = await personWithRoom(), logs: string[] = [];
+  const sent: { origin: string; to: string; packet: any }[] = [];
+  const service = 'https://rooms.example';
+  const machine = { device: 'c'.repeat(64), sign: `${'A'.repeat(86)}==`, enc: `${'B'.repeat(86)}==`, encVersion: 1, encSig: `${'C'.repeat(86)}==`, name: 'Office desktop', platform: 'linux', origin: service, enrolledAt: 5_000 };
+  writeFileSync(join(room.home, MACHINES_FILE), JSON.stringify({ version: 1, machines: [machine] }));
+  let on = true, badService = false;
+  const machines = new RemoteMachines({ home: room.home, log: line => logs.push(line), service: () => { if (badService) throw new Error('Give the room service as its origin.'); return service; }, enabled: () => on, transport: {
+    identity: async () => { throw Object.assign(new Error('This machine has no person yet.'), { status: 409, code: 'control-no-identity' }); },
+    send: async (origin, to, packet) => { sent.push({ origin, to, packet }); },
+    sync: async () => {}, askPeers: () => {},
+  } });
+  const api = startLocalApi({ dir: room.daemon, home: room.home, port: 0, log: line => logs.push(line), machines });
+  cleanups.push(() => { api.stop(); machines.stop(); });
+  const base = `http://127.0.0.1:${api.port}`, origin = base;
+  // Its own daemon: a session of this one.
+  const ticket = (await (await fetch(`${base}/api/local/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${localControlToken(readLocalApi(room.daemon)!.secret)}` } })).json() as { ticket: string }).ticket;
+  const token = (await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string }).token;
+  const ask = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(`${base}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, Origin: origin, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+    return { status: response.status, body: await response.json() as any };
+  };
+  // No session, nothing.
+  expect((await fetch(`${base}/api/local/control`, { headers: { Origin: origin } })).status).toBe(401);
+  const view = await ask('/api/local/control');
+  expect(view).toEqual({ status: 200, body: { enabled: true, origin: service, state: 'connecting', peers: [], machines: [{ device: machine.device, name: 'Office desktop', platform: 'linux', enrolledAt: 5_000 }], offers: [] } });
+  expect(JSON.stringify(view.body)).not.toContain(machine.sign);
+  // A machine comes online: a waiting page hears it, with the replies it sent.
+  const first = await ask('/api/local/control/events');
+  const waiting = ask(`/api/local/control/events?after=${first.body.cursor}&wait=10`);
+  machines.stateChanged(service, 'ready');
+  machines.peersChanged(service, [{ device: machine.device, online: true }], []);
+  expect((await waiting).body).toMatchObject({ view: { state: 'ready' }, packets: [] });
+  const id = crypto.randomUUID(), packet = { v: 1, t: 'request', id, at: 1, expiresAt: 2, op: 'prompt', harness: 'claude', sessionId: 's1', text: 'x'.repeat(40_000) };
+  expect(await ask('/api/local/control/send', { method: 'POST', body: JSON.stringify({ to: machine.device, packet }) })).toEqual({ status: 200, body: { ok: true } });
+  expect(sent).toEqual([{ origin: service, to: machine.device, packet }]);
+  machines.reply(service, machine.device, { v: 1, t: 'reply', id, state: 'done', reply: 'ok' });
+  // Not a reply, or not from a machine on the list: never kept.
+  machines.reply(service, machine.device, { v: 1, t: 'request', id: crypto.randomUUID(), op: 'prompt' });
+  machines.reply(service, 'd'.repeat(64), { v: 1, t: 'reply', id: crypto.randomUUID(), ok: true });
+  const after = await ask(`/api/local/control/events?after=${first.body.cursor}&wait=0`);
+  expect(after.body.packets).toEqual([{ from: machine.device, packet: { v: 1, t: 'reply', id, state: 'done', reply: 'ok' } }]);
+  expect(after.body.view.peers).toEqual([{ device: machine.device, online: true }]);
+  // Refused as the device refuses them, with their codes.
+  expect(await ask('/api/local/control/send', { method: 'POST', body: JSON.stringify({ to: machine.device, packet: { ...packet, t: 'reply' } }) })).toMatchObject({ status: 400, body: { code: 'control-invalid-request' } });
+  expect(await ask('/api/local/control/send', { method: 'POST', body: JSON.stringify({ to: 'e'.repeat(64), packet }) })).toMatchObject({ status: 404, body: { code: 'control-unknown-recipient' } });
+  expect(await ask('/api/local/control/enrolment', { method: 'POST', body: JSON.stringify({ name: 'Laptop' }) })).toMatchObject({ status: 409, body: { code: 'control-no-identity' } });
+  expect((await ask('/api/local/control/events?wait=31')).status).toBe(400);
+  // Remote control turned off on this computer: nothing is enrolled or sent, and the page is told why; it can still look and remove.
+  expect(machines.origins()).toEqual([service]);
+  on = false;
+  // No connection is asked for while it is off.
+  expect(machines.origins()).toEqual([]);
+  const sentBefore = sent.length;
+  expect(await ask('/api/local/control/send', { method: 'POST', body: JSON.stringify({ to: machine.device, packet }) })).toMatchObject({ status: 409, body: { code: 'control-disabled' } });
+  expect(await ask('/api/local/control/enrolment', { method: 'POST', body: JSON.stringify({ name: 'Laptop' }) })).toMatchObject({ status: 409, body: { code: 'control-disabled' } });
+  expect(await ask('/api/local/control/enrolment/words', { method: 'POST', body: JSON.stringify({ code: 'acorn actor adapt agent' }) })).toMatchObject({ status: 409, body: { code: 'control-disabled' } });
+  expect(sent.length).toBe(sentBefore);
+  expect((await ask('/api/local/control')).body).toMatchObject({ enabled: false, machines: [{ device: machine.device }] });
+  expect(await ask('/api/local/control/enrolment', { method: 'DELETE' })).toEqual({ status: 200, body: { cancelled: false } });
+  expect(await ask(`/api/local/control/machines/${machine.device}`, { method: 'DELETE' })).toEqual({ status: 200, body: { removed: true } });
+  expect((await ask('/api/local/control')).body).toMatchObject({ state: 'closed', machines: [] });
+  // Even a misconfigured MESHROOMS_ROOM_SERVICE that makes service() throw never turns /api/local/control into a 500, and logs once.
+  badService = true;
+  expect(await ask('/api/local/control')).toEqual({ status: 200, body: { enabled: false, origin: '', state: 'closed', peers: [], machines: [], offers: [] } });
+  expect(logs).toContain('control: room service is invalid: Give the room service as its origin.');
+  badService = false;
+  expect((await ask('/api/local/control/nothing')).status).toBe(404);
+  // Who may control this computer is still the app's alone.
+  expect((await ask('/api/local/app/remote/controllers')).status).toBe(403);
+  // A daemon without it says so.
+  const plain = await served(await personWithRoom());
+  expect((await plain.call('/api/local/control', { headers: plain.as(await plain.signIn()) })).status).toBe(503);
+});
+
+test('status.json emits lightweight status events (not full room events), /status serves compact status, and /view supports ETag 304', async () => {
+  const room = await personWithRoom();
+  const { call, as, signIn } = await served(room);
+  const token = await signIn();
+
+  // 1. personStatusSemanticKey ignores heartbeat-only ticks while noticing real activity state or request changes.
+  const baseStatus = personStatusOf(
+    { roomId, title: 'Core', epoch: 'e1', hostOnline: true, deviceId: 'd1', memberId: me, ownerId: me, members: [], devices: [], requests: [] },
+    ['a1'],
+    { a1: { state: 'working', since: 1000, heartbeat: 2000, receivedAt: 2005 } },
+  );
+  const nextHeartbeat = personStatusOf(
+    { roomId, title: 'Core', epoch: 'e1', hostOnline: true, deviceId: 'd1', memberId: me, ownerId: me, members: [], devices: [], requests: [] },
+    ['a1'],
+    { a1: { state: 'working', since: 1000, heartbeat: 9000, receivedAt: 9005 } },
+  );
+  const nextState = personStatusOf(
+    { roomId, title: 'Core', epoch: 'e1', hostOnline: true, deviceId: 'd1', memberId: me, ownerId: me, members: [], devices: [], requests: [] },
+    ['a1'],
+    { a1: { state: 'idle', since: 9000, heartbeat: 9000, receivedAt: 9005 } },
+  );
+  expect(personStatusSemanticKey(baseStatus)).toBe(personStatusSemanticKey(nextHeartbeat));
+  expect(personStatusSemanticKey(baseStatus)).not.toBe(personStatusSemanticKey(nextState));
+
+  // 2. EventFeed emits { type: 'status' } (never { type: 'room' }) on status.json changes, flagging waitingChanged only when pending requests change.
+  const feed = new EventFeed(room.home);
+  feed.poll();
+  const c0 = feed.cursor;
+  writeFileSync(join(room.agent.dir, PERSON_STATUS_FILE), JSON.stringify(baseStatus));
+  feed.poll();
+  expect((await feed.since(c0, 0)).events.map(e => ({ type: e.type, roomId: 'roomId' in e ? e.roomId : undefined, waitingChanged: 'waitingChanged' in e ? e.waitingChanged : undefined })))
+    .toEqual([{ type: 'status', roomId, waitingChanged: undefined }]);
+
+  // Idle poll with no file change emits nothing.
+  const c1 = feed.cursor;
+  feed.poll();
+  expect(feed.cursor).toBe(c1);
+
+  // Adding a pending join request sets waitingChanged: true.
+  const withPending = { ...baseStatus, requests: [{ id: 'req-1', name: 'Sam', kind: 'person' as const, state: 'pending' as const, expiresAt: Date.now() + 60_000, device: { id: 'd2', publicKey: 'k', label: 'Web', memberId: '', admittedAt: 0 } }] };
+  writeFileSync(join(room.agent.dir, PERSON_STATUS_FILE), JSON.stringify(withPending));
+  feed.poll();
+  expect((await feed.since(c1, 0)).events.map(e => ({ type: e.type, waitingChanged: 'waitingChanged' in e ? e.waitingChanged : undefined })))
+    .toEqual([{ type: 'status', waitingChanged: true }]);
+
+  // 3. Lightweight GET /api/local/rooms/:id/status returns status without messages/tasks/decisions.
+  const statusRes = await call(`/api/local/rooms/${roomId}/status`, { headers: as(token) });
+  expect(statusRes.status).toBe(200);
+  const statusBody = await statusRes.json() as Record<string, unknown>;
+  expect(statusBody).toMatchObject({ roomId, state: 'joined', status: { roomId, connected: ['a1'] } });
+  expect(statusBody.messages).toBeUndefined();
+  expect(statusBody.taskOps).toBeUndefined();
+
+  // 4. GET /api/local/rooms/:id/view returns ETag and answers 304 Not Modified on matching If-None-Match.
+  const v1 = await call(`/api/local/rooms/${roomId}/view`, { headers: as(token) });
+  expect(v1.status).toBe(200);
+  const etag = v1.headers.get('etag');
+  expect(etag).toMatch(/^"[a-f0-9]{24}"$/);
+  const v2 = await call(`/api/local/rooms/${roomId}/view`, { headers: as(token, { 'If-None-Match': etag! }) });
+  expect(v2.status).toBe(304);
+  expect(v2.headers.get('etag')).toBe(etag);
+  expect(await v2.text()).toBe('');
+});
+
+test('a live agent\'s status is rewritten often enough that the page never sees its last packet as stale', () => {
+  // The status file is the page's only copy of when each agent's packet arrived. A packet comes every
+  // ACTIVITY_RESEND_MS, a heartbeat-only rewrite waits STATUS_HEARTBEAT_WRITE_MS and then the runner's next pass, and
+  // the page reads it a moment later: all of that must stay inside PACKET_STALE_MS, or a listening agent shows as
+  // "Not listening" until the next rewrite.
+  const feedAndPage = 2_000;
+  const slowestPass = PASS_DEADLINES.poll + PASS_DEADLINES.budget;
+  expect(ACTIVITY_RESEND_MS + STATUS_HEARTBEAT_WRITE_MS + slowestPass + feedAndPage).toBeLessThan(PACKET_STALE_MS);
+});
+
+test("what the host admits from the app's page is kept for the person device to certify and list, by the key it was shown", async () => {
+  const phone = { id: 'b'.repeat(64), publicKey: 'phone-key' };
+  let linked: unknown = phone;
+  const service = await fakeService({}, signed => {
+    const { action } = signed.command;
+    if (action === 'link') return { admitted: true, linked };
+    if (action === 'agent-invite') return { token: 'tok', joinKey: 'S'.repeat(43) };
+    return {};
+  });
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => (await call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) })).json() as Promise<Record<string, unknown>>;
+  // A link with only the key whose words the person compared, and no key to check a proof under, is not made (matching
+  // words are no proof, and every current app and phone proves its key): nothing is sent or kept.
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  for (const shown of [phone, { id: 'c'.repeat(64), publicKey: 'planted-key' }]) {
+    linked = shown;
+    expect(await command('link', { pairing: 'p'.repeat(43), expectKey: 'phone-key' })).toMatchObject({ code: 'pairing-proof-failed' });
+  }
+  expect(service.commands).toEqual([]);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // A request the host admits: the device the runner last showed for it.
+  const joiner = { id: 'd'.repeat(64), publicKey: 'joiner-key' };
+  // Kept as the member the request asked to be: a new person, or the agent a replacement takes the place of.
+  const replacement = { id: 'e'.repeat(64), publicKey: 'replacement-key' };
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' }, requests: [{ id: 'req-1', kind: 'person', device: joiner },
+    { id: 'req-2', kind: 'agent', operatorId: 'm-other', replaceMemberId: 'm-bot', device: replacement }] }));
+  await command('decide', { requestId: 'req-1', admit: true });
+  expect(readLocalAdmissions(agent.dir).find(a => a.id === joiner.id)).toMatchObject({ publicKey: 'joiner-key', member: { role: 'human' } });
+  expect(readLocalAdmissions(agent.dir).find(a => a.id === joiner.id)!.member.memberId).toBeUndefined();
+  await command('decide', { requestId: 'req-2', admit: true });
+  expect(readLocalAdmissions(agent.dir).find(a => a.id === replacement.id)).toMatchObject({ member: { role: 'agent', operatorId: 'm-other', memberId: 'm-bot' } });
+  // An agent link: the secret made here is kept and given to the page, never the one the service's answer holds.
+  const answer = await command('agent-invite', { name: 'Helper' });
+  expect(answer.joinKey).not.toBe('S'.repeat(43));
+  expect(readAgentLinks(agent.dir).map(l => l.key)).toEqual([answer.joinKey as string]);
+});
+
+async function provenPhone() {
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64');
+  const { link, bind } = await phoneKeys(newSecret());
+  const device = { id: await deviceId(publicKey), publicKey };
+  return { device, payload: { pairing: link, bindKey: bind, expectKey: publicKey }, linked: { ...device, joinProof: await joinProof(bind, roomId, publicKey) } };
+}
+
+test("while the newest roster this device holds is from before capabilities, the host admits, links and adds no agent link, and nothing is kept; another person's link goes ahead, unkept", async () => {
+  const phone = await provenPhone();
+  const service = await fakeService({}, signed => {
+    const { action } = signed.command;
+    if (action === 'link') return { admitted: true, linked: phone.linked };
+    if (action === 'agent-invite') return { token: 'tok' };
+    return {};
+  });
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  const joiner = { id: 'd'.repeat(64), publicKey: 'joiner-key' };
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-me', requests: [{ id: 'req-1', kind: 'person', device: joiner }] }));
+  // The roster a released host signed (no capability statements), kept as this device's newest: its host is this device.
+  const self = (await agent.ensureIdentity()).id;
+  const legacy = (hostMember: string, version: number, host = self) => ({ signature: 's'.repeat(88), body: { v: 1, room: roomId, version, prev: '', at: 1_000, host, removed: [],
+    devices: [{ id: host, sign: 'host-key', enc: 'e', encVersion: 1, encSig: 'x', memberId: hostMember, role: 'human' }] } });
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([legacy('m-me', 4)]));
+  const sentBefore = service.commands.length;
+  // Sharing the room's documents and canvas, later or at an admission, waits as well (it is signed into the same roster).
+  const sharedMember = crypto.randomUUID();
+  for (const [action, payload] of [['decide', { requestId: 'req-1', admit: true }], ['agent-invite', { name: 'Helper' }], ['link', { pairing: 'p'.repeat(43), expectKey: 'phone-key' }],
+    ['link', { code: '0123456789abcdef' }], ['share-workspace', { memberId: sharedMember }], ['decide', { requestId: 'req-1', admit: true, shareWorkspace: true }],
+    ['agent-invite', { name: 'Helper', shareWorkspace: true }]] as const) {
+    const refused = await post(action, payload);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'admission-roster-upgrading' });
+  }
+  // Refused before the room service heard of it.
+  expect(service.commands.length).toBe(sentBefore);
+  // Another person's device in the same room: a request it could not decide is refused all the same; its own link and
+  // agent link go ahead, and nothing is kept for them (the host confirms those devices).
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([legacy('m-other', 4, 'h'.repeat(64))]));
+  expect((await post('decide', { requestId: 'req-1', admit: true })).status).toBe(409);
+  // Only the roster host's device shares the workspace: here it is refused for that reason, not the upgrade.
+  const notHost = await post('share-workspace', { memberId: sharedMember });
+  expect(notHost.status).toBe(409);
+  expect(await notHost.json()).toMatchObject({ code: 'not-roster-host' });
+  expect((await post('share-workspace', { memberId: 'not-a-member-id' })).status).toBe(400);
+  const linked = await post('link', phone.payload);
+  expect(linked.status).toBe(409);
+  expect(await linked.json()).toMatchObject({ code: 'device-code-unverified' });
+  expect((await post('agent-invite', { name: 'Helper' })).status).toBe(200);
+  expect(service.commands.map(c => c.command.action).slice(sentBefore)).toEqual(['link', 'agent-invite']);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(readAgentLinks(agent.dir)).toEqual([]);
+});
+
+test("in the upgrade wait the host is judged by this device's identity, never by the member id the runner's status carries", async () => {
+  const phone = await provenPhone();
+  const service = await fakeService({}, signed => {
+    const { action } = signed.command;
+    if (action === 'link') return { admitted: true, linked: phone.linked };
+    if (action === 'agent-invite') return { token: 'tok' };
+    return {};
+  });
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  const self = (await agent.ensureIdentity()).id;
+  const legacy = (host: string, hostMember: string) => ({ signature: 's'.repeat(88), body: { v: 1, room: roomId, version: 4, prev: '', at: 1_000, host, removed: [],
+    devices: [{ id: host, sign: 'host-key', enc: 'e', encVersion: 1, encSig: 'x', memberId: hostMember, role: 'human' }] } });
+  const sentBefore = service.commands.length;
+  // This device hosts the older roster, but the status the room service fed its runner names another member: the host
+  // still makes no link, no agent link and shares nothing in the wait.
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-wrong' }));
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([legacy(self, 'm-me')]));
+  for (const [action, payload] of [['agent-invite', { name: 'Helper' }], ['link', { pairing: 'p'.repeat(43), expectKey: 'phone-key' }],
+    ['share-workspace', { memberId: crypto.randomUUID() }]] as const) {
+    const refused = await post(action, payload);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'admission-roster-upgrading' });
+  }
+  expect(service.commands.length).toBe(sentBefore);
+  // Another device hosts it, and the status names the host's member as this one: this device is not the host, so its
+  // own link goes ahead, unkept, as another person's does.
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-host' }));
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([legacy('h'.repeat(64), 'm-host')]));
+  const linked = await post('link', phone.payload);
+  expect(linked.status).toBe(409);
+  expect(await linked.json()).toMatchObject({ code: 'device-code-unverified' });
+  expect(service.commands.map(c => c.command.action).slice(sentBefore)).toEqual(['link']);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(readAgentLinks(agent.dir)).toEqual([]);
+});
+
+// Round 10 M2, inverted for a linked device: kept as the member the roster this device keeps lists it under.
+test("a device linked from the app's page is kept as this device's member as its roster lists it, never as the service names it; a roster without this device links nothing; with no verified roster, the link remains unconfirmed", async () => {
+  const phone = await provenPhone();
+  const service = await fakeService({}, signed => signed.command.action === 'link' ? { admitted: true, linked: phone.linked } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  const self = (await agent.ensureIdentity()).id, host = 'h'.repeat(64);
+  const entry = (id: string, memberId: string, role = 'human') => ({ id, sign: 'k', enc: 'e', encVersion: 1, encSig: 'x', cap: { level: 1, at: 1, sig: 'x' }, memberId, role });
+  const roster = (devices: unknown[]) => [{ signature: 's'.repeat(88), body: { v: 1, room: roomId, version: 5, prev: '', at: Date.now(), host, removed: [], devices } }];
+  const admitted = () => join(agent.dir, 'admitted.json');
+  runnerWrote(agent.dir, { memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } });
+  // The room service names another member as this device's.
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-wrong' }));
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify(roster([entry(host, 'm-host'), entry(self, 'm-me')])));
+  expect((await post('link', phone.payload)).status).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ ...phone.device, bound: true, member: { memberId: 'm-me', role: 'human' } })]);
+  // A roster that does not list this device as a person (not at all, or as an agent): refused before the service hears of it.
+  rmSync(admitted());
+  const sent = service.commands.length;
+  for (const devices of [[entry(host, 'm-host')], [entry(host, 'm-host'), entry(self, 'm-me', 'agent')]]) {
+    writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify(roster(devices)));
+    const refused = await post('link', phone.payload);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'room-not-admitted', error: expect.stringContaining('does not list it as a person') });
+  }
+  expect(service.commands.length).toBe(sent);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // Before the runner verifies a roster it has no membership authority for the new device.
+  writeFileSync(join(agent.dir, 'roster-history.json'), '[]');
+  rmSync(join(agent.dir, RUNNER_TRUST_FILE), { force: true });
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-first' }));
+  const unconfirmed = await post('link', phone.payload);
+  expect(unconfirmed.status).toBe(409);
+  expect(await unconfirmed.json()).toMatchObject({ code: 'device-code-unverified' });
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("rosters this device keeps that cannot be read are a hold, never \"no roster\": it admits, links and makes no agent link, and nothing is kept or sent", async () => {
+  const service = await fakeService({}, signed => {
+    const { action } = signed.command;
+    if (action === 'link') return { admitted: true, linked: { id: 'b'.repeat(64), publicKey: 'phone-key' } };
+    if (action === 'agent-invite') return { token: 'tok' };
+    return {};
+  });
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify({ memberId: 'm-me', requests: [{ id: 'req-1', kind: 'person', device: { id: 'd'.repeat(64), publicKey: 'joiner-key' } }] }));
+  const sentBefore = service.commands.length;
+  // Not JSON, and JSON that is not a list: read before as no roster at all, which let admissions through.
+  for (const corrupt of ['{not json', '{"a":1}']) {
+    writeFileSync(join(agent.dir, 'roster-history.json'), corrupt);
+    for (const [action, payload] of [['decide', { requestId: 'req-1', admit: true }], ['agent-invite', { name: 'Helper' }], ['link', { pairing: 'p'.repeat(43), expectKey: 'phone-key' }]] as const) {
+      const refused = await post(action, payload);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: 'roster-history-unreadable' });
+    }
+  }
+  expect(service.commands.length).toBe(sentBefore);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(readAgentLinks(agent.dir)).toEqual([]);
+});
+
+// Round 9 (A2): a member's devices come from the kept roster, so a member removal is never recorded without them.
+test("a member removal while the kept rosters cannot be read is refused, nothing recorded or sent; a device removal goes on; readable, the member's roster devices are recorded", async () => {
+  const service = await fakeService({}, () => ({}));
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  const self = (await agent.ensureIdentity()).id;
+  const xDev = 'e'.repeat(64), yDev = 'f'.repeat(64);
+  const roster = { signature: 's', head: 'h', body: { v: 1, hv: 1, room: roomId, version: 5, prev: '', at: 1000, host: self, removed: [],
+    devices: [{ id: self, memberId: me, role: 'human', sign: 'k', admittedAt: 1 }, { id: xDev, memberId: wren, role: 'human', sign: 'k2', admittedAt: 2 }] } };
+  const removals = () => { try { return JSON.parse(readFileSync(join(agent.dir, 'removals.json'), 'utf8')).map((r: { id: string }) => r.id); } catch { return []; } };
+  const removes = () => service.commands.filter(c => (c as { command?: { action?: string } }).command?.action === 'remove').length;
+  for (const corrupt of ['{not json', '{"a":1}']) {
+    writeFileSync(join(agent.dir, 'roster-history.json'), corrupt);
+    const refused = await post('remove', { memberId: wren });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'roster-history-unreadable' });
+    expect(removals()).toEqual([]);
+    expect(removes()).toBe(0);
+  }
+  // A device removal names its device: recorded and sent, whatever the kept rosters.
+  expect((await post('remove', { deviceId: yDev })).status).toBe(200);
+  expect(removals()).toEqual([yDev]);
+  expect(removes()).toBe(1);
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([roster]));
+  expect((await post('remove', { memberId: wren })).status).toBe(200);
+  expect(removals().sort()).toEqual([xDev, yDev]);
+  expect(removes()).toBe(2);
+});
+
+// Round 10 (A2 b): a removal recorded nowhere would not hold once the record is mended, so none is sent meanwhile.
+test('while the record of removals cannot be read, a member removal and a device removal are refused before the service hears of them, the record left as it was', async () => {
+  const service = await fakeService({}, () => ({}));
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const post = (action: string, payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+  const self = (await agent.ensureIdentity()).id;
+  const xDev = 'e'.repeat(64);
+  const roster = { signature: 's', head: 'h', body: { v: 1, hv: 1, room: roomId, version: 5, prev: '', at: 1000, host: self, removed: [],
+    devices: [{ id: self, memberId: me, role: 'human', sign: 'k', admittedAt: 1 }, { id: xDev, memberId: wren, role: 'human', sign: 'k2', admittedAt: 2 }] } };
+  writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify([roster]));
+  const removes = () => service.commands.filter(c => (c as { command?: { action?: string } }).command?.action === 'remove').length;
+  for (const corrupt of ['{corrupt', '{"a":1}']) {
+    writeFileSync(join(agent.dir, 'removals.json'), corrupt);
+    for (const payload of [{ memberId: wren }, { deviceId: xDev }]) {
+      const refused = await post('remove', payload);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: 'local-removals-unreadable' });
+      expect(readFileSync(join(agent.dir, 'removals.json'), 'utf8')).toBe(corrupt);
+      expect(removes()).toBe(0);
+    }
+  }
+  // Mended (here deleted), the removal is recorded and sent.
+  rmSync(join(agent.dir, 'removals.json'));
+  expect((await post('remove', { memberId: wren })).status).toBe(200);
+  expect(JSON.parse(readFileSync(join(agent.dir, 'removals.json'), 'utf8')).map((r: { id: string }) => r.id)).toEqual([xDev]);
+  expect(removes()).toBe(1);
+});
+
+test("the app's page keeps a desktop app's device only under the key its proof binds and the id that is its hash, and an admitted request only under the key shown", async () => {
+  const sync = crypto.getRandomValues(new Uint8Array(32));
+  const newKey = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64');
+    return { id: await deviceId(publicKey), publicKey };
+  };
+  let linked: Record<string, unknown> = {};
+  const service = await fakeService({}, signed => signed.command.action === 'link' ? { admitted: true, linked } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => (await call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) })).json() as Promise<Record<string, unknown>>;
+  const bindKey = await pairBindKey(sync, roomId);
+  const app = await newKey(), planted = await newKey();
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  // Refused, and the page is handed no device.
+  const refusedPinned = async (expectKey?: string) => {
+    const body = await command('link', { pairing: 'p'.repeat(43), bindKey, ...(expectKey ? { expectKey } : {}) });
+    expect(body).toMatchObject({ code: 'device-code-unverified' });
+    expect(body.linked).toBeUndefined();
+  };
+  const refused = () => refusedPinned();
+  // A key of the service's own, with the app's proof copied or no proof: refused, nothing kept. The bind key is never sent.
+  linked = { ...planted, joinProof: await joinProof(bindKey, roomId, app.publicKey) };
+  await refused();
+  linked = planted;
+  await refused();
+  expect(JSON.stringify(service.commands.map(c => c.command.payload))).not.toContain(bindKey);
+  // The app's own key and proof under another device's id, or an id that is no key's hash: refused, nothing kept.
+  for (const id of [planted.id, 'c'.repeat(64)]) {
+    linked = { id, publicKey: app.publicKey, joinProof: await joinProof(bindKey, roomId, app.publicKey) };
+    await refused();
+  }
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // The app's own key with no proof, as an app from the release asks (or as a service that strips the proof makes it
+  // look): refused, nothing kept. Every current app proves its key; there is no unproven path.
+  linked = app;
+  await refused();
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // Someone else holding the sync key, with a key of their own and its own proof under the same bind key, linked by a
+  // service that goes along: once the page pinned the app's key (expectKey), refused, and nothing kept.
+  const holder = await newKey();
+  linked = { ...holder, joinProof: await joinProof(bindKey, roomId, holder.publicKey) };
+  await refusedPinned(app.publicKey);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // The app's own key with its proof: kept as checked, pinned or not.
+  linked = { ...app, joinProof: await joinProof(bindKey, roomId, app.publicKey) };
+  // The page gets the id and key this device checked the proof for, so it can follow the app into the verified roster
+  // and pin that key.
+  expect(await command('link', { pairing: 'p'.repeat(43), bindKey })).toEqual({ ok: true, admitted: true, linked: { id: app.id, publicKey: app.publicKey } });
+  expect(await command('link', { pairing: 'p'.repeat(43), bindKey, expectKey: app.publicKey })).toEqual({ ok: true, admitted: true, linked: { id: app.id, publicKey: app.publicKey } });
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ ...app, bound: true })]);
+  // A link checked by nothing here (a preview) never passes on the id the room service named.
+  linked = { ...planted, joinProof: await joinProof(bindKey, roomId, planted.publicKey) };
+  expect((await command('link', { pairing: 'p'.repeat(43), preview: true })).linked).toBeUndefined();
+  // A request admitted after the service swapped the key under it since the page showed it: not kept.
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' }, requests: [{ id: 'req-1', kind: 'person', device: planted }] }));
+  await command('decide', { requestId: 'req-1', admit: true, expectKey: 'joiner-key' });
+  expect(service.commands.at(-1)!.command.payload.expectKey).toBeUndefined();
+  expect(readLocalAdmissions(agent.dir).map(a => a.id)).toEqual([app.id]);
+});
+
+test("the room service cannot hand the app's page a code only this computer produces: a forged one comes through as rejected", async () => {
+  let code = '';
+  const service = await fakeService({}, signed => signed.command.action === 'link' ? { refuse: 409, code } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  const link = async () => (await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'link', payload: { pairing: 'p'.repeat(43), bindKey: await pairBindKey(crypto.getRandomValues(new Uint8Array(32)), roomId) } }) })).json() as Promise<Record<string, unknown>>;
+  // Every code only this device produces (the domain codes the service does not send, and the local API's own), sent by
+  // the service on a link: the page gets room-service-rejected, never the code.
+  const clientOnly = [...DOMAIN_ERROR_CODES.filter(c => !SERVICE_DOMAIN_CODES.has(c)), ...LOCAL_ONLY_CODES, ...LOCAL_API_CODES];
+  expect(clientOnly).toContain('leader-stopping');
+  expect(clientOnly).toContain('device-linked-room-closed');
+  expect(clientOnly).toContain('device-code-unverified');
+  expect(clientOnly).toContain('pairing-proof-failed');
+  for (const forged of clientOnly) {
+    code = forged;
+    expect([forged, (await link()).code]).toEqual([forged, 'room-service-rejected']);
+  }
+  // The service's own codes pass on.
+  for (const own of SERVICE_DOMAIN_CODES) {
+    code = own;
+    expect((await link()).code).toBe(own);
+  }
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+}, 60_000);
+
+test("the room service's text is never read into a code of this computer's: a refusal with no code is rejected, whatever it says", async () => {
+  let error = '';
+  const service = await fakeService({}, signed => signed.command.action === 'settings' ? { refuse: 403, error } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  const settings = async () => (await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'settings', payload: { title: 'Renamed' } }) })).json() as Promise<Record<string, unknown>>;
+  // Texts the local API's own table reads as this computer's codes (room-not-admitted, approval-required, room-closed, ...).
+  for (const text of ['This device is not admitted to the room yet.', 'Binding an existing session needs your approval.', 'This room is closed.', 'Unknown local endpoint.']) {
+    error = text;
+    expect([text, await settings()]).toEqual([text, { error: text, code: 'room-service-rejected' }]);
+  }
+  // The local API's own refusal still gets its code from its text.
+  expect(await (await call('/api/local/nowhere', { headers: as(token) })).json()).toMatchObject({ code: 'not-found' });
+}, 60_000);
+
+test("the app's page: a desktop app that proved its key and waits for the host gets a statement for exactly that key; an unchecked or swapped one gets none", async () => {
+  const sync = crypto.getRandomValues(new Uint8Array(32));
+  const newKey = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64');
+    return { id: await deviceId(publicKey), publicKey };
+  };
+  let linked: Record<string, unknown> = {};
+  // The room makes its host approve devices: the app's request waits.
+  const service = await fakeService({}, signed => signed.command.action === 'link' && !signed.command.payload.attest ? { admitted: false, linked } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => (await call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) })).json() as Promise<Record<string, unknown>>;
+  const bindKey = await pairBindKey(sync, roomId);
+  const app = await newKey(), planted = await newKey();
+  const appProof = await joinProof(bindKey, roomId, app.publicKey);
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  const statements = () => service.commands.filter(c => c.command.payload.attest).map(c => c.command.payload.attest as { device: string; at: number; sig: string });
+  // Checked by nothing here, or not for the key named: a key of the service's own with the app's proof copied, the app's
+  // key with its proof stripped, or the app's key and proof under another device's id. Refused, and no statement.
+  for (const given of [{ ...planted, joinProof: appProof }, app, { id: planted.id, publicKey: app.publicKey, joinProof: appProof }]) {
+    linked = { ...given, requestId: 'request-1' };
+    expect(await command('link', { pairing: 'p'.repeat(43), bindKey })).toMatchObject({ code: 'device-code-unverified' });
+  }
+  // Someone else holding the sync key, with a key of their own and its own proof under the bind key, linked by a service
+  // that goes along: with the app's key pinned (expectKey), refused, and no statement.
+  const holder = await newKey();
+  linked = { ...holder, requestId: 'request-1', joinProof: await joinProof(bindKey, roomId, holder.publicKey) };
+  expect(await command('link', { pairing: 'p'.repeat(43), bindKey, expectKey: app.publicKey })).toMatchObject({ code: 'device-code-unverified' });
+  expect(statements()).toEqual([]);
+  // The app with its own proof, under the pin: a statement for exactly its key and request, from this device, as the
+  // roster's member.
+  linked = { ...app, requestId: 'request-1', joinProof: appProof };
+  expect(await command('link', { pairing: 'p'.repeat(43), bindKey, expectKey: app.publicKey })).toEqual({ ok: true, admitted: false, linked: { id: app.id, publicKey: app.publicKey } });
+  expect(statements()).toHaveLength(1);
+  const attest = statements()[0]!;
+  expect(attest.device).toBe(app.id);
+  const me = await agent.ensureIdentity();
+  const trusted = await companionRoster(roomId, 'm-me', me, v => agent.sign(v));
+  const request = { id: 'request-1', kind: 'companion', device: app, linkedMemberId: 'm-me', attestation: { by: me.id, at: attest.at, sig: attest.sig } };
+  expect(await verifyCompanionAttestation({ room: roomId, request, trusted, rosterVerified: true })).toBe(true);
+  // The service showing the host that request with a key of its own, or the statement under another request: nothing.
+  expect(await verifyCompanionAttestation({ room: roomId, request: { ...request, device: planted }, trusted, rosterVerified: true })).toBe(false);
+  expect(await verifyCompanionAttestation({ room: roomId, request: { ...request, id: 'request-2' }, trusted, rosterVerified: true })).toBe(false);
+  // Waiting: nothing is kept as admitted.
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("the app's page links a phone only when its proof under the bind key checks out for the key linked, under the member the runner's roster lists this device as", async () => {
+  const newKey = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64');
+    return { id: await deviceId(publicKey), publicKey };
+  };
+  const n = newSecret(), { link: l, bind } = await phoneKeys(n);
+  const phone = await newKey(), planted = await newKey();
+  let linked: Record<string, unknown> = {}, admitted = true;
+  const service = await fakeService({}, signed => signed.command.action === 'link' && !signed.command.payload.attest ? { admitted, linked } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => {
+    const response = await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  // The room service reports this device under another member than the runner's verified roster lists it as.
+  runnerWrote(agent.dir, ({ memberId: 'm-service', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  const phoneProof = await joinProof(bind, roomId, phone.publicKey);
+  // Without the bind key, nothing is sent.
+  const before = service.commands.length;
+  expect(await command('link', { pairing: l, phone: true, expectKey: phone.publicKey })).toMatchObject({ status: 400 });
+  expect(service.commands).toHaveLength(before);
+  // A swapped key with the phone's proof copied, a proof under the link secret, none, the phone's proof from another
+  // room, or the words compared for another key: told, and nothing kept.
+  for (const [given, expectKey] of [[{ ...planted, joinProof: phoneProof }, planted.publicKey], [{ ...planted, joinProof: await joinProof(l, roomId, planted.publicKey) }, planted.publicKey],
+    [planted, planted.publicKey], [{ ...phone, joinProof: await joinProof(bind, crypto.randomUUID(), phone.publicKey) }, phone.publicKey], [{ ...phone, joinProof: phoneProof }, planted.publicKey]] as const) {
+    linked = given;
+    const refused = await command('link', { pairing: l, phone: true, bindKey: bind, expectKey });
+    expect(refused).toMatchObject({ status: 409, body: { code: 'device-code-unverified' } });
+    expect(refused.body.linked).toBeUndefined();
+  }
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // The phone with its own proof: kept as checked, under this person's member as the roster lists this device.
+  linked = { ...phone, requestId: 'request-1', joinProof: phoneProof };
+  // The page gets the phone's id, the hash of the key this device checked the proof for, and nothing else of it.
+  expect(await command('link', { pairing: l, phone: true, bindKey: bind, expectKey: phone.publicKey })).toEqual({ status: 200, body: { ok: true, admitted: true, linked: { id: phone.id, publicKey: phone.publicKey } } });
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ ...phone, bound: true, member: { memberId: 'm-me', role: 'human' } })]);
+  const sent = service.commands.filter(c => c.command.action === 'link').map(c => c.command.payload);
+  expect(JSON.stringify(sent)).not.toContain(bind);
+  expect(sent.at(-1)).toEqual({ pairing: l, phone: true });
+  // With no member from a verified roster (only the service's word), nothing is kept and no statement is signed, and the
+  // page is told the device was linked but could not be verified, admitted or waiting alike.
+  rmSync(join(agent.dir, 'admitted.json'), { force: true });
+  runnerWrote(agent.dir, ({ memberId: 'm-me' }));
+  expect(await command('link', { pairing: l, phone: true, bindKey: bind })).toMatchObject({ status: 409, body: { code: 'device-code-unverified' } });
+  admitted = false;
+  expect(await command('link', { pairing: l, phone: true, bindKey: bind })).toMatchObject({ status: 409, body: { code: 'device-code-unverified' } });
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(service.commands.some(c => c.command.payload.attest)).toBe(false);
+  // Waiting for the host, with the roster's member: a statement for exactly the phone's key.
+  runnerWrote(agent.dir, ({ memberId: 'm-service', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  expect(await command('link', { pairing: l, phone: true, bindKey: bind })).toMatchObject({ status: 200, body: { admitted: false, linked: { id: phone.id } } });
+  const attest = service.commands.at(-1)!.command.payload.attest as { device: string; at: number; sig: string };
+  expect(attest.device).toBe(phone.id);
+  const me = await agent.ensureIdentity();
+  const trusted = await companionRoster(roomId, 'm-me', me, v => agent.sign(v));
+  expect(await verifyCompanionAttestation({ room: roomId, request: { id: 'request-1', kind: 'companion', device: phone, linkedMemberId: 'm-me', attestation: { by: me.id, at: attest.at, sig: attest.sig } }, trusted, rosterVerified: true })).toBe(true);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("the app's page records nothing a phone pairing's preview or revoke answer names, and gets only the preview or the count", async () => {
+  const planted = { id: 'c'.repeat(64), publicKey: 'planted-key' };
+  const preview = { requestId: 'r1', label: 'Phone', publicKey: planted.publicKey, deviceId: planted.id, expiresAt: 1 };
+  const service = await fakeService({}, signed => signed.command.action === 'link' ? { admitted: true, linked: planted, preview, revoked: 1 } : {});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => (await call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) })).json() as Promise<Record<string, unknown>>;
+  // This device hosts the room, by the roster its runner verified: a host's admission would be kept unchecked.
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me', hostMember: 'm-me' } }));
+  expect(await command('link', { pairing: 'p'.repeat(43), phone: true, preview: true })).toEqual({ ok: true, preview });
+  expect(await command('link', { pairing: 'p'.repeat(43), phone: true, revoke: true })).toEqual({ ok: true, revoked: 1 });
+  // A link by a pairing secret that checked nothing here (no bind key, no compared key) records nothing either.
+  await command('link', { pairing: 'p'.repeat(43) });
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("the app's page asks for a device code made on this device: kept once the service took the request, shown ten minutes by this clock, a link proof beside it", async () => {
+  let refuse = false;
+  const service = await fakeService({}, () => refuse ? { refuse: 503 } : {});
+  const { call, as, token, agent } = await servedOn(service.origin, false);
+  const command = async (action: string, payload: Record<string, unknown>) => {
+    const response = await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const linkKey = 'J'.repeat(43);
+  await command('request', { name: 'Companion device', kind: 'companion', joinKey: linkKey });
+  const kept = companionAsk(agent)!;
+  expect(kept.code).toMatch(DEVICE_CODE);
+  const asked = service.commands.at(-1)!.command.payload;
+  expect(JSON.stringify(service.commands.map(c => c.command.payload))).not.toContain(kept.code);
+  const publicKey = (await agent.ensureIdentity()).publicKey;
+  const mine = await deviceCodeKeys(kept.code, { roomId, publicKey, at: kept.at, salt: kept.salt });
+  expect(asked).toMatchObject({ lookup: mine.lookup, codeSalt: kept.salt, codeAt: kept.at });
+  expect(await verifyDeviceCodeProof(mine.proofKey, roomId, publicKey, asked.codeProof)).toBe(true);
+  // The room link's proof goes in its own field, beside the code proof.
+  expect(await verifyJoinProof(linkKey, roomId, publicKey, asked.proof)).toBe(true);
+  // The page shows the code this device made with its own pending request, and never one the service names.
+  const pending = { request: { id: 'r1', kind: 'companion', state: 'pending', code: 'f'.repeat(16), expiresAt: Date.now() + 3_600_000, device: {}, name: 'x' } };
+  runnerWrote(agent.dir, (pending));
+  const shown = async () => (await (await call(`/api/local/rooms/${roomId}/status`, { headers: as(token) })).json() as { status: { request: { code?: string; state: string } } }).status.request;
+  expect(await shown()).toMatchObject({ state: 'pending', code: kept.code });
+  // A request the service failed to take leaves the code shown before.
+  refuse = true;
+  expect((await command('request', { name: 'Companion device', kind: 'companion' })).status).not.toBe(200);
+  expect(companionAsk(agent)).toEqual(kept);
+  refuse = false;
+  // Ten minutes after it was made, by this machine's clock: retired, the request is expired here though the service says pending.
+  writeFileSync(join(agent.dir, COMPANION_CODE_FILE), JSON.stringify({ ...kept, at: Date.now() - 10 * 60_000 - 1 }));
+  expect(await shown()).toEqual(expect.objectContaining({ state: 'expired' }));
+  expect((await shown()).code).toBeUndefined();
+  expect(companionCode(agent)).toBeUndefined();
+  // A request under a pairing secret, and a cancelled request, forget the kept code.
+  await command('request', { name: 'Companion device', kind: 'companion' });
+  await command('request', { name: 'Companion device', kind: 'companion', pairing: 'a'.repeat(64) });
+  expect(companionAsk(agent)).toBeUndefined();
+  await command('request', { name: 'Companion device', kind: 'companion' });
+  await command('cancel', { requestId: 'r1' });
+  expect(companionAsk(agent)).toBeUndefined();
+  // A page payload with what a code derives (no code) is refused, and nothing is sent.
+  const before = service.commands.length;
+  for (const payload of [{ lookup: 'a'.repeat(64) }, { lookups: ['a'.repeat(64)] }, { codeRequests: true }, { attest: { device: 'x', at: 1, sig: 's' } }]) {
+    expect((await command('link', payload)).status).toBe(400);
+  }
+  expect((await command('request', { name: 'x', kind: 'person', codeProof: 'a'.repeat(64) })).status).toBe(400);
+  expect(service.commands).toHaveLength(before);
+});
+
+test("the app's page links a typed code by its lookups and keeps a device only when it proved its key; waiting for the host it signs a statement for that key alone", async () => {
+  const keyed = async (name: string) => { const publicKey = btoa(`device key ${name}`); return { id: await deviceId(publicKey), publicKey }; };
+  const tablet = { ...await keyed('tablet'), ask: newDeviceCodeAsk() }, planted = await keyed('planted');
+  const room2 = crypto.randomUUID();
+  let linked: Record<string, unknown> = {}, admitted = true;
+  const listed = [{ deviceId: tablet.id, publicKey: tablet.publicKey, salt: tablet.ask.salt, at: tablet.ask.at }];
+  const service = await fakeService({}, signed => {
+    const p = signed.command.payload;
+    if (signed.command.action !== 'link') return {};
+    if (p.codeRequests) return { codeRequests: listed };
+    if (p.attest) return {};
+    return { admitted, linked };
+  });
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const command = async (action: string, payload: Record<string, unknown>) => {
+    const response = await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action, payload }) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  runnerWrote(agent.dir, ({ memberId: 'm-me', trust: { unconfirmed: [], ownMember: 'm-me' } }));
+  const proven = await deviceCodeRequest(tablet.ask, roomId, tablet.publicKey);
+  const other = await deviceCodeRequest(newDeviceCodeAsk(), roomId, planted.publicKey);
+  const elsewhere = await deviceCodeRequest(tablet.ask, room2, tablet.publicKey);
+  // A swapped key, a proof copied from another request, the right device's proof for another room, or none: the person
+  // is told the device could not be verified, and nothing is kept. Admitted or waiting for the host alike.
+  for (const waiting of [false, true]) {
+    admitted = !waiting;
+    for (const given of [{ ...planted, codeProof: proven.codeProof }, { ...planted, codeProof: other.codeProof }, { id: tablet.id, publicKey: tablet.publicKey, codeProof: elsewhere.codeProof }, planted,
+      // The right key and proof under another device's id.
+      { id: planted.id, publicKey: tablet.publicKey, codeProof: proven.codeProof }]) {
+      linked = given;
+      const refused = await command('link', { code: tablet.ask.code });
+      expect(refused).toMatchObject({ status: 409, body: { code: 'device-code-unverified' } });
+      expect(refused.body.linked).toBeUndefined();
+    }
+  }
+  const links = service.commands.filter(c => c.command.action === 'link');
+  expect(links.every(c => c.command.payload.code === undefined && c.command.payload.lookup === undefined)).toBe(true);
+  expect(links.filter(c => c.command.payload.lookups).every(c => c.command.payload.lookups.includes(proven.lookup))).toBe(true);
+  expect(links.some(c => c.command.payload.attest)).toBe(false);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // Not a code at all: nothing is sent.
+  const sentBefore = service.commands.length;
+  expect(await command('link', { code: 'nope' })).toMatchObject({ status: 404, body: { code: 'device-code-not-found' } });
+  expect(service.commands).toHaveLength(sentBefore);
+  // Proven but waiting for the host: nothing is kept, and a statement signed by this device names exactly that key,
+  // this person's member and this room. Typed in upper case with spaces, it is the same code.
+  admitted = false;
+  linked = { id: tablet.id, publicKey: tablet.publicKey, requestId: 'request-1', codeProof: proven.codeProof };
+  expect(await command('link', { code: ` ${tablet.ask.code.toUpperCase().slice(0, 8)} ${tablet.ask.code.toUpperCase().slice(8)}` })).toEqual({ status: 200, body: { ok: true, admitted: false, linked: { id: tablet.id, publicKey: tablet.publicKey } } });
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  const attest = service.commands.at(-1)!.command.payload.attest as { device: string; at: number; sig: string };
+  expect(attest.device).toBe(tablet.id);
+  const me = await agent.ensureIdentity();
+  const request = { id: 'request-1', kind: 'companion', device: { id: tablet.id, publicKey: tablet.publicKey }, linkedMemberId: 'm-me', attestation: { by: me.id, at: attest.at, sig: attest.sig } };
+  const trusted = (member: string, removed: string[] = []) => companionRoster(roomId, member, me, v => agent.sign(v), removed);
+  expect(await verifyCompanionAttestation({ room: roomId, request, trusted: await trusted('m-me'), rosterVerified: true })).toBe(true);
+  // Another request from the same device, or a device the roster removed: nothing.
+  expect(await verifyCompanionAttestation({ room: roomId, request: { ...request, id: 'request-2' }, trusted: await trusted('m-me'), rosterVerified: true })).toBe(false);
+  expect(await verifyCompanionAttestation({ room: roomId, request, trusted: await trusted('m-me', [tablet.id]), rosterVerified: true })).toBe(false);
+  expect(await verifyCompanionAttestation({ room: room2, request, trusted: await trusted('m-me'), rosterVerified: true })).toBe(false);
+  expect(await verifyCompanionAttestation({ room: roomId, request: { ...request, device: planted }, trusted: await trusted('m-me'), rosterVerified: true })).toBe(false);
+  expect(await verifyCompanionAttestation({ room: roomId, request: { ...request, linkedMemberId: 'm-other' }, trusted: await trusted('m-other'), rosterVerified: true })).toBe(false);
+  // Admitted at once: kept as checked, one of this person's own devices.
+  admitted = true;
+  expect(await command('link', { code: tablet.ask.code })).toEqual({ status: 200, body: { ok: true, admitted: true, linked: { id: tablet.id, publicKey: tablet.publicKey } } });
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ id: tablet.id, publicKey: tablet.publicKey, bound: true, member: { memberId: 'm-me', role: 'human' } })]);
+});
+
+test("the app's page admits a companion of a member as confirmed only when the runner checked its statement; otherwise by hand, for the key shown, unbound", async () => {
+  const service = await fakeService({});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  const decide = async (payload: Record<string, unknown>) => (await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'decide', payload }) })).status;
+  const row = (id: string, key: string) => ({ id, kind: 'companion', state: 'pending', linkedMemberId: me, expiresAt: Date.now() + 600_000, name: 'x', device: { id: id.repeat(64).slice(0, 64), publicKey: key } });
+  // The service lists a companion of mine with its own key, and claims it was attested: the runner did not say so.
+  runnerWrote(agent.dir, ({ memberId: alex, requests: [{ ...row('1', 'planted-key'), attestation: { by: 'b'.repeat(64), at: Date.now(), sig: `${'A'.repeat(86)}==` } }, row('2', 'real-key')],
+    trust: { unconfirmed: [], attestedRequests: ['2'] } }));
+  // Without the fingerprint the host was shown, an unconfirmed companion is not kept at all.
+  expect(await decide({ requestId: '1', admit: true })).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // With it: by hand, unbound, as the member it claims to belong to.
+  expect(await decide({ requestId: '1', admit: true, expectKey: 'planted-key' })).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ publicKey: 'planted-key', member: { role: 'human', memberId: me } })]);
+  expect(readLocalAdmissions(agent.dir)[0]).not.toHaveProperty('bound');
+  // The one whose statement the runner checked: bound.
+  expect(await decide({ requestId: '2', admit: true, expectKey: 'real-key' })).toBe(200);
+  expect(readLocalAdmissions(agent.dir).find(a => a.publicKey === 'real-key')).toEqual(expect.objectContaining({ bound: true }));
+  // Neither was made while the runner's roster named this member the host: neither outlasts the host role arriving with
+  // no roster held before. Made as the host it names, the record says so.
+  expect(readLocalAdmissions(agent.dir).some(a => a.asHost)).toBe(false);
+  runnerWrote(agent.dir, ({ memberId: alex, requests: [row('1', 'planted-key')], trust: { unconfirmed: [], ownMember: alex, hostMember: alex } }));
+  expect(await decide({ requestId: '1', admit: true, expectKey: 'planted-key' })).toBe(200);
+  expect(readLocalAdmissions(agent.dir).find(a => a.publicKey === 'planted-key')).toMatchObject({ asHost: true });
+  // While the runner holds the room (for any reason, a room link needed from the host or another host presented among
+  // them; a stale roster, one it is behind on, or lost rosters), nothing is recorded.
+  for (const held of [{ held: true }, { relink: true }, { hostChanged: { anchored: 'a'.repeat(64), served: 'b'.repeat(64) } }, { stale: true }, { behind: true }, { lost: true }]) {
+    rmSync(join(agent.dir, LOCAL_ADMISSIONS_FILE), { force: true });
+    runnerWrote(agent.dir, ({ memberId: alex, requests: [row('2', 'real-key')], trust: { unconfirmed: [], attestedRequests: ['2'], ownMember: alex, hostMember: alex, ...held } }));
+    expect(await decide({ requestId: '2', admit: true, expectKey: 'real-key' })).toBe(200);
+    expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  }
+  // Upgraded from the release (origin/main at 45d29b12), whose runner kept the room service's status as it came, a
+  // `trust` the service sent included: until this runner writes RUNNER_TRUST_FILE, nothing that status says is recorded.
+  rmSync(join(agent.dir, LOCAL_ADMISSIONS_FILE), { force: true });
+  rmSync(join(agent.dir, RUNNER_TRUST_FILE), { force: true });
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify(personStatusOf({ roomId, epoch: 'e1', hostOnline: true, deviceId: 'b'.repeat(64), memberId: alex, ownerId: alex,
+    requests: [row('2', 'real-key')], trust: { unconfirmed: [], attestedRequests: ['2'] } } as unknown as RoomStatus, [], {})));
+  expect(await decide({ requestId: '2', admit: true, expectKey: 'real-key' })).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("the app's page is told which devices its runner's roster does not trust, and the host's confirmation from the members list is kept only for one of those, never one the roster removed", async () => {
+  const keyed = async (name: string) => { const publicKey = btoa(`device key ${name}`); return { id: await deviceId(publicKey), publicKey }; };
+  const self = await keyed('self'), listed = await keyed('listed'), stranger = await keyed('stranger'), gone = await keyed('gone');
+  const entry = (d: { id: string; publicKey: string }, memberId: string): RosterEntry => ({ id: d.id, sign: d.publicKey, enc: 'e', encVersion: 1, encSig: 's', cap: { level: 1, at: 1, sig: 'c' }, memberId, role: 'human' });
+  const roster = { body: { v: 1, room: roomId, version: 3, prev: '', host: self.id, at: 1, devices: [entry(self, me), entry(listed, alex)], removed: [{ id: gone.id, at: 1, revoked: true }] }, signature: 'x' } as SignedRoster;
+  const devices = [self, listed, stranger, gone].map((d, i) => ({ ...d, label: `d${i}`, memberId: d === stranger || d === gone ? wren : d === self ? me : alex, admittedAt: 1 }));
+  const status = { roomId, memberId: me, devices, members: [{ id: me, name: 'Robin' }, { id: alex, name: 'Alex' }, { id: wren, name: 'Wren' }], trust: { unconfirmed: [], ownMember: wren } } as unknown as RoomStatus;
+  // The service's own `trust` is never what the page gets: the devices the roster does not list are flagged, and the
+  // removed one is named as removed.
+  const told = pageTrust(status, new TrustedDevices(roster, [], true), self.id, ['req-1']);
+  expect(told).toEqual({ unconfirmed: [stranger.id, gone.id], host: self.id, hostMember: me, attestedRequests: ['req-1'], ownMember: me, removedDevices: [gone.id] });
+  // No roster and no pin: the service's list is all there is, as in a browser. Not admitted: nothing at all.
+  expect(pageTrust(status, new TrustedDevices(undefined, [], false), self.id)).toEqual({ unconfirmed: [] });
+  expect(pageTrust({ ...status, memberId: undefined }, new TrustedDevices(roster, [], true), self.id)).toBeUndefined();
+  // Pinned with no roster yet: everything else waits, this device too.
+  expect(pageTrust(status, new TrustedDevices(undefined, [], true), self.id)).toEqual({ unconfirmed: [listed.id, stranger.id, gone.id], waiting: true });
+
+  // The host confirms from the page: kept only for the unconfirmed device under the key and member shown.
+  const service = await fakeService({});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  runnerWrote(agent.dir, ({ ...status, trust: told }));
+  const confirm = async (shown: unknown[]) => (await call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'trust-confirm', payload: { devices: shown } }) })).status;
+  const as_ = (d: { id: string; publicKey: string }, memberId = wren) => ({ id: d.id, publicKey: d.publicKey, member: { memberId, role: 'human' } });
+  const before = service.commands.length;
+  // A removed device among those shown: refused whole, with a code the page says in its own words.
+  expect(await confirm([as_(gone), as_(stranger)])).toBe(409);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(await confirm([as_(listed, alex), { ...as_(stranger), publicKey: gone.publicKey }, as_(stranger, alex), { id: stranger.id, publicKey: stranger.publicKey, member: { role: 'human' } }])).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(await confirm([as_(stranger)])).toBe(200);
+  expect(readLocalAdmissions(agent.dir)).toEqual([expect.objectContaining({ id: stranger.id, publicKey: stranger.publicKey, member: { memberId: wren, role: 'human' } })]);
+  // Not bound (the host's word for the key the service named), and made as the host the runner's roster names.
+  expect(readLocalAdmissions(agent.dir)[0]).not.toHaveProperty('bound');
+  expect(readLocalAdmissions(agent.dir)[0]).toMatchObject({ asHost: true });
+  // Nothing went to the room service.
+  expect(service.commands).toHaveLength(before);
+  // Not the host by the runner's roster, whatever the service says (`ownerId`), or no roster at all: refused, nothing kept.
+  rmSync(join(agent.dir, LOCAL_ADMISSIONS_FILE), { force: true });
+  // The host while the runner holds the room (a stale roster, one it is behind on, or lost rosters): refused too.
+  for (const trust of [{ ...told, hostMember: alex }, { unconfirmed: [stranger.id], ownMember: me }, { unconfirmed: [stranger.id] },
+    { ...told, stale: true }, { ...told, behind: true }, { ...told, lost: true }]) {
+    runnerWrote(agent.dir, ({ ...status, ownerId: me, trust }));
+    expect(await confirm([as_(stranger)])).toBe(403);
+  }
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  // Upgraded from the release (origin/main at 45d29b12), whose runner kept the room service's status as it came: a
+  // `trust` the service sent naming this device the host is no host until this runner writes RUNNER_TRUST_FILE.
+  rmSync(join(agent.dir, RUNNER_TRUST_FILE), { force: true });
+  writeFileSync(join(agent.dir, PERSON_STATUS_FILE), JSON.stringify(personStatusOf({ ...status, trust: told } as RoomStatus, [], {})));
+  expect(await confirm([as_(stranger)])).toBe(403);
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+});
+
+test("a device the host removed here, with no roster naming the removal yet, is shown removed and a confirmation of it is refused: the removal stays in force", async () => {
+  const { recordLocalRemoval, localRemovalsFor } = await import('./browser-agent');
+  const { exclusionsOf } = await import('../src/browser/roster-trust');
+  const keyed = async (name: string) => { const publicKey = btoa(`device key ${name}`); return { id: await deviceId(publicKey), publicKey }; };
+  const self = await keyed('self'), listed = await keyed('listed');
+  const entry = (d: { id: string; publicKey: string }, memberId: string): RosterEntry => ({ id: d.id, sign: d.publicKey, enc: 'e', encVersion: 1, encSig: 's', cap: { level: 1, at: 1, sig: 'c' }, memberId, role: 'human' });
+  const roster = { body: { v: 1, room: roomId, version: 3, prev: '', host: self.id, at: 1, devices: [entry(self, me), entry(listed, alex)], removed: [] }, signature: 'x' } as SignedRoster;
+  const devices = [self, listed].map((d, i) => ({ ...d, label: `d${i}`, memberId: d === self ? me : alex, admittedAt: 1 }));
+  const status = { roomId, memberId: me, devices, members: [{ id: me, name: 'Robin' }, { id: alex, name: 'Alex' }], trust: { unconfirmed: [] } } as unknown as RoomStatus;
+  const service = await fakeService({});
+  const { call, as, token, agent } = await servedOn(service.origin);
+  // The host removes Alex's device (as the local API's `remove` records it); the service keeps listing it, no roster yet.
+  recordLocalRemoval(agent.dir, self.id, { deviceId: listed.id }, roster, Date.now() - 5_000);
+  const told = pageTrust(status, new TrustedDevices(roster, [], true, exclusionsOf(localRemovalsFor(agent.dir, self.id), self.id)), self.id);
+  expect(told?.removedDevices).toEqual([listed.id]);
+  runnerWrote(agent.dir, ({ ...status, trust: told }));
+  const confirm = async (shown: unknown[]) => call(`/api/local/rooms/${roomId}/command`, { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'trust-confirm', payload: { devices: shown } }) });
+  const refused = await confirm([{ id: listed.id, publicKey: listed.publicKey, member: { memberId: alex, role: 'human' } }]);
+  expect(refused.status).toBe(409);
+  expect((await refused.json() as { code?: string }).code).toBe('device-confirm-removed');
+  expect(readLocalAdmissions(agent.dir)).toEqual([]);
+  expect(localRemovalsFor(agent.dir, self.id).map(r => r.id)).toEqual([listed.id]);
+  // Even a confirmation recorded some other way is no decision: the removal stays in force.
+  recordLocalAdmission(agent.dir, listed, { bound: false, asHost: true }, { memberId: alex, role: 'human' });
+  expect(localRemovalsFor(agent.dir, self.id).map(r => r.id)).toEqual([listed.id]);
+  // Admitting its new request is: the removal is set aside until a roster takes the admission up.
+  recordLocalAdmission(agent.dir, listed, { bound: false, asHost: true, decided: true }, { memberId: alex, role: 'human' });
+  expect(localRemovalsFor(agent.dir, self.id)).toEqual([]);
+});
+
+test("the app's page treats as host the member the runner's roster names, and its room links carry this device's secret and that host's pin, as a browser's do", async () => {
+  const keyed = async (name: string) => { const publicKey = btoa(`device key ${name}`); return { id: await deviceId(publicKey), publicKey }; };
+  const self = await keyed('self'), hostDevice = await keyed('host'), joiner = await keyed('joiner'), stranger = await keyed('stranger');
+  const entry = (d: { id: string; publicKey: string }, memberId: string): RosterEntry => ({ id: d.id, sign: d.publicKey, enc: 'e', encVersion: 1, encSig: 's', cap: { level: 1, at: 1, sig: 'c' }, memberId, role: 'human' });
+  const roster = { body: { v: 1, room: roomId, version: 3, prev: '', host: hostDevice.id, at: 1, devices: [entry(self, me), entry(hostDevice, alex)], removed: [] }, signature: 'x' } as SignedRoster;
+  // The service says this person hosts the room; the roster names Alex's device.
+  const status = { roomId, memberId: me, ownerId: me, devices: [self, hostDevice].map((d, i) => ({ ...d, label: `d${i}`, memberId: d === self ? me : alex, admittedAt: 1 })) } as unknown as RoomStatus;
+  expect(pageOwnerId(status, new TrustedDevices(roster, [], true))).toBe(alex);
+  // With no roster at all, the service's word, and no `host` for anything that needs the host verified.
+  expect(pageOwnerId(status, new TrustedDevices(undefined, [], false))).toBe(me);
+  expect(pageTrust(status, new TrustedDevices(undefined, [], false), self.id)).not.toHaveProperty('host');
+
+  // The link secret is made once, kept in the room folder, and never a secret the service could know.
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-link-key-'));
+  const key = roomLinkKey(dir)!;
+  expect(roomLinkKey(dir)).toBe(key);
+  expect(JSON.parse(readFileSync(join(dir, ROOM_LINK_KEY_FILE), 'utf8'))).toEqual({ key });
+  // A request that proves the secret came by this device's link; one with a proof under another secret, or none, did not.
+  const requests = [
+    { id: 'r-link', kind: 'person', device: { ...joiner, joinProof: await joinProof(key, roomId, joiner.publicKey) } },
+    { id: 'r-other', kind: 'person', device: { ...stranger, joinProof: await joinProof(newJoinKey(), roomId, stranger.publicKey) } },
+    { id: 'r-none', kind: 'person', device: stranger },
+  ] as unknown as JoinRequest[];
+  const linkedRequests = await requestsByLink(roomId, key, requests);
+  expect(linkedRequests).toEqual(['r-link']);
+  const told = pageTrust(status, new TrustedDevices(roster, [], true), self.id, [], { key, linkedRequests });
+  // The same fragment a browser builds (BrowserPeers.inviteFragment): the secret and the pin of the roster's host.
+  expect(told).toMatchObject({ host: hostDevice.id, hostMember: alex, invite: roomLinkFragment(key, hostDevice.id), linkedRequests: ['r-link'] });
+  expect(told!.invite).toBe(`k=${key}&h=${hostDevice.id.slice(0, 32)}`);
+  // A roster that newly removes a device replaces the secret (as a browser's): a request made with the old link no longer counts.
+  const next = newRoomLinkKey(dir);
+  expect(next).not.toBe(key);
+  expect(roomLinkKey(dir)).toBe(next);
+  expect(await requestsByLink(roomId, next, requests)).toEqual([]);
+  // A stale roster is told to the page, as a browser tells it.
+  expect(pageTrust(status, new TrustedDevices(roster, [], true), self.id, [], { stale: true })).toMatchObject({ stale: true });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("when the host role reaches this person, the admissions made by hand before it are dropped: all on a transfer, those not made as host when no roster was held before", async () => {
+  const keyed = async (name: string) => { const publicKey = btoa(`device key ${name}`); return { id: await deviceId(publicKey), publicKey }; };
+  const self = await keyed('self'), other = await keyed('other'), byHand = await keyed('by hand'), asHost = await keyed('as host'), checked = await keyed('checked');
+  const entry = (d: { id: string; publicKey: string }, memberId: string): RosterEntry => ({ id: d.id, sign: d.publicKey, enc: 'e', encVersion: 1, encSig: 's', cap: { level: 1, at: 1, sig: 'c' }, memberId, role: 'human' });
+  const rosterHostedBy = (host: string, version: number) => ({ body: { v: 1, room: roomId, version, prev: '', host, at: 1, devices: [entry(self, me), entry(other, alex)], removed: [] }, signature: 'x' }) as SignedRoster;
+  // Alex hosted, then this person: a transfer. No roster held before: unknown. Hosting already, or another member taking it: none.
+  expect(hostArrival(rosterHostedBy(other.id, 3), rosterHostedBy(self.id, 4), self.id)).toBe('transfer');
+  expect(hostArrival(undefined, rosterHostedBy(self.id, 4), self.id)).toBe('unknown-before');
+  expect(hostArrival(rosterHostedBy(self.id, 3), rosterHostedBy(self.id, 4), self.id)).toBeUndefined();
+  expect(hostArrival(rosterHostedBy(self.id, 3), rosterHostedBy(other.id, 4), self.id)).toBeUndefined();
+  expect(hostArrival(undefined, rosterHostedBy(other.id, 4), self.id)).toBeUndefined();
+  const record = (dir: string) => {
+    recordLocalAdmission(dir, byHand, { bound: false }, { memberId: wren, role: 'human' });
+    recordLocalAdmission(dir, asHost, { bound: false, asHost: true }, { memberId: wren, role: 'human' });
+    recordLocalAdmission(dir, checked, { bound: true }, { memberId: me, role: 'human' });
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-transfer-'));
+  // On a transfer, nothing unchecked stays, even what was recorded under an earlier tenure as host.
+  record(dir);
+  dropByHandAdmissions(dir, 'transfer');
+  expect(readLocalAdmissions(dir).map(a => a.id)).toEqual([checked.id]);
+  // With no roster held before, what was recorded while a verified roster named this member the host stays.
+  record(dir);
+  dropByHandAdmissions(dir, 'unknown-before');
+  expect(readLocalAdmissions(dir).map(a => a.id).sort()).toEqual([asHost.id, checked.id].sort());
+  rmSync(dir, { recursive: true, force: true });
 });

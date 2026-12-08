@@ -21,83 +21,21 @@
   </button>
 </h1>
 
-<ng-template
-  mrPopover
-  placement="below-start"
-  layer="global"
-  [origin]="origin"
-  [open]="open()"
-  (attached)="onAttached()"
-  (dismissed)="close()"
->
-  <div #panel class="mr-popover-surface mr-room-title__panel" role="dialog" [attr.aria-label]="h.roomOptions">
-    <div class="mr-room-title__name">
-      @if (editing()) {
-        <form class="mr-room-title__form" (submit)="save($event)">
-          <label class="mr-room-title__label" for="mr-room-title-input">{{ h.roomName }}</label>
-          <input
-            #nameInput
-            id="mr-room-title-input"
-            class="mr-input mr-room-title__input"
-            type="text"
-            dir="auto"
-            [value]="draft()"
-            [maxLength]="maxLen + 8"
-            [disabled]="saving()"
-            [attr.aria-invalid]="error() ? 'true' : null"
-            [attr.aria-describedby]="error() ? 'mr-room-title-error mr-room-title-hint' : 'mr-room-title-hint'"
-            autocomplete="off"
-            (input)="onDraftInput($event)"
-            (keydown.escape)="onFieldEscape($event)"
-          />
-          <p id="mr-room-title-hint" class="mr-room-title__hint">{{ hint() }}</p>
-          @if (error(); as err) {
-            <p id="mr-room-title-error" class="mr-room-title__error" role="alert">{{ err }}</p>
-          }
-          <div class="mr-room-title__actions">
-            <button mrButton variant="text" size="compact" type="button" [disabled]="saving()" (click)="cancelEditing()">
-              {{ common().actions.cancel }}
-            </button>
-            <button mrButton variant="primary" size="compact" type="submit" [busy]="saving()" [disabled]="saving()">
-              {{ saving() ? h.renameRoomSaving : h.renameRoomSave }}
-            </button>
-          </div>
-        </form>
-      } @else {
-        <p class="mr-room-title__label">{{ h.roomName }}</p>
-        <div class="mr-room-title__current">
-          <strong class="mr-room-title__current-name" dir="auto">{{ title() }}</strong>
-          @if (canRename()) {
-            <button
-              #renameBtn
-              mrButton
-              variant="secondary"
-              size="compact"
-              type="button"
-              class="mr-room-title__rename"
-              [attr.aria-label]="renameAria()"
-              (click)="startEditing()"
-            >
-              <svg mrIcon name="edit" [size]="14"></svg>
-              <span>{{ h.renameRoom }}</span>
-            </button>
-          }
-        </div>
-        @if (!canRename()) {
-          <p class="mr-room-title__hint">{{ h.renameRoomHostOnly }}</p>
-        }
-      }
+<!-- The panel's code loads apart from the room's, the first time the name is pressed. -->
+@defer (when open()) {
+  <ng-template
+    mrPopover
+    placement="below-start"
+    layer="global"
+    [origin]="origin"
+    [open]="open()"
+    (attached)="onAttached()"
+    (dismissed)="close()"
+  >
+    <div #panel class="mr-popover-surface mr-room-title__panel" role="dialog" [attr.aria-label]="h.roomOptions">
+      <mr-room-options #options [roomId]="roomId()" [title]="title()" (saved)="close()" (left)="open.set(false)" />
     </div>
-
-    <ul class="mr-room-title__links" role="list">
-      @for (link of links(); track link.tab) {
-        <li>
-          <button type="button" class="mr-room-title__link mr-focus-ring" (click)="openDetails(link.tab)">
-            <svg mrIcon [name]="link.icon" [size]="16"></svg>
-            <span>{{ link.label }}</span>
-          </button>
-        </li>
-      }
-    </ul>
-  </div>
-</ng-template>
+  </ng-template>
+} @error {
+  <mr-defer-error />
+}

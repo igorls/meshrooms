@@ -26,7 +26,7 @@ function renderRooms(busy, running) {
   $('your-rooms').hidden = !Array.isArray(view?.rooms) && !view?.roomsProblem;
   const note = view?.roomsProblem || (Array.isArray(view?.rooms) && !rooms.length ? 'No rooms paired yet. Open your rooms to get started.' : '');
   text('rooms-problem', note); $('rooms-problem').hidden = !note;
-  // Rooms the browser joined after pairing reach the app from that browser's Add to Meshrooms (src/browser/pairing.ts).
+  // Rooms the browser joined after pairing reach the app from that browser's Add to desktop app (src/browser/pairing.ts).
   $('rooms-hint').hidden = !rooms.length;
   const kept = new Set();
   for (const [index, room] of rooms.entries()) {
@@ -90,6 +90,9 @@ function render() {
   const waiting = view?.approvals;
   text('approvals-detail', typeof waiting === 'number' && waiting > 0 ? `${waiting} ${waiting === 1 ? 'request' : 'requests'} waiting for you` : 'Review requests before they run');
   $('approvals').classList.toggle('has-waiting', typeof waiting === 'number' && waiting > 0);
+  // Off until the person turns it on in the Remote control window.
+  text('remote-detail', view?.remote === true ? 'On: browsers you let in can prompt your agents'
+    : view?.remote === false ? 'Off: no browser can prompt your agents' : 'Browsers that can prompt your agents');
   renderUpdate(busy);
   text('activity', busy ? view?.activity || 'Working…' : '');
   $('open').setAttribute('aria-busy', String(!!(busy && view?.activity?.startsWith('Opening'))));

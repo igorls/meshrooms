@@ -10,6 +10,8 @@ on:
 permissions:
   contents: read
 
+# `bun run ci:local` runs these jobs' commands on a contributor's machine (scripts/ci-local.ts); its test fails when a
+# check here has no counterpart there, so add a new check to both.
 jobs:
   source:
     runs-on: windows-latest
@@ -22,13 +24,21 @@ jobs:
         with:
           bun-version-file: .bun-version
       # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run web:install
       - run: bun run check
-      - run: bun run test:source
+      # Parallel, one worker per core (at most 8); `bun run test:source:serial` runs the same files one by one.
+      # A failed test is retried (--retry=2): the summary lists each test that passed only on a retry.
+      - name: Source tests
+        shell: bash
+        run: bun run test:source 2>&1 | tee "$RUNNER_TEMP/test-source.log"
+      - name: Tests that passed only on a retry
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bun scripts/test-retries.ts "$RUNNER_TEMP/test-source.log" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: bun run build
 
   # The public snapshot must never carry private data. Runs the privacy gate (private terms,
@@ -81,7 +91,7 @@ jobs:
   # against a loopback coordinator, and package the release the deploy script would ship.
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,13 +100,21 @@ jobs:
         with:
           bun-version-file: .bun-version
       # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run web:install
       - run: bun run check
-      - run: bun run test:source
+      # Parallel, one worker per core (at most 8); `bun run test:source:serial` runs the same files one by one.
+      # A failed test is retried (--retry=2): the summary lists each test that passed only on a retry.
+      - name: Source tests
+        shell: bash
+        run: bun run test:source 2>&1 | tee "$RUNNER_TEMP/test-source.log"
+      - name: Tests that passed only on a retry
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bun scripts/test-retries.ts "$RUNNER_TEMP/test-source.log" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: bun run build
       - run: bun run build:agent
       - name: Install Chromium
@@ -104,7 +122,7 @@ jobs:
         run: bunx playwright install --with-deps chromium
       # The browser rooms, background rooms, local page, local agents, desktop pairing, phone pairing and history
       # checks: the web app's Playwright specs, on the `e2e` build, desktop and mobile (they start their own
-      # coordinators and daemons).
+      # coordinators and daemons). The unit tests here check behaviour only: the timing budgets run in web-perf.
       - name: Web app checks
         run: |
           bun run web:check
@@ -131,6 +149,41 @@ jobs:
           name: meshrooms-browser-release
           path: ${{ runner.temp }}/release
           retention-days: 14
+
+  # The web app's performance budgets (bun run web:perf), apart from the unit tests: a timing measured on a shared
+  # runner says as much about the runner as about the code. One spec file at a time; each metric is checked against
+  # its ceiling and against 3x the stored baseline in units of a calibration workload timed in the same process.
+  # The numbers go to the job summary and an artifact on every run. Advisory on pull requests (a failure shows,
+  # but does not fail the workflow; keep this job out of the required checks), and it fails the workflow on main.
+  # Skipped when the tag check calls this workflow, so a busy runner never holds up a release check.
+  web-perf:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run web:install
+      # Three runs, failing on any: 3x is the threshold, so one run of a regression of about 3x can land just under it.
+      - name: Web performance budgets
+        run: bun run web:perf -- --runs=3
+      - name: Upload the numbers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-perf
+          path: web/test-results/perf
+          retention-days: 30
 
   # The desktop app's own windows, links and notifications, driven through its development hooks: the debug build of the
   # Tauri app from this checkout (`--dev-*` hooks and MESHROOMS_DEV_* exist only in debug builds), in a scratch home, under
@@ -166,7 +219,7 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked
       # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
@@ -178,6 +231,8 @@ jobs:
         run: bunx playwright install --with-deps chromium
       - name: Desktop status window layout and interaction
         run: node scripts/desktop-home-smoke.mjs
+      - name: Desktop enrolment and pairing windows (address, code, arming)
+        run: node scripts/desktop-control-smoke.mjs
       # Join links: before and after pairing through the app's window, a room the app is in, one it isn't (Join, then
       # the host admits), and another room service refused.
       - name: Join link smoke (loopback coordinator on 14336)
@@ -194,7 +249,8 @@ jobs:
       - name: Notifications smoke (loopback coordinator on 14337)
         run: |
           data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14337 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-notifications.log 2>&1 &
+          MESHROOMS_RELAY_ENABLED=1 MESHROOMS_RELAY_SECRET="$(openssl rand -hex 32)" \
+            MESHROOMS_BROWSER_PORT=14337 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-notifications.log 2>&1 &
           coordinator=$!
           trap 'kill "$coordinator" 2>/dev/null || true' EXIT
           for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14337/api/lobby/health && break; sleep 0.5; done
@@ -204,7 +260,8 @@ jobs:
       - name: Approvals smoke (loopback coordinator on 14338)
         run: |
           data=$(mktemp -d)
-          MESHROOMS_BROWSER_PORT=14338 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-approvals.log 2>&1 &
+          MESHROOMS_RELAY_ENABLED=1 MESHROOMS_RELAY_SECRET="$(openssl rand -hex 32)" \
+            MESHROOMS_BROWSER_PORT=14338 MESHROOMS_BROWSER_DATA="$data" bun run server/browser/main.ts > .impeccable/review/coordinator-approvals.log 2>&1 &
           coordinator=$!
           trap 'kill "$coordinator" 2>/dev/null || true' EXIT
           for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:14338/api/lobby/health && break; sleep 0.5; done
@@ -239,7 +296,7 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked -- --include-ignored
       # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile

@@ -46,6 +46,65 @@ export class TranscriptPage {
       .getByRole('button', { name: /^(?:Delete|Excluir)$/i });
   }
 
+  /** Whether this page is a touch screen: a message's actions are then a sheet behind a held press, not a hover bar. */
+  async isTouch(): Promise<boolean> {
+    return await this.page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+  }
+
+  /** Holds a message, as a finger would, until its actions rise as a sheet; returns the sheet. */
+  async holdMessage(messageText: string | RegExp): Promise<Locator> {
+    const row = this.messageByText(messageText).first();
+    await row.evaluate(async el => {
+      const box = el.getBoundingClientRect();
+      const fire = (type: string, touches: readonly unknown[]): void => {
+        const event = new Event(type, { bubbles: true });
+        Object.defineProperty(event, 'touches', { value: touches });
+        el.dispatchEvent(event);
+      };
+      fire('touchstart', [{ clientX: box.left + 40, clientY: box.top + 12 }]);
+      await new Promise(resolve => setTimeout(resolve, 600));
+      fire('touchend', []);
+    });
+    const sheet = this.page.locator('.mr-message-sheet');
+    await sheet.waitFor({ state: 'visible' });
+    return sheet;
+  }
+
+  /** Reply to a message: from its sheet on a touch screen, from its hover bar otherwise. */
+  async reply(messageText: string | RegExp): Promise<void> {
+    if (await this.isTouch()) {
+      const sheet = await this.holdMessage(messageText);
+      await sheet.getByRole('button', { name: /^(?:Reply|Responder)$/i }).click();
+      return;
+    }
+    await this.messageByText(messageText).first().hover();
+    await this.replyAction(messageText).click({ force: true });
+  }
+
+  /** Ask to delete a message (the inline confirmation follows): from its sheet on a touch screen. */
+  async startDelete(messageText: string | RegExp): Promise<void> {
+    if (await this.isTouch()) {
+      const sheet = await this.holdMessage(messageText);
+      await sheet.getByRole('button', { name: /^(?:Delete|Excluir)$/i }).click();
+      return;
+    }
+    await this.messageByText(messageText).first().hover();
+    await this.deleteAction(messageText).click({ force: true });
+  }
+
+  /** Add the first reaction to a message: a key of its sheet on a touch screen, the picker otherwise. */
+  async reactFirst(messageText: string | RegExp): Promise<void> {
+    if (await this.isTouch()) {
+      const sheet = await this.holdMessage(messageText);
+      await sheet.locator('.mr-message-sheet__emoji').first().click();
+      return;
+    }
+    await this.messageByText(messageText).first().hover();
+    await this.reactionPickerButton(messageText).click({ force: true });
+    await this.reactionOptions().first().waitFor({ state: 'visible', timeout: 5_000 });
+    await this.reactionOptions().first().click();
+  }
+
   reactionPickerButton(messageText: string | RegExp): Locator {
     return this.messageByText(messageText)
       .first()

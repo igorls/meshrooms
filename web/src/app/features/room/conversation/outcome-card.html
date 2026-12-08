@@ -30,7 +30,12 @@
 
     <span class="mr-outcome-card__by">
       <mr-avatar [member]="avatarMember()" size="xs" />
-      <strong class="mr-outcome-card__author"><bdi>{{ authorLabel() }}</bdi></strong>
+      <strong class="mr-outcome-card__author">
+        @if (harnessMark(); as brand) {
+          <svg mrAgentMark class="mr-outcome-card__mark" [mark]="brand" [size]="12" />
+        }
+        <bdi>{{ authorLabel() }}</bdi>
+      </strong>
       <time mrTimeAgo [at]="r.at" format="clock" class="mr-outcome-card__time mr-muted"></time>
     </span>
   </header>

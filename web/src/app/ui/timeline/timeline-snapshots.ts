@@ -43,6 +43,29 @@ export class TimelineSnapshots {
     return entry?.buckets.get(widthBucket)?.get(itemKey);
   }
 
+  /**
+   * The row's height measured at this width, or else at the nearest width it was measured at. A row rewraps only a
+   * little from one width to the next, so that is far closer than a fresh estimate: a view moving to a width it has
+   * never been at (a side panel sliding open beside it) keeps its rows where they were.
+   */
+  sizeNear(roomKey: string, widthBucket: number, itemKey: string): number | undefined {
+    const entry = this.rooms.get(roomKey);
+    if (!entry) return undefined;
+    const exact = entry.buckets.get(widthBucket)?.get(itemKey);
+    if (exact !== undefined) return exact;
+    let nearest: number | undefined;
+    let distance = Infinity;
+    for (const [bucket, sizes] of entry.buckets) {
+      const px = sizes.get(itemKey);
+      const d = Math.abs(bucket - widthBucket);
+      if (px !== undefined && d < distance) {
+        nearest = px;
+        distance = d;
+      }
+    }
+    return nearest;
+  }
+
   recordSize(roomKey: string, widthBucket: number, itemKey: string, px: number): void {
     if (!Number.isFinite(px) || px <= 0) return;
     const entry = this.ensureRoom(roomKey);

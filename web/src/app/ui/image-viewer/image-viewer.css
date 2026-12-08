@@ -51,10 +51,11 @@
   display: block;
 }
 
+/* The whole image: no taller than the stage can grow, less its padding and border. A percentage would not do, as the
+   stage takes its height from the image. */
 .mr-image-viewer__img--fit {
   max-inline-size: 100%;
-  max-block-size: 100%;
-  block-size: auto;
+  max-block-size: calc(72dvh - 2 * var(--space-3) - 2px);
 }
 
 .mr-image-viewer__img--width {
@@ -150,7 +151,7 @@
 }
 
 /* On a phone the name keeps its row: the actions turn to icons (their labels stay as their names). */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-image-viewer__action-label {
     position: absolute;
     inline-size: 1px;
@@ -161,6 +162,7 @@
   }
 
   .mr-image-viewer__zoom-btn,
+  .mr-image-viewer__show-message,
   .mr-image-viewer__download {
     min-inline-size: var(--target-min, 44px);
     justify-content: center;
@@ -178,5 +180,87 @@
 
   .mr-image-viewer__step--next {
     inset-inline-end: var(--space-3);
+  }
+}
+
+/* The phone's viewer fills the screen in the dark, like a photo app: the picture edge to edge on black, its name and
+   actions on a quiet bar under the status bar, the counter over the foot of the picture. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  :host {
+    background: black;
+    color: var(--color-rail-text);
+  }
+
+  .mr-image-viewer__bar {
+    padding-block: calc(var(--space-2) + env(safe-area-inset-top, 0px)) var(--space-2);
+    padding-inline: max(var(--space-6), env(safe-area-inset-left, 0px))
+      max(var(--space-3), env(safe-area-inset-right, 0px));
+    border-block-end: 0;
+    background: color-mix(in srgb, black 60%, var(--color-rail));
+  }
+
+  .mr-image-viewer__bar .mr-dialog-title {
+    color: var(--color-rail-text);
+    font-size: var(--text-ui);
+  }
+
+  .mr-image-viewer__meta {
+    margin-block-start: 0;
+    color: var(--color-rail-secondary);
+  }
+
+  .mr-image-viewer__bar :is(.mr-btn--secondary, .mr-btn--close) {
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-rail-text);
+  }
+
+  .mr-image-viewer__bar :is(.mr-btn--secondary, .mr-btn--close):active {
+    background: var(--color-rail-active);
+  }
+
+  .mr-image-viewer__body {
+    padding: 0;
+  }
+
+  .mr-image-viewer__stage {
+    min-block-size: 0;
+    max-block-size: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: black;
+  }
+
+  .mr-image-viewer__img {
+    border-radius: 0;
+    background: transparent;
+  }
+
+  /* The phone's stage fills the screen under the bar, so the whole image is fitted into that box. */
+  .mr-image-viewer__stage {
+    position: relative;
+  }
+
+  .mr-image-viewer__img--fit {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    max-block-size: none;
+    object-fit: contain;
+  }
+
+  .mr-image-viewer__count {
+    position: absolute;
+    inset-block-end: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+    inset-inline: 0;
+    inline-size: fit-content;
+    margin-inline: auto;
+    padding-block: var(--space-1);
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, black 60%, transparent);
+    color: var(--color-rail-text);
   }
 }

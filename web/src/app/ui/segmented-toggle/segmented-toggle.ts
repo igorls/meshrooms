@@ -1,6 +1,7 @@
 import { Toolbar, ToolbarWidget, ToolbarWidgetGroup } from '@angular/aria/toolbar';
 import { Component, computed, input, model } from '@angular/core';
 import { Glider } from '../glider/glider';
+import { Tooltip } from '../tooltip/tooltip';
 import type { SegmentedToggleOption } from './segmented-toggle.model';
 
 export type { SegmentedToggleOption, SegmentedToggleTone } from './segmented-toggle.model';
@@ -13,7 +14,7 @@ interface SegmentedToggleItem<T> {
 
 @Component({
   selector: 'mr-segmented-toggle',
-  imports: [Toolbar, ToolbarWidgetGroup, ToolbarWidget, Glider],
+  imports: [Toolbar, ToolbarWidgetGroup, ToolbarWidget, Glider, Tooltip],
   templateUrl: './segmented-toggle.html',
   styleUrl: './segmented-toggle.css',
 })

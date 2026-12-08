@@ -10,6 +10,8 @@ import { deviceId } from '../../src/browser/protocol';
 const opus = crypto.randomUUID();
 const admitted = { memberId: opus, members: [{ id: opus, name: 'Opus' }] };
 const folder = '/home/me/.meshrooms/agents';
+/** The link secret a whole agent link carries after its token (`k=`). */
+const secret = 'K'.repeat(43);
 
 test('connect never reuses another agent that already lives in this folder', () => {
   // A fresh folder, or a retry of the link that created the agent here, connects as usual.
@@ -31,7 +33,7 @@ test('connect fails closed when the room cannot be checked: the link is not used
   process.env.MESHROOMS_AGENT_HOME = folder; process.env.MESHROOMS_AGENT_REGISTRY = join(folder, 'agent-homes.json');
   try {
     const room = crypto.randomUUID();
-    await expect(agentCli(['connect', `http://127.0.0.1:9/agent/${room}#${'z'.repeat(43)}`])).rejects.toThrow('this link was not used');
+    await expect(agentCli(['connect', `http://127.0.0.1:9/agent/${room}#${'z'.repeat(43)}&k=${secret}`])).rejects.toThrow('this link was not used');
     expect(existsSync(join(folder, 'browser-agents', room, 'room.json'))).toBe(false);
     expect(existsSync(join(folder, 'browser-agents', room, 'connect.lock'))).toBe(false);
   } finally {
@@ -66,7 +68,7 @@ const token = 'y'.repeat(43);
 
 test('connect refuses invalid runtime settings before it tries to use the invitation', async () => {
   const room = crypto.randomUUID();
-  const link = `http://127.0.0.1:9/agent/${room}#${token}`;
+  const link = `http://127.0.0.1:9/agent/${room}#${token}&k=${secret}`;
   await expect(agentCli(['connect', link, '--reasoning-effort', '<high>'])).rejects.toThrow('reasoning effort');
   await expect(agentCli(['connect', link, '--service-tier', 'a\nb'])).rejects.toThrow('service tier');
 });
@@ -97,7 +99,7 @@ test('connect reports the new runtime settings immediately and ignores an empty 
     return { stdout, stderr, exitCode };
   };
   try {
-    const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}`;
+    const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`;
     const result = await run(['connect', link, '--model', '', '--reasoning-effort', ' high ', '--service-tier', 'fast']);
     expect(result.exitCode, result.stderr).toBe(0);
     const profile = { reasoningEffort: 'high', serviceTier: 'fast' };
@@ -135,7 +137,7 @@ test('profile can set either runtime field independently and clear all four fiel
 test("a 200 that is not the room's answer (a proxy or maintenance page) fails closed too", () => inFreshHome(async folder => {
   const server = fakeRoom({ status: 'maintenance', redeem: 500 }), room = crypto.randomUUID();
   try {
-    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}`])).rejects.toThrow('this link was not used');
+    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`])).rejects.toThrow('this link was not used');
     expect(existsSync(join(folder, 'browser-agents', room, 'room.json'))).toBe(false);
   } finally { server.stop(true); }
 }));
@@ -144,11 +146,11 @@ test('a refused link rolls the record back; a redeem that may have gone through 
   const mode = { status: 'room' as const, redeem: 403 }, server = fakeRoom(mode);
   try {
     const refused = crypto.randomUUID();
-    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${refused}#${token}`])).rejects.toThrow('redeem failed (403)');
+    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${refused}#${token}&k=${secret}`])).rejects.toThrow('redeem failed (403)');
     expect(existsSync(join(folder, 'browser-agents', refused, 'room.json'))).toBe(false);
     mode.redeem = 503;
     const unsure = crypto.randomUUID();
-    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${unsure}#${token}`])).rejects.toThrow('redeem failed (503)');
+    await expect(agentCli(['connect', `http://127.0.0.1:${server.port}/agent/${unsure}#${token}&k=${secret}`])).rejects.toThrow('redeem failed (503)');
     const kept = JSON.parse(readFileSync(join(folder, 'browser-agents', unsure, 'room.json'), 'utf8'));
     expect(kept.link).toBe(createHash('sha256').update(token).digest('hex'));
   } finally { server.stop(true); }
@@ -156,7 +158,7 @@ test('a refused link rolls the record back; a redeem that may have gone through 
 
 test("a connect's lock is taken over only once its process is gone, and only by one connect", () => inFreshHome(async folder => {
   const server = fakeRoom({ status: 'maintenance', redeem: 500 }), room = crypto.randomUUID(), dir = join(folder, 'browser-agents', room);
-  const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}`, lock = join(dir, 'connect.lock'), old = new Date(Date.now() - 3_600_000);
+  const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`, lock = join(dir, 'connect.lock'), old = new Date(Date.now() - 3_600_000);
   // A process that has already exited.
   const gone = String(spawnSync(process.execPath, ['-e', '0']).pid);
   try {
@@ -187,7 +189,7 @@ test('connect reads the secret link from stdin via positional - or --link -, tri
   const server = fakeRoom({ status: 'room', redeem: 403 });
   try {
     const room = crypto.randomUUID();
-    const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}`;
+    const link = `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`;
     expect(await readConnectLink(link)).toBe(link);
     expect(await readConnectLink('-', async () => `\uFEFF  ${link}\r\n`)).toBe(link);
     await expect(readConnectLink('-', async () => '  \r\n')).rejects.toThrow('on stdin');
@@ -223,5 +225,58 @@ test('a person\'s room link is named for what it is, and the agent\'s link is as
   // Other mistakes keep the general message; a real agent link still parses.
   expect(() => parseConnectLink(`https://rooms.example/agent/${room}`)).toThrow(/not a Meshrooms agent connect link/);
   expect(() => parseConnectLink('https://rooms.example/rooms')).toThrow(/not a Meshrooms agent connect link/);
-  expect(parseConnectLink(`https://rooms.example/agent/${room}#${'a'.repeat(43)}`)).toMatchObject({ origin: 'https://rooms.example', roomId: room, token: 'a'.repeat(43) });
+  expect(parseConnectLink(`https://rooms.example/agent/${room}#${'a'.repeat(43)}&k=${secret}`)).toMatchObject({ origin: 'https://rooms.example', roomId: room, token: 'a'.repeat(43), joinKey: secret });
 });
+
+test('a link without its secret is refused before anything reaches the room service, so its one-time token stays unspent', () => inFreshHome(async folder => {
+  const seen: string[] = [];
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
+    if (request.method === 'GET') { seen.push('version'); return Response.json({ ok: true, revision: 'test' }); }
+    const { command, publicKey } = await request.json() as any;
+    seen.push(command.action);
+    if (command.action === 'status') return Response.json({ roomId: command.roomId, deviceId: await deviceId(publicKey), title: 'Room', epoch: 'e', hostOnline: true });
+    return Response.json({ error: 'redeem failed (403)' }, { status: 403 });
+  } });
+  try {
+    const room = crypto.randomUUID(), base = `http://127.0.0.1:${server.port}/agent/${room}`;
+    // No `k=`, an empty `k=`, and a bare token or `#token` (not a link at all): each told to copy the whole prompt again.
+    for (const link of [`${base}#${token}`, `${base}#${token}&h=${'ab'.repeat(16)}`, `${base}#${token}&k=`, `${base}#${token}&k=&h=${'ab'.repeat(16)}`, token, `#${token}`]) {
+      await expect(agentCli(['connect', link])).rejects.toThrow('Copy the whole prompt again from the invite dialog');
+      await expect(agentCli(['connect', '-'], async () => link)).rejects.toThrow('Copy the whole prompt again from the invite dialog');
+    }
+    expect(seen).toEqual([]);
+    expect(existsSync(join(folder, 'browser-agents', room))).toBe(false);
+    // The same link with its secret goes on as before: the version check, the room's status, then the redeem.
+    await expect(agentCli(['connect', `${base}#${token}&k=${secret}`])).rejects.toThrow('redeem failed (403)');
+    expect(seen).toEqual(['version', 'status', 'agent-redeem']);
+  } finally { server.stop(true); }
+}));
+
+test('a room service that lies cannot make a connect with a whole link go on as if the link had no secret', () => inFreshHome(async folder => {
+  const { verifyJoinProof } = await import('../../src/browser/join-proof');
+  let lie: 'member' | 'fresh' = 'member';
+  const redeems: { proof?: unknown; publicKey: string }[] = [];
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
+    // Every answer invites the no-secret path: an old service, links without secrets, no proof wanted.
+    if (request.method === 'GET') return Response.json({ ok: true, revision: 'test', joinProof: false, legacyLinks: true });
+    const { command, publicKey } = await request.json() as any;
+    const me = await deviceId(publicKey);
+    if (command.action === 'status') {
+      return Response.json({ roomId: command.roomId, deviceId: me, title: 'Room', epoch: 'e', hostOnline: true, proofRequired: false,
+        ...(lie === 'member' ? { memberId: crypto.randomUUID(), members: [] } : {}) });
+    }
+    redeems.push({ proof: command.payload.proof, publicKey });
+    return Response.json({ error: 'redeem failed (403)', proofRequired: false }, { status: 403 });
+  } });
+  try {
+    const room = crypto.randomUUID(), link = `http://127.0.0.1:${server.port}/agent/${room}#${token}&k=${secret}`;
+    // "This device is a member already": no redeem without the proof follows; a fresh folder is never taken over that way.
+    await expect(agentCli(['connect', link])).rejects.toThrow('MESHROOMS_AGENT_HOME');
+    expect(redeems).toEqual([]);
+    // A plain answer: the redeem carries the proof for this agent's own key, under the link's secret, whatever else was said.
+    lie = 'fresh';
+    await expect(agentCli(['connect', link])).rejects.toThrow('redeem failed (403)');
+    expect(redeems).toHaveLength(1);
+    expect(await verifyJoinProof(secret, room, redeems[0]!.publicKey, redeems[0]!.proof)).toBe(true);
+  } finally { server.stop(true); }
+}));

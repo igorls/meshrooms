@@ -1,4 +1,5 @@
-import { Component, inject } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
+import type { AgentHandoff, AgentInvite, BrowserMember } from '@domain/browser/protocol';
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
@@ -13,6 +14,7 @@ import ptBrPairing from '../../../../i18n/pt-BR/pairing.json';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
+import type { RoomStore } from '../../../state/room/room-store';
 import { DialogService } from '../../../ui/dialog/dialog';
 import { openInviteDialog, type InviteDialogResult } from './invite-dialog';
 
@@ -24,7 +26,15 @@ class InviteTriggerHost {
   lastResult: InviteDialogResult | undefined;
   readonly notices: string[] = [];
 
-  async open(options: { isLocal?: boolean; withConnectPhone?: boolean; initialTab?: 'person' | 'agent' } = {}): Promise<void> {
+  async open(
+    options: {
+      isLocal?: boolean;
+      withConnectPhone?: boolean;
+      initialTab?: 'person' | 'agent';
+      replace?: { memberId: string; name: string };
+      store?: RoomStore;
+    } = {}
+  ): Promise<void> {
     const ref = openInviteDialog(this.dialogs, {
       roomId: 'room-1',
       roomTitle: 'Design Sync',
@@ -36,6 +46,8 @@ class InviteTriggerHost {
       viewerMemberId: 'm-you',
       agentVersion: '1.2.3',
       initialTab: options.initialTab,
+      ...(options.replace ? { replace: options.replace } : {}),
+      ...(options.store ? { store: options.store } : {}),
       members: [],
       agentInvites: [],
       ...(options.withConnectPhone ? { onConnectPhone: () => this.notices.push('connect-phone') } : {}),
@@ -47,21 +59,6 @@ class InviteTriggerHost {
 
 describe('mr-invite-dialog', () => {
   beforeAll(() => {
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        value: () => ({
-          matches: false,
-          media: '',
-          onchange: null,
-          addListener: () => {},
-          removeListener: () => {},
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          dispatchEvent: () => false,
-        }),
-      });
-    }
     if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal !== 'function') {
       HTMLDialogElement.prototype.showModal = function showModal() {
         this.setAttribute('open', '');
@@ -72,9 +69,12 @@ describe('mr-invite-dialog', () => {
     }
   });
 
+  /** What the engine answers an agent invite with: the token, and the link secret this device's engine made. */
+  let agentInviteAnswer: Record<string, unknown> = {};
+
   function createStubPlane() {
     const commandSpy = vi.fn(async (_roomId, action) => {
-      if (action === 'agent-invite') return { token: 'tok-agent-123' };
+      if (action === 'agent-invite') return agentInviteAnswer;
       return {};
     });
     const plane = {
@@ -105,6 +105,10 @@ describe('mr-invite-dialog', () => {
     await fixture.whenStable();
     return { fixture, commandSpy, prefs: TestBed.inject(PrefsStore) };
   }
+
+  beforeEach(() => {
+    agentInviteAnswer = { token: 'tok-agent-123', joinKey: 'K'.repeat(43) };
+  });
 
   afterEach(() => {
     vi.useRealTimers();
@@ -145,6 +149,29 @@ describe('mr-invite-dialog', () => {
     expect(fixture.componentInstance.notices).toContain('connect-phone');
   });
 
+  it('shows an error, never a link, when no link secret came back with the token', async () => {
+    agentInviteAnswer = { token: 'tok-agent-123' };
+    const { fixture, commandSpy } = await setup();
+    const pending = fixture.componentInstance.open({ initialTab: 'agent' });
+    await fixture.whenStable();
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    const chips = Array.from(dialog.querySelectorAll('mr-agent-invite [ngOption]')) as HTMLButtonElement[];
+    chips.find(c => c.textContent?.includes('BentoKit'))!.click();
+    await fixture.whenStable();
+    (dialog.querySelector('mr-agent-invite button[type="submit"]') as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(100);
+    await fixture.whenStable();
+
+    expect(commandSpy).toHaveBeenCalledWith('room-1', 'agent-invite', { name: 'BentoKit' });
+    expect(dialog.querySelector('mr-prompt-card')).toBeNull();
+    expect(dialog.textContent).not.toContain('tok-agent-123');
+    expect(dialog.textContent).toContain('Couldn’t make the link. Try again.');
+
+    dialog.querySelector<HTMLButtonElement>('button.mr-btn--close')?.click();
+    await fixture.whenStable();
+    await pending;
+  });
+
   it('supports BentoKit #164 link-only flow, prompt creation, and local-room agent CTA', async () => {
     const { fixture, commandSpy, prefs } = await setup();
     const pending = fixture.componentInstance.open({ initialTab: 'agent' });
@@ -154,6 +181,18 @@ describe('mr-invite-dialog', () => {
     const chips = Array.from(dialog.querySelectorAll('mr-agent-invite [ngOption]')) as HTMLButtonElement[];
     const bentokitChip = chips.find(c => c.textContent?.includes('BentoKit'));
     expect(bentokitChip).toBeTruthy();
+    // Each known app's chip leads with its mark; "Something else" stays text
+    expect(bentokitChip!.querySelector('svg[data-agent-mark]')?.getAttribute('data-agent-mark')).toBe('bentokit');
+    const otherChip = chips.find(c => c.textContent?.includes('Something else'));
+    expect(otherChip?.querySelector('svg[data-agent-mark]')).toBeNull();
+    expect(otherChip?.querySelector('.mr-agent-invite__letter')).toBeNull();
+    // An app with no brand mark (Muse) shows its badge letter in the mark's slot, hidden from screen readers.
+    const museChip = chips.find(c => c.textContent?.includes('Muse'));
+    expect(museChip?.querySelector('svg[data-agent-mark]')).toBeNull();
+    const museLetter = museChip?.querySelector('.mr-agent-invite__mark.mr-agent-invite__letter');
+    expect(museLetter?.textContent?.trim()).toBe('M');
+    expect(museLetter?.getAttribute('aria-hidden')).toBe('true');
+    expect(bentokitChip!.querySelector('.mr-agent-invite__letter')).toBeNull();
     bentokitChip!.click();
     await fixture.whenStable();
 
@@ -174,16 +213,92 @@ describe('mr-invite-dialog', () => {
     await fixture.whenStable();
     await pending;
 
-    // Local room shows "Choose from my agents" instead of link creation form.
-    const localPending = fixture.componentInstance.open({ isLocal: true, initialTab: 'agent' });
+    // In the app, "Choose from my agents" leads, and an agent that runs elsewhere still gets a prompt or a link.
+    const localPending = fixture.componentInstance.open({ isLocal: true, initialTab: 'agent', withConnectPhone: true });
     await fixture.whenStable();
     const localDialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
-    const chooseBtn = localDialog.querySelector('mr-agent-invite button') as HTMLButtonElement;
+    expect(localDialog.querySelector('mr-agent-invite button[type="submit"]')).toBeTruthy();
+    expect(localDialog.querySelectorAll('mr-agent-invite [ngOption]').length).toBeGreaterThan(1);
+    // The app pairs a phone too.
+    expect(localDialog.querySelector('.mr-person-invite__phone-link button')).toBeTruthy();
+    const chooseBtn = localDialog.querySelector('mr-agent-invite [data-local-agents] button') as HTMLButtonElement;
     expect(chooseBtn.textContent).toContain('Choose from my agents');
     chooseBtn.click();
     await fixture.whenStable();
     await localPending;
     expect(fixture.componentInstance.lastResult).toEqual({ action: 'local-agents' });
+  });
+
+  it('Replace agent: makes a link for that agent only, follows it to the handoff, and can cancel it', async () => {
+    const { fixture, commandSpy } = await setup();
+    const agent: BrowserMember = { id: 'a-deploy', name: 'Deploy Coordinator', role: 'agent', operatorId: 'm-you' };
+    const room = {
+      members: signal<readonly BrowserMember[]>([{ id: 'm-you', name: 'Ana', role: 'human' }, agent]),
+      agentInvites: signal<readonly AgentInvite[]>([]),
+      handoffs: signal<readonly AgentHandoff[]>([
+        { id: 'h-earlier', at: 1, memberId: 'a-deploy', by: 'm-you', from: ['d-0'], to: 'd-1' },
+      ]),
+      historyForNewcomers: signal(true),
+      canOfferWorkspace: signal(false),
+    };
+    const pending = fixture.componentInstance.open({
+      replace: { memberId: agent.id, name: agent.name },
+      store: room as unknown as RoomStore,
+    });
+    await fixture.whenStable();
+
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    expect(dialog.querySelector('#mr-invite-dialog-title')?.textContent?.trim()).toBe('Replace Deploy Coordinator');
+    // Only the agent link: no tab for people, and no name to choose, the agent keeps its own.
+    expect(dialog.querySelectorAll('[role="tab"]').length).toBe(0);
+    expect(dialog.querySelector('mr-agent-invite input[type="text"]')).toBeNull();
+    expect(dialog.textContent).toContain('keeps its place');
+
+    (dialog.querySelector('mr-agent-invite button[type="submit"]') as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(100);
+    await fixture.whenStable();
+    expect(commandSpy).toHaveBeenCalledWith('room-1', 'agent-invite', { replaceMemberId: 'a-deploy' });
+    expect(dialog.querySelector('mr-prompt-card')).toBeTruthy();
+
+    // The room lists the link, then a handoff it hadn't reported before: the new agent app took over.
+    room.agentInvites.set([{ name: agent.name, expiresAt: Date.now() + 900_000, replaceMemberId: agent.id }]);
+    await fixture.whenStable();
+    expect(dialog.textContent).not.toContain('runs on the new agent app');
+    room.agentInvites.set([]);
+    room.handoffs.update(list => [...list, { id: 'h-new', at: 2, memberId: 'a-deploy', by: 'm-you', from: ['d-1'], to: 'd-2' }]);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await fixture.whenStable();
+    expect(dialog.textContent).toContain('Deploy Coordinator runs on the new agent app');
+    expect(fixture.componentInstance.notices).toContain('Deploy Coordinator now runs on the new agent app.');
+
+    dialog.querySelector<HTMLButtonElement>('button.mr-btn--close')?.click();
+    await fixture.whenStable();
+    await pending;
+
+    // A second link, cancelled before anyone used it: the agent stays as it is.
+    const again = fixture.componentInstance.open({
+      replace: { memberId: agent.id, name: agent.name },
+      store: room as unknown as RoomStore,
+    });
+    await fixture.whenStable();
+    const second = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    (second.querySelector('mr-agent-invite button[type="submit"]') as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(100);
+    await fixture.whenStable();
+    const cancel = Array.from(second.querySelectorAll('mr-agent-invite button')).find(
+      b => b.textContent?.trim() === 'Cancel replacement'
+    ) as HTMLButtonElement;
+    expect(cancel).toBeTruthy();
+    cancel.click();
+    await vi.advanceTimersByTimeAsync(100);
+    await fixture.whenStable();
+    expect(commandSpy).toHaveBeenCalledWith('room-1', 'agent-invite', { replaceMemberId: 'a-deploy', cancel: true });
+    expect(fixture.componentInstance.notices).toContain('Replacement cancelled. Deploy Coordinator stays as it is.');
+    // Back to the form, nothing pending.
+    expect(second.querySelector('mr-agent-invite button[type="submit"]')).toBeTruthy();
+    second.querySelector<HTMLButtonElement>('button.mr-btn--close')?.click();
+    await fixture.whenStable();
+    await again;
   });
 
   it('maintains EN and pt-BR key and placeholder parity across mesh, invite, pairing, and local catalogs', () => {

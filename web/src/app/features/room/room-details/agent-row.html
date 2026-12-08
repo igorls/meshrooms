@@ -43,7 +43,12 @@
       }
     </div>
 
-    <span class="mr-agent-row__meta" [mrTooltip]="runtimeTooltip()">{{ runtimeLabel() }}</span>
+    <span class="mr-agent-row__meta" [mrTooltip]="runtimeTooltip()">
+      @if (harnessMark(); as brand) {
+        <svg mrAgentMark class="mr-agent-row__mark" [mark]="brand" [size]="12" />
+      }
+      <span class="mr-agent-row__meta-text">{{ runtimeLabel() }}</span>
+    </span>
 
     @if (activeTask(); as task) {
       <span class="mr-agent-row__detail">
@@ -73,6 +78,14 @@
       </span>
     }
 
+    @if (deviceAwaitingHost()) {
+      <span class="mr-agent-row__note">{{ rm.deviceAwaitingHost }}</span>
+    }
+
+    @if (isHost() && withoutWorkspace()) {
+      <span class="mr-agent-row__note" data-workspace-not-shared-member>{{ rm.workspaceNotShared }}</span>
+    }
+
     @if (activeNote(); as note) {
       <span class="mr-agent-row__note" [attr.title]="note">{{ note }}</span>
     }
@@ -91,17 +104,39 @@
     }
 
     @if (renaming() && renameable()) {
-      <mr-agent-rename
-        [member]="m"
-        [members]="members()"
-        [reserved]="reservedNames()"
-        [disabled]="busy()"
-        [startOpen]="true"
-        [submitting]="renameSubmitting()"
-        [submitError]="renamingError()"
-        (renameRequested)="onRenameSubmitted($event)"
-        (closed)="onRenameClosed()"
+      <!-- The rename form loads apart from the panel, when the person picks Rename. -->
+      @defer (when renaming() && renameable()) {
+        <mr-agent-rename
+          [member]="m"
+          [members]="members()"
+          [reserved]="reservedNames()"
+          [disabled]="busy()"
+          [startOpen]="true"
+          [submitting]="renameSubmitting()"
+          [submitError]="renamingError()"
+          (renameRequested)="onRenameSubmitted($event)"
+          (closed)="onRenameClosed()"
+        />
+      } @error {
+        <mr-defer-error />
+      }
+    }
+
+    @if (confirmingDevices().length) {
+      <mr-inline-confirm
+        [message]="confirmDeviceMessage()"
+        [confirmLabel]="rm.confirmDevice"
+        [busy]="busy()"
+        tone="default"
+        (confirmed)="onConfirmDevices()"
+        (cancelled)="onCancelDevices()"
       />
+    }
+
+    @if (confirmingShare() && withoutWorkspace()) {
+      @defer (on immediate) {
+        <mr-workspace-share-confirm [name]="m.name" [busy]="busy()" (confirmed)="onConfirmShare()" (cancelled)="onCancelShare()" />
+      }
     }
 
     @if (confirmingRemove() && removable()) {

@@ -46,9 +46,9 @@
       "remote": "Ative o controle remoto"
     },
     "firstRun": {
-      "open": "Abra o aplicativo Meshrooms no computador que deseja controlar.",
+      "open": "Abra o aplicativo Meshrooms no computador que deseja controlar e ative o controle remoto na janela Remote control do aplicativo.",
       "link": "Crie um link de controle aqui e abra-o naquele computador.",
-      "compare": "Compare as cinco palavras nas duas telas e confirme."
+      "compare": "Digite nesta página o código de quatro palavras que o aplicativo de lá mostra e depois digite no aplicativo as cinco palavras que esta página mostrar."
     },
     "emptyTitle": "Nenhuma máquina vinculada ainda",
     "emptyBody": "Vincule uma máquina com o aplicativo Meshrooms para ver seus harnesses e enviar comandos remotamente às suas sessões.",
@@ -113,7 +113,7 @@
   },
   "enrol": {
     "title": "Controlar uma máquina",
-    "description": "Gere um link de uso único e confirme as cinco palavras no aplicativo Meshrooms na máquina que deseja controlar.",
+    "description": "Gere um link de uso único e abra-o no computador que deseja controlar. O aplicativo Meshrooms de lá mostra um código de quatro palavras: digite-o aqui e depois digite no aplicativo as cinco palavras que esta página mostrar.",
     "browserNameLabel": "Nome do navegador",
     "browserNamePlaceholder": "Meu navegador",
     "originLabel": "Origem do serviço",
@@ -122,10 +122,13 @@
     "linkLabel": "Link de controle",
     "copyAction": "Copiar link",
     "copiedAction": "Copiado",
-    "wordsLabel": "Cinco palavras de verificação",
-    "wordsHint": "Confirme exatamente estas cinco palavras no aplicativo desktop da sua máquina antes de liberar o acesso.",
+    "codeLabel": "Código do aplicativo Meshrooms",
+    "codeHint": "O aplicativo no outro computador mostra quatro palavras quando o link é aberto lá. Digite-as aqui somente se foi você quem abriu o link.",
+    "showWordsButton": "Mostrar as palavras",
+    "wordsLabel": "Cinco palavras para o aplicativo",
+    "wordsHint": "Digite estas cinco palavras no aplicativo Meshrooms do outro computador e escolha lá o que este navegador pode acessar.",
     "expiresPrefix": "Expira em",
-    "pendingNotice": "Aguardando sua máquina confirmar as cinco palavras e enviar as chaves…",
+    "pendingNotice": "Aguardando o outro computador aceitar as cinco palavras e enviar as chaves…",
     "offersSeen": {
       "=0": "{n} ofertas de máquinas visíveis",
       "one": "{n} oferta de máquina visível",
@@ -192,13 +195,13 @@
     "desktopChatValue": "Seu chat desktop existente",
     "cliWakeValue": "Uma chamada CLI separada",
     "connectAgentLabel": "Conectar um agente",
-    "desktopNote": "Continue usando o chat normalmente. O modelo, as ferramentas e as aprovações dele valem para mensagens da sala.",
+    "desktopNote": "Sem sandbox: o modelo, as ferramentas e as aprovações do próprio chat valem para mensagens da sala. Você aprova isso para cada vínculo.",
     "enableLabel": "Ativar {label} para novos vínculos",
     "deliveryOptionsTitle": "Opções de entrega",
     "deliveryModeLabel": "Entrega para novos vínculos",
-    "deliveryDesktop": "Chat desktop existente (recomendado)",
-    "deliveryHeadless": "Chamada CLI legada",
-    "deliveryModeHint": "Uma chamada CLI legada aguarda enquanto outro processo usa a sessão. Vínculos existentes mantêm o modo gravado.",
+    "deliveryDesktop": "Chat desktop existente (sem sandbox)",
+    "deliveryHeadless": "Chamada CLI com sandbox (padrão)",
+    "deliveryModeHint": "Uma chamada CLI roda no sandbox do Codex e aguarda enquanto outro processo usa a sessão. A entrega no desktop não tem sandbox, então você a aprova para cada vínculo; um vínculo desktop feito antes disso roda como chamada CLI até você vinculá-lo de novo.",
     "reviewHeading": "Revise estas entregas",
     "reviewDescription": "A conexão desktop terminou antes de o Meshrooms receber confirmação. Verifique o chat antes de decidir o próximo passo.",
     "fallbackDeliveryTitle": "Evento de sala Codex",
@@ -235,11 +238,45 @@
     "control-enrol-invalid-answer": "A máquina enviou uma resposta de vínculo inválida.",
     "control-enrol-unbound-key": "A chave de criptografia da máquina não está vinculada à chave de assinatura.",
     "control-enrol-bad-secret": "Esta máquina não possui o segredo de vínculo.",
+    "control-enrol-code": "Digite as quatro palavras que o aplicativo Meshrooms do outro computador mostra.",
     "not-allowed": "Este navegador não tem permissão para enviar comandos a esse harness nesta máquina.",
     "unknown-session": "Esta sessão não está mais listada na máquina.",
     "busy": "Outro turno já está em execução nesta sessão.",
-    "disabled": "O controle remoto está desativado nesta máquina.",
+    "disabled": "O controle remoto está desligado nesta máquina ou não permite nenhum harness. Altere isso no aplicativo Meshrooms dessa máquina.",
     "cancelled": "O turno foi cancelado.",
-    "timeout": "O turno remoto excedeu o tempo limite."
+    "timeout": "O turno remoto excedeu o tempo limite.",
+    "control-no-identity": "O Meshrooms deste computador ainda não tem chaves para controle remoto. Entre em uma sala primeiro.",
+    "control-too-many-machines": "Este computador já controla o máximo de máquinas. Remova uma primeiro.",
+    "control-disabled": "O controle remoto está desligado neste computador. Ative-o primeiro na janela Remote control do aplicativo Meshrooms."
+  },
+  "onApp": {
+    "page": {
+      "subtitle": "Envie comandos a qualquer sessão de agente nos seus outros computadores a partir deste."
+    },
+    "machines": {
+      "setup": {
+        "linked": "Vinculada a este computador",
+        "approve": "Aprove este computador"
+      },
+      "revokeConfirmMessage": "Este computador deixará de controlar {name}. Você poderá vinculá-la novamente depois."
+    },
+    "sessionPane": {
+      "untrustedNotice": "Este computador ainda não foi marcado como confiável em {machine}. Aprove-o no aplicativo desktop de lá antes de enviar comandos.",
+      "historyEmpty": "Nenhum turno remoto foi enviado deste computador para esta sessão ainda."
+    },
+    "enrol": {
+      "browserNameLabel": "Nome deste computador",
+      "browserNamePlaceholder": "Meu computador",
+      "enrolledNotice": "{name} ({platform}) agora está vinculada a este computador.",
+      "wordsHint": "Digite estas cinco palavras no aplicativo Meshrooms do outro computador e escolha lá o que este computador pode acessar.",
+      "trustReminder": "Marque este computador como confiável no aplicativo desktop de lá antes de enviar comandos remotos.",
+      "errorNotice": "Não foi possível iniciar o vínculo. Verifique se o Meshrooms deste computador está em uma sala e tente novamente.",
+      "controllersTitle": "Máquinas que este computador controla",
+      "revokeInlineMessage": "Deixar de controlar {name} a partir deste computador?"
+    },
+    "errors": {
+      "control-unknown-recipient": "Esta máquina ainda não está vinculada a este computador.",
+      "not-allowed": "Este computador não tem permissão para enviar comandos a esse harness nesta máquina."
+    }
   }
 }

@@ -18,6 +18,7 @@ import type { TaskPacket } from './board';
 import type { DecisionPacket } from './decisions';
 import { base64, deviceId as deriveDeviceId, encode } from './protocol';
 import {
+  canonicalize,
   exportRawPublicKey,
   generateEncKeyPair,
   hashRosterBody,
@@ -380,6 +381,25 @@ describe('audit-trail', () => {
     expect(trail.entries.find(e => e.action === 'roster.genesis')?.verification).toBe('chain-verified');
     expect(trail.entries.find(e => e.action === 'device.remove')?.verification).toBe('verified');
     expect(trail.entries.find(e => e.action === 'task.create')?.verification).toBe('unverified');
+  });
+
+  test('a roster without the head mark after a marked one shows as refused across a version gap, as everywhere else', async () => {
+    const aliceDev = await makeDevice(roomId, aliceId);
+    // As the released code signs a roster: no head mark, no head.
+    const legacy = async (version: number) => {
+      const body = canonicalize({ v: 1 as const, room: roomId, version, prev: version === 1 ? '0'.repeat(64) : 'a'.repeat(64), at: 1_700_000_000_000 + version * 1000,
+        host: aliceDev.id, devices: [toRosterEntry(aliceDev, 'human')], removed: version === 1 ? [] : [{ id: 'f'.repeat(64), at: 1_700_000_003_000, revoked: false }] });
+      return { body, signature: await aliceDev.sign(body) } as SignedRoster;
+    };
+    const r1 = await signRoster({ v: 1, room: roomId, version: 1, prev: '0'.repeat(64), at: 1_700_000_001_000, host: aliceDev.id, devices: [toRosterEntry(aliceDev, 'human')], removed: [] }, aliceDev.sign);
+    const old3 = await legacy(3);
+    expect(r1.body.hv).toBe(1);
+    const after = await buildAuditTrail({ roomId, ownerId: aliceId, members: [{ id: aliceId, name: 'Alice', role: 'human' }], rosterHistory: [r1, old3] });
+    expect(after.entries.find(e => e.action === 'device.remove')?.verification).toBe('unverified');
+    expect(after.coverage.rosterSnapshots).toBe(1);
+    // Before any marked roster, one from the released code still verifies on its own.
+    const before = await buildAuditTrail({ roomId, ownerId: aliceId, members: [{ id: aliceId, name: 'Alice', role: 'human' }], rosterHistory: [await legacy(1), old3] });
+    expect(before.entries.find(e => e.action === 'device.remove')?.verification).toBe('verified');
   });
 
   test('exports and verifies signed hash-chained JSONL and detects tampering', async () => {

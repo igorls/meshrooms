@@ -1,13 +1,14 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, Service, effect, inject, signal, untracked } from '@angular/core';
-import { readAddTries, saveAddTries, type AddTries, type DesktopSync } from '@domain/browser/desktop-join';
-import { addLink, decodeSecret, encodeSecret, roomSecret } from '@domain/browser/pairing';
+import { desktopLinkMiss, readAddTries, saveAddTries, type AddTries, type DesktopSync } from '@domain/browser/desktop-join';
+import { addLink, decodeSecret, encodeSecret, pairBindKey, roomSecret } from '@domain/browser/pairing';
+import { deviceId } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Clock } from '../../platform/clock';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 
 /**
- * When the browser tries to link the app's request after Add to Meshrooms, in milliseconds after the press: the app,
+ * When the browser tries to link the app's request after Add to desktop app, in milliseconds after the press: the app,
  * started by the link if it wasn't running, has half a minute to ask.
  */
 export const ADD_TRIES_AT = [4_000, 12_000, 30_000] as const;
@@ -22,16 +23,24 @@ export const ADD_MISS_WINDOW_MS = 10 * 60_000;
 export const ADD_HOST_WAIT_MS = 10 * 60_000;
 
 export type DesktopAddOutcome =
-  | { readonly kind: 'added' }
-  /** The room makes its host approve new devices: the app waits for them. */
-  | { readonly kind: 'host' }
+  /**
+   * Linked into the room as this person's: `device` is the app's device, the one whose proof this device checked (the
+   * link is refused otherwise). It is in once the room's verified roster lists it, which the room page follows.
+   */
+  | { readonly kind: 'added'; readonly device: string }
+  /**
+   * The room makes its host approve new devices (or the answer said nothing more): the app waits for them. `device` is
+   * the app's device: the one whose proof this device checked, which the room engine takes only for the app key pinned
+   * when this browser paired, so always that key's id. The room page follows it until the verified roster lists it.
+   */
+  | { readonly kind: 'host'; readonly device: string }
   /** The app never asked: not running, too old for add links, or paired with another browser. */
   | { readonly kind: 'no-answer' }
   | { readonly kind: 'rate-limited' }
   | { readonly kind: 'failed'; readonly message: string };
 
 /**
- * What Add to Meshrooms spent, per room: misses against the room service's budget, and requests left to a host. Kept in
+ * What Add to desktop app spent, per room: misses against the room service's budget, and requests left to a host. Kept in
  * this browser's storage (desktop-join.ts ADD_TRIES_KEY), since the room service's count outlives a page or a tab.
  */
 @Service()
@@ -71,7 +80,7 @@ export class DesktopAddLedger {
 }
 
 /**
- * Add to Meshrooms (src/browser/pairing.ts addLink): one press in a room the paired app is not in sends the app a
+ * Add to desktop app (src/browser/pairing.ts addLink): one press in a room the paired app is not in sends the app a
  * meshrooms://add link made with the sync key, and the app asks to join as this person's companion. The browser then
  * links that request with the room secret of this add, so it is in at once, with no phrase and no host.
  */
@@ -118,7 +127,7 @@ export class DesktopRoomAdd {
   async add(roomId: string, sync: DesktopSync, now = Date.now()): Promise<DesktopAddOutcome | undefined> {
     if (this._adding()) return undefined;
     // The app asked already and waits for the host: a new link would make a new request that only misses.
-    if (this.ledger.withHost(roomId)) return { kind: 'host' };
+    if (this.ledger.withHost(roomId)) return { kind: 'host', device: await deviceId(sync.app) };
     if (this.ledger.left(roomId) === 0) return { kind: 'rate-limited' };
     const key = decodeSecret(sync.key);
     if (!key) return undefined;
@@ -127,7 +136,8 @@ export class DesktopRoomAdd {
       const at = String(now);
       const origin = this.doc.location.origin;
       const href = await addLink({ origin, room: roomId, device: sync.device, at, key });
-      const secretBytes = await roomSecret(key, roomId, at);
+      // With the key the app's proof binds its key with (pairBindKey): stays on this device, never sent.
+      const [secretBytes, bindKey] = await Promise.all([roomSecret(key, roomId, at), pairBindKey(key, roomId)]);
       const secret = encodeSecret(secretBytes);
       secretBytes.fill(0);
       if (this.gone()) return undefined;
@@ -140,16 +150,23 @@ export class DesktopRoomAdd {
         if (this.gone()) return undefined;
         if (this.ledger.left(roomId) === 0) return { kind: 'rate-limited' };
         try {
-          const answer = await this.plane.command(roomId, 'link', { pairing: secret });
-          if (answer['admitted'] === false) {
+          // Only for the app's key this browser pinned when it paired (desktop-join.ts): someone else who holds the sync key
+          // links no key of their own here, whatever the room service links.
+          const answer = await this.plane.command(roomId, 'link', { pairing: secret, bindKey, expectKey: sync.app });
+          const linked = answer['linked'] as { id?: unknown } | undefined;
+          // Only an answer that says admitted, for the device whose proof was checked, is an add; anything else waits.
+          if (answer['admitted'] !== true || typeof linked?.id !== 'string') {
             this.ledger.leftToHost(roomId);
-            return { kind: 'host' };
+            // The pinned key's device: the only one the engine takes for this link (any other is refused), so the device
+            // it checked when it names one, and the one the app asks as when it does not.
+            return { kind: 'host', device: await deviceId(sync.app) };
           }
-          return { kind: 'added' };
+          return { kind: 'added', device: linked.id };
         } catch (err) {
-          const code = this.errorCode(err);
-          if (code === 'rate_limited') return { kind: 'rate-limited' };
-          if (code !== 'not_found' && code !== 'unknown') return { kind: 'failed', message: this.errorCopy.messageFor(err) };
+          // The app has not asked yet: a miss against the room's budget, and the next try; limited: back off.
+          const miss = desktopLinkMiss(err);
+          if (miss === 'limited') return { kind: 'rate-limited' };
+          if (miss !== 'not-asked') return { kind: 'failed', message: this.errorCopy.messageFor(err) };
           this.ledger.missed(roomId);
         }
       }
@@ -185,9 +202,5 @@ export class DesktopRoomAdd {
         },
       });
     });
-  }
-
-  private errorCode(err: unknown): string {
-    return err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? err.code : '';
   }
 }

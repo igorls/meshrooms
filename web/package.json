@@ -14,6 +14,7 @@
     "check": "bun tools/check-node.ts && bun tools/lint-features.ts && ng build --configuration production && tsc -p tsconfig.worker.json --noEmit && bunx eslint . && bunx stylelint \"src/**/*.css\" && bun test ./tools/breakpoint-check.test.ts ./tools/file-pairs.test.ts ./tools/copy-ledger.test.ts ./tools/canvas-palette.test.ts ./tools/eslint-rules/no-copy-literal.test.ts && bun run i18n:check",
     "test": "ng test --watch=false",
     "test:browser": "ng run web:test-browser",
+    "perf": "bun tools/perf-bench.ts",
     "test:browser:canvas-cross": "ng run web:test-browser --watch=false --browsers=firefoxHeadless --browsers=webkitHeadless --include=src/app/features/room/canvas/canvas-panel.browser.spec.ts",
     "i18n:check": "bun tools/i18n-check.ts",
     "e2e": "playwright test",

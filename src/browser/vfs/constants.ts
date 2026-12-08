@@ -193,6 +193,8 @@ export type VfsErrorCode =
   | 'VFS_KEY_COMMIT_MISMATCH'
   | 'VFS_EPOCH_UNINITIALIZED'
   | 'VFS_EPOCH_UNAUTHORIZED'
+  /** Round 10: a removed device's record waits for the cutoff of its removal; not stored, offered again by sync. */
+  | 'VFS_CUTOFF_PENDING'
   | 'VFS_EPOCH_ROLLBACK'
   | 'VFS_EPOCH_UNKNOWN'
   | 'VFS_NOT_FOUND'

@@ -1,0 +1,71 @@
+@let h = text().header;
+
+<div class="mr-room-title__name">
+  @if (editing()) {
+    <form class="mr-room-title__form" (submit)="save($event)">
+      <label class="mr-room-title__label" for="mr-room-title-input">{{ h.roomName }}</label>
+      <input
+        #nameInput
+        id="mr-room-title-input"
+        class="mr-input mr-room-title__input"
+        type="text"
+        dir="auto"
+        [value]="draft()"
+        [maxLength]="maxLen + 8"
+        [disabled]="saving()"
+        [attr.aria-invalid]="error() ? 'true' : null"
+        [attr.aria-describedby]="error() ? 'mr-room-title-error mr-room-title-hint' : 'mr-room-title-hint'"
+        autocomplete="off"
+        (input)="onDraftInput($event)"
+        (keydown.escape)="onFieldEscape($event)"
+      />
+      <p id="mr-room-title-hint" class="mr-room-title__hint">{{ hint() }}</p>
+      @if (error(); as err) {
+        <p id="mr-room-title-error" class="mr-room-title__error" role="alert">{{ err }}</p>
+      }
+      <div class="mr-room-title__actions">
+        <button mrButton variant="text" size="compact" type="button" [disabled]="saving()" (click)="cancelEditing()">
+          {{ common().actions.cancel }}
+        </button>
+        <button mrButton variant="primary" size="compact" type="submit" [busy]="saving()" [disabled]="saving()">
+          {{ saving() ? h.renameRoomSaving : h.renameRoomSave }}
+        </button>
+      </div>
+    </form>
+  } @else {
+    <p class="mr-room-title__label">{{ h.roomName }}</p>
+    <div class="mr-room-title__current">
+      <strong class="mr-room-title__current-name" dir="auto">{{ title() }}</strong>
+      @if (canRename()) {
+        <button
+          #renameBtn
+          mrButton
+          variant="secondary"
+          size="compact"
+          type="button"
+          class="mr-room-title__rename"
+          [attr.aria-label]="renameAria()"
+          (click)="startEditing()"
+        >
+          <svg mrIcon name="edit" [size]="14"></svg>
+          <span>{{ h.renameRoom }}</span>
+        </button>
+      }
+    </div>
+    @if (!canRename()) {
+      <p class="mr-room-title__hint">{{ h.renameRoomHostOnly }}</p>
+    }
+  }
+</div>
+
+<ul class="mr-room-title__links" role="list">
+  @for (link of links(); track link.tab) {
+    <li>
+      <button type="button" class="mr-room-title__link mr-focus-ring" (click)="openDetails(link.tab)">
+        <svg mrIcon [name]="link.icon" [size]="16"></svg>
+        <span>{{ link.label }}</span>
+        <svg mrIcon name="chevron-right" [size]="16" class="mr-room-title__link-go"></svg>
+      </button>
+    </li>
+  }
+</ul>

@@ -14,17 +14,22 @@ import type { TaskEvent } from './board';
 import type { Decision } from './decisions';
 import { shownText, type AttachmentRef } from './files';
 import type { SavedMessage } from './peers';
-import type { BrowserMember, RenameNotice, RoomRenameNotice } from './protocol';
+import type { AgentHandoff, BrowserMember, RenameNotice, RoomRenameNotice } from './protocol';
 import { isRetracted } from './retractions';
 
 export type TimelineZoom = 'focused' | 'full';
 export type DetailsTab = 'members' | 'shared' | 'rules' | 'you';
 
+/** The room service's notices the conversation shows where they happened: renames, and agents replaced. */
+export type RoomNotice = RenameNotice | RoomRenameNotice | AgentHandoff;
+/** Whether a room notice is an agent handed to another agent app (its `from` lists devices, a rename's is a name). */
+export const isHandoff = (notice: RoomNotice): notice is AgentHandoff => Array.isArray(notice.from);
+
 export type TranscriptItem =
   | { message: SavedMessage; event?: undefined; decision?: undefined; rename?: undefined }
   | { event: TaskEvent; message?: undefined; decision?: undefined; rename?: undefined }
   | { decision: Decision; message?: undefined; event?: undefined; rename?: undefined }
-  | { rename: RenameNotice | RoomRenameNotice; message?: undefined; event?: undefined; decision?: undefined };
+  | { rename: RoomNotice; message?: undefined; event?: undefined; decision?: undefined };
 
 export type PinnedActionKind = 'mention-you' | 'question' | 'addressed' | 'blocker' | 'approval' | 'review-ready';
 

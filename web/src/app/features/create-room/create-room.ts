@@ -15,10 +15,11 @@ import {
 import { FormField, form, validate } from '@angular/forms/signals';
 import { Router } from '@angular/router';
 import { deviceLabel } from '@domain/browser/phone-pairing';
-import { INVITE_ERRORS, PUBLIC_ROOM_SERVICES } from '@domain/browser/protocol';
+import { PUBLIC_ROOM_SERVICES } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
+import { mediaMatches } from '../../platform/media-query';
 import { AccountSignInStore } from '../../state/prefs/account-sign-in-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomCommands } from '../../state/rooms/room-commands';
@@ -29,24 +30,7 @@ import { Icon } from '../../ui/icon/icon';
 import { IdFactory } from '../../ui/id-factory';
 import { RichSlot } from '../../ui/rich-text/rich-slot';
 import { RichText } from '../../ui/rich-text/rich-text';
-
-interface PendingCreate {
-  readonly id: string;
-  readonly name: string;
-  readonly title: string;
-}
-
-function isPendingCreate(value: unknown): value is PendingCreate {
-  if (!value || typeof value !== 'object') return false;
-  return (
-    'id' in value &&
-    'name' in value &&
-    'title' in value &&
-    typeof value.id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.title === 'string'
-  );
-}
+import { createRoom, isInviteError, isPendingCreate, PENDING_CREATE_PREF, type PendingCreate } from './create-operation';
 
 /** One question of the first-run flow. */
 export type StepId = 'name' | 'title' | 'invite';
@@ -201,7 +185,7 @@ export class CreateRoom {
       this.titleDraft.emit(this.model().title);
     });
 
-    const pending = this.prefs.readLocalPref('pending-create');
+    const pending = this.prefs.readLocalPref(PENDING_CREATE_PREF);
     if (isPendingCreate(pending)) {
       this.seededPending = true;
       this.draftId.set(pending.id);
@@ -224,7 +208,7 @@ export class CreateRoom {
 
     // On a computer the caret waits in the question's field. A phone would raise its keyboard over the page.
     afterNextRender(() => {
-      if (this.stepped() && this.doc.defaultView?.matchMedia('(pointer: fine)').matches) this.focusStep();
+      if (this.stepped() && mediaMatches(this.doc.defaultView, '(pointer: fine)')) this.focusStep();
     });
   }
 
@@ -323,7 +307,7 @@ export class CreateRoom {
     // The first room is a room of one: once inside, the way to bring someone in opens by itself, this once.
     const first = this.rooms.recent().length === 0;
 
-    const previous = this.prefs.readLocalPref('pending-create');
+    const previous = this.prefs.readLocalPref(PENDING_CREATE_PREF);
     const operation: PendingCreate =
       isPendingCreate(previous) && previous.name === name && previous.title === title
         ? previous
@@ -335,7 +319,7 @@ export class CreateRoom {
           };
     this.draftId.set(operation.id);
 
-    this.prefs.writeLocalPref('pending-create', operation);
+    this.prefs.writeLocalPref(PENDING_CREATE_PREF, operation);
     this.prefs.writeLocalPref('display-name', name);
 
     const label = deviceLabel(
@@ -345,32 +329,17 @@ export class CreateRoom {
 
     try {
       try {
-        await this.commands.run(operation.id, 'create', {
-          name,
-          title,
-          label,
-          ...(invite ? { invite } : {}),
-        });
+        await createRoom(this.plane, this.commands, operation, { label, invite });
       } catch (err) {
-        const recovered = await this.plane
-          .command(operation.id, 'status', { session: crypto.randomUUID() })
-          .catch(() => null);
-        if (!recovered?.memberId) {
-          const rawCode =
-            err && typeof err === 'object' && 'code' in err
-              ? (err as { code?: unknown }).code
-              : undefined;
-          const code = typeof rawCode === 'string' ? rawCode : '';
-          if ((INVITE_ERRORS as readonly string[]).includes(code)) {
-            this.inviteNeeded.emit();
-            this.inviteRefused.set(Boolean(invite));
-            if (this.stepped()) this.askInvite = true;
-          }
-          throw err;
+        if (isInviteError(err)) {
+          this.inviteNeeded.emit();
+          this.inviteRefused.set(Boolean(invite));
+          if (this.stepped()) this.askInvite = true;
         }
+        throw err;
       }
 
-      this.prefs.writeLocalPref('pending-create', null);
+      this.prefs.writeLocalPref(PENDING_CREATE_PREF, null);
       if (first) this.rooms.requestOpen({ roomId: operation.id, kind: 'invite' });
       this.created.emit(operation.id);
       await this.router.navigate(['/r', operation.id]);

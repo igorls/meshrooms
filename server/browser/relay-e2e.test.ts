@@ -11,23 +11,22 @@ import {
   decryptRelayEnvelope,
   encryptRelayEnvelope,
   hashRosterBody,
+  rosterHead,
   signRoster,
-  verifyRoster,
   type RelayEnvelope,
   type RosterBody,
   type SignedRoster,
 } from '../../src/browser/relay-crypto';
+import { signDeviceCapability, verifyRoster } from '../../src/browser/roster-crypto';
 import { RelayClient } from '../../src/browser/relay-client';
 import { RelayReplayGuard } from '../../src/browser/relay-replay';
-import type { RoomStatus } from '../../src/browser/protocol';
+import { PROTOCOL_HEADER, PROTOCOL_VERSION, type RoomStatus } from '../../src/browser/protocol';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
 import { RELAY_STATE_MAX_BODY_BYTES, RelayService, type RelaySocketData } from './relay';
 import { WakeConnector } from './wake-connector';
 import {
   BrowserAgent,
-  ROSTER_FRESHNESS_MS,
-  ROSTER_MAX_FUTURE_SKEW_MS,
   ROSTER_REFRESH_MS,
   buildNextHostRoster,
   computeRelayWakeMeta,
@@ -37,7 +36,17 @@ import {
   runBridge,
   CONNECTING_POLL_MS,
 } from '../browser-agent';
+import { ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS } from '../../src/browser/roster-trust';
+import { freshAdmissionTime, nextMemberJoins } from '../../src/browser/roster-stamp';
 import { agentCli } from '../agent-cli';
+
+/** This browser device's key binding for `roomId`, with its capability statement (src/browser/peers.ts signs one too). */
+async function browserEncBinding(roomId: string) {
+  const { identity, sign, signDeviceEncKey } = await import('../../src/browser/storage');
+  const binding = await signDeviceEncKey(roomId);
+  const cap = await signDeviceCapability(sign, { room: roomId, deviceId: (await identity()).id, enc: binding.enc, encVersion: binding.encVersion, at: 1 });
+  return { ...binding, cap };
+}
 
 const tempDirs: string[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -178,12 +187,17 @@ async function setupRoomWithAgents(stack: TestStack, agentName = 'CloudBot') {
   writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({
     origin: stack.origin,
     roomId,
-    hostPin: hostId.id.slice(0, 16),
+    hostPin: hostId.id.slice(0, 32),
   }), { mode: 0o600 });
 
   const publishRoster = async (prev?: SignedRoster): Promise<SignedRoster> => {
     const status = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
-    const next = await buildNextHostRoster(status, hostId.id, prev ?? status.roster, v => host.sign(v));
+    // The test plays the host, who admitted every device it lists.
+    const base = prev ?? status.roster;
+    // A device's `wakeable` flag (the service's word alone) makes no roster: it rides on the host's next renewal, which
+    // the test brings forward when that flag is all that changed.
+    const wakeChanged = !!base && (status.devices ?? []).some(d => !!d.wakeable !== !!base.body.devices.find(e => e.id === d.id)?.wakeable && base.body.devices.some(e => e.id === d.id));
+    const next = await buildNextHostRoster(status, hostId.id, base, v => host.sign(v), undefined, wakeChanged ? 0 : undefined, () => true);
     if (!next) return status.roster!;
     await host.command('roster-publish', { roster: next });
     return next;
@@ -289,9 +303,11 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     const { host, hostId, roster } = await setupRoomWithAgents(stack, 'Quiet');
     const status = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
     // A former device from before the service kept `retiredAt`.
-    const legacy = { ...status, formerDevices: [{ id: 'ab'.repeat(32), memberId: crypto.randomUUID(), publicKey: 'legacy', revoked: false }] } as unknown as RoomStatus;
+    // (One the roster lists: a removal the service reports for a device the host never trusted changes nothing.)
+    const gone = roster.body.devices.find(d => d.id !== hostId.id)!;
+    const legacy = { ...status, devices: status.devices!.filter(d => d.id !== gone.id), formerDevices: [{ id: gone.id, memberId: gone.memberId, publicKey: gone.sign, revoked: false }] } as unknown as RoomStatus;
     const first = await buildNextHostRoster(legacy, hostId.id, roster, v => host.sign(v), roster.body.at + 1_000);
-    expect(first!.body.removed).toEqual([{ id: 'ab'.repeat(32), at: roster.body.at + 1_000, revoked: false }]);
+    expect(first!.body.removed).toEqual([{ id: gone.id, at: roster.body.at + 1_000, revoked: false, cut: true, memberId: gone.memberId, person: gone.role === 'human' }]);
     // Later builds find nothing changed: the removal keeps the time the last roster gave it.
     expect(await buildNextHostRoster(legacy, hostId.id, first, v => host.sign(v), first!.body.at + 5_000)).toBeUndefined();
     expect(await buildNextHostRoster(legacy, hostId.id, first, v => host.sign(v), first!.body.at + 60_000)).toBeUndefined();
@@ -417,8 +433,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
 
     // Build a verified roster containing host, agent, and this local browser device.
     const browserEncSig = await (async () => {
-      const { signDeviceEncKey } = await import('../../src/browser/storage');
-      return signDeviceEncKey(roomId);
+      return browserEncBinding(roomId);
     })();
     const browserMemberId = crypto.randomUUID();
     const dedupRosterBody: RosterBody = {
@@ -436,6 +451,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
           enc: browserEncSig.enc,
           encVersion: browserEncSig.encVersion,
           encSig: browserEncSig.encSig,
+          cap: browserEncSig.cap,
           memberId: browserMemberId,
           role: 'human',
         },
@@ -474,7 +490,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     };
     const peer = { pc: { close() {} }, session: 's', started: Date.now(), sent: new Map(), resync: new Resync() };
     browserEngine.peers.set(hostId.id, peer);
-    browserEngine.connectChannel(peer, hostId.id, fakeChan);
+    browserEngine.channelVerified(peer, hostId.id, fakeChan);
 
     // Deliver the SAME signed message via WebRTC AND via encrypted WSS RelayEnvelope -> stored ONCE!
     const dupBody = { kind: 'message', roomId, id: crypto.randomUUID(), deviceId: hostId.id, memberId: hostMemberId, text: secretText, at: Date.now() };
@@ -732,7 +748,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     expect(webhooks[0].raw).not.toContain('confidential-payload');
 
     // Woken ephemeral cloud agent runs `relayListenOnce` using persistent MESHROOMS_AGENT_KEY (stateless).
-    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const statelessAgent = BrowserAgent.fromEnvSecret(secretB64, roomId);
     const listened = await relayListenOnce(statelessAgent) as unknown as {
       state: string;
@@ -898,7 +914,6 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     installFakeIndexedDB();
     fakeStorage.records.clear();
     const localBrowser = await browserIdentity();
-    const { signDeviceEncKey } = await import('../../src/browser/storage');
     const roomId = crypto.randomUUID();
     const meMember = crypto.randomUUID(), webrtcMember = crypto.randomUUID(), relayMember = crypto.randomUUID();
 
@@ -908,7 +923,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     const relayPeerAgent = new BrowserAgent(join(tmpDir, 'r'), 'http://127.0.0.1:1', roomId);
     const webrtcId = await webrtcPeerAgent.ensureIdentity();
     const relayId = await relayPeerAgent.ensureIdentity();
-    const browserEnc = await signDeviceEncKey(roomId);
+    const browserEnc = await browserEncBinding(roomId);
     const webrtcEnc = await webrtcPeerAgent.encBinding(roomId);
     const relayEnc = await relayPeerAgent.encBinding(roomId);
 
@@ -920,14 +935,14 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
       at: Date.now(),
       host: webrtcId.id,
       devices: [
-        { id: localBrowser.id, sign: localBrowser.publicKey, enc: browserEnc.enc, encVersion: browserEnc.encVersion, encSig: browserEnc.encSig, memberId: meMember, role: 'human' },
-        { id: webrtcId.id, sign: webrtcId.publicKey, enc: webrtcEnc.enc, encVersion: webrtcEnc.encVersion, encSig: webrtcEnc.encSig, memberId: webrtcMember, role: 'human' },
-        { id: relayId.id, sign: relayId.publicKey, enc: relayEnc.enc, encVersion: relayEnc.encVersion, encSig: relayEnc.encSig, memberId: relayMember, role: 'agent', operatorId: meMember },
+        { id: localBrowser.id, sign: localBrowser.publicKey, enc: browserEnc.enc, encVersion: browserEnc.encVersion, encSig: browserEnc.encSig, cap: browserEnc.cap, memberId: meMember, role: 'human' },
+        { id: webrtcId.id, sign: webrtcId.publicKey, enc: webrtcEnc.enc, encVersion: webrtcEnc.encVersion, encSig: webrtcEnc.encSig, cap: webrtcEnc.cap, memberId: webrtcMember, role: 'human' },
+        { id: relayId.id, sign: relayId.publicKey, enc: relayEnc.enc, encVersion: relayEnc.encVersion, encSig: relayEnc.encSig, cap: relayEnc.cap, memberId: relayMember, role: 'agent', operatorId: meMember },
       ],
       removed: [],
     };
     const rosterV1 = await signRoster(rosterV1Body, v => webrtcPeerAgent.sign(v));
-    const rosterV2Body: RosterBody = { ...rosterV1Body, version: 2, prev: await hashRosterBody(rosterV1Body), at: Date.now() + 100 };
+    const rosterV2Body: RosterBody = { ...rosterV1Body, version: 2, prev: await hashRosterBody(rosterV1.body), at: Date.now() + 100 };
     const rosterV2 = await signRoster(rosterV2Body, v => webrtcPeerAgent.sign(v));
 
     const relayEnqueued: { lane: string; recipients: string[] }[] = [];
@@ -956,7 +971,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
       () => {},
       () => {},
       () => Date.now(),
-      { hostPin: webrtcId.id.slice(0, 16), createRelayClient: () => fakeRelay },
+      { hostPin: webrtcId.id.slice(0, 32), createRelayClient: () => fakeRelay },
     ) as any;
     engine.fenced(await claimFence(`owner:${localBrowser.id}:${roomId}`));
     await engine.load();
@@ -998,7 +1013,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     };
     const peer = { pc: { connectionState: 'connected', iceConnectionState: 'connected', close() {} }, session: 's', started: Date.now(), sent: new Map(), resync: new Resync() };
     engine.peers.set(webrtcId.id, peer);
-    engine.connectChannel(peer, webrtcId.id, webrtcChannel);
+    engine.channelVerified(peer, webrtcId.id, webrtcChannel);
     webrtcSent.length = 0;
 
     // Send a message: webrtcId gets it ONLY over WebRTC; relayId gets it ONLY over Relay!
@@ -1009,11 +1024,21 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     expect(relayEnqueued[0].recipients).toEqual([relayId.id]);
     expect(relayEnqueued[0].recipients).not.toContain(webrtcId.id);
 
-    // Skipped roster version (v1 -> v3) succeeds under pinned host; rollback (v3 -> v2) is still refused!
-    const rosterV3Body: RosterBody = { ...rosterV2Body, version: 3, prev: await hashRosterBody(rosterV2Body), at: Date.now() + 200 };
+    // A skipped roster version (v2 -> v4) is taken only through v3, verified in order from v2 (roster-chain); a rollback
+    // (v4 -> v3) is still refused.
+    const rosterV3Body: RosterBody = { ...rosterV2Body, version: 3, prev: await hashRosterBody(rosterV2.body), at: Date.now() + 200 };
     const rosterV3 = await signRoster(rosterV3Body, v => webrtcPeerAgent.sign(v));
+    const rosterV4Body: RosterBody = { ...rosterV3Body, version: 4, prev: await hashRosterBody(rosterV3.body), at: Date.now() + 300 };
+    const rosterV4 = await signRoster(rosterV4Body, v => webrtcPeerAgent.sign(v));
+    let chain: unknown[] = [];
+    const chainAsks: number[] = [];
+    const skipApi = { command: async (action: string, _room: string, payload: { since: number }) => {
+      if (action !== 'roster-chain') throw new Error(`unexpected ${action}`);
+      chainAsks.push(payload.since);
+      return { roomId, since: payload.since, current: 4, steps: chain, complete: true };
+    } };
     const engineSkip = new BrowserPeers(
-      {} as never,
+      skipApi as never,
       roomId,
       localBrowser.id,
       's2',
@@ -1025,18 +1050,26 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
       () => {},
       () => {},
       () => Date.now(),
-      { hostPin: webrtcId.id.slice(0, 16) },
+      { hostPin: webrtcId.id.slice(0, 32) },
     ) as any;
     engineSkip.fenced(await claimFence(`owner:${localBrowser.id}:${roomId}`));
     await engineSkip.load();
+    // The same device's storage holds v2, verified by the first engine: a reload resumes there, so v1 is refused.
+    expect(engineSkip.roster()?.body.version).toBe(2);
     await engineSkip.verifyIncomingRoster({ ...baseStatus, roster: rosterV1 });
-    expect(engineSkip.roster()?.body.version).toBe(1);
-    // Jump directly from v1 to v3 without having seen v2:
+    expect(engineSkip.roster()?.body.version).toBe(2);
+    // v4 without v3 on signatures alone: refused while the service does not send v3.
+    await engineSkip.verifyIncomingRoster({ ...baseStatus, roster: rosterV4 });
+    expect(engineSkip.roster()?.body.version).toBe(2);
+    expect(chainAsks).toEqual([2]);
+    // With v3 sent, the chain verifies and v4 is taken.
+    chain = [{ roster: rosterV3 }, { roster: rosterV4 }];
+    engineSkip.rosterCatchUp = undefined;
+    await engineSkip.verifyIncomingRoster({ ...baseStatus, roster: rosterV4 });
+    expect(engineSkip.roster()?.body.version).toBe(4);
+    // Rollback from v4 to v3 is refused:
     await engineSkip.verifyIncomingRoster({ ...baseStatus, roster: rosterV3 });
-    expect(engineSkip.roster()?.body.version).toBe(3);
-    // Rollback from v3 to v2 is refused:
-    await engineSkip.verifyIncomingRoster({ ...baseStatus, roster: rosterV2 });
-    expect(engineSkip.roster()?.body.version).toBe(3);
+    expect(engineSkip.roster()?.body.version).toBe(4);
 
     await engineSkip.close();
     await engine.close();
@@ -1137,7 +1170,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
       },
     );
     await hostRelay.sendOnce([env2]);
-    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const statelessAgent = BrowserAgent.fromEnvSecret(secretB64, roomId);
     const listened = await relayListenOnce(statelessAgent, { preferHttps: true }) as unknown as { messages: { text: string }[]; rosterVersion: number };
     expect(listened.rosterVersion).toBe(3);
@@ -1211,7 +1244,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     };
     await waitFor(() => countInbox() === 1, 4_000);
 
-    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const failingAgent = BrowserAgent.fromEnvSecret(secretB64, roomId);
 
     // Inject a 500 failure strictly on `relay-state-put`.
@@ -1362,9 +1395,9 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     // Make room open-floor so agent can send freely without a prior mention.
     await host.command('settings', { floor: 'open' });
 
-    // Publish a v2 roster whose host-signed `at` is older than ROSTER_FRESHNESS_MS (16 minutes stale).
+    // Publish a v2 roster whose host-signed `at` is older than the staleness window (roster-trust.ts ROSTER_STALE_MS).
     const nowMs = Date.now();
-    const staleAt = nowMs - ROSTER_FRESHNESS_MS - 60_000;
+    const staleAt = nowMs - ROSTER_STALE_MS - 60_000;
     const staleV2Body: RosterBody = {
       ...rosterV1.body,
       version: 2,
@@ -1374,7 +1407,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     const staleV2 = await signRoster(staleV2Body, v => host.sign(v));
     await host.command('roster-publish', { roster: staleV2 });
 
-    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secretB64 = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const statelessAgent = BrowserAgent.fromEnvSecret(secretB64, roomId);
 
     // 1. Cold send MUST fail closed on stale roster (`STALE_ROSTER`)!
@@ -1392,12 +1425,12 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     expect(staleErr).toBeDefined();
     expect(staleErr?.code).toBe('STALE_ROSTER');
 
-    // 2. Cold send also rejects far-future host timestamp skew (`at > now + 60s`).
+    // 2. Cold send also rejects a roster dated more than ten minutes ahead (`at > now + ROSTER_MAX_AHEAD_MS`).
     const futureV3Body: RosterBody = {
       ...staleV2Body,
       version: 3,
       prev: await hashRosterBody(staleV2Body),
-      at: nowMs + ROSTER_MAX_FUTURE_SKEW_MS + 60_000,
+      at: nowMs + ROSTER_MAX_AHEAD_MS + 60_000,
     };
     const futureV3 = await signRoster(futureV3Body, v => host.sign(v));
     await host.command('roster-publish', { roster: futureV3 });
@@ -1420,7 +1453,7 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     const hostStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
     const refreshCheckEarly = await buildNextHostRoster(hostStatus, hostId.id, staleV2, v => host.sign(v), staleAt + ROSTER_REFRESH_MS - 1_000);
     expect(refreshCheckEarly).toBeUndefined();
-    const refreshedV4 = await buildNextHostRoster(hostStatus, hostId.id, futureV3, v => host.sign(v), nowMs + ROSTER_REFRESH_MS + 120_000);
+    const refreshedV4 = await buildNextHostRoster(hostStatus, hostId.id, futureV3, v => host.sign(v), futureV3Body.at + ROSTER_REFRESH_MS + 1_000);
     expect(refreshedV4).toBeDefined();
     // Publish a genuinely fresh v4 roster at `nowMs`.
     const freshV4Body: RosterBody = {
@@ -1517,7 +1550,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     await relayWakeRegister(agent, `http://127.0.0.1:${webhook.port}/hook`, 'victim-key');
     const roster = await publishRoster();
     const victimEntry = roster.body.devices.find(d => d.id === agentId.id)!;
-    const secret = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const listen = () => relayListenOnce(BrowserAgent.fromEnvSecret(secret, roomId), { preferHttps: true });
 
     expect((await listen()).rosterVersion).toBe(roster.body.version);
@@ -1554,7 +1587,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     const stack = startTestStack();
     const { roomId, host, agent, hostId, publishRoster } = await setupRoomWithAgents(stack, 'RecoverBot');
     const roster = await publishRoster();
-    const secret = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const putState = async (state: Record<string, unknown>) => {
       const owner = BrowserAgent.fromEnvSecret(secret, roomId);
       const client = await owner.createRelayClient({ relayUrl: stack.relayUrl });
@@ -1615,7 +1648,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     const stored = db.query('SELECT room_id, recipient_id, sender_id, frame_id, envelope_json, bytes, created_at, expires_at FROM relay_inbox WHERE room_id = ? AND recipient_id = ?').all(roomId, agentId.id) as Record<string, unknown>[];
     expect(stored).toHaveLength(1);
 
-    const secret = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
     const first = await relayListenOnce(BrowserAgent.fromEnvSecret(secret, roomId), { preferHttps: true }) as unknown as { messages: { id: string }[] };
     expect(first.messages.map(m => m.id)).toContain(msgId);
     await waitFor(() => hostReceipts.length === 1, 4_000);
@@ -1642,6 +1675,149 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     } finally { client.stop(); }
   });
 
+  test('one-shot gossip: an informed device\'s envelope names a roster the service withholds from status; listen catches up through the chain, and a claim the service cannot serve refuses listen and send', async () => {
+    const stack = startTestStack();
+    const { roomId, host, agent, hostId, agentId, publishRoster } = await setupRoomWithAgents(stack, 'GossipBot');
+    const webhook = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });
+    cleanups.push(() => webhook.stop(true));
+    await relayWakeRegister(agent, `http://127.0.0.1:${webhook.port}/hook`, 'gossip-key');
+    await host.command('settings', { floor: 'open' });
+    const gone = await addAgent(stack, host, roomId, 'GoneBot');
+    const v2 = await publishRoster();
+    expect(v2.body.devices.some(d => d.id === gone.id.id)).toBe(true);
+    // The host removes `gone`: v3. The room service keeps serving v2 in this agent's status (it withholds v3), but its chain has v3.
+    // Its member is left with no device, so v3 records the departure, as a host does (roster-stamp.ts nextMemberJoins).
+    const hostMember = v2.body.devices.find(d => d.id === hostId.id)!.memberId;
+    const left = nextMemberJoins(v2, v2.body.devices.filter(d => d.id !== gone.id.id), hostMember, { at: freshAdmissionTime(v2, Date.now()) });
+    const v3Body: RosterBody = {
+      ...v2.body, version: v2.body.version + 1, prev: await hashRosterBody(v2.body), at: Date.now(),
+      devices: left.entries, memberJoins: left.memberJoins,
+      removed: [...(v2.body.removed ?? []), { id: gone.id.id, at: Date.now(), revoked: true }],
+    };
+    const v3 = await signRoster(v3Body, v => host.sign(v));
+    await host.command('roster-publish', { roster: v3 });
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
+    const withheld = () => {
+      const a = BrowserAgent.fromEnvSecret(secret, roomId);
+      const command = a.command.bind(a);
+      (a as unknown as { command: typeof command }).command = async (action, payload) => {
+        const answer = await command(action, payload);
+        return action === 'status' ? { ...(answer as RoomStatus), roster: v2 } : answer;
+      };
+      return a;
+    };
+    const agentEntry = v3.body.devices.find(d => d.id === agentId.id)!;
+    const hostStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+    const hostRelay = await host.createRelayClient({ relayUrl: stack.relayUrl, rosterVersion: () => v3.body.version });
+    cleanups.push(() => hostRelay.stop());
+    hostRelay.start();
+    await waitFor(() => hostRelay.transportState === 'wss');
+    const say = async (text: string, claim: { v: number; h: string; s: string }) => {
+      const body = { kind: 'message', roomId, id: crypto.randomUUID(), deviceId: hostId.id, memberId: hostStatus.memberId!, text, at: Date.now() };
+      hostRelay.enqueuePacket({ body, signature: await host.sign(body) }, { rosterVersion: claim.v, rosterHash: claim.h, rosterHead: claim.s, lane: 'primary', recipients: [agentEntry], wake: [agentId.id], hold: true });
+      return body.id;
+    };
+
+    // 1. The host's envelope says it holds v3: listen catches up from the service's chain before taking anything.
+    const informed = await say('@GossipBot under v3', { v: v3.body.version, h: await hashRosterBody(v3.body), s: v3.head! });
+    await waitFor(() => countInboxFor(stack.relayDbPath, roomId, agentId.id) === 1, 4_000);
+    const listened = await relayListenOnce(withheld(), { preferHttps: true }) as unknown as { messages: { id: string }[]; rosterVersion: number };
+    expect(listened.rosterVersion).toBe(v3.body.version);
+    expect(listened.messages.map(m => m.id)).toContain(informed);
+    const probe = BrowserAgent.fromEnvSecret(secret, roomId);
+    const client = await probe.createRelayClient({ relayUrl: stack.relayUrl });
+    try {
+      const sealed = await probe.unsealState<{ verifiedRosterVersion?: number }>((await client.getSealedState()).state!);
+      expect(sealed.verifiedRosterVersion).toBe(v3.body.version);
+    } finally { client.stop(); }
+
+    // 2. The host claims, under its own head, a version the service has no chain to (it withholds it): nothing is taken or
+    // sent, and the inbox stays.
+    await say('@GossipBot under a version the service withholds', { v: 99, h: 'c'.repeat(64), s: await host.sign(rosterHead(roomId, 99, 'c'.repeat(64))) });
+    await waitFor(() => countInboxFor(stack.relayDbPath, roomId, agentId.id) === 1, 4_000);
+    const listenErr = await relayListenOnce(BrowserAgent.fromEnvSecret(secret, roomId), { preferHttps: true }).catch(e => e as Error & { code?: string });
+    expect((listenErr as Error & { code?: string }).code).toBe('ROSTER_BEHIND');
+    expect(countInboxFor(stack.relayDbPath, roomId, agentId.id)).toBe(1);
+    const sendErr = await relaySendOnce(BrowserAgent.fromEnvSecret(secret, roomId), { text: 'held', requestId: crypto.randomUUID(), waitReceiptMs: 0 }).catch(e => e as Error & { code?: string });
+    expect((sendErr as Error & { code?: string }).code).toBe('ROSTER_BEHIND');
+    expect(countInboxFor(stack.relayDbPath, roomId, hostId.id)).toBe(0);
+    expect(countInboxFor(stack.relayDbPath, roomId, agentId.id)).toBe(1);
+  });
+
+  test('one-shot gossip: a claim the host did not sign (no head, a garbage head, an older head relabelled) neither refuses listen nor send', async () => {
+    const stack = startTestStack();
+    const { roomId, host, agent, hostId, agentId, publishRoster } = await setupRoomWithAgents(stack, 'ProofBot');
+    const webhook = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });
+    cleanups.push(() => webhook.stop(true));
+    await relayWakeRegister(agent, `http://127.0.0.1:${webhook.port}/hook`, 'proof-key');
+    await host.command('settings', { floor: 'open' });
+    const v = await publishRoster();
+    const agentEntry = v.body.devices.find(d => d.id === agentId.id)!;
+    const hostStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+    const hostRelay = await host.createRelayClient({ relayUrl: stack.relayUrl, rosterVersion: () => v.body.version });
+    cleanups.push(() => hostRelay.stop());
+    hostRelay.start();
+    await waitFor(() => hostRelay.transportState === 'wss');
+    const h = await hashRosterBody(v.body);
+    const ids: string[] = [];
+    // The sender is a listed device; what makes a claim count is the host's head, not who carries it.
+    for (const claim of [{ v: 99, h: 'c'.repeat(64) }, { v: 99, h: 'c'.repeat(64), rosterHead: 'A'.repeat(88) }, { v: 99, h, rosterHead: v.head }, { v: v.body.version, h: 'd'.repeat(64) }]) {
+      const body = { kind: 'message', roomId, id: crypto.randomUUID(), deviceId: hostId.id, memberId: hostStatus.memberId!, text: `@ProofBot claim ${ids.length}`, at: Date.now() };
+      ids.push(body.id);
+      hostRelay.enqueuePacket({ body, signature: await host.sign(body) }, {
+        rosterVersion: claim.v, rosterHash: claim.h, ...(claim.rosterHead ? { rosterHead: claim.rosterHead } : {}), lane: 'primary', recipients: [agentEntry], wake: [agentId.id], hold: true,
+      });
+    }
+    await waitFor(() => countInboxFor(stack.relayDbPath, roomId, agentId.id) === ids.length, 4_000);
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
+    expect(await relaySendOnce(BrowserAgent.fromEnvSecret(secret, roomId), { text: 'not held', requestId: crypto.randomUUID(), waitReceiptMs: 0 }))
+      .toMatchObject({ status: 'queued-for-peers', accepted: true });
+    const listened = await relayListenOnce(BrowserAgent.fromEnvSecret(secret, roomId), { preferHttps: true }) as unknown as { messages: { id: string }[]; rosterVersion: number };
+    expect(listened.rosterVersion).toBe(v.body.version);
+    for (const id of ids) expect(listened.messages.map(m => m.id)).toContain(id);
+  });
+
+  test('one-shot send fails closed when the relay inbox cannot be read: nothing is sent; an empty inbox sends', async () => {
+    const stack = startTestStack();
+    const { roomId, host, agent, hostId, publishRoster } = await setupRoomWithAgents(stack, 'PeekBot');
+    await host.command('settings', { floor: 'open' });
+    await publishRoster();
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
+    let queued = 0;
+    const unreadable = () => {
+      const a = BrowserAgent.fromEnvSecret(secret, roomId);
+      const create = a.createRelayClient.bind(a);
+      (a as unknown as { createRelayClient: typeof create }).createRelayClient = async options => {
+        const client = await create(options);
+        (client as unknown as { drainOnce: () => Promise<never> }).drainOnce = async () => { throw new Error('relay unavailable'); };
+        const enqueue = client.enqueuePacket.bind(client);
+        client.enqueuePacket = (packet, opts) => { queued++; return enqueue(packet, opts); };
+        return client;
+      };
+      return a;
+    };
+    const err = await relaySendOnce(unreadable(), { text: 'refused', requestId: crypto.randomUUID(), waitReceiptMs: 0 }).catch(e => e as Error & { code?: string });
+    expect((err as Error & { code?: string }).code).toBe('INBOX_UNREADABLE');
+    expect((err as Error).message).toContain('could not be read');
+    expect(queued).toBe(0);
+    // The inbox is empty and readable: the send goes out.
+    expect(await relaySendOnce(BrowserAgent.fromEnvSecret(secret, roomId), { text: 'sent', requestId: crypto.randomUUID(), waitReceiptMs: 0 }))
+      .toMatchObject({ status: 'queued-for-peers', accepted: true });
+  });
+
+  test('one-shot N2: an agent holding no roster for the room does not take a first roster that leaves it out', async () => {
+    const stack = startTestStack();
+    const { roomId, host, hostId } = await setupRoomWithAgents(stack, 'ListedBot');
+    // Admitted after the host's last roster: the service lists it, the roster it serves does not.
+    const late = await addAgent(stack, host, roomId, 'LateBot');
+    const secret = await late.agent.exportKeySecret(hostId.id.slice(0, 32));
+    const err = await relayListenOnce(BrowserAgent.fromEnvSecret(secret, roomId), { preferHttps: true }).catch(e => e as Error & { code?: string });
+    expect((err as Error & { code?: string }).code).toBe('INVALID_ROSTER');
+    expect((err as Error).message).toMatch(/does not list this agent/);
+    const sendErr = await relaySendOnce(BrowserAgent.fromEnvSecret(secret, roomId), { text: 'x', requestId: crypto.randomUUID(), waitReceiptMs: 0 }).catch(e => e as Error & { code?: string });
+    expect((sendErr as Error & { code?: string }).code).toBe('INVALID_ROSTER');
+  });
+
   test('N1: relay-once send with --wait-seconds 0 still delivers to the relay and says so (it used to drop the frame while reporting it queued)', async () => {
     const stack = startTestStack();
     const { roomId, host, agent, hostId, agentId, publishRoster } = await setupRoomWithAgents(stack, 'NoWaitBot');
@@ -1650,7 +1826,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     cleanups.push(() => webhook.stop(true));
     await relayWakeRegister(agent, `http://127.0.0.1:${webhook.port}/hook`, 'nowait-key'); // wakeable sender: held frames are stored for an offline host
     await publishRoster();
-    const secret = await agent.exportKeySecret(hostId.id.slice(0, 16));
+    const secret = await agent.exportKeySecret(hostId.id.slice(0, 32));
 
     const result = await relaySendOnce(BrowserAgent.fromEnvSecret(secret, roomId), { text: 'sent without waiting for receipts', requestId: crypto.randomUUID(), waitReceiptMs: 0 });
     expect(result).toMatchObject({ status: 'queued-for-peers', accepted: true, held: true });
@@ -1682,7 +1858,6 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     installFakeIndexedDB();
     fakeStorage.records.clear();
     const local = await browserIdentity();
-    const { signDeviceEncKey } = await import('../../src/browser/storage');
     const roomId = crypto.randomUUID();
     const meMember = crypto.randomUUID(), hostMember = crypto.randomUUID(), peerMember = crypto.randomUUID(), badMember = crypto.randomUUID();
     const tmp = makeTempDir('mr-engine-');
@@ -1690,12 +1865,12 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     const peerAgent = new BrowserAgent(join(tmp, 'p'), 'http://127.0.0.1:1', roomId);
     const badAgent = new BrowserAgent(join(tmp, 'b'), 'http://127.0.0.1:1', roomId);
     const hostId = await hostAgent.ensureIdentity(), peerId = await peerAgent.ensureIdentity(), badId = await badAgent.ensureIdentity();
-    const browserEnc = await signDeviceEncKey(roomId);
+    const browserEnc = await browserEncBinding(roomId);
     const entry = async (agent: BrowserAgent, id: { id: string; publicKey: string }, memberId: string, role: 'human' | 'agent') => {
       const enc = await agent.encBinding(roomId);
-      return { id: id.id, sign: id.publicKey, enc: enc.enc, encVersion: enc.encVersion, encSig: enc.encSig, memberId, role, ...(role === 'agent' ? { operatorId: meMember } : {}) } as RosterBody['devices'][number];
+      return { id: id.id, sign: id.publicKey, enc: enc.enc, encVersion: enc.encVersion, encSig: enc.encSig, cap: enc.cap, memberId, role, ...(role === 'agent' ? { operatorId: meMember } : {}) } as RosterBody['devices'][number];
     };
-    const browserEntry = { id: local.id, sign: local.publicKey, enc: browserEnc.enc, encVersion: browserEnc.encVersion, encSig: browserEnc.encSig, memberId: meMember, role: 'human' } as RosterBody['devices'][number];
+    const browserEntry = { id: local.id, sign: local.publicKey, enc: browserEnc.enc, encVersion: browserEnc.encVersion, encSig: browserEnc.encSig, cap: browserEnc.cap, memberId: meMember, role: 'human' } as RosterBody['devices'][number];
     const devices = [browserEntry, await entry(hostAgent, hostId, hostMember, 'human'), await entry(peerAgent, peerId, peerMember, 'agent'), await entry(badAgent, badId, badMember, 'agent')];
     const rosterV1 = await signRoster({ v: 1, room: roomId, version: 1, prev: '', at: Date.now(), host: hostId.id, devices, removed: [] }, v => hostAgent.sign(v));
     const rosterV2 = await signRoster({ ...rosterV1.body, version: 2, prev: await hashRosterBody(rosterV1.body), at: Date.now() + 10 }, v => hostAgent.sign(v));
@@ -1711,7 +1886,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     };
     const newEngine = async (session: string) => {
       const engine = new BrowserPeers({} as never, roomId, local.id, session, () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, () => Date.now(),
-        { hostPin: hostId.id.slice(0, 16), createRelayClient: () => fakeRelay }) as any;
+        { hostPin: hostId.id.slice(0, 32), createRelayClient: () => fakeRelay }) as any;
       engine.fenced(await claimFence(`owner:${local.id}:${roomId}`));
       await engine.load();
       engine.status = status;
@@ -1776,8 +1951,8 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     fakeStorage.records.clear();
     let clock = Date.now();
     const hostBrowser = await browserIdentity();
-    const { sign, signDeviceEncKey } = await import('../../src/browser/storage');
-    const hostEncSig = await signDeviceEncKey(roomId);
+    const { sign } = await import('../../src/browser/storage');
+    const hostEncSig = await browserEncBinding(roomId);
     const invite = await host.command('agent-invite', { name: 'HostBrowser' }) as { token: string };
     const redeemCmd = {
       protocol: 'meshrooms-browser-v1', origin: stack.origin, id: crypto.randomUUID(), at: Date.now(),
@@ -1786,7 +1961,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     };
     const redeemRes = await fetch(`${stack.origin}/api/lobby`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: stack.origin, 'X-Meshrooms-Protocol': '1' },
+      headers: { 'Content-Type': 'application/json', Origin: stack.origin, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) },
       body: JSON.stringify({ command: redeemCmd, publicKey: hostBrowser.publicKey, signature: await sign(redeemCmd) }),
     });
     expect(redeemRes.ok).toBe(true);
@@ -1818,7 +1993,7 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
       () => {},
       () => {},
       () => clock,
-      { hostPin: hostId.id.slice(0, 16), createRelayClient: () => hostRelay },
+      { hostPin: hostId.id.slice(0, 32), createRelayClient: () => hostRelay },
     ) as any;
     cleanups.push(() => engine.close());
     engine.fenced(await claimFence(`owner:${hostBrowser.id}:${roomId}`));
@@ -1877,4 +2052,22 @@ describe('PR #140 follow-up hardening (sender auth, roster floor, replay, relay-
     expect(engine.messages[0].receipts).toContain(agentId.id);
     expect(engine.relayTargetSent.has(`${msgId}:${agentId.id}`)).toBe(false);
   });
+});
+
+test('the room service takes a removal that names its member, keeps it as signed, and refuses one whose `person` names no member', async () => {
+  const stack = startTestStack();
+  const { host, agentId, roster, publishRoster } = await setupRoomWithAgents(stack, 'Leaver');
+  const agentMember = roster.body.devices.find(d => d.id === agentId.id)!.memberId;
+  await host.command('remove', { deviceId: agentId.id });
+  const next = await publishRoster(roster);
+  expect(next.body.removed).toEqual([expect.objectContaining({ id: agentId.id, memberId: agentMember, person: false })]);
+  // Served back exactly as signed (the status, and the chain a device that missed it fetches).
+  const status = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+  expect(status.roster).toEqual(next);
+  const chain = await host.command('roster-chain', { since: roster.body.version }) as { steps: { roster: SignedRoster }[] };
+  expect(chain.steps.map(s => s.roster)).toEqual([next]);
+  // A removal whose `person` names no member is malformed: the service refuses the roster, signed or not.
+  const bad = await signRoster({ ...next.body, version: next.body.version + 1, prev: await hashRosterBody(next.body),
+    removed: [{ id: agentId.id, at: next.body.removed[0]!.at, revoked: false, person: true }] } as RosterBody, v => host.sign(v));
+  await expect(host.command('roster-publish', { roster: bad })).rejects.toThrow();
 });

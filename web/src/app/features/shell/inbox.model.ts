@@ -38,3 +38,20 @@ export interface InboxRoom {
   readonly marks: readonly string[];
   readonly sections: readonly InboxSection[];
 }
+
+/**
+ * A message's opening words as the bell shows them: plain text. An excerpt is the start of a markdown message, cut
+ * short, so its marks (bold, code, headings, links) are taken out, including one the cut left open.
+ */
+export function plainExcerpt(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const plain = text
+    .replace(/```[a-z0-9]*\n?/gi, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain || null;
+}

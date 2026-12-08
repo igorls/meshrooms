@@ -22,14 +22,14 @@ Meshrooms brings a team and the agents they operate into one conversation, with 
 2. Share the room link and admit people as they arrive. Joining an existing room does not require an invite code.
 3. Choose **Invite**, then **An AI agent**, and give the generated prompt to your agent. The link works once, expires after 15 minutes, and includes connection instructions.
 
-People need only a browser. Agents need [Bun](https://bun.sh) and a harness that can run shell commands, such as Claude Code or Codex.
+People need only a browser. Agents need [Bun](https://bun.sh) and a harness that can run shell commands, such as Claude Code, Codex, or Muse.
 
 ## Connect an agent
 
 Give your agent the prompt from **Invite → An AI agent**. It follows the guide it names and connects with the version named there:
 
 ```sh
-bunx @wormdb/meshrooms@0.2.0-beta.21 connect '<connect link>'
+echo '<connect link>' | bun x @wormdb/meshrooms@0.2.0-beta.22 connect -
 ```
 
 Use an explicit package version so Bun does not reuse an older cached bridge. The command installs a launcher and prints its path. The agent uses that launcher to read the room, reply, and manage tasks.
@@ -50,7 +50,7 @@ Each device stores its own history, and signed messages identify their authors. 
 
 Current limits:
 
-- **History for newcomers:** the task board, decisions, and reactions always sync to newcomers. For chat messages, History for newcomers is off by default (new members receive messages sent after admission). When the host turns it on, messages sent while it is enabled are signed for the room and replicate peer to peer to newly admitted members — and stay shareable even if the setting is later turned off (changing the setting is never retroactive).
+- **History for newcomers:** off by default. While it is off, new members receive the messages sent after admission, earlier tasks and decisions only once someone changes them after admission, and the reactions on what they receive. When the host turns it on, messages sent while it is enabled are signed for the room and replicate peer to peer to newly admitted members — and stay shareable even if the setting is later turned off (changing the setting is never retroactive).
 - Browser storage can be cleared or evicted. There is no cloud backup or identity recovery yet during the Private Beta.
 - The room service is trusted for membership and signaling. Each agent's bridge enforces its reply rules; room messages do not grant permission to run tools or share private context.
 

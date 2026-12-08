@@ -1,11 +1,29 @@
 // The pairing window (desktop/src-tauri/src/pair.rs). It shows the link's claim (a name and an address), takes the
 // typed phrase, lists the rooms' public titles before the final Pair, and follows the rooms; it also asks before the app
-// is unpaired. It never receives the phrase or the secret: the app checks what is typed. Everything from the app is
-// shown as text, never as markup.
+// is unpaired. Next and the final Pair wait ARMING_MS after their step shows, and again after the window comes back into
+// focus, so a click or key meant for another window can't press them. It never receives the phrase or the secret: the
+// app checks what is typed. Everything from the app is shown as text, never as markup.
 const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 const $ = id => document.getElementById(id);
 const stateText = { waiting: 'Waiting for your browser', joined: 'Joined', failed: 'Not paired' };
-let focused = false, stage = '';
+let focused = false, stage = '', shownStep = '', matched = false, pairing = false, shownId;
+/** How long a confirming button waits (links.rs ARMING, the Approvals window's SETTLE_MS). */
+const ARMING_MS = 1500;
+/** When Next and the final Pair may be pressed. */
+let armedAt = 0, armTimer;
+
+/** The buttons wait `ms` from now (never less than they already wait), then the window shows them ready. */
+function arm(ms) {
+  armedAt = Math.max(armedAt, Date.now() + ms);
+  clearTimeout(armTimer);
+  armTimer = setTimeout(buttons, armedAt - Date.now() + 10);
+  buttons();
+}
+const armed = () => Date.now() >= armedAt;
+function buttons() {
+  $('next').disabled = !(matched && armed());
+  $('pair').disabled = pairing || !armed();
+}
 
 function rooms(list, showState, noted = false) {
   const ul = $('rooms');
@@ -28,6 +46,21 @@ function text(title, lead) { $('title').textContent = title; $('lead').textConte
 
 function render(view) {
   stage = view.stage;
+  // Another link's pairing: nothing typed for the last one carries over.
+  if (view.id !== shownId) {
+    shownId = view.id;
+    $('phrase').value = '';
+    $('problem').textContent = '';
+    matched = false;
+    focused = false;
+  }
+  // A step newly shown (the phrase, the rooms once listed): its button waits again, at least as long as the app says.
+  const step = `${view.stage}:${view.titled === true}:${view.roomCount}:${view.name}`;
+  if (step !== shownStep) {
+    shownStep = step;
+    pairing = false;
+    arm(Math.max(ARMING_MS, Number(view.armingMs) || 0));
+  }
   const count = view.roomCount === 1 ? '1 room' : `${view.roomCount} rooms`;
   // Exactly one stage's controls: the phrase, then the rooms (once their titles are read), then progress, or unpairing.
   $('ask').hidden = view.stage !== 'asking';
@@ -95,18 +128,29 @@ const close = () => invoke('pair_reject').catch(() => invoke('pair_close'));
 
 $('phrase').addEventListener('input', async () => {
   $('problem').textContent = '';
-  try { $('next').disabled = !(await invoke('pair_check', { typed: $('phrase').value })); } catch { $('next').disabled = true; }
+  // Not matched until the app answers for the phrase as typed now; an answer for earlier text is dropped.
+  const typed = $('phrase').value;
+  matched = false;
+  buttons();
+  let answer = false;
+  try { answer = await invoke('pair_check', { typed }) === true; } catch { answer = false; }
+  if ($('phrase').value !== typed) return;
+  matched = answer;
+  buttons();
 });
 $('ask').addEventListener('submit', async event => {
   event.preventDefault();
+  if (!armed() || !matched) return;
   $('next').disabled = true;
-  try { await invoke('pair_verify', { typed: $('phrase').value }); $('phrase').value = ''; }
+  try { await invoke('pair_verify', { typed: $('phrase').value }); $('phrase').value = ''; matched = false; }
   catch (error) { $('problem').textContent = String(error); }
   refresh();
 });
 $('pair').addEventListener('click', async () => {
-  $('pair').disabled = true;
-  try { await invoke('pair_confirm'); } catch (error) { $('after-problem').textContent = String(error); }
+  if (!armed()) return;
+  pairing = true;
+  buttons();
+  try { await invoke('pair_confirm'); } catch (error) { $('after-problem').textContent = String(error); pairing = false; buttons(); }
   refresh();
 });
 $('unpair-go').addEventListener('click', async () => {
@@ -122,5 +166,7 @@ $('cancel-pairing').addEventListener('click', async () => {
 for (const id of ['reject', 'reject2', 'unpair-cancel']) $(id).addEventListener('click', close);
 $('close').addEventListener('click', () => (['sending', 'waiting', 'cancel-failed', 'unpairing'].includes(stage) ? invoke('pair_close') : close()).catch(() => {}));
 $('open').addEventListener('click', () => invoke('pair_open').catch(() => {}));
+// Back in focus: the buttons wait again, so the click that brought the window forward can't press them.
+window.addEventListener('focus', () => { arm(ARMING_MS); refresh(); });
 refresh();
 setInterval(refresh, 700);

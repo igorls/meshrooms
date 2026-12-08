@@ -18,6 +18,7 @@ import {
   type RoomAuditMeta,
   type RoomAuditRedactedLink,
 } from '../../src/browser/room-audit-chain';
+import { canonicalJson } from '../../src/browser/relay-crypto';
 
 /** Where the coordinator and the operator commands find admission data. */
 export const dataDirectory = (env: Record<string, string | undefined> = process.env) => resolve(env.MESHROOMS_BROWSER_DATA || '.local/browser-rooms');
@@ -126,6 +127,111 @@ export function getRoomRoster<T = unknown>(db: Database, roomId: string): T | nu
 export function saveRoomRoster(db: Database, roomId: string, version: number, roster: unknown, updatedAt: number) {
   db.query('INSERT OR REPLACE INTO room_rosters (room_id, version, body, updated_at) VALUES (?,?,?,?)')
     .run(roomId, version, JSON.stringify(roster), updatedAt);
+}
+
+/**
+ * How many roster versions back the service keeps for each room (`roster-chain`, src/browser/roster-trust.ts
+ * catchUpRoster). A host's device re-signs an unchanged roster every five minutes while it is online, so this is about a
+ * week of a host online without a break, and far more of an ordinary room. A device offline for longer finds its anchor
+ * gone and stays at it (src/browser/peers.ts): it moves on only by re-anchoring with a link from the host opened afresh
+ * (src/browser/roster-trust.ts reanchorRoster; on a bridge, the `reanchor` command or the desktop app's open of the link).
+ */
+export const ROSTER_HISTORY_KEEP = 2048;
+type StoredRoster = { body: Record<string, unknown> & { version: number; prev: string; at: number }; signature: string; head?: string };
+/** A refresh: the version, time, signature and head (src/browser/relay-crypto.ts SignedRoster.head; none on a legacy roster) of a re-signed roster. */
+type Refresh = { version: number; at: number; signature: string; head?: string };
+type StoredStep = StoredRoster | { refresh: Refresh };
+/** One step of a `roster-chain` answer (src/browser/protocol.ts RosterChainStep). */
+type ChainStep = { roster: StoredRoster } | { refresh: Refresh };
+const rosterHashSync = (body: unknown) => createHash('sha256').update(canonicalJson(body), 'utf8').digest('hex');
+/** A refresh rebuilt from the roster before it: the same body with a new version, time and previous-roster hash. */
+const refreshed = (previous: StoredRoster, step: Refresh): StoredRoster =>
+  ({ body: { ...previous.body, version: step.version, at: step.at, prev: rosterHashSync(previous.body) }, signature: step.signature, ...(step.head === undefined ? {} : { head: step.head }) });
+const isRefresh = (step: StoredStep): step is { refresh: Refresh } => 'refresh' in step;
+
+/** The roster kept under `version`, whole: a refresh is rebuilt from the nearest whole roster before it. */
+function materializeRoster(db: Database, roomId: string, version: number): StoredRoster | undefined {
+  const base = db.query("SELECT version, body FROM room_roster_history WHERE room_id = ? AND version <= ? AND body NOT LIKE '{\"refresh\"%' ORDER BY version DESC LIMIT 1")
+    .get(roomId, version) as { version: number; body: string } | null;
+  if (!base) return undefined;
+  let roster = JSON.parse(base.body) as StoredRoster;
+  if (base.version === version) return roster;
+  const rows = db.query('SELECT version, body FROM room_roster_history WHERE room_id = ? AND version > ? AND version <= ? ORDER BY version').all(roomId, base.version, version) as { version: number; body: string }[];
+  for (const row of rows) {
+    const step = JSON.parse(row.body) as StoredStep;
+    roster = isRefresh(step) ? refreshed(roster, step.refresh) : step;
+  }
+  return roster.body.version === version ? roster : undefined;
+}
+
+/**
+ * Keeps a newly published roster for the devices that missed it (`roster-chain`). A roster that only re-signs the one
+ * before it (a host's periodic refresh) is kept as its version, time and signature. The oldest kept roster is always
+ * kept whole, so every kept version can be rebuilt; versions past ROSTER_HISTORY_KEEP go.
+ */
+export function saveRosterHistory(db: Database, roomId: string, roster: StoredRoster, previous: StoredRoster | null) {
+  if (previous && !db.query('SELECT 1 FROM room_roster_history WHERE room_id = ? AND version = ?').get(roomId, previous.body.version)) {
+    // A room whose roster predates this history starts it with that roster.
+    db.query('INSERT OR REPLACE INTO room_roster_history (room_id, version, body) VALUES (?,?,?)').run(roomId, previous.body.version, JSON.stringify(previous));
+  }
+  const step = { version: roster.body.version, at: roster.body.at, signature: roster.signature, ...(roster.head === undefined ? {} : { head: roster.head }) };
+  const repeat = !!previous && previous.body.version + 1 === roster.body.version && canonicalJson(refreshed(previous, step).body) === canonicalJson(roster.body);
+  db.query('INSERT OR REPLACE INTO room_roster_history (room_id, version, body) VALUES (?,?,?)')
+    .run(roomId, roster.body.version, JSON.stringify(repeat ? { refresh: step } : roster));
+  const oldest = roster.body.version - ROSTER_HISTORY_KEEP + 1;
+  if (!db.query('SELECT 1 FROM room_roster_history WHERE room_id = ? AND version < ? LIMIT 1').get(roomId, oldest)) return;
+  const first = materializeRoster(db, roomId, oldest);
+  if (first) db.query('UPDATE room_roster_history SET body = ? WHERE room_id = ? AND version = ?').run(JSON.stringify(first), roomId, oldest);
+  db.query('DELETE FROM room_roster_history WHERE room_id = ? AND version < ?').run(roomId, oldest);
+}
+
+/**
+ * The kept rosters after version `since` (and the one under `since` itself, whole, with `include`), in order: at most
+ * `maxSteps`, and no more than `maxBytes` once the first is in. `complete`: the answer reaches the newest kept version.
+ */
+export function listRosterChain(db: Database, roomId: string, since: number, options: { include?: boolean; maxSteps: number; maxBytes: number }) {
+  const steps: ChainStep[] = [];
+  let bytes = 0;
+  if (options.include) {
+    const anchor = materializeRoster(db, roomId, since);
+    if (anchor) { steps.push({ roster: anchor }); bytes += JSON.stringify(anchor).length; }
+  }
+  const rows = db.query('SELECT version, body FROM room_roster_history WHERE room_id = ? AND version > ? ORDER BY version LIMIT ?').all(roomId, since, options.maxSteps + 1) as { version: number; body: string }[];
+  let complete = true;
+  for (const [i, row] of rows.entries()) {
+    if (i >= options.maxSteps || (steps.length && bytes + row.body.length > options.maxBytes)) { complete = false; break; }
+    const step = JSON.parse(row.body) as StoredStep;
+    steps.push(isRefresh(step) ? { refresh: step.refresh } : { roster: step });
+    bytes += row.body.length;
+  }
+  return { steps, complete };
+}
+
+/**
+ * Certificates room devices signed for devices the room's roster does not list yet (`roster-delegate`), one per device,
+ * kept for the roster they were made against: a new roster drops them all (they no longer verify against it).
+ */
+export function saveRoomDelegation(db: Database, roomId: string, deviceId: string, entry: unknown, updatedAt: number) {
+  db.query('INSERT OR REPLACE INTO room_delegations (room_id, device_id, body, updated_at) VALUES (?,?,?,?)')
+    .run(roomId, deviceId, JSON.stringify(entry), updatedAt);
+}
+
+export function listRoomDelegations<T = unknown>(db: Database, roomId: string): T[] {
+  return (db.query('SELECT body FROM room_delegations WHERE room_id = ? ORDER BY device_id').all(roomId) as { body: string }[]).map(r => JSON.parse(r.body) as T);
+}
+
+/** Drops the certificates of devices that are no longer in the room under the key and member they certify. */
+export function pruneRoomDelegations(db: Database, roomId: string, devices: readonly { id: string; publicKey: string; memberId: string }[]) {
+  for (const row of db.query('SELECT device_id, body FROM room_delegations WHERE room_id = ?').all(roomId) as { device_id: string; body: string }[]) {
+    const entry = JSON.parse(row.body) as { sign?: unknown; memberId?: unknown };
+    if (!devices.some(d => d.id === row.device_id && d.publicKey === entry.sign && d.memberId === entry.memberId)) {
+      db.query('DELETE FROM room_delegations WHERE room_id = ? AND device_id = ?').run(roomId, row.device_id);
+    }
+  }
+}
+
+export function clearRoomDelegations(db: Database, roomId: string) {
+  db.query('DELETE FROM room_delegations WHERE room_id = ?').run(roomId);
 }
 
 /** Synchronous SHA-256 of canonicalized SignedCommand for use inside SQLite write transactions. */
@@ -638,6 +744,56 @@ function ensureRoomAuditTables(db: Database) {
   );`);
 }
 
+/**
+ * Additive on v3 like the audit log: `room_delegations` holds the certificates of `roster-delegate`. A previous v3 release
+ * opens the database and ignores the table (and retires rooms without it: see sweepOrphanRoomDelegations).
+ */
+function ensureRoomDelegationTable(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS room_delegations (
+    room_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (room_id, device_id)
+  );`);
+}
+
+/**
+ * Additive on v3 like `room_delegations`: `room_roster_history` keeps the rosters between versions (saveRosterHistory),
+ * started with each room's current roster. A previous v3 release opens the database and ignores the table.
+ */
+function ensureRosterHistoryTable(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS room_roster_history (
+    room_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (room_id, version)
+  );`);
+  db.exec('INSERT OR IGNORE INTO room_roster_history (room_id, version, body) SELECT room_id, version, body FROM room_rosters');
+}
+
+function hasRosterHistoryTable(db: Database): boolean {
+  return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_roster_history'").get();
+}
+
+function sweepOrphanRosterHistory(db: Database) {
+  if (!db.query('SELECT 1 FROM room_roster_history WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_roster_history.room_id) LIMIT 1').get()) return;
+  db.transaction(() => {
+    db.query('DELETE FROM room_roster_history WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_roster_history.room_id)').run();
+  }).immediate();
+}
+
+function hasRoomDelegationTable(db: Database): boolean {
+  return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_delegations'").get();
+}
+
+function sweepOrphanRoomDelegations(db: Database) {
+  if (!db.query('SELECT 1 FROM room_delegations WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_delegations.room_id) LIMIT 1').get()) return;
+  db.transaction(() => {
+    db.query('DELETE FROM room_delegations WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE rooms.id = room_delegations.room_id)').run();
+  }).immediate();
+}
+
 function hasRoomAuditTables(db: Database): boolean {
   const rows = db.query(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('room_audit_log', 'room_audit_anchors')",
@@ -843,6 +999,10 @@ export function openAdmission(path: string, now = Date.now(), options: { backup?
   } else {
     sweepOrphanRoomAuditRows(db);
   }
+  if (!hasRoomDelegationTable(db)) db.transaction(() => ensureRoomDelegationTable(db)).immediate();
+  else sweepOrphanRoomDelegations(db);
+  if (!hasRosterHistoryTable(db)) db.transaction(() => ensureRosterHistoryTable(db)).immediate();
+  else sweepOrphanRosterHistory(db);
   if (!hasBillingTables(db)) db.transaction(() => ensureBillingTables(db)).immediate();
   else { ensureBillingColumns(db); sweepOrphanBillingRows(db); }
   return db;
@@ -856,6 +1016,8 @@ export function retireRoom(db: Database, id: string, reason: ClosedReason, now =
     db.query('DELETE FROM room_devices WHERE room_id=?').run(id);
     db.query('DELETE FROM retired_devices WHERE room_id=?').run(id);
     db.query('DELETE FROM room_rosters WHERE room_id=?').run(id);
+    db.query('DELETE FROM room_delegations WHERE room_id=?').run(id);
+    db.query('DELETE FROM room_roster_history WHERE room_id=?').run(id);
     db.query('DELETE FROM room_audit_log WHERE room_id=?').run(id);
     db.query('DELETE FROM room_audit_anchors WHERE room_id=?').run(id);
     db.query('DELETE FROM avatars WHERE room=?').run(id);

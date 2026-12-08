@@ -146,7 +146,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       await assertNoControlOverlap(page);
       await invite.selectTab(/AI agent|Agente/i);
       const link = await invite.createAgentInvite('TargetBot');
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
 
@@ -181,7 +181,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
         if (isCoarse) await expectTouchTargets(page, 44);
         await assertNoControlOverlap(page);
       }
-      await room.sidePanel().getByRole('button', { name: /Close/i }).click();
+      await room.closePanel();
 
       // 6. /devices + EnrolDialog sheet
       await devices.goto(relayCoordinator.origin);

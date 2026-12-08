@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { BrowserMember } from './protocol';
-import { MAX_AGENT_NAME, MAX_PERSON_NAME, canRenameAgent, canRenameSelf, renameLine, renameProblem } from './rename-state';
+import { MAX_AGENT_NAME, MAX_PERSON_NAME, canRenameAgent, canRenameSelf, canReplaceAgent, renameLine, renameProblem } from './rename-state';
 
 const alex: BrowserMember = { id: 'alex', name: 'Alex', role: 'human' };
 const sam: BrowserMember = { id: 'sam', name: 'Sam', role: 'human' };
@@ -26,6 +26,17 @@ test('the host renames any agent, a person only the agents they operate, and onl
   expect(canRenameSelf(sam, alex)).toBe(false);
   expect(canRenameSelf(codex, codex)).toBe(false);
   expect(canRenameSelf(alex, undefined)).toBe(false);
+});
+
+test('only the person who operates an agent is offered Replace agent, the host only for their own agents', () => {
+  expect(canReplaceAgent(codex, sam)).toBe(true);
+  expect(canReplaceAgent(wren, alex)).toBe(true);
+  // The host (alex) does not replace an agent someone else operates; nobody replaces a person or themselves.
+  expect(canReplaceAgent(codex, alex)).toBe(false);
+  expect(canReplaceAgent(sam, sam)).toBe(false);
+  expect(canReplaceAgent(codex, codex)).toBe(false);
+  expect(canReplaceAgent(codex, undefined)).toBe(false);
+  expect(canReplaceAgent(codex, { id: 'sam', name: 'Sam' })).toBe(true);
 });
 
 test('a name is checked as the room service will check it', () => {

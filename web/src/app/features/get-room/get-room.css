@@ -1,0 +1,296 @@
+:host {
+  display: block;
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.mr-get-room {
+  position: relative;
+  display: grid;
+  block-size: 100%;
+  min-block-size: max(32rem, calc(100dvh - 5rem));
+  overflow: hidden;
+  background: var(--color-page);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+}
+
+/* The room behind the question: its header with the picked name, the empty floor with the mushrooms, the composer. */
+.mr-get-room__ghost {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-area: 1 / 1;
+  min-block-size: 0;
+  user-select: none;
+}
+
+.mr-get-room__ghost::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-page) 45%, transparent);
+  backdrop-filter: blur(3px) saturate(0.9);
+}
+
+.mr-get-room__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.mr-get-room__cap {
+  inline-size: 2rem;
+  block-size: 2rem;
+  flex-shrink: 0;
+  border-radius: var(--radius-avatar-md);
+  background: var(--mono-bg, var(--color-surface-soft));
+}
+
+.mr-get-room__name {
+  min-inline-size: 0;
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-text);
+}
+
+.mr-get-room__bar {
+  inline-size: 11rem;
+  block-size: 2.25rem;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: linear-gradient(90deg, var(--color-surface-soft) 0 64%, var(--color-accent-soft) 64%);
+}
+
+.mr-get-room__floor {
+  display: grid;
+  place-items: center;
+  min-block-size: 0;
+  background: var(--color-surface-soft);
+}
+
+.mr-get-room__mushrooms {
+  inline-size: 9rem;
+  opacity: 0.8;
+}
+
+.mr-get-room__composer {
+  block-size: 3.5rem;
+  margin: var(--space-4) var(--space-6) var(--space-5);
+  border: 1px solid var(--color-border-field);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+/* The one question, over the room. */
+.mr-get-room__card {
+  position: relative;
+  z-index: 1;
+  grid-area: 1 / 1;
+  place-self: center;
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  inline-size: min(28rem, calc(100% - 2 * var(--space-5)));
+  padding: var(--space-7);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-popover);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-dialog);
+  animation: mr-get-room-rise var(--dur-dialog-in) var(--ease-arrive) both;
+}
+
+.mr-get-room__badge {
+  display: grid;
+  place-items: center;
+  inline-size: 3rem;
+  block-size: 3rem;
+  margin-block-end: var(--space-1);
+  border-radius: var(--radius-card);
+  background: var(--mono-bg, var(--color-accent-soft));
+  color: var(--mono-fg, var(--color-accent));
+}
+
+.mr-get-room[data-phase='failed'] .mr-get-room__badge {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+/* While the room is being made: a ring in the room's own colour. */
+.mr-get-room__spinner {
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
+  border: 2.5px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-block-start-color: currentColor;
+  border-radius: var(--radius-round);
+  animation: mr-get-room-spin 0.8s linear infinite;
+}
+
+.mr-get-room__title {
+  font-size: var(--text-heading);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.mr-get-room__lede {
+  font-size: var(--text-body);
+  line-height: 1.55;
+}
+
+.mr-get-room__form {
+  display: grid;
+  gap: var(--space-2);
+  inline-size: 100%;
+  margin-block-start: var(--space-2);
+}
+
+.mr-get-room__label {
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-get-room__input {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding-inline: var(--space-3);
+  font-family: var(--font-mono-ui);
+  font-size: var(--text-ui);
+  letter-spacing: 0.06em;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
+}
+
+.mr-get-room__input::placeholder {
+  color: var(--color-text-placeholder);
+  letter-spacing: 0.06em;
+}
+
+.mr-get-room__error {
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--color-error-text);
+}
+
+.mr-get-room__hint {
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+
+.mr-get-room__submit {
+  justify-self: stretch;
+  margin-block-start: var(--space-2);
+}
+
+.mr-get-room__names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  inline-size: 100%;
+  padding-block-start: var(--space-3);
+  margin-block-start: var(--space-1);
+  border-block-start: 1px solid var(--color-border);
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.mr-get-room__reroll,
+.mr-get-room__link {
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-accent-ink);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-label);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent-line);
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.mr-get-room__reroll:hover:not(:disabled),
+.mr-get-room__link:hover {
+  text-decoration-color: currentColor;
+}
+
+.mr-get-room__reroll:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.mr-get-room__aside {
+  font-size: var(--text-meta);
+}
+
+.mr-get-room__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block-start: var(--space-2);
+}
+
+@keyframes mr-get-room-rise {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.98);
+  }
+}
+
+@keyframes mr-get-room-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* A phone: the question sits low, where the thumb is, and the room's header keeps only its name. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-get-room {
+    min-block-size: max(28rem, calc(100dvh - 8.5rem));
+  }
+
+  .mr-get-room__head {
+    padding: var(--space-4);
+  }
+
+  .mr-get-room__bar {
+    inline-size: 2.25rem;
+  }
+
+  .mr-get-room__composer {
+    margin: var(--space-3);
+  }
+
+  .mr-get-room__card {
+    place-self: end center;
+    margin-block-end: var(--space-4);
+    padding: var(--space-6) var(--space-5);
+    border-radius: var(--radius-sheet);
+  }
+
+  .mr-get-room__input {
+    font-size: var(--text-input-phone);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-get-room__card {
+    animation: none;
+  }
+
+  .mr-get-room__spinner {
+    animation: none;
+  }
+}

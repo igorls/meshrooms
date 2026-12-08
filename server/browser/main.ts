@@ -11,7 +11,7 @@ import { RELAY_STATE_MAX_BODY_BYTES, RelayService } from './relay';
 import { ControlService } from './control';
 import { AccountService } from './account';
 import { BillingService, REFRESH_INTERVAL_MS } from './billing';
-import { serviceWebsocket, type ServiceSocketData } from './sockets';
+import { serviceWebsocket, SocketBudget, type ServiceSocketData } from './sockets';
 
 const config = browserConfig();
 mkdirSync(config.dataDir, { recursive: true });
@@ -22,6 +22,7 @@ const lobby = new BrowserLobby(admissionPath(config.dataDir), {
   stunUrls: config.stunUrls,
   turnUrls: config.turnUrls,
   turnSecret: config.turnSecret,
+  turnTtlSeconds: config.turnTtlSeconds,
   relayUrl: config.relayUrl,
   relayEnabled: config.relayEnabled,
   maxRooms: config.maxRooms,
@@ -35,6 +36,8 @@ let relay: RelayService | undefined;
 let wakeConnector: WakeConnector | undefined;
 // Remote control's endpoint rides with the relay: it carries the same envelopes, and keeps nothing on disk.
 let control: ControlService | undefined;
+// One ceiling on the relay's and remote control's sockets together, under the process's open-file limit (config.ts).
+const sockets = new SocketBudget(config.maxSockets);
 if (config.relayEnabled) {
   const relayDbPath = relayPath(config.dataDir);
   wakeConnector = new WakeConnector({
@@ -66,6 +69,7 @@ const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve
   backupFresh: config.backupMaxAgeHours ? backupFreshness(config.dataDir, config.backupMaxAgeHours) : undefined,
   relay,
   control,
+  sockets,
   account,
   billing,
 });
@@ -93,9 +97,9 @@ const serve = {
 };
 // Disabled, the listener keeps its original 24 KB body cap and has no WebSocket handler; the relay's larger caps apply only when it is on.
 const server = relay
-  ? Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: RELAY_STATE_MAX_BODY_BYTES, websocket: serviceWebsocket(relay, control) })
+  ? Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: RELAY_STATE_MAX_BODY_BYTES, websocket: serviceWebsocket(relay, control, sockets) })
   : Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: 24_000, websocket: { message() {} } });
-console.log(`Browser rooms: ${config.origin}/rooms (listening on loopback port ${server.port}; relay ${config.relayEnabled ? config.relayUrl : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
+console.log(`Browser rooms: ${config.origin}/rooms (listening on loopback port ${server.port}; relay ${config.relayEnabled ? `${config.relayUrl}, up to ${config.maxSockets} sockets` : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     clearInterval(sweeping);

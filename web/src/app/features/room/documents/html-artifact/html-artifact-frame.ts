@@ -161,6 +161,11 @@ export class HtmlArtifactFrame {
   readonly hostReadyTimeoutMs = input<number>(DEFAULT_BRIDGE_HOST_READY_TIMEOUT_MS);
   /** Fullscreen / expanded dialog toggle state. */
   readonly expanded = model<boolean>(false);
+  /**
+   * Whether the frame offers its own Expand. A host that can already open the whole document wide (the documents
+   * sheet) turns it off, so the page never shows two expand buttons that do nearly the same thing.
+   */
+  readonly expandable = input(true);
 
   /** Emits whenever the artifact reports an uncaught error or unhandled promise rejection. */
   readonly runtimeError = output<ArtifactRuntimeError>();
@@ -526,6 +531,11 @@ export class HtmlArtifactFrame {
       if (!activeBridge) return;
       const vars = readHostArtifactThemeVars(this.doc, theme);
       activeBridge.notifyThemeChange(theme, vars);
+    });
+
+    // Expand switched off while expanded (the host went wide, say): the frame goes back into the page.
+    effect(() => {
+      if (!this.expandable() && this.expanded()) this.expanded.set(false);
     });
 
     // Modal dialog `inert` isolation, focus move, and focus return when toggling expanded mode.

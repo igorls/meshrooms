@@ -1,0 +1,188 @@
+@if (ready()) {
+  @let t = text();
+  @let s = settings();
+  <div class="mr-notify" [attr.aria-busy]="store.state() === 'loading'">
+    <p class="mr-muted">{{ isDesktop ? t.scope.desktop : t.scope.browser }}</p>
+
+    @if (store.state() === 'error') {
+      <div mrNotice tone="error" live="alert" class="mr-notify__notice" data-notify-read-error>
+        <p>{{ t.state.readError }}</p>
+        <button mrButton actions variant="secondary" size="compact" type="button" (click)="retry()">
+          {{ common().actions.tryAgain }}
+        </button>
+      </div>
+    } @else if (store.state() === 'loading') {
+      <p class="mr-muted" role="status">{{ t.state.loading }}</p>
+    } @else {
+      <section class="mr-notify__reach" [attr.data-notify-reach]="reach()">
+        @switch (reach()) {
+          @case ('on') {
+            <p class="mr-notify__on">{{ t.status.on }}</p>
+            <div class="mr-notify__actions">
+              <button
+                mrButton
+                variant="secondary"
+                size="compact"
+                type="button"
+                data-notify-test
+                [disabled]="testState() === 'sending' || !s.enabled"
+                (click)="sendTest()"
+              >
+                {{ t.status.test }}
+              </button>
+            </div>
+            <p class="mr-muted" role="status">
+              @if (testState() === 'sent') {
+                {{ t.status.testSent }}
+              } @else if (testState() === 'failed') {
+                {{ t.status.testFailed }}
+              }
+            </p>
+          }
+          @case ('ask') {
+            <p>{{ t.status.ask }}</p>
+            <div class="mr-notify__actions">
+              <button mrButton variant="primary" type="button" data-notify-turn-on (click)="turnOn()">
+                {{ t.status.turnOn }}
+              </button>
+            </div>
+          }
+          @case ('blocked') {
+            <p mrNotice tone="warn" [live]="null" class="mr-notify__notice">{{ t.status.blocked }}</p>
+          }
+          @case ('app-missing') {
+            <p mrNotice tone="warn" [live]="null" class="mr-notify__notice">{{ t.status.appMissing }}</p>
+          }
+          @default {
+            <p mrNotice tone="info" [live]="null" class="mr-notify__notice">
+              {{ needsHomeScreen() ? t.status.iosHint : t.status.unsupported }}
+            </p>
+          }
+        }
+        @if (appQuiet()) {
+          <p class="mr-muted">{{ t.status.appQuiet }}</p>
+        }
+      </section>
+
+      @if (store.saveFailed()) {
+        <p mrNotice tone="error" live="alert" class="mr-notify__notice" data-notify-save-error>{{ t.state.saveError }}</p>
+      }
+      <p class="mr-notify__saved sr-only" role="status">{{ statusText() }}</p>
+
+      <section class="mr-notify__group">
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label mrCheckboxRow data-notify-master [checked]="s.enabled" (checkedChange)="setEnabled($event)">
+          <strong>{{ t.master.title }}</strong>
+          <span>{{ t.master.detail }}</span>
+        </label>
+
+        <div class="mr-notify__pause">
+          <span class="mr-notify__label">{{ t.pause.heading }}</span>
+          @if (store.pausedUntil()) {
+            <span class="mr-notify__paused" data-notify-paused>{{ pausedText() }}</span>
+            <button mrButton variant="secondary" size="compact" type="button" data-notify-resume (click)="resume()">
+              {{ t.pause.resume }}
+            </button>
+          } @else {
+            <button mrButton variant="secondary" size="compact" type="button" data-notify-pause="hour" [disabled]="!s.enabled" (click)="pause('hour')">
+              {{ t.pause.hour }}
+            </button>
+            <button mrButton variant="secondary" size="compact" type="button" data-notify-pause="tomorrow" [disabled]="!s.enabled" (click)="pause('tomorrow')">
+              {{ t.pause.tomorrow }}
+            </button>
+          }
+        </div>
+        <p class="mr-muted">{{ t.pause.hint }}</p>
+      </section>
+
+      @for (group of groups(); track group.tier) {
+        <section class="mr-notify__group" [attr.data-notify-tier]="group.tier">
+          <h3 class="mr-notify__heading">{{ group.title }}</h3>
+          <p class="mr-muted">{{ group.hint }}</p>
+          <div class="mr-notify__rows">
+            @for (row of group.rows; track row.kind) {
+              <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+              <label
+                mrCheckboxRow
+                [attr.data-notify-kind]="row.kind"
+                [checked]="row.on"
+                [disabled]="row.locked || !s.enabled"
+                (checkedChange)="setKind(row.kind, $event)"
+              >
+                <strong>{{ row.title }}</strong>
+                <span>{{ row.detail }}</span>
+              </label>
+            }
+          </div>
+        </section>
+      }
+
+      <section class="mr-notify__group" data-notify-rooms>
+        <h3 class="mr-notify__heading">{{ t.rooms.heading }}</h3>
+        <p class="mr-muted">{{ t.rooms.hint }}</p>
+        @if (roomRows().length === 0) {
+          <p class="mr-muted">{{ t.rooms.empty }}</p>
+        } @else {
+          <ul class="mr-notify__rooms">
+            @for (room of roomRows(); track room.id) {
+              <li class="mr-notify__room">
+                <span class="mr-notify__room-title mr-truncate">{{ room.title }}</span>
+                <mr-select
+                  size="compact"
+                  [options]="levelOptions()"
+                  [value]="room.level"
+                  [ariaLabel]="room.label"
+                  (valueChange)="setLevel(room.id, $event)"
+                />
+              </li>
+            }
+          </ul>
+        }
+      </section>
+
+      <section class="mr-notify__group">
+        <h3 class="mr-notify__heading">{{ t.options.heading }}</h3>
+        <div class="mr-notify__sound">
+          <span class="mr-notify__label">{{ t.options.soundLabel }}</span>
+          <mr-select
+            size="compact"
+            [options]="soundOptions()"
+            [value]="s.sound"
+            [ariaLabel]="t.options.soundLabel"
+            (valueChange)="setSound($event)"
+          />
+        </div>
+        <div class="mr-notify__rows">
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow data-notify-previews [checked]="s.previews" (checkedChange)="setPreviews($event)">
+            <strong>{{ t.options.previewsTitle }}</strong>
+            <span>{{ t.options.previewsDetail }}</span>
+          </label>
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow data-notify-badge [checked]="s.badge" (checkedChange)="setBadge($event)">
+            <strong>{{ t.options.badgeTitle }}</strong>
+            <span>{{ isDesktop ? t.options.badgeDetailDesktop : t.options.badgeDetailBrowser }}</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="mr-notify__group">
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label mrCheckboxRow data-notify-quiet [checked]="s.quiet.enabled" (checkedChange)="setQuiet($event)">
+          <strong>{{ t.quiet.title }}</strong>
+          <span>{{ t.quiet.detail }}</span>
+        </label>
+        @if (s.quiet.enabled) {
+          <div class="mr-notify__hours">
+            <mr-field [label]="t.quiet.from">
+              <input class="mr-field-control" type="time" data-notify-quiet-from [value]="quietFrom()" (change)="setQuietTime('from', $event)" />
+            </mr-field>
+            <mr-field [label]="t.quiet.to">
+              <input class="mr-field-control" type="time" data-notify-quiet-to [value]="quietTo()" (change)="setQuietTime('to', $event)" />
+            </mr-field>
+          </div>
+        }
+      </section>
+    }
+  </div>
+}

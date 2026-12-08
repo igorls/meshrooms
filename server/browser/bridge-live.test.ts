@@ -1,18 +1,22 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { BrowserAgent, RUNNER_ALIVE, listenRemembering, peekWork } from '../browser-agent';
+import { join, resolve } from 'node:path';
+import { BrowserAgent, RUNNER_ALIVE, activityAnnouncer, endedActivity, listenRemembering, peekWork } from '../browser-agent';
 import { RunnerWedged } from '../browser-agent';
 import { CliError, EXIT_CODE, agentCli, formatCliError, freshRemoval, main } from '../agent-cli';
 import { BridgeTooOld } from '../agent-install';
 import {
-  LIVE_EXIT, LIVE_FILES, LIVE_LEASE, LIVE_TIMING, PICKUP_CAP_MS, PICKUP_LIFE_MS, WOKEN_SEEN, attachLive, recordedSessionFor, writeWokenSeen, beatLive, beginHeadless, claudeProjectDir, endHeadless, headlessStarted, liveGate, liveHold, liveListen, pickupLive, pinClaudeSession,
+  LIVE_EXIT, LIVE_FILES, LIVE_LEASE, LIVE_TIMING, PICKUP_CAP_MS, PICKUP_LIFE_MS, SESSION_GONE_GRACE_MS, WOKEN_SEEN, attachLive, recordedSessionFor, writeWokenSeen, beatLive, beginHeadless, claudeProjectDir, endHeadless, headlessStarted, liveGate, liveHold, liveListen,
+  liveReport, markSessionGone, pickupLive, pinClaudeSession,
   readLease, recentClaudeSessions, releaseLive, sessionHarness, sessionProblem, sliceHasWork, wokenRuns, type AdmissionState, type LeaseIdentity, type LiveDeps, type LiveListenDeps, type SliceResult,
 } from '../agent-live';
+import { deriveActivity, receiveActivity, validActivityPacket } from '../../src/browser/activity';
 import { deviceId as deviceIdOf } from '../../src/browser/protocol';
 import { LIVE_NOTES, WAKE_WRITABLE, emptyState, sessionLedger, watchLogger, watchLoop, type WatchConfig, type WatchDeps, type WatchState } from '../agent-watch';
 import { terminalSafe } from '../terminal-text';
+import { running } from '../locks';
 import { fakeRunner } from './fake-runner';
 
 const alex = crypto.randomUUID(), wren = crypto.randomUUID(), deviceId = 'a'.repeat(64);
@@ -707,6 +711,18 @@ test('listen --until-addressed through the CLI handles waiting-for-host admissio
       const admitted = await agentCli(['listen', '--room', roomId, '--until-addressed']) as Record<string | symbol, unknown>;
       expect(admitted).toMatchObject({ state: 'history', addressed: [mentionId], roomId });
       expect(admitted[EXIT_CODE]).toBe(0);
+
+      // The lease names the session's process, here the one --parent gives, so the runner can watch it after the listen returned.
+      const say = (text: string) => writeFileSync(join(agent.dir, 'messages.json'), JSON.stringify([...agent.messages(),
+        { packet: { body: { kind: 'message', roomId, id: crypto.randomUUID(), deviceId, memberId: alex, text, at: Date.now() }, signature: '' }, targets: [], receipts: [] }]));
+      say('@Wren one more thing');
+      expect(await agentCli(['listen', '--room', roomId, '--until-addressed', '--parent', String(process.pid)])).toMatchObject({ state: 'addressed' });
+      expect(readLease(agent.dir)).toMatchObject({ state: 'pickup', sessionProcess: { pid: process.pid, name: '--parent' } });
+      // --no-session-check: no process is looked for, and none recorded.
+      say('@Wren and this');
+      expect(await agentCli(['listen', '--room', roomId, '--until-addressed', '--no-session-check'])).toMatchObject({ state: 'addressed' });
+      expect(readLease(agent.dir)).toMatchObject({ state: 'pickup' });
+      expect(readLease(agent.dir)).not.toHaveProperty('sessionProcess');
     });
   } finally {
     server.stop(true);
@@ -747,3 +763,243 @@ test('structured CLI errors preserve code and status as JSON on stderr while pla
     expect(JSON.parse(printed[0])).toMatchObject({ code: 'ROOM_NOT_FOUND', error: expect.stringContaining('not connected') });
   } finally { console.error = saved; process.exitCode = code ?? 0; }
 });
+
+test('a pickup lease whose session process is gone ends after a grace, not at the end of its window; the next listen clears it', () => {
+  const dir = tempDir(), clock = { now: 1_000_000 }, running = new Set([555]);
+  const deps = fakeLive(clock, { alive: pid => running.has(pid) });
+  const me: LeaseIdentity = { ...listener(101), sessionProcess: { pid: 555, name: 'claude.exe' } };
+  // While the listener waits it watches its session itself: the runner has nothing to ask.
+  attachLive(dir, me, deps, 'live-one');
+  expect(markSessionGone(dir, deps)).toBeUndefined();
+  pickupLive(dir, me, deps, minutes(10), { before: 'a', after: 'b', actions: 0 });
+  expect(readLease(dir)).toMatchObject({ state: 'pickup', sessionProcess: { pid: 555, name: 'claude.exe' } });
+  clock.now += minutes(1);
+  expect(markSessionGone(dir, deps)).toBeUndefined();
+  expect(readLease(dir)).not.toHaveProperty('sessionGone');
+  // The session's window was closed: its process is gone, and the lease says since when.
+  running.delete(555);
+  const goneAt = clock.now, hold = () => liveHold(readLease(dir), deps);
+  expect(markSessionGone(dir, deps)).toBe(goneAt);
+  clock.now += 30_000;
+  expect(markSessionGone(dir, deps)).toBe(goneAt);
+  // Another program that gets the pid later changes nothing.
+  running.add(555);
+  expect(markSessionGone(dir, deps)).toBe(goneAt);
+  // An editor reloading its window has the session back within the grace: until then nothing wakes beside it.
+  expect(hold()).toBe('pickup');
+  clock.now = goneAt + SESSION_GONE_GRACE_MS - 1; expect(hold()).toBe('pickup');
+  // Past it the window is over, with eight of its ten minutes unused.
+  clock.now = goneAt + SESSION_GONE_GRACE_MS; expect(hold()).toBe('expired');
+  expect(liveReport(readLease(dir), hold(), clock.now)).toMatchObject({ state: 'expired', sessionProcess: { pid: 555, name: 'claude.exe' }, sessionEnded: new Date(goneAt).toISOString(), wakes: 'on' });
+  // The session comes back in another process and listens again: a lease of its own, and nothing left of the mark.
+  running.add(777);
+  expect(attachLive(dir, { ...listener(202), sessionProcess: { pid: 777, name: 'claude.exe' } }, deps)).toHaveProperty('attached');
+  expect(readLease(dir)).toMatchObject({ state: 'attached', pid: 202, sessionProcess: { pid: 777 } });
+  expect(readLease(dir)).not.toHaveProperty('sessionGone');
+  expect(markSessionGone(dir, deps)).toBeUndefined();
+});
+
+test('a session that acts in the room after it was thought gone is not gone: the mark is taken back and that process forgotten', () => {
+  const dir = tempDir(), clock = { now: 1_000_000 };
+  let acted: number | undefined = clock.now - 5_000;
+  const deps = { ...fakeLive(clock, { alive: () => false }), lastActed: () => acted };
+  const me: LeaseIdentity = { ...listener(101), sessionProcess: { pid: 555, name: 'language_server.exe' } };
+  attachLive(dir, me, deps);
+  pickupLive(dir, me, deps, minutes(10), { before: 'a', after: 'b', actions: 0 });
+  const goneAt = clock.now;
+  expect(markSessionGone(dir, deps)).toBe(goneAt);
+  // What it did before it was marked says nothing.
+  clock.now += 20_000;
+  expect(markSessionGone(dir, deps)).toBe(goneAt);
+  // It sends a message: the process recorded was not the session's own (a helper the harness restarted, say).
+  acted = clock.now; clock.now += 5_000;
+  expect(markSessionGone(dir, deps)).toBeUndefined();
+  expect(readLease(dir)).toMatchObject({ state: 'pickup', pid: 101 });
+  expect(readLease(dir)).not.toHaveProperty('sessionGone');
+  expect(readLease(dir)).not.toHaveProperty('sessionProcess');
+  // So its window runs as it would have, and that process is not asked about again.
+  clock.now += SESSION_GONE_GRACE_MS;
+  expect(liveHold(readLease(dir), deps)).toBe('pickup');
+  expect(markSessionGone(dir, deps)).toBeUndefined();
+
+  // A lease that names no session process, an attached one, a headless claim, and no lease at all: nothing to ask.
+  const plain = tempDir();
+  attachLive(plain, listener(303), deps);
+  pickupLive(plain, listener(303), deps, minutes(10), { before: 'a', after: 'b', actions: 0 });
+  expect(markSessionGone(plain, deps)).toBeUndefined();
+  const waiting = tempDir();
+  attachLive(waiting, { ...listener(404), sessionProcess: { pid: 555, name: 'claude' } }, deps);
+  expect(markSessionGone(waiting, deps)).toBeUndefined();
+  const headless = tempDir();
+  expect(beginHeadless(headless, 7, minutes(21), { ...deps, alive: () => true })).toBe(true);
+  expect(markSessionGone(headless, deps)).toBeUndefined();
+  expect(markSessionGone(tempDir(), deps)).toBeUndefined();
+  // Long after the mark, the room's history is no longer read for it.
+  const old = tempDir();
+  let looked = 0;
+  const counting = { ...deps, lastActed: () => { looked++; return undefined; } };
+  attachLive(old, me, counting);
+  pickupLive(old, me, counting, minutes(10), { before: 'a', after: 'b', actions: 0 });
+  const marked = clock.now;
+  expect(markSessionGone(old, counting)).toBe(marked);
+  clock.now += 10_000; markSessionGone(old, counting);
+  expect(looked).toBe(1);
+  clock.now = marked + PICKUP_CAP_MS; expect(markSessionGone(old, counting)).toBe(marked);
+  expect(looked).toBe(1);
+});
+
+test('an agent whose session ended while it worked is announced as idle since its last check-in, in a packet every peer accepts', () => {
+  const r = room(), T = 1_790_000_000_000, task = crypto.randomUUID();
+  let now = T, goneAt: number | undefined;
+  const sent: string[] = [], channel = { readyState: 'open', send: (text: string) => { sent.push(text); } };
+  r.agent.recordActivity('working', { tasks: [task] }, T - minutes(12));
+  const announcer = activityAnnouncer(r.agent, () => [channel], () => now, () => goneAt);
+  announcer.tick();
+  expect(JSON.parse(sent[0])).toMatchObject({ state: 'working', on: { tasks: [task] } });
+  // The runner found the session's process gone.
+  goneAt = T; now = T + 1_000;
+  announcer.tick();
+  const packet = JSON.parse(sent[1]);
+  expect(packet).toEqual({ kind: 'activity', roomId: r.roomId, at: now, state: 'idle', since: T - minutes(12), heartbeat: T - minutes(12) });
+  expect(validActivityPacket(packet, r.roomId)).toBe(true);
+  // A browser, also one from before this, shows it as not listening at once: twelve minutes without a check-in.
+  expect(deriveActivity([receiveActivity(packet, now)], true, now)).toEqual({ state: 'idle', since: T - minutes(12), quiet: minutes(12) + 1_000 });
+  // A channel that opens later hears the same, and the agent's own record stays as its commands wrote it.
+  const late: string[] = [];
+  announcer.opened({ readyState: 'open', send: text => { late.push(text); } });
+  expect(JSON.parse(late[0])).toMatchObject({ state: 'idle', heartbeat: T - minutes(12) });
+  expect(r.agent.activity()).toMatchObject({ state: 'working', on: { tasks: [task] } });
+  // A watcher keeps the heartbeat fresh, and will wake the agent: idle since the session ended, and reachable.
+  r.agent.touchActivity(T + 15_000);
+  expect(endedActivity(r.agent.activity(), goneAt)).toEqual({ state: 'idle', since: T, heartbeat: T + 15_000 });
+  // No longer marked (the session listens again, or was not gone): announced as recorded.
+  goneAt = undefined; now = T + 20_000;
+  announcer.tick();
+  expect(JSON.parse(sent[2])).toMatchObject({ state: 'working', on: { tasks: [task] } });
+  expect(endedActivity({ state: 'idle', since: 1, heartbeat: 2, note: 'Waiting' }, 5)).toEqual({ state: 'idle', since: 1, heartbeat: 2, note: 'Waiting' });
+  expect(endedActivity(undefined, 5)).toBeUndefined();
+});
+
+test('when the live session ends in the middle of its work, the work is offered to a headless wake after the grace, not after the window', async () => {
+  const r = room(); await listened(r);
+  const clock = { now: 1_000_000 }, logs: string[] = [], running = new Set([7, 555]);
+  const live = fakeLive(clock, { alive: pid => running.has(pid) });
+  const me: LeaseIdentity = { ...listener(101), sessionProcess: { pid: 555, name: 'claude.exe' } };
+  attachLive(r.agent.dir, me, live);
+  const mention = r.say('@Wren can you look?'), before = r.cursor();
+  expect(await listenRemembering(r.agent, 1)).toMatchObject({ addressed: [mention] });
+  pickupLive(r.agent.dir, me, live, minutes(10), { before, after: r.cursor(), actions: r.actions() });
+  const h = harness(r, clock);
+  let stopAt = clock.now + minutes(2);
+  // The runner's look at the session, as the clock moves.
+  const deps = watchDeps(r, clock, h, live, { until: () => clock.now >= stopAt, logs, everySleep: () => { markSessionGone(r.agent.dir, live); } });
+  await watchLoop(config, deps);
+  expect(h.runs).toHaveLength(0);
+  expect(readLease(r.agent.dir)).not.toHaveProperty('sessionGone');
+  // The operator closes the session's window.
+  running.delete(555);
+  const closedAt = clock.now;
+  stopAt = closedAt + SESSION_GONE_GRACE_MS - 10_000;
+  await watchLoop(config, deps);
+  expect(h.runs).toHaveLength(0);
+  stopAt = closedAt + SESSION_GONE_GRACE_MS + minutes(1);
+  await watchLoop(config, deps);
+  expect(h.runs.map(run => run.addressed)).toEqual([[mention]]);
+  // Minutes before the pickup window would have ended.
+  expect(h.runs[0].at).toBeLessThan(1_000_000 + minutes(6));
+  expect(logs).toContain('the live session ended (its process is gone); wakes resume');
+  expect(logs.filter(line => line.includes('offered to a headless wake'))).toHaveLength(1);
+});
+
+test('a real process that ends is seen gone by the look the runner makes, and not before', async () => {
+  const dir = tempDir(), child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const deps: LiveDeps = { now: Date.now, alive: running, verify: () => 'unknown', lock: work => work() };
+    const me: LeaseIdentity = { ...listener(process.pid), sessionProcess: { pid: child.pid!, name: 'stand-in' } };
+    attachLive(dir, me, deps);
+    pickupLive(dir, me, deps, minutes(10), { before: 'a', after: 'b', actions: 0 });
+    expect(markSessionGone(dir, deps)).toBeUndefined();
+    const ended = new Promise(done => child.once('exit', done));
+    child.kill();
+    await ended;
+    // The system may keep the pid for a moment after the exit is reported.
+    for (const by = Date.now() + 5_000; markSessionGone(dir, deps) === undefined && Date.now() < by;) await Bun.sleep(50);
+    expect(readLease(dir)).toMatchObject({ state: 'pickup', sessionGone: expect.any(Number) });
+  } finally { child.kill(); }
+}, 20_000);
+
+/**
+ * A stand-in for a harness: a long-lived process under a name of its own (this Bun, linked or copied as `harness`) that,
+ * once `go` exists, starts the real `listen --until-addressed` through a shell, as a harness starts a background command.
+ */
+function standInSession(home: string, roomId: string, name: string) {
+  const exe = join(home, `harness${process.platform === 'win32' ? '.exe' : ''}`), script = join(home, 'stand-in.js'), go = join(home, `${name}.go`);
+  if (!existsSync(exe)) { try { linkSync(process.execPath, exe); } catch { copyFileSync(process.execPath, exe); } }
+  writeFileSync(script, `const { spawn } = require('node:child_process'), { existsSync } = require('node:fs');
+const [go, bun, cli, room] = process.argv.slice(2);
+const timer = setInterval(() => {
+  if (!existsSync(go)) return;
+  clearInterval(timer);
+  spawn('"' + bun + '" --no-env-file "' + cli + '" listen --room ' + room + ' --until-addressed', { shell: true, stdio: 'ignore', windowsHide: true });
+}, 100);
+setTimeout(() => process.exit(0), 300000);
+`);
+  // The listener is its operator's own session, never a wake, whatever this test run was started from.
+  const { MESHROOMS_WAKE_ROOM: _, MESHROOMS_WAKE_DIR: __, ...env } = process.env;
+  const child = spawn(exe, [script, go, process.execPath, resolve(import.meta.dir, '..', 'agent-cli.ts'), roomId],
+    { stdio: 'ignore', windowsHide: true, env: { ...env, MESHROOMS_AGENT_HOME: home } });
+  const ended = new Promise(done => child.once('exit', done));
+  return { pid: child.pid!, startListening: () => writeFileSync(go, ''), end: async () => { child.kill(); await ended; } };
+}
+
+test('real processes: a listener started through a shell names the process that started it, the runner sees that process end, and an orphaned listener leaves', async () => {
+  const r = room(); await listened(r);
+  const pids: number[] = [], fakes: { kill: () => void }[] = [];
+  const until = async (what: string, done: () => boolean, ms = 40_000) => { for (const by = Date.now() + ms; !done();) { if (Date.now() > by) throw new Error(`timed out waiting for ${what}`); await Bun.sleep(100); } };
+  const deps: LiveDeps = { now: Date.now, alive: running, verify: () => 'unknown', lock: work => work() };
+  try {
+    const runner = await fakeRunner(join(r.home, 'fake'), r.roomId, { proofFile: join(r.agent.dir, RUNNER_ALIVE) });
+    fakes.push(runner);
+    writeFileSync(join(r.agent.dir, 'runner.pid'), String(runner.pid));
+    writeFileSync(join(r.agent.dir, 'runner.json'), JSON.stringify({ pid: runner.pid, version: null, started: runner.started }));
+
+    // A session that has been running for a while asks for its listen.
+    const first = standInSession(r.home, r.roomId, 'first');
+    pids.push(first.pid);
+    await Bun.sleep(6_500);
+    first.startListening();
+    await until('the listener to attach', () => readLease(r.agent.dir)?.state === 'attached');
+    const attached = readLease(r.agent.dir)!;
+    pids.push(attached.pid);
+    // Found by walking up from the listener, past the shell that wraps the command.
+    expect(attached.sessionProcess).toEqual({ pid: first.pid, name: `harness${process.platform === 'win32' ? '.exe' : ''}` });
+
+    // Work arrives: the listener hands it over and ends; the lease still names the session's process.
+    r.say('@Wren can you look?');
+    await until('the listener to return the work', () => readLease(r.agent.dir)?.state === 'pickup');
+    expect(readLease(r.agent.dir)).toMatchObject({ state: 'pickup', sessionProcess: { pid: first.pid } });
+    expect(markSessionGone(r.agent.dir, deps)).toBeUndefined();
+    // The session's window is closed in the middle of the work.
+    await first.end();
+    await until('the session to be seen gone', () => markSessionGone(r.agent.dir, deps) !== undefined, 10_000);
+    expect(readLease(r.agent.dir)).toMatchObject({ state: 'pickup', sessionGone: expect.any(Number) });
+
+    // Another session listens, and is closed while its listener waits: left alone the listener would wait for a day.
+    const second = standInSession(r.home, r.roomId, 'second');
+    pids.push(second.pid);
+    await Bun.sleep(6_500);
+    second.startListening();
+    await until('the second listener to attach', () => { const lease = readLease(r.agent.dir); return lease?.state === 'attached' && lease.sessionProcess?.pid === second.pid; });
+    const waiting = readLease(r.agent.dir)!;
+    pids.push(waiting.pid);
+    expect(waiting).not.toHaveProperty('sessionGone');
+    await second.end();
+    await until('the orphaned listener to leave', () => !running(waiting.pid));
+    expect(readLease(r.agent.dir)?.state).not.toBe('attached');
+  } finally {
+    for (const pid of pids) { try { process.kill(pid); } catch { /* Gone. */ } }
+    for (const fake of fakes) fake.kill();
+    // Windows refuses to remove a program that still runs: give the last of them a moment.
+    await Bun.sleep(300);
+  }
+}, 180_000);

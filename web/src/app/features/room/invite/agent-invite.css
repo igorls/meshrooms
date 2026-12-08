@@ -31,10 +31,46 @@
   line-height: 1.5;
 }
 
+.mr-agent-invite__local {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-card);
+  background: var(--color-agent-soft);
+  border: 1px solid var(--color-agent-line);
+}
+
+.mr-agent-invite__local-lead {
+  margin-block: 0;
+  flex: 1 1 18rem;
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
 .mr-agent-invite__harnesses {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.mr-agent-invite__mark {
+  flex-shrink: 0;
+  margin-inline-start: calc(var(--space-2) * -1);
+}
+
+/* The badge letter of an app with no brand mark, in the mark's 16px slot and the chip's own text colour. */
+.mr-agent-invite__letter {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
 }
 
 .mr-agent-invite__actions,
@@ -111,7 +147,7 @@
   font-size: var(--text-meta);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-agent-invite__body,
   .mr-agent-invite__foot {
     padding-inline: var(--space-6);

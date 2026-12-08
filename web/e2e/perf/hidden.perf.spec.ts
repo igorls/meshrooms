@@ -1,73 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { ScriptedAgent } from '../fixtures/agent';
 import { startCoordinator } from '../fixtures/coordinator';
 import { seedRoomHistory } from '../fixtures/history';
+import { agentLinkFromPage, createRoomFromPage, inviteAgentFromPage } from '../fixtures/page-agents';
 import { installPerfInitScripts, median, PerfHarness, type WindowSample } from '../fixtures/perf';
-import { LobbyPage } from '../pages/lobby.page';
-import { RoomPageObject } from '../pages/room.page';
 import { TranscriptPage } from '../pages/transcript.page';
-
-async function createHostRoomWithAgents(origin: string, roomTitle: string) {
-  const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const rawPub = await crypto.subtle.exportKey('raw', keyPair.publicKey);
-  const publicKey = Buffer.from(rawPub).toString('base64');
-  const roomId = randomUUID();
-  const hostSession = randomUUID();
-
-  async function command(action: string, payload: Record<string, unknown>) {
-    const cmd = {
-      protocol: 'meshrooms-browser-v1',
-      origin,
-      id: randomUUID(),
-      at: Date.now(),
-      action,
-      roomId,
-      payload,
-    };
-    const encoded = new TextEncoder().encode(JSON.stringify(cmd));
-    const sig = Buffer.from(
-      await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.privateKey, encoded),
-    ).toString('base64');
-    const res = await fetch(`${origin}/api/lobby`, {
-      method: 'POST',
-      headers: {
-        Origin: origin,
-        'Content-Type': 'application/json',
-        'X-Meshrooms-Protocol': '1',
-        'X-Real-IP': '198.51.100.252',
-      },
-      body: JSON.stringify({ command: cmd, publicKey, signature: sig }),
-    });
-    if (!res.ok) throw new Error(`${action} failed: ${res.status} ${await res.text()}`);
-    return (await res.json()) as Record<string, unknown>;
-  }
-
-  await command('create', { name: 'Host', title: roomTitle, label: 'Scripted host' });
-  const inviteOnline = await command('agent-invite', { name: 'OnlineBot' });
-  await command('agent-invite', { name: 'OfflineBot' });
-
-  return {
-    roomId,
-    roomUrl: `${origin}/r/${roomId}`,
-    onlineAgentLink: `${origin}/agent/${roomId}#${String(inviteOnline['token'])}`,
-    async admitPending() {
-      const deadline = Date.now() + 15_000;
-      while (Date.now() < deadline) {
-        const st = await command('status', { session: hostSession });
-        const reqs = Array.isArray(st['requests']) ? (st['requests'] as Array<{ id?: string }>) : [];
-        if (reqs.length > 0 && reqs[0]?.id) {
-          for (const r of reqs) {
-            if (r.id) await command('decide', { requestId: r.id, admit: true });
-          }
-          return;
-        }
-        await new Promise(r => setTimeout(r, 150));
-      }
-      throw new Error('Timed out waiting for join request on scripted host');
-    },
-  };
-}
 
 test.describe('M4 hidden-tab performance budget (<= 0.3% CPU, 0 polls, live title) @perf', () => {
   test('meets <= 0.3% main-thread/renderer CPU while hidden with relay off and relay on', async ({
@@ -89,21 +26,17 @@ test.describe('M4 hidden-tab performance budget (<= 0.3% CPU, 0 polls, live titl
       const perf = await PerfHarness.attach(page);
 
       try {
-        const scripted = await createHostRoomWithAgents(coord.origin, `Hidden ${relay ? 'Relay' : 'Direct'}`);
-        agent.connect(scripted.onlineAgentLink, { harness: 'codex', model: 'gpt-5' });
-
-        const lobby = new LobbyPage(page);
-        const room = new RoomPageObject(page);
+        // The page hosts the room and makes both agent links from its invite dialog (each carries its secret): one
+        // agent connects, the other link stays unused, as an agent that never came online.
+        const title = `Hidden ${relay ? 'Relay' : 'Direct'}`;
+        const roomId = await createRoomFromPage(page, coord.origin, 'Observer', title);
+        await inviteAgentFromPage(page, agent, 'OnlineBot', { harness: 'codex', model: 'gpt-5' });
+        await agentLinkFromPage(page, 'OfflineBot');
         const transcript = new TranscriptPage(page);
 
-        await page.goto(scripted.roomUrl);
-        await lobby.requestJoin('Observer');
-        await scripted.admitPending();
-        await expect(room.title()).toHaveText(`Hidden ${relay ? 'Relay' : 'Direct'}`, { timeout: 15_000 });
-
         await seedRoomHistory(page, {
-          roomId: scripted.roomId,
-          roomTitle: `Hidden ${relay ? 'Relay' : 'Direct'}`,
+          roomId,
+          roomTitle: title,
           count: 1500,
           mixedHeights: true,
           markReadLast: true,

@@ -129,6 +129,33 @@ describe('RoomsStore: what needs the person in rooms they are not in', () => {
   });
 });
 
+describe('RoomsStore: the device a phone pairs with', () => {
+  const setup = (plane: DataPlane) => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: [...providers().slice(0, 1), { provide: DATA_PLANE, useValue: plane }] });
+    return TestBed.inject(RoomsStore);
+  };
+
+  it("is this browser's own device on the hosted site", async () => {
+    const store = setup(createStubPlane());
+    await store.ensureStarted();
+    expect(store.pairingDevice()).toBe('dev-1');
+  });
+
+  it("is the person device in the app, once its health names it (the page's own id is only `local`)", async () => {
+    const store = setup({
+      ...createStubPlane(),
+      isLocal: true,
+      start: async () => ({ deviceId: 'local', recent: [], name: 'Ada' }),
+      health: async () => ({ deviceId: 'a'.repeat(64) }),
+    });
+    await store.ensureStarted();
+    expect(store.pairingDevice()).toBe('');
+    await store.refreshHealth();
+    expect(store.pairingDevice()).toBe('a'.repeat(64));
+  });
+});
+
 describe('RoomCommands: room title settings and member rename', () => {
   it('forwards updateSettings({ title }) and renameMember() to DataPlane.command', async () => {
     const calls: { roomId: string; action: string; payload: Record<string, unknown> }[] = [];

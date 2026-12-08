@@ -72,6 +72,7 @@ function createFakeDevicesStore(options: {
   const sessions = signal<Readonly<Record<string, SessionListing>>>(options.sessions ?? {});
   const turns = signal<Readonly<Record<string, readonly RemoteTurnRecord[]>>>(options.turns ?? {});
   const enrolment = signal<ActiveEnrolment | null>(null);
+  const words = signal<string | null>(null);
   const busy = signal(false);
   const error = signal<unknown>(null);
   const supported = signal(options.supported ?? true);
@@ -97,9 +98,17 @@ function createFakeDevicesStore(options: {
     sessions: sessions.asReadonly(),
     turns: turns.asReadonly(),
     enrolment: enrolment.asReadonly(),
+    words: words.asReadonly(),
+    codeChanged: () => words.set(null),
+    showWords: async (code: string) => {
+      words.set(code.trim() ? 'amber cedar falcon maple river' : null);
+      return words();
+    },
     busy: busy.asReadonly(),
     error: error.asReadonly(),
     supported: supported.asReadonly(),
+    viaDevice: signal(false).asReadonly(),
+    serviceOrigin: signal('https://example.test').asReadonly(),
     loadMachines: async () => {
       calls.loadMachines++;
       return machines();
@@ -111,8 +120,7 @@ function createFakeDevicesStore(options: {
     startEnrolment: async (origin: string, browserName: string) => {
       calls.startEnrolment.push({ origin, browserName });
       const created: ActiveEnrolment = {
-        url: ['meshrooms', `//control?v=1&origin=${encodeURIComponent(origin)}&name=${encodeURIComponent(browserName)}`].join(':'),
-        words: 'amber cedar falcon maple river',
+        url: ['meshrooms', `//control?v=2&origin=${encodeURIComponent(origin)}&name=${encodeURIComponent(browserName)}`].join(':'),
         secret: new Uint8Array(32),
         expiresAt: Date.now() + 900_000,
       };
@@ -210,6 +218,9 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
       label: 'Test plane',
       health: async () => ({}),
       control: {} as DataPlane['control'],
+      // The page's tab bar reads the rooms' store, which listens to the plane.
+      events: () => () => undefined,
+      setVisibility: () => undefined,
     };
 
     TestBed.configureTestingModule({

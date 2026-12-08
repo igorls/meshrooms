@@ -8,7 +8,7 @@
 
 import { domainError } from './errors';
 import type { RoomStatus } from './protocol';
-import { canonicalize, type SignedRoster } from './relay-crypto';
+import { canonicalize, type RosterEntry, type SignedRoster } from './relay-crypto';
 
 export const OPERATOR_REQUEST_MAX_PENDING = 3;
 export const OPERATOR_REQUEST_DEFAULT_TTL_MS = 15 * 60_000;
@@ -1048,6 +1048,12 @@ export interface OperatorPeerContext {
   readonly now: () => number;
   readonly status: () => RoomStatus | undefined;
   readonly verifiedRoster: () => SignedRoster | undefined;
+  /**
+   * The devices this device trusts (roster-trust.ts TrustedDevices): with an anchor, a peer's member, key, role and
+   * operator are its entry's, the roster's or a certified one's, and never the room service's. Without it, the
+   * verified roster's entries alone count once there is one.
+   */
+  readonly trust?: () => { readonly anchored: boolean; readonly entries: readonly RosterEntry[]; get(id: unknown): RosterEntry | undefined };
   readonly signFn: OperatorRequestSignFn;
   readonly resolvePublicKey: () => Promise<string | undefined>;
   readonly verifyFn: OperatorRequestVerifyFn;
@@ -1056,45 +1062,65 @@ export interface OperatorPeerContext {
   readonly notify: () => void;
 }
 
+/**
+ * The room's devices as this device trusts them, when the room service's records no longer count: the trusted set with
+ * an anchor (a verified roster, or a host pin waiting for one), else the verified roster's entries; undefined in a room
+ * without either, where the service's records are all there is.
+ */
+function trustedEntries(ctx: OperatorPeerContext): { entries: readonly RosterEntry[]; get(id: string): RosterEntry | undefined } | undefined {
+  const trust = ctx.trust?.();
+  if (trust?.anchored) return { entries: trust.entries, get: id => trust.get(id) };
+  const roster = ctx.verifiedRoster();
+  return roster ? { entries: roster.body.devices, get: id => roster.body.devices.find(d => d.id === id) } : undefined;
+}
+
+const fromEntry = (entry: RosterEntry) =>
+  ({ id: entry.id, publicKey: entry.sign, memberId: entry.memberId, role: entry.role, ...(entry.operatorId ? { operatorId: entry.operatorId } : {}) });
+
 function resolveSelfIdentity(ctx: OperatorPeerContext): { deviceId: string; memberId: string; role: 'human' | 'agent'; operatorId?: string } | undefined {
+  const trusted = trustedEntries(ctx);
+  if (trusted) {
+    // With a roster, this device is the member its own entry names, never the one the service says it joined as.
+    const self = trusted.get(ctx.deviceId);
+    return self ? { deviceId: ctx.deviceId, memberId: self.memberId, role: self.role, ...(self.operatorId ? { operatorId: self.operatorId } : {}) } : undefined;
+  }
   const status = ctx.status();
   const memberId = status?.memberId;
   if (!memberId) return undefined;
-  const rosterEntry = ctx.verifiedRoster()?.body.devices.find(d => d.id === ctx.deviceId);
   const member = status?.members?.find(m => m.id === memberId);
-  const role: 'human' | 'agent' = rosterEntry?.role ?? (member?.role === 'agent' ? 'agent' : 'human');
-  const operatorId = rosterEntry?.operatorId ?? member?.operatorId;
-  return { deviceId: ctx.deviceId, memberId, role, ...(operatorId ? { operatorId } : {}) };
+  const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
+  return { deviceId: ctx.deviceId, memberId, role, ...(member?.operatorId ? { operatorId: member.operatorId } : {}) };
 }
 
+/**
+ * The member, key, role and operator of the device `deviceId` as this device knows it: with a roster, its trusted entry
+ * only, over WebRTC as over the relay (a channel proves which device sent a packet, never which member it belongs to);
+ * the room service's records only in a room with no roster, and then never for a packet that came over the relay.
+ */
 function resolvePeerIdentity(
   ctx: OperatorPeerContext,
   deviceId: string,
   fromRelay: boolean,
 ): { id: string; publicKey: string; memberId: string; role: 'human' | 'agent'; operatorId?: string } | undefined {
-  const roster = ctx.verifiedRoster();
-  if (fromRelay) {
-    const entry = roster?.body.devices.find(d => d.id === deviceId);
-    return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId, role: entry.role, ...(entry.operatorId ? { operatorId: entry.operatorId } : {}) } : undefined;
+  const trusted = trustedEntries(ctx);
+  if (trusted) {
+    const entry = trusted.get(deviceId);
+    return entry ? fromEntry(entry) : undefined;
   }
+  if (fromRelay) return undefined;
   const status = ctx.status();
   const dev = status?.devices?.find(d => d.id === deviceId);
-  if (dev) {
-    const member = status?.members?.find(m => m.id === dev.memberId);
-    const rosterEntry = roster?.body.devices.find(d => d.id === deviceId);
-    const role: 'human' | 'agent' = rosterEntry?.role ?? (member?.role === 'agent' ? 'agent' : 'human');
-    const operatorId = rosterEntry?.operatorId ?? member?.operatorId;
-    return { id: dev.id, publicKey: dev.publicKey, memberId: dev.memberId, role, ...(operatorId ? { operatorId } : {}) };
-  }
-  const entry = roster?.body.devices.find(d => d.id === deviceId);
-  return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId, role: entry.role, ...(entry.operatorId ? { operatorId: entry.operatorId } : {}) } : undefined;
+  if (!dev) return undefined;
+  const member = status?.members?.find(m => m.id === dev.memberId);
+  const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
+  return { id: dev.id, publicKey: dev.publicKey, memberId: dev.memberId, role, ...(member?.operatorId ? { operatorId: member.operatorId } : {}) };
 }
 
+/** The operator's human devices (but this one): with a roster, those its entries list under the operator only. */
 function operatorDeviceIds(ctx: OperatorPeerContext, operatorId: string): string[] {
+  const trusted = trustedEntries(ctx);
+  if (trusted) return trusted.entries.filter(e => e.id !== ctx.deviceId && e.memberId === operatorId && e.role === 'human').map(e => e.id);
   const ids = new Set<string>();
-  for (const entry of ctx.verifiedRoster()?.body.devices ?? []) {
-    if (entry.id !== ctx.deviceId && entry.memberId === operatorId && entry.role === 'human') ids.add(entry.id);
-  }
   const status = ctx.status();
   for (const dev of status?.devices ?? []) {
     if (dev.id === ctx.deviceId || dev.memberId !== operatorId) continue;

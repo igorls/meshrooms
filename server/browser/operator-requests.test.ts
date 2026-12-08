@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { deviceCodeRequest, newDeviceCodeAsk } from '../../src/browser/device-code';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -191,9 +192,10 @@ async function setupThreePartyRoom(stack: ReturnType<typeof startStack>, options
   await alice.command('decide', { requestId: aliceAfterBobReq.requests![0]!.id, admit: true });
 
   // 2. Bob links Bob Phone as a second human device.
-  await bobPhone.command('request', { kind: 'companion', name: 'Bob', label: 'Bob Phone', ...(await bobPhone.encBinding()) });
-  const phoneStatus = await bobPhone.command('status', { session: crypto.randomUUID() }) as RoomStatus;
-  await bobDesktop.command('link', { code: phoneStatus.request!.code });
+  // The phone makes its device code and asks with what it derives (src/browser/device-code.ts); Bob types the code.
+  const phoneCode = await deviceCodeRequest(newDeviceCodeAsk(), roomId, bobPhoneId.publicKey);
+  await bobPhone.command('request', { kind: 'companion', name: 'Bob', label: 'Bob Phone', ...phoneCode, ...(await bobPhone.encBinding()) });
+  await bobDesktop.command('link', { lookups: [phoneCode.lookup] });
 
   // 3. Bob invites BobBot; Alice invites AliceBot.
   const bobInvite = await bobDesktop.command('agent-invite', { name: 'BobBot' }) as { token: string };
@@ -205,7 +207,7 @@ async function setupThreePartyRoom(stack: ReturnType<typeof startStack>, options
   writeFileSync(join(bobAgent.dir, 'room.json'), JSON.stringify({
     origin: stack.origin,
     roomId,
-    hostPin: aliceId.id.slice(0, 16),
+    hostPin: aliceId.id.slice(0, 32),
   }), { mode: 0o600 });
 
   let wakeServer: ReturnType<typeof Bun.serve> | undefined;
@@ -222,7 +224,7 @@ async function setupThreePartyRoom(stack: ReturnType<typeof startStack>, options
 
   const publishRoster = async (prev?: SignedRoster): Promise<SignedRoster> => {
     const status = await alice.command('status', { session: crypto.randomUUID() }) as RoomStatus;
-    const next = await buildNextHostRoster(status, aliceId.id, prev ?? status.roster, v => alice.sign(v));
+    const next = await buildNextHostRoster(status, aliceId.id, prev ?? status.roster, v => alice.sign(v), undefined, undefined, () => true);
     if (!next) return status.roster!;
     await alice.command('roster-publish', { roster: next });
     return next;
@@ -234,7 +236,7 @@ async function setupThreePartyRoom(stack: ReturnType<typeof startStack>, options
     roomId,
     alice, bobDesktop, bobPhone, bobAgent, aliceAgent,
     aliceId, bobDesktopId, bobPhoneId, bobAgentId, aliceAgentId,
-    hostPin: aliceId.id.slice(0, 16),
+    hostPin: aliceId.id.slice(0, 32),
     roster,
     latestStatus,
     publishRoster,
@@ -646,7 +648,7 @@ describe('Operator-Only Private Agent Requests — E2E Relay, Zero Leakage, Mult
     expect(fourth.status).toBe('pending');
   }, 20_000);
 
-  test('CLI arg parsing, MCP schema/toolArgv, help output, and agent-join.md version boundary', async () => {
+  test('CLI arg parsing, MCP schema/toolArgv, help output, and agent-join.md naming the commands', async () => {
     const ROOM = '00000000-0000-4000-8000-000000000001';
     const REQ_ID = '00000000-0000-4000-8000-000000000099';
 
@@ -678,14 +680,14 @@ describe('Operator-Only Private Agent Requests — E2E Relay, Zero Leakage, Mult
     ]);
     expect(() => parseCliOperatorOptions('onlyone:Only')).toThrow();
 
-    // help lists the new CLI commands, while agent-join.md keeps the beta.20 boundary untouched.
+    // help lists the new CLI commands, and since beta.21 agent-join.md tells a joining agent about them.
     const help = await agentCli(['help']) as { usage: string[] };
     expect(help.usage.some(l => l.startsWith('ask-operator '))).toBe(true);
     expect(help.usage.some(l => l.startsWith('operator-request-wait '))).toBe(true);
     expect(help.usage.some(l => l.startsWith('operator-request-cancel '))).toBe(true);
 
     const agentJoinMd = readFileSync(join(import.meta.dir, 'agent-join.md'), 'utf8');
-    expect(agentJoinMd).not.toContain('ask-operator');
+    for (const command of ['ask-operator', 'operator-request-wait', 'operator-request-cancel']) expect(agentJoinMd).toContain(command);
 
     // MCP schemas & toolArgv wiring
     const calls: string[][] = [];

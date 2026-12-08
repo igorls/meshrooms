@@ -141,7 +141,7 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       await page.keyboard.press('ArrowRight');
       await expect(invite.agentPanel()).toBeVisible();
       const agentLink = await invite.createAgentInvite('HelperBot');
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(agentLink);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(agentLink);
       expect(match).toBeTruthy();
 
       await page.keyboard.press('Escape');
@@ -151,9 +151,12 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       const scripted = agents.create();
       await scripted.connect(match![0]);
       const admit = room.admitButton().first();
-      if (await admit.isVisible().catch(() => false)) {
-        await admit.click();
-      }
+      await expect.poll(async () => {
+        if (scripted.status().admitted) return true;
+        if (await admit.isVisible()) await admit.click();
+        return false;
+      }, { timeout: 20_000 }).toBe(true);
+      await page.mouse.move(0, 0);
       await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
 
       // 4. Find bar keyboard open + Escape focus restoration
@@ -162,6 +165,10 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       await expect(transcript.findBar()).toBeVisible();
       await expect(transcript.findInput()).toBeFocused();
       await page.keyboard.type('alpha');
+      await expect(transcript.findInput()).toHaveValue('alpha');
+      // A visible tooltip receives Escape first. Exercise the Find bar after the previous trigger has lost focus.
+      await expect(page.locator('mr-tooltip-bubble')).toHaveCount(0);
+      await expect(transcript.findInput()).toBeFocused();
       await page.keyboard.press('Escape');
       await expect(transcript.findBar()).toBeHidden();
       await expect(transcript.findButton()).toBeFocused();

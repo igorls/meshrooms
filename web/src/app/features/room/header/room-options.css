@@ -1,0 +1,206 @@
+/* Laid out as the panel's own rows were: the name on top, then the links. */
+:host {
+  display: grid;
+}
+
+.mr-room-title__name {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-block-end: 1px solid var(--color-border);
+  margin-block-end: var(--space-2);
+}
+
+.mr-room-title__form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-room-title__label {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-room-title__current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.mr-room-title__current-name {
+  min-inline-size: 0;
+  font-size: var(--text-ui);
+  overflow-wrap: anywhere;
+}
+
+.mr-room-title__rename {
+  flex-shrink: 0;
+}
+
+.mr-room-title__input {
+  inline-size: 100%;
+}
+
+.mr-room-title__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+}
+
+.mr-room-title__error {
+  margin: 0;
+  color: var(--color-error-text);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.mr-room-title__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-start: var(--space-1);
+}
+
+.mr-room-title__links {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Drawn like a menu's items. */
+.mr-room-title__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  min-block-size: var(--control-height-compact);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-ui);
+  text-align: start;
+  cursor: pointer;
+  outline-offset: -2px;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-room-title__link:hover {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-room-title__link svg {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.mr-room-title__link:hover svg {
+  color: inherit;
+}
+
+/* Each link opens a part of Room details: on a phone a chevron says so. */
+.mr-room-title__link-go {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .mr-room-title__link {
+    min-block-size: var(--target-min);
+  }
+}
+
+/* On a phone the panel is a sheet (popover.ts, shared.css): the room's name set large on top, then its parts as one
+   grouped list, rows for a thumb with a hairline between them, each ending in a chevron. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-room-title__name {
+    gap: var(--space-2);
+    margin-block-end: var(--space-5);
+    padding-block: var(--space-1) 0;
+    padding-inline: var(--space-5);
+    border-block-end: 0;
+  }
+
+  .mr-room-title__current-name {
+    font-size: var(--text-heading);
+    font-weight: 750;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+  }
+
+  .mr-room-title__label {
+    font-size: var(--text-label);
+  }
+
+  .mr-room-title__hint {
+    font-size: var(--text-label);
+  }
+
+  .mr-room-title__links {
+    overflow: hidden;
+    border-radius: var(--radius-surface);
+    background: var(--color-surface-soft);
+  }
+
+  .mr-room-title__links > li {
+    position: relative;
+  }
+
+  /* The hairline starts where the label does, past the icon. */
+  .mr-room-title__links > li + li::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: calc(var(--space-5) + 20px + var(--space-5)) 0;
+    border-block-start: 1px solid var(--color-border);
+  }
+
+  .mr-room-title__link {
+    gap: var(--space-5);
+    min-block-size: 52px;
+    padding-inline: var(--space-5) var(--space-4);
+    border-radius: 0;
+    font-size: var(--text-body);
+  }
+
+  .mr-room-title__link > svg {
+    inline-size: 20px;
+    block-size: 20px;
+  }
+
+  .mr-room-title__link > span {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .mr-room-title__link > .mr-room-title__link-go {
+    display: block;
+    inline-size: 18px;
+    block-size: 18px;
+    color: var(--color-text-muted);
+  }
+
+  .mr-room-title__link-go:dir(rtl) {
+    scale: -1 1;
+  }
+
+  .mr-room-title__link:hover,
+  .mr-room-title__link:active {
+    background: var(--color-accent-tint);
+    color: var(--color-text);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-room-title__link {
+    transition: none;
+  }
+}

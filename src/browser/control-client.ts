@@ -12,12 +12,14 @@
  *   before anything is decrypted. A frame from a device it doesn't know goes to `onUnknown`, which enrolment uses
  *   (openEnrolled). Nothing a frame says is trusted beyond who sent it: what it may ask for is the receiver's business.
  *
- * Enrolment helpers: the `meshrooms://control` link a browser opens at its machine, the five words both show, and the
- * machine's `enrolled` packet, which the browser trusts only when it carries an HMAC under the link's secret.
+ * Enrolment helpers: the `meshrooms://control` link a browser opens at its machine, the code the app there shows, the
+ * five words the browser then shows (bound to the link and that code), and the machine's `enrolled` packet, which the
+ * browser trusts only when it carries an HMAC under the link's secret.
  */
 import { domainError, type DomainErrorCode } from './errors';
 import { CONTROL_ROOM_ID, browserProtocol, controlRoom, type Command } from './protocol';
-import { PAIR_WORDS, encodeSecret, pairingName } from './pairing';
+import { encodeSecret, normalPhrase, pairingName } from './pairing';
+import { PAIR_WORDS } from './pair-word-list';
 import {
   decryptRelayEnvelope, decryptSelfCertifiedEnvelope, encryptRelayEnvelope, verifyEncBinding, type RelayEnvelope, type RosterEntry,
 } from './relay-crypto';
@@ -35,7 +37,11 @@ export const CONTROL_MAX_PARTIAL = 4;
 export const CONTROL_SEND_TIMEOUT_MS = 15_000;
 /** A request is valid this long at most (its `expiresAt` - `at`), and a machine remembers its id twice as long. */
 export const CONTROL_REQUEST_TTL_MS = 120_000;
-export const CONTROL_LINK_VERSION = '1';
+/**
+ * 2: the words are bound to a code the app on the machine shows (controlCode), not to the link alone. A version 1 link
+ * gave words its own page could show, so the app refuses it, and an app from before refuses this one.
+ */
+export const CONTROL_LINK_VERSION = '2';
 /** Envelope ids remembered against repeats, at most this many. */
 export const CONTROL_MAX_RECEIVED = 10_000;
 /** A connection ready at least this long counts as working: the next failure starts the backoff over. */
@@ -80,10 +86,18 @@ export type ControlClientOptions = {
   self: ControlSelf;
   /** The devices this one talks to, sent at every connect and with relink(). */
   links: () => string[];
-  keysOf: (device: string) => ControlKeys | undefined;
-  /** The control domain of traffic with `peer`: a machine uses its own (controlRoom(self)), a browser the machine's. */
-  domain: (peer: string) => string;
-  onPacket: (from: string, packet: unknown) => void;
+  /**
+   * A device's keys. For a frame that came in, `room` is the domain its envelope names: a device that is both a machine
+   * and a controller (a desktop app that controls other computers) tells by it which of the two the sender is to it.
+   */
+  keysOf: (device: string, room?: string) => ControlKeys | undefined;
+  /**
+   * The control domain of traffic with `peer`: a machine uses its own (controlRoom(self)), a browser the machine's.
+   * `room` as for keysOf; the envelope is only opened in the domain this returns, whatever it names.
+   */
+  domain: (peer: string, room?: string) => string;
+  /** A packet from a known device, and the domain it came in (as keysOf's `room`). */
+  onPacket: (from: string, packet: unknown, room?: string) => void;
   onPeers?: (peers: ControlPeer[], offers: string[]) => void;
   /** A frame from a device `keysOf` doesn't know: enrolment opens it (openEnrolled), everyone else drops it. */
   onUnknown?: (envelope: RelayEnvelope) => void;
@@ -151,21 +165,24 @@ export class ControlClient {
   /** Asks for the peers now; the answer comes to onPeers. */
   askPeers() { if (this.ready) this.raw({ t: 'peers' }); }
 
-  /** Seals `packet` to `to` and sends it, in parts if it must; resolves when the service took every frame. */
-  async send(to: string, packet: unknown, keys = this.options.keysOf(to)) {
+  /**
+   * Seals `packet` to `to` and sends it, in parts if it must; resolves when the service took every frame. `room` is the
+   * domain to send in, for a device that is both a machine and a controller (default: options.domain).
+   */
+  async send(to: string, packet: unknown, keys = this.options.keysOf(to), room = this.options.domain(to)) {
     if (!keys || keys.device !== to) throw new ControlSendError('unknown-recipient');
     const bytes = textEncoder.encode(JSON.stringify(packet));
     if (bytes.length > CONTROL_MAX_MESSAGE_BYTES) throw new ControlSendError('too-large');
-    if (bytes.length <= CONTROL_SINGLE_BYTES) return this.frame(to, keys, packet);
+    if (bytes.length <= CONTROL_SINGLE_BYTES) return this.frame(to, keys, packet, room);
     const msg = crypto.randomUUID(), n = Math.ceil(bytes.length / CONTROL_CHUNK_BYTES);
     for (let i = 0; i < n; i++)
-      await this.frame(to, keys, { v: 1, t: 'part', msg, i, n, data: bytesToBase64(bytes.subarray(i * CONTROL_CHUNK_BYTES, (i + 1) * CONTROL_CHUNK_BYTES)) });
+      await this.frame(to, keys, { v: 1, t: 'part', msg, i, n, data: bytesToBase64(bytes.subarray(i * CONTROL_CHUNK_BYTES, (i + 1) * CONTROL_CHUNK_BYTES)) }, room);
   }
 
-  private async frame(to: string, keys: ControlKeys, packet: unknown) {
+  private async frame(to: string, keys: ControlKeys, packet: unknown, room: string) {
     if (!this.ready || !this.ws) throw new ControlSendError('offline');
     const envelope = await encryptRelayEnvelope(packet, {
-      room: this.options.domain(to), from: this.options.self.id, id: crypto.randomUUID(), seq: ++this.seq, rosterVersion: 1, lane: 'primary',
+      room, from: this.options.self.id, id: crypto.randomUUID(), seq: ++this.seq, rosterVersion: 1, lane: 'primary',
       recipients: [{ id: to, enc: keys.enc, encVersion: keys.encVersion } as RosterEntry], sign: this.options.self.sign,
     });
     const ws = this.ws;
@@ -258,11 +275,12 @@ export class ControlClient {
   private async receive(envelope: RelayEnvelope) {
     const from = envelope?.from;
     if (typeof from !== 'string') return this.options.onDrop?.('no-sender');
-    const keys = this.options.keysOf(from);
+    const named = typeof envelope.room === 'string' ? envelope.room : undefined;
+    const keys = this.options.keysOf(from, named);
     if (!keys) { if (this.options.onUnknown) this.options.onUnknown(envelope); else this.options.onDrop?.('unknown-sender'); return; }
     let packet: any;
     try {
-      ({ packet } = await decryptRelayEnvelope(envelope, { room: this.options.domain(from), selfDeviceId: this.options.self.id, selfEncPrivateKey: this.options.self.encPrivateKey,
+      ({ packet } = await decryptRelayEnvelope(envelope, { room: this.options.domain(from, named), selfDeviceId: this.options.self.id, selfEncPrivateKey: this.options.self.encPrivateKey,
         selfEncVersion: this.options.self.encVersion, senderSignKey: keys.sign, expectedFrom: from }));
     } catch { return this.options.onDrop?.('unreadable'); }
     // The same envelope twice (the service lets an id through once in 10 minutes; this side remembers it too).
@@ -271,9 +289,10 @@ export class ControlClient {
     const key = `${from}:${envelope.id}`;
     if (this.received.has(key)) return this.options.onDrop?.('repeated');
     this.received.set(key, now + 2 * CONTROL_REQUEST_TTL_MS);
-    if (packet?.t !== 'part') return this.options.onPacket(from, packet);
-    const whole = this.assemble(from, packet);
-    if (whole !== undefined) this.options.onPacket(from, whole);
+    if (packet?.t !== 'part') return this.options.onPacket(from, packet, named);
+    // Parts are kept apart by domain too: a packet is never put together across a device's two roles.
+    const whole = this.assemble(`${named ?? ''}|${from}`, packet);
+    if (whole !== undefined) this.options.onPacket(from, whole, named);
   }
 
   /** Puts a packet's parts back together; the whole packet once its last part is in. */
@@ -323,16 +342,31 @@ export function controlLink(fields: ControlLinkFields) {
 const sha256 = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
 /** A field as the words bind it: its UTF-8 length as 4 bytes, big-endian, then its bytes, so no two lists of fields run together. */
 const field = (text: string) => { const bytes = textEncoder.encode(text); return [bytes.length >>> 24 & 255, bytes.length >>> 16 & 255, bytes.length >>> 8 & 255, bytes.length & 255, ...bytes]; };
+/** How many words the app's code has: four from the pairing list, so it reads as a different thing from the five words. */
+export const CONTROL_CODE_WORDS = 4;
+/**
+ * The app's code as typed: lower case, single spaces, CONTROL_CODE_WORDS words from the pairing list. Undefined for
+ * anything else, so a typo is caught before it costs one of the app's five tries.
+ */
+export function controlCode(typed: unknown) {
+  if (typeof typed !== 'string' || typed.length > 200) return undefined;
+  const code = normalPhrase(typed), words = code.split(' ');
+  return words.length === CONTROL_CODE_WORDS && words.every(w => PAIR_WORDS.includes(w)) ? code : undefined;
+}
 /**
  * The five words the browser shows and the person types at the machine: word i is byte i of sha256 of
- * "meshrooms-control-v1:" ++ secret ++ field(origin) ++ field(name) ++ field(device) ++ the browser's raw signing key, with
- * each field length-prefixed (above), and the name as the link carries it, before any cleaning. A link made by anyone
- * else, or changed on its way (another service, another name, another key), gives other words than the person's
- * browser shows.
+ * "meshrooms-control-v2:" ++ secret ++ field(origin) ++ field(name) ++ field(device) ++ field(code) ++ the browser's raw
+ * signing key, with each field length-prefixed (above), the name as the link carries it, before any cleaning, and
+ * `code` the app's code as controlCode gives it.
+ *
+ * The code is made by the app on the machine when its window opens, from its own randomness, and shown only there. A page
+ * that made the link knows everything else, but not the code, so it can't show these words unless the person copies the
+ * code from the app into it. A link changed on its way (another service, another name, another key) gives other words
+ * too.
  */
-export async function controlWords(secret: Uint8Array, fields: { origin: string; name: string; device: string; sign: string }) {
-  const digest = await sha256(new Uint8Array([...textEncoder.encode('meshrooms-control-v1:'), ...secret, ...field(fields.origin), ...field(fields.name), ...field(fields.device),
-    ...base64ToBytes(fields.sign)]));
+export async function controlWords(secret: Uint8Array, fields: { origin: string; name: string; device: string; sign: string }, code: string) {
+  const digest = await sha256(new Uint8Array([...textEncoder.encode('meshrooms-control-v2:'), ...secret, ...field(fields.origin), ...field(fields.name), ...field(fields.device),
+    ...field(code), ...base64ToBytes(fields.sign)]));
   return [0, 1, 2, 3, 4].map(i => PAIR_WORDS[digest[i]]).join(' ');
 }
 

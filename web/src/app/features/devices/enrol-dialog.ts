@@ -1,6 +1,6 @@
 import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { errorCodeOf } from '@domain/browser/errors';
-import type { EnrolledMachineRecord } from '../../state/devices/control-storage';
+import type { MachineRecord } from '../../state/devices/control-storage';
 import { DevicesStore } from '../../state/devices/devices-store';
 import { Button } from '../../ui/button/button';
 import { CopyField } from '../../ui/copy-field/copy-field';
@@ -33,7 +33,7 @@ import type { EnrolDialogData } from './devices.model';
 export class EnrolDialog implements OnInit {
   private readonly store = inject(DevicesStore);
   private readonly devicesCopy = inject(DevicesCopy);
-  private readonly ref = inject<DialogRef<EnrolledMachineRecord | undefined>>(DIALOG_REF);
+  private readonly ref = inject<DialogRef<MachineRecord | undefined>>(DIALOG_REF);
   private readonly data = inject<EnrolDialogData | undefined>(DIALOG_DATA, { optional: true });
 
   protected readonly t = this.devicesCopy.text;
@@ -47,18 +47,20 @@ export class EnrolDialog implements OnInit {
 
   protected readonly browserName = signal(this.data?.defaultBrowserName ?? '');
   protected readonly revokingDeviceId = signal<string | null>(null);
-  protected readonly newlyEnrolled = signal<EnrolledMachineRecord | null>(null);
+  protected readonly newlyEnrolled = signal<MachineRecord | null>(null);
   protected readonly enrolFailed = signal<boolean>(false);
 
   private readonly seenDevicesOnOpen = new Set<string>(this.store.machines().map(m => m.device));
 
-  protected readonly origin = computed(() =>
-    typeof location !== 'undefined' ? location.origin : ''
-  );
+  protected readonly origin = this.store.serviceOrigin;
 
+  /** What the person typed from the Meshrooms app on the other computer. */
+  protected readonly code = signal('');
+
+  /** The five words for the app: none until the code it shows is typed here. */
   protected readonly words = computed<readonly string[]>(() => {
-    const active = this.enrolment();
-    return active ? active.words.split(/\s+/).filter(Boolean) : [];
+    const words = this.enrolment() ? this.store.words() : null;
+    return words ? words.split(/\s+/).filter(Boolean) : [];
   });
 
   protected readonly offersLabel = computed(() =>
@@ -110,7 +112,19 @@ export class EnrolDialog implements OnInit {
     this.browserName.set(el.value);
   }
 
+  protected onCodeInput(event: Event): void {
+    this.code.set((event.target as HTMLInputElement).value);
+    // Words for the code as it was must not stay up: the person could type them into the app.
+    this.store.codeChanged();
+  }
+
+  protected async showWords(event: Event): Promise<void> {
+    event.preventDefault();
+    if (this.code().trim()) await this.store.showWords(this.code());
+  }
+
   protected async generateLink(): Promise<void> {
+    this.code.set('');
     this.enrolFailed.set(false);
     this.newlyEnrolled.set(null);
     const placeholder = this.t().enrol.browserNamePlaceholder;
@@ -124,6 +138,7 @@ export class EnrolDialog implements OnInit {
 
   protected cancelActiveEnrolment(): void {
     this.store.cancelEnrolment();
+    this.code.set('');
     this.enrolFailed.set(false);
   }
 

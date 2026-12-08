@@ -11,14 +11,16 @@
 <body>
   <main>
     <h1 id="title">Control this computer</h1>
+    <p id="origin" class="origin" dir="ltr"></p>
     <p id="lead"></p>
-    <p id="from" class="note"></p>
     <form id="ask" hidden>
-      <label for="words">Type the five words your browser shows</label>
+      <p class="step">In Meshrooms in your browser, at the address above, type this code:</p>
+      <p id="code" class="code" dir="ltr"></p>
+      <label for="words">Then type the five words your browser shows</label>
       <input id="words" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100">
       <p id="problem" class="problem" role="alert"></p>
       <div class="actions"><button id="next" type="submit" class="primary" disabled>Next</button><button id="reject" type="button">Reject</button></div>
-      <p class="note">The name and address come from the link, not from Meshrooms: only let in a browser you opened yourself. If you didn't ask for this, reject it.</p>
+      <p class="note">The address and the name come from the link. Type this code only into Meshrooms at that address, in a browser you opened yourself: any other page that asks for it wants to control the agents on this computer. If you didn't ask for this, reject it.</p>
     </form>
     <form id="review" hidden>
       <fieldset id="harnesses-box">
@@ -26,9 +28,8 @@
         <div id="harnesses"></div>
         <p class="note" id="harnesses-note"></p>
       </fieldset>
-      <label class="check"><input id="trusted" type="checkbox"> Let this browser send prompts to them</label>
-      <p class="note">Without this, the browser sees this computer and its sessions, but can't prompt them. A prompt runs in the session as you would at this computer, with that session's own permissions.</p>
-      <div class="actions"><button id="enrol" type="submit" class="primary">Let this browser in</button><button id="reject2" type="button">Reject</button></div>
+      <p class="note">This browser will see the sessions of the harnesses ticked here. It can send them prompts only once you mark it trusted in this app's Remote control window (tray menu). A prompt runs in the session as you would at this computer, with that session's own permissions.</p>
+      <div class="actions"><button id="enrol" type="submit" class="primary" disabled>Let this browser in</button><button id="reject2" type="button">Reject</button></div>
     </form>
     <p id="after-problem" class="problem" role="alert"></p>
     <div class="actions" id="after" hidden><button id="close" type="button">Close</button></div>

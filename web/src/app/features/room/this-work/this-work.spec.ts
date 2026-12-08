@@ -77,22 +77,6 @@ describe('ThisWork, WorkList, TaskDetail, DecisionDetail', () => {
 
   beforeEach(() => {
     halfMinuteSig.set(Date.now());
-    if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
   });
 
   async function setup(options: { failChangeTask?: boolean } = {}) {
@@ -446,7 +430,7 @@ describe('ThisWork, WorkList, TaskDetail, DecisionDetail', () => {
     outcomeBtn.click();
     fixture.detectChanges();
 
-    (el.querySelector('.mr-work-thread__send') as HTMLButtonElement).click();
+    (el.querySelector('mr-work-thread .mr-composer-core__send') as HTMLButtonElement).click();
     await Promise.resolve();
     await fixture.whenStable();
 
@@ -455,6 +439,7 @@ describe('ThisWork, WorkList, TaskDetail, DecisionDetail', () => {
       text: 'Looks good, ship it!',
       threadId: taskThreadId,
       surface: 'outcome',
+      replyTo: 'tm-1',
     });
 
     // Open MessageThreadDetail for message ref

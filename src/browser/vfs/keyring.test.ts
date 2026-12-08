@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { base64, deviceId, encode } from '../protocol';
+import { base64, deviceId, encode, verify } from '../protocol';
 import {
   bytesToBase64,
   canonicalize,
@@ -7,7 +7,6 @@ import {
   generateEncKeyPair,
   hashRosterBody,
   importEncPublicKey,
-  signDelegatedEntry,
   signEncBinding,
   signRoster,
   type RosterBody,
@@ -15,6 +14,7 @@ import {
   type SignFn,
   type SignedRoster,
 } from '../relay-crypto';
+import { signDelegatedEntry, signDeviceCapability } from '../roster-crypto';
 import {
   VFS_EPOCH_WRAP_DOMAIN,
   VFS_GRANT_WRAP_DOMAIN,
@@ -105,6 +105,7 @@ async function toRosterEntry(peer: TestPeer, room = ROOM_ID): Promise<RosterEntr
     enc: peer.encPub,
     encVersion: peer.encVersion,
     encSig,
+    cap: await signDeviceCapability(peer.sign, { room, deviceId: peer.id, enc: peer.encPub, encVersion: peer.encVersion, at: 1 }),
     memberId: peer.memberId,
     role: peer.role,
     ...(peer.operatorId ? { operatorId: peer.operatorId } : {}),
@@ -120,6 +121,9 @@ async function buildSignedRoster(options: {
   peers: TestPeer[];
   removed?: { id: string; at: number; revoked: boolean }[];
   at?: number;
+  /** The member record (roster-workspace.ts): members flagged with the workspace, and whether history is on. */
+  memberJoins?: { id: string; at: number; workspace?: true }[];
+  historyForNewcomers?: true;
 }): Promise<SignedRoster> {
   const room = options.room ?? ROOM_ID;
   const devices = await Promise.all(options.peers.map(p => toRosterEntry(p, room)));
@@ -132,6 +136,8 @@ async function buildSignedRoster(options: {
     host: options.host.id,
     devices,
     removed: options.removed ?? [],
+    ...(options.memberJoins ? { memberJoins: options.memberJoins } : {}),
+    ...(options.historyForNewcomers ? { historyForNewcomers: true as const } : {}),
   };
   return signRoster(body, (options.signer ?? options.host).sign);
 }
@@ -173,7 +179,7 @@ describe('VfsKeyring — host-only Epoch-1 bootstrap & fail-closed behavior', ()
     const guest = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
     const roster = await buildSignedRoster({ version: 1, host, peers: [host, guest] });
 
-    const guestKr = makeKeyring(guest, host.id.slice(0, 16));
+    const guestKr = makeKeyring(guest, host.id.slice(0, 32));
     await expectVfsError(guestKr.bootstrapEpoch1(roster), 'VFS_EPOCH_UNAUTHORIZED');
     expect(guestKr.isInitialized()).toBe(false);
   });
@@ -188,9 +194,9 @@ describe('VfsKeyring — host-only Epoch-1 bootstrap & fail-closed behavior', ()
     });
     const roster = await buildSignedRoster({ version: 1, host, peers: [host, guest, agent] });
 
-    const hostKr = makeKeyring(host, host.id.slice(0, 16));
-    const guestKr = makeKeyring(guest, host.id.slice(0, 16));
-    const agentKr = makeKeyring(agent, host.id.slice(0, 16));
+    const hostKr = makeKeyring(host, host.id.slice(0, 32));
+    const guestKr = makeKeyring(guest, host.id.slice(0, 32));
+    const agentKr = makeKeyring(agent, host.id.slice(0, 32));
 
     const { header, wrapChunks, record } = await hostKr.bootstrapEpoch1(roster);
     expect(header.body.epoch).toBe(1);
@@ -276,7 +282,7 @@ describe('VfsKeyring — host-only Epoch-1 bootstrap & fail-closed behavior', ()
       signature: await host.sign(canonicalize({ d: VFS_KEY_WRAP_SIG_DOMAIN, body: chunkBody })),
     };
 
-    const guestKr = makeKeyring(guest, host.id.slice(0, 16));
+    const guestKr = makeKeyring(guest, host.id.slice(0, 32));
     await expectVfsError(
       guestKr.acceptEpochBroadcast({ header, wrapChunks: [fakeChunk], roster }),
       'VFS_KEY_COMMIT_MISMATCH',
@@ -293,8 +299,8 @@ describe('VfsKeyring — forward-only rotation, revocation & anti-rollback', () 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
-    const eveKr = makeKeyring(eve, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
+    const eveKr = makeKeyring(eve, host.id.slice(0, 32));
 
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
@@ -407,7 +413,7 @@ describe('VfsKeyring — forward-only rotation, revocation & anti-rollback', () 
 
     // Pick a peer guaranteed to land in chunk 1 (highest sorted deviceId).
     const lastPeer = [...others].sort((a, b) => (a.id < b.id ? -1 : 1)).at(-1)!;
-    const lastKr = makeKeyring(lastPeer, host.id.slice(0, 16));
+    const lastKr = makeKeyring(lastPeer, host.id.slice(0, 32));
     const rec = await lastKr.acceptEpochBroadcast({ header, wrapChunks, roster });
     expect(constantTimeEqual(rec.key, record.key)).toBe(true);
   });
@@ -425,7 +431,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
 
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
@@ -442,7 +448,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     const grant = await aliceKr.createKeyGrant({ recipient: delegatedAgentEntry, roster: rosterV2 });
     expect(grant.body.entries.length).toBe(2);
 
-    const agentKr = makeKeyring(agent, host.id.slice(0, 16));
+    const agentKr = makeKeyring(agent, host.id.slice(0, 32));
     const installed = await agentKr.acceptKeyGrant({ grant, roster: rosterV2 });
     expect(installed.length).toBe(2);
     expect(agentKr.activeEpoch).toBe(2);
@@ -478,7 +484,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
       body: forgedGrant.body,
       signature: await alice.sign(canonicalize({ d: 'meshrooms-vfs-key-grant-v1', body: forgedGrant.body })),
     };
-    const victimKr = makeKeyring(agent, host.id.slice(0, 16));
+    const victimKr = makeKeyring(agent, host.id.slice(0, 32));
     await expectVfsError(
       victimKr.acceptKeyGrant({ grant: forgedGrantSigned, roster: rosterV2 }),
       'VFS_EPOCH_UNAUTHORIZED',
@@ -523,7 +529,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
       body: evilGrantBody,
       signature: await alice.sign(canonicalize({ d: VFS_KEY_GRANT_SIG_DOMAIN, body: evilGrantBody })),
     };
-    const victim2 = makeKeyring(agent, host.id.slice(0, 16));
+    const victim2 = makeKeyring(agent, host.id.slice(0, 32));
     await expectVfsError(
       victim2.acceptKeyGrant({ grant: evilGrant, roster: rosterV2 }),
       'VFS_KEY_COMMIT_MISMATCH',
@@ -538,7 +544,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host: hostA, peers: [hostA, hostB] });
     const krA = makeKeyring(hostA);
-    const krB = makeKeyring(hostB, hostA.id.slice(0, 16));
+    const krB = makeKeyring(hostB, hostA.id.slice(0, 32));
     const ep1 = await krA.bootstrapEpoch1(rosterV1);
     await krB.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
 
@@ -547,7 +553,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     const rosterV3 = await buildSignedRoster({ version: 3, prev: rosterV2, host: hostB, peers: [hostA, hostB, newcomer] });
 
     // Host B rotates to Epoch 2 after transfer.
-    const krBAsNewHost = makeKeyring(hostB, hostB.id.slice(0, 16));
+    const krBAsNewHost = makeKeyring(hostB, hostB.id.slice(0, 32));
     await krBAsNewHost.hydrate([krB.getRecord(1)!]);
     const ep2 = await krBAsNewHost.rotateEpoch(rosterV3);
 
@@ -555,11 +561,11 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     const grant = await krBAsNewHost.createKeyGrant({ recipient: newcomerEntry, roster: rosterV3 });
 
     // Without trustedPriorHosts, Epoch 1 (signed by former host A) fails closed.
-    const krNew1 = makeKeyring(newcomer, hostB.id.slice(0, 16));
+    const krNew1 = makeKeyring(newcomer, hostB.id.slice(0, 32));
     await expectVfsError(krNew1.acceptKeyGrant({ grant, roster: rosterV3 }), 'VFS_EPOCH_UNAUTHORIZED');
 
     // With verified prior host key from roster chain, both epochs install and verify cleanly!
-    const krNew2 = makeKeyring(newcomer, hostB.id.slice(0, 16));
+    const krNew2 = makeKeyring(newcomer, hostB.id.slice(0, 32));
     await krNew2.acceptKeyGrant({
       grant,
       roster: rosterV3,
@@ -577,8 +583,8 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host: hostA, peers: [hostA, hostB, memberC] });
     const krA = makeKeyring(hostA);
-    const krB = makeKeyring(hostB, hostA.id.slice(0, 16));
-    const krC = makeKeyring(memberC, hostA.id.slice(0, 16));
+    const krB = makeKeyring(hostB, hostA.id.slice(0, 32));
+    const krC = makeKeyring(memberC, hostA.id.slice(0, 32));
 
     const ep1 = await krA.bootstrapEpoch1(rosterV1);
     await krB.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
@@ -616,14 +622,14 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, bob] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     const ep2 = await hostKr.rotateEpoch(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
     await aliceKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: rosterV1 });
 
     // Bob initially joins with ONLY Epoch 2 (e.g., snapshot-only join, then later backfills Epoch 1).
-    const bobKr = makeKeyring(bob, host.id.slice(0, 16));
+    const bobKr = makeKeyring(bob, host.id.slice(0, 32));
     await bobKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: rosterV1 });
     expect(bobKr.listEpochs()).toEqual([2]);
 
@@ -721,11 +727,11 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     // 2. Host pin < 16 hex chars (8 or 15 chars) MUST be rejected in VfsKeyring and verifyKeyEpochHeader
     await expectVfsError(() => makeKeyring(alice, host.id.slice(0, 8)), 'VFS_INVALID_ENVELOPE');
     await expectVfsError(() => makeKeyring(alice, host.id.slice(0, 15)), 'VFS_INVALID_ENVELOPE');
-    expect(makeKeyring(alice, host.id.slice(0, 16)).hostPin).toBe(host.id.slice(0, 16));
+    expect(makeKeyring(alice, host.id.slice(0, 32)).hostPin).toBe(host.id.slice(0, 32));
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
 
@@ -768,7 +774,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
 
@@ -809,7 +815,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     expect(aliceKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
     expect(aliceKr.getAllRevocationCutoffs()).toEqual({ [eve.id]: { epoch: 2, seq: 12, lamport: 44 } });
 
-    const bobKr = makeKeyring(bob, host.id.slice(0, 16));
+    const bobKr = makeKeyring(bob, host.id.slice(0, 32));
     const bobEntry = await toRosterEntry(bob);
     const grants = await aliceKr.createKeyGrantPackets({ recipient: bobEntry, roster: rosterV2 });
     for (const g of grants) {
@@ -835,7 +841,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     const sealKey = await deriveVfsDeviceSealKey(alice.encKeys.privateKey, { roomId: ROOM_ID, deviceId: alice.id });
     const sealed2 = await sealEpochRecordForStorage(ROOM_ID, aliceKr.getRecord(2)!, sealKey);
     const opened2 = await openEpochRecordFromStorage(ROOM_ID, 2, sealed2.bytes, sealKey);
-    const hydratedKr = makeKeyring(alice, host.id.slice(0, 16));
+    const hydratedKr = makeKeyring(alice, host.id.slice(0, 32));
     await hydratedKr.hydrate([opened2]);
     expect(hydratedKr.getRevocationCutoff(eve.id)).toEqual({ epoch: 2, seq: 12, lamport: 44 });
   });
@@ -877,7 +883,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     expect(grantedEpochs).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
 
     // Forward-order installation recovers all 35 epoch keys cleanly
-    const fwdKr = makeKeyring(newcomerFwd, host.id.slice(0, 16));
+    const fwdKr = makeKeyring(newcomerFwd, host.id.slice(0, 32));
     for (const pkt of fwdPackets) {
       await fwdKr.acceptKeyGrant({ grant: pkt, roster: rosterV1 });
     }
@@ -890,7 +896,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
     // Reverse-order installation also chains and recovers all 35 epoch keys cleanly!
     const revPackets = await hostKr.createKeyGrantPackets({ recipient: revEntry, roster: rosterV1 });
     expect(revPackets.length).toBeGreaterThanOrEqual(2);
-    const revKr = makeKeyring(newcomerRev, host.id.slice(0, 16));
+    const revKr = makeKeyring(newcomerRev, host.id.slice(0, 32));
     for (const pkt of [...revPackets].reverse()) {
       await revKr.acceptKeyGrant({ grant: pkt, roster: rosterV1 });
     }
@@ -929,7 +935,7 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
 
     const rosterV1 = await buildSignedRoster({ version: 1, host, peers: [host, alice, eve, frank] });
     const hostKr = makeKeyring(host);
-    const aliceKr = makeKeyring(alice, host.id.slice(0, 16));
+    const aliceKr = makeKeyring(alice, host.id.slice(0, 32));
     const ep1 = await hostKr.bootstrapEpoch1(rosterV1);
     await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: rosterV1 });
 
@@ -1038,5 +1044,89 @@ describe('VfsKeyring — offline-host delegated grants, host transfer & storage 
       lamport: 5,
       exactCids: [(79).toString(16).padStart(64, 'c')],
     });
+  });
+});
+
+describe('VfsKeyring — history for newcomers off: keys only for members with the workspace (roster-workspace.ts)', () => {
+  const joinsOf = (flagged: TestPeer[], all: TestPeer[]) =>
+    [...new Map(all.map(p => [p.memberId, p])).values()].map((p, i) => ({
+      id: p.memberId, at: 100 * (i + 1), ...(flagged.some(f => f.memberId === p.memberId) ? { workspace: true as const } : {}),
+    }));
+
+  test('a newcomer without the flag gets no epoch wrap and no key grant, from the host or a member; shared later, every epoch', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const alice = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const newcomer = await makePeer({ memberId: 'dddd4444-4444-4444-8444-444444444444' });
+    const pin = host.id.slice(0, 32);
+
+    // History on: the room's first epoch, for every member.
+    const v1 = await buildSignedRoster({ version: 1, host, peers: [host, alice], memberJoins: joinsOf([host, alice], [host, alice]), historyForNewcomers: true });
+    const hostKr = makeKeyring(host);
+    const aliceKr = makeKeyring(alice, pin);
+    const ep1 = await hostKr.bootstrapEpoch1(v1);
+    await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: v1 });
+
+    // History off; the newcomer is admitted without the host's tick.
+    const all = [host, alice, newcomer];
+    const v2 = await buildSignedRoster({ version: 2, prev: v1, host, peers: all, memberJoins: joinsOf([host, alice], all) });
+    const ep2 = await hostKr.rotateEpoch(v2);
+    const wrapped = ep2.wrapChunks.flatMap(c => Object.keys(c.body.wraps));
+    expect(wrapped).toContain(alice.id);
+    expect(wrapped).not.toContain(newcomer.id);
+    const newcomerKr = makeKeyring(newcomer, pin);
+    await expect(newcomerKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: v2 })).rejects.toThrow();
+    expect(newcomerKr.activeEpoch).toBe(0);
+    await aliceKr.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: v2 });
+
+    const newcomerEntry = await toRosterEntry(newcomer);
+    await expectVfsError(hostKr.createKeyGrant({ recipient: newcomerEntry, roster: v2 }), 'VFS_EPOCH_UNAUTHORIZED');
+    await expectVfsError(aliceKr.createKeyGrant({ recipient: newcomerEntry, roster: v2 }), 'VFS_EPOCH_UNAUTHORIZED');
+
+    // A service replaying the roster from before (history on) moves no holder back to it.
+    const cert = await signDelegatedEntry(alice.sign, ROOM_ID, newcomerEntry, alice.id);
+    await expectVfsError(aliceKr.createKeyGrant({ recipient: { ...newcomerEntry, cert }, roster: v1 }), 'VFS_EPOCH_ROLLBACK');
+    // Nor can it set the flag itself: the roster is the host's signed body, and one changed after signing is not the host's.
+    const forged = { ...v2, body: { ...v2.body, memberJoins: joinsOf(all, all) } };
+    expect(await verify(host.signPub, v2.body, v2.signature)).toBe(true);
+    expect(await verify(host.signPub, forged.body, forged.signature)).toBe(false);
+
+    // The host shares it later: the next roster flags the newcomer, and a grant carries every epoch, the first included.
+    const v3 = await buildSignedRoster({ version: 3, prev: v2, host, peers: all, memberJoins: joinsOf(all, all) });
+    const grant = await aliceKr.createKeyGrant({ recipient: newcomerEntry, roster: v3 });
+    const installed = await newcomerKr.acceptKeyGrant({ grant, roster: v3 });
+    expect(installed.length).toBe(2);
+    expect(constantTimeEqual(newcomerKr.getKey(1)!, ep1.record.key)).toBe(true);
+    expect(constantTimeEqual(newcomerKr.getKey(2)!, ep2.record.key)).toBe(true);
+  });
+
+  test('companion device: another device of a member with it is granted nothing until the host lists it', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const alice = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const phone = await makePeer({ memberId: alice.memberId });
+    const pin = host.id.slice(0, 32);
+    const v1 = await buildSignedRoster({ version: 1, host, peers: [host, alice], memberJoins: joinsOf([host, alice], [host, alice]) });
+    const hostKr = makeKeyring(host);
+    const aliceKr = makeKeyring(alice, pin);
+    const ep1 = await hostKr.bootstrapEpoch1(v1);
+    await aliceKr.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: v1 });
+
+    // Alice certifies her phone herself; with history off it waits for the host's roster.
+    const phoneBase = await toRosterEntry(phone);
+    const cert = await signDelegatedEntry(alice.sign, ROOM_ID, phoneBase, alice.id);
+    await expectVfsError(aliceKr.createKeyGrant({ recipient: { ...phoneBase, cert }, roster: v1 }), 'VFS_EPOCH_UNAUTHORIZED');
+
+    // Listed by the host under Alice, who has the workspace: it is granted.
+    const v2 = await buildSignedRoster({ version: 2, prev: v1, host, peers: [host, alice, phone], memberJoins: joinsOf([host, alice], [host, alice]) });
+    const grant = await aliceKr.createKeyGrant({ recipient: phoneBase, roster: v2 });
+    const phoneKr = makeKeyring(phone, pin);
+    expect((await phoneKr.acceptKeyGrant({ grant, roster: v2 })).length).toBe(1);
+  });
+
+  test('history on: a member without the flag is wrapped and granted as before', async () => {
+    const host = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const guest = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const v1 = await buildSignedRoster({ version: 1, host, peers: [host, guest], memberJoins: joinsOf([host], [host, guest]), historyForNewcomers: true });
+    const ep1 = await makeKeyring(host).bootstrapEpoch1(v1);
+    expect(ep1.wrapChunks.flatMap(c => Object.keys(c.body.wraps))).toContain(guest.id);
   });
 });

@@ -125,8 +125,8 @@ describe('SEC-8 display-name normalization and device fingerprints', () => {
     expect(deviceFingerprint('abcd')).toBe('ABCD');
   });
   test('OPS-6 protocol compatibility constants are exported', () => {
-    expect(PROTOCOL_VERSION).toBe(1);
-    expect(MIN_PROTOCOL_VERSION).toBe(1);
+    expect(PROTOCOL_VERSION).toBe(2);
+    expect(MIN_PROTOCOL_VERSION).toBe(2);
     expect(PROTOCOL_HEADER).toBe('x-meshrooms-protocol');
     expect(UPGRADE_REQUIRED).toBe('upgrade-required');
   });

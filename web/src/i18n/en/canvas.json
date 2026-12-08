@@ -16,6 +16,7 @@
   "status": {
     "loading": "Opening canvas…",
     "waitingKey": "Waiting for the room host to enable shared storage…",
+    "waitingRoster": "Waiting for the room host to confirm this device. The Canvas opens once the host's device is online.",
     "hostNeedsUpdate": "The host needs to update to use the Canvas",
     "peersWithoutCanvas": {
       "one": "{n} person in this room can't see the Canvas yet.",

@@ -10,8 +10,11 @@ export type UnreadBody = { id: string; memberId: string; text: string; replyTo?:
  * agent. `name` is the requester's own text: shown as plain text only.
  */
 export type Waiting = { id: string; name: string; kind: 'person' | 'companion' | 'agent' };
-/** A room's badge: unread messages, how many are for this person and, in rooms they host, who is waiting to join. */
-export type UnreadCount = { unread: number; mentions: number; waiting?: Waiting[] };
+/**
+ * A room's badge: unread messages, how many are for this person and, in rooms they host, who is waiting to join.
+ * `app`: the person's desktop app is online in the room, so it is the one that tells them about it (`appOnline`).
+ */
+export type UnreadCount = { unread: number; mentions: number; waiting?: Waiting[]; app?: true };
 export const MAX_WAITING = 32;
 const MAX_NAME = 80, MAX_REQUEST_ID = 64;
 /** Room ids as room links carry them. */
@@ -95,6 +98,16 @@ export function waitingOf(status: Pick<RoomStatus, 'requests' | 'members'> | und
     name: (r.kind === 'companion' ? status?.members?.find(m => m.id === r.linkedMemberId)?.name ?? '' : r.name).slice(0, MAX_NAME),
   }));
 }
+/** The label the desktop app's device carries in a room: pairing.ts APP_DEVICE_LABEL, repeated so counting doesn't load the pairing words. */
+export const APP_LABEL = 'Meshrooms app';
+/**
+ * Whether the person's desktop app is online in the room: one of their own devices there carries its label and holds a
+ * session. The app posts the notifications then, and a browser of the same person stays quiet about that room.
+ */
+export function appOnline(status: Pick<RoomStatus, 'memberId' | 'devices'> | undefined): boolean {
+  const me = status?.memberId;
+  return !!me && (status?.devices ?? []).some(d => d.memberId === me && d.label === APP_LABEL && !!d.session);
+}
 /** The in-app notice for a new request: the name is the requester's own text, so it's shown as text, never markup. */
 export function joinNotice(request: Waiting, room: string) {
   if (request.kind === 'agent') return `${request.name || 'An agent'}, an agent, is waiting to join ${room}`;
@@ -114,35 +127,6 @@ export function freshRequests(counts: Record<string, UnreadCount>, seen: Set<str
     if (roomId !== exclude) fresh.push({ roomId, request });
   }
   return fresh;
-}
-
-/** A pending join request eligible for an opt-in browser notification, keyed by `${roomId}:${request.id}`. */
-export type HostNotification = { key: string; roomId: string; request: Waiting; title: string; body: string };
-
-/**
- * Collects newly arrived join requests for rooms this browser hosts, deduplicated per `(roomId, request.id)` via `seen`.
- * Notification text avoids leaking message content, codes, or requester-controlled text onto lock screens.
- */
-export function hostJoinNotifications(
-  rooms: { roomId: string; roomTitle: string; waiting: Waiting[] }[],
-  seen: Set<string>,
-): HostNotification[] {
-  const out: HostNotification[] = [];
-  for (const { roomId, roomTitle, waiting } of rooms) {
-    for (const request of waiting) {
-      const key = `${roomId}:${request.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const label = roomTitle || 'your room';
-      const body = request.kind === 'agent'
-        ? `An agent is waiting to join ${label}.`
-        : request.kind === 'companion'
-          ? `A device is waiting to join ${label}.`
-          : `Someone asked to join ${label}.`;
-      out.push({ key, roomId, request, title: 'Join request · Meshrooms', body });
-    }
-  }
-  return out;
 }
 
 /**
@@ -198,7 +182,7 @@ export function publishCount(deviceId: string, roomId: string, count: UnreadCoun
     const store = storage(); if (!store) return;
     const cache = cacheFor(store);
     const key = countKey(deviceId, roomId);
-    const entry = count && { unread: count.unread, mentions: count.mentions, ...(count.waiting?.length ? { waiting: count.waiting.slice(0, MAX_WAITING) } : {}) };
+    const entry = count && { unread: count.unread, mentions: count.mentions, ...(count.waiting?.length ? { waiting: count.waiting.slice(0, MAX_WAITING) } : {}), ...(count.app ? { app: true as const } : {}) };
     const entryJson = entry ? JSON.stringify(entry) : undefined;
     if (!cache.has(key)) {
       let stored: (UnreadCount & { waitingAt?: number }) | null = null;
@@ -207,7 +191,7 @@ export function publishCount(deviceId: string, roomId: string, count: UnreadCoun
         try { stored = JSON.parse(raw); } catch { /* Damaged: replaced below. */ }
       }
       if (stored && typeof stored === 'object' && Number.isSafeInteger(stored.unread) && Number.isSafeInteger(stored.mentions)) {
-        const normalized = { unread: stored.unread, mentions: stored.mentions, ...(stored.waiting ? { waiting: stored.waiting } : {}) };
+        const normalized = { unread: stored.unread, mentions: stored.mentions, ...(stored.waiting ? { waiting: stored.waiting } : {}), ...(stored.app === true ? { app: true as const } : {}) };
         cache.set(key, {
           json: JSON.stringify(normalized),
           waitingAt: typeof stored.waitingAt === 'number' ? stored.waitingAt : undefined,
@@ -281,7 +265,7 @@ export function publishedCounts(deviceId: string, now = Date.now()): Record<stri
         const waiting = (live && Array.isArray(value.waiting) ? value.waiting : [])
           .filter(w => typeof w?.id === 'string' && w.id.length > 0 && w.id.length <= MAX_REQUEST_ID && typeof w.name === 'string' && KINDS.includes(w.kind))
           .slice(0, MAX_WAITING).map(w => ({ id: w.id, name: w.name.slice(0, MAX_NAME), kind: w.kind }));
-        counts[key.slice(prefix.length)] = { unread: value.unread, mentions: value.mentions, ...(waiting.length ? { waiting } : {}) };
+        counts[key.slice(prefix.length)] = { unread: value.unread, mentions: value.mentions, ...(waiting.length ? { waiting } : {}), ...(value.app === true ? { app: true as const } : {}) };
       } catch { /* A damaged entry: skipped, the others still count. */ }
     }
   } catch { /* Storage unavailable: nothing to show. */ }

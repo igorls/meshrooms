@@ -70,6 +70,17 @@ export class RoomPageObject {
     return this.requestRow(name).getByRole('button', { name: /^(?:Admit|Admitir)$/i });
   }
 
+  /** With history for newcomers off, the host's box sharing the room's documents and canvas with a new member. */
+  shareWorkspaceBox(name?: string): Locator {
+    return this.requestRow(name).getByRole('checkbox');
+  }
+
+  /** Admits a new member and shares the room's documents and canvas with it (the box is there with history off). */
+  async admitSharing(name?: string): Promise<void> {
+    await this.shareWorkspaceBox(name).check();
+    await this.admitButton(name).click();
+  }
+
   declineButton(name?: string): Locator {
     return this.requestRow(name).getByRole('button', { name: /^(?:Decline|Recusar)$/i });
   }
@@ -81,7 +92,26 @@ export class RoomPageObject {
   }
 
   sidePanel(): Locator {
-    return this.page.locator('mr-side-pane');
+    return this.page.locator('mr-side-pane:not([hidden])');
+  }
+
+  /** A tab of the phone's row of room views, under the header: the conversation, or a panel over it. */
+  viewTab(view: 'chat' | 'work' | 'tasks' | 'decisions' | 'documents' | 'canvas' | 'details'): Locator {
+    return this.page.locator(`mr-room-views [data-view="${view}"]`);
+  }
+
+  /** Shows a view from the phone's row; false where there is no such row (wider layouts). */
+  private async showView(view: Parameters<RoomPageObject['viewTab']>[0]): Promise<boolean> {
+    const tab = this.viewTab(view);
+    if (!(await tab.isVisible())) return false;
+    await tab.click();
+    return true;
+  }
+
+  /** Back to the conversation: the phone's Chat tab, or the open panel's close button on wider layouts. */
+  async closePanel(): Promise<void> {
+    if (await this.showView('chat')) return;
+    await this.page.locator('.mr-room-workspace button.mr-btn--close:visible').first().click();
   }
 
   async openDecisions(): Promise<void> {
@@ -90,6 +120,7 @@ export class RoomPageObject {
       await this.decisionsToggle().click();
       return;
     }
+    if (await this.showView('decisions')) return;
     await this.actionsMenuTrigger().click();
     await this.actionsMenu().getByRole('menuitem', { name: /^(?:Decisions|Decisões)/i }).click();
   }
@@ -100,6 +131,7 @@ export class RoomPageObject {
       await this.tasksToggle().click();
       return;
     }
+    if (await this.showView('tasks')) return;
     await this.actionsMenuTrigger().click();
     await this.actionsMenu().getByRole('menuitem', { name: /^(?:Tasks|Tarefas)/i }).click();
   }
@@ -110,13 +142,15 @@ export class RoomPageObject {
       await this.detailsToggle().click();
       return;
     }
+    if (await this.showView('details')) return;
     await this.actionsMenuTrigger().click();
     await this.actionsMenu().getByRole('menuitem', { name: /^(?:Room details|Detalhes da sala)/i }).click();
   }
 
   async openThisWork(): Promise<void> {
     await this.header().waitFor({ state: 'visible' });
-    // Only the phone's menu lists This work: the wide one keeps what the bar leaves out (phone, Mesh, desktop app).
+    if (await this.showView('work')) return;
+    // A narrow room pane's menu lists This work: the wide one keeps what the bar leaves out (phone, Mesh, desktop app).
     if (/\bis-compact\b/.test((await this.header().getAttribute('class')) ?? '')) {
       await this.actionsMenuTrigger().click();
       await this.actionsMenu().getByRole('menuitem', { name: /^(?:This work|Este trabalho)/i }).click();
@@ -126,7 +160,7 @@ export class RoomPageObject {
       await this.detailsToggle().click();
       await this.sidePanel().waitFor({ state: 'visible' });
     }
-    await this.page.locator('mr-side-pane mr-pane-switch button').first().click();
+    await this.sidePanel().locator('mr-pane-switch button').first().click();
   }
 
   async openMesh(): Promise<void> {

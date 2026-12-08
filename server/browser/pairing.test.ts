@@ -6,7 +6,7 @@ import type { Database } from 'bun:sqlite';
 import { PAIRING_NOT_FOUND, deviceId, type JoinRequest, type PairingPreview } from '../../src/browser/protocol';
 import { pairingMessage, pairingPhrase, pairingSas } from '../../src/browser/pairing';
 import { BrowserLobby, LINK_FAILURES, LINK_FAILURE_WINDOW, WAITING_PER_ADDRESS, WAITING_PER_KIND } from './lobby';
-import { admitPerson, client, type TestClient } from './test-client';
+import { executeTestCommand, admitPerson, client, type TestClient } from './test-client';
 
 const origin = 'http://127.0.0.1:4320';
 const secret = () => crypto.getRandomValues(new Uint8Array(32));
@@ -17,6 +17,9 @@ const proof = async (n: Uint8Array, room: string, device: TestClient, linker: Te
   createHmac('sha256', n).update(pairingMessage(room, await keyOf(device), await deviceId(await keyOf(linker)))).digest('hex');
 const ask = async (device: TestClient, room: string, pairing: string, extra: Record<string, unknown> = {}) =>
   device.send('request', room, { name: 'Companion device', label: 'Meshrooms app', kind: 'companion', pairing, ...extra });
+/** A phone asks (src/browser/phone-pairing.ts): its pairing proof, its join proof under the bind key (not checked here), and the mark. */
+const askPhone = async (device: TestClient, room: string, pairing: string, extra: Record<string, unknown> = {}) =>
+  device.send('request', room, { name: 'Companion device', label: 'iPhone (Safari)', kind: 'companion', pairing, proof: 'b'.repeat(64), phone: true, ...extra });
 /** The error's machine-readable code, or its message, or 'ok'. */
 const outcome = async (work: Promise<unknown>) => { try { await work; return 'ok'; } catch (error) { return (error as { code?: string }).code ?? (error as Error).message; } };
 async function roomWithSam(now?: () => number) {
@@ -40,7 +43,7 @@ test('the right secret links the app at once, and the proof is shown to nobody, 
     }
     expect((await app.status(room)).request!.code).toBeUndefined();
     // The person (not the host) links it with N: admitted at once, as their own device.
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(room)).memberId).toBe(samId);
     // Single use: N links nothing again.
     expect(await outcome(sam.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
@@ -54,7 +57,7 @@ test('a proof copied by another device, or into another room, links nothing; two
     // The attacker files the app's proof first, with its own key; the browser's link still finds only the app.
     await ask(attacker, room, value);
     await ask(app, room, value);
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(room)).memberId).toBe(samId);
     expect((await attacker.status(room)).memberId).toBeUndefined();
     // With only the copy left, N links nothing.
@@ -95,7 +98,7 @@ test('every link that matches nothing counts, per linking device and room, and t
     expect(await outcome(host.send('link', room, { pairing: n64(secret()) }))).toBe(PAIRING_NOT_FOUND);
     now += LINK_FAILURE_WINDOW + 1;
     await ask(app, room, await proof(n, room, app, sam));
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(room)).memberId).toBe(samId);
   } finally { lobby.close(); }
 });
@@ -103,7 +106,7 @@ test('every link that matches nothing counts, per linking device and room, and t
 test('a flood fills the companions\' share at most 8 per address; the app is told the room is full, and the host clears it', async () => {
   const { lobby, host, room, sam, samId } = await roomWithSam();
   try {
-    const from = async (address: string, device: TestClient, payload: Record<string, unknown>) => lobby.execute(await device.signed('request', room, payload), address);
+    const from = async (address: string, device: TestClient, payload: Record<string, unknown>) => executeTestCommand(lobby, await device.signed('request', room, payload), address);
     const app = await client(lobby), n = secret(), value = await proof(n, room, app, sam);
     const fake = (i: number) => ({ name: 'Companion device', label: 'Meshrooms app', kind: 'companion', pairing: i % 2 ? value : Buffer.from(secret()).toString('hex') });
     // One address fills at most WAITING_PER_ADDRESS places, whatever keys it makes.
@@ -119,7 +122,7 @@ test('a flood fills the companions\' share at most 8 per address; the app is tol
     for (const request of (await host.status(room)).requests!.filter(r => r.kind === 'companion')) await host.send('decide', room, { requestId: request.id, admit: false });
     await from('198.51.100.7', app, { name: 'Companion device', label: 'Meshrooms app', kind: 'companion', pairing: value });
     for (let i = 0; i < LINK_FAILURES - 1; i++) expect(await outcome(sam.send('link', room, { pairing: n64(secret()) }))).toBe(PAIRING_NOT_FOUND);
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(room)).memberId).toBe(samId);
   } finally { lobby.close(); }
 });
@@ -137,7 +140,7 @@ test('only the browser device the pairing named can link it, even another person
     expect(await outcome(host.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
     expect(await outcome(other.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
     expect((await app.status(room)).memberId).toBeUndefined();
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(room)).memberId).toBe(samId);
   } finally { lobby.close(); }
 });
@@ -153,7 +156,7 @@ test('one secret covers each room whose request carries a proof of it, host or n
     await sam.send('create', second, { title: 'Hosted by Sam', name: 'Sam', label: 'Laptop' });
     for (const room of [first, second]) await ask(app, room, await proof(n, room, app, sam));
     // Sam isn't the host of the first room: N alone admits there, as in the room Sam hosts.
-    for (const room of [first, second]) expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    for (const room of [first, second]) expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await app.status(first)).memberId).toBe((await sam.status(first)).memberId!);
     expect((await app.status(second)).memberId).toBe((await sam.status(second)).memberId!);
   } finally { lobby.close(); }
@@ -174,7 +177,7 @@ test('agents, waiting devices and outsiders can\'t link by a secret, and the hos
     expect((await app.status(room)).memberId).toBeUndefined();
     // With hostApprovesDevices, the person's link only confirms the device: it waits for the host, and N is spent.
     await host.send('settings', room, { hostApprovesDevices: true });
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: false });
+    expect(await sam.send('link', room, { pairing: n64(n) })).toMatchObject({ roomId: room, admitted: false });
     expect(await outcome(host.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
     await host.send('decide', room, { requestId: (await app.status(room)).request!.id, admit: true });
     expect((await app.status(room)).memberId).toBe((await sam.status(room)).memberId!);
@@ -183,7 +186,7 @@ test('agents, waiting devices and outsiders can\'t link by a secret, and the hos
     await host.send('remove', room, { deviceId: (await app.status(room)).deviceId });
     const again = secret();
     await ask(app, room, await proof(again, room, app, sam));
-    expect(await sam.send('link', room, { pairing: n64(again) })).toEqual({ roomId: room, admitted: false });
+    expect(await sam.send('link', room, { pairing: n64(again) })).toMatchObject({ roomId: room, admitted: false });
     expect((await app.status(room)).memberId).toBeUndefined();
   } finally { lobby.close(); }
 });
@@ -239,23 +242,23 @@ test('preview shows the phone behind a secret to a person who is not the host, l
   const { lobby, host, room, sam, samId } = await roomWithSam();
   try {
     const app = await client(lobby), n = secret();
-    await ask(app, room, await proof(n, room, app, sam));
+    await askPhone(app, room, await proof(n, room, app, sam));
     // A host sees waiting requests itself; a member could not, until now.
     expect((await sam.status(room)).requests).toBeUndefined();
-    const shown = await sam.send('link', room, { pairing: n64(n), preview: true }) as { preview?: PairingPreview };
-    expect(shown.preview).toMatchObject({ label: 'Meshrooms app', publicKey: await keyOf(app), deviceId: await deviceId(await keyOf(app)) });
+    const shown = await sam.send('link', room, { pairing: n64(n), preview: true, phone: true }) as { preview?: PairingPreview };
+    expect(shown.preview).toMatchObject({ label: 'iPhone (Safari)', publicKey: await keyOf(app), deviceId: await deviceId(await keyOf(app)) });
     // The words both sides can compute from N and that key: the same on the phone, and on the trusted device from the preview.
     expect(await pairingSas(n, await keyOf(app))).toBe(await pairingSas(n, shown.preview!.publicKey));
     // Nothing was linked or spent: the same request is still there, and links once the person says so, however often it was previewed.
-    for (let i = 0; i < 3; i++) await sam.send('link', room, { pairing: n64(n), preview: true });
+    for (let i = 0; i < 3; i++) await sam.send('link', room, { pairing: n64(n), preview: true, phone: true });
     expect((await app.status(room)).memberId).toBeUndefined();
-    expect(await sam.send('link', room, { pairing: n64(n) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(n), phone: true })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String), joinProof: 'b'.repeat(64) } });
     expect((await app.status(room)).memberId).toBe(samId);
     // Only the device the pairing named sees it, and only people: the host holding N sees nothing, and counts a miss.
     const other = await client(lobby), m = secret();
-    await ask(other, room, await proof(m, room, other, sam));
-    expect(await outcome(host.send('link', room, { pairing: n64(m), preview: true }))).toBe(PAIRING_NOT_FOUND);
-    expect(await outcome(sam.send('link', room, { pairing: n64(secret()), preview: true }))).toBe(PAIRING_NOT_FOUND);
+    await askPhone(other, room, await proof(m, room, other, sam));
+    expect(await outcome(host.send('link', room, { pairing: n64(m), preview: true, phone: true }))).toBe(PAIRING_NOT_FOUND);
+    expect(await outcome(sam.send('link', room, { pairing: n64(secret()), preview: true, phone: true }))).toBe(PAIRING_NOT_FOUND);
   } finally { lobby.close(); }
 });
 
@@ -264,16 +267,16 @@ test('words made from the phone\'s own key tell a copied code from the real phon
   try {
     const phone = await client(lobby), thief = await client(lobby), n = secret();
     // Someone who photographed the code asks first, from another key, with a valid proof for it.
-    await ask(thief, room, await proof(n, room, thief, sam));
-    const shown = await sam.send('link', room, { pairing: n64(n), preview: true }) as { preview: PairingPreview };
+    await askPhone(thief, room, await proof(n, room, thief, sam));
+    const shown = await sam.send('link', room, { pairing: n64(n), preview: true, phone: true }) as { preview: PairingPreview };
     // The phone shows words from its key and N; the trusted device shows words from the key the room service holds.
     expect(await pairingSas(n, await keyOf(phone))).not.toBe(await pairingSas(n, shown.preview.publicKey));
     expect(await pairingSas(n, await keyOf(thief))).toBe(await pairingSas(n, shown.preview.publicKey));
     // The old, N-only phrase could not tell them apart.
     expect(await pairingSas(n, await keyOf(phone))).not.toBe(await pairingPhrase(n));
     // Two requests answering N: preview refuses like link does.
-    await ask(phone, room, await proof(n, room, phone, sam));
-    expect(await outcome(sam.send('link', room, { pairing: n64(n), preview: true }))).toBe('More than one device answers this pairing, so none was linked. Pair again.');
+    await askPhone(phone, room, await proof(n, room, phone, sam));
+    expect(await outcome(sam.send('link', room, { pairing: n64(n), preview: true, phone: true }))).toBe('More than one device answers this pairing, so none was linked. Pair again.');
   } finally { lobby.close(); }
 });
 
@@ -290,7 +293,7 @@ test('revoke closes an unused pairing early, in the room it is sent in, for whoe
     expect((await bystander.status(room)).request?.state).toBe('pending');
     // Revoking again, or nothing at all, is fine and spends no wrong-code budget.
     for (let i = 0; i < LINK_FAILURES + 2; i++) expect(await sam.send('link', room, { pairing: n64(secret()), revoke: true })).toEqual({ roomId: room, revoked: 0 });
-    expect(await sam.send('link', room, { pairing: n64(other) })).toEqual({ roomId: room, admitted: true });
+    expect(await sam.send('link', room, { pairing: n64(other) })).toEqual({ roomId: room, admitted: true, linked: { id: expect.any(String), publicKey: expect.any(String), requestId: expect.any(String) } });
     expect((await bystander.status(room)).memberId).toBe(samId);
     // The phone can ask again with the same key under a new secret (the rooms it asked in forgot the old one).
     await ask(app, room, await proof(secret(), room, app, sam));
@@ -305,6 +308,45 @@ test('preview and revoke are for a pairing secret only, one at a time', async ()
     for (const payload of [{ pairing: n, preview: true, revoke: true }, { pairing: n, preview: 'yes' }, { pairing: n, preview: false }, { pairing: n, revoke: 1 }, { code: 'a'.repeat(16), preview: true }, { preview: true }, { revoke: true }]) {
       expect(await outcome(sam.send('link', room, payload))).not.toBe('ok');
     }
-    expect(await outcome(sam.send('link', room, { pairing: n, preview: true }))).toBe(PAIRING_NOT_FOUND);
+    expect(await outcome(sam.send('link', room, { pairing: n, preview: true, phone: true }))).toBe(PAIRING_NOT_FOUND);
+  } finally { lobby.close(); }
+});
+
+test('a phone marks its request and proves its key; only a phone link links it, only the app link links the app, and only a phone is previewed', async () => {
+  const { lobby, room, sam, samId } = await roomWithSam();
+  try {
+    const phone = await client(lobby), app = await client(lobby), n = secret(), m = secret();
+    // The mark goes with a pairing and a join proof only.
+    for (const extra of [{ proof: undefined }, { proof: 'nope' }, { phone: 'yes' }, { phone: false }]) {
+      expect(await outcome(askPhone(phone, room, await proof(n, room, phone, sam), extra))).toBe('Only a phone asking under a pairing marks itself so, and proves its key.');
+    }
+    expect(await outcome(phone.send('request', room, { name: 'Companion device', label: 'Tablet', kind: 'companion', proof: 'b'.repeat(64), phone: true }))).not.toBe('ok');
+    await askPhone(phone, room, await proof(n, room, phone, sam));
+    await ask(app, room, await proof(m, room, app, sam));
+    // The phone's secret without the mark finds nothing (the app's link), nor the app's with it.
+    expect(await outcome(sam.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
+    expect(await outcome(sam.send('link', room, { pairing: n64(m), phone: true }))).toBe(PAIRING_NOT_FOUND);
+    expect(await outcome(sam.send('link', room, { pairing: n64(m), phone: 'yes' }))).not.toBe('ok');
+    // The link answer hands back the phone's join proof, for the trusted device to check under the bind key.
+    expect(await sam.send('link', room, { pairing: n64(n), phone: true })).toEqual({ roomId: room, admitted: true, linked: { id: await deviceId(await keyOf(phone)), publicKey: await keyOf(phone), requestId: expect.any(String), joinProof: 'b'.repeat(64) } });
+    expect(await sam.send('link', room, { pairing: n64(m) })).toMatchObject({ admitted: true });
+    expect((await app.status(room)).memberId).toBe(samId);
+  } finally { lobby.close(); }
+});
+
+test('a phone or a trusted device from before the bind key is refused cleanly (426), and nothing links unbound', async () => {
+  const { lobby, room, sam } = await roomWithSam();
+  try {
+    const phone = await client(lobby), n = secret();
+    // An old phone: a pairing request with no mark and no join proof, labelled as a browser.
+    await expect(phone.send('request', room, { name: 'Companion device', label: 'iPhone (Safari)', kind: 'companion', pairing: await proof(n, room, phone, sam) }))
+      .rejects.toMatchObject({ status: 426, code: 'upgrade-required' });
+    expect((await phone.status(room)).request).toBeUndefined();
+    // An old trusted device previews without the mark: refused before anything is matched or counted.
+    await askPhone(phone, room, await proof(n, room, phone, sam));
+    for (let i = 0; i < LINK_FAILURES + 1; i++) await expect(sam.send('link', room, { pairing: n64(n), preview: true })).rejects.toMatchObject({ status: 426, code: 'upgrade-required' });
+    // And its link without the mark finds no phone: nothing is linked, and the phone still waits.
+    expect(await outcome(sam.send('link', room, { pairing: n64(n) }))).toBe(PAIRING_NOT_FOUND);
+    expect((await phone.status(room)).request?.state).toBe('pending');
   } finally { lobby.close(); }
 });

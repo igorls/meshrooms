@@ -32,6 +32,14 @@
       }
     </div>
 
+    @if (deviceAwaitingHost()) {
+      <span class="mr-person-row__note">{{ rm.deviceAwaitingHost }}</span>
+    }
+
+    @if (isHostViewer() && withoutWorkspace()) {
+      <span class="mr-person-row__note" data-workspace-not-shared-member>{{ rm.workspaceNotShared }}</span>
+    }
+
     @if (confirming() === 'transfer') {
       <mr-inline-confirm
         [message]="confirmTransferMessage()"
@@ -41,6 +49,19 @@
         (confirmed)="onConfirmTransfer()"
         (cancelled)="onCancelConfirm()"
       />
+    } @else if (confirming() === 'device') {
+      <mr-inline-confirm
+        [message]="confirmDeviceMessage()"
+        [confirmLabel]="rm.confirmDevice"
+        [busy]="busy()"
+        tone="default"
+        (confirmed)="onConfirmDevices()"
+        (cancelled)="onCancelConfirm()"
+      />
+    } @else if (confirming() === 'share') {
+      @defer (on immediate) {
+        <mr-workspace-share-confirm [name]="m.name" [busy]="busy()" (confirmed)="onConfirmShare()" (cancelled)="onCancelConfirm()" />
+      }
     } @else if (confirming() === 'remove') {
       <mr-inline-confirm
         [message]="confirmRemoveMessage()"

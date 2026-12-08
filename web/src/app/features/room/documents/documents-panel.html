@@ -10,6 +10,10 @@
 >
   @if (!vfs()) {
     <p class="mr-documents__status mr-muted">{{ d.unavailable }}</p>
+  } @else if (notShared()) {
+    @defer (on immediate) {
+      <mr-workspace-not-shared />
+    }
   } @else if (selected(); as doc) {
     <mr-document-editor
       class="mr-documents__view mr-documents__view--editor"
@@ -25,6 +29,8 @@
     <p class="mr-documents__status mr-muted" role="status">{{ d.loading }}</p>
   } @else if (state().status === 'waiting-epoch') {
     <p class="mr-documents__status mr-muted" role="status">{{ d.waitingEpoch }}</p>
+  } @else if (state().status === 'waiting-roster') {
+    <p class="mr-documents__status mr-muted" role="status" data-documents-waiting-roster>{{ d.waitingRoster }}</p>
   } @else if (state().status === 'unavailable') {
     <p mrNotice tone="error" live="alert">
       {{ state().error ? paneFormat(d.failed, state().error ?? '') : d.unavailable }}
@@ -90,7 +96,7 @@
             <svg mrIcon name="search" [size]="15" class="search-ico"></svg>
             <input
               type="search"
-              class="search-in mr-focus-ring"
+              class="search-in mr-field-focus"
               dir="auto"
               autocomplete="off"
               spellcheck="false"

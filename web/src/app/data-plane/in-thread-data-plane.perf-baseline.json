@@ -1,0 +1,13 @@
+{
+  "calibrationMs": 8.515,
+  "metrics": {
+    "ingest": 5.854,
+    "incremental": 0.915,
+    "searchLoaded": 0.371,
+    "projectSnapshot1k": 0.515,
+    "projectSnapshot5k": 2.871,
+    "materialize600": 1.401,
+    "forYou": 0.056,
+    "files": 0.004
+  }
+}

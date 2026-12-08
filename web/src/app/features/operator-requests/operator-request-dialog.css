@@ -189,7 +189,6 @@
 .mr-op-req__reply-input {
   inline-size: 100%;
   padding: var(--space-3);
-  border: 1px solid var(--color-border-field);
   border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
@@ -244,7 +243,7 @@
   flex-wrap: wrap;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-op-req {
     padding: var(--space-5);
   }

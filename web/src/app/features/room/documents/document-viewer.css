@@ -271,6 +271,23 @@
   overflow-wrap: anywhere;
 }
 
+/* A column of numbers reads down its digits: flush right, every figure the same width. */
+.mr-doc-viewer__table .is-num {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* A number never breaks across lines: the text columns beside it give way instead. */
+.mr-doc-viewer__table tbody td.is-num {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.mr-doc-viewer__table th.is-num .mr-doc-viewer__sort {
+  flex-direction: row-reverse;
+  text-align: end;
+}
+
 .mr-doc-viewer__table tbody tr:nth-child(even) {
   background: var(--color-tint-soft);
 }
@@ -310,10 +327,24 @@
   object-fit: contain;
 }
 
-@media (max-width: 760px) {
+/* On a phone the sheet runs edge to edge, so the text keeps the panel's own side margin and lines up with the name. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-doc-viewer__markdown-wrap {
-    padding-inline: var(--space-5);
+    padding-inline: var(--space-6);
   }
+}
+
+/* In a phone room the sheet is edge to edge: a table's outer cells and its count keep the panel's side margin. */
+:host-context(.mr-room-workspace.is-phone) :is(.mr-doc-viewer__bar, .mr-doc-viewer__table-foot) {
+  padding-inline: var(--space-6);
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-doc-viewer__table :is(th:first-child .mr-doc-viewer__sort, td:first-child) {
+  padding-inline-start: var(--space-6);
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-doc-viewer__table :is(th:last-child .mr-doc-viewer__sort, td:last-child) {
+  padding-inline-end: var(--space-6);
 }
 
 @media (prefers-reduced-motion: reduce) {

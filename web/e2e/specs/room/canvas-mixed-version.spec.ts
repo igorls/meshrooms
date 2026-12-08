@@ -181,8 +181,8 @@ test.describe('Mixed-version Canvas interoperability @canvas', () => {
     });
     expect(guestPcCount).toBeLessThanOrEqual(3);
 
-    hostGuards.assertClean();
-    guestGuards.assertClean();
+    await hostGuards.assertClean();
+    await guestGuards.assertClean();
   });
 
   test('guest opening Canvas with a pre-Canvas host sees host-needs-update notice and cannot create notes', async ({
@@ -207,7 +207,7 @@ test.describe('Mixed-version Canvas interoperability @canvas', () => {
     await guest.page.goto(`${coordinator.origin}/r/${roomId}`);
     await new LobbyPage(guest.page).requestJoin('Grace');
     await expect(hostRoom.requestRow('Grace')).toBeVisible({ timeout: 15_000 });
-    await hostRoom.admitButton('Grace').click();
+    await hostRoom.admitSharing('Grace');
     await expect(new RoomPageObject(guest.page).title()).toHaveText('Old Host Room', { timeout: 15_000 });
 
     // Confirm WebRTC peer connection to host is open via chat before opening Canvas.
@@ -222,7 +222,7 @@ test.describe('Mixed-version Canvas interoperability @canvas', () => {
     await expect(panel.locator('.mr-canvas-empty button', { hasText: 'Add a note' })).toBeDisabled();
     await expect(panel.locator('button[aria-label="New canvas"]')).toBeDisabled();
 
-    hostGuards.assertClean();
-    guestGuards.assertClean();
+    await hostGuards.assertClean();
+    await guestGuards.assertClean();
   });
 });

@@ -5,13 +5,13 @@
  * packages/meshrooms/package.json's version (a test checks), or the service would reject the bridge it ships with.
  * Bridges from before the npm package (meshrooms-agent.js downloaded from /agent/) don't ask, so this doesn't stop them.
  */
-export const MIN_AGENT_VERSION = '0.2.0-beta.12';
+export const MIN_AGENT_VERSION = '0.2.0-beta.22';
 
 /**
  * The bridge version this service tells agents to run: the join guide's commands name it exactly
- * (`bunx @wormdb/meshrooms@<version>`), and /api/lobby/health reports it as `currentAgentVersion`. An exact version,
- * because `bunx` keeps running a cached copy of a bare package name for up to a day. It equals
+ * (`bun x @wormdb/meshrooms@<version>`), and /api/lobby/health reports it as `currentAgentVersion`. An exact version,
+ * because `bun x` keeps running a cached copy of a bare package name for up to a day. It equals
  * packages/meshrooms/package.json's version (a test checks), so publish that version to npm before deploying a service
  * that names it.
  */
-export const CURRENT_AGENT_VERSION = '0.2.0-beta.21';
+export const CURRENT_AGENT_VERSION = '0.2.0-beta.22';

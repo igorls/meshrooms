@@ -1,13 +1,13 @@
-import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
-import { errorCodeOf } from '@domain/browser/errors';
-import { OFFER_MAX_ROOMS, encodeSecret, newOfferCode, newSecret, offerSecret } from '@domain/browser/pairing';
+import { errorCodeOf, linkedInClosedRoom } from '@domain/browser/errors';
+import { OFFER_MAX_ROOMS, newOfferCode, newSecret } from '@domain/browser/pairing';
 import {
   PHONE_MAX_ROOMS,
   PHONE_TTL_MS,
   cancelOffer,
   fileOffer,
   linkPhoneRooms,
+  phoneKeys,
   phoneUrl,
   previewPhone,
   revokePhoneRooms,
@@ -20,6 +20,7 @@ import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Clock } from '../../platform/clock';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { Visibility } from '../../platform/visibility';
+import type { DeviceListing } from '../../state/room/device-listing';
 import { PhoneCopy } from './phone-copy';
 import type {
   PhoneAsking,
@@ -31,6 +32,8 @@ import type {
 
 interface HeldSecret {
   readonly secret: Uint8Array;
+  /** The link secret the room service sees, and the bind key that stays here (phone-pairing.ts phoneKeys), made from the secret. */
+  readonly keys: Promise<{ readonly link: string; readonly bind: string }>;
   stopped: boolean;
   readonly rooms: readonly string[];
   readonly code?: string;
@@ -38,7 +41,6 @@ interface HeldSecret {
 
 @Injectable()
 export class PhonePairingRun {
-  private readonly doc = inject(DOCUMENT);
   private readonly plane = inject(DATA_PLANE);
   private readonly clock = inject(Clock);
   private readonly visibility = inject(Visibility);
@@ -72,7 +74,8 @@ export class PhonePairingRun {
     ) {
       return '';
     }
-    const origin = this.doc.location.origin;
+    // Where the rooms are: this page on the hosted site, the room service in the app (whose page is on 127.0.0.1).
+    const origin = this.plane.roomOrigin(r.chosen[0]);
     return phoneUrl(origin, {
       secret: this.held.secret,
       device: dev,
@@ -86,6 +89,8 @@ export class PhonePairingRun {
   private customCommand: PairCommander | undefined;
   private autoLookedKey = '';
   private onNoticeCb: ((text: string) => void) | undefined;
+  /** Where a linked phone stands in a room (device-listing.ts), from the room open on this device. */
+  private listing: ((roomId: string, device: string | undefined) => DeviceListing) | undefined;
 
   constructor() {
     // Only generate a code once the phone tab becomes active, keeping an empty layout until then (9126511).
@@ -147,15 +152,20 @@ export class PhonePairingRun {
     readonly link?: PairLinker;
     readonly command?: PairCommander;
     readonly onNotice?: (text: string) => void;
+    readonly listing?: (roomId: string, device: string | undefined) => DeviceListing;
   }): void {
     this._active.set(options.active);
-    this._rooms.set(options.rooms);
+    // One phone link names one room service: in the app, rooms on another service than the first are left out.
+    const origin = options.rooms[0] ? this.plane.roomOrigin(options.rooms[0].id) : '';
+    const rooms = options.rooms.filter(r => this.plane.roomOrigin(r.id) === origin);
+    this._rooms.set(rooms.length === options.rooms.length ? options.rooms : rooms);
     this._name.set(options.name);
     this._device.set(options.device);
     this._asking.set(options.asking);
     this.customLink = options.link;
     this.customCommand = options.command;
     this.onNoticeCb = options.onNotice;
+    this.listing = options.listing;
   }
 
   release(withdraw?: readonly string[]): void {
@@ -164,18 +174,18 @@ export class PhonePairingRun {
     this.held = undefined;
     h.stopped = true;
     const toWithdraw = withdraw ?? h.rooms;
-    const encoded = encodeSecret(h.secret);
     // Zero the secret immediately upon release so no key material lingers in heap.
     h.secret.fill(0);
 
     const linkFn = this.resolveLink();
     const cmdFn = this.resolveCommand();
     if (toWithdraw.length > 0) {
-      void revokePhoneRooms({ rooms: [...toWithdraw], secret: encoded, link: linkFn });
+      void h.keys.then(keys => revokePhoneRooms({ rooms: [...toWithdraw], secret: keys.link, link: linkFn }), () => {});
     }
     if (h.code && h.rooms.length > 0) {
       void cancelOffer({ code: h.code, roomId: h.rooms[0], command: cmdFn });
     }
+    if (h.code) void import('@domain/browser/pairing-offer').then(m => { m.forgetOfferKeys(); }, () => {});
   }
 
   async start(
@@ -196,7 +206,9 @@ export class PhonePairingRun {
       .map(r => r.id);
 
     if (mode === 'qr') {
-      this.held = { secret: newSecret(), stopped: false, rooms: chosen };
+      const secret = newSecret();
+      // The keys are made from a copy taken now (WebCrypto copies key bytes on import), so the secret can be wiped any time.
+      this.held = { secret, keys: phoneKeys(secret), stopped: false, rooms: chosen };
       this._run.set({
         mode,
         createdAt: at,
@@ -214,8 +226,8 @@ export class PhonePairingRun {
     }
 
     const code = newOfferCode();
-    const secret = await offerSecret(code);
-    const mine: HeldSecret = { secret, stopped: false, rooms: chosen, code };
+    const { secret } = await (await import('@domain/browser/pairing-offer')).offerKeys(code);
+    const mine: HeldSecret = { secret, keys: phoneKeys(secret), stopped: false, rooms: chosen, code };
     this.held = mine;
     this._run.set({
       mode,
@@ -330,15 +342,33 @@ export class PhonePairingRun {
 
     const p = this.phoneCopy.text().phone;
     const baseLink = this.resolveLink();
+    // The key whose words the person just compared rules out any other key; the phone counts as checked by this device
+    // only when its proof under the bind key checks out for the key linked (source.ts, server/local-api.ts).
+    const expectKey = r.seen?.publicKey;
+    const { link: linkSecret, bind: bindKey } = await mine.keys;
     const roomErrors = new Map<string, string>();
+    // The phone each room linked, and the rooms it was linked in with nothing here to vouch for it (link-check.ts: the
+    // room is not open on this device), which the host then confirms by hand.
+    const devices = new Map<string, string>();
+    const byHand = new Set<string>();
     const done = await linkPhoneRooms({
       rooms: chosen,
-      secret: encodeSecret(mine.secret),
+      secret: linkSecret,
       stopped: () => mine.stopped,
       link: async (roomId, secret) => {
         try {
-          return await baseLink(roomId, secret);
+          const answer = await baseLink(roomId, secret, { bindKey, ...(expectKey ? { expectKey } : {}) });
+          const linked = (answer as { linked?: { id?: unknown } } | undefined)?.linked?.id;
+          if (typeof linked === 'string') devices.set(roomId, linked);
+          return answer;
         } catch (error) {
+          // Linked, its proof checked on this device, in a room not open here: only link-check.ts makes this error, and
+          // no error from the room service is one, whatever its code.
+          if (linkedInClosedRoom(error)) {
+            // No device id: only a verified answer names the device (link-check.ts), and the preview's is the service's word.
+            byHand.add(roomId);
+            return { admitted: true };
+          }
           if ((error as LinkProblem).code !== PAIRING_NOT_FOUND) {
             roomErrors.set(roomId, this.pairingErrorMessage(error));
           }
@@ -354,7 +384,12 @@ export class PhonePairingRun {
                 ...cur,
                 results: {
                   ...cur.results,
-                  [id]: { state, ...(resolvedProblem ? { problem: resolvedProblem } : {}) },
+                  [id]: {
+                    state,
+                    ...(resolvedProblem ? { problem: resolvedProblem } : {}),
+                    ...(devices.has(id) ? { device: devices.get(id) } : {}),
+                    ...(byHand.has(id) ? { byHand: true as const } : {}),
+                  },
                 },
               }
             : cur
@@ -393,7 +428,11 @@ export class PhonePairingRun {
     this._run.update(cur =>
       cur ? { ...cur, stage: 'done', problem: undefined } : cur
     );
-    this.onNoticeCb?.(p.connectedNotice);
+    // Connected only where the room's roster lists the phone already; linked, and waiting to be listed, otherwise.
+    const listed = chosen
+      .filter(id => done.states[id] === 'joined')
+      .every(id => !byHand.has(id) && this.listing?.(id, devices.get(id)) === 'listed');
+    this.onNoticeCb?.(listed && !Object.values(done.states).includes('host') ? p.connectedNotice : p.linkedNotice);
   }
 
   toggleRoom(roomId: string): void {
@@ -431,8 +470,11 @@ export class PhonePairingRun {
     return (roomId, secret, options) =>
       this.plane.command(roomId, 'link', {
         pairing: secret,
+        phone: true,
         ...(options?.preview ? { preview: true } : {}),
         ...(options?.revoke ? { revoke: true } : {}),
+        ...(options?.expectKey ? { expectKey: options.expectKey } : {}),
+        ...(options?.bindKey ? { bindKey: options.bindKey } : {}),
       });
   }
 

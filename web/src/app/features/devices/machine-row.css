@@ -145,7 +145,7 @@
   color: var(--color-warn-text);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-machine-row {
     gap: var(--space-4);
     padding-inline: var(--space-5);

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { BrowserLobby, LobbyError } from './lobby';
 import { browserHandler } from './http';
 import { BETA_DEVICES_PER_PERSON, betaPerson, consumeInvite, invitesCli, listBetaPeople, listInvites, mintInvite, normalizeInvite, revokeBetaPerson, revokeInvite } from './invites';
-import { client, testOrigin as origin, type TestClient } from './test-client';
+import { currentProtocolHeader, executeTestCommand, admitPerson, client, testOrigin as origin, type TestClient } from './test-client';
+import type { RoomStatus } from '../../src/browser/protocol';
 
 const DAY = 86_400_000;
 const db = (lobby: BrowserLobby) => (lobby as unknown as { db: Database }).db;
@@ -95,7 +96,7 @@ test('SEC-2: without the gate (local development) rooms are created as before; h
     expect(await health(gated)).toMatchObject({ ok: true, inviteRequired: true });
     // Over HTTP the create form gets the code it can act on.
     const host = await client(gated);
-    const response = await browserHandler(gated, origin, '.')(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    const response = await browserHandler(gated, origin, '.')(new Request(`${origin}/api/lobby`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...currentProtocolHeader },
       body: JSON.stringify(await host.signed('create', crypto.randomUUID(), { title: 'Beta', name: 'Alex', label: 'Desktop' })) }), '192.0.2.1');
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'invite-required' });
@@ -146,7 +147,7 @@ test('a beta invite admits a person once, across rooms, expiry and a service res
 test('a revoked person stays revoked across a service restart, until they redeem a new invite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'meshrooms-beta-revoke-')), path = join(dir, 'admission.sqlite');
   let lobby = new BrowserLobby(path, { origin, invites: 'required' });
-  const on = async (device: TestClient, action: Parameters<TestClient['signed']>[0], payload = {}) => lobby.execute(await device.signed(action, crypto.randomUUID(), payload));
+  const on = async (device: TestClient, action: Parameters<TestClient['signed']>[0], payload = {}) => executeTestCommand(lobby, await device.signed(action, crypto.randomUUID(), payload));
   try {
     const { code } = mintInvite(db(lobby), { uses: 1, days: 1 });
     const host = await client(lobby), comp = await client(lobby), room = crypto.randomUUID();
@@ -334,7 +335,7 @@ test('operators can list admitted people and revoke a person across all linked d
   } finally { lobby.close(); }
 });
 
-test('LIFE-4: transferring host updates rooms.owner_person atomically to the new host\'s beta identity (or clears it)', async () => {
+test('LIFE-4: transferring host moves rooms.owner_person to the new host\'s beta identity, or keeps it when they have none', async () => {
   const lobby = new BrowserLobby(':memory:', { origin, invites: 'required' });
   try {
     const { code } = mintInvite(db(lobby), { uses: 2, days: 1 });
@@ -354,8 +355,135 @@ test('LIFE-4: transferring host updates rooms.owner_person atomically to the new
     await alex.send('transfer-host', room, { memberId: (await sam.status(room)).memberId! });
     expect(db(lobby).query('SELECT owner_person FROM rooms WHERE id=?').get(room)).toEqual({ owner_person: samPerson });
 
-    // Transfer to non-beta Guest -> owner_person clears to null.
+    // Transfer to non-beta Guest -> owner_person stays Sam's, so the room still counts on an admitted person's eight.
     await sam.send('transfer-host', room, { memberId: (await guest.status(room)).memberId! });
-    expect(db(lobby).query('SELECT owner_person FROM rooms WHERE id=?').get(room)).toEqual({ owner_person: null });
+    expect(db(lobby).query('SELECT owner_person FROM rooms WHERE id=?').get(room)).toEqual({ owner_person: samPerson });
   } finally { lobby.close(); }
+});
+
+/** The service again on the same database file: every gate below must come back exactly as it was persisted. */
+const restart = (lobby: BrowserLobby, path: string) => { lobby.close(); return new BrowserLobby(path, { origin, invites: 'required' }); };
+const on = async (lobby: BrowserLobby, device: TestClient, action: Parameters<TestClient['signed']>[0], payload = {}, room: string = crypto.randomUUID()) =>
+  executeTestCommand(lobby, await device.signed(action, room, payload));
+
+test('handing a room to someone without admission keeps it on its creator\'s eight, and a restart makes no one a creator', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-beta-transfer-')), path = join(dir, 'admission.sqlite');
+  let lobby = new BrowserLobby(path, { origin, invites: 'required' });
+  try {
+    const { code } = mintInvite(db(lobby), { uses: 1, days: 1 });
+    const host = await client(lobby), rooms: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const room = crypto.randomUUID();
+      await host.send('create', room, { title: `Room ${i + 1}`, name: 'Host', label: 'Browser', ...(i === 0 ? { invite: code } : {}) });
+      rooms.push(room);
+    }
+    const hostPerson = betaPerson(db(lobby), (await host.status(rooms[0])).deviceId)!;
+    // Each room goes to a person the host let in, who never redeemed an invite.
+    const guests: TestClient[] = [];
+    for (const room of rooms) {
+      const guest = await admitPerson(lobby, host, room, `Guest ${guests.length + 1}`);
+      await host.send('transfer-host', room, { memberId: (await guest.status(room)).memberId! });
+      guests.push(guest);
+    }
+    // The creator stays accountable for all eight: no ninth room.
+    expect(db(lobby).query('SELECT COUNT(*) AS n FROM rooms WHERE owner_person=?').get(hostPerson)).toEqual({ n: 8 });
+    const capped = await rejected(host.send('create', crypto.randomUUID(), { title: 'Ninth', name: 'Host', label: 'Browser' }));
+    expect(capped.status).toBe(429);
+    expect(capped.message).toContain('eight rooms');
+    expect((await rejected(guests[0].send('create', crypto.randomUUID(), { title: 'Guest room', name: 'Guest', label: 'Laptop' }))).code).toBe('invite-required');
+    // Restarts rebuild the same state: the guests who now host are still not creators, and the creator is still capped.
+    for (let i = 0; i < 2; i++) {
+      lobby = restart(lobby, path);
+      for (const guest of guests) {
+        expect(await on(lobby, guest, 'creation-status')).toMatchObject({ admitted: false });
+        expect((await rejected(on(lobby, guest, 'create', { title: 'Guest room', name: 'Guest', label: 'Laptop' }))).code).toBe('invite-required');
+      }
+      expect((await rejected(on(lobby, host, 'create', { title: 'Ninth', name: 'Host', label: 'Browser' }))).status).toBe(429);
+      expect(listBetaPeople(db(lobby)).map(p => p.id)).toEqual([hostPerson]);
+    }
+    // Closing one of them frees a place for the creator, whoever hosts it now.
+    await on(lobby, guests[0], 'close', {}, rooms[0]);
+    await on(lobby, host, 'create', { title: 'Replacement', name: 'Host', label: 'Browser' });
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a room handed to another admitted person counts on that person\'s eight instead', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin, invites: 'required' });
+  try {
+    const { code } = mintInvite(db(lobby), { uses: 2, days: 1 });
+    const alex = await client(lobby), sam = await client(lobby), room = crypto.randomUUID();
+    await alex.send('create', room, { title: 'Shared', name: 'Alex', label: 'Browser', invite: code });
+    for (let i = 1; i < 8; i++) await alex.send('create', crypto.randomUUID(), { title: `Alex ${i}`, name: 'Alex', label: 'Browser' });
+    await sam.send('create', crypto.randomUUID(), { title: 'Sam 1', name: 'Sam', label: 'Browser', invite: code });
+    await sam.send('request', room, { name: 'Sam', label: 'Browser', kind: 'person' });
+    await alex.send('decide', room, { requestId: (await alex.status(room)).requests![0].id, admit: true });
+    await alex.send('transfer-host', room, { memberId: (await sam.status(room)).memberId! });
+    await alex.send('create', crypto.randomUUID(), { title: 'Alex 8', name: 'Alex', label: 'Browser' });
+    for (let i = 2; i < 8; i++) await sam.send('create', crypto.randomUUID(), { title: `Sam ${i}`, name: 'Sam', label: 'Browser' });
+    expect((await rejected(sam.send('create', crypto.randomUUID(), { title: 'Sam 9', name: 'Sam', label: 'Browser' }))).status).toBe(429);
+  } finally { lobby.close(); }
+});
+
+test('a revoked person\'s later devices stay revoked, across restarts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-beta-later-')), path = join(dir, 'admission.sqlite');
+  let lobby = new BrowserLobby(path, { origin, invites: 'required' });
+  try {
+    const { code } = mintInvite(db(lobby), { uses: 1, days: 1 });
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Beta', name: 'Host', label: 'Browser', invite: code });
+    expect(revokeBetaPerson(db(lobby), betaPerson(db(lobby), (await host.status(room)).deviceId)!)).toBe(1);
+    // A device the host links to itself after the revocation, in the room it still hosts.
+    const companion = await client(lobby);
+    await companion.send('request', room, { kind: 'companion', name: 'Host', label: 'Laptop' });
+    await host.send('link', room, { code: (await companion.status(room)).request!.code });
+    expect((await companion.status(room)).memberId).toBe((await host.status(room)).memberId);
+    for (let i = 0; i < 2; i++) {
+      for (const device of [host, companion]) {
+        expect(await on(lobby, device, 'creation-status')).toMatchObject({ admitted: false });
+        expect((await rejected(on(lobby, device, 'create', { title: 'Again', name: 'Host', label: 'Laptop' }))).code).toBe('invite-required');
+      }
+      lobby = restart(lobby, path);
+    }
+    expect(listBetaPeople(db(lobby))).toHaveLength(0);
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('hosts of rooms from before invites are admitted once, on the first start with invites, and never again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-beta-once-')), path = join(dir, 'admission.sqlite');
+  let lobby = new BrowserLobby(path, { origin });
+  try {
+    const host = await client(lobby), later = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Before invites', name: 'Alex', label: 'Browser' });
+    const guest = await admitPerson(lobby, host, room, 'Sam');
+    lobby = restart(lobby, path);
+    expect(await on(lobby, host, 'creation-status')).toMatchObject({ admitted: true });
+    expect(await on(lobby, guest, 'creation-status')).toMatchObject({ admitted: false });
+    // The guest now hosts it, and a room made while the gate was off again names a host of its own: neither is
+    // admitted by any later start.
+    await on(lobby, host, 'transfer-host', { memberId: (await on(lobby, guest, 'status', { session: guest.session }, room) as RoomStatus).memberId! }, room);
+    lobby.close(); lobby = new BrowserLobby(path, { origin });
+    await on(lobby, later, 'create', { title: 'While off', name: 'Kim', label: 'Browser' });
+    for (let i = 0; i < 2; i++) {
+      lobby = restart(lobby, path);
+      expect(await on(lobby, guest, 'creation-status')).toMatchObject({ admitted: false });
+      expect(await on(lobby, later, 'creation-status')).toMatchObject({ admitted: false });
+      expect(await on(lobby, host, 'creation-status')).toMatchObject({ admitted: true });
+    }
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a database that already used invites never grandfathers hosts, even without the marker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-beta-gated-')), path = join(dir, 'admission.sqlite');
+  let lobby = new BrowserLobby(path, { origin, invites: 'required' });
+  try {
+    const { code } = mintInvite(db(lobby), { uses: 1, days: 1 });
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Beta', name: 'Alex', label: 'Browser', invite: code });
+    const guest = await admitPerson(lobby, host, room, 'Sam');
+    await host.send('transfer-host', room, { memberId: (await guest.status(room)).memberId! });
+    // As a release from before the marker left it: invites in use, no record of the one grandfathering.
+    db(lobby).query("DELETE FROM service_state WHERE key <> 'heartbeat'").run();
+    lobby = restart(lobby, path);
+    expect(await on(lobby, guest, 'creation-status')).toMatchObject({ admitted: false });
+  } finally { lobby.close(); rmSync(dir, { recursive: true, force: true }); }
 });

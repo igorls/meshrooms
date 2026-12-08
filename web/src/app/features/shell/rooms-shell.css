@@ -204,19 +204,73 @@
   container: room-pane / inline-size;
 }
 
-.mr-shell__mobile-install {
+.mr-shell__mobile-install,
+.mr-shell__phone-actions {
   display: none;
 }
 
-@media (max-width: 760px) {
+/* The phone layout: the rail is a navy header (the logo, Create a room, Settings), the pages are in the tab bar along
+   the bottom edge, and the page between them scrolls. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host {
     display: block;
   }
 
-  .mr-shell__mobile-install {
+  :host(.is-joined) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mr-shell__rail {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    min-block-size: calc(var(--phone-header-height) + env(safe-area-inset-top, 0px));
+    padding-block: calc(var(--space-1) + env(safe-area-inset-top, 0px)) var(--space-1);
+    padding-inline: max(var(--space-6), env(safe-area-inset-left, 0px))
+      max(var(--space-4), env(safe-area-inset-right, 0px));
+  }
+
+  /* Inside a room the phone gives the conversation the height: the room header's back link leads to the rooms and
+     carries what waits there, so the header and the tab bar would only repeat it. */
+  :host(.is-joined) .mr-shell__rail {
+    display: none;
+  }
+
+  .mr-shell__rail-top {
+    flex: 1 1 auto;
+  }
+
+  .mr-shell__phone-actions {
     display: flex;
     align-items: center;
+    gap: var(--space-1);
+  }
+
+  .mr-shell__phone-action {
+    display: grid;
+    place-items: center;
+    inline-size: var(--control-height);
+    block-size: var(--control-height);
+    border-radius: var(--radius-round);
+    color: var(--color-rail-secondary);
+    transition:
+      background-color var(--dur-feedback) var(--ease-out),
+      color var(--dur-feedback) var(--ease-out);
+  }
+
+  .mr-shell__phone-action:hover,
+  .mr-shell__phone-action:active {
+    background: var(--color-rail-active);
+    color: var(--color-rail-text);
+  }
+
+  .mr-shell__mobile-install {
+    display: flex;
+    flex-basis: 100%;
+    align-items: center;
     gap: var(--space-2);
+    padding-block-end: var(--space-2);
   }
 
   .mr-shell__mobile-install-btn {
@@ -229,40 +283,33 @@
     color: var(--color-rail-secondary);
   }
 
-  :host(.is-joined) {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .mr-shell__rail {
-    padding-block: var(--space-6);
-    padding-inline: var(--space-7);
-    gap: var(--space-6);
-  }
-
-  /* Inside a room the phone gives the conversation the height: the room header's back link leads to the rooms and
-     carries what waits there, so the rooms bar would only repeat it. */
-  :host(.is-joined) .mr-shell__rail {
-    display: none;
-  }
-
-  .mr-shell__rail-top {
-    display: contents;
-  }
-
   .mr-shell__rail-toggle,
   .mr-shell__intro,
   .mr-shell__rail-bottom {
     display: none;
   }
 
+  /* A page that draws edge to edge (the rooms page's masthead) reads how far the edges are from these. */
   .mr-shell__main {
-    padding-block: var(--space-8);
-    padding-inline: var(--space-7);
+    --shell-pad-start: max(var(--space-6), env(safe-area-inset-left, 0px));
+    --shell-pad-end: max(var(--space-6), env(safe-area-inset-right, 0px));
+    padding-block: var(--space-6) var(--space-8);
+    padding-inline: var(--shell-pad-start) var(--shell-pad-end);
+  }
+
+  /* The page ends clear of the tab bar. */
+  :host(.has-nav) .mr-shell__main {
+    padding-block-end: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-8));
   }
 
   :host(.is-joined) .mr-shell__main {
     padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-shell__phone-action {
+    transition: none;
   }
 }
 

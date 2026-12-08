@@ -1,5 +1,6 @@
 /** Signed reaction operations for browser rooms. Fixed emoji set; one per member per emoji per message. */
 import { newestPerMember } from './markers';
+import { validStateAudience, type StateAudience } from './audience';
 
 export const REACTION_EMOJI = ['👍', '❤️', '😂', '👀', '🎉'] as const;
 export type ReactionEmoji = (typeof REACTION_EMOJI)[number];
@@ -16,7 +17,7 @@ export type ReactionBody = {
   revision: number;
   at: number;
   removed?: true;
-};
+} & StateAudience;
 
 export type ReactionPacket = { body: ReactionBody; signature: string };
 
@@ -47,7 +48,7 @@ export function validReactionBody(body: unknown, roomId: string): body is Reacti
     && isReactionEmoji(b.emoji)
     && Number.isSafeInteger(b.revision) && b.revision >= 1 && b.revision <= 1_000_000
     && Number.isSafeInteger(b.at) && b.at > 0 && b.at <= 8_640_000_000_000_000 // the latest time a Date can hold
-    && (b.removed === undefined || b.removed === true);
+    && (b.removed === undefined || b.removed === true) && validStateAudience(b as unknown as Record<string, unknown>);
 }
 
 /** Revision first, then operation id. Device clocks never decide. */

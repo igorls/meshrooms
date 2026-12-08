@@ -28,7 +28,7 @@ function setup() {
   const state = { stop: false };
   agent.command = (async (action: string) => {
     if (action !== 'status') return {};
-    if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+    if (state.stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
     return { memberId: wren, ownerId: alex, epoch: 'one', members, devices: [], settings: { floor: 'open' } };
   }) as BrowserAgent['command'];
   const logs: string[] = [];

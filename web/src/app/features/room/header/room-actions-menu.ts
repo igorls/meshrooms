@@ -1,6 +1,7 @@
 import { DOCUMENT } from '@angular/common';
 import { Component, computed, inject, input, output, viewChild } from '@angular/core';
 import { joinLink } from '@domain/browser/desktop-join';
+import { ENTRY_CONTEXT, linkProofOf } from '../../../boot/entry-context';
 import { Copy } from '../../../platform/i18n/copy';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
@@ -33,6 +34,7 @@ export type RoomMenuAction =
 export class RoomActionsMenu {
   private readonly doc = inject(DOCUMENT);
   private readonly copy = inject(Copy);
+  private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
   protected readonly text = this.copy.select('room');
 
   protected readonly menuPanel = viewChild(MenuPanel<RoomMenuAction>);
@@ -40,10 +42,12 @@ export class RoomActionsMenu {
 
   /** Wide layouts: the bar shows Find, Invite and the panels, so the menu lists only the rest. */
   readonly wide = input<boolean>(false);
+  /** The phone's row of views already offers the panels: the menu keeps the actions (Find, Invite, the mesh, the app). */
+  readonly views = input<boolean>(false);
   readonly roomId = input.required<string>();
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);
-  /** Whether the paired app is in this room: Open in Meshrooms if so, else Add to Meshrooms. */
+  /** Whether the paired app is in this room: Open in desktop app if so, else Add to desktop app. */
   readonly appInRoom = input<boolean>(true);
   readonly addingToApp = input<boolean>(false);
   readonly agentsCount = input<number>(0);
@@ -66,7 +70,8 @@ export class RoomActionsMenu {
   protected readonly triggerAriaLabel = computed(() => this.text().header.roomActions);
 
   protected readonly appJoinHref = computed(() =>
-    joinLink(this.doc.location.origin, this.roomId())
+    // The secret and pin of the link this page was opened from go to the app too (desktop-join.ts joinLink).
+    joinLink(this.doc.location.origin, this.roomId(), linkProofOf(this.entry, this.roomId()))
   );
 
   protected onPicked(action: unknown): void {

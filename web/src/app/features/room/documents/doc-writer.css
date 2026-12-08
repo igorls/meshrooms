@@ -6,6 +6,7 @@
 
 /* One sheet: its tools across the top, the text (and its preview) in the middle, what it adds up to along the foot. */
 .mr-doc-writer {
+  container: mr-doc-writer / inline-size;
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -39,7 +40,8 @@
   transform: none;
 }
 
-.mr-doc-writer:focus-within {
+/* The halo is a field's focus: it marks the sheet while its text takes typing, not while the reader moves through it. */
+.mr-doc-writer:has(.mr-doc-writer__text:focus) {
   border-color: var(--color-accent-pressed-line);
   box-shadow: var(--shadow-tab), var(--field-halo);
 }
@@ -114,14 +116,28 @@
   transform: scale(0.92);
 }
 
-.mr-doc-writer__widen {
+.mr-doc-writer__end {
+  display: inline-flex;
   flex: none;
   order: 2;
+  align-items: center;
+  gap: var(--space-1);
   margin-inline-start: auto;
 }
 
-.mr-doc-writer:not(.is-wide) .mr-doc-writer__widen {
+.mr-doc-writer:not(.is-wide) .mr-doc-writer__end {
   order: 0;
+}
+
+.mr-doc-writer__act.is-active {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+@container mr-doc-writer (max-width: 28rem) {
+  .mr-doc-writer__act-label {
+    display: none;
+  }
 }
 
 .mr-doc-writer:not(.is-wide) .mr-doc-writer__format {
@@ -230,10 +246,31 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-doc-writer__text {
-    padding-inline: var(--space-5);
+    padding-inline: var(--space-6);
   }
+}
+
+/* In a phone room the sheet runs edge to edge: the panel's side margins go to the text, a table or a page's preview,
+   and nothing in it sits in a card inside a card. Its top and bottom rules still mark where it starts and ends. */
+:host-context(.mr-room-workspace.is-phone) .mr-doc-writer {
+  margin-inline: calc(var(--space-6) * -1);
+  border-inline: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-doc-writer:has(.mr-doc-writer__text:focus) {
+  box-shadow: var(--field-halo);
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-doc-writer__tools {
+  padding-inline: var(--space-6) var(--space-3);
+}
+
+:host-context(.mr-room-workspace.is-phone) .mr-doc-writer__status {
+  padding-inline: var(--space-6);
 }
 
 @keyframes mr-doc-writer-in {

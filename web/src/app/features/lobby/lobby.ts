@@ -3,6 +3,7 @@ import { Component, computed, effect, inject, input, output, signal } from '@ang
 import { FormField, form, validate } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { joinLink } from '@domain/browser/desktop-join';
+import { ENTRY_CONTEXT, linkProofOf } from '../../boot/entry-context';
 import type { JoinRequest } from '@domain/browser/protocol';
 import { Copy } from '../../platform/i18n/copy';
 import { Button } from '../../ui/button/button';
@@ -33,6 +34,7 @@ import { JoinWaiting } from './join-waiting';
 export class Lobby {
   private readonly doc = inject(DOCUMENT);
   private readonly copy = inject(Copy);
+  private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
 
   protected readonly text = this.copy.select('room');
   protected readonly common = this.copy.select('common');
@@ -87,7 +89,8 @@ export class Lobby {
 
   protected readonly appJoinHref = computed(() => {
     const origin = this.doc.location.origin;
-    return joinLink(origin, this.roomId());
+    // The secret and pin of the link this page was opened from go to the app too (desktop-join.ts joinLink).
+    return joinLink(origin, this.roomId(), linkProofOf(this.entry, this.roomId()));
   });
 
   constructor() {

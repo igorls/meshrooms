@@ -49,26 +49,6 @@
 
   <mr-notification-level [roomId]="roomId()" [active]="active()" />
 
-  @if (active() && browserNotifySupported() && isHost()) {
-    <section class="mr-you-tab__section" [attr.aria-label]="you.browserNotificationsHeading">
-      <h3 class="mr-you-tab__heading">{{ you.browserNotificationsHeading }}</h3>
-      <p class="mr-you-tab__hint">{{ you.browserNotificationsHint }}</p>
-      @if (notifyPermission() === 'denied') {
-        <p class="mr-you-tab__hint">{{ you.browserNotificationsBlocked }}</p>
-      } @else {
-        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
-        <label
-          mrCheckboxRow
-          [checked]="joinNotifyEnabled() && notifyPermission() === 'granted'"
-          (checkedChange)="onJoinNotifyToggle($event)"
-        >
-          <strong>{{ you.browserNotificationsToggleTitle }}</strong>
-          <span>{{ you.browserNotificationsToggleDetail }}</span>
-        </label>
-      }
-    </section>
-  }
-
   <section class="mr-you-tab__section" [attr.aria-label]="you.preferencesHeading">
     <h3 class="mr-you-tab__heading">{{ you.preferencesHeading }}</h3>
     <div class="mr-you-tab__pickers">
@@ -99,20 +79,18 @@
       </p>
     }
 
-    @if (!isDesktopBridge()) {
-      <button
-        mrButton
-        variant="secondary"
-        type="button"
-        class="mr-you-tab__connect-phone"
-        aria-haspopup="dialog"
-        data-connect-phone
-        (click)="connectPhone.emit()"
-      >
-        <svg mrIcon name="phone" [size]="16" />
-        <span>{{ you.connectPhone }}</span>
-      </button>
-    }
+    <button
+      mrButton
+      variant="secondary"
+      type="button"
+      class="mr-you-tab__connect-phone"
+      aria-haspopup="dialog"
+      data-connect-phone
+      (click)="connectPhone.emit()"
+    >
+      <svg mrIcon name="phone" [size]="16" />
+      <span>{{ you.connectPhone }}</span>
+    </button>
 
     <mr-history-pairing
       [roomId]="roomId()"

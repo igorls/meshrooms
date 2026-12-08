@@ -1,0 +1,178 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.mr-new-agent {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.mr-new-agent__header {
+  align-items: flex-start;
+}
+
+.mr-new-agent__heading {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+/* The app the agent will run in, so the dialog shows what is being made before it is made. */
+.mr-new-agent__badge {
+  inline-size: 40px;
+  block-size: 40px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-card);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+
+.mr-new-agent__lead {
+  margin-block: 0;
+  font-size: var(--text-meta);
+  line-height: 1.45;
+}
+
+.mr-new-agent__body {
+  display: grid;
+  gap: var(--space-6);
+  align-content: start;
+  padding-block-start: var(--space-4);
+}
+
+.mr-new-agent__searching {
+  margin-block: 0;
+  padding: var(--space-5);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-card);
+  font-size: var(--text-meta);
+  text-align: center;
+}
+
+.mr-new-agent__apps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.mr-new-agent__app {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding-block: var(--space-3);
+  padding-inline: var(--space-3) var(--space-6);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out);
+}
+
+.mr-new-agent__app:hover:not(.is-disabled, .is-selected) {
+  border-color: var(--color-border-popover);
+  background: var(--color-surface-soft);
+}
+
+.mr-new-agent__app:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.mr-new-agent__app.is-selected {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.mr-new-agent__app.is-disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.mr-new-agent__app-mark {
+  inline-size: 32px;
+  block-size: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+}
+
+.mr-new-agent__app.is-disabled .mr-new-agent__app-mark {
+  filter: grayscale(1);
+}
+
+.mr-new-agent__app-text {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.mr-new-agent__app-name {
+  overflow: hidden;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-new-agent__app-status {
+  font-size: var(--text-micro);
+  line-height: 1.35;
+  color: var(--color-text-muted);
+}
+
+.mr-new-agent__app.is-selected .mr-new-agent__app-status {
+  color: var(--color-accent-ink);
+}
+
+.mr-new-agent__app-check {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline-end: var(--space-2);
+  inline-size: 18px;
+  block-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    scale var(--dur-base) var(--ease-out);
+}
+
+.mr-new-agent__app.is-selected .mr-new-agent__app-check {
+  opacity: 1;
+  scale: 1;
+}
+
+@media (max-width: 360px) {
+  .mr-new-agent__apps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-new-agent__app,
+  .mr-new-agent__app-check {
+    transition: none;
+  }
+}

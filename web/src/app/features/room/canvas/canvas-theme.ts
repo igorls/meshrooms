@@ -1,5 +1,7 @@
 import type { TranslationNamespaces } from '@angular-translation-service/core';
 import { CANVAS_COLOR_PRESETS, type CanvasColorPreset } from '../../../data-plane/canvas-contract';
+import { REDUCED_MOTION } from '../../../platform/breakpoints';
+import { mediaMatches } from '../../../platform/media-query';
 import type { PresetPalette, RendererStrings, RendererTheme } from '../../../render/canvas/types';
 
 function readVar(styles: CSSStyleDeclaration | null, name: string, fallback: string): string {
@@ -10,8 +12,8 @@ function readVar(styles: CSSStyleDeclaration | null, name: string, fallback: str
 export function resolveCanvasTheme(doc: Document): RendererTheme {
   const win = doc.defaultView;
   const styles = win ? win.getComputedStyle(doc.documentElement) : null;
-  const forcedColors = Boolean(win?.matchMedia('(forced-colors: active)').matches);
-  const reducedMotion = Boolean(win?.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const forcedColors = mediaMatches(win, '(forced-colors: active)');
+  const reducedMotion = mediaMatches(win, REDUCED_MOTION);
 
   const presets = {} as Record<CanvasColorPreset, PresetPalette>;
   for (const key of CANVAS_COLOR_PRESETS) {

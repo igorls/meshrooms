@@ -1,0 +1,92 @@
+<section class="mr-get-room mr-room-tone" [attr.data-tone]="tone()" [attr.data-phase]="phase()">
+  <!-- The room about to open, drawn behind the one question it waits on. Only a picture: the card says it all. -->
+  <div class="mr-get-room__ghost" aria-hidden="true" inert>
+    <header class="mr-get-room__head">
+      <span class="mr-get-room__cap"></span>
+      <span class="mr-get-room__name">{{ roomTitle() }}</span>
+      <span class="mr-get-room__bar"></span>
+    </header>
+    <div class="mr-get-room__floor">
+      <mr-empty-mushrooms class="mr-get-room__mushrooms" />
+    </div>
+    <div class="mr-get-room__composer"></div>
+  </div>
+
+  <div
+    class="mr-get-room__card"
+    role="dialog"
+    aria-modal="true"
+    [attr.aria-labelledby]="titleId"
+    [attr.aria-busy]="phase() === 'making' ? 'true' : null"
+  >
+    <span class="mr-get-room__badge" aria-hidden="true">
+      @switch (phase()) {
+        @case ('invite') {
+          <svg mrIcon name="lock" [size]="22"></svg>
+        }
+        @case ('failed') {
+          <svg mrIcon name="alert" [size]="22"></svg>
+        }
+        @default {
+          <span class="mr-get-room__spinner"></span>
+        }
+      }
+    </span>
+
+    <h1 class="mr-get-room__title" [id]="titleId">{{ heading() }}</h1>
+
+    @switch (phase()) {
+      @case ('making') {
+        <p class="mr-get-room__lede mr-muted" role="status">{{ text().getRoom.makingHint }}</p>
+      }
+      @case ('invite') {
+        <p class="mr-get-room__lede mr-muted">{{ text().getRoom.unlockBody }}</p>
+        <form class="mr-get-room__form" novalidate (submit)="submit($event)">
+          <label class="mr-get-room__label" [for]="inviteId">{{ text().inviteCodeLabel }}</label>
+          <input
+            #inviteField
+            class="mr-get-room__input mr-field-focus"
+            type="text"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            enterkeyhint="go"
+            [id]="inviteId"
+            [value]="invite()"
+            [placeholder]="text().inviteCodePlaceholder"
+            [attr.aria-invalid]="error() ? 'true' : null"
+            [attr.aria-describedby]="error() ? errorId + ' ' + hintId : hintId"
+            [disabled]="busy()"
+            (input)="onInput($event)"
+          />
+          @if (error(); as message) {
+            <p class="mr-get-room__error" role="alert" [id]="errorId">{{ message }}</p>
+          }
+          <p class="mr-get-room__hint mr-muted" [id]="hintId">{{ text().stepInviteHint }}</p>
+          <button mrButton variant="primary" type="submit" class="mr-get-room__submit" [disabled]="busy()">
+            {{ busy() ? text().getRoom.unlocking : text().getRoom.unlockSubmit }}
+          </button>
+        </form>
+        <div class="mr-get-room__names">
+          <span>{{ namesLine() }}</span>
+          <button type="button" class="mr-get-room__reroll mr-focus-ring" [disabled]="busy()" (click)="reroll()">
+            {{ text().getRoom.anotherName }}
+          </button>
+        </div>
+        <p class="mr-get-room__aside mr-muted">
+          {{ text().getRoom.hadAccess }}
+          <a class="mr-get-room__link mr-focus-ring" routerLink="/rooms">{{ text().getRoom.hadAccessLink }}</a>
+        </p>
+      }
+      @case ('failed') {
+        <p class="mr-get-room__lede mr-muted" role="alert">{{ error() }}</p>
+        <div class="mr-get-room__actions">
+          <button mrButton variant="primary" type="button" [disabled]="busy()" (click)="retry()">
+            {{ common().actions.tryAgain }}
+          </button>
+          <a mrButton variant="secondary" routerLink="/rooms">{{ text().getRoom.backToRooms }}</a>
+        </div>
+      }
+    }
+  </div>
+</section>

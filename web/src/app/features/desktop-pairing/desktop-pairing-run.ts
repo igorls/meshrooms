@@ -1,11 +1,13 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
-import { DOWNLOAD_URL, PAIRED_FLAG, saveDesktopSync } from '@domain/browser/desktop-join';
+import { DOWNLOAD_URL, PAIRED_FLAG, desktopLinkMiss, saveDesktopSync } from '@domain/browser/desktop-join';
+import { linkedInClosedRoom } from '@domain/browser/errors';
 import {
   PAIRING_MAX_ROOMS,
   PAIRING_TTL_MS,
   encodeSecret,
   newSecret,
+  pairBindKey,
   pairLink,
   pairingPhrase,
 } from '@domain/browser/pairing';
@@ -31,6 +33,17 @@ interface ActiveSecret {
   readonly until: number;
   /** This browser's device id, as the pairing link named it: the sync key is kept for it. */
   readonly device: string;
+  /**
+   * Per room, the key the app's request proves its key with (pairing.ts pairBindKey, from the sync key): sent along
+   * with the link to this device's room engine, which checks the proof and never sends the key.
+   */
+  readonly binds: Map<string, string>;
+  /**
+   * The app's public key, pinned from the first link of this pairing whose proof this device checked (the room engine
+   * refuses any other): every later room of the pairing is linked only for this key (`expectKey`), and it is kept with
+   * the sync key (desktop-join.ts), so Add to desktop app links only it too.
+   */
+  app?: string;
   stopped: boolean;
 }
 
@@ -108,9 +121,10 @@ export class DesktopPairingRun {
       sync,
     });
     const until = Date.now() + PAIRING_TTL_MS;
-    const active: ActiveSecret = { secret, sync, until, device: input.device ?? '', stopped: false };
+    const active: ActiveSecret = { secret, sync, until, device: input.device ?? '', binds: new Map(), stopped: false };
     this.pairing = active;
-    const phrase = await pairingPhrase(secret);
+    const [phrase] = await Promise.all([pairingPhrase(secret),
+      ...list.map(async r => { active.binds.set(r.id, await pairBindKey(sync, r.id)); })]);
     if (active.stopped || this.pairing !== active) return;
 
     this._run.set({
@@ -129,8 +143,11 @@ export class DesktopPairingRun {
     const secretText = encodeSecret(held.secret);
     const linkRoom: DesktopLinker =
       customLinker ??
-      ((roomId, secret) =>
-        this.plane.command(roomId, 'link', { pairing: secret }));
+      // With the key the app's proof binds its key with (pairBindKey): stays on this device, never sent.
+      ((roomId, secret) => {
+        const bindKey = held.binds.get(roomId);
+        return this.plane.command(roomId, 'link', { pairing: secret, ...(bindKey ? { bindKey } : {}), ...(held.app ? { expectKey: held.app } : {}) });
+      });
 
     this._run.update(r => (r ? { ...r, linking: true, problem: undefined } : null));
     const rows: DesktopRoomRow[] = [...current.rooms];
@@ -149,22 +166,33 @@ export class DesktopPairingRun {
         try {
           const result = await linkRoom(row.id, secretText);
           if (this.currentPairing() !== held) break;
+          const linked = result['linked'] as { id?: unknown; publicKey?: unknown } | undefined;
+          const device = linked?.id;
+          // The first link of the pairing: the room engine checked the app's proof for exactly this key (and refuses any
+          // other once one is pinned), so this is the key the rest of the pairing, and Add to desktop app, link.
+          if (!held.app && typeof linked?.publicKey === 'string' && linked.publicKey) held.app = linked.publicKey;
           rows[i] = {
             ...row,
-            state: result['memberId'] ? 'joined' : 'host',
+            // In (whether listed yet is the room's to say), or waiting for the host to admit its request.
+            state: result['admitted'] === true || result['memberId'] ? 'joined' : 'host',
+            ...(typeof device === 'string' ? { device } : {}),
           };
         } catch (err) {
           if (this.currentPairing() !== held) break;
-          const code = this.errorCode(err);
-          if (code === 'rate_limited') {
+          const miss = desktopLinkMiss(err);
+          if (linkedInClosedRoom(err)) {
+            // Linked, its proof checked on this device, in a room not open here (link-check.ts made this error; no error
+            // from the room service is one, whatever its code): nothing vouched for the app's key, so the host confirms
+            // it by hand.
+            rows[i] = { ...row, state: 'joined', byHand: true };
+          } else if (miss === 'limited') {
             rateLimited = true;
             rows[i] = { ...row, state: 'failed' };
-          } else if (code === 'not_found' || code === 'unknown') {
+          } else if (miss === 'not-asked') {
+            // The app has not asked here yet (or is in the room already): tried again. The pairing's own expiry ends it
+            // (PAIRING_TTL_MS, on the clock above), whatever the service says.
             rows[i] = { ...row, state: 'missing' };
             retry = true;
-          } else if (code === 'pairing_expired') {
-            outcome = 'expired';
-            break;
           } else {
             rows[i] = { ...row, state: 'failed', problem: this.errorCopy.messageFor(err) };
           }
@@ -196,7 +224,7 @@ export class DesktopPairingRun {
     // Pairing again from a paired browser lists rooms the app is in already: nothing asks there, so they stay missing.
     // Once a room linked, the app holds this pairing; the rows say which rooms it did not ask in.
     const done = rows.every(r => r.state === 'joined' || r.state === 'host' || r.state === 'missing');
-    // A room linked, so the app ran this pairing and holds its sync key: this browser keeps it too, for Add to Meshrooms.
+    // A room linked, so the app ran this pairing and holds its sync key: this browser keeps it too, for Add to desktop app.
     if (linked && outcome !== 'expired') {
       this.keepSyncKey(held);
     }
@@ -254,9 +282,10 @@ export class DesktopPairingRun {
     resolve?.();
   }
 
+  /** Replaces the sync key and pinned app key of any earlier pairing: theirs are deleted. */
   private keepSyncKey(held: ActiveSecret): void {
-    if (!held.device) return;
-    if (saveDesktopSync({ device: held.device, key: encodeSecret(held.sync) }, this.doc.defaultView?.localStorage)) {
+    if (!held.device || !held.app) return;
+    if (saveDesktopSync({ device: held.device, key: encodeSecret(held.sync), app: held.app }, this.doc.defaultView?.localStorage)) {
       this.prefs.refreshPaired();
     }
   }
@@ -272,12 +301,5 @@ export class DesktopPairingRun {
 
   private currentPairing(): ActiveSecret | undefined {
     return this.pairing;
-  }
-
-  private errorCode(err: unknown): string {
-    if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
-      return err.code;
-    }
-    return '';
   }
 }

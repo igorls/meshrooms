@@ -1,3 +1,4 @@
+import { defaultNotifySettings } from '@domain/browser/notify-catalog';
 import { describe, expect, it } from 'vitest';
 import type { Task } from '@domain/collab';
 import type { RecentRoom } from '@domain/browser/background';
@@ -81,6 +82,37 @@ export function makeSavedMessage(overrides: {
     receipts: overrides.receipts ?? [],
     ...(overrides.retracted ? { retracted: true as const } : {}),
   };
+}
+
+/** 5,000 messages from a person and two agents, one of them (msg-01234) the only match for "needle golden". */
+export function build5000Messages(): SavedMessage[] {
+  const base = Date.UTC(2026, 10, 1, 9, 0, 0);
+  const msgs: SavedMessage[] = [];
+  const devSeq = new Map<string, number>();
+  for (let i = 0; i < 5000; i++) {
+    const isAgent = i % 3 !== 0;
+    const memberId = isAgent ? (i % 2 === 0 ? 'm-agent-1' : 'm-agent-2') : 'm-self';
+    const deviceId = isAgent ? (i % 2 === 0 ? 'dev-a1' : 'dev-a2') : 'dev-self';
+    const seq = (devSeq.get(deviceId) ?? 0) + 1;
+    devSeq.set(deviceId, seq);
+    const text =
+      i === 1234
+        ? 'Needle golden match for @Alex in #42'
+        : i % 10 === 0
+          ? `Status update **step ${String(i)}** for @Alex`
+          : `Routine log line ${String(i)} processing item`;
+    msgs.push(
+      makeSavedMessage({
+        id: `msg-${String(i).padStart(5, '0')}`,
+        deviceId,
+        memberId,
+        text,
+        at: base + i * 2000,
+        seq,
+      })
+    );
+  }
+  return msgs;
 }
 
 export function makeRoomStatus(overrides: Partial<RoomStatus> = {}): RoomStatus {
@@ -180,6 +212,11 @@ export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
           notifications: {
             read: () => Promise.resolve('mentions' as const),
             save: (_roomId, level) => Promise.resolve(level),
+            settings: () => Promise.resolve({ settings: defaultNotifySettings(), locale: 'en', rooms: {}, available: true }),
+            saveSettings: input =>
+              Promise.resolve({ settings: input.settings ?? defaultNotifySettings(), locale: input.locale ?? 'en', rooms: {} }),
+            test: () => Promise.resolve(),
+            viewing: () => Promise.resolve(),
           },
         }
       : {}),
@@ -206,6 +243,12 @@ export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
     forget: roomId => {
       recentList = recentList.filter(r => r.id !== roomId);
       return Promise.resolve(recentList);
+    },
+    rememberJoined: (roomId, status) => {
+      if (typeof status.memberId !== 'string') return Promise.resolve({ listed: false });
+      if (recentList.some(r => r.id === roomId)) return Promise.resolve({ listed: true });
+      recentList = [{ id: roomId, title: String(status.title) }, ...recentList];
+      return Promise.resolve({ listed: true, rooms: recentList });
     },
     counts: () => ({}),
     watch: (_deviceId, _openRoom, on) => {
@@ -421,6 +464,19 @@ export function defineDataPlaneContractSuite(name: string, options: ContractOpti
       drv.plane.leave('room-1');
       const remaining = await drv.plane.forget('room-1');
       expect(remaining).toEqual([]);
+    });
+
+    it('rememberJoined: a room admitted without being opened joins the recent list the page shows, once', async () => {
+      const drv = options.createDriver();
+      const events: DataEvent[] = [];
+      drv.plane.events(batch => events.push(...batch));
+      await drv.plane.start({ ...ENTRY_FIXTURE, isLocal: options.isLocal });
+      expect(await drv.plane.rememberJoined?.('room-phone', { title: 'Phone room' })).toBe(false);
+      expect(await drv.plane.rememberJoined?.('room-phone', { memberId: 'm-1', title: 'Phone room' })).toBe(true);
+      const recent = events.filter(e => e.t === 'recent');
+      expect(recent.at(-1)).toEqual({ t: 'recent', rooms: [{ id: 'room-phone', title: 'Phone room' }, { id: 'room-1', title: 'Design review' }] });
+      expect(await drv.plane.rememberJoined?.('room-phone', { memberId: 'm-1', title: 'Phone room' })).toBe(true);
+      expect(events.filter(e => e.t === 'recent')).toHaveLength(recent.length);
     });
 
     it('capabilities & searchLoaded: origin, avatars, mode-specific APIs, canvas, and search', async () => {

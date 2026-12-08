@@ -4,7 +4,7 @@ This document describes the persistence, member-revocation, and storage-quota gu
 
 ## 1. Revocation Cutoffs & Disk-Backed Unfolded Quarantine
 
-When a room host with canvas enabled removes a member and rotates the room epoch, the host includes per-device `canvasRevocationCutoffs` in the epoch's signed `key-grant`. Each cutoff binds a revoked device's accepted canvas history up to `(epoch, seq, lamport)` in one of two modes:
+When a room host with canvas enabled removes a device (revoked or not, a handoff retirement included) and rotates the room epoch, the host includes per-device `canvasRevocationCutoffs` in the epoch's signed `key-grant`. A device removed more than once has one cutoff per removal; each record is judged by the held cutoff with the smallest epoch above its own, and a record none covers is taken while the device is listed and waits (verified, in the bounded pending buffer) while the roster names it removed and its cutoff has not arrived. A holder's `canvas-have` answers offer only the records it would take itself. Each cutoff binds the removed device's accepted canvas history up to `(epoch, seq, lamport)` in one of two modes:
 
 1. **Exact mode (`<= 128` records):** the cutoff enumerates the exact `allowedCids` list. Any record whose `(epoch, seq, lamport, cid)` matches is accepted immediately; any post-cutoff or forged record is rejected with `VFS_EPOCH_UNAUTHORIZED`.
 2. **Digest mode (`> 128` records):** the cutoff carries `contiguousCidDigest = SHA-256(cid_1 || ... || cid_cutoff)` covering the contiguous prefix `1..cutoff.seq` so `key-grant` stays compact and preserves the 1,536 B envelope headroom.
@@ -26,6 +26,8 @@ Under this configuration, `CanvasRoomEngine` applies the following split behavio
 
 - **Existing canvas members** preserve canvas records from the removed device that they already held in local KV prior to removal (`ensureHydrated` folds already-stored local records without re-checking a missing cutoff), and reject any **new** inbound records claiming to be from the revoked device.
 - **Newcomers joining after removal** have no local copy of the removed member's pre-removal records and no host-signed `canvasRevocationCutoffs` to distinguish legitimate pre-removal records from post-removal forgeries signed with the revoked device's old key. Consequently, newcomers reject inbound canvas records from the revoked device.
+
+Round 10: with the removal marked `cut` in the roster, newcomers hold such records as pending (bounded, five minutes) rather than refusing them, and existing members do not offer them (they would not take them now), so the outcome below is unchanged.
 
 **Resulting trade-off:** existing canvas members keep the departed member's pre-removal canvas work, while newcomers joining after a non-canvas host removes that member will see `0` records from that device and will not converge with existing members on those pre-removal objects.
 

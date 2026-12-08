@@ -59,7 +59,10 @@
 }
 
 .mr-desktop-pairing__state.is-host,
-.mr-desktop-pairing__state.is-missing {
+.mr-desktop-pairing__state.is-missing,
+.mr-desktop-pairing__state.is-signing,
+.mr-desktop-pairing__state.is-confirm,
+.mr-desktop-pairing__state.is-pending {
   color: var(--color-working-ink);
 }
 

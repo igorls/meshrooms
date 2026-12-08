@@ -39,6 +39,7 @@ import {
   type VfsReadReplyData,
   type VfsRevertReplyData,
   type VfsRpcReply,
+  WAITING_FOR_ROSTER_MESSAGE,
   type VfsWriteReplyData,
 } from './vfs-rpc.ts';
 import {
@@ -904,7 +905,25 @@ describe('BridgeVfsRuntime.handleRpcRequest full op coverage', () => {
     if (!writeBeforeEpoch.ok) {
       expect(writeBeforeEpoch.status).toBe(503);
       expect(writeBeforeEpoch.code).toBe('VFS_EPOCH_UNINITIALIZED');
+      expect(writeBeforeEpoch.error).toContain('initialize');
     }
+
+    // A roster that leaves this device out: the state and the refusal say so, not that documents are not set up.
+    rt.engine.noteRosterStanding(true);
+    const listWaitingRoster = await rt.handleRpcRequest({ type: 'vfs-query', id: randomUUID().toLowerCase(), op: 'vfs-list' }, ctx);
+    expect(listWaitingRoster.ok && (listWaitingRoster.data as VfsListReplyData).epochState).toBe('waiting-for-roster');
+    const writeWaitingRoster = await rt.handleRpcRequest(
+      { type: 'vfs-mutation', id: randomUUID().toLowerCase(), op: 'vfs-write', nodeIdOrPath: 'a.md', content: 'hi' },
+      ctx,
+    );
+    expect(writeWaitingRoster.ok).toBe(false);
+    if (!writeWaitingRoster.ok) {
+      expect(writeWaitingRoster.status).toBe(503);
+      expect(writeWaitingRoster.code).toBe('VFS_EPOCH_UNINITIALIZED');
+      expect(writeWaitingRoster.error).toBe(WAITING_FOR_ROSTER_MESSAGE);
+      expect(writeWaitingRoster.error).not.toContain('initialize');
+    }
+    rt.engine.noteRosterStanding(false);
 
     const roster = await buildSignedRoster(roomId, actor, [actor]);
     await rt.engine.bootstrapEpoch1(roster);

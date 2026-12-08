@@ -15,7 +15,8 @@ the static site's connect-src 'none' must not be inherited by these routes.
   and the shared TURN secret. Mode 0640, root:meshrooms. Never publish it.
   With the HTTPS origin it must set MESHROOMS_TRUST_LOOPBACK_PROXY=1, or the
   coordinator refuses to start. Optional: MESHROOMS_INVITES (defaults to
-  `required` for HTTPS), MESHROOMS_MAX_ROOMS (256), MESHROOMS_ROOM_IDLE_DAYS (30).
+  `required` for HTTPS), MESHROOMS_MAX_ROOMS (256), MESHROOMS_ROOM_IDLE_DAYS (30),
+  MESHROOMS_MAX_SOCKETS (half the process's open-file limit; see Request limits).
   Production also sets `MESHROOMS_BACKUP_MAX_AGE_HOURS=26`, so health reports
   `backupFresh` (see Backups). Paid plans add `MESHROOMS_BILLING_ISSUER`,
   `MESHROOMS_BILLING_TOKEN` and `MESHROOMS_BILLING_ENFORCE` (see Paid plans).
@@ -72,11 +73,13 @@ What it does, and what to do by hand if it can't:
    403. Then the candidate is stopped and its data removed.
 5. `activate` runs as a transient systemd unit and logs to /var/log/meshrooms-deploy; the SSH session
    only follows that log, so a dropped connection or a Ctrl-C on the maintainer machine cannot stop
-   it halfway. It takes a verified admission backup (the deploy stops if that fails), records the
-   previous app and site symlink targets, the running revision and a copy of the Nginx site in
+   it halfway. It installs the release's nightly backup unit, timer and script and runs that service
+   once as a verified admission backup (if it fails, the previous backup files go back and the deploy
+   stops; see Backups), records the previous app and site symlink targets, the running revision and
+   a copy of the Nginx site in
    /root/meshrooms-rollback-before-<sha>.txt (a second deploy of the same revision gets a timestamped
    name), and prints differences between the live Nginx files or installed systemd units and the
-   release's deploy/ copies as warnings; the script never installs them.
+   release's deploy/ copies as warnings; apart from the backup pair, the script never installs them.
 6. Atomically point both symlinks at the new release (each checked with readlink), restart
    meshrooms-browser (and meshrooms-admin if active) and require local health to report the new
    revision. Nginx is not reloaded: its configuration did not change, and the site root follows the
@@ -150,14 +153,19 @@ releases default to it.
 
 Two layers bound what one client, and everyone together, can ask of the host.
 
-**Nginx**, in front. `deploy/nginx/meshrooms-limits.conf` defines two zones and `deploy/nginx/meshrooms.conf` applies
+**Nginx**, in front. `deploy/nginx/meshrooms-limits.conf` defines the zones and `deploy/nginx/meshrooms.conf` applies
 them to the whole site:
 - `meshrooms_addr`: 60 requests a second with a burst of 200 per IPv4 address (including IPv4-mapped IPv6) or IPv6 `/64`
   (canonical RFC 5952 IPv6 addresses are mapped to their `/64` prefix so rotating interface IDs share one bucket).
-- `meshrooms_all`: 400 requests a second for all addresses together with a burst of 400. `GET /api/lobby/health` is
+- `meshrooms_wide`: 240 requests a second with a burst of 800 per IPv6 `/48`, so a sender with a routed /48 cannot
+  multiply its share by changing /64. IPv4 is not counted here.
+- `meshrooms_all`: 1,200 requests a second for all addresses together with a burst of 1,200, twenty addresses at their
+  full rate, so a handful of senders cannot hold everyone else at 429. `GET /api/lobby/health` is
   exempt from this zone so a flood on `/api/lobby` cannot starve the 2-minute uptime probe. It has no global zone of
   its own: a bucket everyone shares would let one address keep every health check, the probe's and a deploy's
   included, at 429. The per-address zone still applies to it.
+- Open WebSockets on `/api/relay/v1` and `/api/control/v1` together: 320 per address or IPv6 /64 and 1,280 per /48
+  (`limit_conn`), counted while each socket is open. Over that, the upgrade gets 429.
 
 Requests past a burst get 429 at once (as JSON on `/api/lobby`, including `/api/lobby/health`, so browsers and bridges
 back off cleanly). On `/api/lobby` and the relay routes they also carry `Retry-After: 5`, as the room service's own 429s
@@ -166,17 +174,31 @@ do; pages and assets get Nginx's plain 429. Install the limits file as `/etc/ngi
 (`meshrooms_redacted`), and fallback error-page CSP map (`$meshrooms_fallback_csp`), and `nginx -t` fails if any of them
 are missing. Then `nginx -t` and reload. A deploy prints a warning when the live file differs from the release's, as it
 does for the site, snippet and installed systemd units; it never changes them. The numbers are starting values that have
-not been load-tested: raise the shared ceiling only with measurements of what the host serves at its CPU quota.
+not been load-tested: measure what the host serves at its CPU quota and lower the shared ceiling if it cannot serve
+1,200 requests a second. Nginx's own `worker_connections` (and its open-file limit) must also hold the sockets the
+room service allows, plus one upstream connection for each.
 
 **The room service**, behind it:
 - 3,600 lobby requests a minute per IPv4 address or IPv6 /64 behind the trusted loopback proxy (240 direct;
   `MESHROOMS_API_LIMIT` sets it), and five times that (18,000 a minute behind the proxy) for the /48 around a /64.
   One address is often a whole network: several people, and each one's agents. Raise it together with the Nginx zone:
-  past 60 r/s, Nginx refuses first. The trade-off: about seven addresses at their limit now reach the shared
-  400 r/s ceiling, where it took twenty before. One /48 holds 65,536 separate /64s, so without
+  past 60 r/s, Nginx refuses first. About twenty addresses at their limit reach the shared 1,200 r/s ceiling. One /48 holds 65,536 separate /64s, so without
   the wider count a client with a routed /48 has that many quotas; requests already refused by their own /64 do not
   charge the /48, so one noisy /64 cannot spend its neighbours' quota. Each rate table tracks up to 32,768 active keys
   so one /48 spending its full budget across distinct /64s cannot evict unrelated addresses' counters.
+- Relay sockets: 256 open per IPv4 address or IPv6 /64, and four times that per /48. Of those, at most 32 per address
+  may still be waiting to authenticate, and each must answer its challenge within 5 seconds or is closed. A socket over
+  the share is refused at the upgrade (429) and, if it got past that, closed as it opens. Remote control keeps its own
+  caps (32 sockets per address).
+- One ceiling for every relay and remote-control socket the process holds: `MESHROOMS_MAX_SOCKETS`, by default half
+  the process's open-file limit (`LimitNOFILE=4096` in the unit gives 2,048), or 1,024 when the limit cannot be read.
+  The service refuses to start with a value above half the limit, which leaves the other half for SQLite, logs and
+  outbound requests. Past the ceiling an upgrade gets 503 with `Retry-After: 5`. To allow more sockets, raise
+  `LimitNOFILE` in the unit; the default follows it.
+- Each relay socket may send 1,200 messages and 4 MB a minute, charged before a message is parsed. Over that, its
+  messages are dropped with one `rate-limit` error, and twenty more refused in a row close it. A socket that stops
+  reading is closed once what waits for it (queued plus Bun's send buffer) passes 10 MB, a device's whole inbox plus
+  room to spare; it reconnects and reads the rest from its inbox.
 - The agent pages (`/agent/<room>`) count against the same quota, since they read the room from the database.
 - 6 new rooms an hour per address or /64, and four times that per /48. A create counts once its device is
   authenticated, whatever the outcome; an unsigned or malformed one counts against the request quota only, so
@@ -222,6 +244,8 @@ identifiers or payloads:
 
 ## E2E relay (opt-in, off by default)
 
+Starting with bridge `0.2.0-beta.22`, adding an agent through the desktop app requires the encrypted relay. It publishes the host-signed device list that the desktop checks before creating the agent’s invitation. On a self-hosted server, set `MESHROOMS_RELAY_ENABLED=1` and a persistent `MESHROOMS_RELAY_SECRET` of at least 32 characters, then restart the room service. Reopen the room on the host and desktop devices so they receive the signed list, then add the agent.
+
 The encrypted WSS/HTTPS relay (`/api/relay/v1`, host-signed rosters, wakeable cloud agents) ships **dark**. With
 nothing set, the coordinator behaves as it did before the relay: the relay routes answer 404, health does not
 report `relayEnabled`, status carries no `relayUrl` or `roster`, device encryption keys and roster publications are
@@ -238,7 +262,16 @@ Turn it on in /etc/meshrooms/browser.env, then restart:
 
 The relay nginx locations in deploy/nginx/meshrooms.conf are harmless while the flag is off (the app answers 404).
 
-**Relay security boundaries.** The bounded ciphertext inbox allows a single sender in an uncontested room to use the full `500`-frame / `8 MB` device cap, and under contention enforces fair per-sender eviction (self-evicting above `125` frames / `2 MB` per sender and otherwise evicting from the heaviest sender first — unaddressed before addressed within that sender — at both the device and `32 MB` room caps). Relay dedupe and inbox uniqueness are scoped by `(room, sender, envelope id)`, wake registration and wakeable delivery are restricted to admitted agent devices (pre-existing non-agent wake flags are pruned on startup and ignored on delivery), held frames persist before resolving waiting HTTPS long-polls, `/poll` rejects replayed command IDs, clients pin advertised `relayUrl` values to the room service origin (supporting both `meshrooms.ai` and `meshrooms.wormdb.dev`), and WSS upgrades enforce `Origin` / `Sec-Fetch-Site` and challenge-origin checks. For stateless cloud agents using `MESHROOMS_AGENT_KEY`, note that the key is readable by any model or tool that can inspect the cloud runtime's environment; use a dedicated room agent identity and revoke it from the room if exposed.
+**Relay security boundaries.** The bounded ciphertext inbox allows a single sender in an uncontested room to use the full `500`-frame / `8 MB` device cap, and under contention enforces fair per-sender eviction (self-evicting above `125` frames / `2 MB` per sender and otherwise evicting from the heaviest sender first — unaddressed before addressed within that sender — at both the device and `32 MB` room caps). Relay dedupe and inbox uniqueness are scoped by `(room, sender, envelope id)`, wake registration and wakeable delivery are restricted to admitted agent devices (pre-existing non-agent wake flags are pruned on startup and ignored on delivery), held frames persist before resolving waiting HTTPS long-polls, `/poll` rejects replayed command IDs, clients pin advertised `relayUrl` values to the room service origin (supporting both `meshrooms.ai` and `meshrooms.wormdb.dev`), and WSS upgrades enforce `Origin` / `Sec-Fetch-Site` and challenge-origin checks. For stateless cloud agents using `MESHROOMS_AGENT_KEY`, note that the key is readable by any model or tool that can inspect the cloud runtime's environment; use a dedicated room agent identity and revoke it from the room if exposed. Such an agent keeps no roster floor of its own (the room service can withhold its sealed state), so for it a removal can take up to the staleness window (7 days) to take effect; where that matters, use an agent folder, or pass the minimum roster version from outside with `--min-roster-version`.
+
+**Who may wake an agent.** An agent's wake registration says who may wake it, and is signed with the rest of the
+registration: `members` (any member of the room, the default and the behaviour before the setting existed), `people`
+(human members only, not other agents) or `operator` (only the person who operates it). The relay checks it from the
+room's roster before it calls the webhook; it reads no message content. `meshrooms relay-wake-register --wake-from
+people` sets it; an update that leaves it out (a refreshed URL or key, or a client from before the setting) keeps
+the stored choice. Wakes are also budgeted per member: 10 an hour, with an agent's wakes counted under its operator and
+a person's linked devices sharing one budget, within the room's 20 and the agent's 30 an hour. One member therefore
+cannot use up a room's wakes for everyone else.
 
 Remote control's endpoint (`/api/control/v1`, docs/flows/remote-control.md) comes on with the relay: it carries the
 same envelopes and keeps nothing on disk, so it needs no setting of its own. Health then reports `controlEnabled`. Its
@@ -324,44 +357,86 @@ SQLite's `VACUUM INTO` through bun:sqlite: one read transaction produces a consi
 copy that includes committed pages still in the WAL, without blocking the coordinator's writers and
 without needing the sqlite3 package on the host. The copy is written under a temporary name, must
 pass `PRAGMA integrity_check` and contain the admission tables, and is flushed before it is renamed
-into place. Rotation keeps 14 days and never fewer than the newest three. The unit runs as root;
-if opening the database creates -wal/-shm files, they get the database owner (SQLite does this for
-root, and the script checks). Backups stay on this host for the beta.
+into place. Rotation keeps 14 days and never fewer than the newest three. Backups stay on this host
+for the beta.
+
+The meshrooms account owns /var/lib/meshrooms-browser and could plant symlinks or hard links there,
+so root never touches that folder. The unit starts as root, but everything inside the data folder
+(opening the live database, last-backup.json, expiring pre-migration copies) runs in a child process
+as meshrooms (`--run-as meshrooms`, through `setpriv` from util-linux), which streams the snapshot to
+the root parent on stdout. Root only creates files in its own backup folder, exclusively and with mode
+0600, and refuses any entry there that is not a regular file. The meshrooms side refuses a database or
+SQLite sidecar that is a symlink, has a second hard link or belongs to another account. Any of these
+stops the run with an error and leaves the health record stale. The unit keeps only `CAP_SETUID` and
+`CAP_SETGID`, so root cannot read, chown or chmod anything in the data folder even by mistake, and
+`PrivateDevices=true` hides block devices from it.
 
 When the relay is on, the same run copies /var/lib/meshrooms-browser/relay.sqlite the same way, as
-`relay-<UTC time>.sqlite`: undelivered envelopes (kept up to 72 hours), devices' sealed state and agents'
-wake registrations. Its copy must contain the relay tables, rotates on its own (14 days, at least three),
-and gets the same sidecar ownership check. The script finds it next to the admission database, so the
-unit needs no change; `--relay-db` names another file. Restoring it is the same as for admission: stop
-the service, copy the backup over relay.sqlite as the meshrooms user, start the service.
+`relay-<UTC time>.sqlite`. The copy keeps devices' sealed state but leaves out two tables, which it
+carries empty: `relay_inbox` (undelivered envelopes, kept up to 72 hours) and `wake_registrations`
+(agents' webhook URLs and bearer keys, encrypted under a key derived from MESHROOMS_RELAY_SECRET, which
+sits on the same host). The meshrooms side empties them in its private snapshot, never in the live
+database, and rebuilds the file so their rows leave nothing behind; root refuses a relay copy that still
+holds any. A stolen backup then carries neither, and neither is worth much in a restore. Its copy must
+contain the relay tables, rotates on its own (14 days, at least three), and gets the same checks. The
+script finds it next to the admission database, so the unit needs no change; `--relay-db` names another
+file. Restoring it is the same as for admission: stop the service, copy the backup over relay.sqlite as
+the meshrooms user, start the service.
+
+What a relay restore means for rooms:
+
+- Envelopes waiting for offline devices when the backup was taken, and any since, are gone: those devices
+  do not get them from the relay. The messages stay in their senders' own history, so a device can still
+  catch up from other members where the room shares history. The inbox's cursor sequence is kept, so new
+  envelopes get cursors above every one in the backup.
+- No agent is woken until its operator registers its wake webhook again (`relay-wake-register` with
+  `--url` and the key, as when it was first set up), including `--wake-from` when it was not `members`:
+  the setting went with the registration. Until then the room still lists the agent as wakeable and the
+  relay still holds messages addressed to it, which it collects the next time it runs. Tell the operators
+  of wakeable agents after a restore.
+- Devices' sealed state comes back as it was in the backup.
 
 Each run where every copy verified records its time in /var/lib/meshrooms-browser/last-backup.json: a small
-file next to the database, owned by meshrooms with mode 0600 and replaced atomically. That folder is
-the one place both the root backup job and the sandboxed coordinator can reach; the backups
-themselves stay root-only, and the job never writes into the database. With
+file next to the database, written by the job's meshrooms side with mode 0600 and replaced atomically.
+The backups themselves stay root-only, and the job never writes into the database. With
 `MESHROOMS_BACKUP_MAX_AGE_HOURS=26` in browser.env, /api/lobby/health adds `"backupFresh": true` or
 `false` (the file is read at most once a minute; a stale backup never makes health fail). Without the
 variable the field is absent. The off-site probe alerts when it is `false`, so the Telegram token
 stays on the probe host only. A failed `VACUUM INTO` (for example a full disk) removes its partial
 copy, and partial copies older than an hour are swept before each run.
 
-Install or update the units (the script itself ships in every release under deploy/backup):
+While one copy is taken, two full copies exist at once: the meshrooms side's snapshot in the unit's
+private /var/tmp and root's copy in the backup folder. Before each copy the job checks for room for both
+(1.25 times the newest earlier copy of that database each, plus 64 MiB, added up when /var/tmp and
+/var/backups are on one filesystem, as they usually are) and stops with "not enough free space in
+<folder>" otherwise. So keep free, beyond the retained backups, at least two and a half times the larger of
+admission.sqlite and relay.sqlite, plus 64 MiB.
+
+The unit and the script it runs are one pair: meshrooms-backup.service runs its own copy of the script,
+/opt/meshrooms/backup/backup-admission.ts, never the one under /opt/meshrooms/current. Each deploy installs
+the release's unit, timer and that copy together and then runs meshrooms-backup.service itself, waiting
+for it, as the verified backup it takes before it swaps releases: if that run fails, the previous unit,
+timer and script go back and the deploy stops before anything else changed. A rollback leaves the pair in
+place (it does not belong to a release) and runs the service once more; a failure there fails the rollback
+with the journal lines. So the nightly timer never runs a script that does not match its unit, and a
+deploy or rollback cannot succeed while the nightly backup is broken.
+
+The deploy installs the files but never enables the timer. Once per host, after the first deploy that
+carries this, enable it and report freshness on health:
 
 ```sh
-install -m 0644 /opt/meshrooms/current/deploy/systemd/meshrooms-backup.{service,timer} /etc/systemd/system/
-install -d -m 0700 -o root -g root /var/backups/meshrooms-browser
-systemctl daemon-reload
 systemctl enable --now meshrooms-backup.timer
-systemctl start meshrooms-backup.service            # first backup now
-journalctl -u meshrooms-backup -n 5 --no-pager      # "backup complete" with row counts
+systemctl list-timers meshrooms-backup.timer --no-pager
+journalctl -u meshrooms-backup -n 5 --no-pager      # the deploy's run: "backup complete" with row counts
 ls -l /var/backups/meshrooms-browser
-# Then report freshness on health (restart picks up the env file):
 grep -q '^MESHROOMS_BACKUP_MAX_AGE_HOURS=' /etc/meshrooms/browser.env || echo 'MESHROOMS_BACKUP_MAX_AGE_HOURS=26' >> /etc/meshrooms/browser.env
-systemctl restart meshrooms-browser
+systemctl restart meshrooms-browser                 # picks up the env file
 curl -s -H 'Host: meshrooms.ai' http://127.0.0.1:4320/api/lobby/health   # ..."backupFresh":true
 ```
 
-Every deploy also takes a verified backup before it swaps releases.
+The job refuses a file in the data folder that another account owns. If an earlier root run left one (a
+SQLite `-wal` or `-shm` owned by root, say), the error names the file and the command that gives it back,
+`chown -h meshrooms: <file>`; check first with `stat` that it is a regular file with one link.
 
 ### Restore drill
 
@@ -430,6 +505,13 @@ The service caps rooms at MESHROOMS_MAX_ROOMS (256), hosted rooms per admitted p
 beta-admitted devices per person at eight. Production smoke tests with a fresh identity
 need an invite code (MESHROOMS_TEST_INVITE); mint a one-use code for the run.
 
+Upgrading from an older release: the room-creation gate applies from the first start
+onward and does not repair earlier state. A room whose accountable person an older
+release already cleared on a host transfer stays off every person's eight until it is
+closed or retired. Admissions granted before the upgrade, including any an older
+start-up check gave to existing hosts, are kept; review them with `invites.ts people`
+and revoke any that should not remain.
+
 Local and HTTPS origins have separate browser identity/history. Moving a local
 room's URL to the public domain does not migrate it. Create a hosted room and use
 the companion-device flow there; do not upload local keys or browser storage.
@@ -478,7 +560,10 @@ retired panel is ignored and can be deleted.
 - **Codes** appear only in the successful mint response, and later listings can't recover
   them. Revoking an invite prevents future redemptions. Revoking a person removes beta
   room-creation access from all their linked devices, while existing rooms stay until
-  they're closed or retired.
+  they're closed or retired. It is kept across restarts, and devices they link later get
+  no access either; only a new invite they redeem gives it back. A room a person created
+  keeps counting toward their eight after they hand hosting to someone who never
+  redeemed an invite.
 
 After `systemctl daemon-reload` and `systemctl enable --now meshrooms-admin`, run
 `tailscale serve --bg --https=8443 http://127.0.0.1:4330` on the host. Inspect the existing

@@ -73,6 +73,12 @@ try {
   await review.focus();
   await update({ approvals: 1 });
   await page.getByText('1 request waiting for you', { exact: true }).waitFor();
+  // Remote control: unknown until the daemon says, then off (the default) or on.
+  assert.equal(await page.locator('#remote-detail').textContent(), 'Browsers that can prompt your agents');
+  await update({ remote: false });
+  await page.getByText('Off: no browser can prompt your agents', { exact: true }).waitFor();
+  await update({ remote: true });
+  await page.getByText('On: browsers you let in can prompt your agents', { exact: true }).waitFor();
   assert.equal(await review.evaluate(button => button === document.activeElement), true, 'Status refresh preserves keyboard focus.');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.screenshot({ path: resolve(output, 'desktop-home-light.png'), fullPage: true });
@@ -144,7 +150,7 @@ try {
   assert.equal(await notice.locator('#detail').textContent(), 'No action was taken.');
   await notice.close();
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ ok: true, scope: 'Bundled desktop UI with an IPC fixture', checks: ['unknown and stopped status', 'start and open recovery', 'failed status reads discard stale running state', 'start progress and disabled duplicate actions', 'fixed action routing', 'login state', 'approval counts', 'focus retention', 'light and dark layout', 'small-window recovery', 'custom title bar on Windows', 'inert diagnostic text', 'inert notice window under CSP'] }));
+  console.log(JSON.stringify({ ok: true, scope: 'Bundled desktop UI with an IPC fixture', checks: ['unknown and stopped status', 'start and open recovery', 'failed status reads discard stale running state', 'start progress and disabled duplicate actions', 'fixed action routing', 'login state', 'approval counts', 'remote control state', 'focus retention', 'light and dark layout', 'small-window recovery', 'custom title bar on Windows', 'inert diagnostic text', 'inert notice window under CSP'] }));
 } finally {
   await browser.close();
   server.close();

@@ -59,7 +59,7 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
       await room.inviteButton().click();
       await invite.selectTab(/AI agent|Agente/i);
       const link = await invite.createAgentInvite('MatrixAgent');
-      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_-]+/.exec(link);
+      const match = /https?:\/\/[^\s'"]+\/agent\/[a-f0-9-]+#[A-Za-z0-9_=&-]+/.exec(link);
       expect(match).toBeTruthy();
       await invite.close();
 

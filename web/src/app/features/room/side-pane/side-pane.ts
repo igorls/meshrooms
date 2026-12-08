@@ -12,6 +12,7 @@ import {
   output,
   viewChild,
 } from '@angular/core';
+import type { BrowserMember } from '@domain/browser/protocol';
 import type { DetailsTab } from '@domain/browser/work-stream';
 import type { WorkRef } from '@domain/browser/work-pane';
 import { FocusReturn } from '../../../platform/focus-return';
@@ -74,6 +75,7 @@ export class SidePane {
   readonly dismiss = output();
   readonly paneTabChanged = output<SidePaneTab>();
   readonly connectAgent = output();
+  readonly replaceAgent = output<BrowserMember>();
   readonly connectPhone = output();
   readonly desktopPairingActiveChange = output<boolean>();
   readonly workSelected = output<WorkRef | undefined>();

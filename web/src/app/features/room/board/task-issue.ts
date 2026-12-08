@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   ElementRef,
   Injector,
@@ -24,6 +25,7 @@ import { IssueChip } from './issue-chip';
   imports: [Button, Select, IssueChip],
   templateUrl: './task-issue.html',
   styleUrl: './task-issue.css',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class TaskIssue {
   private readonly paneCopy = inject(PaneCopy);

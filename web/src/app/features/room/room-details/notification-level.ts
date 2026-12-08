@@ -4,6 +4,7 @@ import { Button } from '../../../ui/button/button';
 import { Notice } from '../../../ui/notice/notice';
 import { Select } from '../../../ui/select/select';
 import type { SelectOption } from '../../../ui/select/select.model';
+import { NotifySettingsStore } from '../../../state/notify/notify-settings-store';
 import { PaneCopy } from '../side-pane/shared/shared';
 
 type MessageNotificationLevel = Awaited<
@@ -18,6 +19,7 @@ type MessageNotificationLevel = Awaited<
 })
 export class NotificationLevel {
   private readonly plane = inject(DATA_PLANE);
+  private readonly store = inject(NotifySettingsStore);
   private readonly paneCopy = inject(PaneCopy);
   protected readonly t = this.paneCopy.text;
   protected readonly common = this.paneCopy.common;
@@ -33,7 +35,9 @@ export class NotificationLevel {
 
   private requestSeq = 0;
 
-  protected readonly hasApi = computed(() => !!this.plane.roomNotifications);
+  /** The desktop app's page asks the app; the hosted site keeps the level in this browser. */
+  protected readonly isDesktop = this.plane.isLocal;
+  protected readonly hasApi = computed(() => !this.isDesktop || !!this.plane.roomNotifications);
 
   protected readonly options = computed<readonly SelectOption<MessageNotificationLevel>[]>(() => {
     const levels = this.t().roomDetails.you.notifyLevels;
@@ -69,15 +73,19 @@ export class NotificationLevel {
     effect(() => {
       const room = this.roomId();
       const isActive = this.active();
-      const api = this.plane.roomNotifications;
-      if (!isActive || !room || !api) return;
+      if (!isActive || !room || !this.hasApi()) return;
       void this.load(room);
     });
   }
 
   protected async load(room = this.roomId()): Promise<void> {
+    if (!room) return;
+    if (!this.isDesktop) {
+      this.level.set(this.store.levelOf(room));
+      return;
+    }
     const api = this.plane.roomNotifications;
-    if (!api || !room) return;
+    if (!api) return;
     const seq = ++this.requestSeq;
     this.loading.set(true);
     this.error.set(null);
@@ -99,17 +107,16 @@ export class NotificationLevel {
   }
 
   protected async onSelectChange(next: MessageNotificationLevel | null): Promise<void> {
-    const api = this.plane.roomNotifications;
     const room = this.roomId();
-    if (!api || !room || !next || next === this.level() || this.pending() !== null) return;
+    if (!this.hasApi() || !room || !next || next === this.level() || this.pending() !== null) return;
     const seq = ++this.requestSeq;
     this.pending.set(next);
     this.error.set(null);
     this.saved.set(false);
     try {
-      const answer = await api.save(room, next);
+      await this.store.setLevel(room, next);
       if (seq === this.requestSeq) {
-        this.level.set(answer);
+        this.level.set(next);
         this.saved.set(true);
       }
     } catch (err) {

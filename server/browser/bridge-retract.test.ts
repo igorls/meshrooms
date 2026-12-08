@@ -119,7 +119,7 @@ test('the runner signs a person’s deletion, removes the file, and only their o
   let stop = false;
   agent.command = async (action: string) => {
     if (action !== 'status') return {};
-    if (stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410 });
+    if (stop) throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' });
     return { memberId: robin, ownerId: alex, epoch: 'one', members: people, devices: [], settings: { floor: 'humans-first' } };
   };
   const bridge = runBridge(agent, () => {}, { pause: () => Bun.sleep(20) }).catch(error => error);
@@ -151,7 +151,7 @@ test('a runner finishes a deletion the last one saved but didn’t apply', async
   const agent = folder() as BrowserAgent & { command: unknown }, author = await device(alex), target = note(alex, 'the secret');
   write(agent, [target]);
   writeFileSync(join(agent.dir, 'retractions.json'), JSON.stringify([await author.sign(target.packet.body.id)]));
-  agent.command = async () => { throw Object.assign(new Error('This room was closed by its host.'), { status: 410 }); };
+  agent.command = async () => { throw Object.assign(new Error('This room was closed by its host.'), { status: 410, code: 'room-closed' }); };
   await runBridge(agent, () => {}).catch(error => error);
   expect(onDisk(agent)).not.toContain('the secret');
 });

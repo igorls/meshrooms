@@ -1,10 +1,12 @@
 import { assignmentWakes, authorWakes, mentionedIds, wakes, type Task } from '../collab';
 import type { Message, Participant } from '../room';
-import { COMPACT_AT, MAX_TASK_OPS, capLiveTasks, compactBoard, foldBoard, mayAddTask, syncChunks, taskBody, validTaskBody, withinRevisionJump, type TaskBody, type TaskChange, type TaskPacket } from './board';
-import { deviceId as deriveDeviceId, signerOf, verify, type BrowserDevice, type FormerDevice, type MessageVisibility, type RoomStatus } from './protocol';
+import { COMPACT_AT, MAX_TASK_OPS, capLiveTasks, compactBoard, foldBoard, mayAddTask, taskBody, validTaskBody, withinRevisionJump, type TaskBody, type TaskChange, type TaskPacket, syncChunks } from './board';
+import { DEFAULT_ROOM_SETTINGS, deviceId as deriveDeviceId, keyRotationDue, signerOf, verify, type BrowserDevice, type FormerDevice, type MessageVisibility, type RoomStatus } from './protocol';
+import { forgetRemovedDesktopApp } from './desktop-join';
 import { BrowserApi } from './client';
+import { workspaceGate, workspaceView } from './roster-workspace';
 import {
-  COMPACT_DECISIONS_AT, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionChunks, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody,
+  COMPACT_DECISIONS_AT, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionOpKey, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody,
   type Decision, type DecisionBody, type DecisionPacket, type VoteBody,
 } from './decisions';
 import { DIRECT_CHANNEL_ID, DIRECT_CHANNEL_LABEL, DirectTransfers, LOW_WATER as DIRECT_LOW_WATER, Pieces, isDirectPacket, offerText, validManifest, validOffers, type BinaryChannel, type DirectOffer, type DirectSink, type DirectState } from './direct';
@@ -12,31 +14,37 @@ import { dropPrivate, placeFile, type SinkPlace } from './direct-sinks';
 import { FileTransfers, IMAGE_TYPES, LOW_WATER, MAX_MESSAGE_ATTACHMENTS, attachmentText, autoFetchFiles, isFilePacket, isSha256, retainedFiles, shownText, validAttachments, type AttachmentRef, type TransferState } from './files';
 import {
   COMPACT_REACTIONS_AT, MAX_PENDING_PER_MEMBER, MAX_PENDING_REACTIONS, MAX_REACTION_OPS, capReactions, compactReactions, currentRevision,
-  foldReactions, isReactionEmoji, mayHoldPending, memberReacted, reactionSyncChunks, validReactionBody,
+  foldReactions, isReactionEmoji, mayHoldPending, memberReacted, validReactionBody,
   type ReactionChip, type ReactionEmoji, type ReactionPacket,
 } from './reactions';
 import { addRetractions, applyRetractions, isRetracted, mayRetract, opKey, retractedStub, retractionSyncChunks, validRetractBody, type RetractBody, type RetractPacket } from './retractions';
-import { FenceError, StorageError, decryptWithEncKey, identity, isPlainObject, read, readArray, readRecord, sign, signDeviceEncKey, update, type Fence } from './storage';
+import { FenceError, StorageError, decryptWithEncKey, identity, isPlainObject, read, readArray, readRecord, sign, update, type Fence } from './storage';
 import { isActivityPacket, receiveActivity, validActivityPacket, type ActivityRecord } from './activity';
 import { awaitingDelivery, MAX_STORED_MESSAGES, windowHistory } from './history';
 import {
-  analyzeHistory, buildHistoryHave, canonicalMessageKeys, currentAudienceUntil, HISTORY_ACCEPT_ENTRIES_BURST,
+  analyzeHistory, buildHistoryHave, canonicalMessageKeys, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
   historyChunks, isHistoryHavePacket, isHistoryPacket, MAX_HISTORY_ROUND_TIMEOUTS, MAX_HISTORY_ROUNDS,
-  maxSeqByDevice, maxSeqForDevice, mayServeMessage, mergeHistoryMessages, messageKey, nextAuthorSeq,
-  PeerRateLimiter, RELAY_HISTORY_RETRY_MS, selectHistoryEntries, validAudienceUntil, validMessageSeq,
-  validMessageVisibility, withinSeqJump, type HistoryAnalysis, type HistoryCursor, type HistoryHavePacket, type HistoryPacket,
+  maxSeqByDevice, maxSeqForDevice, currentAudienceUntil, mayServeMessage, memberJoinedAt, mergeHistoryMessages, messageKey, nextAuthorSeq,
+  PeerRateLimiter, RELAY_HISTORY_RETRY_MS, rosterSeen, selectHistoryEntries, validHistoryFields, type ServeOptions, withinSeqJump, type HistoryAnalysis, type HistoryCursor, type HistoryHavePacket, type HistoryPacket,
 } from './history-sync';
 import { domainError } from './errors';
+type StateBoundary = typeof import('./state-boundary');
 import {
-  CANVAS_LIVE_CHANNEL_ID, CANVAS_LIVE_CHANNEL_LABEL, CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, IncomingGate, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, Resync, SYNC_REQUEST, SendQueue,
+  CANVAS_LIVE_CHANNEL_ID, CANVAS_LIVE_CHANNEL_LABEL, CONNECT_TIMEOUT_MS, FILE_CHANNEL_LABEL, IncomingGate, MAX_DATA_PACKET_CHARS, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, Resync, SYNC_REQUEST, SendQueue,
   answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isCanvasPacketKind, isCanvasVolatilePacketKind, isLiveOpenPeer, isSyncRequest, isUnknownOuterPacketKind, sdpIceUfrag,
   type PeerHealthState, type SyncRequest,
 } from './pacer';
+import { PEER_HELLO_TIMEOUT_MS, PeerHello, peerHelloKey } from './peer-hello';
 import { QuotaDrops, ReceiveQuota, VFS_SERVE_BURST_UNITS, VFS_SERVE_UNITS_PER_MINUTE, VfsServeCostLimiter, type QuotaKind } from './quota';
 import {
-  canonicalJson, hashRosterBody, parseHostPin, signRoster, verifyEncBinding, verifyRoster,
-  type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry, type RosterBody, type RosterEntry, type SignedRoster,
+  bindingHolds, createdRoomKey, isLocalRemoval, MAX_LOCAL_ROSTER_HISTORY, NO_ROSTER_CLAIM, UNPUBLISHED_NOTICE_AFTER, packetSender, ROSTER_STALE_MS, rosterMemberView, TrustedDevices,
+  exclusionsOf, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
+} from './roster-trust';
+import { HOST_PIN, JOIN_KEY, newJoinKey, roomLinkFragment, verifyJoinProof } from './join-proof';
+import {
+  canonicalJson, hashRosterBody, parseHostPin, type DeviceCapability,
+  type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RosterEntry, type SignedRoster,
 } from './relay-crypto';
 import { pinRelayUrl, RelayClient, type RelayClientOptions, type SendPacketOptions } from './relay-client';
 import { RelayReplayGuard } from './relay-replay';
@@ -70,15 +78,20 @@ import type {
 } from './operator-requests';
 
 type OperatorRequestsMod = typeof import('./operator-requests');
+type RosterCheckMod = typeof import('./roster-check');
+type RosterPublishMod = typeof import('./roster-publish');
+type RosterGossipMod = typeof import('./roster-gossip');
+type RosterCheck = import('./roster-publish').RosterCheck;
+type Admission = import('./roster-publish').Admission;
 const isOperatorRequestOuterKind = (kind: unknown): boolean =>
   kind === 'operator-request' || kind === 'operator-response' || kind === 'operator-request-cancel';
 
 export type { SendThreadOptions };
 
-/** `replyTo`, `attachments`, `visibility`, `seq`, `audienceUntil`, `threadId`, `surface` and `topicTag` are optional so older browsers keep verifying and storing these packets. */
+/** `replyTo`, `attachments`, `visibility`, `seq`, `audienceUntil`, `audienceRoster`, `threadId`, `surface` and `topicTag` are optional so older browsers keep verifying and storing these packets. */
 type MessageBody = {
   kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number;
-  replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number;
+  replyTo?: string; attachments?: AttachmentRef[]; visibility?: MessageVisibility; seq?: number; audienceUntil?: number; audienceRoster?: number;
   threadId?: string; surface?: string; topicTag?: string;
   /** Direct files (docs/flows/direct-files.md): offered, fetched only on request. Older devices ignore the field. */
   offers?: DirectOffer[];
@@ -135,6 +148,12 @@ type Peer = {
   started: number; unhealthySince?: number; openedOnce?: boolean; offerSent?: boolean;
   iceKey?: string; remoteUfrag?: string;
   sent: Map<string, number>; queue?: SendQueue; resync: Resync;
+  /**
+   * The connection's hello (peer-hello.ts). Until it binds, `channel` and `fileChannel` stay unset, so nothing here sends
+   * on the connection or takes from it; `bindPrimary` and `bindFiles` set them once it does. `helloChannel` is the
+   * primary channel meanwhile, read only for the connection's health.
+   */
+  hello?: PeerHello; bound?: boolean; bindPrimary?: () => void; bindFiles?: () => void; helloChannel?: RTCDataChannel;
 };
 
 /** Optional Canvas protocol seam attached lazily by Canvas-capable rooms (`01` §6.2, `02` §4.3). */
@@ -245,7 +264,7 @@ function isSavedMessage(value: unknown, roomId: string): value is SavedMessage {
     || typeof b.text !== 'string' || typeof b.at !== 'number' || !Number.isFinite(b.at)) return false;
   if (b.replyTo !== undefined && typeof b.replyTo !== 'string') return false;
   if (b.attachments !== undefined && (!Array.isArray(b.attachments) || !b.attachments.every(isAttachmentRefShape))) return false;
-  if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
+  if (!validHistoryFields(b)) return false;
   if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
   if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) return false;
   if (value.receivedAt !== undefined && (typeof value.receivedAt !== 'number' || !Number.isFinite(value.receivedAt))) return false;
@@ -260,7 +279,35 @@ const isReactionPacket = (value: unknown, roomId: string): value is ReactionPack
   isPlainObject(value) && typeof value.signature === 'string' && validReactionBody(value.body, roomId);
 const isRetractPacket = (value: unknown, roomId: string): value is RetractPacket =>
   isPlainObject(value) && typeof value.signature === 'string' && validRetractBody(value.body, roomId);
-const MAX_LOCAL_ROSTER_HISTORY = 64;
+/**
+ * An admission this device made, which it certifies until the host's roster lists the device (see maybeCertify), and
+ * which lets the roster host list a device its roster did not list before (maybePublishRoster): a request the host
+ * admitted (`decided`), a device this person linked (`device`), or an agent link this person made (`agentLink`, with the
+ * link's secret `key`), matched to the agent whose join proof checks out under that secret.
+ *
+ * Which key a request or a link's answer names, the room service reports. `bound` marks a key this device checked
+ * itself: the agent proved it holds the link's secret (join-proof.ts), or the phone or desktop app it linked proved its
+ * key under a key the service never saw (phone-pairing.ts verifiedPhoneLink, pairing.ts pairBindKey), or a typed code's
+ * proof checked out (device-code.ts); never the words a person compared (pairingSas). Only bound admissions are
+ * certified by a person who is not the host, and the host's own unbound ones (a request it admitted without a proof)
+ * stand on its decision.
+ * Only `decided` lets a device the roster revoked back in (maybePublishRoster).
+ */
+export type Vouch = { at: number; device?: { id: string; publicKey: string }; decided?: true; bound?: true; agentLink?: { name?: string; replaceMemberId?: string; key?: string; until: number };
+  /**
+   * Made while this device's verified roster named its member the host: it outlasts a roster that names this member
+   * the host where none was held before, which drops any other admission not checked here (dropAdmissionsOnArrival).
+   */
+  asHost?: true;
+  /**
+   * The member the device was admitted as (roster-trust.ts MemberBinding): it is certified or listed only while the
+   * service still lists it so. A new member's id is filled in the first time the device is seen as it.
+   */
+  member?: MemberBinding;
+  /** The host shares the room's workspace with the member the device is admitted as (roster-workspace.ts), ticked at admission. */
+  workspace?: true };
+/** The host pin a room link this device makes carries: 32 hex characters of the host device's id (128 bits). */
+const INVITE_PIN_LENGTH = 32;
 const isStoredSignedRoster = (value: unknown, roomId: string): value is SignedRoster => {
   if (!isPlainObject(value) || typeof value.signature !== 'string' || !value.signature) return false;
   const b = value.body;
@@ -270,13 +317,6 @@ const isStoredSignedRoster = (value: unknown, roomId: string): value is SignedRo
     && typeof b.at === 'number' && Number.isSafeInteger(b.at) && b.at > 0
     && Array.isArray(b.devices) && Array.isArray(b.removed);
 };
-function mergeRosterHistory(current: readonly SignedRoster[], incoming: SignedRoster): SignedRoster[] {
-  const byVersion = new Map<number, SignedRoster>();
-  for (const snap of current) byVersion.set(snap.body.version, snap);
-  byVersion.set(incoming.body.version, incoming);
-  const sorted = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
-  return sorted.length > MAX_LOCAL_ROSTER_HISTORY ? sorted.slice(-MAX_LOCAL_ROSTER_HISTORY) : sorted;
-}
 const isFileIndexEntry = (value: unknown, sha: string): value is { size: number; type: string } =>
   isSha256(sha) && isPlainObject(value) && typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0 && typeof value.type === 'string';
 const isBlob = (value: unknown): value is Blob => typeof Blob !== 'undefined' && value instanceof Blob;
@@ -377,6 +417,33 @@ export class BrowserPeers {
   private readonly selfPublicKey?: string;
   private operatorRequestsMod?: OperatorRequestsMod;
   private operatorRequestsModPromise?: Promise<OperatorRequestsMod>;
+  /** The checks on what the room service sends about devices (roster-check.ts), loaded on first use: out of the first page load. */
+  private rosterCheckModPromise?: Promise<RosterCheckMod>;
+  /** The same module once loaded: a device holds a verified roster only after that (signerFor, serveOptions). */
+  private rosterCheckMod?: RosterCheckMod;
+  private rosterCheck(): Promise<RosterCheckMod> {
+    // A load that failed (the page lost its connection) is tried again on the next call, not kept as a failure.
+    return this.rosterCheckModPromise ??= import('./roster-check').then(m => (this.rosterCheckMod = m)).catch((error: unknown) => {
+      this.rosterCheckModPromise = undefined;
+      throw error;
+    });
+  }
+  /** What a host's device signs (roster-publish.ts), loaded the first time this device signs a roster or certificate. */
+  private rosterPublishModPromise?: Promise<RosterPublishMod>;
+  private rosterPublish(): Promise<RosterPublishMod> {
+    return this.rosterPublishModPromise ??= import('./roster-publish').catch((error: unknown) => {
+      this.rosterPublishModPromise = undefined;
+      throw error;
+    });
+  }
+  /** Roster gossip and the host's own removals (roster-gossip.ts), loaded the first time a claim or a removal needs them. */
+  private rosterGossipModPromise?: Promise<RosterGossipMod>;
+  private rosterGossip(): Promise<RosterGossipMod> {
+    return this.rosterGossipModPromise ??= import('./roster-gossip').catch((error: unknown) => {
+      this.rosterGossipModPromise = undefined;
+      throw error;
+    });
+  }
   private operatorRequestStore?: OperatorRequestStore;
   private operatorRequestsLoaded = false;
   private operatorRequestsChanged: (snapshot: OperatorRequestSnapshot) => void = () => {};
@@ -404,13 +471,109 @@ export class BrowserPeers {
   private fence?: Fence;
   /** A fenced write found that another tab claimed the room: this engine stopped for good. */
   private fencedOut = false;
-  /** Verified host-signed roster (authoritative recipient & signer set for E2E relay). */
+  /**
+   * Verified host-signed roster (authoritative recipient & signer set for E2E relay): the newest one verified, only if
+   * every device it lists carries a capability at the required level (roster-crypto.ts, rosterUsable). A roster from a host
+   * on an older release is kept as `rosterAnchor` only: this device then trusts nobody by it (pinned, no roster).
+   */
   private verifiedRoster?: SignedRoster;
+  /**
+   * The newest verified host-signed roster, usable or not: the chain the next roster is checked against. Members' roles
+   * for topic curation come from it too (a legacy roster lists them as well); no device is trusted by it.
+   */
+  private rosterAnchor?: SignedRoster;
+  /** This device's own capability statement for its current encryption key, signed once per key (roster-publish.ts ownCapability). */
+  private ownCap?: { key: string; cap: DeviceCapability };
+  /** The key whose capability statement this device last sent the room service (roster-publish.ts publishOwnKey). */
+  private capAskedFor?: string;
+  private capCache = new Map<string, boolean>();
   /** Bounded local history of verified host-signed rosters (up to 64 versions, oldest -> newest). */
   private rosterHistoryKey: string;
   private rosterHistoryCache: SignedRoster[] = [];
   /** Highest roster version seen in a verified HOST-SIGNED roster; prevents rollback. Never raised from envelope metadata. */
   private highestRosterVersion = 0;
+  /**
+   * The rosters this device verified before cannot be read or do not verify, and it holds no host to pin (no link pin, no
+   * kept host): it takes no roster from the room service until it joins again with a pinned link (verifyIncomingRoster).
+   */
+  private rosterLost = false;
+  /** Whether the service's device list counts for nothing without a verified roster: a host pin, or lost rosters. */
+  private anchoredWithoutRoster(): boolean { return !!this.pinnedHost || this.rosterLost || this.rosterFloorLost || this.rosterUnlisted; }
+  /**
+   * The host pin of a room link opened on this device in this very page load (not one kept from earlier): the only thing
+   * that lets a device whose roster fell out of the history the room service keeps take the room's current roster again
+   * (roster-check.ts reanchorRoster). Used once.
+   */
+  private freshPin?: string;
+  /**
+   * Whether this device ever held a marked roster (one with a head) for the room (`roster-marked:`): once it has, a
+   * re-anchor never takes a legacy one. Unreadable, it counts as yes.
+   */
+  private everMarked = false;
+  private rosterMarkedKey: string;
+  /**
+   * The room service's history no longer reaches the roster this device holds: it keeps that roster and takes the
+   * room's current one only from a room link opened from the host (trust.relink).
+   */
+  private rosterRelink = false;
+  /** Host only: the service served a roster under another key that this device ignored (StatusTrust.ignoredRoster). */
+  private rosterIgnoredAsHost = false;
+  /** Entries whose signatures checked out in a roster catch-up (verifyRoster `entryChecks`). */
+  private readonly rosterEntryChecks = new Map<string, string | undefined>();
+  /** The roster version a catch-up last tried to reach, and when: a failed one is tried again after ROSTER_CATCH_UP_RETRY_MS. */
+  private rosterCatchUp?: { version: number; at: number; running?: boolean };
+  /** The body hash of each roster this device verified, so that what it signs names one roster's version and hash together. */
+  private readonly rosterHashes = new WeakMap<SignedRoster, string>();
+  /**
+   * A device the roster lists holds a newer roster than this one (its signed hello or relay envelope says so: roster
+   * gossip, roster-trust.ts judgeClaim). This device catches up to it from the room service (catchUpToClaim) and holds
+   * meanwhile (rosterHeld); `failed` says why the room service did not supply the rosters in between, and then the hold
+   * closes direct connections too, until they verify.
+   */
+  private rosterBehind?: { claim: RosterClaim; from: string; at: number; running?: boolean; failed?: string };
+  /** A device the roster lists holds another roster under this device's own version: held until a newer one verifies. */
+  private rosterFork?: { version: number; from: string };
+  /** A roster that verifies but is dated past this device's clock (roster-check.ts judgeIncomingRoster): held until one is accepted. */
+  private rosterAhead?: number;
+  /** Claims already checked against the host's key (roster-check.ts proveClaim), and when each device's unproven claim last sent this device to the room service. */
+  private readonly claimProofs = new Map<string, boolean>();
+  private readonly unprovenTries = new Map<string, number>();
+  /** The last roster claim heard from each device the verified roster lists, judged again on each adoption (roster-gossip.ts). */
+  private readonly heardClaims = new Map<string, RosterClaim>();
+  /** Every device this device trusted under a roster it held: a removal the room service reports counts only for one (roster-publish.ts). */
+  private readonly trustedBefore = new Set<string>();
+  /**
+   * The room service's roster does not list this device, and it holds none yet (roster-check.ts judgeIncomingRoster): it
+   * trusts no device the service lists until the host's roster lists it.
+   */
+  private rosterUnlisted = false;
+  /** Devices this device, as the room's host, asked the room service to remove (roster-publish.ts LocalRemoval). */
+  private localRemovals: LocalRemoval[] = [];
+  /**
+   * The removals this device, as host, recorded cannot be read (a failed read, or a record that is not a list): until
+   * they can, it holds (rosterHeld), signs no roster, and records no removal over them, since any of those could reach
+   * or bring back a device it removed. Read again at each status (prepareStatus), as the bridge does.
+   */
+  private removalsUnreadable = false;
+  /**
+   * The rosters this device kept could not be read at load (a failed read, or a record that is not a list of them): while
+   * it holds no roster, it removes no member as a whole (noteRemoval), whose devices it would take from them.
+   */
+  private rosterHistoryUnreadable = false;
+  private localRemovalsKey: string;
+  /**
+   * The rosters this device signed as the room's host that the room service has not taken yet (`roster-unpublished:`,
+   * roster-publish.ts): adopted when signed, kept before anything uses them, and delivered in order until the service
+   * has them. `unpublishedTries` counts deliveries the service refused in a row; `unpublishedLost`, a record there that
+   * cannot be read, after which this device signs nothing (it could not tell which versions it signed).
+   */
+  private unpublished: SignedRoster[] = [];
+  private unpublishedKey: string;
+  private unpublishedTries = 0;
+  private unpublishedLost = false;
+  /** Whether this device made the room (`room-created:`, written when it asked the service to): only then does it start a roster. */
+  private createdKey: string;
+  private createdHere = false;
   /** Relay envelopes (sender + id) already processed and persisted; a repeat is dropped as a replay. Persisted per room. */
   private relaySeen = new RelayReplayGuard();
   private relaySeenKey: string;
@@ -420,6 +583,55 @@ export class BrowserPeers {
   private relaySeenVolatile = new RelayReplayGuard(8192, 4096);
   /** Pinned host deviceId (or 16-hex prefix from `#h=` URL fragment, else TOFU on first verified roster). */
   private pinnedHost?: string;
+  /** A host pin the room's link carried, kept per room (the address bar loses it at once). */
+  private hostPinKey: string;
+  /** The host the newest verified roster names, kept so a reload resumes the chain at it (seedRosterAnchor). */
+  private anchorHostKey: string;
+  /**
+   * The highest roster version this device ever accepted for the room (`roster-high:`), kept beside the anchor host and
+   * apart from the history: a history that is lost or no longer verifies does not lower the floor below it.
+   */
+  private rosterHighKey: string;
+  /**
+   * The floor cannot be known (the mark is unreadable, and no kept roster verifies): no roster is taken until a link
+   * with a full host pin is opened (linkPinned), so an older roster the same host signed is not taken on its own.
+   */
+  private rosterFloorLost = false;
+  /** Whether the host pin came with the link this page was opened from (not from storage). */
+  private linkPinned = false;
+  /** The host pin of the link this page was opened from, if any: used only where this device keeps no pin of its own. */
+  private linkPin?: string;
+  /**
+   * Away past the history the room service keeps, the roster it serves is signed by another host than the one this
+   * device holds the room under: a change of host it cannot check (trust.hostChanged), never taken from a room link.
+   */
+  private rosterHostChanged?: { anchored: string; served: string; link?: string };
+  /**
+   * The devices this device trusts (roster-trust.ts): the verified roster's and those certified against it. Once there
+   * is a roster (or a host pin waiting for one), nothing the room service lists beyond them is a peer, recipient or signer.
+   */
+  private trustState = new TrustedDevices(undefined);
+  /** The trusted devices for the roster held now: certified devices are dropped the moment the roster changes. */
+  private get trust(): TrustedDevices {
+    if (this.trustState.roster !== this.verifiedRoster || this.trustState.pinned !== this.anchoredWithoutRoster()) {
+      this.trustState = new TrustedDevices(this.verifiedRoster, [], this.anchoredWithoutRoster());
+    }
+    return this.trustState;
+  }
+  private deviceKeyChecks = new Map<string, boolean>();
+  private delegationVerdicts = new Map<string, string | true>();
+  /** Trust problems already reported, so a status poll repeats none of them. */
+  private trustNotices = new Set<string>();
+  /** Devices this device admitted, or agent links it made, that it certifies until the host's roster lists them. */
+  private vouches: Vouch[] = [];
+  private vouchesKey: string;
+  /** The secret of the room links this device makes (join-proof.ts), made the first time one is shared. */
+  private joinKey?: string;
+  private joinKeyKey: string;
+  private proofVerdicts = new Map<string, boolean>();
+  private certifying = false;
+  /** Certificates sent (`device|roster version|encSig`), so one is sent once per roster. */
+  private certified = new Set<string>();
   /** Optional WSS+HTTPS E2E relay client; started when `status.relayUrl` is advertised. */
   private relayClient?: RelayClient;
   private statusWatch?: { session: string; epoch?: string; cursor: number };
@@ -442,7 +654,7 @@ export class BrowserPeers {
   private lastStatusWakeSig = '';
   /** Cached `verifyEncBinding` results keyed by `id|enc|encVersion|encSig|publicKey` and last roster signature (C18). */
   private encBindingCache = new Map<string, boolean>();
-  private lastRosterCheck?: { rosterSig: string; devicesSig: string; removedSig: string; sameDevices: boolean };
+  private lastRosterCheck?: RosterCheck;
   private rosterCheckStats = { encVerify: 0, canonicalCompare: 0 };
   /** Lite background room mode: no full history in memory, no object URLs, no history-have probes, buffered writes. */
   private readonly lite: boolean;
@@ -538,11 +750,11 @@ export class BrowserPeers {
             maxRetransmits: 0,
           });
           ch.binaryType = 'arraybuffer';
-          peer.canvasLiveChannel = ch;
+          peer.canvasLiveChannel = this.gated(ch);
           ch.onmessage = ev => {
-            if (this.stopped || this.peers.get(id) !== peer || !peer.canvasLiveCapable || !(ev.data instanceof ArrayBuffer)) return;
-            const dev = this.status?.devices?.find(d => d.id === id);
-            if (dev) this.canvasHook?.onLiveFrame?.(id, dev.memberId, ev.data);
+            if (this.stopped || this.peers.get(id) !== peer || !peer.bound || !peer.canvasLiveCapable || !(ev.data instanceof ArrayBuffer)) return;
+            const dev = packetSender(this.trust, this.status?.devices, id);
+            if (dev && this.hasWorkspace() && this.workspacePeer(id)) this.canvasHook?.onLiveFrame?.(id, dev.memberId, ev.data);
           };
         } catch { /* WebRTC stack without negotiated channels falls back to no live binary lane. */ }
       }
@@ -568,7 +780,7 @@ export class BrowserPeers {
     const buf = frame instanceof ArrayBuffer ? frame : frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength);
     let sent = false;
     for (const [id, peer] of this.peers) {
-      if ((targets && !targets.has(id)) || !peer.canvasLiveCapable || peer.canvasLiveChannel?.readyState !== 'open') continue;
+      if ((targets && !targets.has(id)) || !peer.bound || !peer.canvasLiveCapable || peer.canvasLiveChannel?.readyState !== 'open' || !this.workspacePeer(id)) continue;
       try { peer.canvasLiveChannel.send(buf as ArrayBuffer); sent = true; } catch { /* Best effort unreliable live frame. */ }
     }
     return sent;
@@ -578,28 +790,29 @@ export class BrowserPeers {
    * Never sets `hold: true` or `wake` on relay (`01` §6.2). Returns true if sent to at least one peer.
    */
   sendCanvasPacket(packet: { kind: string }, targetIds?: readonly string[]): boolean {
-    if (!this.canvasHook || this.stopped) return false;
+    if (!this.canvasHook || this.stopped || !this.hasWorkspace()) return false;
     const isHello = packet.kind === 'canvas-live-hello';
     const encoded = JSON.stringify(packet);
     let sent = false;
-    const targets = targetIds ? new Set(targetIds) : undefined;
+    // Only devices that have the workspace (roster-workspace.ts).
+    const targets = new Set((targetIds ?? [...this.peers.keys(), ...this.trust.entries.map(e => e.id)]).filter(id => this.workspacePeer(id)));
     for (const [id, peer] of this.peers) {
-      if (targets && !targets.has(id)) continue;
+      if (!targets.has(id)) continue;
       if (!isHello && !this.peerSupportsCanvas(id)) continue;
       if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') {
         try { peer.channel.send(encoded); sent = true; } catch { /* Best effort. */ }
       }
     }
     if (this.relayClient?.isConnected() && this.verifiedRoster) {
-      const relayIds = this.verifiedRoster.body.devices
-        .filter(d => d.id !== this.deviceId && (!targets || targets.has(d.id)) && !this.hasLiveWebRtc(d.id) && (isHello || this.peerSupportsCanvas(d.id)))
+      const relayIds = this.trust.entries
+        .filter(d => d.id !== this.deviceId && targets.has(d.id) && !this.hasLiveWebRtc(d.id) && (isHello || this.peerSupportsCanvas(d.id)))
         .map(d => d.id);
       if (relayIds.length > 0) {
         const recipients = this.relayRecipients(relayIds);
         if (recipients.length > 0) {
           try {
             this.relayClient.enqueuePacket(packet, {
-              rosterVersion: this.verifiedRoster.body.version,
+              ...this.rosterStamp(this.verifiedRoster),
               lane: packet.kind.startsWith('canvas-block-') ? 'file' : 'primary',
               recipients,
             });
@@ -618,7 +831,9 @@ export class BrowserPeers {
   private knownAuthors = new Map<string, string>();
   private maxSeqByDevice = new Map<string, number>();
   private lastStoredMessageId?: string;
-  private liteFileRefs = new Map<string, Array<{ ref: AttachmentRef; packet: { body: MessageBody }; retracted?: true }>>();
+  private liteFileRefs = new Map<string, Array<{ ref: AttachmentRef; packet: { body: MessageBody }; retracted?: true; receivedAt?: number; replicated?: true }>>();
+  /** A message signed against a roster was seen in lite mode, where messages are not kept in memory (serveOptions). */
+  private liteRosterAudience = false;
   private pendingUnreadBodies?: Array<{ id: string; memberId: string; text: string; replyTo?: string }>;
   private liteUnreadIds = new Map<string, boolean>();
   private liteUnreadCount = 0;
@@ -642,6 +857,15 @@ export class BrowserPeers {
   private lastEncPublishAt = 0;
   private publishingRoster = false;
   private lastRosterPublishAt = 0;
+  /**
+   * History for newcomers as this device, the roster host, was asked to set it, stamped with the roster it is signed
+   * after: kept across reloads, carried past a roster signed without it, done once a roster carries it, and dropped
+   * only by a roster another device hosts (roster-gossip.ts, carryAsked), which `askDropped` then says.
+   */
+  private historyWanted: { on: boolean; version: number } | undefined;
+  /** Members this device, the host, was asked to share the workspace with (roster-workspace.ts), as historyWanted. */
+  private workspaceShares: { ids: Set<string>; version: number } | undefined;
+  private askDropped = false;
   /** Injectable relay decryptor for tests (defaults to browser storage's `decryptWithEncKey`). */
   private decryptRelay: (envelope: unknown, options: { room: string; senderSignKey: string; minRosterVersion?: number; expectedFrom?: string }) => Promise<DecryptedRelayEnvelope<unknown>> = decryptWithEncKey;
   /** Injectable relay client factory for tests. */
@@ -665,6 +889,8 @@ export class BrowserPeers {
   private onVfsFrameHint?: (packet: VfsPacket, fromDeviceId: string, via: 'webrtc' | 'relay') => void;
   /** Optional lazy-activation hint invoked when a host verifies a roster containing a NEWLY revoked device. */
   private onVfsRosterHint?: (roster: SignedRoster) => void;
+  /** Fired when a verified roster first shares the room's documents and canvas with this device (adoptRoster). */
+  private onWorkspaceShared?: () => void;
   /** Pre-attach lazy VFS frame buffers split by priority so validated key frames are deduplicated, bounded, and never evicted by data/have floods. */
   private vfsBufferedKeyFrames = new Map<string, { id: string; memberId: string; packet: VfsPacket; fromRelay: boolean; peer?: Peer; bytes: number; waiters: Array<(ok: boolean) => void> }>();
   private vfsBufferedKeyBytes = 0;
@@ -701,7 +927,7 @@ export class BrowserPeers {
   private pendingVfsRelayIds = new Set<string>();
   private vfsPrimaryQueued = 0;
   constructor(private api: BrowserApi, private roomId: string, private deviceId: string, private session: string,
-    private changed: (messages: SavedMessage[], connected: string[], added?: SavedMessage) => void, private error: (message: string) => void,
+    private changed: (messages: SavedMessage[], connected: string[], added?: SavedMessage) => void, private error: (message: string, code?: string) => void,
     private boardChanged: (tasks: Task[], ops: TaskBody[]) => void = () => {}, private filesChanged: (files: Record<string, FileView>) => void = () => {},
     private activityChanged: (activity: Record<string, ActivityRecord>) => void = () => {},
     private decisionsChanged: (ops: (DecisionBody | VoteBody)[]) => void = () => {},
@@ -709,6 +935,8 @@ export class BrowserPeers {
     private now: () => number = () => Date.now(),
     relayOptions?: {
       hostPin?: string;
+      /** The host pin of a room link opened in this page load (freshPin), for a re-anchor. */
+      freshPin?: string;
       createRelayClient?: (options: RelayClientOptions) => RelayClient;
       decryptRelay?: (envelope: unknown, options: { room: string; senderSignKey: string; minRosterVersion?: number; expectedFrom?: string }) => Promise<DecryptedRelayEnvelope<unknown>>;
       retractionsChanged?: (ops: RetractBody[]) => void;
@@ -733,6 +961,15 @@ export class BrowserPeers {
     this.retractKey = `retractions:${deviceId}:${roomId}`;
     this.curationKey = `curation:${deviceId}:${roomId}`;
     this.rosterHistoryKey = `roster-history:${deviceId}:${roomId}`;
+    this.hostPinKey = `host-pin:${deviceId}:${roomId}`;
+    this.anchorHostKey = `roster-anchor-host:${deviceId}:${roomId}`;
+    this.rosterHighKey = `roster-high:${deviceId}:${roomId}`;
+    this.rosterMarkedKey = `roster-marked:${deviceId}:${roomId}`;
+    this.vouchesKey = `roster-vouches:${deviceId}:${roomId}`;
+    this.localRemovalsKey = `roster-removals:${deviceId}:${roomId}`;
+    this.unpublishedKey = `roster-unpublished:${deviceId}:${roomId}`;
+    this.createdKey = createdRoomKey(deviceId, roomId);
+    this.joinKeyKey = `join-key:${deviceId}:${roomId}`;
     this.seqKey = `seq:${deviceId}:${roomId}`;
     this.relaySeenKey = `relay-seen:${deviceId}:${roomId}`;
     this.filesKey = `files:${deviceId}:${roomId}`;
@@ -750,7 +987,12 @@ export class BrowserPeers {
     this.vfsRelayBudget.setChatPriorityPending(() => this.hasChatRelayPriorityPending());
     this.vfsSyncTracker = relayOptions?.vfsSyncTracker ?? new VfsSyncTracker({ now: () => this.now() });
     this.vfsServeLimiter = new VfsServeCostLimiter(() => this.now(), VFS_SERVE_UNITS_PER_MINUTE, VFS_SERVE_BURST_UNITS);
-    this.pinnedHost = relayOptions?.hostPin ?? (typeof location !== 'undefined' ? parseHostPin(location.hash) : undefined);
+    // The pin of the link this page was opened from: it pins a room this device holds no pin for, and never replaces one
+    // it keeps (seeded when the kept records are read).
+    this.linkPin = relayOptions?.hostPin ?? (typeof location !== 'undefined' ? parseHostPin(location.hash) : undefined);
+    this.pinnedHost = this.linkPin;
+    this.linkPinned = !!this.pinnedHost;
+    if (relayOptions?.freshPin && HOST_PIN.test(relayOptions.freshPin)) this.freshPin = relayOptions.freshPin;
     this.createRelayClient = relayOptions?.createRelayClient;
     if (relayOptions?.decryptRelay) this.decryptRelay = relayOptions.decryptRelay;
     if (relayOptions?.retractionsChanged) this.retractionsChanged = relayOptions.retractionsChanged;
@@ -763,13 +1005,13 @@ export class BrowserPeers {
           const entries = this.liteFileRefs.get(sha);
           if (!entries) return undefined;
           for (const item of entries) {
-            if (mayServeMessage(item as unknown as SavedMessage, peer, this.status, this.status?.memberId, this.verifiedRoster)) return item.ref;
+            if (this.mayServe(item as unknown as SavedMessage, peer)) return item.ref;
           }
           return undefined;
         }
         // Attachments follow message visibility: serve only when referenced by a message `peer` is authorized to see.
         for (const m of this.messages) {
-          if (!mayServeMessage(m, peer, this.status, this.status?.memberId, this.verifiedRoster)) continue;
+          if (!this.mayServe(m, peer)) continue;
           const match = m.packet.body.attachments?.find(a => a.sha256 === sha);
           if (match) return match;
           // A direct file's manifest is servable like an attachment of the message that offers it.
@@ -801,7 +1043,7 @@ export class BrowserPeers {
         } as unknown as RTCDataChannel;
         if (peer?.fileChannel?.readyState === 'open') return wrapChannel(peer.fileChannel);
         if (peer?.channel?.readyState === 'open') return wrapChannel(peer.channel);
-        if (this.relayClient?.isConnected() && this.verifiedRoster?.body.devices.some(d => d.id === id)) {
+        if (this.relayClient?.isConnected() && this.trust.has(id)) {
           return this.relayFileChannel(id);
         }
         return undefined;
@@ -812,7 +1054,7 @@ export class BrowserPeers {
           if ((p.fileChannel?.readyState === 'open' || p.channel?.readyState === 'open') && this.status?.devices?.some(d => d.id === id)) set.add(id);
         }
         if (this.relayClient?.isConnected() && this.verifiedRoster) {
-          for (const entry of this.verifiedRoster.body.devices) {
+          for (const entry of this.trust.entries) {
             if (entry.id !== this.deviceId && this.status?.devices?.some(d => d.id === entry.id && d.session)) set.add(entry.id);
           }
         }
@@ -827,7 +1069,7 @@ export class BrowserPeers {
       },
       binary: id => {
         const p = this.peers.get(id), channel = p?.directChannel;
-        if (!p?.direct || channel?.readyState !== 'open') return undefined;
+        if (!p?.bound || !p.direct || channel?.readyState !== 'open') return undefined;
         const binary: BinaryChannel & { maxMessageSize?: number } = {
           get readyState() { return channel.readyState; }, get bufferedAmount() { return channel.bufferedAmount; },
           get bufferedAmountLowThreshold() { return channel.bufferedAmountLowThreshold; }, set bufferedAmountLowThreshold(v) { channel.bufferedAmountLowThreshold = v ?? 0; },
@@ -838,12 +1080,12 @@ export class BrowserPeers {
         };
         return binary;
       },
-      peers: () => [...this.peers].filter(([id, p]) => p.direct && p.directChannel?.readyState === 'open' && this.status?.devices?.some(d => d.id === id)).map(([id]) => id),
+      peers: () => [...this.peers].filter(([id, p]) => p.bound && p.direct && p.directChannel?.readyState === 'open' && this.status?.devices?.some(d => d.id === id)).map(([id]) => id),
       // Bytes only over a path that is direct device to device, read strictly: unknown counts as not direct.
       allowed: async id => { const p = this.peers.get(id); if (!p) return false; try { return selectedPath(await p.pc.getStats()) === 'direct'; } catch { return false; } },
       offered: (manifest, peer) => {
         for (const m of this.messages) {
-          if (isRetracted(m) || !mayServeMessage(m, peer, this.status, this.status?.memberId, this.verifiedRoster)) continue;
+          if (isRetracted(m) || !this.mayServe(m, peer)) continue;
           const offer = m.packet.body.offers?.find(o => o.manifest === manifest);
           if (offer) return offer;
         }
@@ -858,8 +1100,30 @@ export class BrowserPeers {
   }
   /** Currently verified host-signed roster, if any. */
   roster(): SignedRoster | undefined { return this.verifiedRoster; }
+  /**
+   * The host device of the newest roster this device verified, one from before capabilities included (the upgrade wait):
+   * the document host role is the roster's whenever there is one, never the room service's ownerId.
+   */
+  rosterHost(): string | undefined { return this.rosterAnchor?.body.host; }
   /** Bounded local history of verified host-signed rosters (oldest -> newest, up to 64 snapshots). */
   rosterHistory(): SignedRoster[] { return [...this.rosterHistoryCache]; }
+  /** Whether `entry` may be served to device `peer` (history-sync.ts mayServeMessage). */
+  private mayServe(entry: Parameters<typeof mayServeMessage>[0], peer: string): boolean {
+    return mayServeMessage(entry, peer, this.status, this.status?.memberId, this.verifiedRoster, this.serveOptions());
+  }
+  /**
+   * What serving needs beyond the room service's word (history-sync.ts, ServeOptions): this device's id, so a verified
+   * roster says which member it is, and whether the room has had a roster though none is verified now (a kept roster, a
+   * host pin, or a message signed against one), in which case members-only messages go to no other device.
+   */
+  private serveOptions(): ServeOptions {
+    return {
+      selfDeviceId: this.deviceId,
+      // Loaded before any roster is verified (signerFor); without it, a verified roster serves nothing.
+      ...(this.rosterCheckMod ? { rosterRule: this.rosterCheckMod.rosterServeRule } : {}),
+      rosterRequired: !this.verifiedRoster && (!!this.pinnedHost || this.rosterHistoryCache.length > 0 || this.liteRosterAudience || rosterSeen(this.messages)),
+    };
+  }
   /** Snapshot of locally held signed records for the lazy-loaded Layer 1 audit trail (zero runtime import of audit-trail.ts). */
   auditSnapshot(): AuditRoomInput {
     const status = this.status;
@@ -869,7 +1133,8 @@ export class BrowserPeers {
       selfDeviceId: this.deviceId,
       ...(status?.memberId ? { selfMemberId: status.memberId } : {}),
       ...(status?.ownerId ? { ownerId: status.ownerId } : {}),
-      ...(status?.members ? { members: status.members.map(m => ({ id: m.id, name: m.name, role: m.role, ...(m.operatorId ? { operatorId: m.operatorId } : {}) })) } : {}),
+      // A member no trusted device belongs to (rosterMemberView) is a name here, never a role or an operator.
+      ...(status?.members ? { members: status.members.map(m => ({ id: m.id, name: m.name, ...(m.unconfirmed ? {} : { role: m.role, ...(m.operatorId ? { operatorId: m.operatorId } : {}) }) })) } : {}),
       ...(status?.devices ? { devices: status.devices.map(d => ({ id: d.id, memberId: d.memberId, label: d.label, publicKey: d.publicKey, ...(d.priorMembers?.length ? { priorMembers: d.priorMembers } : {}) })) } : {}),
       ...(status?.formerDevices ? { formerDevices: status.formerDevices.map(d => ({ id: d.id, memberId: d.memberId, publicKey: d.publicKey, ...(d.role ? { role: d.role } : {}), ...(d.retiredAt !== undefined ? { retiredAt: d.retiredAt } : {}), ...(d.revoked ? { revoked: true } : {}) })) } : {}),
       rosterHistory: [...this.rosterHistoryCache],
@@ -939,39 +1204,48 @@ export class BrowserPeers {
   setVfsRosterHint(handler: ((roster: SignedRoster) => void) | undefined): void {
     this.onVfsRosterHint = handler;
   }
-  /** Attaches or detaches the Room VFS engine dynamically (e.g. after async browser IDB open). */
-  setVfsEngine(engine: VfsRoomEngine | undefined, opts?: { manageEpochs?: boolean; allowBootstrapEpoch1?: boolean }): void {
-    if (engine && engine === this.vfsEngine && !this.stopped) {
-      if (opts?.allowBootstrapEpoch1 && !this.vfsAllowBootstrapEpoch1) {
-        this.vfsAllowBootstrapEpoch1 = true;
-        if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
-      }
-      return;
-    }
-    if (!engine || this.stopped) {
-      this.vfsEngine = engine;
-      this.vfsManageEpochs = false;
-      this.vfsAllowBootstrapEpoch1 = true;
-      this.clearBufferedVfsFrames(false);
-      return;
-    }
+  /** Registers what opens once a verified roster shares the room's documents and canvas with this device. */
+  setWorkspaceSharedHint(handler: (() => void) | undefined): void {
+    this.onWorkspaceShared = handler;
+  }
+  /**
+   * Whether inbound workspace frames wait now, unacknowledged: while the roster held is not verified yet (an anchor only)
+   * or the room is held (rosterHeld). The live gate (onPacket) and the pre-attach buffers (drainBufferedVfsFrames) agree.
+   */
+  private workspaceFramesWait(): boolean { return (!!this.rosterAnchor && !this.verifiedRoster) || this.rosterHeld(); }
+  /**
+   * Hands the frames buffered before the Room VFS engine attached (bufferLazyVfsFrame) to it, once it is attached and
+   * workspace frames do not wait (workspaceFramesWait). While they wait the buffers are kept, and drained when the wait
+   * ends (holdChanged, adoptRoster). Each frame then meets the live gate's per-device check: from a device without the
+   * workspace by the roster held now (one it no longer lists included), or when this device has none, the engine never
+   * sees it, and it is answered as the live gate answers it, dropped and acknowledged.
+   */
+  private drainBufferedVfsFrames(): void {
+    const engine = this.vfsEngine;
+    if (!engine || this.stopped || this.workspaceFramesWait()) return;
+    if (!this.vfsBufferedKeyFrames.size && !this.vfsBufferedDataFrames.length && !this.vfsBufferedHaveByPeer.size) return;
     // Drain pre-attach buffers in strict priority order:
     // 1. Key frames + data frames replay inside `this.transaction(...)` BEFORE any subsequent live frames.
     // 2. Coalesced `vfs-have` probes replay AFTER that transaction, OUTSIDE `this.transaction(...)`, so scans never block chat.
-    const keyBuffered = [...this.vfsBufferedKeyFrames.values()];
+    const passes = (id: string) => this.hasWorkspace() && this.workspacePeer(id);
+    const keyBuffered = [...this.vfsBufferedKeyFrames.values()].filter(item => {
+      if (passes(item.id)) return true;
+      for (const resolve of item.waiters) resolve(true);
+      return false;
+    });
     this.vfsBufferedKeyFrames.clear();
     this.vfsBufferedKeyBytes = 0;
-    const dataBuffered = this.vfsBufferedDataFrames.splice(0, this.vfsBufferedDataFrames.length);
-    const haveBuffered = [...this.vfsBufferedHaveByPeer.values()];
+    const dataBuffered = this.vfsBufferedDataFrames.splice(0, this.vfsBufferedDataFrames.length).filter(item => {
+      if (passes(item.id)) return true;
+      item.resolve?.(true);
+      return false;
+    });
+    const haveBuffered = [...this.vfsBufferedHaveByPeer.values()].filter(item => {
+      if (passes(item.id)) return true;
+      item.resolve?.(true);
+      return false;
+    });
     this.vfsBufferedHaveByPeer.clear();
-
-    this.vfsEngine = engine;
-    this.vfsManageEpochs = opts?.manageEpochs ?? true;
-    this.vfsAllowBootstrapEpoch1 =
-      (opts?.allowBootstrapEpoch1 ?? true)
-      || keyBuffered.length > 0
-      || dataBuffered.length > 0
-      || haveBuffered.length > 0;
 
     const serveBufferedHaves = async () => {
       for (let i = 0; i < haveBuffered.length; i++) {
@@ -1036,6 +1310,32 @@ export class BrowserPeers {
     } else if (haveBuffered.length > 0) {
       void serveBufferedHaves();
     }
+  }
+  /** Attaches or detaches the Room VFS engine dynamically (e.g. after async browser IDB open). */
+  setVfsEngine(engine: VfsRoomEngine | undefined, opts?: { manageEpochs?: boolean; allowBootstrapEpoch1?: boolean }): void {
+    if (engine && engine === this.vfsEngine && !this.stopped) {
+      if (opts?.allowBootstrapEpoch1 && !this.vfsAllowBootstrapEpoch1) {
+        this.vfsAllowBootstrapEpoch1 = true;
+        if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
+      }
+      return;
+    }
+    if (!engine || this.stopped) {
+      this.vfsEngine = engine;
+      this.vfsManageEpochs = false;
+      this.vfsAllowBootstrapEpoch1 = true;
+      this.clearBufferedVfsFrames(false);
+      return;
+    }
+    this.vfsEngine = engine;
+    engine.noteRosterStanding?.(this.trust.anchored && !!this.status?.memberId && !this.trust.has(this.deviceId));
+    this.vfsManageEpochs = opts?.manageEpochs ?? true;
+    this.vfsAllowBootstrapEpoch1 =
+      (opts?.allowBootstrapEpoch1 ?? true)
+      || this.vfsBufferedKeyFrames.size > 0
+      || this.vfsBufferedDataFrames.length > 0
+      || this.vfsBufferedHaveByPeer.size > 0;
+    this.drainBufferedVfsFrames();
 
     if (this.vfsManageEpochs) this.scheduleVfsEpochAndGrants();
     this.syncVfsViaRelay();
@@ -1064,7 +1364,7 @@ export class BrowserPeers {
       try { out[id] = pathOf(await peer.pc.getStats()); } catch { out[id] = 'direct'; }
     }));
     // The roster lists every admitted device; only those with a session now are reached through the relay.
-    if (this.relayClient?.isConnected()) for (const device of this.verifiedRoster?.body.devices ?? []) {
+    if (this.relayClient?.isConnected()) for (const device of this.trust.entries) {
       if (device.id !== this.deviceId && !out[device.id] && this.status?.devices?.some(d => d.id === device.id && d.session)) out[device.id] = 'relay';
     }
     return out;
@@ -1104,34 +1404,150 @@ export class BrowserPeers {
    * preventing coordinator key substitution while remaining backwards-compatible with legacy WebRTC rooms.
    */
   private signerFor(deviceId: unknown, at: unknown, fromRelay: boolean, expectedMemberId?: unknown): { publicKey: string; memberId: string } | undefined {
+    // With a verified roster, over WebRTC as over the relay: the key and member the roster (and the rosters kept before
+    // it) give, never the room service's device records, prior members or former devices (roster-signer.ts rosterSigner).
+    // The roster is adopted only through roster-check.ts, so its module is loaded; were it not, nothing would sign.
     if (this.verifiedRoster) {
-      const active = this.verifiedRoster.body.devices.find(d => d.id === deviceId);
-      if (active) {
-        if (expectedMemberId !== undefined && active.memberId !== expectedMemberId) {
-          const statusDev = this.status?.devices?.find(d => d.id === deviceId);
-          const prior = statusDev?.priorMembers?.find(p =>
-            p.memberId === expectedMemberId && (p.retiredAt === undefined || (typeof at === 'number' && at <= p.retiredAt)));
-          if (prior) return { publicKey: active.sign, memberId: prior.memberId };
-        }
-        return { publicKey: active.sign, memberId: active.memberId };
-      }
-      const removed = this.verifiedRoster.body.removed.find(r => r.id === deviceId);
-      if (removed?.revoked) return undefined;
-      if (fromRelay) {
-        // For relayed historical board/decision/reaction/retract records from a non-revoked departed device.
-        const former = this.status?.formerDevices?.find(d => d.id === deviceId);
-        if (!former || former.revoked) return undefined;
-        return former.retiredAt === undefined || (typeof at === 'number' && at <= former.retiredAt) ? former : undefined;
-      }
+      return this.rosterCheckMod?.rosterSigner({ trust: this.trust, roster: this.verifiedRoster, history: this.rosterHistoryCache, formerDevices: this.status?.formerDevices, deviceId, at, expectedMemberId });
     }
-    if (fromRelay) return undefined;
+    // A host pin waiting for its roster trusts no signer yet; a room without an anchor has only the service's word.
+    if (fromRelay || this.trust.anchored) return undefined;
     return signerOf(this.status, deviceId, at, expectedMemberId);
   }
-  /** Recipients from the verified roster that do NOT have a live WebRTC channel (WebRTC-first routing). */
+  /**
+   * The member this device signs its records as: the one the verified roster gives it, whatever the room service says.
+   * A device the roster does not list yet (waiting for the host) signs as the member the service names; no device with
+   * the roster takes those records unless the host's roster then lists it under that same member.
+   */
+  private selfMemberId(): string | undefined {
+    if (!this.status?.memberId) return undefined;
+    return this.trust.get(this.deviceId)?.memberId ?? this.status.memberId;
+  }
+  /**
+   * Whether the verified roster is too old to use (roster-trust.ts ROSTER_STALE_MS): its host has not renewed it, whether
+   * because the host's device has been offline that long or because the room service withholds the newer one. A roster
+   * this device hosts never is: it renews it itself.
+   */
+  private rosterStale(): boolean {
+    const roster = this.rosterAnchor;
+    return !!roster && roster.body.host !== this.deviceId && this.now() - roster.body.at > ROSTER_STALE_MS;
+  }
+  /**
+   * Whether this device holds everything for the room: its roster is stale, a device the roster lists holds a newer one
+   * this device has not verified yet (rosterBehind), or another one under the same version (rosterFork), or the room
+   * service serves a newer one dated past this device's clock (rosterAhead). Held, it sends
+   * nothing on any transport (no relay recipients, no outbox flush), opens no direct connection, grants no document key
+   * and takes nothing new from other devices (relay envelopes stay in its inbox, direct packets are dropped and sent
+   * again by their senders). The device that hosts the roster is never held: it signs the next one.
+   */
+  private rosterHeld(): boolean {
+    // The anchor, a roster from before capabilities included: the upgrade wait holds as under any roster.
+    const roster = this.rosterAnchor;
+    if (!roster) return false;
+    // Past the service's history (trust.relink, trust.hostChanged), the served roster verifies on its own and may remove
+    // a device this one still trusts: held as for an unverifiable newer roster, until a roster is taken (adoptRoster).
+    if (this.rosterPastHistory()) return true;
+    // The host's own removals cannot be read: it holds, as a bridge does (removalsUnreadable).
+    if (roster.body.host === this.deviceId) return this.removalsUnreadable;
+    return this.rosterStale() || !!this.rosterBehind || !!this.rosterFork || !!this.rosterAhead;
+  }
+  /** Reads the removals this device recorded (removalsUnreadable when they cannot be read; the list kept in memory stays). */
+  private async loadLocalRemovals(): Promise<void> {
+    const was = this.removalsUnreadable;
+    try {
+      const raw = await read<unknown>(this.localRemovalsKey);
+      if (raw !== undefined && !Array.isArray(raw)) throw new Error('not a list');
+      this.localRemovals = ((raw as unknown[] | undefined) ?? []).filter(v => { try { return isLocalRemoval(v); } catch { return false; } }) as LocalRemoval[];
+      this.removalsUnreadable = false;
+    } catch {
+      this.removalsUnreadable = true;
+    }
+    if (was !== this.removalsUnreadable) this.holdChanged();
+  }
+  /** The service no longer keeps the rosters between this device's and the one it serves: a link is needed, or the host changed. */
+  private rosterPastHistory(): boolean { return this.rosterRelink || !!this.rosterHostChanged; }
+  /**
+   * What the host's page says of the rosters it signed that the room service has not taken (trust.unpublished):
+   * `retrying` once the service refused them UNPUBLISHED_NOTICE_AFTER times in a row, `full` once MAX_LOCAL_ROSTER_HISTORY
+   * wait (or the record of them cannot be read) and this device signs no more.
+   */
+  private unpublishedState(): 'retrying' | 'full' | undefined {
+    if (this.unpublishedLost || this.unpublished.length >= MAX_LOCAL_ROSTER_HISTORY) return 'full';
+    return this.unpublished.length && this.unpublishedTries >= UNPUBLISHED_NOTICE_AFTER ? 'retrying' : undefined;
+  }
+  /**
+   * Whether this device records no admission and states nothing for the room (vouch, ownMember): its roster is held
+   * (rosterHeld), or its kept rosters were lost and none verified since. What the host then sees waits for a fresh look.
+   */
+  private recordsHeld(): boolean {
+    return this.rosterHeld() || ((this.rosterLost || this.rosterFloorLost) && !this.verifiedRoster);
+  }
+  /**
+   * The hold that also closes direct connections: stale, forked, or behind with a catch-up that failed. A catch-up still
+   * running holds sends and new connections but keeps the open ones, so a renewal another device saw first does not drop
+   * every connection.
+   */
+  private rosterHeldHard(): boolean {
+    return this.rosterHeld() && (this.rosterStale() || !!this.rosterFork || !!this.rosterBehind?.failed || this.rosterPastHistory());
+  }
+  /** The body hash of `roster`, computed once. */
+  private async rosterHashOf(roster: SignedRoster): Promise<string> {
+    let hash = this.rosterHashes.get(roster);
+    if (!hash) { hash = await hashRosterBody(roster.body); this.rosterHashes.set(roster, hash); }
+    return hash;
+  }
+  /** The roster this device holds, for its peer hellos (peer-hello.ts). */
+  private async rosterClaim(): Promise<RosterClaim> {
+    const roster = this.rosterAnchor;
+    return roster ? { v: roster.body.version, h: await this.rosterHashOf(roster), s: roster.head ?? '' } : NO_ROSTER_CLAIM;
+  }
+  /** The version, body hash and head of `roster`, for the relay envelopes this device signs (all from the same roster). */
+  private rosterStamp(roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string } {
+    const hash = this.rosterHashes.get(roster);
+    return { rosterVersion: roster.body.version, ...(hash ? { rosterHash: hash, rosterHead: roster.head } : {}) };
+  }
+  /**
+   * What a device's signed claim (`claim`, from its hello or a relay envelope) says about this device's roster. Only a
+   * device the verified roster lists counts, and only a claim whose head the host made holds anything (roster-gossip.ts
+   * noteClaim).
+   */
+  private async noteClaim(from: string, claim: unknown) {
+    if (!this.stopped && this.rosterAnchor && from !== this.deviceId) await (await this.rosterGossip()).noteClaim(this, from, claim).catch(() => {});
+  }
+  /** Catches up to the roster a device claimed, from the room service only (roster-gossip.ts catchUpToClaim). */
+  private async catchUpToClaim() {
+    await (await this.rosterGossip()).catchUpToClaim(this).catch(() => {});
+  }
+  /**
+   * Every channel to another device sends only while the room is not held (rosterHeld), whatever sends on it: held, a
+   * send throws, so what is queued waits and the rest is sent again by its own retry or the next sync.
+   */
+  private gated<C extends RTCDataChannel>(channel: C): C {
+    const send = channel.send.bind(channel);
+    channel.send = ((data: never) => { if (this.rosterHeld()) throw Error('held'); send(data); }) as C['send'];
+    return channel;
+  }
+  /**
+   * After the hold changed: a hard hold closes direct connections now, and the page hears of it at once; a hold that
+   * ended hands the workspace frames buffered meanwhile to the engine (drainBufferedVfsFrames).
+   */
+  private holdChanged() {
+    if (this.stopped) return;
+    if (this.rosterHeldHard()) {
+      for (const [id, peer] of [...this.peers]) this.dropPeer(id, peer);
+    }
+    this.drainBufferedVfsFrames();
+    this.notify();
+    try { this.onPushedStatus?.(); } catch { /* A listener must never break roster handling. */ }
+  }
+  /**
+   * Recipients from the verified roster that do NOT have a live WebRTC channel (WebRTC-first routing). None while the
+   * room is held (rosterHeld): what would go to them waits (the outbox resends messages once a newer roster verifies).
+   */
   private relayRecipients(targetIds?: readonly string[]): RosterEntry[] {
-    if (!this.verifiedRoster) return [];
+    if (!this.verifiedRoster || this.rosterHeld()) return [];
     const filter = targetIds ? new Set(targetIds) : undefined;
-    return this.verifiedRoster.body.devices.filter(entry =>
+    return this.trust.entries.filter(entry =>
       entry.id !== this.deviceId
       && (!filter || filter.has(entry.id))
       && !this.hasLiveWebRtc(entry.id));
@@ -1267,7 +1683,7 @@ export class BrowserPeers {
     if (active && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') return true;
     return !!(
       this.relayClient?.isConnected()
-      && this.verifiedRoster?.body.devices.some(d => d.id === peerId)
+      && this.trust.has(peerId)
       && this.status?.devices?.some(d => d.id === peerId && Boolean(d.session))
     );
   }
@@ -1301,8 +1717,8 @@ export class BrowserPeers {
    * Decision 1 + loop-safety guards: NEVER sets `hold: true` and NEVER sets `wake`.
    */
   private sendVfsViaRelay(packet: VfsPacket, targetIds?: readonly string[], bypassQueue = false): boolean {
-    if (!this.relayClient || !this.verifiedRoster || this.stopped) return false;
-    const recipients = this.relayRecipients(targetIds);
+    if (!this.relayClient || !this.verifiedRoster || this.stopped || !this.hasWorkspace()) return false;
+    const recipients = this.relayRecipients(targetIds).filter(e => this.workspacePeer(e.id));
     if (!recipients.length) return false;
     const lane = vfsPacketRelayLane(packet);
     const budgetLane: VfsRelayBudgetLane = lane === 'file' ? 'block' : 'ops';
@@ -1337,7 +1753,7 @@ export class BrowserPeers {
     }
     assertVfsRelaySafeOptions(VFS_RELAY_SEND_OPTS);
     const enqueueOpts: SendPacketOptions = {
-      rosterVersion: this.verifiedRoster.body.version,
+      ...this.rosterStamp(this.verifiedRoster),
       lane,
       recipients,
     };
@@ -1357,12 +1773,12 @@ export class BrowserPeers {
   }
   /** Sends VFS packets to one peer (WebRTC-first, paced relay fallback without `hold` or `wake`). */
   private sendVfsPacketsToPeer(peerId: string, packets: readonly VfsPacket[], peer?: Peer): boolean {
-    if (this.stopped || !packets.length) return false;
+    if (this.stopped || !packets.length || !this.hasWorkspace() || !this.workspacePeer(peerId)) return false;
     const active = peer ?? this.peers.get(peerId);
     if (active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') {
       return active.queue.push(packets.map(p => JSON.stringify(p)));
     }
-    if (this.relayClient?.isConnected() && this.verifiedRoster?.body.devices.some(d => d.id === peerId)) {
+    if (this.relayClient?.isConnected() && this.trust.has(peerId)) {
       let acceptedAll = true;
       for (const packet of packets) {
         const isControl = isVfsControlPacket(packet);
@@ -1380,8 +1796,10 @@ export class BrowserPeers {
   }
   /** Broadcasts outbound VFS packets (e.g. from `VfsRoomEngine` writes/key broadcasts) WebRTC-first + paced relay. */
   sendVfsPackets(packets: readonly VfsPacket[], targetIds?: readonly string[]): boolean {
-    if (this.stopped || !packets.length) return false;
-    const filter = targetIds ? new Set(targetIds) : undefined;
+    if (this.stopped || !packets.length || !this.hasWorkspace()) return false;
+    // Only devices that have the workspace (roster-workspace.ts), on every transport.
+    targetIds = (targetIds ?? [...new Set([...this.peers.keys(), ...this.trust.entries.map(e => e.id)])]).filter(id => this.workspacePeer(id));
+    const filter = new Set(targetIds);
     const encoded = packets.map(p => JSON.stringify(p));
     let delivered = false;
     for (const [id, peer] of this.peers) {
@@ -1456,9 +1874,12 @@ export class BrowserPeers {
       const freshActive = new Set(fresh.body.devices.map(d => d.id));
       return roster.body.devices
         .map(d => d.id)
-        .filter(id => id !== this.deviceId && freshActive.has(id) && !freshRevoked.has(id));
+        .filter(id => id !== this.deviceId && freshActive.has(id) && !freshRevoked.has(id) && (this.trust.roster !== fresh || this.trust.has(id)));
     };
-    const isRosterHost = engine.isHost && roster.body.host === this.deviceId;
+    // The host role is the roster's, judged again at every roster this device takes: never the service's ownerId, which
+    // only the runtime's opening falls back to while no roster exists (a service naming another owner would otherwise
+    // keep the real host from starting epoch 1, rotating after a removal or granting keys).
+    const isRosterHost = roster.body.host === this.deviceId;
     // 1. Bootstrap Epoch 1 automatically on host startup once the host-signed roster is ready (when allowed).
     if (engine.keyring.activeEpoch === 0 && isRosterHost && this.vfsAllowBootstrapEpoch1) {
       try {
@@ -1477,17 +1898,15 @@ export class BrowserPeers {
       }
       return;
     }
-    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster.
+    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster, or one a handoff retired.
     if (engine.keyring.activeEpoch >= 1 && isRosterHost) {
-      const newlyRevoked = roster.body.removed.filter(
-        r => r.revoked && !engine.keyring.hasRotatedRevoked(r.id),
-      );
-      if (newlyRevoked.length > 0) {
+      const due = keyRotationDue(roster.body.removed, this.status?.handoffs, engine.keyring);
+      if (due.revoked.length > 0 || due.retired.length > 0) {
         try {
           if (this.onCanvasRevocationHint) {
             try { await this.onCanvasRevocationHint(); } catch { /* Best-effort canvas wakeup for revocation cutoffs. */ }
           }
-          const rot = await engine.rotateEpoch(roster);
+          const rot = await engine.rotateEpoch(roster, due.retired.length ? { retiredIds: due.retired } : undefined);
           const freshness = checkFresh();
           if (freshness === 'stopped') return;
           if (freshness === 'roster-changed') {
@@ -1503,10 +1922,11 @@ export class BrowserPeers {
         }
       }
     }
-    // 3. Admitted humans grant keys ONLY to currently deliverable devices (open DC or relay + active session).
-    if (engine.keyring.activeEpoch >= 1 && engine.selfRole === 'human') {
+    // 3. Admitted humans grant keys ONLY to currently deliverable devices (open DC or relay + active session), and only on
+    //    a roster that is not stale: a device it no longer lists could still be on it.
+    if (engine.keyring.activeEpoch >= 1 && engine.selfRole === 'human' && !this.rosterHeld()) {
       const activeEpoch = engine.keyring.activeEpoch;
-      for (const entry of roster.body.devices) {
+      for (const entry of this.trust.roster === roster ? this.trust.entries : roster.body.devices) {
         const preFresh = checkFresh();
         if (preFresh === 'roster-changed') {
           this.scheduleVfsEpochAndGrants();
@@ -1515,6 +1935,8 @@ export class BrowserPeers {
         if (preFresh === 'stopped') return;
         if (entry.id === this.deviceId) continue;
         if (!engine.keyring.needsKeyGrant(entry.id, entry.encVersion ?? 1, activeEpoch)) continue;
+        // A member without the workspace is granted nothing; shared later, it is granted every epoch here.
+        if (!this.workspacePeer(entry.id) || !this.hasWorkspace()) continue;
         if (!this.canDeliverVfsToPeer(entry.id)) continue;
         try {
           const { buildKeyGrantPackets } = await import('./vfs/wire');
@@ -1547,7 +1969,7 @@ export class BrowserPeers {
     const meta = lane === 'primary' ? this.computeRelayMeta(packet, recipients) : {};
     try {
       const id = this.relayClient.enqueuePacket(packet, {
-        rosterVersion: this.verifiedRoster.body.version,
+        ...this.rosterStamp(this.verifiedRoster),
         lane,
         recipients,
         ...meta,
@@ -1581,12 +2003,16 @@ export class BrowserPeers {
    */
   private async put(puts: [string, unknown][], deletes: string[] = []) {
     if (!this.fence) throw domainError('room-not-claimed', 'Claim the room (claimRoom) before writing its records.');
-    try { await update(puts, deletes, this.fence); }
+    const write = update(puts, deletes, this.fence);
+    this.writes.add(write);
+    try { await write; }
     catch (error) {
       if (error instanceof FenceError && !this.fencedOut) { this.fencedOut = true; this.stop(); }
       throw error;
-    }
+    } finally { this.writes.delete(write); }
   }
+  /** Record writes still in flight: close() waits for them, so none lands after the engine is gone. */
+  private readonly writes = new Set<Promise<unknown>>();
   /** Read baseline for `readPosition` when no stored read position exists yet. */
   baselineBodies(): { id: string }[] {
     if (!this.lite) return this.messages.map(m => ({ id: m.packet.body.id }));
@@ -1627,14 +2053,19 @@ export class BrowserPeers {
     if (b.deviceId === this.deviceId && m.targets.some(t => !m.receipts.includes(t))) {
       this.outbox.push(m);
     }
+    if (b.audienceRoster !== undefined) this.liteRosterAudience = true;
     if (b.attachments?.length) {
       for (const ref of b.attachments) {
         if (!(ref.sha256 in this.index)) continue;
         let list = this.liteFileRefs.get(ref.sha256);
         if (!list) { list = []; this.liteFileRefs.set(ref.sha256, list); }
-        list.push({ ref, packet: { body: b }, ...(m.retracted ? { retracted: true as const } : {}) });
+        list.push({ ref, packet: { body: b }, ...(m.retracted ? { retracted: true as const } : {}), ...(m.receivedAt !== undefined ? { receivedAt: m.receivedAt } : {}), ...(m.replicated ? { replicated: true as const } : {}) });
       }
     }
+  }
+  /** Where roster verification resumes after a reload (roster-gossip.ts seedRosterAnchor). */
+  private async seedRosterAnchor(unreadable = false, pinUnusable = false, floorUnknown = false) {
+    if (!this.rosterAnchor) await (await this.rosterGossip()).seedRosterAnchor(this, unreadable, pinUnusable, floorUnknown);
   }
   async load() {
     const savedSeq = await read<number>(this.seqKey, (v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0);
@@ -1646,12 +2077,74 @@ export class BrowserPeers {
       if (record.manifest) this.manifests.set(manifest, record.manifest);
     }
     this.retractOps = await readArray(this.retractKey, (v): v is RetractPacket => isRetractPacket(v, this.roomId));
-    const storedRosters = await readArray(this.rosterHistoryKey, (v): v is SignedRoster => isStoredSignedRoster(v, this.roomId));
+    // A kept history that is there but not a list of rosters (or that cannot be read) is not taken as none.
+    const rawRosters = await read<unknown>(this.rosterHistoryKey).then(v => v, () => null);
+    const storedRosters = await readArray(this.rosterHistoryKey, (v): v is SignedRoster => isStoredSignedRoster(v, this.roomId)).catch(() => []);
+    const rostersUnreadable = rawRosters === null || (rawRosters !== undefined && (!Array.isArray(rawRosters) || storedRosters.length < rawRosters.length));
+    this.rosterHistoryUnreadable = rostersUnreadable;
     const dedupedRosters = new Map<number, SignedRoster>();
     for (const snap of storedRosters) dedupedRosters.set(snap.body.version, snap);
+    // The rosters this device signed as host that the service has not taken yet were adopted when signed: they resume
+    // with the kept history, whether or not it was written after them. Kept but unreadable, this device signs nothing.
+    const rawUnpublished = await read<unknown>(this.unpublishedKey).then(v => v, () => null);
+    this.unpublished = Array.isArray(rawUnpublished) ? rawUnpublished.filter((v): v is SignedRoster => isStoredSignedRoster(v, this.roomId)) : [];
+    this.unpublishedLost = rawUnpublished === null || (rawUnpublished !== undefined && (!Array.isArray(rawUnpublished) || this.unpublished.length < rawUnpublished.length));
+    for (const step of this.unpublished) if (!dedupedRosters.has(step.body.version)) dedupedRosters.set(step.body.version, step);
     this.rosterHistoryCache = [...dedupedRosters.values()]
       .sort((a, b) => a.body.version - b.body.version)
       .slice(-MAX_LOCAL_ROSTER_HISTORY);
+    // A saved pin is either there in a link's shape, or never saved. One that is there in another shape (a legacy short
+    // pin, a damaged value) or cannot be read is a pin this device can no longer use, not none: it takes no roster until
+    // a link with a full pin is opened (rosterLost), rather than trusting the first roster the service sends.
+    // A link's pin never replaces a pin this device keeps: opening a link names no new host (only the host this device
+    // holds the room under, or its roster chain, moves it). A link refused as altered (an all-zero pin) pins the room to
+    // nothing for this page load only, and is never kept.
+    let pinUnusable = false;
+    const savedPin = await read<unknown>(this.hostPinKey).then(v => v, () => null);
+    const refusedLink = !!this.linkPin && /^0+$/.test(this.linkPin);
+    if (typeof savedPin === 'string' && HOST_PIN.test(savedPin) && !/^0+$/.test(savedPin)) {
+      if (!refusedLink) {
+        if (this.linkPin && !(this.linkPin.startsWith(savedPin) || savedPin.startsWith(this.linkPin))) {
+          this.linkPinned = false;
+          this.linkPinOther(savedPin);
+        }
+        this.pinnedHost = savedPin;
+      }
+    } else if (this.linkPin && !refusedLink) {
+      // No pin kept (a room this device created, or joined from a link without one): the host it verified, kept beside
+      // the history (or the newest kept roster's), is what the link must name. One naming another host is not taken, and
+      // its pin is never kept; the room stays with the host this device verified.
+      const verified = await read<string>(this.anchorHostKey, (v): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)).catch(() => undefined)
+        ?? this.rosterHistoryCache.at(-1)?.body.host;
+      if (verified && !verified.startsWith(this.linkPin)) {
+        this.linkPinned = false;
+        this.pinnedHost = undefined;
+        this.linkPinOther(verified);
+      } else await this.put([[this.hostPinKey, this.linkPin]]).catch(() => {});
+    } else if (!this.linkPin && savedPin !== undefined) pinUnusable = true;
+    // Likewise the floor: a mark there but unreadable is no floor known.
+    const savedHigh = await read<unknown>(this.rosterHighKey).then(v => v, () => null);
+    let floorUnknown = false;
+    if (typeof savedHigh === 'number' && Number.isSafeInteger(savedHigh) && savedHigh >= 0) this.highestRosterVersion = Math.max(this.highestRosterVersion, savedHigh);
+    else if (savedHigh !== undefined) floorUnknown = true;
+    // Ever held a marked roster: the mark kept, or (a device upgraded before it was kept) a marked roster in the history.
+    const savedMarked = await read<unknown>(this.rosterMarkedKey).then(v => v, () => null);
+    this.everMarked = savedMarked !== undefined || rostersUnreadable || this.rosterHistoryCache.some(r => r.body.hv === 1);
+    // Kept apart from the history from now on, so a history lost later does not forget it.
+    if (savedMarked === undefined && this.rosterHistoryCache.some(r => r.body.hv === 1)) await this.put([[this.rosterMarkedKey, true]]).catch(() => {});
+    await this.seedRosterAnchor(rostersUnreadable, pinUnusable, floorUnknown);
+    // The admissions kept (roster-publish.ts isVouch checks each): only a device that admitted someone has any.
+    const savedVouches = await read<unknown[]>(this.vouchesKey, Array.isArray).catch(() => undefined);
+    if (savedVouches?.length) {
+      try {
+        const { isVouch } = await this.rosterPublish();
+        this.vouches = savedVouches.filter(isVouch);
+      } catch { /* Not loaded (the page went offline) or unreadable: none kept, as an unreadable record always was. */ }
+    }
+    this.joinKey = await read<string>(this.joinKeyKey, (v): v is string => typeof v === 'string' && JOIN_KEY.test(v)).catch(() => undefined);
+    await (await this.rosterGossip()).loadAsked(this).catch(() => {});
+    await this.loadLocalRemovals();
+    this.createdHere = await read<unknown>(this.createdKey).then(v => v !== undefined && v !== null, () => false);
     if (this.lite) {
       const stored = await readArray(this.key, (v): v is SavedMessage => isSavedMessage(v, this.roomId));
       this.messages = [];
@@ -1728,17 +2221,54 @@ export class BrowserPeers {
   private notifyCuration() {
     if (this.stopped || !this.curationMod) return;
     const m = this.curationMod;
-    this.topicCurationChanged(m.foldTopicCuration(this.curationOps.map(op => op.body), m.curationRoomContextFrom(this.verifiedRoster, this.status)));
+    this.topicCurationChanged(m.foldTopicCuration(this.curationOps.map(op => op.body), m.curationRoomContextFrom(this.rosterAnchor, this.status)));
   }
-  private curationChunks() {
-    return this.curationOps.length && this.curationMod ? this.curationMod.topicCurationSyncChunks(this.roomId, this.curationOps) : [];
+  /**
+   * Hands `send` the board, decisions, reactions, retractions and topic curation `peerId` may be given, as sync envelopes:
+   * only what the newcomer boundary allows (state-boundary.ts, loaded on first use), decided from the verified roster.
+   */
+  private stateChunksFor(peerId: string, send: (chunks: object[]) => void) {
+    const go = (m: StateBoundary) => send(m.engineStateChunks(this as never, peerId));
+    if (this.boundaryMod) go(this.boundaryMod); else void this.boundary().then(go, () => {});
+  }
+  /**
+   * state-boundary.ts, off the first screen: asked for when the room opens, so state goes out in step with the send
+   * pacing once it is here (stateChunksFor).
+   */
+  private boundaryMod?: StateBoundary;
+  private boundary(): Promise<StateBoundary> { return import('./state-boundary').then(m => (this.boundaryMod = m)); }
+  private boundaryLoad = this.boundary().catch(() => {});
+  /**
+   * What this device signs on a room state operation it authors (state-boundary.ts, stateAudience). Nothing while it is
+   * held or lost its rosters (authorHeld): what it would sign could follow a device list it no longer holds.
+   */
+  private async opAudience() {
+    this.refuseHeld();
+    return (await this.boundary()).engineAudience(this as never);
+  }
+  /**
+   * Whether this device authors nothing now: held (rosterHeld: stale, behind a newer roster a member proved, forked,
+   * served one dated ahead, or past the service's history) under a roster another device hosts, or lost the rosters it
+   * kept and verified none since (the `lost` the status shows). A visibility or audience it signed now could follow a
+   * device list the host has already replaced, so it signs no message and no room state operation. One case is not:
+   * the roster's own host held only because its removals cannot be read (rosterHeld: a host is held by nothing else but
+   * being past the service's history). Its roster is its own, so what it signs follows it; it records what it writes as
+   * on the roster base, and nothing leaves while it is held. Past the service's history it authors nothing: another
+   * device may have signed the rosters since.
+   */
+  private authorHeld(): boolean {
+    const ownRemovalsOnly = this.rosterHost() === this.deviceId && !this.rosterPastHistory();
+    return (this.rosterHeld() && !ownRemovalsOnly) || ((this.rosterLost || this.rosterFloorLost) && !this.verifiedRoster);
+  }
+  private refuseHeld() {
+    if (this.authorHeld()) throw domainError('room-held', 'This device is checking the room’s device list; nothing is sent until it can.');
   }
   curationPackets(): TopicCurationPacket[] { return [...this.curationOps]; }
   private async addCurationOps(incoming: TopicCurationPacket[], strictLocal = false) {
     await this.ensureCurationLoaded();
     if (!incoming.length) return;
     const m = await this.loadCurationMod();
-    const room = m.curationRoomContextFrom(this.verifiedRoster, this.status);
+    const room = m.curationRoomContextFrom(this.rosterAnchor, this.status);
     const liveTargets = (!this.lite && this.opsLoaded && this.decisionOpsLoaded)
       ? m.curationLiveSets({
           messages: this.messages.map(msg => ({ id: msg.packet.body.id, topicTag: msg.packet.body.topicTag, retracted: isRetracted(msg) })),
@@ -1760,12 +2290,12 @@ export class BrowserPeers {
     this.curationOps = next;
     if (!this.stopped) this.topicCurationChanged(state);
   }
-  private async acceptCuration(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
+  private async acceptCuration(sync: { roomId?: unknown; ops?: unknown }, fromRelay: boolean, from: string) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || !sync.ops.length || sync.ops.length > 500) return;
     await this.ensureCurationLoaded();
     const m = await this.loadCurationMod();
     const accepted = await m.verifyIncomingCurationOps(this.roomId, sync.ops, this.curationOps, (d, at) => this.signerFor(d, at, fromRelay), verify);
-    await this.addCurationOps(accepted);
+    await this.addCurationOps((await this.boundary()).engineReceiveCuration(this as never, from, accepted));
   }
   /** Prunes dead target & topic curation ops against live messages, tasks, and decisions when synced. */
   async pruneTopicCuration() {
@@ -1777,7 +2307,7 @@ export class BrowserPeers {
       tasks: foldBoard(this.ops.map(op => op.body)),
       decisions,
     });
-    const room = m.curationRoomContextFrom(this.verifiedRoster, this.status);
+    const room = m.curationRoomContextFrom(this.rosterAnchor, this.status);
     const next = m.compactTopicCurationOps(m.pruneTopicCurationOps(this.curationOps, liveTargets, liveTopics), room);
     if (next.length === this.curationOps.length && next.every((p, i) => p.body.id === this.curationOps[i]?.body.id && p.body.memberId === this.curationOps[i]?.body.memberId)) return;
     await this.put([[this.curationKey, next]]);
@@ -1789,10 +2319,10 @@ export class BrowserPeers {
       if (!this.status?.memberId || this.stopped) throw new Error('Join the room before curating topics.');
       await this.ensureCurationLoaded();
       const m = await this.loadCurationMod();
-      const body = m.buildLocalCurationOp({
-        roomId: this.roomId, deviceId: this.deviceId, memberId: this.status.memberId,
-        heldOps: this.curationOps.map(p => p.body), room: m.curationRoomContextFrom(this.verifiedRoster, this.status), action,
-      });
+      const body = { ...m.buildLocalCurationOp({
+        roomId: this.roomId, deviceId: this.deviceId, memberId: this.selfMemberId()!,
+        heldOps: this.curationOps.map(p => p.body), room: m.curationRoomContextFrom(this.rosterAnchor, this.status), action,
+      }), ...await this.opAudience() };
       const packet: TopicCurationPacket = { body, signature: await sign(body) };
       await this.addCurationOps([packet], true);
       this.broadcastPacket(packet);
@@ -1986,7 +2516,7 @@ export class BrowserPeers {
     await this.ensureOpsLoaded(); await this.ensureDecisionOpsLoaded(); await this.ensureReactionOpsLoaded();
     await this.ensureCurationLoaded();
     const topicCuration = this.curationOps.length && this.curationMod
-      ? this.curationMod.foldTopicCuration(this.curationOps.map(op => op.body), this.curationMod.curationRoomContextFrom(this.verifiedRoster, this.status))
+      ? this.curationMod.foldTopicCuration(this.curationOps.map(op => op.body), this.curationMod.curationRoomContextFrom(this.rosterAnchor, this.status))
       : undefined;
     return { messages: this.lite ? this.bufferedMessages : this.messages, tasks: foldBoard(this.ops.map(op => op.body)), decisionOps: this.decisionOps.map(op => op.body), reactions: foldReactions(this.reactionOps.map(op => op.body)),
       ...(topicCuration ? { topicCuration } : {}),
@@ -2001,9 +2531,10 @@ export class BrowserPeers {
     const unseen = incoming.filter(op => !known.has(op.body.id) && (known.add(op.body.id), true));
     // Revisions stay within MAX_REVISION_JUMP of pre-batch held state; each member keeps their oldest
     // MAX_LIVE_TASKS_PER_MEMBER live tasks over everything held (capLiveTasks), whatever order it arrived in.
-    const fresh = withinRevisionJump(held, unseen);
+    const under = (await this.boundary()).engineBoundary(this as never);
+    const fresh = withinRevisionJump(held, unseen, under);
     if (!fresh.length) return;
-    let next = capLiveTasks([...this.ops, ...fresh]);
+    let next = capLiveTasks([...this.ops, ...fresh], under);
     if (next.length === this.ops.length && next.every((op, i) => op === this.ops[i])) return;
     // Compaction keeps the same board with fewer operations; only a large board needs it.
     if (next.length > COMPACT_AT) next = compactBoard(next);
@@ -2015,7 +2546,7 @@ export class BrowserPeers {
     return this.transaction(async () => {
       await this.ensureOpsLoaded();
       if (!this.status?.memberId || this.stopped) throw domainError('task-not-joined', 'Join the room before changing tasks.');
-      const body = taskBody({ roomId: this.roomId, deviceId: this.deviceId, memberId: this.status.memberId, current, change, removed, repositories: this.status.repositories });
+      const body: TaskBody = { ...taskBody({ roomId: this.roomId, deviceId: this.deviceId, memberId: this.selfMemberId()!, current, change, removed, repositories: this.status.repositories }), ...await this.opAudience() };
       if (!current && !removed && !mayAddTask(this.ops.map(op => op.body), body)) {
         throw domainError('task-member-limit', 'You have too many live tasks in this room. Remove some before adding more.');
       }
@@ -2086,7 +2617,7 @@ export class BrowserPeers {
     const due = this.pendingReactions.filter(op => op.body.messageId === messageId);
     if (!due.length) return;
     this.dropPendingForMessages(new Set([messageId]));
-    await this.addReactionOps(due);
+    await this.addReactionOps((await this.boundary()).engineLanding(this as never, due));
   }
   /** Toggle one of the fixed emoji on a message. Humans and agents use the same path. */
   async react(messageId: string, emoji: ReactionEmoji) {
@@ -2100,9 +2631,9 @@ export class BrowserPeers {
       const remove = memberReacted(this.chips(), messageId, emoji, this.status.memberId);
       const body = {
         kind: 'reaction' as const, roomId: this.roomId, id: crypto.randomUUID(), deviceId: this.deviceId,
-        memberId: this.status.memberId, messageId, emoji,
+        memberId: this.selfMemberId()!, messageId, emoji,
         revision: currentRevision(bodies, messageId, this.status.memberId, emoji) + 1,
-        at: Date.now(), ...(remove ? { removed: true as const } : {}),
+        at: Date.now(), ...(remove ? { removed: true as const } : {}), ...await this.opAudience(),
       };
       const packet: ReactionPacket = { body, signature: await sign(body) };
       await this.addReactionOps([packet]);
@@ -2178,9 +2709,9 @@ export class BrowserPeers {
       if (isRetracted(message)) return;
       const body: RetractBody = {
         kind: 'retract', roomId: this.roomId, id: crypto.randomUUID(), deviceId: this.deviceId,
-        memberId: this.status.memberId, at: Date.now(), target: messageId,
+        memberId: this.selfMemberId()!, at: Date.now(), target: messageId,
         targetDeviceId: message.packet.body.deviceId,
-        ...(message.packet.body.seq !== undefined ? { seq: message.packet.body.seq } : {}),
+        ...(message.packet.body.seq !== undefined ? { seq: message.packet.body.seq } : {}), ...await this.opAudience(),
       };
       const packet: RetractPacket = { body, signature: await sign(body) };
       await this.addRetractionOps([packet]);
@@ -2222,7 +2753,7 @@ export class BrowserPeers {
     catch { /* Cap full: keep the local log; peers retry after compaction elsewhere. */ }
   }
   /** Operations relayed in a board exchange are checked against each author's own device, not the sender's. */
-  private async acceptBoard(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
+  private async acceptBoard(sync: { roomId?: unknown; ops?: unknown }, fromRelay: boolean, from: string) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || sync.ops.length > 500) return;
     await this.ensureOpsLoaded();
     const accepted: TaskPacket[] = [];
@@ -2234,21 +2765,15 @@ export class BrowserPeers {
       if (!author || !validTaskBody(op.body, this.roomId) || op.body.memberId !== author.memberId || typeof op.signature !== 'string') continue;
       if (await verify(author.publicKey, op.body, op.signature)) accepted.push({ body: op.body, signature: op.signature });
     }
-    await this.addOps(accepted);
+    // Only what a correct peer serves this device (state-boundary.ts, receiveTasks).
+    await this.addOps((await this.boundary()).engineReceiveTasks(this as never, from, accepted));
   }
   /** This device's board, decisions, reactions and retractions, paced onto the peer's channel. */
-  private sendState(peer: Peer) {
+  private sendState(peerId: string, peer: Peer) {
     if (this.lite || !peer.queue) return;
-    const chunks = [
-      ...syncChunks(this.roomId, this.ops),
-      ...decisionChunks(this.roomId, this.decisionOps),
-      ...reactionSyncChunks(this.roomId, this.reactionOps),
-      ...retractionSyncChunks(this.roomId, this.retractOps),
-      ...this.curationChunks(),
-    ];
-    if (!chunks.length) return;
-    peer.resync.sent();
-    peer.queue.push(chunks.map(chunk => JSON.stringify(chunk)));
+    this.stateChunksFor(peerId, chunks => {
+      if (chunks.length && peer.queue) { peer.resync.sent(); peer.queue.push(chunks.map(chunk => JSON.stringify(chunk))); }
+    });
   }
   /** Advertises this device's held message history so the peer can serve anything missing. */
   /** nalyzeHistory(this.messages), memoised per history array: every change replaces 	his.messages (never mutated in place outside lite mode), so identity is the cache key. */
@@ -2269,7 +2794,7 @@ export class BrowserPeers {
     if (active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open') {
       return active.queue.push(packets.map(p => JSON.stringify(p)));
     }
-    if (this.relayClient?.isConnected() && this.verifiedRoster?.body.devices.some(d => d.id === peerId)) {
+    if (this.relayClient?.isConnected() && this.trust.has(peerId)) {
       for (const packet of packets) this.sendViaRelay(packet, 'primary', [peerId]);
       return true;
     }
@@ -2360,7 +2885,7 @@ export class BrowserPeers {
   private syncHistoryViaRelay() {
     if (this.lite || !this.relayClient?.isConnected() || !this.verifiedRoster) return;
     const at = this.now();
-    for (const entry of this.verifiedRoster.body.devices) {
+    for (const entry of this.trust.entries) {
       if (entry.id === this.deviceId || this.hasLiveWebRtc(entry.id)) continue;
       if (!this.status?.devices?.some(d => d.id === entry.id && d.session)) {
         this.relayHistorySynced.delete(entry.id);
@@ -2384,7 +2909,7 @@ export class BrowserPeers {
       }
       return;
     }
-    const { entries, more, nextCursor } = selectHistoryEntries(this.messages, have, peerId, this.status, this.status.memberId, undefined, this.verifiedRoster, this.historyAnalysis());
+    const { entries, more, nextCursor } = selectHistoryEntries(this.messages, have, peerId, this.status, this.status.memberId, undefined, this.verifiedRoster, this.historyAnalysis(), this.serveOptions());
     if (!entries.length) {
       if (have.cursor) this.sendHistoryPackets(peerId, [{ kind: 'history', roomId: this.roomId, entries: [], done: true }], peer);
       return;
@@ -2428,7 +2953,7 @@ export class BrowserPeers {
       if (b.replyTo !== undefined && !isId(b.replyTo)) continue;
       if (b.attachments !== undefined && !validAttachments(b.attachments)) continue;
       if (b.offers !== undefined && !validOffers(b.offers)) continue;
-      if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) continue;
+      if (!validHistoryFields(b)) continue;
       if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) continue;
       if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) continue;
       const maxHeld = baseMaxSeq.get(b.deviceId) ?? batchAnchor.get(b.deviceId) ?? 0;
@@ -2507,7 +3032,7 @@ export class BrowserPeers {
       // R2-M4: Least privilege — missing/unknown roles default to `'agent'`, NEVER `'human'`.
       return 'agent';
     };
-    const verifiedFormer = async (former: FormerDevice | undefined): Promise<FormerDevice | undefined> => {
+    const verifiedFormer = async <T extends Pick<FormerDevice, 'id' | 'publicKey'>>(former: T | undefined): Promise<T | undefined> => {
       if (!former || typeof former.publicKey !== 'string' || former.publicKey.length !== 88) return undefined;
       try {
         const derived = await deriveDeviceId(former.publicKey);
@@ -2518,7 +3043,7 @@ export class BrowserPeers {
     };
     return async (deviceId: string): Promise<VfsSignerInfo | undefined> => {
       if (this.verifiedRoster) {
-        const active = this.verifiedRoster.body.devices.find(d => d.id === deviceId);
+        const active = this.trust.get(deviceId);
         if (active) {
           return {
             deviceId: active.id,
@@ -2526,36 +3051,41 @@ export class BrowserPeers {
             signPublicKey: active.sign,
             role: active.role,
             revoked: false,
+            listed: true,
           };
         }
+        // Only a device the verified roster records as removed is a former signer, revoked or not; its key and member
+        // come from the kept rosters, or a service record whose id is its key's hash (roster-signer.ts, formerSigner).
         const removed = this.verifiedRoster.body.removed.find(r => r.id === deviceId);
-        if (removed?.revoked) {
-          // H1 + R2-M4: Retain the revoked device's verified historical signing key & memberId ONLY
-          // when `former.id === SHA-256(former.publicKey)`, defaulting unknown roles to `'agent'`.
-          const former = await verifiedFormer(this.status?.formerDevices?.find(d => d.id === deviceId));
-          const formerRole = former ? roleOf(former.memberId, former) : 'agent';
+        // The roster was adopted through roster-check.ts, so its module is loaded (signerFor).
+        const former = await verifiedFormer(this.rosterCheckMod?.formerSigner({ roster: this.verifiedRoster, history: this.rosterHistoryCache, formerDevices: this.status?.formerDevices, deviceId }));
+        if (!removed) return undefined;
+        const cut = removed.cut === true;
+        if (removed.revoked) {
+          // H1 + R2-M4: a revoked device keeps its verified historical key, member and role (the roster's, never the
+          // service's), unknown roles defaulting to 'agent'.
           return {
             deviceId: removed.id,
             memberId: former?.memberId ?? '',
             signPublicKey: former?.publicKey ?? '',
-            role: formerRole,
-            revoked: true,
+            role: former?.role ?? 'agent',
+            revoked: true, listed: false, cut,
           };
         }
-        const former = await verifiedFormer(this.status?.formerDevices?.find(d => d.id === deviceId));
         if (former) {
-          const formerRole = roleOf(former.memberId, former);
           return {
             deviceId: former.id,
             memberId: former.memberId,
             signPublicKey: former.publicKey,
-            role: formerRole,
-            revoked: !!former.revoked,
+            role: former.role ?? 'agent',
+            revoked: former.revoked, listed: false, cut,
           };
         }
-        if (fromRelay) return undefined;
+        // A device the service lists, lists as former, or the roster keeps waiting, but this device does not trust,
+        // signs nothing here.
+        return undefined;
       }
-      if (fromRelay) return undefined;
+      if (fromRelay || this.trust.anchored) return undefined;
       const dev = this.status?.devices?.find(d => d.id === deviceId);
       if (dev) {
         return {
@@ -2599,7 +3129,7 @@ export class BrowserPeers {
     if (!force && cursor === undefined && !this.vfsSyncTracker.shouldSendHave(peerId, frontierHash, this.now())) {
       return false;
     }
-    const have = await engine.buildHave(cursor !== undefined ? { cursor } : undefined);
+    const have = await engine.buildHave({ peerId, cursor });
     if (this.stopped || this.vfsEngine !== engine) return false;
     const active = peer ?? this.peers.get(peerId);
     const isWebRtc = !!(active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
@@ -2616,7 +3146,7 @@ export class BrowserPeers {
   private syncVfsViaRelay() {
     if (this.stopped || !this.vfsEngine || !this.relayClient?.isConnected() || !this.verifiedRoster) return;
     const at = this.now();
-    for (const entry of this.verifiedRoster.body.devices) {
+    for (const entry of this.trust.entries) {
       if (entry.id === this.deviceId || this.hasLiveWebRtc(entry.id)) continue;
       if (!this.status?.devices?.some(d => d.id === entry.id && d.session)) {
         this.relayVfsSynced.delete(entry.id);
@@ -2645,7 +3175,7 @@ export class BrowserPeers {
       if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') targets.add(id);
     }
     if (this.relayClient?.isConnected() && this.verifiedRoster) {
-      for (const entry of this.verifiedRoster.body.devices) {
+      for (const entry of this.trust.entries) {
         if (entry.id !== this.deviceId) targets.add(entry.id);
       }
     }
@@ -2668,7 +3198,7 @@ export class BrowserPeers {
   private async sendVfsKeyProbe(peerId: string): Promise<boolean> {
     const engine = this.vfsEngine;
     if (this.stopped || !engine) return false;
-    const have = await engine.buildHave();
+    const have = await engine.buildHave({ peerId });
     if (this.stopped || this.vfsEngine !== engine) return false;
     const active = this.peers.get(peerId);
     const isWebRtc = !!(active?.queue && this.hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
@@ -2725,7 +3255,7 @@ export class BrowserPeers {
       if (this.hasLiveWebRtc(id) && peer.channel?.readyState === 'open') reachable.add(id);
     }
     if (this.relayClient?.isConnected() && this.verifiedRoster) {
-      for (const entry of this.verifiedRoster.body.devices) {
+      for (const entry of this.trust.entries) {
         if (entry.id !== this.deviceId) reachable.add(entry.id);
       }
     }
@@ -2778,9 +3308,10 @@ export class BrowserPeers {
   private isVfsPeerAuthorized(peerId: string, fromRelay = false): boolean {
     if (this.verifiedRoster) {
       if (this.verifiedRoster.body.removed.some(r => r.id === peerId && r.revoked)) return false;
-      return this.verifiedRoster.body.devices.some(d => d.id === peerId);
+      // The roster's devices, and devices certified against it (roster-trust.ts).
+      return this.trust.has(peerId);
     }
-    if (fromRelay) return false;
+    if (fromRelay || this.trust.anchored) return false;
     return !!this.status?.devices?.some(d => d.id === peerId);
   }
   /** Answers an inbound `vfs-have` probe outside `this.transaction` with cost-based rate limiting (B1). */
@@ -2841,10 +3372,11 @@ export class BrowserPeers {
     // Any admitted human holding newer epochs mints (or reuses cached) on-demand `vfs-key-grant` packets when `keyPackets`
     // lacks direct broadcast wraps for `peerId` (newcomers, encVersion upgrades, or humans who received keys via grant).
     const roster = this.verifiedRoster;
-    if (engine.keyring && engine.selfRole === 'human' && roster && have.latestEpoch < engine.keyring.activeEpoch) {
+    if (engine.keyring && engine.selfRole === 'human' && roster && !this.rosterHeld() && have.latestEpoch < engine.keyring.activeEpoch) {
       const activeEpoch = engine.keyring.activeEpoch;
       const missingEpochs = engine.keyring.listEpochs().filter(e => e > have.latestEpoch);
-      const target = roster.body.devices.find(d => d.id === peerId);
+      // A certified device carries its certificate, which the keyring checks against the roster again.
+      const target = this.trust.get(peerId);
       const targetEncVersion = target?.encVersion ?? 1;
       const coversAllWithBroadcastWrap = targetEncVersion === 1 && missingEpochs.every(ep =>
         keyPackets.some(
@@ -3226,7 +3758,7 @@ export class BrowserPeers {
     const request: SyncRequest = { kind: SYNC_REQUEST, roomId: this.roomId };
     if (channel?.readyState === 'open') {
       try { channel.send(JSON.stringify(request)); } catch { /* Asked again after the next drop, or the state is exchanged on reconnect. */ }
-    } else if (this.relayClient?.isConnected() && this.verifiedRoster?.body.devices.some(d => d.id === id)) {
+    } else if (this.relayClient?.isConnected() && this.trust.has(id)) {
       this.sendViaRelay(request, 'primary', [id]);
     }
     if (this.vfsEngine) {
@@ -3242,8 +3774,8 @@ export class BrowserPeers {
   /** Keeps decision operations we have not seen; a full log refuses new ones rather than dropping live state. */
   private async addDecisionOps(incoming: DecisionPacket[]) {
     await this.ensureDecisionOpsLoaded();
-    const known = new Set(this.decisionOps.map(op => op.body.id));
-    const fresh = incoming.filter(op => !known.has(op.body.id) && (known.add(op.body.id), true));
+    const known = new Set(this.decisionOps.map(op => decisionOpKey(op.body)));
+    const fresh = incoming.filter(op => !known.has(decisionOpKey(op.body)) && (known.add(decisionOpKey(op.body)), true));
     if (!fresh.length) return;
     let next = [...this.decisionOps, ...fresh];
     // Compaction keeps the same decisions with fewer votes; only a busy log needs it.
@@ -3251,8 +3783,9 @@ export class BrowserPeers {
     if (next.length > MAX_DECISION_OPS) throw domainError('decisions-full', 'This room’s decisions log is full in this preview.');
     await this.put([[this.decisionKey, next]]); this.decisionOps = next; this.notifyDecisions();
   }
-  private async publishDecision(body: DecisionBody | VoteBody) {
+  private async publishDecision(unstamped: DecisionBody | VoteBody) {
     await this.ensureDecisionOpsLoaded();
+    const body = { ...unstamped, ...await this.opAudience() };
     // The same per-member limit applies to this device's own operations as to those it receives.
     if (!admissible(this.decisionOps.map(op => op.body), [body]).length) throw domainError('decisions-member-limit', 'You have reached this room’s limit for decision changes.');
     const packet: DecisionPacket = { body, signature: await sign(body) };
@@ -3261,7 +3794,7 @@ export class BrowserPeers {
   }
   private author() {
     if (!this.status?.memberId || this.stopped) throw domainError('decision-not-joined', 'Join the room before taking part in decisions.');
-    return { roomId: this.roomId, deviceId: this.deviceId, memberId: this.status.memberId };
+    return { roomId: this.roomId, deviceId: this.deviceId, memberId: this.selfMemberId()! };
   }
   /** Open a decision for the room: a question with options, or a plan review. Signed here and sent to every device. */
   openDecision(input: Omit<Parameters<typeof openDecision>[0], 'roomId' | 'deviceId' | 'memberId'>) {
@@ -3280,12 +3813,13 @@ export class BrowserPeers {
     });
   }
   /** Decision operations relayed in an exchange are checked against each author's own device, not the sender's. */
-  private async acceptDecisions(sync: { roomId?: unknown; ops?: unknown }, fromRelay = false) {
+  private async acceptDecisions(sync: { roomId?: unknown; ops?: unknown }, fromRelay: boolean, from: string) {
     if (sync.roomId !== this.roomId || !Array.isArray(sync.ops) || sync.ops.length > 500) return;
     await this.ensureDecisionOpsLoaded();
-    const held = new Set(this.decisionOps.map(op => op.body.id));
+    const mod = await this.boundary(), back = mod.engineHeldBack(this as never);
+    const held = new Set([...this.decisionOps, ...back].map(op => decisionOpKey(op.body)));
     const candidates = (sync.ops as DecisionPacket[]).filter(op => (validDecisionBody(op?.body, this.roomId) || validVoteBody(op?.body, this.roomId))
-      && typeof op.signature === 'string' && !held.has(op.body.id));
+      && typeof op.signature === 'string' && !held.has(decisionOpKey(op.body)));
     const authentic = async ({ body: b, signature }: DecisionPacket) => {
       const author = this.signerFor(b.deviceId, b.at, fromRelay);
       return !!author && b.memberId === author.memberId && await verify(author.publicKey, b, signature);
@@ -3295,10 +3829,11 @@ export class BrowserPeers {
     const decisions: DecisionPacket[] = [];
     for (const op of candidates) if (op.body.kind === 'decision' && await authentic(op)) decisions.push(op);
     const votes = candidates.filter(op => op.body.kind === 'vote');
-    const admitted = new Set(admissible(this.decisionOps.map(op => op.body), [...decisions, ...votes].map(op => op.body)));
+    // Decisions held back (state-boundary.ts, receiveDecisions) count as known, so their votes in a later chunk are admitted.
+    const admitted = new Set(admissible([...this.decisionOps, ...back].map(op => op.body), [...decisions, ...votes].map(op => op.body)));
     const accepted = decisions.filter(op => admitted.has(op.body));
     for (const op of votes) if (admitted.has(op.body) && await authentic(op)) accepted.push(op);
-    await this.addDecisionOps(accepted.map(({ body, signature }) => ({ body, signature })));
+    await this.addDecisionOps(mod.engineReceiveDecisions(this as never, from, accepted.map(({ body, signature }) => ({ body, signature }))));
   }
 
   // ---------------------------------------------------------------------------
@@ -3391,6 +3926,7 @@ export class BrowserPeers {
       now: () => this.now(),
       status: () => this.status,
       verifiedRoster: () => this.verifiedRoster,
+      trust: () => this.trust,
       signFn: this.signFn,
       resolvePublicKey: async () => {
         if (this.selfPublicKey) return this.selfPublicKey;
@@ -3435,7 +3971,7 @@ export class BrowserPeers {
         const wake = options?.wake?.filter(id => recipients.some(r => r.id === id && r.wakeable === true));
         try {
           const id = this.relayClient.enqueuePacket(packet, {
-            rosterVersion: this.verifiedRoster.body.version,
+            ...this.rosterStamp(this.verifiedRoster),
             lane: 'primary',
             recipients,
             ...(hold ? { hold } : {}),
@@ -3513,8 +4049,9 @@ export class BrowserPeers {
   }
   /** Only an agent's own device speaks for it, on its own channel. */
   private acceptActivity(id: string, packet: unknown) {
-    const device = this.status?.devices?.find(d => d.id === id);
-    if (!device || this.status?.members?.find(m => m.id === device.memberId)?.role !== 'agent' || !validActivityPacket(packet, this.roomId)) return;
+    const device = packetSender(this.trust, this.status?.devices, id);
+    const role = this.trust.anchored ? device?.role : this.status?.members?.find(m => m.id === device?.memberId)?.role;
+    if (!device || role !== 'agent' || !validActivityPacket(packet, this.roomId)) return;
     this.activity.set(id, receiveActivity(packet)); this.notifyActivity();
   }
   /**
@@ -3673,6 +4210,7 @@ export class BrowserPeers {
   ) {
     return this.transaction(async () => {
       if (!this.status?.memberId || this.stopped) throw domainError('send-not-joined', 'Join the room before sending.');
+      this.refuseHeld();
       if ((!text.trim() && !files.length && !direct.length) || text.length > 4000) throw domainError('message-text-invalid', 'Write a message of up to 4,000 characters.');
       const offers = direct.map(d => d.offer);
       if (direct.length && !validOffers(offers)) throw domainError('direct-offer-invalid', 'These files can’t be offered. Remove them and add them again.');
@@ -3685,13 +4223,19 @@ export class BrowserPeers {
       if (!validateThreadFields({ id, threadId: thread?.threadId, surface: thread?.surface })) throw new Error('Invalid work thread or surface.');
       if (thread?.topicTag !== undefined && !isValidTopicTag(thread.topicTag)) throw new Error('Invalid topic tag.');
       for (const { ref, bytes } of files) if (!this.index[ref.sha256]) await this.storeFile(ref.sha256, bytes, ref.type);
-      const visibility: MessageVisibility = this.status.settings?.historyForNewcomers ? 'room' : 'members';
-      const audienceUntil = visibility === 'members' ? currentAudienceUntil(this.status) : undefined;
+      // The verified roster's setting, never the room service's copy (state-boundary.ts, historyForNewcomers).
+      const visibility: MessageVisibility = this.verifiedRoster?.body.historyForNewcomers ? 'room' : 'members';
+      const at = Date.now();
+      // From the verified roster's admission times when it carries them (history-roster.ts, messageAudience); without a
+      // roster, the newest join time the room service reports.
+      const roster = this.verifiedRoster, serviceAudience = currentAudienceUntil(this.status);
+      const audience = visibility !== 'members' ? {} : roster ? (await this.rosterCheck()).messageAudience(this.status, roster)
+        : serviceAudience !== undefined ? { audienceUntil: serviceAudience } : {};
       const seq = nextAuthorSeq(this.messages, this.deviceId, this.lastAuthorSeq);
       const body: MessageBody = {
-        kind: 'message', roomId: this.roomId, id, deviceId: this.deviceId, memberId: this.status.memberId,
-        text: text.trim() || (files.length ? attachmentText(attachments) : offerText(offers)), at: Date.now(), visibility, seq,
-        ...(audienceUntil !== undefined ? { audienceUntil } : {}),
+        kind: 'message', roomId: this.roomId, id, deviceId: this.deviceId, memberId: this.selfMemberId()!,
+        text: text.trim() || (files.length ? attachmentText(attachments) : offerText(offers)), at, visibility, seq,
+        ...audience,
         ...(replyTo ? { replyTo } : {}),
         ...(thread?.threadId ? { threadId: thread.threadId } : {}),
         ...(thread?.surface ? { surface: thread.surface } : {}),
@@ -3716,6 +4260,7 @@ export class BrowserPeers {
   }
   /** Send each connected peer up to 16 of its unconfirmed messages, oldest first; WebRTC first, else encrypted relay with per-target backoff (C17). */
   private flush() {
+    if (this.rosterHeld()) return;
     const now = this.now();
     const outbox = this.lite ? this.outbox : this.messages;
     for (const [id, peer] of this.peers) {
@@ -3789,7 +4334,7 @@ export class BrowserPeers {
     // File transfers bypass the message queue: chunks arrive by the hundred and are cheap to check.
     if (isFilePacket(packet)) {
       const authorized = fromRelay
-        ? !!this.verifiedRoster?.body.devices.some(d => d.id === id)
+        ? this.trust.has(id)
         : this.peers.get(id) === peer && !!this.status?.devices?.some(d => d.id === id);
       if (!this.stopped && authorized) {
         if (this.lite && packet.kind === 'file-want' && isSha256(packet.sha256) && packet.sha256 in this.index) {
@@ -3804,7 +4349,7 @@ export class BrowserPeers {
       return;
     }
     if (isActivityPacket(packet)) {
-      if (!this.stopped && (fromRelay ? !!this.verifiedRoster?.body.devices.some(d => d.id === id) : this.peers.get(id) === peer)) {
+      if (!this.stopped && (fromRelay ? this.trust.has(id) : this.peers.get(id) === peer)) {
         this.acceptActivity(id, packet);
         if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       }
@@ -3814,20 +4359,14 @@ export class BrowserPeers {
     if (isSyncRequest(packet, this.roomId)) {
       if (this.stopped) return;
       if (!fromRelay && peer && this.peers.get(id) === peer && this.status?.devices?.some(d => d.id === id)) {
-        peer.resync.request(); this.resyncDue(peer);
-      } else if (fromRelay && this.verifiedRoster?.body.devices.some(d => d.id === id)) {
+        peer.resync.request(); this.resyncDue(id, peer);
+      } else if (fromRelay && this.trust.has(id)) {
         let limiter = this.relayResync.get(id);
         if (!limiter) { limiter = new Resync(); this.relayResync.set(id, limiter); if (this.relayResync.size > 512) this.relayResync.delete(this.relayResync.keys().next().value!); }
         limiter.request();
         if (limiter.due({ pending: 0 } as SendQueue)) {
           limiter.sent();
-          for (const chunk of [
-            ...syncChunks(this.roomId, this.ops),
-            ...decisionChunks(this.roomId, this.decisionOps),
-            ...reactionSyncChunks(this.roomId, this.reactionOps),
-            ...retractionSyncChunks(this.roomId, this.retractOps),
-            ...this.curationChunks(),
-          ]) this.sendViaRelay(chunk, 'primary', [id]);
+          this.stateChunksFor(id, chunks => { for (const chunk of chunks) this.sendViaRelay(chunk, 'primary', [id]); });
         }
         if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       }
@@ -3839,15 +4378,25 @@ export class BrowserPeers {
       if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
       return;
     }
+    // The workspace (documents, files, folder tree, canvas) only between devices that both have it by the verified roster
+    // (roster-workspace.ts): while the roster it holds is not verified yet, or is held, a frame waits (unacknowledged); a
+    // device without it, this one or the sender, takes nothing of it and serves nothing.
+    if (isCanvasPacketKind(packetKind) || isVfsPacketKind(packetKind)) {
+      if (this.workspaceFramesWait()) return;
+      if (!this.hasWorkspace() || !this.workspacePeer(id)) {
+        if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
+        return;
+      }
+    }
     // Canvas packets bypass the serialized chat IncomingGate so canvas traffic never stalls chat (`01` §6.2).
     if (isCanvasPacketKind(packetKind)) {
       if (this.stopped || !this.status?.memberId) return;
       const devEntry = fromRelay
         ? (() => {
-            const entry = this.verifiedRoster?.body.devices.find(d => d.id === id);
+            const entry = this.trust.get(id);
             return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId } : undefined;
           })()
-        : (peer && this.peers.get(id) === peer ? this.status.devices?.find(d => d.id === id) : undefined);
+        : (peer && this.peers.get(id) === peer ? packetSender(this.trust, this.status.devices, id) : undefined);
       if (!devEntry) {
         if (relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
         return;
@@ -3878,7 +4427,7 @@ export class BrowserPeers {
               if (recipients.length > 0) {
                 try {
                   this.relayClient.enqueuePacket(ack, {
-                    rosterVersion: this.verifiedRoster.body.version,
+                    ...this.rosterStamp(this.verifiedRoster),
                     lane: 'primary',
                     recipients,
                   });
@@ -3910,8 +4459,8 @@ export class BrowserPeers {
       if (!this.onVfsFrameHint || this.stopped || !this.status?.memberId) return;
       if (packetKind === 'vfs-have' && (!isVfsHavePacket(packet, this.roomId) || packet.deviceId !== id)) return;
       const devEntry = fromRelay
-        ? this.verifiedRoster?.body.devices.find(d => d.id === id)
-        : (peer && this.peers.get(id) === peer ? this.status.devices?.find(d => d.id === id) : undefined);
+        ? this.trust.get(id)
+        : (peer && this.peers.get(id) === peer ? packetSender(this.trust, this.status.devices, id) : undefined);
       if (!devEntry) {
         if (fromRelay && packetKind === 'vfs-have' && relayMeta?.cursor !== undefined) {
           this.relayClient?.ackCursor(relayMeta.cursor);
@@ -3936,8 +4485,8 @@ export class BrowserPeers {
     if (isVfsHavePacket(packet, this.roomId)) {
       if (this.stopped || !this.status?.memberId || packet.deviceId !== id) return;
       const devEntry = fromRelay
-        ? this.verifiedRoster?.body.devices.find(d => d.id === id)
-        : (peer && this.peers.get(id) === peer ? this.status.devices?.find(d => d.id === id) : undefined);
+        ? this.trust.get(id)
+        : (peer && this.peers.get(id) === peer ? packetSender(this.trust, this.status.devices, id) : undefined);
       if (!devEntry) {
         if (fromRelay && relayMeta?.cursor !== undefined) this.relayClient?.ackCursor(relayMeta.cursor);
         return;
@@ -3963,17 +4512,17 @@ export class BrowserPeers {
       if (!fromRelay && peer && this.peers.get(id) !== peer) return false;
       const device = fromRelay
         ? (() => {
-            const entry = this.verifiedRoster?.body.devices.find(d => d.id === id);
+            const entry = this.trust.get(id);
             return entry ? { id: entry.id, publicKey: entry.sign, memberId: entry.memberId } : undefined;
           })()
-        : this.status.devices?.find(d => d.id === id);
+        : packetSender(this.trust, this.status.devices, id);
       if (!device) return false;
       if (isVfsPacketKind(packetKind)) return this.acceptVfsPacket(id, device.memberId, packet, fromRelay, peer);
-      if ((packet as unknown as { kind?: unknown })?.kind === 'board') { await this.acceptBoard(packet as never, fromRelay); return true; }
-      if ((packet as unknown as { kind?: unknown })?.kind === 'decisions') { await this.acceptDecisions(packet as never, fromRelay); return true; }
+      if ((packet as unknown as { kind?: unknown })?.kind === 'board') { await this.acceptBoard(packet as never, fromRelay, id); return true; }
+      if ((packet as unknown as { kind?: unknown })?.kind === 'decisions') { await this.acceptDecisions(packet as never, fromRelay, id); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'reactions') { await this.acceptReactions(packet as never, fromRelay); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'retractions') { await this.acceptRetractions(packet as never, fromRelay); return true; }
-      if ((packet as unknown as { kind?: unknown })?.kind === 'topic-curation') { await this.acceptCuration(packet as never, fromRelay); return true; }
+      if ((packet as unknown as { kind?: unknown })?.kind === 'topic-curation') { await this.acceptCuration(packet as never, fromRelay, id); return true; }
       if (isOperatorRequestOuterKind(packetKind)) return this.acceptOperatorPacket(id, packet, fromRelay);
       if (isHistoryHavePacket(packet, this.roomId)) { this.serveHistory(id, packet, fromRelay, peer); return true; }
       if (isHistoryPacket(packet, this.roomId)) { await this.acceptHistory(id, packet, fromRelay, peer); return true; }
@@ -3985,7 +4534,7 @@ export class BrowserPeers {
         if (b.replyTo !== undefined && !isId(b.replyTo)) return false;
         if (b.attachments !== undefined && !validAttachments(b.attachments)) return false;
         if (b.offers !== undefined && !validOffers(b.offers)) return false;
-        if (!validMessageVisibility(b.visibility) || !validMessageSeq(b.seq) || !validAudienceUntil(b.audienceUntil)) return false;
+        if (!validHistoryFields(b)) return false;
         if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
         if (b.topicTag !== undefined && !isValidTopicTag(b.topicTag)) return false;
         if (this.lite) {
@@ -4074,12 +4623,20 @@ export class BrowserPeers {
       } else if (b.kind === 'task') {
         await this.ensureOpsLoaded();
         if (validTaskBody(b, this.roomId) && b.memberId === device.memberId && !this.ops.some(op => op.body.id === b.id)
-          && this.allowed(device.memberId, 'task', id)) await this.addOps([{ body: b, signature: packet.signature }]);
+          && this.allowed(device.memberId, 'task', id)) await this.addOps((await this.boundary()).engineReceiveTasks(this as never, id, [{ body: b, signature: packet.signature }]));
         return true;
       } else if (b.kind === 'decision' || b.kind === 'vote') {
         await this.ensureDecisionOpsLoaded();
-        if ((validDecisionBody(b, this.roomId) || validVoteBody(b, this.roomId)) && b.memberId === device.memberId && !this.decisionOps.some(op => op.body.id === b.id)
-          && admissible(this.decisionOps.map(op => op.body), [b]).length && this.allowed(device.memberId, 'decision', id)) await this.addDecisionOps([{ body: b, signature: packet.signature }]);
+        const mod = await this.boundary(), back = mod.engineHeldBack(this as never);
+        if ((validDecisionBody(b, this.roomId) || validVoteBody(b, this.roomId)) && b.memberId === device.memberId
+          && ![...this.decisionOps, ...back].some(op => decisionOpKey(op.body) === decisionOpKey(b)) && this.allowed(device.memberId, 'decision', id)) {
+          if (admissible([...this.decisionOps, ...back].map(op => op.body), [b]).length)
+            await this.addDecisionOps(mod.engineReceiveDecisions(this as never, id, [{ body: b, signature: packet.signature }]));
+          // A change to a decision this device was not handed yet (one from before it joined, touched now; a vote on it is
+          // refused above): its author holds the whole decision, and serves it now that it is visible here
+          // (state-boundary.ts). Asked for as state dropped over quota is, once the peer's changes go quiet (QuotaDrops).
+          if (mod.lacksStart(this.decisionOps, b)) this.quotaDrops.drop(id);
+        }
         return true;
       } else if (b.kind === 'reaction') {
         await this.ensureReactionOpsLoaded();
@@ -4095,7 +4652,7 @@ export class BrowserPeers {
         const m = await this.loadCurationMod();
         if (m.validTopicCurationOpBody(b, this.roomId) && b.memberId === device.memberId
           && !this.curationOps.some(op => op.body.memberId === b.memberId && op.body.id === b.id)
-          && this.allowed(device.memberId, 'curation', id)) await this.addCurationOps([{ body: b, signature: packet.signature }]);
+          && this.allowed(device.memberId, 'curation', id)) await this.addCurationOps((await this.boundary()).engineReceiveCuration(this as never, id, [{ body: b, signature: packet.signature }]));
         return true;
       }
       return false;
@@ -4112,7 +4669,7 @@ export class BrowserPeers {
     return this.transaction(() => this.put([[this.relaySeenKey, this.relaySeen.export()]]));
   }
   private handleDataMessage(peer: Peer, id: string, channel: RTCDataChannel, raw: unknown) {
-    if (typeof raw !== 'string' || raw.length > 20_000) return;
+    if (typeof raw !== 'string' || raw.length > MAX_DATA_PACKET_CHARS || this.rosterHeld()) return;
     let packet: Packet;
     try { packet = JSON.parse(raw); } catch { return; }
     this.handleIncomingPacket(id, packet, false, peer, channel);
@@ -4124,7 +4681,7 @@ export class BrowserPeers {
   async handleRelayEnvelope(envelope: RelayEnvelope, cursor?: number) {
     if (this.stopped || !this.verifiedRoster) return;
     if (envelope.from === this.deviceId) return;
-    const sender = this.verifiedRoster.body.devices.find(d => d.id === envelope.from);
+    const sender = this.trust.get(envelope.from);
     if (!sender) return;
     const key = `${envelope.from}:${envelope.id}`;
     // A repeat of something already processed and persisted: nothing more to do, and the inbox copy can be acknowledged.
@@ -4145,6 +4702,10 @@ export class BrowserPeers {
     } catch {
       return;
     }
+    // The roster the sender holds, under its signature (roster gossip): checked once the envelope verified.
+    if (typeof envelope.rh === 'string') await this.noteClaim(envelope.from, { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '' });
+    // Held: nothing new is taken, and the envelope stays in the relay inbox (not acknowledged) for after the hold.
+    if (this.rosterHeld()) return;
     if (!decrypted.packet || typeof decrypted.packet !== 'object') return;
     const packet = decrypted.packet as Packet;
     const packetKind = isPlainObject(packet) ? (packet as Record<string, unknown>).kind : undefined;
@@ -4177,8 +4738,21 @@ export class BrowserPeers {
     const done = this.handleIncomingPacket(envelope.from, packet, true, undefined, undefined, { cursor, replay: { from: envelope.from, id: envelope.id } });
     void Promise.resolve(done).finally(() => this.relayInflight.delete(key));
   }
+  /** The primary channel carries the connection's hello first; it becomes `peer.channel` only once that binds. */
   private connectChannel(peer: Peer, id: string, channel: RTCDataChannel) {
-    peer.channel = channel;
+    const hello = peer.hello;
+    if (!hello || peer.bindPrimary) { try { channel.close(); } catch { /* Already closed. */ } return; }
+    peer.bindPrimary = () => this.channelVerified(peer, id, channel);
+    peer.helloChannel = channel;
+    const start = () => { if (!this.stopped && this.peers.get(id) === peer) hello.start(text => channel.send(text)); };
+    channel.onopen = start;
+    channel.onclose = () => hello.close();
+    channel.onmessage = event => { if (!peer.bound) hello.receive(event.data); };
+    if (channel.readyState === 'open') start();
+  }
+  /** The primary channel once both devices' hellos checked out: from here on it carries everything. */
+  private channelVerified(peer: Peer, id: string, channel: RTCDataChannel) {
+    peer.channel = this.gated(channel);
     const queue = peer.queue = new SendQueue(channel);
     channel.bufferedAmountLowThreshold = PACE_LOW_WATER;
     channel.addEventListener('bufferedamountlow', () => queue.pump());
@@ -4193,7 +4767,7 @@ export class BrowserPeers {
       this.healthOf(peer);
       this.flush();
       if (!this.lite) {
-        this.sendState(peer); this.sendHistoryHave(id, peer);
+        this.sendState(id, peer); this.sendHistoryHave(id, peer);
         if (this.vfsEngine) {
           this.vfsSyncTracker.resetPeer(id);
           void this.sendVfsHave(id, peer).catch(() => {});
@@ -4221,16 +4795,22 @@ export class BrowserPeers {
     channel.onmessage = event => this.handleDataMessage(peer, id, channel, event.data);
     if (channel.readyState === 'open') opened();
   }
-  /** Dedicated `'files'` channel isolating bulk chunks from chat/sync; also accepts non-file traffic from older answerers. */
+  /**
+   * Dedicated `'files'` channel isolating bulk chunks from chat/sync; also accepts non-file traffic from older answerers.
+   * It shares the primary channel's DTLS association, so the primary's hello covers it: it becomes `peer.fileChannel`
+   * once that binds, and what arrives on it before then waits for the hello.
+   */
   private connectFileChannel(peer: Peer, id: string, channel: RTCDataChannel) {
-    peer.fileChannel = channel;
+    if (peer.bindFiles) { try { channel.close(); } catch { /* Already closed. */ } return; }
     try { channel.bufferedAmountLowThreshold = LOW_WATER; } catch { /* Read-only in some mocks. */ }
     let didOpen = false;
     const opened = () => {
-      if (didOpen || this.stopped || this.peers.get(id) !== peer || peer.fileChannel !== channel) return;
+      if (didOpen || this.stopped || this.peers.get(id) !== peer || !peer.bound || channel.readyState !== 'open') return;
       didOpen = true;
+      peer.fileChannel = this.gated(channel);
       this.files.opened(id);
     };
+    peer.bindFiles = opened;
     channel.onopen = opened;
     channel.onclose = () => {
       if (this.peers.get(id) === peer && peer.fileChannel === channel) {
@@ -4239,17 +4819,22 @@ export class BrowserPeers {
         if (peer.channel?.readyState === 'open') this.files.opened(id);
       }
     };
-    channel.onmessage = event => this.handleDataMessage(peer, id, channel, event.data);
+    channel.onmessage = event => {
+      const data = event.data;
+      if (typeof data !== 'string' || data.length > MAX_DATA_PACKET_CHARS) return;
+      const deliver = () => { if (this.peers.get(id) === peer) this.handleDataMessage(peer, id, channel, data); };
+      if (peer.bound) deliver(); else peer.hello?.hold(deliver);
+    };
     if (channel.readyState === 'open') opened();
   }
-  private resyncDue(peer: Peer) { if (peer.queue && peer.resync.due(peer.queue)) this.sendState(peer); }
+  private resyncDue(peerId: string, peer: Peer) { if (peer.queue && peer.resync.due(peer.queue)) this.sendState(peerId, peer); }
   /** Each status poll: pump paced sends, answer due resync requests, and ask peers for state dropped over quota. */
   private tick() {
     this.prunePendingReactions();
     const at = this.now();
     for (const [id, peer] of [...this.peers]) {
       peer.queue?.pump();
-      this.resyncDue(peer);
+      this.resyncDue(id, peer);
     }
     for (const id of this.quotaDrops.due()) this.requestSync(id);
     this.flushHistoryRetries();
@@ -4280,6 +4865,7 @@ export class BrowserPeers {
     for (const key of this.offerBackoff.keys()) if (key.startsWith(prefix)) this.offerBackoff.delete(key);
   }
   private dropPeer(id: string, peer: Peer) {
+    peer.hello?.close();
     this.retireUfrag(id, peer.session, peer.remoteUfrag);
     peer.canvasCapable = false;
     peer.canvasLiveCapable = false;
@@ -4300,7 +4886,7 @@ export class BrowserPeers {
     const state: PeerHealthState = {
       connectionState: peer.pc.connectionState,
       iceConnectionState: peer.pc.iceConnectionState,
-      channelState: peer.channel?.readyState,
+      channelState: (peer.channel ?? peer.helloChannel)?.readyState,
       started: peer.started,
       openedOnce: peer.openedOnce,
       unhealthySince: peer.unhealthySince,
@@ -4313,6 +4899,7 @@ export class BrowserPeers {
   private peer(device: BrowserDevice & { session?: string }) {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const peer: Peer = { pc, session: device.session!, started: this.now(), iceKey: this.iceKey, sent: new Map(), resync: new Resync() };
+    peer.hello = this.peerHello(peer, device.id);
     const tried = `${device.id}:${device.session}`;
     if (!this.firstOffer.has(tried)) { if (this.firstOffer.size >= 256) this.firstOffer.clear(); this.firstOffer.set(tried, peer.started); }
     this.peers.set(device.id, peer);
@@ -4321,13 +4908,13 @@ export class BrowserPeers {
       const direct = pc.createDataChannel(DIRECT_CHANNEL_LABEL, { negotiated: true, id: DIRECT_CHANNEL_ID, ordered: true });
       direct.binaryType = 'arraybuffer';
       try { direct.bufferedAmountLowThreshold = DIRECT_LOW_WATER; } catch { /* Read-only in some stacks. */ }
-      peer.directChannel = direct;
+      peer.directChannel = this.gated(direct);
       direct.onmessage = event => {
-        if (this.stopped || this.peers.get(device.id) !== peer || !peer.direct || !(event.data instanceof ArrayBuffer)) return;
+        if (this.stopped || this.peers.get(device.id) !== peer || !peer.bound || !peer.direct || !(event.data instanceof ArrayBuffer)) return;
         if (!this.status?.devices?.some(d => d.id === device.id)) return;
         this.direct.frame(device.id, event.data);
       };
-      direct.onopen = () => { if (peer.direct && this.peers.get(device.id) === peer) this.direct.opened(device.id); };
+      direct.onopen = () => { if (peer.bound && peer.direct && this.peers.get(device.id) === peer) this.direct.opened(device.id); };
     } catch { /* A WebRTC stack without negotiated channels takes no direct files. */ }
     pc.ondatachannel = event => {
       const ch = event.channel;
@@ -4339,6 +4926,33 @@ export class BrowserPeers {
     pc.onconnectionstatechange = onState;
     pc.oniceconnectionstatechange = onState;
     return peer;
+  }
+  /** How long a new connection's hellos have to check out (tests shorten it). */
+  private peerHelloTimeoutMs = PEER_HELLO_TIMEOUT_MS;
+  /** The hello that must check out before a new connection carries anything else (peer-hello.ts). */
+  private peerHello(peer: Peer, id: string) {
+    return new PeerHello({
+      view: () => ({ room: this.roomId, self: this.deviceId, selfSession: this.session, peer: id, peerSession: peer.session,
+        localSdp: peer.pc.localDescription?.sdp, remoteSdp: peer.pc.remoteDescription?.sdp }),
+      key: () => peerHelloKey(id, this.verifiedRoster, this.status?.devices, this.trust),
+      sign: value => this.signFn(value),
+      roster: () => this.rosterClaim(),
+      claimed: roster => void this.noteClaim(id, roster),
+      bound: () => {
+        if (this.stopped || this.peers.get(id) !== peer) return;
+        peer.bound = true;
+        peer.bindFiles?.();
+        peer.bindPrimary?.();
+      },
+      failed: reason => {
+        if (this.stopped || this.peers.get(id) !== peer) return;
+        if (this.deviceId < id) this.recordOfferBackoff(id, peer.session);
+        this.dropPeer(id, peer);
+        this.error(`Closed the direct connection to device ${id.slice(0, 8)}: it did not prove it is that device (${reason}). Nothing but the handshake went over it.`);
+        this.notify();
+      },
+      timeoutMs: this.peerHelloTimeoutMs,
+    });
   }
   private async description(id: string, peer: Peer, offer: boolean) {
     const isClosed = () => peer.pc.connectionState === 'closed';
@@ -4366,6 +4980,7 @@ export class BrowserPeers {
     return this.peerFilePulls.size > 0;
   }
   private shouldRunWebRtc(): boolean {
+    if (this.rosterHeldHard()) return false;
     if (!this.lite) return true;
     if (this.status?.relayUrl) {
       if (this.hasPendingOutbox() || this.hasPeerPullingFiles()) return true;
@@ -4384,6 +4999,8 @@ export class BrowserPeers {
     }, 50);
   }
   async update(status: RoomStatus) {
+    if (this.stopped) return;
+    status = await this.prepareStatus(status);
     if (this.stopped) return;
     // OPS-9: on coordinator restart (epoch change), keep healthy peers with an open DataChannel alive; only abort
     // half-open/connecting peers whose in-flight offers/answers on the old coordinator epoch are gone.
@@ -4418,6 +5035,7 @@ export class BrowserPeers {
     }
     this.status = status;
     await this.verifyIncomingRoster(status);
+    await this.refreshTrust(status);
     const wakeSig = JSON.stringify([status.members ?? null, status.formerDevices?.length ?? 0, status.settings ?? null, status.claims ?? null, this.verifiedRoster?.body.version ?? 0]);
     if (wakeSig !== this.lastStatusWakeSig) {
       this.lastStatusWakeSig = wakeSig;
@@ -4429,6 +5047,7 @@ export class BrowserPeers {
     if (status.memberId) {
       void this.maybePublishEncKey(status);
       void this.maybePublishRoster(status);
+      void this.maybeCertify(status);
       if (this.lite && status.relayUrl && !this.relayClient) await this.ensureRelayClient(status);
       else void this.ensureRelayClient(status);
     }
@@ -4442,7 +5061,8 @@ export class BrowserPeers {
       }
       this.lastDeviceSessions.set(dev.id, dev.session);
     }
-    const available = devices.filter(d => d.session);
+    // With a verified roster only trusted devices are peers: a device the service alone lists waits for the host.
+    const available = devices.filter(d => d.session && this.trust.admits(d.id));
     for (const key of [...this.retiredUfrags.keys()]) {
       const sep = key.indexOf(':'), devId = key.slice(0, sep), sess = key.slice(sep + 1);
       const d = devices.find(x => x.id === devId);
@@ -4462,7 +5082,7 @@ export class BrowserPeers {
       return;
     }
     for (const [id, peer] of [...this.peers]) {
-      const device = devices.find(d => d.id === id);
+      const device = this.trust.admits(id) ? devices.find(d => d.id === id) : undefined;
       const sessionChanged = !!device?.session && device.session !== peer.session;
       const liveOpen = isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState);
       const staleIceDisconnected = !!peer.iceKey && peer.iceKey !== this.iceKey && (peer.pc.connectionState === 'disconnected' || peer.pc.iceConnectionState === 'disconnected');
@@ -4479,7 +5099,8 @@ export class BrowserPeers {
     }
     this.files.tick();
     this.direct.tick();
-    if (typeof RTCPeerConnection === 'function') {
+    // Held (rosterHeld): no new connection is offered or answered; the open ones stay unless the hold is a hard one.
+    if (typeof RTCPeerConnection === 'function' && !this.rosterHeld()) {
       const work: Promise<unknown>[] = [];
       for (const signal of dedupeSignals(status.signals || [], available)) {
         const device = available.find(d => d.id === signal.from && d.session === signal.session);
@@ -4511,6 +5132,8 @@ export class BrowserPeers {
             if (!answerMatchesOffer(peer.pc.localDescription?.sdp, signal.description.sdp, this.retiredUfrags.get(`${device.id}:${device.session}`), peer.pc.remoteDescription?.sdp)) return;
             peer.remoteUfrag = sdpIceUfrag(signal.description.sdp);
             await peer.pc.setRemoteDescription(signal.description);
+            // The channel may have opened before this settled: its hello waits for the answer to show (peer-hello.ts).
+            peer.hello?.described();
           }
         })());
       }
@@ -4535,215 +5158,491 @@ export class BrowserPeers {
     if (this.vfsEngine && this.vfsManageEpochs && this.verifiedRoster) this.scheduleVfsEpochAndGrants();
     this.flush(); this.notify();
   }
-  /** Verifies `status.roster` against the pinned host key (or TOFU at first sight) and rejects rollbacks/tampering. */
+  /**
+   * Verifies `status.roster` against the newest roster this device verified (kept across reloads, see load), the host
+   * pin, or at first sight the roster's own host. An older roster, or another one under the same version, is refused,
+   * so a removal this device has seen cannot be undone.
+   */
   private async verifyIncomingRoster(status: RoomStatus) {
     const incoming = status.roster;
-    if (!incoming) return;
-    if (this.verifiedRoster && incoming.body.version === this.verifiedRoster.body.version && incoming.signature === this.verifiedRoster.signature) {
-      return;
+    if (incoming && isStoredSignedRoster(incoming, this.roomId)) await (await this.rosterGossip()).verifyIncomingRoster(this, status, incoming);
+  }
+  /** Reports a trust problem once (device ids shortened, never keys): through the room's network notice, as a dropped peer is. */
+  private trustNotice(key: string, message: string, code?: string) {
+    if (this.trustNotices.has(key)) return;
+    if (this.trustNotices.size >= 256) this.trustNotices.clear();
+    this.trustNotices.add(key);
+    try { if (code) this.error(message, code); else this.error(message); } catch { /* A listener must never break status handling. */ }
+  }
+  /** The room link this page was opened with names another host than `kept`, the one this device holds the room under. */
+  private linkPinOther(kept: string) {
+    const pin = this.linkPin!;
+    void this.rosterCheck().then(({ ROSTER_NOTICES }) => this.trustNotice(`link-pin-other:${pin}`, ROSTER_NOTICES.linkPinOther(pin, kept), 'link-pin-other'), () => {});
+  }
+  /**
+   * The status as this device uses it: without device records whose id is not their key's hash, with its roster
+   * verified, and with what this device trusts (`trust`, set here and never taken from the service): the devices the
+   * service lists that wait for the host to confirm them, and whether this device itself does.
+   */
+  async prepareStatus(status: RoomStatus): Promise<RoomStatus> {
+    const { ROSTER_NOTICES, screenServiceDevices } = await this.rosterCheck();
+    const { status: screened, rejected } = await screenServiceDevices(status, this.deviceKeyChecks);
+    for (const r of rejected) this.trustNotice(`key:${r.id}`, ROSTER_NOTICES.key(r.id));
+    // Stopping: nothing more is judged, and the service's own `trust` never goes on (what this device trusts is its own).
+    if (this.stopped) { const { trust: _service, ...unjudged } = screened; return unjudged; }
+    if (this.removalsUnreadable) await this.loadLocalRemovals();
+    await this.verifyIncomingRoster(screened);
+    // The desktop app this browser paired with, removed from the room by any device: its pin goes (desktop-join.ts).
+    if (this.verifiedRoster?.body.removed.length) await forgetRemovedDesktopApp(this.verifiedRoster.body.removed).catch(() => false);
+    await this.refreshTrust(screened);
+    if (this.rosterBehind && !this.rosterBehind.running) void this.catchUpToClaim();
+    const stale = this.rosterStale();
+    if (stale) this.trustNotice(`roster-stale:${this.rosterAnchor!.body.version}`, ROSTER_NOTICES.stale);
+    const held = this.rosterHeld();
+    const unpublished = this.unpublishedState();
+    // A device this device, as host, asked to remove that the service still lists: its rosters leave it out regardless.
+    if (this.localRemovals.length && this.rosterAnchor?.body.host === this.deviceId) (await this.rosterGossip()).ignoredRemovals(this, screened);
+    const { trust: _service, ...served } = screened;
+    // Who is host, which member each device and this one belong to, and their roles: the roster's, once there is one.
+    const rest = { ...served, ...rosterMemberView(served, this.trust, this.deviceId) };
+    if (!rest.memberId) return rest;
+    const anchored = this.trust.anchored;
+    const host = this.verifiedRoster?.body.host;
+    const member = this.trust.get(this.deviceId)?.memberId;
+    const invite = await this.inviteFragment(host);
+    // The join requests (only a host's devices see them) whose device proved it holds this device's link secret.
+    const linkedRequests: string[] = [];
+    for (const r of screened.requests ?? []) {
+      if (await this.proves(this.joinKey, r.device.publicKey, r.device.joinProof)) linkedRequests.push(r.id);
     }
-    if (incoming.body.version <= (this.verifiedRoster?.body.version ?? 0) || incoming.body.version < this.highestRosterVersion) {
-      return;
+    // And the waiting companions a device of the member they are linked to said, signed, are that member's, for exactly
+    // the key the row shows, checked against the verified roster (companion-attest.ts, loaded only when one says so).
+    const attestedRequests = screened.requests?.some(r => r.attestation)
+      ? await (await import('./companion-attest')).attestedRequestsIn({ room: this.roomId, requests: screened.requests, trusted: this.trust, rosterVerified: !!this.verifiedRoster, now: this.now() })
+      : [];
+    const certified = screened.devices?.filter(d => this.trust.isDelegated(d.id)).map(d => d.id) ?? [];
+    // The devices the verified roster lists under this person's member, as that roster lists this device.
+    const ownMember = this.ownMember();
+    const ownDevices = ownMember ? this.verifiedRoster!.body.devices.filter(d => d.memberId === ownMember).map(d => d.id) : undefined;
+    // A member's page shows history for newcomers (RoomSettings) as the verified roster sets it, whatever the room
+    // service reports (or leaves out).
+    return {
+      ...rest,
+      settings: { ...DEFAULT_ROOM_SETTINGS, ...rest.settings, historyForNewcomers: this.verifiedRoster?.body.historyForNewcomers === true },
+      trust: {
+        unconfirmed: anchored ? this.trust.unconfirmed(screened.devices, this.deviceId) : [],
+        ...(certified.length ? { certified } : {}),
+        ...(ownDevices ? { ownDevices } : {}),
+        ...(anchored && !this.trust.has(this.deviceId) ? { waiting: true as const } : {}),
+        ...(((this.rosterLost || this.rosterFloorLost) && !this.verifiedRoster) || (held && this.rosterFork) ? { lost: true as const } : {}),
+        ...(this.rosterRelink ? { relink: true as const } : {}),
+        ...(this.rosterHostChanged ? { hostChanged: this.rosterHostChanged } : {}),
+        ...(this.rosterIgnoredAsHost && this.rosterHost() === this.deviceId ? { ignoredRoster: true as const } : {}),
+        ...(stale ? { stale: true as const } : {}),
+        ...(held && !stale && !this.rosterFork && this.rosterBehind?.failed ? { behind: true as const } : {}),
+        ...(unpublished ? { unpublished } : {}),
+        ...(this.historyWanted || this.workspaceShares ? { asked: {
+          ...(this.historyWanted ? { history: this.historyWanted.on } : {}), ...(this.workspaceShares ? { share: [...this.workspaceShares.ids] } : {}) } } : {}),
+        ...(this.askDropped ? { askDropped: true as const } : {}),
+        ...workspaceView(this.verifiedRoster, this.deviceId),
+        ...(host ? { host } : {}),
+        ...(member ? { member } : {}),
+        ...(invite ? { invite } : {}),
+        ...(linkedRequests.length ? { linkedRequests } : {}),
+        ...(attestedRequests.length ? { attestedRequests } : {}),
+      },
+    };
+  }
+  /**
+   * The fragment of the room links this device shares (join-proof.ts): `k=` this device's link secret, made the first
+   * time, and `h=` the pin of the host its verified roster names, when it holds one. The room service never sees either.
+   */
+  private async inviteFragment(host: string | undefined): Promise<string | undefined> {
+    if (!this.joinKey) {
+      const key = newJoinKey();
+      try { await this.put([[this.joinKeyKey, key]]); } catch { return undefined; }
+      this.joinKey ??= key;
     }
-    const consecutive = !!this.verifiedRoster && incoming.body.version === this.verifiedRoster.body.version + 1;
-    const minVersion = Math.max(this.highestRosterVersion, this.verifiedRoster ? this.verifiedRoster.body.version + 1 : 0);
-    const result = await verifyRoster(incoming, {
-      roomId: this.roomId,
-      expectedHostPin: this.pinnedHost,
-      ...(consecutive ? { previous: this.verifiedRoster } : {}),
-      ...(minVersion > 0 ? { minVersion } : {}),
-    });
-    if (!result.ok) return;
-    this.verifiedRoster = incoming;
-    this.highestRosterVersion = Math.max(this.highestRosterVersion, incoming.body.version);
-    this.pinnedHost = result.hostDeviceId;
-    const prevLatest = this.rosterHistoryCache.find(r => r.body.version === incoming.body.version);
-    if (!prevLatest || prevLatest.signature !== incoming.signature) {
-      this.rosterHistoryCache = mergeRosterHistory(this.rosterHistoryCache, incoming);
-      if (this.fence && !this.stopped) {
-        await this.put([[this.rosterHistoryKey, this.rosterHistoryCache]]).catch(() => {});
+    return roomLinkFragment(this.joinKey, host);
+  }
+  /** Whether `proof` is `publicKey`'s join proof in this room under `key` (join-proof.ts), remembered per all three. */
+  private async proves(key: string | undefined, publicKey: string, proof: string | undefined): Promise<boolean> {
+    if (!key || !proof) return false;
+    const at = `${key}|${publicKey}|${proof}`;
+    let ok = this.proofVerdicts.get(at);
+    if (ok === undefined) {
+      ok = await verifyJoinProof(key, this.roomId, publicKey, proof);
+      if (this.proofVerdicts.size >= 512) this.proofVerdicts.clear();
+      this.proofVerdicts.set(at, ok);
+    }
+    return ok;
+  }
+  /**
+   * Whether this device is one of the host's: the member its newest roster (the anchor, one from before capabilities
+   * included) lists it under holds the roster's host device. The room service says so only in a room without a roster.
+   */
+  private hostsRoom(): boolean {
+    const roster = this.rosterAnchor;
+    if (!roster) return this.status?.memberId !== undefined && this.status.memberId === this.status.ownerId;
+    const own = roster.body.devices.find(d => d.id === this.deviceId)?.memberId;
+    return !!own && own === roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
+  }
+  /**
+   * The devices this device, hosting `roster`, asked to remove (noteRemoval) and did not admit again since: out of its
+   * trust at once, whether or not a roster naming the removal is signed yet (one may wait for the room service).
+   */
+  private removedHere(roster: SignedRoster | undefined): Exclusions {
+    if (!this.localRemovals.length || roster?.body.host !== this.deviceId) return NO_EXCLUSIONS;
+    return exclusionsOf(this.localRemovals.filter(r => !this.vouches.some(v => v.decided && v.device?.id === r.id && v.at > r.at)), this.deviceId);
+  }
+  /** Recomputes the trusted devices from the verified roster and the certificates the status carries (roster-trust.ts). */
+  private async refreshTrust(status: RoomStatus | undefined) {
+    const roster = this.verifiedRoster;
+    let delegated: RosterEntry[] = [];
+    if (roster && status?.delegations?.length) {
+      const { ROSTER_NOTICES, acceptDelegations } = await this.rosterCheck();
+      const { entries, rejected } = await acceptDelegations({
+        roomId: this.roomId, roster, candidates: status.delegations, devices: status.devices, formerDevices: status.formerDevices, members: status.members, cache: this.delegationVerdicts,
+      });
+      delegated = entries;
+      for (const r of rejected) {
+        // A certificate the host's newer roster made obsolete, or for a device that left, is routine.
+        if (/^Delegated entry was made for|^Delegated device is already in the roster|^certified device /.test(r.reason)) continue;
+        this.trustNotice(`cert:${r.id}:${r.reason}`, ROSTER_NOTICES.cert(r.id, r.reason));
       }
     }
-    this.syncHistoryViaRelay();
-    this.syncVfsViaRelay();
-    const currentRevoked = incoming.body.removed.filter(r => r.revoked).map(r => r.id);
-    let hasNewRevocation = false;
-    if (!this.vfsInitialRosterObserved) {
-      this.vfsInitialRosterObserved = true;
-      for (const revokedId of currentRevoked) this.vfsKnownRevokedIds.add(revokedId);
-    } else {
-      for (const revokedId of currentRevoked) {
-        if (!this.vfsKnownRevokedIds.has(revokedId)) {
-          this.vfsKnownRevokedIds.add(revokedId);
-          hasNewRevocation = true;
-        }
-      }
-    }
-    if (this.vfsEngine && this.vfsManageEpochs) {
-      this.scheduleVfsEpochAndGrants();
-    } else if (hasNewRevocation && !this.vfsEngine && this.onVfsRosterHint && incoming.body.host === this.deviceId) {
-      try { this.onVfsRosterHint(incoming); } catch { /* Hint listener must never break roster verification. */ }
+    if (this.verifiedRoster !== roster) return;
+    const before = this.trust;
+    this.trustState = new TrustedDevices(roster, delegated, this.anchoredWithoutRoster(), this.removedHere(roster));
+    if (this.trustedBefore.size > 4096) this.trustedBefore.clear();
+    for (const entry of this.trust.entries) this.trustedBefore.add(entry.id);
+    this.vfsEngine?.noteRosterStanding?.(this.trust.anchored && !this.trust.has(this.deviceId));
+    if (before.entries.length !== this.trust.entries.length || before.roster !== roster) {
+      this.syncHistoryViaRelay();
+      this.syncVfsViaRelay();
     }
   }
-  /** Publishes this browser device's ECDH public key (`enc`, `encVersion`, `encSig`) to a relay-capable lobby when missing or rotated. */
+  /** The device of a join request this device sees (only a host's devices see them), for vouch. */
+  requestDevice(requestId: unknown): { id: string; publicKey: string; joinProof?: string; member: MemberBinding; companion?: true; attested?: true } | undefined {
+    const request = this.status?.requests?.find(r => r.id === requestId);
+    if (!request) return undefined;
+    const { device } = request;
+    // The member admitting it makes: the person a companion was linked to, the agent a replacement takes the place of,
+    // or a new person or agent (of the operator the request names).
+    const member: MemberBinding = request.kind === 'agent'
+      ? { role: 'agent', ...(request.operatorId ? { operatorId: request.operatorId } : {}), ...(request.replaceMemberId ? { memberId: request.replaceMemberId } : {}) }
+      : { role: 'human', ...(request.linkedMemberId ? { memberId: request.linkedMemberId } : {}) };
+    // A companion of a member counts as theirs only by a statement this device checked for this very request, key and
+    // member: the status kept is the one prepareStatus checked them in (trust.attestedRequests).
+    const attested = request.kind === 'companion' && !!this.status?.trust?.attestedRequests?.includes(request.id);
+    return { id: device.id, publicKey: device.publicKey, ...(device.joinProof ? { joinProof: device.joinProof } : {}), member,
+      ...(request.kind === 'companion' ? { companion: true as const } : {}), ...(attested ? { attested: true as const } : {}) };
+  }
+  /** This person's member for a vouch, from a capable device the verified roster itself lists. */
+  ownMember(): string | undefined {
+    if (!this.verifiedRoster || this.recordsHeld()) return undefined;
+    return this.trust.listedHuman(this.deviceId)?.memberId;
+  }
+  /**
+   * Whether `v` stands for `dev` as the service lists it now: the same key, and the member it was admitted as
+   * (bindingHolds), judged against the newest roster this device verified (the anchor, one from before capabilities
+   * included): the members it lists, waits for or recorded joining are never a new member. A new member's id is pinned
+   * here the first time it holds.
+   */
+  private vouchHolds(v: Vouch, dev: { id: string; publicKey: string; memberId: string }, status: RoomStatus): boolean {
+    if (v.device?.id !== dev.id || v.device.publicKey !== dev.publicKey || !v.member) return false;
+    if (!bindingHolds(v.member, dev, status.members, this.rosterAnchor)) return false;
+    if (v.member.memberId === undefined) { v.member = { ...v.member, memberId: dev.memberId }; this.vouchesPinned = true; }
+    return true;
+  }
+  /**
+   * The host confirms devices its roster does not list yet (the room service lists them, but no link this device made,
+   * no certificate and no request it admitted vouches for them), each by the key the person was shown: its decision on
+   * that key, as when it admits a request without a proof. A device the service now lists under another key, or whose
+   * id is not its key's hash, is skipped, and so is one the verified roster removed: letting a removed device back in
+   * stays a decision on its join request (`decided`), which this never records. Only the host's devices may (vouch).
+   */
+  async confirmDevices(devices: readonly { id: string; publicKey: string; member: MemberBinding }[]) {
+    if (this.admissionsPaused()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+    if (this.recordsHeld()) throw domainError('room-held', 'This device is checking the room’s device list. Try again after it is current.');
+    const roster = this.verifiedRoster;
+    const { confirmable, confirmingHost } = await this.rosterPublish();
+    // Only the host by this device's verified roster, whatever the room service says about who hosts the room: with no
+    // roster, or as anyone else, nothing is recorded (the runner's trust-confirm refuses alike, server/local-api.ts).
+    confirmingHost(!!roster && this.hostsRoom());
+    for (const shown of devices) {
+      const dev = await confirmable(shown, roster, this.status, this.trust);
+      if (dev) await this.vouch({ device: dev, member: shown.member });
+    }
+  }
+  /**
+   * The link secret for an agent connect link this device makes now (join-proof.ts): the link carries it as `k=`, and
+   * the agent that uses the link proves its key with it. Kept in the link's vouch (see vouch, maybeCertify).
+   */
+  newAgentLinkKey(): string { return newJoinKey(); }
+  /**
+   * The one rule for a device that holds a roster but no verified one (the upgrade wait, as the bridge's
+   * admissionsPaused): the newest roster it verified is from before capabilities (a host on an older release, or this
+   * host before it signs its first roster from this release), so it trusts no roster to judge an admission against
+   * (vouchHolds). Until then a vouch, a confirmation by hand and a certificate (maybeCertify needs a verified roster: the
+   * same condition) are all left out, and nothing is signed or pinned against the anchor. A removal the host asks for
+   * applies at once (noteRemoval: it only takes devices out).
+   */
+  admissionsPaused(): boolean { return !!this.rosterAnchor && !this.verifiedRoster; }
+  /**
+   * Whether this device has never held a roster for this room: no anchor kept, no host pin, none lost. A room created
+   * before rosters whose creator holds no mark never gets one; a new room has none until its creator signs the first;
+   * a device that came without a host pin has none until it verifies the first roster the service serves. Its workspace
+   * then works as before rosters, with no boundary. A device that has ever been anchored never falls back to this.
+   * "Holds a roster" is the one the document host role uses (rosterHost: the anchor, a roster from before capabilities
+   * included), so the room service's ownerId names the document host only where this is true or the workspace is closed.
+   */
+  /**
+   * The roster the workspace is judged by: the verified one, or in the upgrade wait the older roster held (rosterHost)
+   * when it records no member joins, which opens the workspace to the devices it does not remove, as before (the
+   * document host role is that roster's then too). An anchor that records joins but is not verified judges nothing.
+   */
+  private workspaceRoster(): SignedRoster | undefined {
+    return this.verifiedRoster ?? (this.rosterAnchor && !this.rosterAnchor.body.memberJoins ? this.rosterAnchor : undefined);
+  }
+  private unanchored(): boolean { return this.rosterHost() === undefined && !this.anchoredWithoutRoster(); }
+  /**
+   * Whether this device has the room's workspace (documents, files, folder tree, canvas) by the roster it verified, and
+   * is not held (roster-workspace.ts); with no roster ever held, yes (unanchored). Without it, it starts no document or
+   * canvas engine, and sends and takes nothing of them.
+   */
+  hasWorkspace(): boolean { return !this.rosterHeld() && workspaceGate(this.workspaceRoster(), !this.unanchored(), this.deviceId); }
+  /**
+   * Whether this device may open the room's documents and canvas: its verified roster shares them with it, or it has
+   * never held a roster for the room (unanchored). A device with an anchor it has not verified yet, or a host pin
+   * waiting for a roster, waits. It agrees with hasWorkspace but for a held roster, which only makes frames wait.
+   */
+  mayOpenWorkspace(): boolean {
+    return workspaceGate(this.workspaceRoster(), !this.unanchored(), this.deviceId);
+  }
+  /**
+   * Whether `deviceId` has the workspace by this device's verified roster: it is sent and served nothing of it otherwise.
+   * With no roster ever held here, every device, as before rosters (unanchored).
+   */
+  private workspacePeer(deviceId: string): boolean {
+    // Held, nobody: this device cannot vouch for anyone now. In the upgrade wait, only a device the older roster lists.
+    if (this.rosterHeld()) return false;
+    const anchorOnly = !this.verifiedRoster && this.rosterAnchor;
+    if (anchorOnly && !anchorOnly.body.devices.some(d => d.id === deviceId)) return false;
+    return workspaceGate(this.workspaceRoster(), !this.unanchored(), deviceId, this.trust.get(deviceId)?.memberId);
+  }
+  /**
+   * Whether this device refuses to admit anyone now (source.ts command, before the room service hears of it): it is one
+   * of the host's (hostsRoom) and records no admission (admissionsPaused). It asks again in a moment, once its first
+   * roster from this release is signed and taken. Another device's link goes ahead, unvouched: the host confirms it.
+   */
+  refusesAdmission(): boolean { return this.admissionsPaused() && this.hostsRoom(); }
+  /**
+   * Records an admission this device made so it certifies the device (see maybeCertify): a join request it admitted, a
+   * device it linked, or an agent link it made (matched to the agent that uses it). Nothing while admissions are paused.
+   */
+  async vouch(admission: Admission) {
+    if (this.stopped || this.admissionsPaused() || this.recordsHeld()) return;
+    // The key a link's answer or a join request names comes from the room service. The host's own decision stands on
+    // it (and is shown as such); anyone else's admission counts only once this device has checked the key itself: a
+    // person's certificate for a key the service named would let the service add a device of its choosing under that
+    // person while the host is away (roster-publish.ts withAdmission).
+    const host = this.hostsRoom();
+    const at = 'device' in admission ? this.decidedAfterRemovals(admission.device.id, this.now()) : this.now();
+    const bound = 'device' in admission && (!!admission.bound || await this.proves(this.joinKey, admission.device.publicKey, admission.device.joinProof));
+    const { withAdmission } = await this.rosterPublish();
+    // Without a member given, a device this person linked: one of their own, as a person, under the member the verified
+    // roster lists this device as (ownMember). Never the member the room service reports for this device: a certificate
+    // under that would put the device under whoever it names. Without a verified roster, nothing is recorded.
+    const vouches = withAdmission(this.vouches, admission, { host, asHost: host && !!this.verifiedRoster, bound, at, memberId: this.ownMember() });
+    if (!vouches || this.stopped || this.admissionsPaused() || this.recordsHeld()) return;
+    this.vouches = vouches;
+    await this.saveVouches();
+    if (this.status) void this.maybeCertify(this.status);
+  }
+  /**
+   * The time an admission of device `id` is dated: `now`, or just after the newest removal of it this device holds (its
+   * own, localRemovals, and its roster's) when the clock reads that time or earlier. The admission was decided after
+   * them, so the order of decisions, never a clock set back between them, is what removedHere and the roster read (the
+   * bridge's decidedAfterRemovals).
+   */
+  private decidedAfterRemovals(id: string, now: number): number {
+    let latest = -Infinity;
+    for (const r of this.localRemovals) if (r.id === id) latest = Math.max(latest, r.at);
+    for (const r of this.rosterAnchor?.body.removed ?? []) if (r.id === id) latest = Math.max(latest, r.at);
+    return latest >= now ? latest + 1 : now;
+  }
+  /** A vouch's new member id was filled in (vouchHolds) and is not saved yet. */
+  private vouchesPinned = false;
+  private async savePinnedVouches() {
+    if (!this.vouchesPinned) return;
+    this.vouchesPinned = false;
+    await this.saveVouches();
+  }
+  private async saveVouches() {
+    if (this.fence && !this.stopped) await this.put([[this.vouchesKey, this.vouches]]).catch(() => {});
+  }
+  /**
+   * Certifies the devices this device admitted (vouch) that the host's roster does not list yet, against that roster,
+   * and hands the certificate to the room service to carry: members then trust the device without the host's device
+   * online (roster-trust.ts). Only a human device the roster itself lists certifies, and only what it may (the host's
+   * devices anyone, other people their own devices and agents). A certificate lapses with the next roster, so one is
+   * made again for each roster until the roster lists the device.
+   */
+  private async maybeCertify(status: RoomStatus) {
+    const roster = this.verifiedRoster;
+    if (this.stopped || this.certifying || !roster || !status.memberId || !this.vouches.length || typeof this.api?.command !== 'function') return;
+    // Held (rosterHeld), the roster this device verified may not be the room's any more (a newer one, a fork, a stale
+    // one): nothing is certified against it. The next status after the hold lifts certifies against the roster then.
+    if (this.rosterHeld()) return;
+    this.certifying = true;
+    try {
+      const { certifyAdmitted } = await this.rosterPublish();
+      await certifyAdmitted({
+        roomId: this.roomId, deviceId: this.deviceId, roster, status, now: this.now(),
+        vouches: () => this.vouches,
+        setVouches: kept => { this.vouches = kept; },
+        saveVouches: () => this.saveVouches(),
+        proves: (key, publicKey, proof) => this.proves(key, publicKey, proof),
+        // Asked again before each certificate is delivered: a relink or host-changed hold keeps the same verified roster
+        // object, so the hold itself is asked too (rosterHeld). Held, nothing goes; a later status certifies again.
+        live: () => !this.stopped && this.verifiedRoster === roster && !this.rosterHeld(),
+        trust: () => this.trust,
+        vouchHolds: (v, dev, s) => this.vouchHolds(v, dev, s),
+        savePinnedVouches: () => this.savePinnedVouches(),
+        certified: this.certified,
+        signFn: this.signFn,
+        deliver: entry => this.api.command('roster-delegate', this.roomId, { entry }),
+        endRemovalsBefore: async admitted => {
+          const superseded = (r: LocalRemoval) => admitted.some(a => a.id === r.id && a.at > r.at);
+          if (!this.localRemovals.some(superseded)) return;
+          let before: LocalRemoval[], left: LocalRemoval[];
+          do {
+            before = this.localRemovals;
+            left = before.filter(r => !superseded(r));
+            await this.put([[this.localRemovalsKey, left]]);
+            // A removal made during the write carries its own decision time. Persist the updated list before settling.
+          } while (this.localRemovals !== before);
+          this.localRemovals = left;
+        },
+      });
+    } finally {
+      this.certifying = false;
+    }
+    // This device took a newer roster meanwhile (a certificate under the old one lapsed, or was never sent): made again
+    // against it now, once per roster this device takes.
+    if (!this.stopped && this.verifiedRoster && this.verifiedRoster !== roster && this.status) void this.maybeCertify(this.status);
+  }
+  /**
+   * Publishes this browser device's ECDH public key (`enc`, `encVersion`, `encSig`) and its capability statement to a
+   * relay-capable lobby when missing or rotated (roster-publish.ts publishOwnKey).
+   */
   private async maybePublishEncKey(status: RoomStatus) {
     if (this.stopped || this.publishingEnc || !status.memberId || (!status.relayUrl && !status.roster) || typeof this.api?.command !== 'function') return;
-    const now = this.now();
-    if (now - this.lastEncPublishAt < 5_000) return;
+    if (this.now() - this.lastEncPublishAt < 5_000) return;
+    this.publishingEnc = true;
     try {
-      const id = await identity();
-      const selfDev = status.devices?.find(d => d.id === this.deviceId);
-      if (!selfDev || (selfDev.enc === id.encPublicKey && selfDev.encVersion === id.encVersion && selfDev.encSig)) return;
-      this.publishingEnc = true;
-      this.lastEncPublishAt = now;
-      const binding = await signDeviceEncKey(this.roomId);
-      await this.api.command('profile', this.roomId, binding);
+      await (await this.rosterPublish()).publishOwnKey(this, status);
     } catch {
       // Retried on a later status poll.
     } finally {
       this.publishingEnc = false;
     }
   }
-  /** When this device is the room host, publishes a monotonic host-signed `SignedRoster` whenever devices/removals change. */
+  /**
+   * When this device is the room host, signs a monotonic host-signed `SignedRoster` whenever devices/removals change, and
+   * delivers the ones it signed that the room service has not taken yet (roster-publish.ts), host or not: a device that
+   * handed the room over still delivers the handoff.
+   */
   private async maybePublishRoster(status: RoomStatus) {
-    if (this.stopped || this.publishingRoster || !status.memberId || status.ownerId !== status.memberId) return;
+    if (this.stopped || this.publishingRoster || !status.memberId) return;
     if (typeof this.api?.command !== 'function') return;
     const now = this.now();
     if (now - this.lastRosterPublishAt < 2_000) return;
-    // Only the current roster host (or the first host device if no roster exists yet) publishes.
-    const currentRoster = this.verifiedRoster;
-    if (currentRoster && currentRoster.body.host !== this.deviceId) {
-      const currentHostStillPresent = status.devices?.some(d => d.id === currentRoster.body.host && d.memberId === status.ownerId);
-      if (currentHostStillPresent) return;
-    }
-    const selfDev = status.devices?.find(d => d.id === this.deviceId);
-    if (!selfDev?.enc || !selfDev.encVersion || !selfDev.encSig) return;
-
-    const devicesSig = (status.devices || []).map(d => {
-      const m = status.members?.find(member => member.id === d.memberId);
-      return `${d.id}|${d.publicKey}|${d.enc ?? ''}|${d.encVersion ?? ''}|${d.encSig ?? ''}|${d.memberId}|${d.wakeable ? 1 : 0}|${m?.role ?? ''}|${m?.operatorId ?? ''}`;
-    }).join('\n');
-    const removedSig = (status.formerDevices || []).map(f => `${f.id}|${f.retiredAt ?? ''}|${f.revoked ? 1 : 0}`).join('\n');
-    const stale = !currentRoster || now - currentRoster.body.at >= ROSTER_REFRESH_MS;
-    if (currentRoster
-      && currentRoster.body.host === this.deviceId
-      && this.lastRosterCheck
-      && this.lastRosterCheck.rosterSig === currentRoster.signature
-      && this.lastRosterCheck.devicesSig === devicesSig
-      && this.lastRosterCheck.removedSig === removedSig
-      && this.lastRosterCheck.sameDevices
-      && !stale) {
-      return;
-    }
-
+    // The roster it builds on is the newest it verified, a roster from before capabilities included.
+    const currentRoster = this.rosterAnchor;
+    const sign = await this.maySignRoster(status, currentRoster);
+    if (!sign && !this.unpublished.length) return;
+    if (this.stopped || this.publishingRoster) return;
     this.publishingRoster = true;
     try {
-      const entries: RosterEntry[] = [];
-      for (const dev of status.devices || []) {
-        if (!dev.enc || !dev.encVersion || !dev.encSig) continue;
-        const encCacheKey = `${dev.id}|${dev.enc}|${dev.encVersion}|${dev.encSig}|${dev.publicKey}`;
-        let okWild = this.encBindingCache.get(encCacheKey);
-        if (okWild === undefined) {
-          this.rosterCheckStats.encVerify++;
-          const okRoom = await verifyEncBinding(dev.publicKey, { room: this.roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
-          okWild = okRoom || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
-          if (this.encBindingCache.size >= 512) this.encBindingCache.clear();
-          this.encBindingCache.set(encCacheKey, okWild);
-        }
-        if (!okWild) continue;
-        const member = status.members?.find(m => m.id === dev.memberId);
-        const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
-        entries.push({
-          id: dev.id,
-          sign: dev.publicKey,
-          enc: dev.enc,
-          encVersion: dev.encVersion,
-          encSig: dev.encSig,
-          memberId: dev.memberId,
-          role,
-          ...(member?.operatorId ? { operatorId: member.operatorId } : {}),
-          ...(dev.wakeable ? { wakeable: true as const } : {}),
-        });
-      }
-      if (!entries.some(e => e.id === this.deviceId)) return;
-      entries.sort((a, b) => a.id.localeCompare(b.id));
-
-      const activeIds = new Set(entries.map(e => e.id));
-      const removedMap = new Map<string, RemovedRosterEntry>();
-      for (const prev of currentRoster?.body.removed || []) {
-        if (!activeIds.has(prev.id)) removedMap.set(prev.id, prev);
-      }
-      for (const former of status.formerDevices || []) {
-        if (!activeIds.has(former.id)) {
-          // A device retired before the service recorded when keeps the time the last roster gave it: `now` here would
-          // change the roster on every build, and the host would publish a new version every time it looked.
-          removedMap.set(former.id, {
-            id: former.id,
-            at: former.retiredAt ?? removedMap.get(former.id)?.at ?? now,
-            revoked: !!former.revoked,
-          });
-        }
-      }
-      const removed = [...removedMap.values()].sort((a, b) => a.id.localeCompare(b.id));
-
-      let sameDevices = false;
-      if (currentRoster && currentRoster.body.host === this.deviceId) {
-        if (this.lastRosterCheck
-          && this.lastRosterCheck.rosterSig === currentRoster.signature
-          && this.lastRosterCheck.devicesSig === devicesSig
-          && this.lastRosterCheck.removedSig === removedSig) {
-          sameDevices = this.lastRosterCheck.sameDevices;
-        } else {
-          this.rosterCheckStats.canonicalCompare++;
-          sameDevices = canonicalJson(currentRoster.body.devices) === canonicalJson(entries)
-            && canonicalJson(currentRoster.body.removed) === canonicalJson(removed);
-          this.lastRosterCheck = { rosterSig: currentRoster.signature, devicesSig, removedSig, sameDevices };
-        }
-      }
-      if (sameDevices && !stale) return;
-
-      const body: RosterBody = {
-        v: 1,
-        room: this.roomId,
-        version: (currentRoster?.body.version ?? 0) + 1,
-        prev: currentRoster ? await hashRosterBody(currentRoster.body) : '',
-        at: now,
-        host: this.deviceId,
-        devices: entries,
-        removed,
-      };
-      const roster = await signRoster(body, sign);
-      this.lastRosterPublishAt = now;
-      const updated = await this.api.command('roster-publish', this.roomId, { roster });
-      if (updated?.roster) await this.verifyIncomingRoster(updated);
-      else await this.verifyIncomingRoster({ ...status, roster });
+      await (await this.rosterPublish()).publishHostRoster(this, status, now, currentRoster, ROSTER_REFRESH_MS, sign);
     } catch {
       // Retried on a later status poll.
     } finally {
       this.publishingRoster = false;
     }
   }
+  /** Whether this device signs the room's next roster (maybePublishRoster): it hosts the one it holds, or may start one. */
+  private async maySignRoster(status: RoomStatus, currentRoster: SignedRoster | undefined): Promise<boolean> {
+    // Who hosts comes from the roster this device holds, never from the service: a roster another device hosts is that
+    // device's to renew, and the one this device hosts is its own to renew (in the upgrade wait too, when the service's
+    // ownerId is still what the page shows), whatever the service says of who owns the room or which devices are in it;
+    // hosting moves only by a handoff the host signs (publishHostTransfer). Without a roster, the service's owner, and
+    // only a device the room's pin (or the host this device last verified) names starts one, and only in a room whose
+    // service serves none: a device that once held a roster, a link pinned to another host, or a roster this device
+    // could not verify does not make it mint a first one.
+    if (!currentRoster && status.ownerId !== status.memberId) return false;
+    if (currentRoster ? currentRoster.body.host !== this.deviceId
+      : status.roster || (this.pinnedHost && !this.deviceId.startsWith(this.pinnedHost)) || this.rosterLost || this.rosterFloorLost || this.rosterUnlisted) return false;
+    // Past the service's history (rosterPastHistory), the host signs nothing either: the roster it holds is behind one
+    // it signed itself and no longer keeps, so a roster built on it would fork its own chain and trust again whom it
+    // removed since, and adopting it would end the hold it is in. A room link of its own ends it (reanchorRoster); the
+    // state is this page's only, judged again after a reload.
+    if (this.rosterPastHistory()) return false;
+    // Only the device that made the room starts its first roster: one that only joined it never does, whatever the room
+    // service says of who owns the room (`room-created:`, written when this device asked the service to make it).
+    if (!currentRoster && !this.createdHere) {
+      this.createdHere = await read<unknown>(this.createdKey).then(v => v !== undefined && v !== null, () => false);
+      if (!this.createdHere) return false;
+    }
+    const selfDev = status.devices?.find(d => d.id === this.deviceId);
+    return !!(selfDev?.enc && selfDev.encVersion && selfDev.encSig);
+  }
+  /**
+   * Records a removal this device, as the room's host, asks the room service for (roster-gossip.ts noteRemoval): when it
+   * hosts the roster it holds, or holds none yet and is one of the host's devices (hostsRoom; its kept rosters may not
+   * have been readable, and a roster it hosts may come back).
+   */
+  async noteRemoval(payload: Record<string, unknown>) {
+    if (this.rosterAnchor ? this.rosterAnchor.body.host === this.deviceId : this.hostsRoom()) await (await this.rosterGossip()).noteRemoval(this, payload);
+  }
   /** Signs and publishes roster version N+1 transferring host authority to `newHostDeviceId` (Section 5.2). */
   async publishHostTransfer(newHostDeviceId: string): Promise<SignedRoster> {
-    if (!this.verifiedRoster || !this.status) throw domainError('host-transfer-no-roster', 'No verified roster available for host transfer.');
-    if (this.verifiedRoster.body.host !== this.deviceId) throw domainError('host-transfer-not-host', 'Only the current host device can sign a host transfer.');
-    if (!this.verifiedRoster.body.devices.some(d => d.id === newHostDeviceId)) {
-      throw domainError('host-transfer-target-missing', 'New host device must be present in the verified roster.');
+    return (await this.rosterPublish()).publishHostTransfer(this, newHostDeviceId);
+  }
+  /** Share the room's workspace with `memberId`, earlier documents included; it cannot be taken back (roster-workspace.ts). */
+  async shareWorkspace(memberId: string): Promise<void> {
+    if (this.rosterAnchor && this.rosterAnchor.body.host !== this.deviceId) throw domainError('not-roster-host', 'Not the roster host.');
+    // As an admission (refusesAdmission): never while this device holds no verified roster to sign the share into.
+    if (!this.verifiedRoster) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+    const ids = this.workspaceShares?.ids ?? new Set<string>();
+    if (ids.size < 256) ids.add(memberId);
+    this.workspaceShares = { ids, version: this.rosterAnchor?.body.version ?? 0 };
+    await this.publishRosterNow(true);
+  }
+  /**
+   * Turns the room's history for newcomers on or off: only the roster host does, by signing a roster that carries it
+   * (relay-crypto.ts, RosterBody.historyForNewcomers). Messages and room state written from then on follow it. Another
+   * device refuses, so the setting never changes on the room service's word alone.
+   */
+  async setHistoryForNewcomers(on: boolean): Promise<void> {
+    if (this.rosterAnchor && this.rosterAnchor.body.host !== this.deviceId) throw domainError('not-roster-host', 'Not the roster host.');
+    this.historyWanted = { on, version: this.rosterAnchor?.body.version ?? 0 };
+    await this.publishRosterNow(true);
+  }
+  /**
+   * Signs what the host was just asked for into its next roster now, not at the next status poll (which the room
+   * service may not send for a while): after a pass already running, and past the 2 s spacing between passes.
+   */
+  private async publishRosterNow(asked = false) {
+    if (asked) {
+      this.askDropped = false;
+      await (await this.rosterGossip()).saveAsked(this);
     }
-    const body: RosterBody = {
-      v: 1,
-      room: this.roomId,
-      version: this.verifiedRoster.body.version + 1,
-      prev: await hashRosterBody(this.verifiedRoster.body),
-      at: this.now(),
-      host: newHostDeviceId,
-      devices: this.verifiedRoster.body.devices,
-      removed: this.verifiedRoster.body.removed,
-    };
-    const roster = await signRoster(body, sign);
-    await this.api.command('roster-publish', this.roomId, { roster });
-    await this.verifyIncomingRoster({ ...this.status, roster });
-    return roster;
+    for (let i = 0; i < 250 && this.publishingRoster && !this.stopped; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    this.lastRosterPublishAt = 0;
+    if (this.status) await this.maybePublishRoster(this.status);
   }
   /** Starts the optional WSS+HTTPS relay client once `status.relayUrl` is advertised and this device is admitted. */
   private async ensureRelayClient(status: RoomStatus) {
@@ -4816,6 +5715,12 @@ export class BrowserPeers {
         onAuthError: () => {
           this.relayClient?.stop();
         },
+        // Asked as each frame leaves (first dispatch and every retry): a device out of this device's trust since the
+        // frame was queued (the host's own removal, a roster adopted since) gets nothing; the others still do.
+        mayReceive: id => this.trust.admits(id),
+        // While held (rosterHeld: a roster it cannot verify yet, a claimed gap, removals it cannot read) nothing queued
+        // leaves; the frames wait, and once the hold ends they are judged again against the trust then (mayReceive).
+        held: () => this.rosterHeld(),
       };
       this.relayClient = this.createRelayClient ? this.createRelayClient(opts) : new RelayClient(opts);
       if (this.statusWatch) this.relayClient.watchStatus(this.statusWatch);
@@ -4879,7 +5784,8 @@ export class BrowserPeers {
     await this.directClosed; await this.directSaved;
     for (let serial = this.serial, files = this.fileSerial; ; serial = this.serial, files = this.fileSerial) {
       await serial; await files;
-      if (serial === this.serial && files === this.fileSerial) return;
+      if (serial === this.serial && files === this.fileSerial) break;
     }
+    while (this.writes.size) await Promise.allSettled([...this.writes]);
   }
 }

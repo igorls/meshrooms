@@ -1,6 +1,7 @@
 import { DOCUMENT } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
 import { Clock } from '../../../platform/clock';
+import { LayoutState } from '../../../platform/layout-state';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { RichSlot } from '../../../ui/rich-text/rich-slot';
@@ -34,6 +35,12 @@ export class PersonInvite {
   protected readonly text = this.copy.text;
   protected readonly common = this.copy.common;
   protected readonly copiedState = signal(false);
+  /**
+   * A phone hands a link to its own share sheet (Messages, mail, AirDrop): offered on a touch screen whose browser has
+   * one, ahead of Copy link, which stays.
+   */
+  protected readonly canShare =
+    inject(LayoutState).coarse() && typeof this.doc.defaultView?.navigator.share === 'function';
 
   private resetAt = 0;
 
@@ -57,6 +64,15 @@ export class PersonInvite {
     this.destroyRef.onDestroy(() => {
       releaseClock?.();
     });
+  }
+
+  /** Opens the phone's share sheet with the room's link. Closing the sheet without sharing is not an error. */
+  protected async shareLink(): Promise<void> {
+    try {
+      await this.doc.defaultView?.navigator.share({ url: this.shareUrl() });
+    } catch {
+      // Dismissed, or refused by the browser: Copy link is beside it.
+    }
   }
 
   protected selectAll(el: HTMLInputElement): void {

@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { PAIR_WORDS } from '@domain/browser/pairing';
+import { PAIR_WORDS } from '@domain/browser/pair-word-list';
 import { qrMatrix } from '@domain/browser/qr';
 
 declare const MR_PERF_HOOKS: boolean;

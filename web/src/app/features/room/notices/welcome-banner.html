@@ -1,0 +1,96 @@
+@if (shown()) {
+  <section class="mr-welcome" [attr.aria-labelledby]="headingId">
+    <div class="mr-welcome__inner">
+      <div class="mr-welcome__copy">
+        <h2 class="mr-welcome__title" [id]="headingId">{{ text().notices.welcomeTitle }}</h2>
+        <p class="mr-welcome__body mr-muted">{{ text().notices.welcomeBody }}</p>
+      </div>
+
+      <dl class="mr-welcome__names">
+        @for (which of ['room', 'you']; track which) {
+          @let isRoom = which === 'room';
+          <div class="mr-welcome__name" [class.is-editing]="editing() === which">
+            <dt class="mr-welcome__key">{{ isRoom ? text().notices.welcomeRoom : text().notices.welcomeYou }}</dt>
+            <dd class="mr-welcome__value">
+              @if (editing() === which) {
+                <!-- The chip itself turns editable: same pill and type, its edge firms to the accent, and the pencil's
+                     place holds save and cancel. -->
+                <form
+                  class="mr-welcome__form"
+                  novalidate
+                  [class.is-invalid]="!!error()"
+                  [class.is-saving]="saving()"
+                  (submit)="save($event)"
+                >
+                  <input
+                    #field
+                    class="mr-welcome__input"
+                    type="text"
+                    maxlength="80"
+                    autocomplete="off"
+                    spellcheck="false"
+                    enterkeyhint="done"
+                    [value]="draft()"
+                    [disabled]="saving()"
+                    [attr.aria-label]="isRoom ? text().notices.welcomeRenameRoom : text().notices.welcomeRenameYou"
+                    [attr.aria-invalid]="error() ? 'true' : null"
+                    [attr.aria-describedby]="error() ? errorId : null"
+                    (input)="onInput($event)"
+                    (keydown)="onKey($event)"
+                  />
+                  <button
+                    mrButton
+                    variant="icon"
+                    type="submit"
+                    class="mr-welcome__form-btn mr-welcome__form-btn--save"
+                    [mrTooltip]="text().notices.welcomeSave"
+                    mrTooltipAria="label"
+                    [disabled]="saving()"
+                  >
+                    <svg mrIcon name="check" [size]="14"></svg>
+                  </button>
+                  <button
+                    mrButton
+                    variant="icon"
+                    type="button"
+                    class="mr-welcome__form-btn"
+                    [mrTooltip]="common().actions.cancel"
+                    mrTooltipAria="label"
+                    [disabled]="saving()"
+                    (click)="cancel()"
+                  >
+                    <svg mrIcon name="close" [size]="14"></svg>
+                  </button>
+                </form>
+              } @else {
+                <button
+                  type="button"
+                  class="mr-welcome__chip mr-focus-ring"
+                  [attr.aria-label]="(isRoom ? text().notices.welcomeRenameRoom : text().notices.welcomeRenameYou) + ': ' + (isRoom ? title() : selfName())"
+                  (click)="edit(isRoom ? 'room' : 'you')"
+                >
+                  <span class="mr-welcome__chip-text">{{ isRoom ? title() : selfName() }}</span>
+                  <svg mrIcon name="edit" class="mr-welcome__chip-icon" [size]="14"></svg>
+                </button>
+              }
+            </dd>
+          </div>
+        }
+      </dl>
+
+      <div class="mr-welcome__actions">
+        <button mrButton variant="secondary" size="compact" type="button" class="mr-welcome__invite" aria-haspopup="dialog" [attr.aria-label]="text().notices.welcomeInvite" (click)="invite.emit()">
+          <svg mrIcon name="person-add" [size]="16"></svg>
+          <span class="mr-welcome__invite-long">{{ text().notices.welcomeInvite }}</span>
+          <span class="mr-welcome__invite-short">{{ text().header.invite }}</span>
+        </button>
+        <button mrButton variant="text" size="compact" type="button" class="mr-welcome__done" (click)="dismiss()">
+          {{ text().notices.welcomeDone }}
+        </button>
+      </div>
+    </div>
+    @if (error(); as message) {
+      <p class="mr-welcome__error" role="alert" [id]="errorId">{{ message }}</p>
+    }
+  </section>
+}

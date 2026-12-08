@@ -27,6 +27,9 @@
                 @for (a of c.agents; track a.id) {
                   <span class="mr-agent-strip__face" [class.is-offline]="a.status === 'offline'" [mrTooltip]="a.title">
                     <mr-avatar [member]="a" size="xs" />
+                    @if (a.mark) {
+                      <span class="mr-agent-strip__app"><svg mrAgentMark [mark]="a.mark" [size]="9" /></span>
+                    }
                     <span mrStatusDot class="mr-agent-strip__dot" [state]="a.status ?? 'offline'" [quiet]="!!a.quiet"></span>
                   </span>
                 }

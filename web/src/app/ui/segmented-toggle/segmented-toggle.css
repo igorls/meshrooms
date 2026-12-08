@@ -51,6 +51,11 @@
   font-size: var(--text-micro);
 }
 
+/* A pill track takes a pill thumb: the glider's own control radius would sit square-cornered inside the round track. */
+.mr-segmented-toggle__group--compact .mr-glider {
+  border-radius: var(--radius-pill);
+}
+
 .mr-segmented-toggle__btn:hover:not(:disabled) {
   color: var(--color-text);
 }
@@ -97,6 +102,32 @@
     position: absolute;
     inset-block: -5px;
     inset-inline: 0;
+  }
+}
+
+/* In the phone's agent strip the toggle sits beside the 28px roster pill in a 44px row: drawn at the same 28px it
+   leaves the row air above and below, its thumb inset evenly in the track, and its labels room at their sides. The
+   touch target stays 44px through the overlay. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  :host-context(.mr-agent-strip) .mr-segmented-toggle__group {
+    padding: 2px;
+    gap: var(--space-1);
+  }
+
+  :host-context(.mr-agent-strip) .mr-segmented-toggle__btn {
+    min-block-size: 22px;
+    padding-block: 0;
+    padding-inline: var(--space-5);
+    font-size: var(--text-meta);
+    letter-spacing: 0.01em;
+    line-height: 22px;
+  }
+
+  :host-context(.mr-agent-strip) .mr-segmented-toggle__btn::after {
+    content: '';
+    position: absolute;
+    inset-block: -11px;
+    inset-inline: -2px;
   }
 }
 
