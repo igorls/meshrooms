@@ -358,10 +358,13 @@ test('until-addressed waits while a headless wake has the work, refuses beside a
 test('connect --session is checked per harness; watch resumes the recorded session, and refuses a guess in a busy folder', () => {
   expect(sessionHarness('Claude Code')).toBe('claude');
   expect(sessionHarness('Codex CLI')).toBe('codex');
+  expect(sessionHarness('GitHub Copilot CLI')).toBe('copilot');
   expect(sessionHarness(undefined)).toBe('other');
   const id = '00000000-0000-4000-8000-0000000000aa';
   expect(sessionProblem('claude', id)).toBeUndefined();
   expect(sessionProblem('claude', 'not-a-uuid')).toContain('UUID');
+  expect(sessionProblem('copilot', id)).toBeUndefined();
+  expect(sessionProblem('copilot', 'not-a-uuid')).toContain('UUID');
   expect(sessionProblem('hermes', '20260101_000000_abcdef')).toBeUndefined();
   expect(sessionProblem('other', 'thread one')).toBeDefined();
   // Claude Code's transcripts for a folder: every character but letters and digits becomes -.
@@ -556,13 +559,16 @@ test('the watcher never overwrites a note the agent set itself while a live sess
   expect(logs).toContain('live session attached; not waking');
 });
 
-test('watch for legacy Codex and Hermes resumes the session connect recorded for that harness, in its own format', async () => {
+test('watch for legacy Codex, Hermes and Copilot resumes the session connect recorded for that harness', async () => {
   const codexId = '0190a000-0000-7000-8000-00000000000c', hermesId = '20260101_000000_abcdef';
+  const copilotId = '0190a000-0000-7000-8000-00000000000d';
   expect(recordedSessionFor('codex', { id: codexId, harness: 'codex' })).toBe(codexId);
   expect(recordedSessionFor('codex', { id: codexId, harness: 'claude' })).toBeUndefined();
   expect(recordedSessionFor('hermes', { id: hermesId, harness: 'hermes' })).toBe(hermesId);
   expect(recordedSessionFor('hermes', { id: 'not-hermes', harness: 'hermes' })).toBeUndefined();
   expect(recordedSessionFor('hermes', undefined)).toBeUndefined();
+  expect(recordedSessionFor('copilot', { id: copilotId, harness: 'copilot' })).toBe(copilotId);
+  expect(recordedSessionFor('copilot', { id: 'not-a-uuid', harness: 'copilot' })).toBeUndefined();
   const r = room(), roomJson = join(r.agent.dir, 'room.json');
   const record = (session?: object) => writeFileSync(roomJson, JSON.stringify({ origin: 'http://127.0.0.1:1', roomId: r.roomId, ...(session ? { session } : {}) }));
   const codexHome = join(r.home, 'codex'); mkdirSync(codexHome);
@@ -582,6 +588,8 @@ test('watch for legacy Codex and Hermes resumes the session connect recorded for
       await expect(watch('--harness', 'hermes', '--cwd', r.home)).rejects.toThrow('For Hermes, name the session to wake');
       record({ id: hermesId, harness: 'hermes' });
       await expect(watch('--harness', 'hermes')).rejects.toThrow('For Hermes, give --cwd');
+      record({ id: copilotId, harness: 'copilot' });
+      await expect(watch('--harness', 'copilot')).rejects.toThrow('Copilot session has no supported working-folder metadata');
     });
   } finally { if (savedCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedCodex; }
   expect(existsSync(join(r.agent.dir, 'watch.json'))).toBe(false);

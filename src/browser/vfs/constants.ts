@@ -15,7 +15,7 @@ export const VFS_PROTOCOL_VERSION = 1 as const;
 // ---------------------------------------------------------------------------
 
 /** 4-byte ASCII magic `"MVFS"` (`0x4d 0x56 0x46 0x53`). */
-export const VFS_ENVELOPE_MAGIC = new Uint8Array([0x4d, 0x56, 0x46, 0x53]);
+export const VFS_ENVELOPE_MAGIC = /* @__PURE__ */ new Uint8Array([0x4d, 0x56, 0x46, 0x53]);
 export const VFS_ENVELOPE_VERSION = 1 as const;
 export const VFS_ENVELOPE_HEADER_BYTES = 40;
 export const VFS_ENVELOPE_SALT_BYTES = 16;
@@ -44,7 +44,7 @@ export const VfsObjKind = {
 
 export type VfsObjKindValue = (typeof VfsObjKind)[keyof typeof VfsObjKind];
 
-const VALID_OBJ_KINDS = new Set<number>(Object.values(VfsObjKind));
+const VALID_OBJ_KINDS = /* @__PURE__ */ new Set<number>(/* @__PURE__ */ Object.values(VfsObjKind));
 
 export function isValidVfsObjKind(value: unknown): value is VfsObjKindValue {
   return typeof value === 'number' && Number.isInteger(value) && VALID_OBJ_KINDS.has(value);

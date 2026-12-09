@@ -40,6 +40,8 @@
  *   POST   /api/local/rooms/:id/retract {requestId?, messageId}  deletes the person's own message for everyone
  *   POST   /api/local/rooms/:id/decision {requestId?, action: open|vote|option|close|withdraw, ...}
  *   POST   /api/local/rooms/:id/command {action, payload} a room service action the person device signs (PAGE_COMMANDS)
+ *   POST   /api/local/rooms/:id/take-new-host {fingerprint}  the person vouches for the new host of a room held on a
+ *                                                  change of host, with a room link the app opened for it (person.ts)
  *   POST   /api/local/rooms/:id/files?name=               (application/octet-stream, 10 MB) a file for the next message
  *   GET    /api/local/rooms/:id/files/:sha256             a file of the room this device holds
  *   POST   /api/local/rooms/:id/files/:sha256/want        asks the runner to fetch a file of the room
@@ -97,13 +99,14 @@ import { signCompanionAttestation } from '../src/browser/companion-attest';
 import { verifiedPhoneLink } from '../src/browser/phone-pairing';
 import { isVersion } from '../src/browser/versions';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
-import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../src/browser/artifact-frame';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../src/browser/artifact-frame';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
 import { sniff } from '../src/attachments';
 import {
-  VIEW_LIMIT, companionCodeRequest, forgetCompanionCode, listedAgents, localMessages, markReadUpTo, messagePage, personRoomStatus, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
-  personHome, personAgent, personIdentity, storeUpload, uploadAllowed, wantFile, createRoom, defaultRoomService, type LocalMessage,
+  HOST_LINK_FILE, VIEW_LIMIT, companionCodeRequest, forgetCompanionCode, hostLinkOf, listedAgents, localMessages, markReadUpTo, messagePage, personRoomStatus, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
+  personHome, personAgent, personIdentity, storeUpload, takeNewHostSettled, uploadAllowed, wantFile, createRoom, defaultRoomService, type LocalMessage,
 } from './person';
+import { freshHostLink } from '../src/browser/host-link';
 import { agentRoute, type AgentServices } from './local-agents';
 import { agentReview, pauseIdentity, resumeIdentity } from './agents';
 import { NotificationWatch, notifyLevel, notifyPrefs, notifySettings, saveNotifyPrefs, setNotifyLevel } from './notifications';
@@ -315,13 +318,14 @@ export class EventFeed {
       const known = this.rooms.get(room.roomId);
       const messages = stamp(join(agent.dir, 'messages.json'));
       const members = ['members.json', 'admission.json', 'room-closed.json', 'runner-alive.json'].map(f => stamp(join(agent.dir, f))).join('|');
-      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), statusStamp = stamp(join(agent.dir, PERSON_STATUS_FILE)), vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
+      const hostLinkStamp = stamp(join(agent.dir, HOST_LINK_FILE));
+      const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), statusStamp = `${stamp(join(agent.dir, PERSON_STATUS_FILE))}|${hostLinkStamp}${hostLinkStamp ? `:${freshHostLink(hostLinkOf(agent), this.now())}` : ''}`, vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
       if (known && known.messages === messages && known.members === members && known.rest === rest && known.status === statusStamp && known.vfs === vfs) continue;
       const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', status: '', waitingKey: '', vfs: '' };
       if (known && known.rest !== rest) this.push({ type: 'room', roomId: room.roomId });
       if (known && known.vfs !== vfs) this.push({ type: 'vfs', roomId: room.roomId });
       if (!known || known.status !== statusStamp) {
-        const ps = personRoomStatus(agent);
+        const ps = personRoomStatus(agent, this.now());
         const waitingKey = JSON.stringify((ps?.requests ?? []).filter(r => r.state === 'pending').map(r => r.id));
         if (known) this.push({ type: 'status', roomId: room.roomId, ...(waitingKey !== entry.waitingKey ? { waitingChanged: true } : {}) });
         entry.waitingKey = waitingKey;
@@ -376,7 +380,10 @@ export class EventFeed {
 const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
 /** The page's policy, as the old local node's: its own scripts, styles and images (plus data/blob images for isolated previews), never framed. */
-export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/** frame-src is what keeps a sandboxed card or document frame from navigating itself to another site: the frame's own policy and sandbox do not. /artifact-frame is only safe inside a page that sends it. */
+export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; frame-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/** The page policy as this server sends it: PAGE_CSP with frame-src naming the shell's exact address on the two names the page loads under. */
+export const pageCsp = (port: number) => PAGE_CSP.replace("frame-src 'self'", artifactFrameSrc([`http://127.0.0.1:${port}`, `http://localhost:${port}`]));
 const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30, CONTROL_SEND_BODY = 96 * 1024;
 /** Marks the page as served by the local API, so it talks to the person device (LocalSource) instead of the room service. */
 export const LOCAL_PAGE_FLAG = '<meta name="meshrooms-source" content="local" />';
@@ -475,10 +482,12 @@ export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFe
   /** The other computers this person device controls (control-socket.ts MachineControl.machines); without it /api/local/control answers 503. */
   machines?: RemoteMachines;
   /** How the documents routes reach a room's runner (local-vfs.ts); vfsRpcCall unless a test says otherwise. */
-  vfsRpc?: VfsRpc };
+  vfsRpc?: VfsRpc;
+  /** How long take-new-host waits for the room's runner to answer (person.ts takeNewHostSettled); its default otherwise. */
+  newHostWaitMs?: number };
 /** What the handler may ask of the server it runs in: a longer idle timeout for one request (a remote turn). */
 export type RequestTimeouts = { timeout(request: Request, seconds: number): void };
-export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc }: LocalApiOptions) {
+export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc, newHostWaitMs: newHostWait }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
   const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
@@ -490,6 +499,8 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     try {
       const url = new URL(request.url);
       if (!hosts.has(request.headers.get('host') ?? '')) fail(403, 'Use the local address of Meshrooms.', 'unexpected-host');
+      // The app frames nothing but the /artifact-frame shell: anything else asked for a frame is a framed document reaching for this origin.
+      if (isRefusedFramedRequest(request, url)) fail(403, 'This address does not load in a frame.', 'framed-request');
       const origin = request.headers.get('origin'), site = request.headers.get('sec-fetch-site');
       // Another localhost port is the same site, so same-site is refused like cross-site.
       if ((origin !== null && origin !== pageOrigin) || site === 'cross-site' || site === 'same-site') fail(403, 'Meshrooms does not accept requests from other sites.', 'forbidden-origin');
@@ -692,6 +703,9 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (part === 'decision' && !key && method === 'POST') return json(await queueDecision(at().agent, await body(request)));
       if (part === 'topic-curation' && !key && method === 'POST') return json(await queueTopicCuration(at().agent, await body(request)));
       if (part === 'command' && !key && method === 'POST') return json(await command(at(), await body(request)));
+      // The person vouches for a new host of a room held on a change of host (person.ts takeNewHost): the answer is the
+      // outcome, taken or why not, never a fingerprint but the one typed.
+      if (part === 'take-new-host' && !key && method === 'POST') return json(await takeNewHostSettled(at().agent, (await body(request)).fingerprint, newHostWait === undefined ? {} : { waitMs: newHostWait }));
       if (part === 'files' && !key && method === 'POST') {
         const name = url.searchParams.get('name') ?? '', { agent } = at();
         if (!name || name.length > 255) fail(400, 'Give the file a name of up to 255 characters.', 'invalid-file-name');
@@ -1057,7 +1071,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     const nonce = randomBytes(16).toString('base64');
     const flagged = built.includes('<head>') ? built.replace('<head>', `<head>\n    ${LOCAL_PAGE_FLAG}`) : `${LOCAL_PAGE_FLAG}${built}`;
     const html = flagged.replaceAll('__MESHROOMS_CSP_NONCE__', nonce);
-    const csp = PAGE_CSP.replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'nonce-${nonce}'`);
+    const csp = pageCsp(port).replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'nonce-${nonce}'`);
     return new Response(method === 'HEAD' ? null : html, {
       headers: { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp, 'Content-Type': 'text/html; charset=utf-8' },
     });
@@ -1074,7 +1088,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     }
     if (uiFiles) return fromMemory(url, request, uiFiles);
     if (!distDir || !existsSync(join(distDir, 'index.html'))) fail(404, 'This version of Meshrooms serves no local page yet.', 'ui-not-built');
-    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
+    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': pageCsp(port) };
     if (PAGE_ROUTES.test(url.pathname)) {
       return htmlResponse(readFileSync(join(distDir!, 'index.html'), 'utf8'), request.method);
     }
@@ -1087,7 +1101,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
   }
   /** A release's UI: only the verified files held in memory, by the same routes and asset names, never the disk. */
   function fromMemory(url: URL, request: Request, files: Map<string, Uint8Array>) {
-    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': PAGE_CSP };
+    const assetHeaders = { ...SECURITY, 'Cache-Control': 'no-cache', 'Content-Security-Policy': pageCsp(port) };
     if (PAGE_ROUTES.test(url.pathname)) {
       return htmlResponse(new TextDecoder().decode(files.get('index.html')), request.method);
     }
@@ -1136,7 +1150,7 @@ export function preferredPort(env: Record<string, string | undefined> = process.
  * looks at the rooms once a second meanwhile.
  */
 export function startLocalApi(options: { dir: string; home?: string; port?: number; log: (line: string) => void; distDir?: string; uiFiles?: Map<string, Uint8Array>; agents?: AgentServices; approvals?: boolean;
-  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc }) {
+  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc; newHostWaitMs?: number }) {
   const { dir, home = personHome(), log } = options, preferred = options.port ?? preferredPort();
   const access = new LocalAccess(), feed = new EventFeed(home), notifications = new NotificationWatch(home), startedAt = Date.now();
   // Messages already held when the daemon starts are the feed's baseline: they are not news, and don't notify.
@@ -1158,7 +1172,7 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   const port = server.port!;
   handler = localApiHandler({ access, port, feed, home, ...(options.distDir ? { distDir: options.distDir } : {}), ...(options.uiFiles ? { uiFiles: options.uiFiles } : {}),
     ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}), ...(options.machines ? { machines: options.machines } : {}),
-    ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), notifications, startedAt });
+    ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), ...(options.newHostWaitMs !== undefined ? { newHostWaitMs: options.newHostWaitMs } : {}), notifications, startedAt });
   const ticker = setInterval(() => {
     try { feed.poll(); } catch (error) { log(`local API: ${error instanceof Error ? error.message : String(error)}`); }
     try { notifications.poll(); } catch (error) { log(`notifications: ${error instanceof Error ? error.message : String(error)}`); }

@@ -155,10 +155,15 @@ frozen during the beta and must stay bound to loopback if built from source.
   arriving key epoch starts; canvas: held verified in a bounded buffer, five minutes at most, and tried again when the
   cutoff arrives). An epoch header a holder lacks below a cutoff it holds may carry an earlier cutoff, so the records
   it would cover wait as well until the header arrives; each sync asks for the epochs a holder lacks below its latest
-  (at most 16 per sync), and is answered only with the host's original header and the wraps made for that device. A key
-  turn is visible to nothing (sync answers, grants, canvas writes) until its write has succeeded, so a failed or
-  interrupted turn never hands out an epoch that a later turn mints again. A missed epoch that a host signed before a
-  handoff is not filled in this way. A device's own last work is part of this: what it has not
+  (at most 16 per sync, served newest first), and is answered either with the host's original header and wraps made for
+  that device or, when a currently workspace-authorized device lacks a matching broadcast wrap (such as after an encryption
+  key rotation or from a peer holding only delegated records), with a delegated key grant carrying the original host-signed
+  `keyCommit`-verified header anchored to a verified successor epoch. Across a host handoff, a missed epoch signed by an earlier host is filled in only by walking backwards via
+  `prevEpochHash` from an epoch (or handoff-tip grant) authenticated under the current host and checking that the signer
+  hosted that header's roster version in the verified roster chain, so a former host can never mint or re-sign an epoch
+  after handing off. A key turn is visible to nothing (sync answers, grants, canvas writes) until its write has
+  succeeded, so a failed or interrupted turn never hands out an epoch that a later turn mints again. A device's own last
+  work is part of this: what it has not
   synced to the host before it leaves or is replaced is not kept. What remains: a record from a listed period is kept
   only if the host that signs the cutoff held it at the removal; after a host handoff, the new host signs its cutoff
   from the records it holds, which judges only records between the previous cutoff and its own; a removal from before

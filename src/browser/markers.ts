@@ -9,17 +9,21 @@
  * until someone removes it again. Only that member's oldest removals are exposed.
  */
 
-/** The ids of each member's newest `max` items: newest by `at`, then by id, so every device picks the same ones. */
-export function newestPerMember(items: readonly { id: string; memberId: string; at: number }[], max: number): Set<string> {
-  const byMember = new Map<string, { id: string; at: number }[]>();
+/** Composite `(deviceId, id)` key when `deviceId` is present, falling back to `id`. */
+export const markerKey = (item: { id: string; deviceId?: string }) => (item.deviceId ? `${item.deviceId}:${item.id}` : item.id);
+
+/** The keys of each member's newest `max` items: newest by `at`, then by id and device, so every device picks the same ones. */
+export function newestPerMember(items: readonly { id: string; memberId: string; at: number; deviceId?: string }[], max: number): Set<string> {
+  const byMember = new Map<string, { key: string; id: string; deviceId: string; at: number }[]>();
   for (const item of items) {
+    const entry = { key: markerKey(item), id: item.id, deviceId: item.deviceId ?? '', at: item.at };
     const list = byMember.get(item.memberId);
-    if (list) list.push(item); else byMember.set(item.memberId, [item]);
+    if (list) list.push(entry); else byMember.set(item.memberId, [entry]);
   }
   const kept = new Set<string>();
   for (const list of byMember.values()) {
-    list.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-    for (const item of list.slice(0, max)) kept.add(item.id);
+    list.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) || (a.deviceId < b.deviceId ? 1 : a.deviceId > b.deviceId ? -1 : 0));
+    for (const item of list.slice(0, max)) kept.add(item.key);
   }
   return kept;
 }

@@ -18,6 +18,7 @@
 //   MESHROOMS_BROWSER_PORT=14334 MESHROOMS_BROWSER_DATA=<scratch> bun run server/browser/main.ts
 //   MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14334 MESHROOMS_DESKTOP_APP=<exe> node scripts/join-link-smoke.mjs
 import { createRequire } from 'node:module';
+import { readCompleteLines } from './desktop-smoke-log.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,8 +65,8 @@ const view = async () => {
   await heard('join view: ', from);
   return JSON.parse(said.slice(said.indexOf('join view: ', from) + 'join view: '.length).split('\n')[0]);
 };
-const openedLines = () => existsSync(opened) ? readFileSync(opened, 'utf8').split('\n').filter(Boolean) : [];
-const nextOpened = async (count, what) => (await until(() => openedLines().length > count && openedLines(), what))[count];
+const openedLines = () => readCompleteLines(opened);
+const nextOpened = (count, what) => until(() => openedLines()[count], what);
 /** After a room opens, the app refuses links for 10 s (join.rs OPEN_COOLDOWN), so a page firing links in a loop can't flood it. */
 const cooldown = () => new Promise(r => setTimeout(r, 11_000));
 /** The pairing window's confirming buttons wait 1.5 s after their step shows (links.rs ARMING). */

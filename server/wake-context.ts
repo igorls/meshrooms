@@ -17,7 +17,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { Message, Participant } from '../src/room';
-import type { Task } from '../src/collab';
+import { messageCursorIndex, type Task } from '../src/collab';
 
 export const WAKE_CONTEXT_FILE = 'context.txt';
 /** Surrounding messages, by default, and the most a binding may ask for: one allowance for the whole offer. */
@@ -104,7 +104,10 @@ function shown(m: Message, roles: Map<string, string>) {
   return { id: m.id, author: m.author, role: roles.get(m.authorId) ?? m.role, time: m.time,
     ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.threadId ? { thread: m.threadId } : {}),
     text: cut ? m.text.slice(0, TEXT_CHARS) : m.text, ...(cut ? { truncated: true } : {}),
-    ...(m.attachments?.length ? { attachments: m.attachments.map(a => ({ id: a.id, name: a.name })) } : {}) };
+    // With files, also the form that names this message alone when another has its id: what `attachment --message` takes then.
+    ...(m.attachments?.length ? { ...(m.messageKey ? { messageKey: m.messageKey } : {}), attachments: m.attachments.map(a => ({ id: a.id, name: a.name })) } : {}),
+    // A card is data here too: its title, frame and file id. Its HTML is never put in a prompt.
+    ...(m.card ? { card: m.card } : {}) };
 }
 
 /** The JSON between the delimiter lines, one item per line; the items come serialised. */
@@ -128,10 +131,27 @@ export function wakeContextText(input: WakeContextInput): string | undefined {
   const roles = new Map(input.participants.map(p => [p.id, p.role]));
   const name = (id: string | undefined) => id === undefined ? undefined : input.participants.find(p => p.id === id)?.name ?? 'Former member';
 
-  // Positions in the room, colliding copies left out. A deleted message keeps its place but is never shown.
-  const room = input.messages.filter(m => !m.collidingCopy);
-  const index = new Map(room.map((m, i) => [m.id, i]));
-  const offered = [...new Set(input.trigger.messages)].map(id => index.get(id)).filter((i): i is number => i !== undefined && !room[i].deleted).sort((a, b) => a - b);
+  const explicitKeys = new Set<string>(), bareIds = new Set<string>();
+  for (const ref of input.trigger.messages) {
+    if (ref.includes(':')) explicitKeys.add(ref);
+    else bareIds.add(ref);
+  }
+  const keyOf = (m: Message) => (m.deviceId ? `${m.deviceId}:${m.id}` : m.messageKey);
+  const sincePos = input.since !== undefined ? messageCursorIndex(input.messages, input.since) : -1;
+  // Positions in the room, colliding copies left out unless explicitly named by `<deviceId>:<id>` as a waking trigger.
+  // A deleted message keeps its place but is never shown.
+  const room: Message[] = [], offered: number[] = [];
+  let floor = -1;
+  for (let idx = 0; idx < input.messages.length; idx++) {
+    const m = input.messages[idx], k = keyOf(m);
+    const namedTrigger = !!k && explicitKeys.has(k);
+    if (m.collidingCopy && !namedTrigger) continue;
+    const roomIdx = room.length;
+    if (floor < 0 && idx > sincePos) floor = roomIdx;
+    room.push(m);
+    if (!m.deleted && (namedTrigger || (!m.collidingCopy && bareIds.has(m.id)))) offered.push(roomIdx);
+  }
+  if (floor < 0) floor = room.length;
   const omitted: Omitted = {};
   const newest = <T>(items: T[], section: Section) => { if (items.length > MAX_TRIGGER_ITEMS) omitted[section] = items.length - MAX_TRIGGER_ITEMS; return items.slice(-MAX_TRIGGER_ITEMS); };
   const triggers = newest(offered, 'messages');
@@ -146,7 +166,6 @@ export function wakeContextText(input: WakeContextInput): string | undefined {
   const anchors = triggers.length ? triggers : [room.length];
   // Offered messages left out by the trigger cap are not shown as conversation either: listen returns them as work.
   const last = anchors.at(-1)!, isTrigger = new Set(offered);
-  const floor = input.since !== undefined && index.has(input.since) ? index.get(input.since)! + 1 : 0;
   const admitted = input.admittedAt;
   const ranked: { i: number; distance: number }[] = [];
   if (admitted !== undefined && Number.isFinite(admitted)) {

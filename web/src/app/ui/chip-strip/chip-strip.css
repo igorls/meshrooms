@@ -3,17 +3,28 @@
   min-inline-size: 0;
 }
 
+/*
+ * The track scrolls sideways, and a scroller clips at its padding edge: its padding is room for a chip's focus ring on
+ * every side, and the negative margin gives that room back, so the chips sit where they would without it. Scrolling a
+ * focused chip into view keeps the same room.
+ */
 .mr-chip-strip__track {
+  --chip-strip-ring: calc(var(--focus-ring-width) + var(--focus-ring-offset));
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-3);
-  padding-block: var(--space-1);
+  margin-block: calc(var(--space-1) - var(--chip-strip-ring));
+  margin-inline: calc(-1 * var(--chip-strip-ring));
+  padding: var(--chip-strip-ring);
+  scroll-padding-inline: var(--chip-strip-ring);
 }
 
+/* Narrow, the end fades out; a chip, its ring included, scrolls clear of the fade. */
 @container conversation (max-width: 600px) {
   .mr-chip-strip__track {
     mask-image: linear-gradient(90deg, black calc(100% - var(--space-8)), transparent);
-    padding-inline-end: var(--space-8);
+    padding-inline-end: calc(var(--space-8) + var(--chip-strip-ring));
+    scroll-padding-inline-end: calc(var(--space-8) + var(--chip-strip-ring));
   }
 }

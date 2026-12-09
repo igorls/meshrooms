@@ -155,13 +155,14 @@ test('room text reaches the harness only inside the fenced file: not the prompt,
   expect(run.args.join(' ')).not.toContain(file);
 });
 
-test('--wake-context-lines 0, a Hermes wake, or a wake with nothing offered leaves the wake exactly as before', async () => {
+test('--wake-context-lines 0, a room MCP wake, or a wake with nothing offered leaves the wake exactly as before', async () => {
   const r = room();
   r.say('hi'); await listenRemembering(r.agent, 1);
   r.say('@Wren ping');
   const offer = offerOf(r.agent);
   expect(writeWakeContext(r.agent, r.config({ wakeContextLines: 0 }), offer)).toBeUndefined();
   expect(writeWakeContext(r.agent, r.config({ harness: 'hermes', session: 's' }), offer)).toBeUndefined();
+  expect(writeWakeContext(r.agent, r.config({ harness: 'copilot', session: 's' }), offer)).toBeUndefined();
   expect(writeWakeContext(r.agent, r.config(), { items: [] })).toBeUndefined();
   expect(writeWakeContext(r.agent, r.config(), undefined)).toBeUndefined();
   // With no file the prompt is the one there always was: same lines, nothing about a context.
@@ -298,6 +299,16 @@ test('the byte cap is met in one pass: each message is serialised a bounded numb
   expect(json.omitted.conversation).toBe(100 - json.conversation.length);
   // 100 surrounding messages and one trigger: each serialised once (the trigger twice, for its least size), plus the frame.
   expect(calls).toBeLessThanOrEqual(100 + 3 + 10);
+});
+
+test('a message with files whose id another message has is shown with its messageKey, the form attachment --message takes for it', () => {
+  const at = Date.now(), file = { id: 'f1', name: 'notes.txt', type: 'text/plain', size: 5, sha256: 'a'.repeat(64), kind: 'file' as const };
+  const message = (id: string, extra: Partial<Message>): Message => ({ id, authorId: alex, author: 'Alex', role: 'human', text: '@Wren the notes', time: new Date(at).toISOString(), deviceId, ...extra });
+  const messages = [message('m1', { attachments: [file], messageKey: `${deviceId}:m1` }), message('m1', { collidingCopy: true, attachments: [file], messageKey: `${'b'.repeat(64)}:m1` }),
+    message('m2', { attachments: [file] }), message('m3', { messageKey: `${deviceId}:m3` })];
+  const { json } = parse(wakeContextText({ roomId: 'r', messages, participants: [{ id: alex, name: 'Alex', role: 'human' }], tasks: [], decisions: [],
+    trigger: { messages: ['m1', 'm2', 'm3'], tasks: [], decisions: [] }, admittedAt: at - 1, lines: 10, bytes: 8_000, delimiter: `MESHROOMS_CONTEXT_${'1'.repeat(24)}` })!);
+  expect(json.trigger.messages.map((m: { id: string; messageKey?: string }) => [m.id, m.messageKey])).toEqual([['m1', `${deviceId}:m1`], ['m2', undefined], ['m3', undefined]]);
 });
 
 // The admission boundary: nothing from before this agent was admitted (review of #376).
@@ -525,4 +536,122 @@ test('the read count takes only a plain file and only the bridge\'s own read com
   rmSync(join(wake, WAKE_READS_FILE));
   mkdirSync(join(wake, WAKE_READS_FILE));
   expect(wakeReads(wake)).toEqual({});
+});
+
+test('a message planted as history under another sender’s message id never hides the later-arriving original from wake policy or wake context (#419)', async () => {
+  const mallory = crypto.randomUUID(), malloryDevice = 'c'.repeat(64);
+  const r = room();
+  // Add Mallory to the room's members so her planted message resolves as a real participant's copy.
+  const membersFile = join(r.agent.dir, 'members.json');
+  const membersData = JSON.parse(readFileSync(membersFile, 'utf8'));
+  membersData.members.push({ id: mallory, name: 'Mallory', role: 'human' });
+  writeFileSync(membersFile, JSON.stringify(membersData));
+
+  r.say('hi');
+  await listenRemembering(r.agent, 1);
+
+  const sharedId = crypto.randomUUID();
+  const baseAt = Date.now();
+  const planted = {
+    packet: {
+      body: { kind: 'message' as const, roomId: r.roomId, id: sharedId, deviceId: malloryDevice, memberId: mallory, text: 'harmless decoy', at: baseAt, seq: 1 },
+      signature: '',
+    },
+    targets: [],
+    receipts: [],
+    receivedAt: baseAt,
+    replicated: true as const,
+  };
+  const original = {
+    packet: {
+      body: { kind: 'message' as const, roomId: r.roomId, id: sharedId, deviceId, memberId: alex, text: '@Wren please review the release checklist', at: baseAt + 10, seq: 2 },
+      signature: '',
+    },
+    targets: [],
+    receipts: [],
+    receivedAt: baseAt + 50,
+  };
+  writeFileSync(join(r.agent.dir, 'messages.json'), JSON.stringify([...r.agent.messages(), planted, original]));
+
+  // Mallory's history copy arrived first, so Alex's original is flagged collidingCopy on this device.
+  const view = r.agent.view();
+  expect(view.messages.filter(m => m.id === sharedId).map(m => ({ author: m.author, colliding: !!m.collidingCopy }))).toEqual([
+    { author: 'Mallory', colliding: false },
+    { author: 'Alex', colliding: true },
+  ]);
+
+  // Both default peekWork and `--wake-on mentions` wake for Alex's mention despite Mallory's earlier non-mention copy.
+  expect(peekWork(r.agent).addressed).toEqual([sharedId]);
+  expect(peekWork(r.agent, { mentions: true, replies: false, assignments: false, agentsBroadcast: false, decisions: 'none', decisionOutcomes: false }).addressed).toEqual([sharedId]);
+
+  // And the woken agent's context.txt receives Alex's original triggering message, never Mallory's decoy.
+  const { json } = contextOf(r, { harness: 'claude' });
+  expect(json.trigger.messages).toHaveLength(1);
+  expect(json.trigger.messages[0]).toMatchObject({
+    id: sharedId,
+    author: 'Alex',
+    text: '@Wren please review the release checklist',
+  });
+
+  // Mallory's pre-planted non-waking copy cannot block Wren from speaking / replying / opening decisions with `--reply-to sharedId`.
+  const { claimBrowser, outboxProblem, queuedMaySpeak } = await import('../browser-agent');
+  expect(queuedMaySpeak(r.agent, wren, sharedId, 'Checklist looks clean.')).toBe(true);
+  expect(outboxProblem(r.agent, wren, { id: crypto.randomUUID(), text: 'Checklist looks clean.', replyTo: sharedId })).toBeUndefined();
+  expect(outboxProblem(r.agent, wren, {
+    type: 'decision',
+    id: crypto.randomUUID(),
+    decisionId: crypto.randomUUID(),
+    action: 'open',
+    question: 'Ship today?',
+    options: ['Yes', 'No'],
+    replyTo: sharedId,
+  })).toBeUndefined();
+
+  // Advance cursor past sharedId, then verify two wake-policy invariants:
+  // 1) A post-cursor broadcast reusing `sharedId` does NOT inherit the pre-cursor `@Wren` mention under `--wake-on mentions`.
+  // 2) A post-cursor reply to a pre-cursor message authored by Wren still resolves against the complete view under `--wake-on replies`.
+  const wrenMsgId = r.say('Ready when you are', wren);
+  await listenRemembering(r.agent, 1);
+
+  const openSettings = { ...JSON.parse(readFileSync(join(r.agent.dir, 'settings.json'), 'utf8')), floor: 'open' };
+  writeFileSync(join(r.agent.dir, 'settings.json'), JSON.stringify(openSettings));
+  const otherDevice = 'd'.repeat(64);
+  const postCursorBroadcast = {
+    packet: {
+      body: { kind: 'message' as const, roomId: r.roomId, id: sharedId, deviceId: otherDevice, memberId: alex, text: 'Anyone around right now?', at: baseAt + 200, seq: 1 },
+      signature: '',
+    },
+    targets: [],
+    receipts: [],
+    receivedAt: baseAt + 200,
+  };
+  writeFileSync(join(r.agent.dir, 'messages.json'), JSON.stringify([...r.agent.messages(), postCursorBroadcast]));
+
+  const mentionsOnly = { mentions: true, replies: false, assignments: false, agentsBroadcast: false, decisions: 'none' as const, decisionOutcomes: false };
+  expect(peekWork(r.agent, mentionsOnly).addressed).toEqual([]);
+  expect(peekWork(r.agent, mentionsOnly).skipped?.addressed).toEqual([sharedId]);
+  // And on an open floor, `outboxProblem` and `claimBrowser` recognize `sharedId` as a claimable open-floor broadcast despite earlier non-claimable copies.
+  expect(outboxProblem(r.agent, wren, { type: 'claim', id: crypto.randomUUID(), messageId: sharedId })).toBeUndefined();
+  (r.agent as unknown as { stateless: boolean }).stateless = true;
+  (r.agent as unknown as { command: (action: string) => Promise<unknown> }).command = async () => ({
+    roomId: r.roomId,
+    claim: { messageId: sharedId, memberId: wren, at: baseAt + 210, until: baseAt + 800_000 },
+  });
+  expect(await claimBrowser(r.agent, sharedId)).toMatchObject({ messageId: sharedId, claimed: true });
+  (r.agent as unknown as { stateless: boolean }).stateless = false;
+
+  await listenRemembering(r.agent, 1);
+  const replyId = crypto.randomUUID();
+  const postCursorReply = {
+    packet: {
+      body: { kind: 'message' as const, roomId: r.roomId, id: replyId, deviceId, memberId: alex, text: 'Lets go!', at: baseAt + 300, replyTo: wrenMsgId, seq: 3 },
+      signature: '',
+    },
+    targets: [],
+    receipts: [],
+    receivedAt: baseAt + 300,
+  };
+  writeFileSync(join(r.agent.dir, 'messages.json'), JSON.stringify([...r.agent.messages(), postCursorReply]));
+  const repliesOnly = { mentions: false, replies: true, assignments: false, agentsBroadcast: false, decisions: 'none' as const, decisionOutcomes: false };
+  expect(peekWork(r.agent, repliesOnly).addressed).toEqual([replyId]);
 });

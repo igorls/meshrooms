@@ -5,6 +5,11 @@ export interface DialogRef<R = unknown> {
   close(result?: R): void;
   /** Settles once the dialog has left the page: with the result, or `undefined` when it was dismissed. */
   afterClosed(): Promise<R | undefined>;
+  /**
+   * Whether Escape, the backdrop and dragging the sheet down close the dialog (they do by default). Off while the
+   * dialog waits on an answer it must show; `close` still closes it.
+   */
+  setDismissible?(dismissible: boolean): void;
 }
 
 export const DIALOG_DATA = new InjectionToken<unknown>('DIALOG_DATA');

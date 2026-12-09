@@ -1,5 +1,5 @@
 /** Signed reaction operations for browser rooms. Fixed emoji set; one per member per emoji per message. */
-import { newestPerMember } from './markers';
+import { markerKey, newestPerMember } from './markers';
 import { validStateAudience, type StateAudience } from './audience';
 
 export const REACTION_EMOJI = ['👍', '❤️', '😂', '👀', '🎉'] as const;
@@ -51,9 +51,9 @@ export function validReactionBody(body: unknown, roomId: string): body is Reacti
     && (b.removed === undefined || b.removed === true) && validStateAudience(b as unknown as Record<string, unknown>);
 }
 
-/** Revision first, then operation id. Device clocks never decide. */
+/** Revision first, then operation id and signing device. Device clocks never decide. */
 function compare(a: ReactionBody, b: ReactionBody) {
-  return a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
 }
 
 /** Latest op wins per (messageId, memberId, emoji). A later `removed` clears it. */
@@ -121,18 +121,22 @@ export function liveKeysForMember(ops: ReactionBody[], memberId: string) {
  * rule depends only on the ops, never on arrival order or on which messages a device still holds, so devices holding
  * the same ops show the same reactions. Giving one more never fails; it lets the member's oldest reaction go.
  */
-export function capReactions<T extends { body: ReactionBody }>(ops: T[], cap = MAX_REACTION_KEYS_PER_MEMBER): T[] {
+export function capReactions<T extends { body: ReactionBody }>(
+  ops: T[],
+  cap = MAX_REACTION_KEYS_PER_MEMBER,
+  isRetractedOnly?: (messageId: string) => boolean,
+): T[] {
   const latest = new Map<string, ReactionBody>();
   for (const op of [...ops].sort((a, b) => compare(a.body, b.body))) latest.set(keyOf(op.body), op.body);
   const byMember = new Map<string, ReactionBody[]>();
-  for (const op of latest.values()) if (!op.removed) {
+  for (const op of latest.values()) if (!op.removed && !isRetractedOnly?.(op.messageId)) {
     const given = byMember.get(op.memberId);
     if (given) given.push(op); else byMember.set(op.memberId, [op]);
   }
   const dropped = new Set<string>();
   for (const given of byMember.values()) {
     if (given.length <= cap) continue;
-    given.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    given.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) || (a.deviceId < b.deviceId ? 1 : a.deviceId > b.deviceId ? -1 : 0));
     for (const op of given.slice(cap)) dropped.add(keyOf(op));
   }
   return dropped.size ? ops.filter(op => !dropped.has(keyOf(op.body))) : ops;
@@ -151,18 +155,24 @@ export const MAX_REMOVED_REACTIONS_PER_MEMBER = 200;
  * after it (by time) stands instead, if it is one that gives the reaction. Times decide only between one member's own
  * ops, and only once the removal is forgotten.
  */
-export function compactReactions(ops: ReactionPacket[], maxRemoved = MAX_REMOVED_REACTIONS_PER_MEMBER): ReactionPacket[] {
+export function compactReactions(
+  ops: ReactionPacket[],
+  maxRemoved = MAX_REMOVED_REACTIONS_PER_MEMBER,
+  isRetractedOnly?: (messageId: string) => boolean,
+): ReactionPacket[] {
   const byKey = new Map<string, ReactionPacket[]>();
   for (const op of [...ops].sort((a, b) => compare(a.body, b.body))) {
     const list = byKey.get(keyOf(op.body));
     if (list) list.push(op); else byKey.set(keyOf(op.body), [op]);
   }
-  const markers = [...byKey.values()].map(list => list.at(-1)!.body).filter(op => op.removed);
+  const inactive = (b: ReactionBody) => !!b.removed || !!isRetractedOnly?.(b.messageId);
+  const markers = [...byKey.values()].map(list => list.at(-1)!.body).filter(inactive);
   const remembered = newestPerMember(markers, maxRemoved);
   const kept: ReactionPacket[] = [];
   for (const list of byKey.values()) {
     const latest = list.at(-1)!;
-    if (!latest.body.removed || remembered.has(latest.body.id)) { kept.push(latest); continue; }
+    if (!inactive(latest.body) || remembered.has(markerKey(latest.body))) { kept.push(latest); continue; }
+    if (isRetractedOnly?.(latest.body.messageId)) continue;
     const after = list.filter(op => op.body.at > latest.body.at).at(-1);
     if (after && !after.body.removed) kept.push(after);
   }

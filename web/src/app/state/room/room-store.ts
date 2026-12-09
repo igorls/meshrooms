@@ -1,3 +1,4 @@
+import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import type {
   AgentHandoff,
@@ -14,12 +15,14 @@ import type { RoleLease, RoleOptIn } from '@domain/browser/roles';
 import type { Claim } from '@domain/collab';
 import { DataBridge } from '../../data-plane/data-bridge';
 import type { DataEvent, NetworkState, StatusParts } from '../../data-plane/protocol.model';
+import { forgetCardAdmissions } from '../prefs/card-trust-forget';
 import { ROOM_ID } from './room-context';
 
 @Injectable()
 export class RoomStore {
   private readonly bridge = inject(DataBridge);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly doc = inject(DOCUMENT);
   private roomId = inject(ROOM_ID, { optional: true }) ?? '';
 
   private statusRev = 0;
@@ -114,6 +117,14 @@ export class RoomStore {
     );
   }
 
+  cardAdmission(roomId: string, deviceId: string): number | undefined {
+    const trust = this._trust();
+    if (roomId !== this.roomId || this._network() || trust.waiting || trust.stale || trust.behind || trust.held ||
+        trust.relink || trust.hostChanged || trust.lost) return undefined;
+    const admission = trust.deviceAdmissions?.[deviceId];
+    return typeof admission === 'number' ? admission : undefined;
+  }
+
   setRoomId(roomId: string): void {
     this.roomId = roomId;
   }
@@ -192,7 +203,15 @@ export class RoomStore {
     if ('roleOptIns' in parts && parts.roleOptIns !== undefined) this._roleOptIns.set(parts.roleOptIns);
     if ('agentInvites' in parts && parts.agentInvites !== undefined) this._agentInvites.set(parts.agentInvites);
     if ('replacementsWaiting' in parts && parts.replacementsWaiting !== undefined) this._replacementsWaiting.set(parts.replacementsWaiting);
-    if ('trust' in parts && parts.trust !== undefined) this._trust.set(parts.trust);
+    if ('trust' in parts && parts.trust !== undefined) {
+      const previous = this._trust().deviceAdmissions;
+      const current = parts.trust.deviceAdmissions;
+      this._trust.set(parts.trust);
+      if (this.roomId && previous && current) {
+        const ended = Object.entries(previous).filter(([id, at]) => current[id] !== at);
+        if (ended.length) forgetCardAdmissions(this.doc, this.roomId, ended);
+      }
+    }
     if ('expiresAt' in parts) this._expiresAt.set(parts.expiresAt);
     if ('relayUrl' in parts) this._relayUrl.set(parts.relayUrl);
   }

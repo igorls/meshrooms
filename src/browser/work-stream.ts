@@ -10,7 +10,7 @@
 import { mentionedIds } from '../collab';
 import type { Participant } from '../room';
 import type { AgentActivity } from './activity';
-import type { TaskEvent } from './board';
+import { taskEventKey, type TaskEvent } from './board';
 import type { Decision } from './decisions';
 import { shownText, type AttachmentRef } from './files';
 import type { SavedMessage } from './peers';
@@ -251,7 +251,7 @@ export function buildStreamEntries(
     if (eventBuf.length === 1) {
       result.push({ kind: 'item', item: { event: eventBuf[0] }, at: eventBuf[0].at });
     } else {
-      result.push({ kind: 'events-fold', id: `events:${eventBuf[0].id}`, at: eventBuf[0].at, events: eventBuf });
+      result.push({ kind: 'events-fold', id: `events:${taskEventKey(eventBuf[0])}`, at: eventBuf[0].at, events: eventBuf });
     }
     eventBuf = [];
   };

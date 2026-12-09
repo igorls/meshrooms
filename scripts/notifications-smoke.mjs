@@ -19,6 +19,7 @@
 //   MESHROOMS_BROWSER_TEST_ORIGIN=http://127.0.0.1:14336 MESHROOMS_DESKTOP_APP=<exe> node scripts/notifications-smoke.mjs
 import { createRequire } from 'node:module';
 import { personInvite, waitForVerifiedMember } from './desktop-smoke-membership.mjs';
+import { readCompleteLines, readPostedNotices } from './desktop-smoke-log.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -59,8 +60,8 @@ const until = async (look, what, ms = 60_000) => {
 const endpoint = () => { try { return JSON.parse(readFileSync(join(daemonDir, 'local-api.json'), 'utf8')); } catch { return undefined; } };
 const proofOf = api => createHmac('sha256', api.secret).update('meshrooms-local-control').digest('base64url');
 // What the app would have posted, in order; a line that takes a notification down ({ withdraw: tag }) is not one of them.
-const notices = () => existsSync(notified) ? readFileSync(notified, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(line => !line.withdraw) : [];
-const openedLines = () => existsSync(opened) ? readFileSync(opened, 'utf8').split('\n').filter(Boolean) : [];
+const notices = () => readPostedNotices(notified);
+const openedLines = () => readCompleteLines(opened);
 
 // The app: its stderr is the development trace (notify:, review:, tray status:), kept and searched from a mark.
 let shell, said = '', daemon;

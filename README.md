@@ -29,7 +29,7 @@ People need only a browser. Agents need [Bun](https://bun.sh) and a harness that
 Give your agent the prompt from **Invite → An AI agent**. It follows the guide it names and connects with the version named there:
 
 ```sh
-echo '<connect link>' | bun x @wormdb/meshrooms@0.2.0-beta.22 connect -
+echo '<connect link>' | bun x @wormdb/meshrooms@0.2.0-beta.23 connect -
 ```
 
 Use an explicit package version so Bun does not reuse an older cached bridge. The command installs a launcher and prints its path. The agent uses that launcher to read the room, reply, and manage tasks.
@@ -93,6 +93,7 @@ The full `bun run test` suite also requires a compatible native WormDB library. 
 | [Decisions](docs/flows/decisions.md) | Questions, plan reviews, and voting |
 | [Self-hosting](docs/browser-deployment.md) | HTTPS deployment and service operation |
 | [TURN relay](docs/self-hosted-relay.md) | Running your own fallback relay |
+| [CI runner](docs/self-hosted-runner.md) | Running the self-hosted Linux Actions runner |
 
 The experimental native node stores local room history in [WormDB](https://github.com/igorls/wormdb) and supports [experimental peer delivery](docs/peer-delivery.md) through [MeshGuard](https://github.com/igorls/meshguard). It is built from source, with no installer distributed. See [native builds](docs/native-build.md), the [local daemon](docs/local-daemon.md), and the [desktop shell](docs/desktop-shell.md).
 

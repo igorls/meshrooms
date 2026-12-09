@@ -40,7 +40,7 @@ const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const DELIMITER_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const WAKE_SUBCOMMANDS = new Set<string>(WAKE_COMMANDS);
 const STDIN_FLAGS = new Set(['--text', '--content', '--edits', '--notes', '--comment', '--question', '--context']);
-const PATH_FLAGS = new Set(['--attach', '--out', '--text-file', '--content-file', '--edits-file', '--notes-file', '--comment-file', '--question-file', '--context-file', '--plan-file']);
+const PATH_FLAGS = new Set(['--attach', '--card', '--out', '--text-file', '--content-file', '--edits-file', '--notes-file', '--comment-file', '--question-file', '--context-file', '--plan-file']);
 const isPathFlag = (flag: string) => PATH_FLAGS.has(flag) || (flag.startsWith('--') && flag.endsWith('-file'));
 
 const deny = (reason: string): AgyHookDecision => ({ decision: 'deny', reason });
@@ -251,6 +251,9 @@ export function checkAgyCommand(commandLine: string, policy: AgyHookPolicy, cwd?
     if (flag === '--room') {
       if (value.toLowerCase() !== policy.roomId.toLowerCase()) return { ok: false, reason: 'Wake commands may only act on this room.' };
       seenRoom = true;
+    } else if (flag === '--card' && value === '-') {
+      // A card's HTML on stdin, through the wake heredoc: this harness may not write files during a wake.
+      readsStdin = true;
     } else if (STDIN_FLAGS.has(flag)) {
       if (value === '-') readsStdin = true;
       else if (!INLINE_TEXT.test(value)) return { ok: false, reason: `${flag}: ${INLINE_TEXT_HELP}` };

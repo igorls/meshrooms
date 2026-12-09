@@ -506,7 +506,8 @@ describe('message retractions (HIST-3)', () => {
     expect(shown()).not.toContain(`${ids[0]} ${REACTION_EMOJI[0]}`);
     expect(shown()).toHaveLength(MAX_REACTION_KEYS_PER_MEMBER);
     await engine.retract(ids[1]);
-    expect(engine.reactionOps.some((op: ReactionPacket) => op.body.messageId === ids[1])).toBe(false);
+    expect(engine.chips().some((chip: { messageId: string }) => chip.messageId === ids[1])).toBe(false);
+    expect(shown()).toHaveLength(MAX_REACTION_KEYS_PER_MEMBER - REACTION_EMOJI.length);
   });
   test('a file write under way when its message is deleted is removed behind it', async () => {
     const { engine } = await room();
@@ -525,7 +526,7 @@ describe('message retractions (HIST-3)', () => {
     await expect(stale.engine.retract(id)).rejects.toThrow(FenceError);
   });
 
-  test('incoming reactions targeting a retracted stub are ignored and never parked pending', async () => {
+  test('incoming reactions targeting a retracted stub stay hidden on the timeline and are never parked pending', async () => {
     const { engine, deliver, settle } = await room();
     const message = await messageFrom('will be retracted');
     deliver(message); await settle();
@@ -537,7 +538,8 @@ describe('message retractions (HIST-3)', () => {
     deliver(await reactionForStub('👍'));
     deliver({ kind: 'reactions', roomId, ops: [await reactionForStub('❤️')] });
     await settle();
-    expect(engine.reactionOps).toHaveLength(0);
+    expect(engine.chips()).toHaveLength(0);
+    expect(engine.reactionOps).toHaveLength(2);
     expect(engine.pendingReactions).toHaveLength(0);
   });
 
@@ -3035,6 +3037,244 @@ describe('roster trust: once a roster is verified, the room service adds no devi
     await engine.close();
   });
 
+  test('tasks, reactions, retractions, and topic curation converge by lowest signed-body hash across live and sync delivery, and task keys scope by signer (#419)', async () => {
+    const { foldBoard, taskBody, taskOpKey } = await import('./board');
+    const { foldReactions } = await import('./reactions');
+    const { isRetracted, opKey } = await import('./retractions');
+    const { buildTopicAssignOp, curationRoomContextFrom, effectiveTopicTag, foldTopicCuration } = await import('./topic-curation');
+    const { supersedes } = await import('./op-choice');
+    const me1 = await self(), alex = await withEnc(high), robin = await withEnc(high2);
+    const alex2 = await withEnc(await keyPairWhere(k => k.id !== high.id && k.id !== high2.id && k.id !== local.id));
+    const robinMember = crypto.randomUUID();
+    const roster = await rosterBy(alex, 1, [admitted(entryOf(me1, me), 1), admitted(entryOf(alex, them), 1), admitted(entryOf(alex2, them), 1), admitted(entryOf(robin, robinMember), 1)]);
+    const members = [{ id: me, name: 'Me', role: 'human' as const }, { id: them, name: 'Alex', role: 'human' as const }, { id: robinMember, name: 'Robin', role: 'human' as const }];
+    const devices = [recordOf(me1, me), recordOf(alex, them, 's-alex'), recordOf(alex2, them, 's-alex2'), recordOf(robin, robinMember, 's-robin')];
+
+    const sharedTaskOpId = crypto.randomUUID();
+    const alexTaskA = { ...taskBody({ roomId, deviceId: alex.id, memberId: them, change: { title: 'Alex Alpha', status: 'todo' } }), id: sharedTaskOpId, visibility: 'room' as const };
+    const alexTaskB = { ...alexTaskA, title: 'Alex Beta', status: 'doing' as const };
+    const robinTaskSameId = { ...taskBody({ roomId, deviceId: robin.id, memberId: robinMember, change: { title: 'Robin Task' } }), id: sharedTaskOpId, visibility: 'room' as const };
+    const lowerTask = supersedes({ body: alexTaskA }, { body: alexTaskB }) ? alexTaskB : alexTaskA;
+
+    const msgBody = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: 'hello room', at: Date.now(), visibility: 'room' as const, seq: 1 };
+    const msgPacket = { body: msgBody, signature: await alex.sign(msgBody) };
+    const msgToRetractBody = { ...msgBody, id: crypto.randomUUID(), text: 'retract me', seq: 2 };
+    const msgToRetractPacket = { body: msgToRetractBody, signature: await alex.sign(msgToRetractBody) };
+
+    const reactId = crypto.randomUUID();
+    const reactA = { kind: 'reaction' as const, roomId, id: reactId, deviceId: alex.id, memberId: them, messageId: msgBody.id, emoji: '👍' as const, revision: 1, at: Date.now(), visibility: 'room' as const };
+    const reactB = { ...reactA, emoji: '❤️' as const };
+    const lowerReact = supersedes({ body: reactA }, { body: reactB }) ? reactB : reactA;
+
+    const retractId = crypto.randomUUID(), decoyTarget = crypto.randomUUID();
+    const retractReal = { kind: 'retract' as const, roomId, id: retractId, deviceId: alex.id, memberId: them, at: 1000, target: msgToRetractBody.id, visibility: 'room' as const };
+    let retractDecoy = { ...retractReal, target: decoyTarget, at: 1001 };
+    for (let t = 1001; !supersedes({ body: retractDecoy }, { body: retractReal }); t++) retractDecoy = { ...retractDecoy, at: t };
+
+    const curId = crypto.randomUUID();
+    const curA = { ...buildTopicAssignOp({ roomId, deviceId: alex.id, memberId: them, id: curId, targetKind: 'message', targetId: msgBody.id, topicTag: 'alpha', revision: 1, at: 2000 }), visibility: 'room' as const };
+    const curB = { ...curA, topicTag: 'beta' };
+    const lowerCur = supersedes({ body: curA }, { body: curB }) ? curB : curA;
+
+    const signAlex = async <T extends object>(body: T) => ({ body, signature: await alex.sign(body) });
+    const signRobin = async <T extends object>(body: T) => ({ body, signature: await robin.sign(body) });
+
+    for (const live of [false, true]) {
+      for (const forward of [true, false]) {
+        records.clear();
+        const { engine } = await engineWith();
+        await engine.update(statusWith({ roster, members, devices }));
+        await engine.handleIncomingPacket(alex.id, msgPacket, true);
+        await engine.handleIncomingPacket(alex.id, msgToRetractPacket, true);
+
+        const tasks = forward ? [alexTaskA, alexTaskB] : [alexTaskB, alexTaskA];
+        const reacts = forward ? [reactA, reactB] : [reactB, reactA];
+        const retracts = forward ? [retractDecoy, retractReal] : [retractReal, retractDecoy];
+        const curations = forward ? [curA, curB] : [curB, curA];
+
+        if (live) {
+          await engine.handleIncomingPacket(robin.id, await signRobin(robinTaskSameId), true);
+          for (const b of tasks) await engine.handleIncomingPacket(alex.id, await signAlex(b), true);
+          for (const b of reacts) await engine.handleIncomingPacket(alex.id, await signAlex(b), true);
+          for (const b of retracts) await engine.handleIncomingPacket(alex.id, await signAlex(b), true);
+          for (const b of curations) await engine.handleIncomingPacket(alex.id, await signAlex(b), true);
+        } else {
+          await engine.acceptBoard({ kind: 'board', roomId, ops: [await signRobin(robinTaskSameId)] }, true, robin.id);
+          for (const b of tasks) await engine.acceptBoard({ kind: 'board', roomId, ops: [await signAlex(b)] }, true, alex.id);
+          for (const b of reacts) await engine.acceptReactions({ kind: 'reactions', roomId, ops: [await signAlex(b)] }, true);
+          for (const b of retracts) await engine.acceptRetractions({ kind: 'retractions', roomId, ops: [await signAlex(b)] }, true);
+          for (const b of curations) await engine.acceptCuration({ kind: 'topic-curation', roomId, ops: [await signAlex(b)] }, true, alex.id);
+        }
+
+        expect(engine.ops.filter((p: any) => taskOpKey(p.body) === taskOpKey(alexTaskA)).map((p: any) => p.body)).toEqual([lowerTask]);
+        expect(foldBoard(engine.ops.map((p: any) => p.body)).map(t => t.title).sort()).toEqual([lowerTask.title, 'Robin Task'].sort());
+
+        expect(engine.reactionOps.filter((p: any) => opKey(p.body) === opKey(reactA)).map((p: any) => p.body)).toEqual([lowerReact]);
+        expect(foldReactions(engine.reactionOps.map((p: any) => p.body))).toEqual([{ messageId: msgBody.id, emoji: lowerReact.emoji, memberIds: [them] }]);
+
+        expect(engine.retractOps.filter((p: any) => p.body.target === msgToRetractBody.id).map((p: any) => p.body)).toEqual([retractReal]);
+        expect(isRetracted(engine.messages.find((m: any) => m.packet.body.id === msgToRetractBody.id))).toBe(true);
+
+        const curState = foldTopicCuration(engine.curationPackets().map((p: any) => p.body), curationRoomContextFrom(roster, { members }));
+        expect(effectiveTopicTag(curState, 'message', msgBody.id, undefined)).toBe(lowerCur.topicTag ?? undefined);
+        expect(engine.curationPackets().map((p: any) => p.body)).toEqual([lowerCur]);
+
+        await engine.close();
+      }
+    }
+
+    // Persisted retractions + reload + new joiner sync (including separate device-qualified deletions under one member),
+    // reactions whose winner targets a retracted message, and same-(deviceId, id) message body conflicts behind >128 newer matching entries (#419).
+    records.clear();
+    const { analyzeHistory, buildHistoryHave, stepBodyHashScan } = await import('./history-sync');
+    const { engineStateChunks, selectHistoryEntries } = await import('./state-boundary');
+    const signAlex2 = async <T extends object>(body: T) => ({ body, signature: await alex2.sign(body) });
+    const m1 = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: 'first target', at: 200, visibility: 'room' as const, seq: 1 };
+    const m2 = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: 'second target', at: 210, visibility: 'room' as const, seq: 2 };
+    const mLive = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: 'stays live', at: 220, visibility: 'room' as const, seq: 3 };
+    const dualSameMemberId = crypto.randomUUID();
+    const mDual1 = { kind: 'message' as const, roomId, id: dualSameMemberId, deviceId: alex.id, memberId: them, text: 'alex phone copy', at: 225, visibility: 'room' as const, seq: 4 };
+    const mDual2 = { kind: 'message' as const, roomId, id: dualSameMemberId, deviceId: alex2.id, memberId: them, text: 'alex laptop copy', at: 226, visibility: 'room' as const, seq: 1 };
+    const conflictMsgId = crypto.randomUUID();
+    const conflictBodyA = { kind: 'message' as const, roomId, id: conflictMsgId, deviceId: alex.id, memberId: them, text: 'promise A', at: 230, visibility: 'room' as const, seq: 5 };
+    const conflictBodyB = { kind: 'message' as const, roomId, id: conflictMsgId, deviceId: alex.id, memberId: them, text: 'promise B', at: 231, visibility: 'room' as const, seq: 5 };
+    const newerMatchingSigned = await Promise.all(Array.from({ length: 132 }, (_, i) =>
+      signAlex({ kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: `matching-${i}`, at: 1_000 + i, visibility: 'room' as const, seq: 6 + i })));
+
+    // 1. Retractions sharing one op id across m1 and m2, PLUS two device-qualified deletions on alex & alex2 for dualSameMemberId:
+    //    Peer 1 applies del1 + delDual1, reloads from persisted stubs, then receives del2 + delDual2;
+    //    a brand-new joiner syncing stateChunks from Peer 1 deletes ALL FOUR messages (both m1/m2 and both device copies of dualSameMemberId).
+    const sharedDelId = crypto.randomUUID();
+    const del1 = { kind: 'retract' as const, roomId, id: sharedDelId, deviceId: alex.id, memberId: them, at: 300, target: m1.id, visibility: 'room' as const };
+    let del2 = { ...del1, target: m2.id, at: 301 };
+    for (let t = 301; !supersedes({ body: del1 }, { body: del2 }); t++) del2 = { ...del1, target: m2.id, at: t };
+    const delDual1 = { kind: 'retract' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, at: 310, target: dualSameMemberId, targetDeviceId: alex.id, seq: 4, visibility: 'room' as const };
+    const delDual2 = { kind: 'retract' as const, roomId, id: crypto.randomUUID(), deviceId: alex2.id, memberId: them, at: 311, target: dualSameMemberId, targetDeviceId: alex2.id, seq: 1, visibility: 'room' as const };
+
+    // 2. Reaction equivocation where higher-hash body targets mLive ('👍') and lower-hash body targets retracted m1 ('❤️'):
+    //    chips() keeps it hidden on the timeline while stateChunks sync removes '👍' from a peer that saw the live reaction first.
+    const eqReactId = crypto.randomUUID();
+    const reactOnLive = { kind: 'reaction' as const, roomId, id: eqReactId, deviceId: alex.id, memberId: them, messageId: mLive.id, emoji: '👍' as const, revision: 1, at: 400, visibility: 'room' as const };
+    let reactOnRetracted = { ...reactOnLive, messageId: m1.id, emoji: '❤️' as const, at: 401 };
+    for (let t = 401; !supersedes({ body: reactOnLive }, { body: reactOnRetracted }); t++) {
+      reactOnRetracted = { ...reactOnLive, messageId: m1.id, emoji: '❤️' as const, at: t };
+    }
+
+    const { engine: peer1 } = await engineWith();
+    await peer1.update(statusWith({ roster, members, devices }));
+    for (const mb of [m1, m2, mLive, mDual1, conflictBodyA]) await peer1.handleIncomingPacket(alex.id, await signAlex(mb), true);
+    await peer1.handleIncomingPacket(alex2.id, await signAlex2(mDual2), true);
+    for (const pkt of newerMatchingSigned) await peer1.handleIncomingPacket(alex.id, pkt, true);
+    await peer1.handleIncomingPacket(alex.id, await signAlex(del1), true);
+    await peer1.handleIncomingPacket(alex.id, await signAlex(delDual1), true);
+    await peer1.handleIncomingPacket(alex.id, await signAlex(reactOnLive), true);
+    expect(peer1.chips()).toEqual([{ messageId: mLive.id, emoji: '👍', memberIds: [them] }]);
+    await peer1.close();
+
+    // Reload Peer 1 from IndexedDB (m1 and mDual1 are now persisted stubs), then deliver del2, delDual2, and reactOnRetracted.
+    const { engine: reloaded1 } = await engineWith();
+    await reloaded1.update(statusWith({ roster, members, devices }));
+    await reloaded1.handleIncomingPacket(alex.id, await signAlex(del2), true);
+    await reloaded1.handleIncomingPacket(alex2.id, await signAlex2(delDual2), true);
+    await reloaded1.handleIncomingPacket(alex.id, await signAlex(reactOnRetracted), true);
+    expect(reloaded1.messages.filter((m: any) => [m1.id, m2.id, dualSameMemberId].includes(m.packet.body.id)).every((m: any) => isRetracted(m))).toBe(true);
+    // Winning reaction on retracted m1 clears '👍' on mLive and stays hidden on the timeline!
+    expect(reloaded1.chips()).toEqual([]);
+
+    // Sync reloaded1's stateChunks + history with a separate storage map representing a newly joined Peer 2 that initially held reactOnLive & conflictBodyB behind 132 newer matching entries,
+    // while Peer 1 ALSO holds 64 ordinary newer missing entries filling the entire first response (`more: true, nextCursor`) so `conflictBodyA` lands on Page 2.
+    const peer1Chunks = engineStateChunks(reloaded1 as never, robin.id);
+    const extraMissingSigned = await Promise.all(Array.from({ length: 64 }, (_, i) =>
+      signAlex({ kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: them, text: `page1-missing-${i}`, at: 5_000 + i, visibility: 'room' as const, seq: 138 + i })));
+    const peer1Messages = [
+      ...reloaded1.messages,
+      ...extraMissingSigned.map((packet, i) => ({ packet, targets: [] as string[], receipts: [] as string[], receivedAt: 50_000 + i })),
+    ];
+    await reloaded1.close();
+
+    records.clear();
+    const { engine: peer2 } = await engineWith();
+    await peer2.update(statusWith({ roster, members, devices }));
+    for (const mb of [m1, m2, mLive, mDual1, conflictBodyB]) await peer2.handleIncomingPacket(alex.id, await signAlex(mb), true);
+    await peer2.handleIncomingPacket(alex2.id, await signAlex2(mDual2), true);
+    for (const pkt of newerMatchingSigned) await peer2.handleIncomingPacket(alex.id, pkt, true);
+    await peer2.handleIncomingPacket(alex.id, await signAlex(reactOnLive), true);
+    expect(peer2.chips()).toEqual([{ messageId: mLive.id, emoji: '👍', memberIds: [them] }]);
+
+    for (const chunk of peer1Chunks as any[]) {
+      if (chunk.kind === 'retractions') await peer2.acceptRetractions(chunk, true);
+      if (chunk.kind === 'reactions') await peer2.acceptReactions(chunk, true);
+    }
+    // Peer 2 now agrees with reloaded Peer 1 on ALL retracted messages (including both device copies under dualSameMemberId) and zero visible reaction chips.
+    const dualCopiesOnPeer2 = peer2.messages.filter((m: any) => m.packet.body.id === dualSameMemberId);
+    expect(dualCopiesOnPeer2).toHaveLength(2);
+    expect(dualCopiesOnPeer2.every((m: any) => isRetracted(m))).toBe(true);
+    expect(peer2.messages.filter((m: any) => m.packet.body.id === m1.id || m.packet.body.id === m2.id).every((m: any) => isRetracted(m))).toBe(true);
+    expect(peer2.chips()).toEqual([]);
+    await peer2.acceptReactions({ kind: 'reactions', roomId, ops: [await signAlex(reactOnLive)] }, true);
+    expect(peer2.chips()).toEqual([]);
+
+    // Live BrowserPeers sendHistoryHaveTo -> acceptHistory rotation discovers conflictBodyA vs conflictBodyB behind 132 (>128) newer matching messages, persists across reload, and settles in 2 rounds.
+    const serveOpts = { selfDeviceId: local.id, rosterRule: (await import('./history-roster')).rosterServeRule };
+    const sentHaves: any[] = [];
+    peer2.sendHistoryPackets = (_targetId: string, packets: any[]) => {
+      sentHaves.push(...packets);
+      return true;
+    };
+    peer2.resetBodyHashScan(robin.id);
+    expect(peer2.sendHistoryHaveTo(robin.id, undefined, undefined, false, 0)).toBe(true);
+    while (sentHaves.length) {
+      const have = sentHaves.shift();
+      const page = selectHistoryEntries(peer1Messages, have, robin.id, statusWith({ roster, members, devices }) as never, me, undefined, roster, undefined, serveOpts);
+      if (!page.entries.length) {
+        if (have.cursor || have.moreHashes) await peer2.acceptHistory(robin.id, { kind: 'history', roomId, entries: [], done: true }, true);
+      } else {
+        await peer2.acceptHistory(robin.id, { kind: 'history', roomId, entries: page.entries, ...(page.more ? { more: true, nextCursor: page.nextCursor } : { done: true }) }, true);
+      }
+    }
+    expect(analyzeHistory(peer2.messages).equivocatingDevices.has(alex.id)).toBe(true);
+    expect(analyzeHistory(peer2.messages).equivocatingMessageIds.has(conflictMsgId)).toBe(true);
+    await peer2.close();
+
+    // Reload Peer 2 from IndexedDB and verify the conflict indicator survives reload and settles in history-have across every slice.
+    const { engine: reloaded2 } = await engineWith();
+    await reloaded2.update(statusWith({ roster, members, devices }));
+    const keptConflict = reloaded2.messages.find((m: any) => m.packet.body.id === conflictMsgId);
+    expect(keptConflict.packet.body.text).toBe('promise B');
+    expect(keptConflict.conflict?.body.text).toBe('promise A');
+    expect(analyzeHistory(reloaded2.messages).equivocatingDevices.has(alex.id)).toBe(true);
+    for (const bodyHashOffset of [0, 128]) {
+      const settledHave = buildHistoryHave(roomId, reloaded2.messages, { bodyHashOffset });
+      expect(selectHistoryEntries(reloaded2.messages, settledHave, robin.id, statusWith({ roster, members, devices }) as never, me, undefined, roster, undefined, serveOpts).entries).toEqual([]);
+    }
+    await reloaded2.close();
+
+    // Also cover a browser peer with <= 128 held entries (`moreHashes` absent on Page 1) receiving 64 ordinary missing entries on Page 1 and a differing body on Page 2.
+    records.clear();
+    const { engine: peer3 } = await engineWith();
+    await peer3.update(statusWith({ roster, members, devices }));
+    for (const mb of [m1, m2, mLive, mDual1, conflictBodyB]) await peer3.handleIncomingPacket(alex.id, await signAlex(mb), true);
+    const peer3Haves: any[] = [];
+    peer3.sendHistoryPackets = (_targetId: string, packets: any[]) => { peer3Haves.push(...packets); return true; };
+    peer3.resetBodyHashScan(robin.id);
+    expect(peer3.sendHistoryHaveTo(robin.id, undefined, undefined, false, 0)).toBe(true);
+    expect(peer3Haves[0]?.moreHashes).toBeUndefined();
+    let peer3Pages = 0;
+    while (peer3Haves.length) {
+      const have = peer3Haves.shift();
+      const page = selectHistoryEntries(peer1Messages, have, robin.id, statusWith({ roster, members, devices }) as never, me, undefined, roster, undefined, serveOpts);
+      peer3Pages++;
+      if (page.entries.length) {
+        await peer3.acceptHistory(robin.id, { kind: 'history', roomId, entries: page.entries, ...(page.more ? { more: true, nextCursor: page.nextCursor } : { done: true }) }, true);
+      } else if (have.cursor || have.moreHashes) {
+        await peer3.acceptHistory(robin.id, { kind: 'history', roomId, entries: [], done: true }, true);
+      }
+    }
+    expect(peer3Pages).toBeGreaterThanOrEqual(2);
+    expect(peer3.messages.find((m: any) => m.packet.body.id === conflictMsgId)?.conflict?.body.text).toBe('promise A');
+    await peer3.close();
+  });
+
   test('F7: the host\'s removal holds whatever the room service does: resolved from its own roster when asked, its next roster removes the member\'s devices and nobody else, and says the service still lists one', async () => {
     const me1 = await self(), phone = await withEnc(high), laptop = await withEnc(high2);
     const alex = await withEnc(await keyPairWhere(k => k.id !== high.id && k.id !== high2.id && k.id !== local.id)), alexMember = crypto.randomUUID();
@@ -3081,11 +3321,12 @@ describe('roster trust: once a roster is verified, the room service adds no devi
 
   test('the trust view lists the devices the verified roster gives this person, whatever member the service reports for them', async () => {
     const me1 = await self(), host = await withEnc(high), mine = await withEnc(high2);
-    const roster = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(mine, me)]);
+    const roster = await rosterBy(host, 1, [admitted(entryOf(me1, me), 10), admitted(entryOf(host, them), 11), admitted(entryOf(mine, me), 12)]);
     const { engine } = await engineWith();
     // The service reports this person's other device under the host's member, and the host's under this person's.
     await engine.update(statusWith({ roster, devices: [recordOf(me1, me), recordOf(host, me, 's-host'), recordOf(mine, them, 's-mine')] }));
     expect([...(engine.status.trust.ownDevices ?? [])].sort()).toEqual([me1.id, mine.id].sort());
+    expect(engine.status.trust.deviceAdmissions).toEqual({ [me1.id]: 10, [host.id]: 11, [mine.id]: 12 });
     await engine.close();
   });
 

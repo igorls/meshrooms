@@ -4,13 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  EventFeed, LOCAL_API_FILE, LOCAL_PAGE_FLAG, LocalAccess, MAX_PENDING_TICKETS, MAX_SESSIONS, MAX_WAITERS, MAX_WAITERS_PER_TOKEN, PAGE_CSP, SESSION_IDLE_MS, SESSION_TTL_MS, TICKET_TTL_MS, helloProof, localApiHandler, localControlToken, readLocalApi,
+  EventFeed, LOCAL_API_FILE, LOCAL_PAGE_FLAG, pageCsp, LocalAccess, MAX_PENDING_TICKETS, MAX_SESSIONS, MAX_WAITERS, MAX_WAITERS_PER_TOKEN, PAGE_CSP, SESSION_IDLE_MS, SESSION_TTL_MS, TICKET_TTL_MS, helloProof, localApiHandler, localControlToken, readLocalApi,
   requestBrowserLink, startLocalApi,
 } from './local-api';
-import { COMPANION_CODE_FILE, MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, companionAsk, companionCode, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
+import { COMPANION_CODE_FILE, HOST_LINK_FILE, HOST_VOUCHED_FILE, keepHostLink, MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, companionAsk, companionCode, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
 import type { AttachmentRef } from '../src/browser/files';
-import { HISTORY_WANTED_FILE, PASS_DEADLINES, PERSON_STATUS_FILE, STATUS_HEARTBEAT_WRITE_MS, VFS_CHANGED_FILE, personStatusOf, personStatusSemanticKey, readAgentLinks, readLocalAdmissions, wantedHistory, LOCAL_ADMISSIONS_FILE, ROOM_LINK_KEY_FILE, RUNNER_TRUST_FILE, runnerTrustOf, dropByHandAdmissions, newRoomLinkKey, pageOwnerId, pageTrust, recordLocalAdmission, requestsByLink, roomLinkKey } from './browser-agent';
+import { HOST_CHANGED_FILE, REANCHOR_FILE, HISTORY_WANTED_FILE, PASS_DEADLINES, PERSON_STATUS_FILE, STATUS_HEARTBEAT_WRITE_MS, VFS_CHANGED_FILE, personStatusOf, personStatusSemanticKey, readAgentLinks, readLocalAdmissions, wantedHistory, LOCAL_ADMISSIONS_FILE, ROOM_LINK_KEY_FILE, RUNNER_TRUST_FILE, runnerTrustOf, dropByHandAdmissions, newRoomLinkKey, pageOwnerId, pageTrust, recordLocalAdmission, requestsByLink, roomLinkKey } from './browser-agent';
 import { ACTIVITY_RESEND_MS, PACKET_STALE_MS } from '../src/browser/activity';
 import type { VfsRpc } from './local-vfs';
 import { testDirectory } from './test-directory';
@@ -59,9 +59,9 @@ async function personWithRoom() {
 }
 
 /** The API on a real loopback port. `as(token)` is what the Meshrooms page sends: its exact Origin and its session token. */
-async function served(existing?: Awaited<ReturnType<typeof personWithRoom>>) {
+async function served(existing?: Awaited<ReturnType<typeof personWithRoom>>, options: { newHostWaitMs?: number } = {}) {
   const room = existing ?? await personWithRoom(), logs: string[] = [];
-  const api = startLocalApi({ dir: room.daemon, home: room.home, port: 0, log: line => logs.push(line) });
+  const api = startLocalApi({ dir: room.daemon, home: room.home, port: 0, log: line => logs.push(line), ...options });
   cleanups.push(() => api.stop());
   const base = `http://127.0.0.1:${api.port}`, origin = base;
   const call = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) => fetch(`${base}${path}`, init);
@@ -721,7 +721,18 @@ test('pages come only from the built UI folder, under the page CSP; without one 
   const nonce = nonceMatch![1];
   expect(Buffer.from(nonce, 'base64').length).toBe(16);
   expect(csp).not.toContain("'unsafe-inline'");
-  expect(csp).toContain("connect-src 'self'");
+  // Pinned whole: its own origin and blob: (bytes this browser already holds, read for agent cards). Nothing wider.
+  expect(/(?:^|; )(connect-src [^;]*)/.exec(csp)?.[1]).toBe("connect-src 'self' blob:");
+  // Pinned: without it a sandboxed card could navigate its own frame to another site (web/e2e/specs/room/card-navigation.spec.ts).
+  expect(/(?:^|; )(frame-src [^;]*)/.exec(csp)?.[1]).toBe(`frame-src http://127.0.0.1:${port}/artifact-frame http://localhost:${port}/artifact-frame`);
+  // A framed document may load the shell and nothing else from this origin.
+  for (const dest of ['iframe', 'frame', 'embed', 'object']) {
+    const framed = (path: string) => handler(new Request(`http://127.0.0.1:${port}${path}`, { headers: { host: `127.0.0.1:${port}`, 'Sec-Fetch-Dest': dest } }));
+    expect((await framed('/')).status, dest).toBe(403);
+    expect((await framed('/api/rooms')).status, dest).toBe(403);
+    expect((await framed('/artifact-frame?next=/api')).status, dest).toBe(403);
+    expect((await framed('/artifact-frame')).status, dest).toBe(200);
+  }
   expect(index.headers.get('etag')).toBeNull();
   expect(index.headers.get('last-modified')).toBeNull();
   expect(index.headers.get('set-cookie')).toBeNull();
@@ -737,7 +748,7 @@ test('pages come only from the built UI folder, under the page CSP; without one 
 
   const asset = await page(handler, '/assets/app.js');
   expect(asset.status).toBe(200);
-  expect(asset.headers.get('content-security-policy')).toBe(PAGE_CSP);
+  expect(asset.headers.get('content-security-policy')).toBe(pageCsp(port));
   expect(new URL(`http://127.0.0.1:${port}/assets/..%2f..%2fsecret.txt`).pathname).toBe('/assets/..%2f..%2fsecret.txt');
   // Only built assets by name: no escapes, no traversal, nothing else in the folder.
   for (const path of ['/../secret.txt', '/%2e%2e/secret.txt', '/assets/%2e%2e/%2e%2e/secret.txt', '/assets/..%2f..%2fsecret.txt', '/..%2fsecret.txt', '/..%5csecret.txt',
@@ -787,7 +798,7 @@ test('a release serves its verified UI from memory only: listed files, never the
   expect(seenNonces.size).toBe(4);
   const script = await page('/assets/index-abc.js');
   expect(script.status).toBe(200);
-  expect(script.headers.get('content-security-policy')).toBe(PAGE_CSP);
+  expect(script.headers.get('content-security-policy')).toBe(pageCsp(port));
   expect(script.headers.get('content-type')).toStartWith('text/javascript');
   expect(await script.text()).toBe('console.log(1)');
   for (const path of ['/assets/other.js', '/index.html', '/assets/..%2findex.html', '/notes.txt']) expect((await page(path)).status).toBe(404);
@@ -1854,7 +1865,10 @@ test("the app's page is told which devices its runner's roster does not trust, a
   // The service's own `trust` is never what the page gets: the devices the roster does not list are flagged, and the
   // removed one is named as removed.
   const told = pageTrust(status, new TrustedDevices(roster, [], true), self.id, ['req-1']);
-  expect(told).toEqual({ unconfirmed: [stranger.id, gone.id], host: self.id, hostMember: me, attestedRequests: ['req-1'], ownMember: me, removedDevices: [gone.id] });
+  expect(told).toEqual({ unconfirmed: [stranger.id, gone.id], deviceAdmissions: {}, host: self.id, hostMember: me, attestedRequests: ['req-1'], ownMember: me, removedDevices: [gone.id] });
+  // Service timestamps alone grant no card consent. Only the listed device whose roster entry carries an admission is eligible.
+  const stamped = { ...roster, body: { ...roster.body, devices: roster.body.devices.map(d => d.id === listed.id ? { ...d, admittedAt: 42 } : d) } };
+  expect(pageTrust(status, new TrustedDevices(stamped), self.id)?.deviceAdmissions).toEqual({ [listed.id]: 42 });
   // No roster and no pin: the service's list is all there is, as in a browser. Not admitted: nothing at all.
   expect(pageTrust(status, new TrustedDevices(undefined, [], false), self.id)).toEqual({ unconfirmed: [] });
   expect(pageTrust({ ...status, memberId: undefined }, new TrustedDevices(roster, [], true), self.id)).toBeUndefined();
@@ -1992,4 +2006,69 @@ test("when the host role reaches this person, the admissions made by hand before
   dropByHandAdmissions(dir, 'unknown-before');
   expect(readLocalAdmissions(dir).map(a => a.id).sort()).toEqual([asHost.id, checked.id].sort());
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('take-new-host (issue #424): the page vouches for the new host of a room held on a change of host, only from this origin with its session, only with a link the app opened and the fingerprint typed', async () => {
+  const room = await served(undefined, { newHostWaitMs: 50 });
+  const { call, as, origin, agent, signIn } = room;
+  const token = await signIn();
+  const anchored = 'a1'.repeat(32), servedHost = 'b2'.repeat(32), pin = servedHost.slice(0, 32);
+  const vouch = (fingerprint: unknown, headers: Record<string, string> = as(token)) => call(`/api/local/rooms/${roomId}/take-new-host`, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint }) });
+  const answer = async (fingerprint: unknown) => { const response = await vouch(fingerprint); expect(response.status).toBe(200); return response.json(); };
+  const status = async () => (await (await call(`/api/local/rooms/${roomId}/status`, { headers: as(token) })).json() as { status: RoomStatus | null }).status;
+  // Not held: nothing to take, whatever is typed.
+  runnerWrote(agent.dir, { roomId, memberId: me, ownerId: alex, trust: { unconfirmed: [] } });
+  expect(await answer(pin)).toEqual({ ok: false, code: 'not-held' });
+  // Held on a change of host (the runner says so): the page is told, and that no link it could vouch with was opened.
+  writeFileSync(join(agent.dir, HOST_CHANGED_FILE), JSON.stringify({ version: 1, offered: 50, anchored, served: servedHost }));
+  runnerWrote(agent.dir, { roomId, memberId: me, ownerId: alex, trust: { unconfirmed: [], hostChanged: { anchored, served: servedHost }, held: true } });
+  expect((await status())!.trust!.hostChanged).toEqual({ anchored, served: servedHost, hasFreshHostLink: false });
+  // Only the page, from its origin, with its session: another site, a missing Origin and a missing token are refused.
+  expect((await vouch(pin, { Authorization: `Bearer ${token}`, Origin: 'https://evil.example' })).status).toBe(403);
+  expect((await vouch(pin, { Authorization: `Bearer ${token}` })).status).toBe(403);
+  expect((await vouch(pin, { Origin: origin })).status).toBe(401);
+  expect((await vouch(pin, { ...as(token), 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+  // The service's host alone, with no link the app opened: never taken.
+  expect(await answer(pin)).toEqual({ ok: false, code: 'no-link' });
+  expect(existsSync(join(agent.dir, REANCHOR_FILE))).toBe(false);
+  // A link opened more than ten minutes ago.
+  keepHostLink(agent, pin, Date.now() - 10 * 60_000 - 1_000);
+  expect(await answer(pin)).toEqual({ ok: false, code: 'link-expired' });
+  // The app opened the new host's link now: the page may vouch, and nothing changed by itself.
+  keepHostLink(agent, pin);
+  expect((await status())!.trust!.hostChanged!.hasFreshHostLink).toBe(true);
+  expect(existsSync(join(agent.dir, REANCHOR_FILE))).toBe(false);
+  // A fingerprint that does not match: refused, naming no host, the link still usable.
+  for (const typed of [anchored, 'cd34'.repeat(8), 'not hex', 42]) {
+    const refused = await answer(typed);
+    expect(refused).toEqual({ ok: false, code: 'fingerprint-mismatch' });
+    expect(JSON.stringify(refused)).not.toContain(pin.slice(0, 8));
+  }
+  expect(JSON.parse(readFileSync(join(agent.dir, HOST_LINK_FILE), 'utf8'))).not.toHaveProperty('used');
+  // Typed as the host reads it out: recorded for the runner, which takes it as `reanchor --new-host` would.
+  expect(await answer(pin.toUpperCase().match(/.{4}/g)!.join(' '))).toEqual({ ok: true, hostFingerprint: pin });
+  expect(JSON.parse(readFileSync(join(agent.dir, REANCHOR_FILE), 'utf8'))).toEqual({ pin, until: expect.any(Number), newHost: true });
+  expect(JSON.parse(readFileSync(join(agent.dir, HOST_VOUCHED_FILE), 'utf8'))).toEqual([{ at: expect.any(Number), from: anchored, host: pin, linkAt: expect.any(Number) }]);
+  expect((await status())!.trust!.hostChanged!.hasFreshHostLink).toBe(false);
+  // Once.
+  expect(await answer(pin)).toEqual({ ok: false, code: 'already-used' });
+  // The event feed reports both a host link opened by the app and its ten-minute expiry as `status` events, so an open
+  // dialog updates `hasFreshHostLink` without waiting for the runner's heartbeat.
+  let clock = 1_000_000;
+  const feed = new EventFeed(room.home, () => clock);
+  feed.poll();
+  const c0 = feed.cursor;
+  keepHostLink(agent, pin, clock);
+  feed.poll();
+  expect((await feed.since(c0, 0)).events).toEqual([expect.objectContaining({ type: 'status', roomId })]);
+  const c1 = feed.cursor;
+  clock += 10 * 60_000;
+  feed.poll();
+  expect((await feed.since(c1, 0)).events).toEqual([]);
+  clock += 1;
+  feed.poll();
+  expect((await feed.since(c1, 0)).events).toEqual([expect.objectContaining({ type: 'status', roomId })]);
+  // A room this person is not in.
+  expect((await call(`/api/local/rooms/${crypto.randomUUID()}/take-new-host`, { method: 'POST', headers: { ...as(token), 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint: pin }) })).status).toBe(404);
 });

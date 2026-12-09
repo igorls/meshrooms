@@ -131,7 +131,10 @@
           "options": {
             "host": "127.0.0.1",
             "port": 4317,
-            "proxyConfig": "proxy.conf.json"
+            "proxyConfig": "proxy.conf.json",
+            "headers": {
+              "Content-Security-Policy": "frame-src 'self'"
+            }
           },
           "configurations": {
             "production": {

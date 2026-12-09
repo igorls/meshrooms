@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { decisionOfTask, taskHistory, type WorkRef } from '@domain/browser/work-pane';
 import { formatTaskThreadId } from '@domain/browser/work-threads';
-import type { TaskEvent } from '@domain/browser/board';
+import { taskEventKey, type TaskEvent } from '@domain/browser/board';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { CurationUndoScope } from '@domain/browser/topic-curation';
@@ -204,7 +204,7 @@ export class TaskDetail {
   protected readonly historyRows = computed<readonly HistoryRowView[]>(() => {
     const mapName = (memberId: string, subject = false) => this.nameOf(memberId, subject);
     return this.rawHistory().map(event => ({
-      id: event.id,
+      id: taskEventKey(event),
       avatar: this.memberView(event.memberId),
       description: describeTaskHistory(event, mapName, this.paneCopy, true),
       at: event.at,

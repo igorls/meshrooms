@@ -27,6 +27,7 @@
 // Screenshots and logs go to .impeccable/review (MESHROOMS_SMOKE_OUT to choose another folder).
 import { createRequire } from 'node:module';
 import { personInvite, waitForVerifiedMember } from './desktop-smoke-membership.mjs';
+import { readPostedNotices } from './desktop-smoke-log.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -99,7 +100,7 @@ const until = async (look, what, ms = 60_000) => {
 };
 const endpoint = () => { try { return JSON.parse(readFileSync(join(daemonDir, 'local-api.json'), 'utf8')); } catch { return undefined; } };
 const proofOf = api => createHmac('sha256', api.secret).update('meshrooms-local-control').digest('base64url');
-const notices = () => existsSync(notified) ? readFileSync(notified, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+const notices = () => readPostedNotices(notified);
 const identities = () => bridge('agent', 'list').agents;
 const approvalsFile = join(person, 'approvals.json');
 

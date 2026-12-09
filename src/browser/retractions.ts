@@ -24,13 +24,16 @@ export type RetractBody = {
 export type RetractPacket = { body: RetractBody; signature: string };
 export type RetractionSync = { kind: 'retractions'; roomId: string; ops: RetractPacket[] };
 
-/** Composite `(deviceId, id)` key for retraction & reaction operations so another member cannot squat on an op ID. */
+/** Composite `(deviceId, id)` key for reaction operations so another member cannot squat on an op ID. */
 export const opKey = (body: Pick<RetractBody, 'deviceId' | 'id'>) => `${body.deviceId}:${body.id}`;
+/** Per-target `(memberId, target, targetDeviceId)` key so device-qualified deletions for distinct copies coexist while older unqualified receipts keep their own slot. */
+export const retractTargetKey = (body: Pick<RetractBody, 'memberId' | 'target' | 'targetDeviceId'>) =>
+  `${body.memberId}\0${body.target}\0${body.targetDeviceId ?? ''}`;
 
 /** A stored message of either store (browser or bridge). `retracted` sits beside the packet, so it is never signed. */
 type Stored = {
-  packet: { body: { kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number; replyTo?: string; threadId?: string; surface?: string; attachments?: { sha256: string }[] }; signature: string };
-  targets: string[]; receipts: string[]; retracted?: true;
+  packet: { body: { kind: 'message'; roomId: string; id: string; deviceId: string; memberId: string; text: string; at: number; replyTo?: string; threadId?: string; surface?: string; attachments?: { sha256: string }[]; card?: unknown }; signature: string };
+  targets: string[]; receipts: string[]; retracted?: true; conflict?: unknown;
 };
 
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
@@ -51,19 +54,22 @@ export function validRetractBody(body: unknown, roomId: string): body is Retract
  * device can retract. The caller has already checked the signature against a device of `op.memberId`.
  */
 export function mayRetract(op: RetractBody, message: Stored['packet']['body']) {
-  return op.target === message.id && op.roomId === message.roomId && op.memberId === message.memberId;
+  return op.target === message.id && op.roomId === message.roomId && op.memberId === message.memberId
+    && (op.targetDeviceId === undefined || op.targetDeviceId === message.deviceId);
 }
 
 export const isRetracted = (message: { retracted?: true }) => message.retracted === true;
 
 /**
- * The message with its content gone: text, attachments and signature. `threadId` and `surface` stay on the stub so
- * thread ordering and root linkage remain intact. A stub is never sent, so its empty signature is never checked, and
+ * The message with its content gone: text, attachments, its card (the title is content too) and signature. `threadId`
+ * and `surface` stay on the stub so thread ordering and root linkage remain intact. A stub is never sent, so its empty signature is never checked, and
  * with no targets it no longer holds back the window or waits for receipts.
  */
 export function retractedStub<T extends Stored>(message: T): T & { retracted: true } {
-  const { attachments: _attachments, ...body } = message.packet.body;
-  return { ...message, packet: { body: { ...body, text: '' }, signature: '' }, targets: [], receipts: [], retracted: true };
+  const { attachments: _attachments, card: _card, ...body } = message.packet.body;
+  const stub = { ...message, packet: { body: { ...body, text: '' }, signature: '' }, targets: [], receipts: [], retracted: true as const };
+  delete stub.conflict;
+  return stub;
 }
 
 /**
@@ -74,14 +80,15 @@ export function applyRetractions<T extends Stored>(messages: T[], ops: RetractBo
   const byTarget = new Map<string, RetractBody[]>();
   for (const op of ops) byTarget.set(op.target, [...byTarget.get(op.target) ?? [], op]);
   const changed: string[] = [], files = new Set<string>();
+  const conflictRefs = (m: T) => (m as T & { conflict?: { body?: { attachments?: { sha256: string }[] } } }).conflict?.body?.attachments ?? [];
   const next = messages.map(message => {
     const body = message.packet.body;
     if (isRetracted(message) || !byTarget.get(body.id)?.some(op => mayRetract(op, body))) return message;
     changed.push(body.id);
-    for (const ref of body.attachments ?? []) files.add(ref.sha256);
+    for (const ref of [...body.attachments ?? [], ...conflictRefs(message)]) files.add(ref.sha256);
     return retractedStub(message);
   });
-  for (const message of next) for (const ref of message.packet.body.attachments ?? []) files.delete(ref.sha256);
+  for (const message of next) for (const ref of [...message.packet.body.attachments ?? [], ...conflictRefs(message)]) files.delete(ref.sha256);
   return { messages: changed.length ? next : messages, changed, released: [...files] };
 }
 
@@ -96,28 +103,72 @@ export const MAX_UNRESOLVED_PER_MEMBER = 200;
  * the oldest whose message this device no longer holds make room, so deleting never fails. A retraction of a held
  * message is never dropped: stubs aren't sent, so it is what tells a device that was offline to remove the message.
  */
-export function addRetractions<T extends Pick<RetractPacket, 'body'>>(log: T[], incoming: T[], messages: Pick<Stored, 'packet'>[], max = MAX_RETRACTIONS): { log: T[]; added: T[] } {
-  // Group by message id (not last-wins) so an attacker squatting on another member's message id can never hide the real message from retraction checks.
-  const held = new Map<string, Stored['packet']['body'][]>();
+export function addRetractions<T extends Pick<RetractPacket, 'body'>>(
+  log: T[],
+  incoming: T[],
+  messages: Pick<Stored, 'packet'>[],
+  max = MAX_RETRACTIONS,
+  supersedesOp: (held: T, next: T) => boolean = () => false,
+): { log: T[]; added: T[] } {
+  // Index held messages both by bare `id` (for older unqualified receipts) and by `(deviceId, id)` (for device-qualified receipts)
+  // so another device's copy under the same ID never hides a real target or drops a parked deletion for an unreceived copy.
+  const byTarget = new Map<string, Stored['packet']['body'][]>();
+  const byCopy = new Map<string, Stored['packet']['body']>();
   for (const m of messages) {
-    const list = held.get(m.packet.body.id);
-    if (list) list.push(m.packet.body);
-    else held.set(m.packet.body.id, [m.packet.body]);
+    const b = m.packet.body;
+    byCopy.set(`${b.deviceId}\0${b.id}`, b);
+    const list = byTarget.get(b.id);
+    if (list) list.push(b);
+    else byTarget.set(b.id, [b]);
   }
-  const ids = new Set(log.map(op => opKey(op.body))), targets = new Set(log.map(op => `${op.body.memberId}\0${op.body.target}`));
+  const matchOf = (body: RetractBody): 'valid' | 'invalid' | 'unresolved' => {
+    if (body.targetDeviceId !== undefined) {
+      const exact = byCopy.get(`${body.targetDeviceId}\0${body.target}`);
+      return !exact ? 'unresolved' : mayRetract(body, exact) ? 'valid' : 'invalid';
+    }
+    const matches = byTarget.get(body.target);
+    return !matches ? 'unresolved' : matches.some(m => mayRetract(body, m)) ? 'valid' : 'invalid';
+  };
+  const working: T[] = [];
+  const indexByTarget = new Map<string, number>();
+  let migrated = false;
+  for (const entry of log) {
+    const key = retractTargetKey(entry.body);
+    const existingIdx = indexByTarget.get(key);
+    if (existingIdx !== undefined) {
+      migrated = true;
+      if (supersedesOp(working[existingIdx], entry)) working[existingIdx] = entry;
+      continue;
+    }
+    indexByTarget.set(key, working.length);
+    working.push(entry);
+  }
   const unresolved = new Map<string, number>();
-  for (const { body } of log) if (!held.has(body.target)) unresolved.set(body.memberId, (unresolved.get(body.memberId) ?? 0) + 1);
+  for (const { body } of working) {
+    if (matchOf(body) !== 'valid') unresolved.set(body.memberId, (unresolved.get(body.memberId) ?? 0) + 1);
+  }
   const added: T[] = [];
   for (const op of incoming) {
-    const { body } = op, idKey = opKey(body), key = `${body.memberId}\0${body.target}`, matches = held.get(body.target);
-    if (ids.has(idKey) || targets.has(key)) continue;
-    if (matches ? !matches.some(message => mayRetract(body, message)) : (unresolved.get(body.memberId) ?? 0) >= MAX_UNRESOLVED_PER_MEMBER) continue;
-    if (!matches) unresolved.set(body.memberId, (unresolved.get(body.memberId) ?? 0) + 1);
-    ids.add(idKey); targets.add(key); added.push(op);
+    const { body } = op, state = matchOf(body);
+    if (state === 'invalid') continue;
+    const key = retractTargetKey(body), existingIdx = indexByTarget.get(key);
+    if (existingIdx !== undefined) {
+      const prev = working[existingIdx];
+      if (matchOf(prev.body) !== 'invalid' && !supersedesOp(prev, op)) continue;
+      working[existingIdx] = op;
+      added.push(op);
+      continue;
+    }
+    const curUnresolved = unresolved.get(body.memberId) ?? 0;
+    if (state === 'unresolved' && curUnresolved >= MAX_UNRESOLVED_PER_MEMBER) continue;
+    if (state === 'unresolved') unresolved.set(body.memberId, curUnresolved + 1);
+    indexByTarget.set(key, working.length);
+    working.push(op);
+    added.push(op);
   }
-  if (!added.length) return { log, added };
-  let excess = log.length + added.length - max;
-  return { log: [...log, ...added].filter(({ body }) => held.has(body.target) || excess-- <= 0), added };
+  if (!added.length && !migrated) return { log, added };
+  let excess = working.length - max;
+  return { log: working.filter(({ body }) => matchOf(body) === 'valid' || excess-- <= 0), added };
 }
 
 /** Data channel messages over 20,000 characters are dropped, so exchanged retractions are split well below that. */

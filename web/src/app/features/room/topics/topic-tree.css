@@ -5,6 +5,7 @@
 /* The open room, unfolded: its topics hang under its row on a thread drawn down the rail. */
 .mr-topic-tree {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-block: var(--space-1) var(--space-2);
   margin-inline-start: var(--space-6);

@@ -1,0 +1,17 @@
+@for (item of cards(); track item.ref.id) {
+  <mr-agent-card
+    [attachment]="item.ref"
+    [url]="item.url"
+    [frame]="item.frame"
+    [height]="item.height"
+    [themed]="item.themed"
+    [always]="item.always"
+    [stopped]="item.stopped"
+    [offerAlways]="item.themed && cardAdmission() !== undefined"
+    [labels]="item.labels"
+    (fetchFile)="onFetchCard($event)"
+    (chooseAlways)="onCardAlways($event)"
+    (stop)="onCardStop(item.ref, $event)"
+    [beforeUnasked]="beforeUnaskedCard"
+  />
+}

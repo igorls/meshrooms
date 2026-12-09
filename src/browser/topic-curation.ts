@@ -11,6 +11,7 @@
 import { isStrictUuid } from './roles';
 import { isValidTopicTag } from './work-topics';
 import { validStateAudience, type StateAudience } from './audience';
+import { supersedes } from './op-choice';
 
 export const CURATION_TARGET_KINDS = ['message', 'task', 'decision'] as const;
 export type CurationTargetKind = (typeof CURATION_TARGET_KINDS)[number];
@@ -434,7 +435,7 @@ const isMergeOp = (op: TopicCurationOpBody): op is MergeScopedOp =>
 /**
  * Pure per-member join-semilattice normalizer (applied identically in admission, fold, and compaction):
  * 1. Structurally validates every op (rejects malformed/NaN revisions).
- * 2. Deduplicates `(memberId, id)` deterministically by max `cmpOp` (same-author equivocation safe).
+ * 2. Deduplicates `(memberId, id)` deterministically by lowest signed-body SHA-256 (`supersedes`).
  * 3. Collapses superseded revisions per `(scope, memberId)` by max `cmpOp`.
  * 4. Bounds each member to at most `MAX_MERGES_PER_MEMBER` merge-scoped ops ranked by descending `cmpOp`.
  *    Because `cmpOp` is a strict total order monotone with per-scope superseding, top-K by `cmpOp` is an exact
@@ -457,7 +458,7 @@ function normalizeMemberOps<T>(
     }
     const idKey = `${body.memberId}\0${body.id}`;
     const prev = byActorId.get(idKey);
-    if (!prev || cmpOp(getBody(prev)!, body) < 0) byActorId.set(idKey, item);
+    if (!prev || supersedes({ body: getBody(prev)! }, { body })) byActorId.set(idKey, item);
   }
 
   const byActorScope = new Map<string, T>();
@@ -1062,9 +1063,9 @@ export function admissibleTopicCurationOps(
   incoming: readonly TopicCurationOpBody[],
   room?: CurationRoomContext,
 ): TopicCurationOpBody[] {
-  const heldKeys = new Set(held.map(b => `${b.memberId}\0${b.id}`));
+  const heldByKey = new Map(held.map(b => [`${b.memberId}\0${b.id}`, JSON.stringify(b)]));
   const merged = admitTopicCurationOps(held.map(body => ({ body })), incoming.map(body => ({ body })), room);
-  return merged.map(p => p.body).filter(b => !heldKeys.has(`${b.memberId}\0${b.id}`));
+  return merged.map(p => p.body).filter(b => heldByKey.get(`${b.memberId}\0${b.id}`) !== JSON.stringify(b));
 }
 
 /**
@@ -1170,7 +1171,7 @@ export function compactTopicCurationOps<T extends { body: TopicCurationOpBody }>
     const k = `${p.body.memberId}\0${p.body.id}`;
     if (!keepKeys.has(k)) continue;
     const cur = bestByKey.get(k);
-    if (!cur || cmpOp(cur.body, p.body) < 0) bestByKey.set(k, p);
+    if (!cur || supersedes(cur, p)) bestByKey.set(k, p);
   }
   return [...bestByKey.values()].sort((a, b) => cmpOp(a.body, b.body));
 }
@@ -1193,7 +1194,7 @@ export function topicCurationSyncChunks(roomId: string, ops: readonly TopicCurat
   return chunks;
 }
 
-/** Verifies signatures on an incoming `topic-curation` batch (sync envelope or live op), skipping already-held `(memberId, id)` ops. */
+/** Verifies signatures on an incoming `topic-curation` batch (sync envelope or live op), admitting new or lower-hash `(memberId, id)` bodies. */
 export async function verifyIncomingCurationOps(
   roomId: string,
   ops: unknown,
@@ -1202,20 +1203,22 @@ export async function verifyIncomingCurationOps(
   verifySig: (publicKey: string, body: unknown, signature: string) => Promise<boolean>,
 ): Promise<TopicCurationPacket[]> {
   if (!Array.isArray(ops) || ops.length > 500) return [];
-  const known = new Set(held.map(op => `${op.body.memberId}\0${op.body.id}`));
-  const accepted: TopicCurationPacket[] = [];
+  const best = new Map<string, TopicCurationPacket>();
+  for (const op of held) best.set(`${op.body.memberId}\0${op.body.id}`, op);
+  const accepted = new Map<string, TopicCurationPacket>();
   for (const op of ops as TopicCurationPacket[]) {
     if (!isTopicCurationPacket(op, roomId)) continue;
     const k = `${op.body.memberId}\0${op.body.id}`;
-    if (known.has(k)) continue;
+    if (!supersedes(best.get(k), op)) continue;
     const author = signerFor(op.body.deviceId, op.body.at);
     if (!author || op.body.memberId !== author.memberId) continue;
     if (await verifySig(author.publicKey, op.body, op.signature)) {
-      known.add(k);
-      accepted.push({ body: op.body, signature: op.signature });
+      const clean = { body: op.body, signature: op.signature };
+      best.set(k, clean);
+      accepted.set(k, clean);
     }
   }
-  return accepted;
+  return [...accepted.values()];
 }
 
 /**
@@ -1291,7 +1294,7 @@ export function applyCurationOps(
   if (next.length > COMPACT_CURATION_AT) next = compactTopicCurationOps(next, room);
   if (opts?.liveTargets || next.length > MAX_CURATION_OPS) next = boundCurationOps(next, room, opts);
   const changed = next.length !== held.length
-    || next.some((p, i) => p.body.id !== held[i]?.body.id || p.body.memberId !== held[i]?.body.memberId);
+    || next.some((p, i) => p !== held[i] && JSON.stringify(p.body) !== JSON.stringify(held[i]?.body));
   return {
     next,
     changed,

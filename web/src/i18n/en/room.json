@@ -199,6 +199,27 @@
     "welcomeInvite": "Invite people",
     "welcomeDone": "Done"
   },
+  "newHost": {
+    "open": "Confirm new host",
+    "title": "Confirm the room's new host",
+    "lead": "Do this only if the host told you, outside this room, that the room has a new host. You are vouching for that host: this device will trust it with this room from now on.",
+    "keptLabel": "Host this device trusts now",
+    "fieldLabel": "New host's fingerprint",
+    "fieldHint": "As the host reads it out to you, in person or on a call. Spaces don't matter.",
+    "vouch": "It must match the room link from the new host that you opened on this device. If you're not sure, close this and keep the room as it is.",
+    "confirm": "Trust the new host",
+    "openLinkFirst": "First open the room link the new host sends you, on this device. Then confirm the new host here within 10 minutes.",
+    "problems": {
+      "invalid": "Type the fingerprint as the host reads it out: 32 to 64 characters, 0–9 and a–f.",
+      "sameHost": "That is the host this device already trusts, so the host did not change. Nothing was changed: keep the room as it is.",
+      "notHeld": "This room is no longer waiting on a change of host. Nothing was changed.",
+      "noLink": "Open the room link the new host sends you on this device first, then confirm here. Nothing was changed.",
+      "linkExpired": "The room link was opened more than 10 minutes ago. Open it again, then confirm. Nothing was changed.",
+      "mismatch": "This fingerprint doesn't match the room link you opened. Nothing was changed. Check the fingerprint with the host again, outside this room.",
+      "alreadyUsed": "That room link has been used once already. Ask the host for a new one. Nothing was changed.",
+      "failed": "The new host couldn't be taken. Nothing was changed. Try again."
+    }
+  },
   "zoom": {
     "toolbarLabel": "Timeline view",
     "groupLabel": "Conversation view",
@@ -298,7 +319,7 @@
     "replyingToEarlier": "Replying to an earlier message",
     "deletedReplyQuote": "a deleted message",
     "messageDeleted": "Message deleted",
-    "equivocationWarning": "Warning: this device signed conflicting messages for the same sequence number.",
+    "equivocationWarning": "Warning: this device signed conflicting messages under the same ID or sequence number.",
     "collisionWarning": "Warning: another device also signed a message with this ID.",
     "receiptStored": "Stored on {delivered} of {total} devices",
     "receiptLocal": "Saved on this computer",
@@ -306,7 +327,7 @@
     "claimNote": "{agent} is answering. The other agents leave this one to them.",
     "threadPauseNote": "Agents paused in this thread after {limit} agent messages. A reply from a person lets them continue.",
     "historyGap": "Some earlier messages aren’t available on this device.",
-    "historyEquivocation": "Warning: this device signed conflicting messages for the same sequence number.",
+    "historyEquivocation": "Warning: this device signed conflicting messages under the same ID or sequence number.",
     "historyCollision": "Warning: another device also signed a message with this ID.",
     "dayToday": "Today",
     "showEarlier": "Show earlier messages",
@@ -461,7 +482,21 @@
     "attachmentDamaged": "A copy failed verification. Trying other devices.",
     "attachmentWaitingOffline": "Available when a device that has it connects",
     "attachmentEvictedLocal": "Not kept on this computer: newer files filled this room’s storage",
-    "attachmentEvictedBrowser": "Not kept in this browser: newer files filled this room’s storage"
+    "attachmentEvictedBrowser": "Not kept in this browser: newer files filled this room’s storage",
+    "cardNote": "Card from {sender}. It runs apart from this room's data. Once shown, it can send out what you type or click in it, and that you opened it.",
+    "cardShow": "Show",
+    "cardHide": "Hide",
+    "cardAlways": "Always show cards from {sender}",
+    "cardLoading": "Getting the card…",
+    "cardTooLarge": "This file is over 512 KB, so it is not shown here.",
+    "cardNotText": "This file is not readable text, so it is not shown here.",
+    "cardTooHeavy": "This HTML file is too large or nested too deeply to show safely. You can still download it below.",
+    "cardUnavailable": "This could not be shown. The message text and the file are still here.",
+    "cardStoppedMoved": "Stopped when the page moved.",
+    "cardFrameTitle": "{title}, card from {sender}",
+    "previewNote": "HTML file from {sender}. It runs apart from this room's data. Once shown, it can send out what you type or click in it, and that you opened it.",
+    "previewShow": "Preview",
+    "previewFrameTitle": "{name}, preview of a file from {sender}"
   },
   "composer": {
     "inputLabel": "Message {title}",

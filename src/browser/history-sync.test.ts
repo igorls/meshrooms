@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { addresses, evaluateWake, mayAgentSpeak } from '../collab';
+import { historyChunks, mergeHistoryMessages, selectHistoryEntries } from './history-exchange';
 import {
   analyzeHistory,
   buildHistoryHave,
@@ -8,20 +9,19 @@ import {
   entryDigest,
   HISTORY_CHUNK_CHARS,
   HISTORY_SERVE_BURST,
-  historyChunks,
   isHistoryHavePacket,
   isHistoryPacket,
   MAX_MESSAGE_SEQ,
   MAX_SEQ_JUMP,
   mayServeMessage,
-  mergeHistoryMessages,
   messageKey,
   nextAuthorSeq,
   PeerRateLimiter,
-  selectHistoryEntries,
+  stepBodyHashScan,
   storedCursorIndex,
   validMessageSeq,
   withinSeqJump,
+  type BodyHashScan,
   type HistoryCursor,
   type HistoryStoredMessage,
 } from './history-sync';
@@ -667,5 +667,100 @@ describe('history-sync vector analysis, equivocation, gaps, DoS safety, and conv
     const m3 = makeMsg({ deviceId: DEV_A, seq: 3, at: 300, retracted: true });
     expect(nextAuthorSeq([m1, m3], DEV_A, 0)).toBe(4);
     expect(nextAuthorSeq([m1], DEV_A, 7)).toBe(8);
+  });
+
+  test('rotating bodyHashes discovers a differing body behind >128 matching newer messages and across full-window boundaries (#419)', () => {
+    const sharedConflictId = crypto.randomUUID();
+    const olderA = makeMsg({ id: sharedConflictId, deviceId: DEV_A, memberId: MEM_A, seq: 1, at: 5_000, receivedAt: 5_000, visibility: 'room', text: 'older body A' });
+    const olderB = makeMsg({ id: sharedConflictId, deviceId: DEV_A, memberId: MEM_A, seq: 1, at: 4_990, receivedAt: 5_000, visibility: 'room', text: 'older body B' });
+    const newerMatching: HistoryStoredMessage[] = [];
+    for (let i = 0; i < 149; i++) {
+      const dev = i % 3 === 0 ? DEV_A : i % 3 === 1 ? DEV_B : DEV_C;
+      const mem = i % 3 === 0 ? MEM_A : i % 3 === 1 ? MEM_B : MEM_C;
+      const seq = i % 3 === 0 ? Math.floor(i / 3) + 2 : Math.floor(i / 3) + 1;
+      newerMatching.push(makeMsg({ deviceId: dev, memberId: mem, seq, at: 10_000 + i * 10, receivedAt: 10_000 + i * 10, visibility: 'room', text: `same-${i}` }));
+    }
+    let peer1: HistoryStoredMessage[] = [olderA, ...newerMatching];
+    let peer2: HistoryStoredMessage[] = [olderB, ...newerMatching];
+
+    // Both peers hold identical contiguous sequence vectors across all 150 messages, with the differing body behind 149 (>128) newer matching entries.
+    expect(analyzeHistory(peer1).vector).toEqual(analyzeHistory(peer2).vector);
+
+    const scan1: BodyHashScan = { offset: 0 };
+    const have1Round1 = buildHistoryHave(ROOM, peer1, { scan: scan1, maxStored: 150 });
+    expect(isHistoryHavePacket(have1Round1, ROOM)).toBe(true);
+    expect(have1Round1.moreHashes).toBe(true);
+    expect(have1Round1.windowFullAt).toBe(5_000);
+    // Round 1 checks the newest 128 entries (all matching).
+    expect(selectHistoryEntries(peer2, have1Round1, DEV_B_PHONE, roomStatus, MEM_A).entries).toEqual([]);
+    expect(stepBodyHashScan(scan1)).toBe(true);
+
+    // Round 2 rotates into the oldest entries (even with olderB.at = 4990 < have1Round2.windowFullAt = 5000!) and discovers olderB.
+    const have1Round2 = buildHistoryHave(ROOM, peer1, { scan: scan1, maxStored: 150 });
+    expect(isHistoryHavePacket(have1Round2, ROOM)).toBe(true);
+    expect(have1Round2.moreHashes).toBeUndefined();
+    const from2 = selectHistoryEntries(peer2, have1Round2, DEV_B_PHONE, roomStatus, MEM_A);
+    expect(from2.entries.map(e => e.body.text)).toEqual(['older body B']);
+    expect(stepBodyHashScan(scan1)).toBe(false);
+
+    const merged1 = mergeHistoryMessages(peer1, from2.entries.map(packet => ({ packet, targets: [], receipts: [], receivedAt: 20_000, replicated: true as const })));
+    expect(merged1.conflicted).toBe(true);
+    peer1 = merged1.messages;
+    expect(peer1[0]?.conflict?.body.text).toBe('older body B');
+
+    // Symmetrically, Peer 2's rotating scan discovers olderA from Peer 1, and both peers settle with zero further entries.
+    const scan2: BodyHashScan = { offset: 0 };
+    const r1 = selectHistoryEntries(peer1, buildHistoryHave(ROOM, peer2, { scan: scan2, maxStored: 150 }), DEV_B_PHONE, roomStatus, MEM_A);
+    // Peer 1 already marked seq 1 as equivocating (`m.conflict` present), so Peer 1 serves conflict evidence immediately!
+    const incomingFor2 = r1.entries.length ? r1.entries : (stepBodyHashScan(scan2), selectHistoryEntries(peer1, buildHistoryHave(ROOM, peer2, { scan: scan2, maxStored: 150 }), DEV_B_PHONE, roomStatus, MEM_A).entries);
+    peer2 = mergeHistoryMessages(peer2, incomingFor2.map(packet => ({ packet, targets: [], receipts: [], receivedAt: 20_000, replicated: true as const }))).messages;
+    expect(peer2[0]?.conflict?.body.text).toBe('older body A');
+
+    for (const offset of [0, 128]) {
+      expect(selectHistoryEntries(peer2, buildHistoryHave(ROOM, peer1, { bodyHashOffset: offset, maxStored: 150 }), DEV_B_PHONE, roomStatus, MEM_A).entries).toEqual([]);
+      expect(selectHistoryEntries(peer1, buildHistoryHave(ROOM, peer2, { bodyHashOffset: offset, maxStored: 150 }), DEV_B_PHONE, roomStatus, MEM_A).entries).toEqual([]);
+    }
+
+    // Bounded packet with 120 eligible entries (<= 128) plus retained deletion markers across 80, 96, and 160 historical devices:
+    // byte-trimmed slices apply the offset to every nonempty set, preserve digest room, and cover all 120 digests without repeating a prefix.
+    for (const historicalDevices of [80, 96, 160]) {
+      const crowded: HistoryStoredMessage[] = [];
+      for (let d = 0; d < historicalDevices; d++) {
+        const dev = (d + 1).toString(16).padStart(64, '0');
+        // Deleted stubs at odd seqs create sparse `haveSeqs` ranges without adding eligible live digests.
+        for (let r = 0; r < 8; r++) {
+          crowded.push(makeMsg({ deviceId: dev, memberId: MEM_A, seq: r * 2 + 2, at: 1_000 + r, retracted: true, visibility: 'room' }));
+        }
+      }
+      const expectedDigests = new Set<string>();
+      for (let i = 0; i < 120; i++) {
+        const dev = ((i % historicalDevices) + 1).toString(16).padStart(64, '0');
+        const msg = makeMsg({ deviceId: dev, memberId: MEM_A, seq: 100 + i, at: 20_000 + i, visibility: 'room', text: `live-${i}` });
+        crowded.push(msg);
+        expectedDigests.add(entryDigest(msg.packet.body.deviceId, msg.packet.body.id));
+      }
+      expect(expectedDigests.size).toBe(120);
+
+      const scan: BodyHashScan = { offset: 0 };
+      const union = new Set<string>();
+      let rounds = 0;
+      for (;;) {
+        const have = buildHistoryHave(ROOM, crowded, { scan });
+        expect(isHistoryHavePacket(have, ROOM)).toBe(true);
+        expect(JSON.stringify(have).length).toBeLessThanOrEqual(HISTORY_CHUNK_CHARS);
+        const keys = Object.keys(have.bodyHashes ?? {});
+        expect(keys.length).toBeGreaterThanOrEqual(Math.min(32, 120 - union.size));
+        for (const k of keys) union.add(k);
+        rounds++;
+        expect(rounds).toBeLessThanOrEqual(6);
+        if (!stepBodyHashScan(scan)) {
+          expect(have.moreHashes).toBeUndefined();
+          break;
+        }
+        expect(have.moreHashes).toBe(true);
+      }
+      expect(union.size).toBe(120);
+      expect(union).toEqual(expectedDigests);
+    }
   });
 });

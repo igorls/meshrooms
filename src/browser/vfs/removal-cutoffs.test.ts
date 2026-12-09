@@ -9,9 +9,11 @@ import { exportRawPublicKey, generateEncKeyPair, hashRosterBody, signEncBinding,
 import { CANVAS_CUTOFF_PENDING_MAX_GLOBAL, CANVAS_CUTOFF_PENDING_MAX_PER_MEMBER, CANVAS_PENDING_TTL_MS } from '../canvas/constants';
 import { createCanvasEngineFromVfs, type CanvasRoomEngine } from '../canvas/engine';
 import type { CanvasRecordPacket } from '../canvas/wire';
-import { VfsRoomEngine, type VfsSignerLookup } from './engine';
+import { verifiedPriorHosts } from '../roster-signer';
+import { VfsRoomEngine, type VfsKeyAcceptContext, type VfsSignerLookup } from './engine';
 import { VFS_SYNC_DEFAULT_MAX_ROUNDS, VfsSyncTracker } from './pacing';
 import { MemoryVfsStore, type VfsRoomStore } from './store';
+import { vfsEpochKey } from './constants';
 import { VFS_HAVE_MAX_MISSING_EPOCHS, buildKeyGrantPackets, isVfsHavePacket, type VfsKeyEpochPacket, type VfsKeyWrapPacket, type VfsRecordPacket } from './wire';
 
 const ROOM = '22222222-2222-4222-8222-222222222222';
@@ -783,6 +785,25 @@ describe('round 12: a key turn is seen only once written; missed epochs are aske
     expect(m.vfs.keyring.activeEpoch).toBe(3);
   }, 120_000);
 
+  test('a restarted host can deliver an epoch whose key was saved before the keyring metadata', async () => {
+    const [host, member] = await four();
+    const original = await holder(host, true);
+    const signedRoster = await roster(1, undefined, host, [host, member]);
+    await original.vfs.bootstrapEpoch1(signedRoster);
+
+    const key = vfsEpochKey(ROOM, 1);
+    const saved = await original.store.kvGet(key);
+    expect(saved).toBeDefined();
+    const partialStore = new MemoryVfsStore();
+    await (await partialStore.openRoom(ROOM)).kvPut(key, saved!);
+    const restarted = await open(host, partialStore, true);
+    const newcomer = await holder(member, false, host.id);
+    const transfer = await restarted.vfs.handleHave(await newcomer.vfs.buildHave());
+    await keys(newcomer, transfer.keyPackets, signedRoster);
+    expect(newcomer.vfs.keyring.activeEpoch).toBe(1);
+    expect(headerHashAt(newcomer, 1)).toBe(headerHashAt(original, 1));
+  });
+
   test('a host that ends between the mint and its write: a fresh start from the store turns again, and every holder has one key per epoch number', async () => {
     const [H, M, D, N] = await four();
     const all = [H, M, D, N];
@@ -1048,4 +1069,223 @@ describe('round 12: a key turn is seen only once written; missed epochs are aske
     expect(await objects(a, board, l2)).toBe(count);
     expect(await objects(b, board, l2)).toBe(count);
   }, 240_000);
+
+  test('missed consecutive pre-handoff epochs heal newest-first after transfer-host (from new host or peer) and unblock pending VFS and canvas records', async () => {
+    const [A, B, M1, D] = await four();
+    const [M2, P, E] = await extraPeers(3, 0x310);
+    const all = [A, B, M1, M2!, P!, D, E!];
+    const ha = await holder(A, true), hb = await holder(B, false, A.id);
+    const m1 = await holder(M1, false, A.id), m2 = await holder(M2!, false, A.id);
+    const p = await holder(P!, false, A.id), d = await holder(D, false, A.id);
+
+    const r1 = await roster(1, undefined, A, all);
+    const boot = await ha.vfs.bootstrapEpoch1(r1);
+    for (const x of [hb, m1, m2, p, d]) await keys(x, boot.packets, r1);
+
+    const l1 = lookup(r1, all);
+    const allowedDoc = await d.vfs.createDoc({ path: 'pre-handoff.md', content: 'written by D before removal', requestId: rid() });
+    await deliver(ha, allowedDoc.outbound, l1);
+    await deliver(hb, allowedDoc.outbound, l1);
+    await deliver(p, allowedDoc.outbound, l1);
+
+    const canvasId = (await d.cv.createCanvas({ title: 'D board', requestId: rid() })).canvasId;
+    await d.cv.addObject({ canvasId, kind: 'note', text: 'D pre-handoff note', requestId: rid() });
+    await canvasPull(ha, d, canvasId, l1);
+    await canvasPull(hb, d, canvasId, l1);
+    await canvasPull(p, d, canvasId, l1);
+
+    // D also signs a post-cutoff doc and note under Epoch 1 that Host A never held.
+    const unheldDoc = await d.vfs.createDoc({ path: 'unheld.md', content: 'never reached host', requestId: rid() });
+
+    // Host A removes D at r2 -> Epoch 2 (with D's cutoffs), then rotates again to Epoch 3 before handoff.
+    // Host B and Peer P receive Epochs 2 and 3; M1 and M2 miss BOTH consecutive pre-handoff epochs!
+    const r2 = await roster(2, r1, A, [A, B, M1, M2!, P!, E!], [{ id: D.id, at: 1_750_000_002_000, revoked: true }]);
+    const rot2 = await rotateIfDue(ha, r2);
+    expect(rot2!.epoch).toBe(2);
+    const rot3 = await ha.vfs.rotateEpoch(r2);
+    expect(rot3.epoch).toBe(3);
+    for (const x of [hb, p]) {
+      await keys(x, rot2!.packets, r2);
+      await keys(x, rot3.packets, r2);
+    }
+
+    // Host A transfers host to Host B (r3 signed by A naming B); Host B removes E at r4 and rotates to Epoch 4.
+    const r3 = await roster(3, r2, B, [A, B, M1, M2!, P!, E!], r2.body.removed.map(r => ({ ...r })), A);
+    const r4 = await roster(4, r3, B, [A, B, M1, M2!, P!], [...r2.body.removed.map(r => ({ ...r })), { id: E!.id, at: 1_750_000_004_000, revoked: true }], B);
+    const chainCtx: VfsKeyAcceptContext = { roster: r4, ...verifiedPriorHosts({ roster: r4, history: [r1, r2, r3] }) };
+
+    const rot4 = await rotateIfDue(hb, r4);
+    expect(rot4!.epoch).toBe(4);
+    for (const pkt of rot4!.packets) {
+      for (const x of [m1, m2, p]) {
+        if (pkt.kind === 'vfs-key-epoch') await x.vfs.acceptKeyEpoch(pkt, chainCtx);
+        else await x.vfs.acceptKeyWrap(pkt, chainCtx);
+      }
+    }
+
+    const l4 = lookup(r4, all);
+    for (const x of [m1, m2]) {
+      expect(x.vfs.keyring.listEpochs()).toEqual([1, 4]);
+      expect(x.vfs.keyring.activeEpoch).toBe(4);
+      expect((await x.vfs.buildHave()).missingEpochs).toEqual([2, 3]);
+      // D's VFS records wait (VFS_CUTOFF_PENDING) and D's canvas records wait in the pending cutoff buffer!
+      expect(await deliver(x, allowedDoc.outbound, l4)).toEqual(allowedDoc.outbound.map(() => 'VFS_CUTOFF_PENDING'));
+      const cvRes = await canvasPull(x, hb, canvasId, l4);
+      expect(cvRes.applied).toBe(0);
+      expect(cvRes.pending).toBeGreaterThan(0);
+    }
+
+    // M1 heals from new Host B, M2 heals from Member P: handleHave serves [3, 2] newest-first!
+    for (const [x, from] of [[m1, hb], [m2, p]] as const) {
+      const have = await x.vfs.buildHave();
+      const served = await from.vfs.handleHave(have);
+      const servedEpochOrder = served.keyPackets.filter(pk => pk.kind === 'vfs-key-epoch').map(epochOf);
+      expect(servedEpochOrder).toEqual([3, 2]);
+      for (const pkt of served.keyPackets) {
+        if (pkt.kind === 'vfs-key-epoch') await x.vfs.acceptKeyEpoch(pkt, chainCtx);
+        else await x.vfs.acceptKeyWrap(pkt, chainCtx);
+      }
+      expect(x.vfs.keyring.listEpochs()).toEqual([1, 2, 3, 4]);
+      expect(x.vfs.keyring.activeEpoch).toBe(4);
+      expect(x.vfs.keyring.hostPin).toBe(B.id);
+      expect((await x.vfs.buildHave()).missingEpochs).toBeUndefined();
+
+      // Waiting canvas records drained automatically as soon as Epoch 2 arrived (without another canvas exchange!).
+      expect(await objects(x, canvasId, l4)).toBe(1);
+
+      // Now pull VFS records: allowed pre-handoff doc applies; unheld post-removal doc is refused!
+      for (const page of served.opsPages) {
+        const res = await x.vfs.acceptOps(page, l4, { catchUpMode: true });
+        expect(res.rejected).toEqual([]);
+      }
+      expect(docs(x)).toEqual(['pre-handoff.md']);
+      expect(await deliver(x, unheldDoc.outbound, l4)).toEqual(unheldDoc.outbound.map(() => 'VFS_EPOCH_UNAUTHORIZED'));
+
+      const reopened = await reopen(x);
+      expect(reopened.vfs.keyring.listEpochs()).toEqual([1, 2, 3, 4]);
+      expect(docs(reopened)).toEqual(['pre-handoff.md']);
+      expect(await objects(reopened, canvasId, l4)).toBe(1);
+    }
+  }, 120_000);
+
+  test('backfilling a pre-handoff epoch without cutoffs of its own unblocks and purges records governed by a post-handoff cutoff', async () => {
+    const [A, B, M, D] = await four();
+    const [E] = await extraPeers(1, 0x340);
+    const all = [A, B, M, D, E!];
+    const ha = await holder(A, true), hb = await holder(B, false, A.id);
+    const m = await holder(M, false, A.id), d = await holder(D, false, A.id);
+
+    const r1 = await roster(1, undefined, A, all);
+    const boot = await ha.vfs.bootstrapEpoch1(r1);
+    for (const x of [hb, m, d]) await keys(x, boot.packets, r1);
+    const l1 = lookup(r1, all);
+
+    // D writes an allowed doc + canvas note synced to Host B, plus an extra doc delivered only to M under r1.
+    const good = await d.vfs.createDoc({ path: 'good.md', content: 'held by host B', requestId: rid() });
+    await deliver(hb, good.outbound, l1);
+    const extra = await d.vfs.createDoc({ path: 'extra.md', content: 'only M saw this before removal', requestId: rid() });
+    await deliver(m, extra.outbound, l1);
+    expect(docs(m)).toEqual(['extra.md']);
+
+    const canvasId = (await d.cv.createCanvas({ title: 'D board', requestId: rid() })).canvasId;
+    await d.cv.addObject({ canvasId, kind: 'note', text: 'held by host B', requestId: rid() });
+    await canvasPull(hb, d, canvasId, l1);
+
+    // Host A removes E at r2 -> rotates Epoch 2 (carries E's cutoff ONLY, nothing for D!). M misses Epoch 2.
+    const r2 = await roster(2, r1, A, [A, B, M, D], [{ id: E!.id, at: 1_750_000_002_000, revoked: true }]);
+    const rot2 = await rotateIfDue(ha, r2);
+    expect(rot2!.record.header.body.revocationCutoffs?.[D.id]).toBeUndefined();
+    await keys(hb, rot2!.packets, r2);
+
+    // Host A removes D at r3 and hands off to Host B at r4 BEFORE rotating; Host B rotates Epoch 3 (signing D's cutoff!).
+    const r3 = await roster(3, r2, A, [A, B, M], [...r2.body.removed.map(r => ({ ...r })), { id: D.id, at: 1_750_000_003_000, revoked: true }]);
+    const r4 = await roster(4, r3, B, [A, B, M], r3.body.removed.map(r => ({ ...r })), A);
+    const r5 = await roster(5, r4, B, [A, B, M], r3.body.removed.map(r => ({ ...r })), B);
+    const chainCtx: VfsKeyAcceptContext = { roster: r5, ...verifiedPriorHosts({ roster: r5, history: [r1, r2, r3, r4] }) };
+
+    const rot3 = await rotateIfDue(hb, r5);
+    expect(rot3!.epoch).toBe(3);
+    expect(rot3!.record.header.body.revocationCutoffs?.[D.id]).toBeDefined();
+    for (const pkt of rot3!.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await m.vfs.acceptKeyEpoch(pkt, chainCtx);
+      else await m.vfs.acceptKeyWrap(pkt, chainCtx);
+    }
+
+    const l5 = lookup(r5, all);
+    // Because Epoch 2 is still unheld below Epoch 3's cutoff for D, extra.md stayed provisionally and canvas waits!
+    expect(m.vfs.getRevocationCutoffs(D.id).map(c => [c.epoch, !!c.unheld])).toEqual([[2, true], [3, false]]);
+    expect(docs(m)).toEqual(['extra.md']);
+    expect((await canvasPull(m, hb, canvasId, l5)).pending).toBeGreaterThan(0);
+
+    // M backfills Epoch 2 (signed by Host A, with NO cutoff of its own for D):
+    // `{ epoch: 2, unheld: true }` disappears, Epoch 3's cutoff now governs Epoch 1 -> extra.md is purged AND canvas note drains!
+    const served = await hb.vfs.handleHave(await m.vfs.buildHave());
+    for (const pkt of served.keyPackets) {
+      if (pkt.kind === 'vfs-key-epoch') await m.vfs.acceptKeyEpoch(pkt, chainCtx);
+      else await m.vfs.acceptKeyWrap(pkt, chainCtx);
+    }
+    expect(m.vfs.keyring.listEpochs()).toEqual([1, 2, 3]);
+    expect(docs(m)).toEqual([]);
+    expect(await objects(m, canvasId, l5)).toBe(1);
+    expect(await deliver(m, good.outbound, l5)).toEqual(good.outbound.map(() => 'ok'));
+    expect(docs(m)).toEqual(['good.md']);
+  }, 120_000);
+
+  test('engine rejects post-handoff key packets and hash-mismatched pre-handoff packets from former host without cache pollution', async () => {
+    const [A, B, M, D] = await four();
+    const all = [A, B, M, D];
+    const ha = await holder(A, true), hb = await holder(B, false, A.id), m = await holder(M, false, A.id);
+    const r1 = await roster(1, undefined, A, all);
+    const boot = await ha.vfs.bootstrapEpoch1(r1);
+    await keys(hb, boot.packets, r1);
+    await keys(m, boot.packets, r1);
+
+    // Host A rotates Epoch 2 (M misses it), then hands off to Host B; Host B rotates Epoch 3.
+    const r2 = await roster(2, r1, A, [A, B, M], [{ id: D.id, at: 1_750_000_002_000, revoked: true }]);
+    const rot2 = await rotateIfDue(ha, r2);
+    await keys(hb, rot2!.packets, r2);
+
+    const r3 = await roster(3, r2, B, [A, B, M], r2.body.removed.map(r => ({ ...r })), A);
+    const r4 = await roster(4, r3, B, [A, B, M], r2.body.removed.map(r => ({ ...r })), B);
+    const chainCtx: VfsKeyAcceptContext = { roster: r4, ...verifiedPriorHosts({ roster: r4, history: [r1, r2, r3] }) };
+
+    const rot3 = await rotateIfDue(hb, r4);
+    for (const pkt of rot3!.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await m.vfs.acceptKeyEpoch(pkt, chainCtx);
+      else await m.vfs.acceptKeyWrap(pkt, chainCtx);
+    }
+    expect(m.vfs.keyring.listEpochs()).toEqual([1, 3]);
+
+    // 1. Former Host A mints a post-handoff Epoch 3 -> Epoch 4 locally on stale r2 and tries to feed Epoch 4 to M!
+    await ha.vfs.rotateEpoch(r2); // local epoch 3 on stale ha
+    const forgedPostHandoff = await ha.vfs.rotateEpoch(r2); // local epoch 4 on stale ha
+    for (const pkt of forgedPostHandoff.packets) {
+      if (pkt.kind === 'vfs-key-epoch') {
+        await expect(m.vfs.acceptKeyEpoch(pkt, chainCtx)).rejects.toMatchObject({ code: 'VFS_EPOCH_UNAUTHORIZED' });
+      } else {
+        await expect(m.vfs.acceptKeyWrap(pkt, chainCtx)).rejects.toMatchObject({ code: 'VFS_EPOCH_UNAUTHORIZED' });
+      }
+    }
+    expect(m.vfs.keyring.activeEpoch).toBe(3);
+
+    // 2. Former Host A builds an equivocated Epoch 2 (whose hash != Epoch 3.prevEpochHash) and sends header & wrap to M.
+    const haFork = await holder(A, true);
+    await haFork.vfs.keyring.hydrate([ha.vfs.keyring.getRecord(1)!]);
+    const forgedEp2 = await haFork.vfs.rotateEpoch(r2);
+    for (const pkt of forgedEp2.packets) {
+      if (pkt.kind === 'vfs-key-epoch') {
+        await expect(m.vfs.acceptKeyEpoch(pkt, chainCtx)).rejects.toMatchObject({ code: 'VFS_EPOCH_ROLLBACK' });
+      } else {
+        await expect(m.vfs.acceptKeyWrap(pkt, chainCtx)).rejects.toMatchObject({ code: 'VFS_EPOCH_ROLLBACK' });
+      }
+    }
+    expect(m.vfs.keyring.listEpochs()).toEqual([1, 3]);
+
+    // 3. Authentic Epoch 2 from Host B still installs cleanly!
+    for (const pkt of rot2!.packets) {
+      if (pkt.kind === 'vfs-key-epoch') await m.vfs.acceptKeyEpoch(pkt, chainCtx);
+      else await m.vfs.acceptKeyWrap(pkt, chainCtx);
+    }
+    expect(m.vfs.keyring.listEpochs()).toEqual([1, 2, 3]);
+  }, 120_000);
 });

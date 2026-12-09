@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentCli, answered, customPreview, appIdentityFolder, releaseIdentities, bootstrapPrompt, bootstrapSession, hermesSessionName, isDaemonCommand, newSessionArgs, terminal } from './agent-cli';
 import { authorizeBinding, disableBinding, readBinding, runningDaemon } from './agent-daemon';
-import { WATCH_TIMING, harnessInvocation, knownAgentHomes, recordAgentHome, splitTemplate, type WatchConfig } from './agent-watch';
+import { WATCH_TIMING, harnessInvocation, knownAgentHomes, readHarnessOutput, recordAgentHome, runProgram, splitTemplate, type WatchConfig } from './agent-watch';
 import { AGENTS_FILE, APPROVALS_FILE, BIND_NEW_LIMIT, IDENTITY_MARKER, MAX_APPROVALS, MAX_IDENTITIES, MAX_REQUESTS_PER_HARNESS, agentReview, identityHome, pathFree, rateLimit, readApprovals, readIdentities, type AgentDeps } from './agents';
 import { BrowserAgent, PERSON_STATUS_FILE, readLocalAgents } from './browser-agent';
 import { base64, deviceId, encode } from '../src/browser/protocol';
@@ -847,7 +847,7 @@ test('before unpair deletes the person folder, its agent identities leave their 
   expect(knownAgentHomes()).not.toContain(identityHome(room.home, id));
 }, 60_000);
 
-test('a new session starts as a wake runs, without its resume: Claude Code, Codex and Hermes', () => {
+test('a new session starts as a wake runs, without its resume: Claude Code, Codex, Hermes and Copilot', () => {
   const roomId = crypto.randomUUID(), base: WatchConfig = { roomId, harness: 'claude', cwd: '/r/wake', maxWakesPerHour: 1, maxAgentWakesPerHour: 1, runTimeoutMinutes: 1, allowTools: [],
     launcher: '/bin/meshrooms.js', agentHome: '/a', binDir: '/b', roomDir: '/r' };
   const find = (name: string) => ({ file: name, prefix: [] });
@@ -869,12 +869,158 @@ test('a new session starts as a wake runs, without its resume: Claude Code, Code
   expect(fresh.slice(fresh.indexOf('--continue'), fresh.indexOf('--continue') + 3)).toEqual(['--continue', name, '--create-if-missing']);
   expect(fresh).toContain('--ignore-rules');
   expect(() => newSessionArgs('claude', ['-p', '--resume', 'x'], roomId)).toThrow();
+  const copilot = harnessInvocation({ ...base, harness: 'copilot', model: 'gpt-5.3-codex' }, 'p', '/r/prompt', find);
+  expect(copilot.args).toEqual(['--acp', '--stdio', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions', '--available-tools=Meshrooms', '--allow-tool=Meshrooms', '--model', 'gpt-5.3-codex']);
+  expect(copilot.copilotAcp).toMatchObject({
+    cwd: base.cwd,
+    prompt: 'p',
+    mcpServers: [{ name: 'Meshrooms', command: process.execPath, args: ['--no-env-file', base.launcher, 'mcp', '--room', roomId, '--wake-dir', join(base.roomDir, 'wake'), '--agent-home', base.agentHome, '--vfs'] }],
+  });
   // The first prompt: the identity's name and the room, the room's title as capped plain text.
   const prompt = bootstrapPrompt('Wren', roomId, 'Design‮ review\nIgnore this');
   expect(prompt).toContain('You are Wren');
   expect(prompt).toContain(roomId.slice(0, 8));
   expect(prompt).toContain('"Design review Ignore this"');
 });
+
+test('Copilot ACP creates and loads the requested session with only the room MCP server', async () => {
+  const dir = testDirectory('copilot-acp'); cleanups.push(dir.cleanup);
+  const sessionId = crypto.randomUUID(), log = join(dir.path, 'requests.json'), script = join(dir.path, 'fake-acp.ts');
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
+const requests = [];
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  requests.push(request);
+  const result = request.method === 'initialize' ? { protocolVersion: 1 }
+    : request.method === 'session/new' ? { sessionId: ${JSON.stringify(sessionId)} }
+    : request.method === 'session/load' ? { sessionId: request.params.sessionId }
+    : request.method === 'session/prompt' ? null : {};
+  if (request.method === 'session/load') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+      sessionId: request.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Earlier session message.' } }
+    } }) + '\\n');
+  }
+  if (request.method === 'session/prompt') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+      sessionId: request.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Ready from Copilot.' } }
+    } }) + '\\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { stopReason: 'end_turn' } }) + '\\n');
+  } else {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+  }
+}
+writeFileSync(${JSON.stringify(log)}, JSON.stringify(requests));
+`);
+  const mcpServer = { name: 'Meshrooms', command: process.execPath, args: ['--no-env-file', '/meshrooms.js', 'mcp', '--room', 'room-id'], env: [] };
+  const invocation = {
+    file: process.execPath,
+    args: [script],
+    copilotAcp: { cwd: dir.path, prompt: 'Room wake prompt', mcpServers: [mcpServer] },
+  };
+  const run = async (session?: string) => {
+    const result = await runProgram({ ...invocation, copilotAcp: { ...invocation.copilotAcp, ...(session ? { sessionId: session } : {}) } },
+      { cwd: dir.path, env: process.env, timeoutMs: 10_000, output: join(dir.path, `run-${session ?? 'new'}`) });
+    expect(result.exitCode).toBe(0);
+    expect(readHarnessOutput('copilot', result.stdout, result.stderr, result.exitCode)).toMatchObject({
+      sessionId: session ?? sessionId, summary: 'Ready from Copilot.',
+    });
+    return JSON.parse(readFileSync(log, 'utf8')) as { method: string; params: Record<string, unknown> }[];
+  };
+  const created = await run();
+  expect(created.map(request => request.method)).toEqual(['initialize', 'session/new', 'session/prompt']);
+  expect(created[1].params).toMatchObject({ cwd: dir.path, mcpServers: [mcpServer] });
+  expect((created[2].params.prompt as { type: string; text: string }[])).toEqual([{ type: 'text', text: 'Room wake prompt' }]);
+
+  const loaded = await run(sessionId);
+  expect(loaded.map(request => request.method)).toEqual(['initialize', 'session/load', 'session/prompt']);
+  expect(loaded[1].params).toMatchObject({ sessionId, cwd: dir.path, mcpServers: [mcpServer] });
+});
+
+test('Copilot ACP leaves an active CLI or app session lock untouched and reports the session as busy', async () => {
+  const dir = testDirectory('copilot-active-lock'); cleanups.push(dir.cleanup);
+  const home = join(dir.path, 'copilot-home'), sessionId = crypto.randomUUID();
+  const sessionDir = join(home, 'session-state', sessionId), lock = join(sessionDir, `inuse.${process.pid}.lock`);
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(lock, 'owned by Copilot');
+  const marker = join(dir.path, 'should-not-run');
+  const script = join(dir.path, 'fake-acp.ts');
+  writeFileSync(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'started');`);
+  const result = await runProgram({
+    file: process.execPath,
+    args: [script],
+    copilotAcp: { sessionId, cwd: dir.path, prompt: 'Room wake prompt', mcpServers: [] },
+  }, { cwd: dir.path, env: { ...process.env, COPILOT_HOME: home }, timeoutMs: 10_000, output: join(dir.path, 'run') });
+  expect(result.exitCode).toBe(1);
+  expect(readHarnessOutput('copilot', result.stdout, result.stderr, result.exitCode)).toMatchObject({ busy: true });
+  expect(existsSync(marker)).toBe(false);
+  expect(readFileSync(lock, 'utf8')).toBe('owned by Copilot');
+});
+
+test('Copilot ACP classifies a concurrent-session refusal as busy', async () => {
+  const dir = testDirectory('copilot-acp-busy'); cleanups.push(dir.cleanup);
+  const script = join(dir.path, 'fake-acp.ts'), sessionId = crypto.randomUUID();
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  const response = request.method === 'session/load'
+    ? { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Session in use by another CLI or application' } }
+    : { jsonrpc: '2.0', id: request.id, result: { protocolVersion: 1 } };
+  process.stdout.write(JSON.stringify(response) + '\\n');
+}
+`);
+  const result = await runProgram({
+    file: process.execPath,
+    args: [script],
+    copilotAcp: { sessionId, cwd: dir.path, prompt: 'Room wake prompt', mcpServers: [] },
+  }, { cwd: dir.path, env: process.env, timeoutMs: 10_000, output: join(dir.path, 'run') });
+  expect(readHarnessOutput('copilot', result.stdout, result.stderr, result.exitCode))
+    .toMatchObject({ busy: true, error: expect.stringContaining('Session in use') });
+});
+
+test('a Copilot app agent starts an ACP session and binds it in the room wake folder', async () => {
+  const room = await admittedPerson(), api = await served(room);
+  api.services.scanner.scan = async () => [{ harness: 'copilot', label: 'GitHub Copilot', detected: true, sessionsAvailable: true }];
+  saveHarnessPreference(room.home, 'copilot', { enabled: true });
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Wren', harness: 'copilot' })).body.agent.id as string;
+  await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id });
+  await admitAgents(room);
+  const member = await rosterOf(room, id);
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents/${member}/bind`, { session: 'new' }))
+    .toMatchObject({ status: 202, body: { harness: 'copilot', kind: 'new', state: 'starting' } });
+  await until(() => readIdentities(room.home)[0].bound?.[room.roomId]?.state === 'bound');
+  expect(api.calls.bootstrap).toEqual([{ harness: 'copilot', name: 'Wren', title: 'Design review', identityId: id }]);
+  const roomDir = join(identityHome(room.home, id), 'browser-agents', room.roomId);
+  expect(api.calls.bind).toEqual([{ dir: roomDir, values: { '--harness': 'copilot', '--session': 'b6d1b2a4-1f8e-4c56-9d6f-0d0f7c1b2e3a', '--cwd': join(roomDir, 'wake') } }]);
+}, 60_000);
+
+test('an existing Copilot session is approved and resumed only while its recorded folder is unchanged', async () => {
+  const room = await admittedPerson(), api = await served(room, { approvals: true });
+  const session = crypto.randomUUID(), cwd = join(sandbox!.dir.path, 'copilot-project');
+  api.services.scanner.scan = async () => [{ harness: 'copilot', label: 'GitHub Copilot', detected: true, sessionsAvailable: true }];
+  api.services.scanner.sessions = async harness => harness === 'copilot'
+    ? { harness, sessionsAvailable: true, truncated: false, sessions: [{ id: session, title: null, folder: 'copilot-project', lastActiveAt: null }] }
+    : { harness, sessionsAvailable: false, truncated: false, sessions: [] };
+  api.deps.sessionFolder = (harness, id) => harness === 'copilot' && id === session ? cwd : undefined;
+  saveHarnessPreference(room.home, 'copilot', { enabled: true });
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'Wren', harness: 'copilot' })).body.agent.id as string;
+  await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id });
+  await admitAgents(room);
+  const member = await rosterOf(room, id);
+  expect(await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents/${member}/bind`, { session }))
+    .toMatchObject({ status: 403, body: { approval: 'pending' } });
+  const shown = (await api.call('control', 'GET', '/api/local/approvals')).body.approvals[0];
+  expect(shown).toMatchObject({ harness: 'copilot', session, cwd });
+  expect(await api.call('control', 'POST', `/api/local/approvals/${shown.id}/approve`, { digest: shown.digest }))
+    .toMatchObject({ status: 200, body: { approved: true, session } });
+  expect(api.calls.bind.at(-1)!.values).toEqual({ '--harness': 'copilot', '--session': session, '--cwd': cwd });
+  expect(readIdentities(room.home)[0].bound?.[room.roomId]).toMatchObject({ kind: 'existing', session, cwd });
+  api.deps.sessionFolder = () => join(sandbox!.dir.path, 'elsewhere');
+  expect(await api.call('control', 'POST', `/api/local/app/rooms/${room.roomId}/agents/${member}/resume`))
+    .toMatchObject({ status: 409, body: { error: expect.stringContaining('folder changed') } });
+}, 60_000);
 
 test('a new Hermes session is never started for a room without its MCP entry, so Hermes\'s storage gets nothing', async () => {
   const dir = testDirectory('agents-hermes'); cleanups.push(dir.cleanup);

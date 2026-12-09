@@ -42,7 +42,10 @@ test('hosted index.html injects a unique 16-byte CSP style nonce per response wi
     expect(match).not.toBeNull();
     const nonce = match![1];
     expect(Buffer.from(nonce, 'base64').length).toBe(16);
-    expect(csp).toContain(`connect-src 'self' ${origin.replace(/^http/, 'ws')} ${relayOrigin}`);
+    // Pinned whole: its own origin, blob: (bytes this browser already holds, read for agent cards), its socket and the relay. Nothing wider.
+    expect(/(?:^|; )(connect-src [^;]*)/.exec(csp)?.[1]).toBe(`connect-src 'self' blob: ${origin.replace(/^http/, 'ws')} ${relayOrigin}`);
+    // Pinned: without it a sandboxed card could navigate its own frame to another site (web/e2e/specs/room/card-navigation.spec.ts).
+    expect(/(?:^|; )(frame-src [^;]*)/.exec(csp)?.[1]).toBe(`frame-src ${origin}/artifact-frame`);
     nonces.add(nonce);
     const html = await res.text();
     expect(html).toContain(`ngCspNonce="${nonce}"`);
@@ -73,7 +76,10 @@ test('hosted /assets/* uses immutable caching and keeps the full CSP (including 
   const csp = js.headers.get('content-security-policy')!;
   expect(csp).toContain("style-src 'self';");
   expect(csp).not.toContain('nonce-');
-  expect(csp).toContain(`connect-src 'self' ${origin.replace(/^http/, 'ws')} ${relayOrigin}`);
+  // Pinned whole: its own origin, blob: (bytes this browser already holds, read for agent cards), its socket and the relay. Nothing wider.
+  expect(/(?:^|; )(connect-src [^;]*)/.exec(csp)?.[1]).toBe(`connect-src 'self' blob: ${origin.replace(/^http/, 'ws')} ${relayOrigin}`);
+  // Pinned: without it a sandboxed card could navigate its own frame to another site (web/e2e/specs/room/card-navigation.spec.ts).
+  expect(/(?:^|; )(frame-src [^;]*)/.exec(csp)?.[1]).toBe(`frame-src ${origin}/artifact-frame`);
   expect(await js.text()).toBe('console.log("main");');
 
   const css = await handle(new Request(`${origin}/assets/styles-def456.css`));
@@ -190,6 +196,18 @@ test('GET and HEAD /artifact-frame serve the dedicated sandboxed HTML artifact h
   expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
   expect(res.headers.get('x-frame-options')).toBe('SAMEORIGIN');
   expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  // Sent, but nothing rests on it: a framed document's own link hints still reach outside hosts (artifact-frame.ts).
+  expect(res.headers.get('x-dns-prefetch-control')).toBe('off');
+  // A framed document may load the shell and nothing else from this origin.
+  for (const dest of ['iframe', 'frame', 'embed', 'object']) {
+    expect((await handle(new Request(`${origin}/api/lobby/health`, { headers: { 'Sec-Fetch-Dest': dest } }))).status, dest).toBe(403);
+    expect((await handle(new Request(`${origin}/`, { headers: { 'Sec-Fetch-Dest': dest } }))).status, dest).toBe(403);
+    expect((await handle(new Request(`${origin}/artifact-frame?next=/api`, { headers: { 'Sec-Fetch-Dest': dest } }))).status, dest).toBe(403);
+    // The page policy reads an escaped path as the shell's; the server does not.
+    expect((await handle(new Request(`${origin}/artifact-fram%65`, { headers: { 'Sec-Fetch-Dest': dest } }))).status, dest).toBe(403);
+    expect((await handle(new Request(`${origin}/artifact-frame`, { headers: { 'Sec-Fetch-Dest': dest } }))).status, dest).toBe(200);
+  }
+
   const csp = res.headers.get('content-security-policy')!;
   expect(csp).toContain('sandbox allow-scripts');
   expect(csp).not.toContain('allow-same-origin');

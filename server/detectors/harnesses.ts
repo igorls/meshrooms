@@ -16,18 +16,18 @@
  */
 import { Database } from 'bun:sqlite';
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync, type Dirent } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recentClaudeSessions, claudeConfigDir, claudeProjectDir } from '../agent-live';
 import { compareVersions, isVersion } from '../agent-install';
 import { locateProgram, resolveProgram, type Program } from '../agent-watch';
 import { detectHermes, runHermesCommand, type HermesRunner } from './hermes';
 
-export type HarnessId = 'claude' | 'codex' | 'hermes' | 'agy' | 'exec';
-export const HARNESS_IDS: HarnessId[] = ['claude', 'codex', 'hermes', 'agy', 'exec'];
-export const HARNESS_LABELS: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity', exec: 'Custom command' };
+export type HarnessId = 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot' | 'exec';
+export const HARNESS_IDS: HarnessId[] = ['claude', 'codex', 'hermes', 'agy', 'copilot', 'exec'];
+export const HARNESS_LABELS: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity', copilot: 'GitHub Copilot', exec: 'Custom command' };
 /** Why sessions are unavailable (or the harness not detected). Never a raw error, path or output. */
 export type ScanReason = 'not-found' | 'version-command-failed' | 'unsupported-version' | 'listing-command-failed' | 'unsupported-schema' | 'custom-command';
 export type HarnessScan = { harness: HarnessId; label: string; detected: boolean; version?: string; sessionsAvailable: boolean; reason?: ScanReason };
@@ -78,6 +78,8 @@ export const codexVersionSupported = (version: string | null): version is string
   version !== null && isVersion(version) && compareVersions(version, CODEX_MIN_VERSION) >= 0;
 export const agyVersionSupported = (version: string | null): version is string =>
   version !== null && isVersion(version) && compareVersions(version, AGY_MIN_VERSION) >= 0;
+const COPILOT_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const copilotHome = (env: Record<string, string | undefined> = process.env) => resolve(env.COPILOT_HOME || join(homedir(), '.copilot'));
 
 /** The output of a command, or why there is none. Never stderr, never an exception's text. */
 export type CommandResult = { ok: true; stdout: string } | { ok: false; reason: 'not-found' | 'failed' | 'timeout' | 'output-limit' };
@@ -114,6 +116,13 @@ export function parseCodexVersion(output: string): string | null {
 /** `agy --version` prints bare semver such as `1.5.17`. */
 export function parseAgyVersion(output: string): string | null {
   return /^(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)\s*$/.exec(output.split(/\r?\n/)[0] ?? '')?.[1] ?? null;
+}
+/** Copilot CLI's version output may include its product name or print only the version. */
+export function parseCopilotVersion(output: string): string | null {
+  const first = (output.split(/\r?\n/)[0] ?? '').trim();
+  return /^(?:(?:GitHub )?Copilot CLI(?: version)?|Version:?)\s*v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/i.exec(first)?.[1]
+    ?? /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/.exec(first)?.[1]
+    ?? null;
 }
 
 /** Text from a harness's storage as the page may show it: one line, no control, format or bidi characters, capped. */
@@ -271,6 +280,43 @@ export function listCodexThreads(codexHome = process.env.CODEX_HOME || join(home
   return { sessions, truncated: more || (files.length > CODEX_INSPECT_LIMIT && sessions.length >= limit) };
 }
 
+/**
+ * Copilot CLI and the Copilot app share session directories under COPILOT_HOME/session-state. Only directory IDs,
+ * event-file timestamps and file presence are used; event contents may contain private conversation data.
+ */
+export function listCopilotSessions(home = copilotHome(), limit = SESSION_LIMIT): { sessions: HarnessSession[]; truncated: boolean } {
+  let entries: Dirent[];
+  try { entries = readdirSync(join(home, 'session-state'), { withFileTypes: true }); } catch { return { sessions: [], truncated: false }; }
+  const found: { id: string; at: number }[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !COPILOT_SESSION_ID.test(entry.name)) continue;
+    try {
+      const eventFile = lstatSync(join(home, 'session-state', entry.name, 'events.jsonl'));
+      if (eventFile.isFile()) found.push({ id: entry.name, at: eventFile.mtimeMs });
+    } catch { /* Missing or inaccessible event streams are not listable sessions. */ }
+  }
+  found.sort((a, b) => b.at - a.at);
+  return {
+    sessions: found.slice(0, limit).map(({ id, at }) => ({ id, title: null, folder: folderLabel(copilotSessionFolder(id, home)), lastActiveAt: new Date(at).toISOString() })),
+    truncated: found.length > limit,
+  };
+}
+/** A Copilot session's working folder, from its first session.start event; no conversation events are read. */
+export function copilotSessionFolder(id: string, home = copilotHome()): string | undefined {
+  if (!COPILOT_SESSION_ID.test(id)) return undefined;
+  const first = parse(headLines(join(home, 'session-state', id, 'events.jsonl'), 64 * 1024)[0] ?? '');
+  const cwd = first?.type === 'session.start' && first.data?.sessionId === id ? first.data?.context?.cwd : undefined;
+  return typeof cwd === 'string' && isAbsolute(cwd) ? resolve(cwd) : undefined;
+}
+/** Whether a Copilot session was created in this bootstrap window, by its event stream's filesystem timestamp. */
+export function freshCopilotSession(id: string, since: number, home = copilotHome()): boolean {
+  if (!COPILOT_SESSION_ID.test(id)) return false;
+  try {
+    const file = lstatSync(join(home, 'session-state', id, 'events.jsonl'));
+    return file.isFile() && file.mtimeMs >= since - FRESH_SLACK_MS;
+  } catch { return false; }
+}
+
 /** Antigravity CLI's own folder ($AGY_CLI_HOME, else ~/.gemini/antigravity-cli). */
 export const agyCliDir = (env: Record<string, string | undefined> = process.env, home = homedir()) =>
   env.AGY_CLI_HOME || join(home, '.gemini', 'antigravity-cli');
@@ -407,6 +453,7 @@ export type ScanDeps = {
   hermes: HermesRunner;
   claudeDir: string;
   codexHome: string;
+  copilotHome?: string;
   agyCliDir?: string;
 };
 export const machineScanDeps = (): ScanDeps => ({
@@ -415,14 +462,15 @@ export const machineScanDeps = (): ScanDeps => ({
   hermes: args => runHermesCommand(args, () => resolveProgram('hermes')),
   claudeDir: claudeConfigDir(),
   codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+  copilotHome: copilotHome(),
   agyCliDir: agyCliDir(),
 });
 
-async function versionOf(deps: ScanDeps, name: string, parseVersion: (output: string) => string | null) {
+async function versionOf(deps: ScanDeps, name: string, parseVersion: (output: string) => string | null, args = ['--version']) {
   let program: Program;
   try { program = deps.resolve(name); } catch { return { found: false as const }; }
   let result: CommandResult;
-  try { result = await deps.run(program, ['--version']); } catch { result = { ok: false, reason: 'failed' }; }
+  try { result = await deps.run(program, args); } catch { result = { ok: false, reason: 'failed' }; }
   if (!result.ok) return { found: result.reason !== 'not-found', failed: true as const };
   return { found: true as const, version: parseVersion(result.stdout) };
 }
@@ -435,6 +483,14 @@ async function scanVersioned(deps: ScanDeps, harness: 'claude' | 'codex' | 'agy'
   const verified = probe.version !== null && (harness === 'claude' ? CLAUDE_VERIFIED.test(probe.version) : harness === 'codex' ? codexVersionSupported(probe.version) : agyVersionSupported(probe.version));
   return { ...base, detected: true, ...(probe.version ? { version: probe.version } : {}), sessionsAvailable: verified, ...(verified ? {} : { reason: 'unsupported-version' as const }) };
 }
+async function scanCopilot(deps: ScanDeps): Promise<HarnessScan> {
+  const base = { harness: 'copilot' as const, label: HARNESS_LABELS.copilot };
+  const probe = await versionOf(deps, 'copilot', parseCopilotVersion, ['--no-auto-update', '--version']);
+  if (!probe.found) return { ...base, detected: false, sessionsAvailable: false, reason: 'not-found' };
+  if ('failed' in probe) return { ...base, detected: true, sessionsAvailable: false, reason: 'version-command-failed' };
+  return { ...base, detected: true, ...(probe.version ? { version: probe.version } : {}), sessionsAvailable: probe.version !== null,
+    ...(probe.version === null ? { reason: 'unsupported-version' as const } : {}) };
+}
 async function scanHermes(deps: ScanDeps) {
   const found = await detectHermes(deps.hermes);
   const scan: HarnessScan = { harness: 'hermes', label: HARNESS_LABELS.hermes, detected: found.detected, ...(found.detected && found.version ? { version: found.version } : {}),
@@ -444,13 +500,18 @@ async function scanHermes(deps: ScanDeps) {
 
 /** Every harness, scanned at once: what is installed, its version, and whether its sessions can be listed. */
 export async function scanHarnesses(deps: ScanDeps = machineScanDeps()): Promise<HarnessScan[]> {
-  const [claude, codex, hermes, agy] = await Promise.all([scanVersioned(deps, 'claude'), scanVersioned(deps, 'codex'), scanHermes(deps), scanVersioned(deps, 'agy')]);
-  return [claude, codex, hermes.scan, agy, { harness: 'exec', label: HARNESS_LABELS.exec, detected: true, sessionsAvailable: false, reason: 'custom-command' }];
+  const [claude, codex, hermes, agy, copilot] = await Promise.all([scanVersioned(deps, 'claude'), scanVersioned(deps, 'codex'), scanHermes(deps), scanVersioned(deps, 'agy'), scanCopilot(deps)]);
+  return [claude, codex, hermes.scan, agy, copilot, { harness: 'exec', label: HARNESS_LABELS.exec, detected: true, sessionsAvailable: false, reason: 'custom-command' }];
 }
 
 /** The sessions of one harness, or why there are none to list (its scan's reason). */
 export async function listSessions(harness: HarnessId, deps: ScanDeps = machineScanDeps(), scanned?: HarnessScan): Promise<SessionListing> {
   if (harness === 'exec') return { harness, sessionsAvailable: false, reason: 'custom-command', sessions: [], truncated: false };
+  if (harness === 'copilot') {
+    const scan = scanned ?? await scanCopilot(deps);
+    if (!scan.sessionsAvailable) return { harness, sessionsAvailable: false, ...(scan.reason ? { reason: scan.reason } : {}), sessions: [], truncated: false };
+    return { harness, sessionsAvailable: true, ...listCopilotSessions(deps.copilotHome ?? copilotHome()) };
+  }
   if (harness === 'hermes') {
     const { scan, found } = await scanHermes(deps);
     if (!found.sessionsAvailable) return { harness, sessionsAvailable: false, ...(scan.reason ? { reason: scan.reason } : {}), sessions: [], truncated: false };
@@ -560,7 +621,7 @@ export function harnessScanner(deps: () => ScanDeps = machineScanDeps, ttlMs = 3
     async sessions(harness: HarnessId) {
       const known = listings.get(harness);
       if (fresh(known)) return known!.value;
-      const value = (async () => listSessions(harness, deps(), harness === 'claude' || harness === 'codex' || harness === 'agy' ? (await scanAll()).find(s => s.harness === harness) : undefined))();
+      const value = (async () => listSessions(harness, deps(), harness === 'claude' || harness === 'codex' || harness === 'agy' || harness === 'copilot' ? (await scanAll()).find(s => s.harness === harness) : undefined))();
       listings.set(harness, { at: now(), value });
       value.catch(() => { if (listings.get(harness)?.value === value) listings.delete(harness); });
       return value;

@@ -4,18 +4,22 @@
  * and the rosters it missed while away. Kept apart from roster-trust.ts so that the room page loads them on first use,
  * out of its first page load.
  */
-import { canonicalJson, hashRosterBody, type DeviceCapability, type RosterEntry, type SignedRoster } from './relay-crypto';
+import { canonicalize, canonicalJson, hashRosterBody, type DeviceCapability, type RosterEntry, type SignedRoster } from './relay-crypto';
 import { rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead } from './roster-crypto';
 
 /** A device signs its own capability statement, and checks the one the room service relays for it, on first use too. */
 export { rosterSignedAt, signDeviceCapability, verifyDeviceCapability } from './roster-crypto';
-export { formerSigner, rosterSigner } from './roster-signer';
-import { compareToAnchor, ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS, type RosterClaim } from './roster-trust';
+import { verifiedPriorHosts, type VerifiedHostChain } from './roster-signer';
+export { formerSigner, rosterSigner, verifiedPriorHosts, type PriorHostTenure, type VerifiedHostChain } from './roster-signer';
+import { compareToAnchor, ROSTER_CATCH_UP_RETRY_MS, ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS, type RosterClaim } from './roster-trust';
 import { HOST_PIN } from './join-proof';
+import { deviceHasWorkspace, workspaceOpen } from './roster-workspace';
+import { VFS_EPOCH_HEADER_SIG_DOMAIN, VFS_KEY_GRANT_SIG_DOMAIN, VFS_KEY_WRAP_SIG_DOMAIN } from './vfs/constants';
+import { VFS_HAVE_MAX_MISSING_EPOCHS, isVfsKeyEpochPacket, isVfsKeyGrantPacket, isVfsKeyWrapPacket, type VfsPacket } from './vfs/wire';
 
 /** A version and body hash a catch-up must reach (a device's claim, without its head). */
 type ClaimTarget = Pick<RosterClaim, 'v' | 'h'>;
-import { deviceId as deriveDeviceId, type BrowserDevice, type FormerDevice, type JoinRequest } from './protocol';
+import { deviceId as deriveDeviceId, verify, type BrowserDevice, type FormerDevice, type JoinRequest } from './protocol';
 
 /** For Peers, which loads this module on first use: verifyRoster comes with it, out of the first page load. */
 export { verifyRoster };
@@ -56,7 +60,7 @@ export const ROSTER_NOTICES = {
   bad: (version: number, reason: string) => `Ignored a room roster (version ${version}) from the room service: ${reason}.`,
   removalIgnored: (id: string) => `The room service still lists device ${id.slice(0, 8)}, which this device asked it to remove: the room's rosters leave it out and name it as removed, so no other device takes it as a member.`,
   reanchorRefused: (version: number, reason: string) => `The room's device list (version ${version}) could not be taken from the room link this page was opened with: ${reason}. Open a new link from the room's host.`,
-  reanchoredHost: (version: number, host: string) => `This device was away longer than the room service keeps the room's device lists, and the room's host changed meanwhile: it took version ${version} from the host its operator named (device ${host.slice(0, 8)}), as on a first join.`,
+  reanchoredHost: (version: number, host: string) => `This device was away longer than the room service keeps the room's device lists, and the room's host changed meanwhile: it took version ${version} from the new host vouched for on this device by its fingerprint (device ${host.slice(0, 8)}).`,
   linkPinOther: (pin: string, kept: string) => `The room link this page was opened with names another host (device ${pin.slice(0, 16)}) than the one this device keeps for the room (device ${kept.slice(0, 16)}): the link's host is not taken; the room stays with the host this device knows.`,
   hostChanged: (version: number, anchored: string, _served: string) => `The room service presents a device list (version ${version}) signed by another host than the one this device trusts (device ${anchored.slice(0, 16)}), and says it no longer keeps the lists in between, so this device cannot tell whether the host really changed. It keeps the room as it was and sends nothing new for it. Ask the host, outside the room, to read out their host fingerprint; a new invite is safe only if the fingerprint the host gave directly matches the one the invite names.`,
   key: (id: string) => `Ignored a device record from the room service for device ${id.slice(0, 8)}: its id is not the hash of its key.`,
@@ -289,11 +293,13 @@ export async function catchUpRoster(input: {
   target?: SignedRoster | ClaimTarget;
   entryChecks?: Map<string, string | undefined>;
   now?: number;
-}): Promise<{ reached: SignedRoster; host: string; before?: SignedRoster; reason?: string; gap?: true }> {
+}): Promise<{ reached: SignedRoster; host: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string; gap?: true }> {
   let current = input.anchor, host = input.anchorHost, before: SignedRoster | undefined;
+  const handoffByVersion = new Map<number, SignedRoster>();
   const target = input.target ? await targetOf(input.target) : undefined;
   const latest = (input.now ?? Date.now()) + ROSTER_MAX_AHEAD_MS;
-  const stop = (reason: string) => ({ reached: current, host, ...(before ? { before } : {}), reason });
+  const withHandoffs = () => handoffByVersion.size ? { handoffs: [...handoffByVersion.values()] } : {};
+  const stop = (reason: string) => ({ reached: current, host, ...(before ? { before } : {}), ...withHandoffs(), reason });
   for (const step of input.steps) {
     let candidate: SignedRoster;
     if (isRecord(step) && isRecord(step.roster)) candidate = step.roster as unknown as SignedRoster;
@@ -321,11 +327,15 @@ export async function catchUpRoster(input: {
     if (typeof candidate.body.at === 'number' && candidate.body.at > latest) return stop(`roster version ${version} is dated ahead of this device's clock`);
     const verdict = await verifyRoster(candidate, { roomId: input.roomId, previous: current, expectedHostPin: host, legacy: true, ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}) });
     if (!verdict.ok) return stop(`roster version ${version}: ${verdict.reason}`);
+    if (candidate.body.host !== current.body.host) {
+      handoffByVersion.set(current.body.version, current);
+      handoffByVersion.set(candidate.body.version, candidate);
+    }
     before = current; current = candidate; host = verdict.hostDeviceId;
     // The walk ends at the roster the service presents as current: one published since is verified the next time.
     if (target && version === target.version) break;
   }
-  return { reached: current, host, ...(before ? { before } : {}) };
+  return { reached: current, host, ...(before ? { before } : {}), ...withHandoffs() };
 }
 
 /** The version and body hash a catch-up must reach: a roster's, or what a device's signed claim says (roster-trust.ts RosterClaim). */
@@ -351,8 +361,10 @@ export async function catchUpToRoster(input: {
   entryChecks?: Map<string, string | undefined>;
   maxAnswers?: number;
   now?: number;
-}): Promise<{ reached?: SignedRoster; host?: string; before?: SignedRoster; reason?: string; fetchFailed?: true; gone?: true }> {
+  allowLegacyTarget?: boolean;
+}): Promise<{ reached?: SignedRoster; host?: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string; fetchFailed?: true; gone?: true }> {
   let at: { reached: SignedRoster; host: string; before?: SignedRoster } = { reached: input.anchor, host: input.anchorHost };
+  const handoffByVersion = new Map<number, SignedRoster>();
   const want = 'body' in input.target ? input.target.body.version : input.target.v;
   for (let i = 0; i < (input.maxAnswers ?? 16); i++) {
     let answer: unknown;
@@ -363,15 +375,952 @@ export async function catchUpToRoster(input: {
     if (!steps) return { reason: 'the room service sent a malformed roster chain' };
     const walked = await catchUpRoster({ roomId: input.roomId, anchor: at.reached, anchorHost: at.host, steps, target: input.target,
       ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}), ...(input.now !== undefined ? { now: input.now } : {}) });
+    for (const h of walked.handoffs ?? []) handoffByVersion.set(h.body.version, h);
     const progressed = walked.reached !== at.reached;
     at = { reached: walked.reached, host: walked.host, ...(walked.before ? { before: walked.before } : at.before ? { before: at.before } : {}) };
     // A gap at the start of an answer: the rosters after `at` are no longer kept (past the service's history).
     if (walked.reason) return { reason: walked.reason, ...(walked.gap ? { gone: true as const } : {}) };
     // Legacy steps count only on the way to a roster with a head: a chain that ends on one is not taken.
-    if (at.reached.body.version >= want) return at.reached.body.hv === 1 ? at : { reason: `roster version ${at.reached.body.version} has no head` };
+    if (at.reached.body.version >= want) {
+      if (at.reached.body.hv !== 1 && !input.allowLegacyTarget) return { reason: `roster version ${at.reached.body.version} has no head` };
+      return { ...at, ...(handoffByVersion.size ? { handoffs: [...handoffByVersion.values()] } : {}) };
+    }
     if (!progressed || (isRecord(answer) && answer.complete === true)) break;
   }
   return { reason: `the room service did not send every roster between version ${at.reached.body.version} and version ${want}` };
+}
+
+/**
+ * Plans an on-demand delegated `vfs-key-grant` response for `serveVfsHave`, covering both forward epochs
+ * (`e > have.latestEpoch`) and explicit historical `have.missingEpochs` (`e < have.latestEpoch`) under
+ * per-recipient workspace authorization and verified-successor chaining rules.
+ */
+export function planDelegatedHaveGrant(input: {
+  have: { latestEpoch: number; missingEpochs?: readonly number[] };
+  heldEpochs: readonly number[];
+  activeEpoch: number;
+  getEpochHost: (epoch: number) => string | undefined;
+  roster: SignedRoster;
+  selfId: string;
+  isCurrentRosterHost: boolean;
+  target: RosterEntry | undefined;
+  targetAuthorized: boolean;
+  keyPackets: readonly VfsPacket[];
+}): {
+  epochs: number[];
+  coversActiveTip: boolean;
+} | undefined {
+  if (!input.target || !input.targetAuthorized) return undefined;
+  if (input.roster.body.removed.some(r => r.id === input.target!.id || r.id === input.selfId)) return undefined;
+  if (
+    !workspaceOpen(input.roster)
+    && (!deviceHasWorkspace(input.roster, input.target.id, input.target.memberId) || !deviceHasWorkspace(input.roster, input.selfId))
+  ) {
+    return undefined;
+  }
+  const heldSet = new Set(input.heldEpochs);
+  const forward = input.heldEpochs.filter(e => e > input.have.latestEpoch);
+  const historical = (input.have.missingEpochs ?? []).filter(
+    e => e >= 1 && e < input.have.latestEpoch && heldSet.has(e),
+  );
+  const candidates = [...new Set([...historical, ...forward])].sort((a, b) => a - b);
+  if (candidates.length === 0) return undefined;
+
+  const missingOnPeer = new Set(input.have.missingEpochs ?? []);
+  const topCandidate = candidates[candidates.length - 1]!;
+  const accepted = new Set<number>();
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const ep = candidates[i]!;
+    if (ep > input.have.latestEpoch) {
+      if (ep === topCandidate) {
+        const tipHost = input.getEpochHost(ep);
+        if (input.isCurrentRosterHost || tipHost === input.roster.body.host) accepted.add(ep);
+      } else if (accepted.has(ep + 1)) {
+        accepted.add(ep);
+      }
+    } else {
+      const peerHoldsSuccessor =
+        ep + 1 === input.have.latestEpoch
+        || (!missingOnPeer.has(ep + 1) && (missingOnPeer.size < VFS_HAVE_MAX_MISSING_EPOCHS || heldSet.has(ep + 1)));
+      if (accepted.has(ep + 1) || peerHoldsSuccessor) accepted.add(ep);
+    }
+  }
+  const epochs = [...accepted].sort((a, b) => a - b);
+  if (epochs.length === 0) return undefined;
+
+  const targetEncVersion = input.target.encVersion ?? 1;
+  const topRecHost = input.getEpochHost(input.activeEpoch);
+  const hostNeedsCommit =
+    forward.length > 0 && input.isCurrentRosterHost && !!topRecHost && topRecHost !== input.roster.body.host;
+  const coversAllWithBroadcastWrap =
+    !hostNeedsCommit
+    && targetEncVersion === 1
+    && epochs.every(ep =>
+      input.keyPackets.some(
+        p =>
+          p.kind === 'vfs-key-wrap'
+          && p.chunk.body.epoch === ep
+          && Object.prototype.hasOwnProperty.call(p.chunk.body.wraps, input.target!.id),
+      ));
+  if (coversAllWithBroadcastWrap) return undefined;
+
+  const coversActiveTip =
+    (input.have.latestEpoch >= input.activeEpoch || accepted.has(input.activeEpoch))
+    && (input.have.missingEpochs ?? []).every(e => accepted.has(e));
+  return { epochs, coversActiveTip };
+}
+
+type UnprovenRosterInterval = {
+  key: string;
+  from: SignedRoster | undefined;
+  target: SignedRoster;
+  minVersion: number;
+  maxVersion: number;
+};
+
+type IntervalWalkCursor = {
+  targetVersion: number;
+  targetHash: string;
+  startRoster: SignedRoster;
+  reached: SignedRoster;
+  host: string;
+  handoffs: Map<number, SignedRoster>;
+};
+
+export type KeyringBackfillView = {
+  readonly selfDeviceId: string;
+  readonly selfEncVersion: number;
+  readonly activeEpoch: number;
+  readonly highestSeenRosterVersion: number;
+  readonly hostPin?: string;
+  listEpochs(): number[];
+  getRecord(epoch: number): {
+    rosterVersion: number;
+    headerHash: string;
+    header: { body: { prevEpochHash: string } };
+  } | undefined;
+};
+
+function unprovenRosterIntervals(roster: SignedRoster, history: readonly SignedRoster[]): UnprovenRosterInterval[] {
+  const byVersion = new Map<number, SignedRoster>();
+  for (const r of history) {
+    if (r.body.room === roster.body.room && r.body.version < roster.body.version) byVersion.set(r.body.version, r);
+  }
+  byVersion.set(roster.body.version, roster);
+  const chain = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
+  const intervals: UnprovenRosterInterval[] = [];
+  const oldest = chain[0]!;
+  if (oldest.body.version > 1 && /^[0-9a-f]{64}$/.test(oldest.body.prev)) {
+    intervals.push({
+      key: `0:${oldest.body.version}`,
+      from: undefined,
+      target: oldest,
+      minVersion: 1,
+      maxVersion: oldest.body.version - 1,
+    });
+  }
+  for (let i = 1; i < chain.length; i++) {
+    const prev = chain[i - 1]!, curr = chain[i]!;
+    if (curr.body.version > prev.body.version + 1) {
+      intervals.push({
+        key: `${prev.body.version}:${curr.body.version}`,
+        from: prev,
+        target: curr,
+        minVersion: prev.body.version + 1,
+        maxVersion: curr.body.version - 1,
+      });
+    }
+  }
+  return intervals;
+}
+
+function isHostCoveredInChain(
+  hostId: string,
+  rosterVersion: number | undefined,
+  roster: SignedRoster,
+  chain: VerifiedHostChain,
+): boolean {
+  if (rosterVersion !== undefined) {
+    if (hostId === roster.body.host && rosterVersion >= chain.currentHostFromVersion && rosterVersion <= roster.body.version) {
+      return true;
+    }
+    const tenures = chain.trustedPriorHosts?.[hostId];
+    return !!tenures?.some(
+      t => rosterVersion >= t.fromVersion && rosterVersion <= t.toVersion && t.toVersion < roster.body.version,
+    );
+  }
+  if (hostId === roster.body.host) return true;
+  const tenures = chain.trustedPriorHosts?.[hostId];
+  return !!tenures?.some(t => t.fromVersion <= t.toVersion && t.toVersion < roster.body.version);
+}
+
+function isHostPinCoveredInChain(
+  hostPin: string | undefined,
+  roster: SignedRoster,
+  chain: VerifiedHostChain,
+): boolean {
+  if (!hostPin) return true;
+  const p = hostPin.trim().toLowerCase();
+  if (!p) return true;
+  if (roster.body.host.toLowerCase().startsWith(p)) return true;
+  return !!chain.trustedPriorHosts
+    && Object.keys(chain.trustedPriorHosts).some(priorId => priorId.toLowerCase().startsWith(p));
+}
+
+async function neededIntervalsForKeyPacket(
+  roomId: string,
+  packet: VfsPacket,
+  roster: SignedRoster,
+  chain: VerifiedHostChain,
+  intervals: readonly UnprovenRosterInterval[],
+  keyring: KeyringBackfillView,
+): Promise<UnprovenRosterInterval[]> {
+  if (intervals.length === 0) return [];
+  const pinMissing = !isHostPinCoveredInChain(keyring.hostPin, roster, chain);
+
+  if (isVfsKeyEpochPacket(packet, roomId)) {
+    const b = packet.header.body;
+    if (b.epoch < 1 || keyring.getRecord(b.epoch)) return [];
+    if (b.epoch >= keyring.activeEpoch) {
+      if (!pinMissing) return [];
+      if (b.hostDeviceId !== roster.body.host) return [];
+      if (
+        b.rosterVersion < Math.max(chain.currentHostFromVersion, keyring.highestSeenRosterVersion)
+        || b.rosterVersion > roster.body.version
+      ) {
+        return [];
+      }
+      const hostSign = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
+      if (!hostSign) return [];
+      const sigOk = await verify(
+        hostSign,
+        canonicalize({ d: VFS_EPOCH_HEADER_SIG_DOMAIN, body: b }),
+        packet.header.signature,
+      );
+      return sigOk ? [...intervals] : [];
+    }
+    if (b.rosterVersion < 1 || b.rosterVersion >= roster.body.version) return [];
+    const covered = isHostCoveredInChain(b.hostDeviceId, b.rosterVersion, roster, chain);
+    if (covered && !pinMissing) return [];
+    const next = keyring.getRecord(b.epoch + 1);
+    if (!next || b.rosterVersion > next.rosterVersion) return [];
+    if (await hashRosterBody(b as never) !== next.header.body.prevEpochHash) return [];
+    if (pinMissing) return [...intervals];
+    return intervals.filter(iv => b.rosterVersion >= iv.minVersion && b.rosterVersion <= iv.maxVersion);
+  }
+
+  if (isVfsKeyWrapPacket(packet, roomId)) {
+    const cb = packet.chunk.body;
+    if (cb.epoch < 1) return [];
+    if (!Object.prototype.hasOwnProperty.call(cb.wraps, keyring.selfDeviceId)) return [];
+    if (cb.epoch >= keyring.activeEpoch) {
+      if (!pinMissing || cb.senderDeviceId !== roster.body.host) return [];
+      const hostSign = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
+      if (!hostSign) return [];
+      const sigOk = await verify(
+        hostSign,
+        canonicalize({ d: VFS_KEY_WRAP_SIG_DOMAIN, body: cb }),
+        packet.chunk.signature,
+      );
+      return sigOk ? [...intervals] : [];
+    }
+    const existing = keyring.getRecord(cb.epoch);
+    if (existing) {
+      if (existing.headerHash !== cb.headerHash) return [];
+      const covered = isHostCoveredInChain(cb.senderDeviceId, existing.rosterVersion, roster, chain);
+      if (covered && !pinMissing) return [];
+      if (pinMissing) return [...intervals];
+      return intervals.filter(iv => existing.rosterVersion >= iv.minVersion && existing.rosterVersion <= iv.maxVersion);
+    }
+    const covered = isHostCoveredInChain(cb.senderDeviceId, undefined, roster, chain);
+    if (covered && !pinMissing) return [];
+    const next = keyring.getRecord(cb.epoch + 1);
+    if (!next || next.header.body.prevEpochHash !== cb.headerHash) return [];
+    if (pinMissing) return [...intervals];
+    let lowerBound = 1;
+    for (const heldEp of keyring.listEpochs()) {
+      if (heldEp < cb.epoch) lowerBound = Math.max(lowerBound, keyring.getRecord(heldEp)?.rosterVersion ?? 1);
+    }
+    const upperBound = Math.min(next.rosterVersion, roster.body.version - 1);
+    if (lowerBound > upperBound) return [];
+    return intervals.filter(iv => iv.minVersion <= upperBound && iv.maxVersion >= lowerBound);
+  }
+
+  if (isVfsKeyGrantPacket(packet, roomId)) {
+    const gb = packet.grant.body;
+    if (gb.recipientDeviceId !== keyring.selfDeviceId || gb.recipientEncVersion !== keyring.selfEncVersion) return [];
+    if (gb.rosterVersion < keyring.highestSeenRosterVersion || roster.body.version < keyring.highestSeenRosterVersion) {
+      return [];
+    }
+    if (roster.body.removed.some(r => r.id === gb.granterDeviceId)) return [];
+    const granter = roster.body.devices.find(d => d.id === gb.granterDeviceId && d.role === 'human');
+    if (!granter) return [];
+    const sigOk = await verify(
+      granter.sign,
+      canonicalize({ d: VFS_KEY_GRANT_SIG_DOMAIN, body: gb }),
+      packet.grant.signature,
+    );
+    if (!sigOk) return [];
+
+    const hashes: string[] = [];
+    let prevEp = 0;
+    for (const entry of gb.entries) {
+      if (entry.header.body.epoch <= prevEp) return [];
+      prevEp = entry.header.body.epoch;
+      hashes.push(await hashRosterBody(entry.header.body as never));
+    }
+
+    const anchored = new Set<number>();
+    const neededVersions = new Set<number>();
+    const grantedByCurrentHost = gb.granterDeviceId === roster.body.host;
+    for (let i = gb.entries.length - 1; i >= 0; i--) {
+      const eh = gb.entries[i]!.header.body;
+      const entryHash = hashes[i]!;
+      const heldNext = keyring.getRecord(eh.epoch + 1);
+      const matchesHeldNext =
+        !!heldNext && heldNext.header.body.prevEpochHash === entryHash && eh.rosterVersion <= heldNext.rosterVersion;
+      const nextEntry = i + 1 < gb.entries.length ? gb.entries[i + 1]!.header.body : undefined;
+      const matchesStagedNext =
+        !!nextEntry
+        && nextEntry.epoch === eh.epoch + 1
+        && anchored.has(eh.epoch + 1)
+        && nextEntry.prevEpochHash === entryHash
+        && eh.rosterVersion <= nextEntry.rosterVersion;
+      const isTopForwardTip =
+        i === gb.entries.length - 1 && eh.epoch >= keyring.activeEpoch && !heldNext;
+      const covered = isHostCoveredInChain(eh.hostDeviceId, eh.rosterVersion, roster, chain);
+
+      if (matchesHeldNext || matchesStagedNext || (isTopForwardTip && (covered || grantedByCurrentHost))) {
+        anchored.add(eh.epoch);
+        if (!covered && eh.rosterVersion >= 1 && eh.rosterVersion < roster.body.version) {
+          neededVersions.add(eh.rosterVersion);
+        }
+      }
+    }
+    if (anchored.size > 0 && pinMissing) return [...intervals];
+    if (neededVersions.size === 0) return [];
+    return intervals.filter(iv => {
+      for (const rv of neededVersions) {
+        if (rv >= iv.minVersion && rv <= iv.maxVersion) return true;
+      }
+      return false;
+    });
+  }
+
+  return [];
+}
+
+type RetainedSuffixSearchCursor = {
+  targetVersion: number;
+  targetHash: string;
+  nextVersion: number;
+  include: boolean;
+  prevCandidate?: SignedRoster;
+  priorHandoffs?: Map<number, SignedRoster>;
+};
+
+async function startWalkFromRetainedSuffix(input: {
+  roomId: string;
+  steps: readonly unknown[];
+  complete?: boolean;
+  minAfterVersion: number;
+  prevCandidate?: SignedRoster;
+  target: SignedRoster;
+  targetHash: string;
+  entryChecks?: Map<string, string | undefined>;
+  now?: number;
+}): Promise<
+  | { kind: 'agedOut' }
+  | { kind: 'failed' }
+  | { kind: 'needMore'; nextVersion: number; prevCandidate?: SignedRoster }
+  | { kind: 'cursor'; cursor: IntervalWalkCursor }
+> {
+  if (input.steps.length === 0) return { kind: 'agedOut' };
+  let prevCand = input.prevCandidate;
+  let prevStepVersion: number | undefined;
+  let lastVersion = input.minAfterVersion;
+  let sawTargetOrBeyond = false;
+  let startIdx = -1;
+  let startRoster: SignedRoster | undefined;
+  let startHost = '';
+
+  for (let i = 0; i < input.steps.length; i++) {
+    const s = input.steps[i];
+    let cand: SignedRoster;
+    if (isRecord(s) && isRecord(s.roster)) {
+      cand = s.roster as unknown as SignedRoster;
+      if (!isRecord(cand.body) || typeof cand.body.version !== 'number' || !Number.isSafeInteger(cand.body.version)) {
+        return { kind: 'failed' };
+      }
+    } else if (
+      isRecord(s)
+      && isRecord(s.refresh)
+      && typeof s.refresh.version === 'number'
+      && Number.isSafeInteger(s.refresh.version)
+      && typeof s.refresh.at === 'number'
+      && typeof s.refresh.signature === 'string'
+      && (s.refresh.head === undefined || typeof s.refresh.head === 'string')
+    ) {
+      const { version, at, signature, head } = s.refresh as {
+        version: number;
+        at: number;
+        signature: string;
+        head?: string;
+      };
+      if (prevStepVersion !== undefined && version <= prevStepVersion) return { kind: 'failed' };
+      if (!prevCand || !isRecord(prevCand.body) || prevCand.body.version + 1 !== version) {
+        if (version <= input.minAfterVersion) {
+          prevStepVersion = version;
+          continue;
+        }
+        if (version >= input.target.body.version) {
+          sawTargetOrBeyond = true;
+          break;
+        }
+        return { kind: 'needMore', nextVersion: version };
+      }
+      cand = {
+        body: {
+          ...prevCand.body,
+          version,
+          at,
+          prev: await hashRosterBody(prevCand.body),
+        },
+        signature,
+        ...(head === undefined ? {} : { head }),
+      };
+    } else {
+      return { kind: 'failed' };
+    }
+
+    const ver = cand.body.version;
+    if (prevStepVersion !== undefined && ver <= prevStepVersion) return { kind: 'failed' };
+    prevStepVersion = ver;
+    if (ver > lastVersion) lastVersion = ver;
+    prevCand = cand;
+
+    if (ver <= input.minAfterVersion) continue;
+    if (ver >= input.target.body.version) {
+      sawTargetOrBeyond = true;
+      break;
+    }
+
+    const ok = await verifyRoster(cand, {
+      roomId: input.roomId,
+      legacy: true,
+      ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+    });
+    if (ok.ok) {
+      startIdx = i;
+      startRoster = cand;
+      startHost = ok.hostDeviceId;
+      break;
+    }
+  }
+
+  if (!startRoster) {
+    if (sawTargetOrBeyond || input.complete === true || lastVersion + 1 >= input.target.body.version) {
+      return { kind: 'agedOut' };
+    }
+    if (lastVersion <= input.minAfterVersion) return { kind: 'failed' };
+    return {
+      kind: 'needMore',
+      nextVersion: lastVersion + 1,
+      ...(prevCand ? { prevCandidate: prevCand } : {}),
+    };
+  }
+
+  const cursor: IntervalWalkCursor = {
+    targetVersion: input.target.body.version,
+    targetHash: input.targetHash,
+    startRoster,
+    reached: startRoster,
+    host: startHost,
+    handoffs: new Map(),
+  };
+  const remSteps = input.steps.slice(startIdx + 1);
+  if (remSteps.length > 0) {
+    const walked = await catchUpRoster({
+      roomId: input.roomId,
+      anchor: cursor.reached,
+      anchorHost: cursor.host,
+      steps: remSteps,
+      target: input.target,
+      ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+    for (const h of walked.handoffs ?? []) cursor.handoffs.set(h.body.version, h);
+    cursor.reached = walked.reached;
+    cursor.host = walked.host;
+    if (walked.reason) {
+      return walked.gap ? { kind: 'agedOut' } : { kind: 'failed' };
+    }
+  }
+  return { kind: 'cursor', cursor };
+}
+
+function selectPriorityVersionsForPacket(input: {
+  iv: UnprovenRosterInterval;
+  recovered: readonly SignedRoster[];
+  packet: VfsPacket;
+  hostPin?: string;
+}): Set<number> {
+  if (input.recovered.length <= 16) {
+    return new Set(input.recovered.map(r => r.body.version));
+  }
+  const wantedHosts = new Set<string>();
+  const wantedVersions = new Set<number>();
+  if (input.packet.kind === 'vfs-key-epoch') {
+    wantedHosts.add(input.packet.header.body.hostDeviceId);
+    wantedVersions.add(input.packet.header.body.rosterVersion);
+  } else if (input.packet.kind === 'vfs-key-wrap') {
+    wantedHosts.add(input.packet.chunk.body.senderDeviceId);
+  } else if (input.packet.kind === 'vfs-key-grant') {
+    for (const e of input.packet.grant.body.entries) {
+      wantedHosts.add(e.header.body.hostDeviceId);
+      wantedVersions.add(e.header.body.rosterVersion);
+    }
+  }
+  const pin = input.hostPin?.trim().toLowerCase();
+  const byVersion = new Map<number, SignedRoster>();
+  if (input.iv.from) byVersion.set(input.iv.from.body.version, input.iv.from);
+  for (const r of input.recovered) byVersion.set(r.body.version, r);
+  byVersion.set(input.iv.target.body.version, input.iv.target);
+  const subChain = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
+  const recoveredSet = new Set(input.recovered.map(r => r.body.version));
+  const priority = new Set<number>();
+
+  let runStart = 0;
+  for (let i = 1; i <= subChain.length; i++) {
+    const ended = i === subChain.length || subChain[i]!.body.host !== subChain[runStart]!.body.host;
+    if (!ended) continue;
+    const runEnd = i - 1;
+    const runHost = subChain[runStart]!.body.host;
+    const fromV = runStart === 0 && !input.iv.from ? 1 : subChain[runStart]!.body.version;
+    const toV = subChain[runEnd]!.body.version;
+    const matchesPin = !!pin && runHost.toLowerCase().startsWith(pin);
+    const matchesHost = wantedHosts.has(runHost);
+    let matchesVersion = false;
+    for (const rv of wantedVersions) {
+      if (rv >= fromV && rv <= toV) {
+        matchesVersion = true;
+        break;
+      }
+    }
+    if (matchesPin || matchesVersion || (matchesHost && wantedVersions.size === 0)) {
+      for (const idx of [runStart - 1, runStart, runEnd, runEnd + 1]) {
+        const cand = idx >= 0 && idx < subChain.length ? subChain[idx] : undefined;
+        if (cand && recoveredSet.has(cand.body.version)) priority.add(cand.body.version);
+      }
+    }
+    runStart = i;
+  }
+  if (priority.size === 0 && input.recovered.length > 0) {
+    for (const r of input.recovered.slice(0, 4)) priority.add(r.body.version);
+  }
+  return priority;
+}
+
+/**
+ * Stateful, bounded `roster-chain` backfill tracker shared by browser (`BrowserPeers`) and agent bridge (`runBridge`).
+ * - Resolves unproven intervals (including same-host `A -> B -> A` intervals) ONLY when an eligible anchored
+ *   historical key packet references an uncovered `(hostDeviceId, rosterVersion)`.
+ * - Caps each pass to `maxPagesPerPass` (default 16, `< ROSTER_CHAIN_PER_MINUTE = 30`) while preserving verified
+ *   walk progress across passes and transient network/rate-limit errors.
+ * - Stages verified recovered rosters in `pendingPersist` and marks an interval completed ONLY after `persist`
+ *   succeeds without throwing.
+ */
+export class HandoffBackfillTracker {
+  private readonly completed = new Set<string>();
+  private readonly cursors = new Map<string, IntervalWalkCursor>();
+  private readonly searchCursors = new Map<string, RetainedSuffixSearchCursor>();
+  private readonly pendingPersist = new Map<string, { rosters: SignedRoster[]; priorityVersions: Set<number> }>();
+  private readonly retryAfter = new Map<string, number>();
+  private inflight?: Promise<void>;
+
+  async resolveForKeyPacket(input: {
+    roomId: string;
+    roster: SignedRoster;
+    readHistory: () => readonly SignedRoster[];
+    packet: VfsPacket;
+    keyring: KeyringBackfillView;
+    fetch: (since: number, include?: boolean) => Promise<unknown>;
+    persist: (rosters: readonly SignedRoster[], priorityVersions?: ReadonlySet<number>) => Promise<void>;
+    entryChecks?: Map<string, string | undefined>;
+    now: number;
+    retryMs?: number;
+    maxPagesPerPass?: number;
+  }): Promise<{ roster: SignedRoster } & VerifiedHostChain & { incomplete?: boolean; readyToContinue?: boolean }> {
+    if (this.inflight) await this.inflight;
+
+    const retryMs = input.retryMs ?? ROSTER_CATCH_UP_RETRY_MS;
+    const pageBudget = Math.max(1, input.maxPagesPerPass ?? 16);
+    const history = input.readHistory();
+    const chain = verifiedPriorHosts({ roster: input.roster, history });
+    const intervals = unprovenRosterIntervals(input.roster, history);
+    const needed = (
+      await neededIntervalsForKeyPacket(input.roomId, input.packet, input.roster, chain, intervals, input.keyring)
+    ).filter(iv => !this.completed.has(iv.key));
+    if (needed.length === 0) return { roster: input.roster, ...chain };
+
+    const ready = needed.filter(iv => (this.retryAfter.get(iv.key) ?? -Infinity) <= input.now);
+    let anyIncomplete = ready.length < needed.length;
+    if (ready.length === 0) {
+      return { roster: input.roster, ...chain, incomplete: true };
+    }
+
+    let progressedWithoutError = false;
+    const run = (async () => {
+      let pagesUsed = 0;
+      for (const iv of ready) {
+        const stagedPersist = this.pendingPersist.get(iv.key);
+        if (stagedPersist) {
+          const priority = selectPriorityVersionsForPacket({
+            iv,
+            recovered: stagedPersist.rosters,
+            packet: input.packet,
+            hostPin: input.keyring.hostPin,
+          });
+          for (const v of priority) stagedPersist.priorityVersions.add(v);
+          try {
+            await input.persist(stagedPersist.rosters, stagedPersist.priorityVersions);
+            const postHistory = input.readHistory();
+            const retained = [...stagedPersist.priorityVersions].every(v =>
+              postHistory.some(r => r.body.version === v),
+            );
+            if (retained) {
+              this.pendingPersist.delete(iv.key);
+              this.cursors.delete(iv.key);
+              this.searchCursors.delete(iv.key);
+              this.retryAfter.delete(iv.key);
+              this.completed.add(iv.key);
+            } else {
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+            }
+          } catch {
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+          }
+          continue;
+        }
+
+        if (pagesUsed >= pageBudget) {
+          anyIncomplete = true;
+          break;
+        }
+
+        const targetHash = await hashRosterBody(iv.target.body);
+        let cur = this.cursors.get(iv.key);
+        if (cur && (cur.targetVersion !== iv.target.body.version || cur.targetHash !== targetHash)) {
+          this.cursors.delete(iv.key);
+          cur = undefined;
+        }
+        let searchCur = this.searchCursors.get(iv.key);
+        if (searchCur && (searchCur.targetVersion !== iv.target.body.version || searchCur.targetHash !== targetHash)) {
+          this.searchCursors.delete(iv.key);
+          searchCur = undefined;
+        }
+
+        let intervalFailed = false;
+        let intervalProgressed = false;
+
+        const handleSuffixPage = async (
+          steps: readonly unknown[],
+          complete: boolean,
+          minAfterVersion: number,
+          floorVersion: number,
+          prevCandidate: SignedRoster | undefined,
+          priorHandoffs?: Map<number, SignedRoster>,
+        ): Promise<'found' | 'continueSearch' | 'stopped'> => {
+          const suffix = await startWalkFromRetainedSuffix({
+            roomId: input.roomId,
+            steps,
+            complete,
+            minAfterVersion,
+            ...(prevCandidate ? { prevCandidate } : {}),
+            target: iv.target,
+            targetHash,
+            ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+            now: input.now,
+          });
+          if (suffix.kind === 'cursor') {
+            if (priorHandoffs) {
+              for (const [ver, h] of priorHandoffs) suffix.cursor.handoffs.set(ver, h);
+            }
+            cur = suffix.cursor;
+            searchCur = undefined;
+            this.searchCursors.delete(iv.key);
+            this.cursors.set(iv.key, cur);
+            intervalProgressed = true;
+            if (cur.reached.body.version < iv.target.body.version && complete) {
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+              intervalFailed = true;
+              return 'stopped';
+            }
+            return 'found';
+          }
+          if (suffix.kind === 'needMore') {
+            if (suffix.nextVersion >= iv.target.body.version) {
+              searchCur = undefined;
+              this.searchCursors.delete(iv.key);
+              this.cursors.delete(iv.key);
+              this.retryAfter.delete(iv.key);
+              this.completed.add(iv.key);
+              intervalFailed = true;
+              return 'stopped';
+            }
+            if (suffix.nextVersion <= floorVersion) {
+              searchCur = undefined;
+              this.searchCursors.delete(iv.key);
+              this.cursors.delete(iv.key);
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+              intervalFailed = true;
+              return 'stopped';
+            }
+            searchCur = {
+              targetVersion: iv.target.body.version,
+              targetHash,
+              nextVersion: suffix.nextVersion,
+              include: true,
+              ...(suffix.prevCandidate ? { prevCandidate: suffix.prevCandidate } : {}),
+              ...(priorHandoffs && priorHandoffs.size > 0 ? { priorHandoffs: new Map(priorHandoffs) } : {}),
+            };
+            cur = undefined;
+            this.cursors.delete(iv.key);
+            this.searchCursors.set(iv.key, searchCur);
+            intervalProgressed = true;
+            return 'continueSearch';
+          }
+          searchCur = undefined;
+          this.searchCursors.delete(iv.key);
+          this.cursors.delete(iv.key);
+          if (suffix.kind === 'agedOut') {
+            this.retryAfter.delete(iv.key);
+            this.completed.add(iv.key);
+          } else {
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+          }
+          intervalFailed = true;
+          return 'stopped';
+        };
+
+        const runSearchLoop = async (): Promise<void> => {
+          while (searchCur && !cur && pagesUsed < pageBudget) {
+            pagesUsed++;
+            let answer: unknown;
+            try {
+              answer = await input.fetch(
+                searchCur.nextVersion,
+                searchCur.include ? true : undefined,
+              );
+            } catch {
+              this.searchCursors.set(iv.key, searchCur);
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+              intervalFailed = true;
+              return;
+            }
+            const steps = isRecord(answer) && Array.isArray(answer.steps) ? answer.steps : undefined;
+            if (!steps) {
+              this.searchCursors.set(iv.key, searchCur);
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+              intervalFailed = true;
+              return;
+            }
+            const complete = isRecord(answer) && answer.complete === true;
+            const minAfter = searchCur.include ? Math.max(0, searchCur.nextVersion - 1) : searchCur.nextVersion;
+            const floor = searchCur.nextVersion;
+            const outcome = await handleSuffixPage(
+              steps,
+              complete,
+              minAfter,
+              floor,
+              searchCur.prevCandidate,
+              searchCur.priorHandoffs,
+            );
+            if (outcome !== 'continueSearch') return;
+          }
+        };
+
+        if (!cur && !searchCur) {
+          if (iv.from) {
+            cur = {
+              targetVersion: iv.target.body.version,
+              targetHash,
+              startRoster: iv.from,
+              reached: iv.from,
+              host: iv.from.body.host,
+              handoffs: new Map(),
+            };
+          } else {
+            searchCur = {
+              targetVersion: iv.target.body.version,
+              targetHash,
+              nextVersion: 0,
+              include: false,
+            };
+          }
+        }
+
+        if (searchCur && !cur) {
+          await runSearchLoop();
+          if (intervalFailed || this.completed.has(iv.key)) continue;
+          if (!cur) {
+            anyIncomplete = true;
+            if (intervalProgressed) progressedWithoutError = true;
+            continue;
+          }
+        }
+
+        while (cur && cur.reached.body.version < iv.target.body.version && pagesUsed < pageBudget) {
+          pagesUsed++;
+          let answer: unknown;
+          try {
+            answer = await input.fetch(cur.reached.body.version);
+          } catch {
+            this.cursors.set(iv.key, cur);
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+            intervalFailed = true;
+            break;
+          }
+          const steps = isRecord(answer) && Array.isArray(answer.steps) ? answer.steps : undefined;
+          if (!steps) {
+            this.cursors.set(iv.key, cur);
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+            intervalFailed = true;
+            break;
+          }
+          const prevVersion = cur.reached.body.version;
+          const walked = await catchUpRoster({
+            roomId: input.roomId,
+            anchor: cur.reached,
+            anchorHost: cur.host,
+            steps,
+            target: iv.target,
+            ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+            now: input.now,
+          });
+          for (const h of walked.handoffs ?? []) cur.handoffs.set(h.body.version, h);
+          cur.reached = walked.reached;
+          cur.host = walked.host;
+          if (cur.reached.body.version > prevVersion) intervalProgressed = true;
+
+          if (walked.reason) {
+            if (walked.gap) {
+              // Local anchor predates the service's retention floor: verify the retained suffix into `iv.target`.
+              const priorHandoffs = new Map(cur.handoffs);
+              const complete = isRecord(answer) && answer.complete === true;
+              const outcome = await handleSuffixPage(
+                steps,
+                complete,
+                cur.reached.body.version,
+                cur.reached.body.version,
+                undefined,
+                priorHandoffs,
+              );
+              if (outcome === 'continueSearch') {
+                await runSearchLoop();
+              }
+              if (intervalFailed || this.completed.has(iv.key) || !cur) break;
+              if (cur.reached.body.version >= iv.target.body.version) break;
+              continue;
+            }
+            this.cursors.delete(iv.key);
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+            intervalFailed = true;
+            break;
+          }
+          this.cursors.set(iv.key, cur);
+          if (cur.reached.body.version >= iv.target.body.version) break;
+          if (cur.reached.body.version === prevVersion || (isRecord(answer) && answer.complete === true)) {
+            this.retryAfter.set(iv.key, input.now + retryMs);
+            anyIncomplete = true;
+            intervalFailed = true;
+            break;
+          }
+        }
+
+        if (intervalFailed || this.completed.has(iv.key)) continue;
+        if (!cur) {
+          anyIncomplete = true;
+          if (intervalProgressed) progressedWithoutError = true;
+          continue;
+        }
+
+        if (
+          cur.reached.body.version === iv.target.body.version
+          && await hashRosterBody(cur.reached.body) === targetHash
+        ) {
+          const dedup = new Map<number, SignedRoster>();
+          if (cur.startRoster !== iv.from && cur.startRoster.body.version < iv.target.body.version) {
+            dedup.set(cur.startRoster.body.version, cur.startRoster);
+          }
+          for (const h of cur.handoffs.values()) {
+            if (h.body.version < iv.target.body.version) dedup.set(h.body.version, h);
+          }
+          dedup.delete(iv.target.body.version);
+          const recovered = [...dedup.values()].sort((a, b) => a.body.version - b.body.version);
+          this.cursors.delete(iv.key);
+          this.searchCursors.delete(iv.key);
+          if (recovered.length === 0) {
+            this.retryAfter.delete(iv.key);
+            this.completed.add(iv.key);
+          } else {
+            const priorityVersions = selectPriorityVersionsForPacket({
+              iv,
+              recovered,
+              packet: input.packet,
+              hostPin: input.keyring.hostPin,
+            });
+            this.pendingPersist.set(iv.key, { rosters: recovered, priorityVersions });
+            try {
+              await input.persist(recovered, priorityVersions);
+              const postHistory = input.readHistory();
+              const retained = [...priorityVersions].every(v =>
+                postHistory.some(r => r.body.version === v),
+              );
+              if (retained) {
+                this.pendingPersist.delete(iv.key);
+                this.retryAfter.delete(iv.key);
+                this.completed.add(iv.key);
+              } else {
+                this.retryAfter.set(iv.key, input.now + retryMs);
+                anyIncomplete = true;
+              }
+            } catch {
+              this.retryAfter.set(iv.key, input.now + retryMs);
+              anyIncomplete = true;
+            }
+          }
+        } else {
+          // Hit `pageBudget` cleanly while making verified progress: keep `cur` ready for the next bounded pass.
+          anyIncomplete = true;
+          if (intervalProgressed) progressedWithoutError = true;
+        }
+      }
+    })().finally(() => {
+      if (this.inflight === run) this.inflight = undefined;
+    });
+    this.inflight = run;
+    await run;
+
+    const freshHistory = input.readHistory();
+    const freshChain = verifiedPriorHosts({ roster: input.roster, history: freshHistory });
+    return {
+      roster: input.roster,
+      ...freshChain,
+      ...(anyIncomplete ? { incomplete: true } : {}),
+      ...(progressedWithoutError ? { readyToContinue: true } : {}),
+    };
+  }
 }
 
 /** Whether two host pins (32 to 64 hex characters, or a whole device id) name the same device. */
@@ -498,7 +1447,7 @@ export async function judgeIncomingRoster(input: {
   everMarked?: boolean;
   /** The pin of a room link opened on this device in this page load (reanchorRoster): judged only past the history. */
   reanchor?: { pin: string };
-}): Promise<{ adopted: SignedRoster; host: string; before: SignedRoster | undefined; reanchored?: { hostChanged: boolean }; reanchorSpent?: true }
+}): Promise<{ adopted: SignedRoster; host: string; before: SignedRoster | undefined; handoffs?: SignedRoster[]; reanchored?: { hostChanged: boolean }; reanchorSpent?: true }
   | { notice?: [string, string]; unlisted?: true; ahead?: true; relink?: true; hostChanged?: { anchored: string; served: string }; reanchorSpent?: true; pending?: true; ignoredAsHost?: true }> {
   const { incoming, anchor, highest } = input;
   const version = incoming.body.version;
@@ -509,7 +1458,7 @@ export async function judgeIncomingRoster(input: {
     ? [`roster-ahead:${version}`, ROSTER_NOTICES.ahead(version)] : undefined;
   if (aheadNotice && verdict !== 'newer') return { notice: aheadNotice };
   const now = aheadNotice ? incoming.body.at : input.now ?? Date.now();
-  const take = (adopted: { adopted: SignedRoster; host: string; before: SignedRoster | undefined }) => aheadNotice ? { notice: aheadNotice, ahead: true as const } : adopted;
+  const take = (adopted: { adopted: SignedRoster; host: string; before: SignedRoster | undefined; handoffs?: SignedRoster[] }) => aheadNotice ? { notice: aheadNotice, ahead: true as const } : adopted;
   if (verdict === 'older') return { notice: [`roster-old:${version}`, ROSTER_NOTICES.older(version, Math.max(highest, anchor?.body.version ?? 0))] };
   if (verdict === 'fork') return { notice: [`roster-fork:${version}`, ROSTER_NOTICES.fork(version)] };
   if (anchor && version !== anchor.body.version + 1) {
@@ -541,7 +1490,7 @@ export async function judgeIncomingRoster(input: {
       }
       return { adopted: incoming, host: past.host, before: undefined, reanchored: { hostChanged: past.hostChanged }, ...spent };
     }
-    return take({ adopted: caught.reached, host: caught.host, before: caught.before });
+    return take({ adopted: caught.reached, host: caught.host, before: caught.before, ...(caught.handoffs ? { handoffs: caught.handoffs } : {}) });
   }
   if (!anchor && input.lost && !input.pinnedHost) return { notice: ['roster-lost', ROSTER_NOTICES.lost] };
   if (!anchor && input.floorLost) return { notice: ['roster-floor-lost', ROSTER_NOTICES.floorLost] };

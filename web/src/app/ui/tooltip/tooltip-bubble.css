@@ -91,6 +91,12 @@
   }
 }
 
+@keyframes mr-tooltip-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 @keyframes mr-tooltip-out {
   to {
     opacity: 0;
@@ -100,7 +106,7 @@
 /* With reduced motion a tooltip only fades. */
 @media (prefers-reduced-motion: reduce) {
   .mr-tooltip {
-    --tooltip-shift: 0px;
+    animation-name: mr-tooltip-fade-in;
   }
 }
 

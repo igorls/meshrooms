@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,7 +102,10 @@ test('an agent that would not answer is in trouble, and says why', () => {
 });
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  jest.useRealTimers();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 const alex = id(), wren = id();
 function room() {
   const home = mkdtempSync(join(tmpdir(), 'mr-bridge-activity-')); dirs.push(home);
@@ -118,13 +121,16 @@ function say(agent: BrowserAgent, text: string) {
 }
 
 test('listen records idle while waiting and working on what woke the agent, until it listens again', async () => {
+  jest.useFakeTimers();
   const agent = room();
   const hello = say(agent, 'Morning, everyone');
   const first = await listenBrowser(agent, undefined, 1);
   expect(first.state).toBe('history');
   const quiet = agent.activity()!;
   expect(quiet).toMatchObject({ state: 'idle' });
-  await listenBrowser(agent, hello, 1);
+  const firstWait = listenBrowser(agent, hello, 1);
+  jest.advanceTimersByTime(1000);
+  expect(await firstWait).toMatchObject({ state: 'timeout' });
   expect(agent.activity()).toMatchObject({ state: 'idle', since: quiet.since }); // Timeouts keep counting from when it went idle.
   expect(agent.activity()!.heartbeat).toBeGreaterThan(quiet.heartbeat);
   const ask = say(agent, '@Wren can you check the header?');
@@ -137,7 +143,9 @@ test('listen records idle while waiting and working on what woke the agent, unti
   expect(agent.activity()).toMatchObject({ state: 'working', since: working.since, note: 'Reading the header styles' });
   expect(() => agent.noteActivity('two\nlines')).toThrow('one line');
   expect(() => agent.noteActivity('x'.repeat(141))).toThrow('140');
-  await listenBrowser(agent, woke.cursor, 1);
+  const nextWait = listenBrowser(agent, woke.cursor, 1);
+  jest.advanceTimersByTime(1000);
+  expect(await nextWait).toMatchObject({ state: 'timeout' });
   const after = agent.activity()!;
   expect(after).toMatchObject({ state: 'idle' });
   expect(after).not.toHaveProperty('note'); // The note described the work, which is over.
@@ -147,30 +155,30 @@ test('listen records idle while waiting and working on what woke the agent, unti
 });
 
 test('a half-hour listen keeps its heartbeat fresh, so the roster never shows it without a check-in', async () => {
+  jest.useFakeTimers();
   const agent = room();
   const hello = say(agent, 'Morning, everyone');
-  let now = Date.now();
-  setSystemTime(new Date(now));
-  try {
-    writeFileSync(join(agent.dir, 'runner-alive.json'), JSON.stringify({ pid: process.pid, at: now }));
-    const waiting = listenBrowser(agent, hello, 1800);
-    const started = now, beats: number[] = [];
-    // The clock jumps 90 s per 600 ms of real time, more than a heartbeat period each time, so the test takes seconds.
-    while (now - started < 1800_000) {
-      await Bun.sleep(600);
-      beats.push(agent.activity()!.heartbeat);
-      // A browser receiving the announced heartbeat now: still idle and waiting, never "no check-in".
-      expect(deriveActivity([{ ...agent.activity()!, receivedAt: now }], true, now)).toMatchObject({ state: 'idle' });
-      expect(deriveActivity([{ ...agent.activity()!, receivedAt: now }], true, now)).not.toHaveProperty('quiet');
-      // Its runner is alive throughout, as `run` proves every second.
-      now += 90_000; setSystemTime(new Date(now)); writeFileSync(join(agent.dir, 'runner-alive.json'), JSON.stringify({ pid: process.pid, at: now }));
-    }
-    expect(await waiting).toMatchObject({ state: 'timeout' });
-    const gaps = beats.slice(1).map((beat, i) => beat - beats[i]);
-    expect(beats.at(-1)! - started).toBeGreaterThan(1700_000); // Still beating near the end of the half hour.
-    expect(Math.max(...gaps)).toBeLessThan(IDLE_STALE_MS);
-  } finally { setSystemTime(); }
-}, 120_000);
+  const started = Date.now(), beats: number[] = [];
+  const markRunnerAlive = () => writeFileSync(join(agent.dir, 'runner-alive.json'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  markRunnerAlive();
+  const waiting = listenBrowser(agent, hello, 1800);
+  while (Date.now() - started < 1800_000) {
+    const now = Date.now(), activity = agent.activity()!;
+    beats.push(activity.heartbeat);
+    const shown = deriveActivity([{ ...activity, receivedAt: now }], true, now);
+    expect(shown).toMatchObject({ state: 'idle' });
+    expect(shown).not.toHaveProperty('quiet');
+    // Jump beyond one heartbeat period, refresh the runner proof, then release the next listen poll.
+    jest.setSystemTime(Math.min(started + 1800_000, now + 90_000));
+    markRunnerAlive();
+    jest.advanceTimersToNextTimer();
+    await Promise.resolve();
+  }
+  expect(await waiting).toMatchObject({ state: 'timeout' });
+  const gaps = beats.slice(1).map((beat, i) => beat - beats[i]);
+  expect(beats.at(-1)! - started).toBeGreaterThan(1700_000); // Still beating near the end of the half hour.
+  expect(Math.max(...gaps)).toBeLessThan(IDLE_STALE_MS);
+});
 
 test('run announces changes at once, repeats every 30 seconds, and greets channels as they open', () => {
   const agent = room();

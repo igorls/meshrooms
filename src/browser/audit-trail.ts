@@ -25,6 +25,7 @@ import {
   type SignedRoster,
 } from './relay-crypto';
 import { verifyRoster } from './roster-crypto';
+import { trimRosterHistoryPreservingHandoffs } from './roster-trust';
 import type { RetractBody, RetractPacket } from './retractions';
 import type { TopicCurationOpBody, TopicCurationPacket } from './topic-curation';
 import { COMPACT_CURATION_AT } from './topic-curation';
@@ -141,6 +142,7 @@ export type AuditMessageInput = {
   };
   retracted?: true;
   receivedAt?: number;
+  conflict?: AuditMessageInput['packet'];
 };
 
 export type AuditMemberInfo = {
@@ -298,15 +300,18 @@ export function isSignedRosterShape(value: unknown, roomId?: string): value is S
   return true;
 }
 
+export { trimRosterHistoryPreservingHandoffs };
+
 /**
  * Merges a newly verified `SignedRoster` snapshot into a bounded local history list (oldest -> newest by version).
  * Pure & idempotent: duplicate versions are ignored, versions are kept strictly sorted ascending, and at most
- * `max` (default 64) latest snapshots are retained.
+ * `max` (default 64) snapshots are retained while preserving recent host-transfer boundary pairs.
  */
 export function appendRosterHistory(
   history: readonly SignedRoster[],
   incoming: SignedRoster,
   max = MAX_ROSTER_HISTORY,
+  priorityVersions?: ReadonlySet<number>,
 ): SignedRoster[] {
   const byVersion = new Map<number, SignedRoster>();
   for (const snap of history) {
@@ -317,11 +322,11 @@ export function appendRosterHistory(
   const existing = byVersion.get(incoming.body.version);
   if (existing && existing.signature === incoming.signature) {
     const sorted = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
-    return sorted.length > max ? sorted.slice(-max) : sorted;
+    return trimRosterHistoryPreservingHandoffs(sorted, max, priorityVersions);
   }
   byVersion.set(incoming.body.version, incoming);
   const sorted = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
-  return sorted.length > max ? sorted.slice(-max) : sorted;
+  return trimRosterHistoryPreservingHandoffs(sorted, max, priorityVersions);
 }
 
 type VerifiedDeviceRecord = {
@@ -1531,6 +1536,37 @@ export async function buildAuditTrail(
               }
             : {}),
           _sortKey: `equivocation:${sample.deviceId}:${String(sample.seq).padStart(8, '0')}`,
+        });
+      }
+      for (const m of roomMessages) {
+        if (!m.conflict) continue;
+        const b = m.packet.body, c = m.conflict.body;
+        const earliestAt = Math.min(b.at, c.at);
+        const actor = resolveActor(dir, b.memberId, b.deviceId, undefined, earliestAt);
+        const fp = safeDeviceFingerprint(b.deviceId) ?? shortId(b.deviceId);
+        const v1 = await verifyOp(b.deviceId, b.memberId, b, m.packet.signature, b.at);
+        const v2 = await verifyOp(c.deviceId, c.memberId, c, m.conflict.signature, c.at);
+        rawEntries.push({
+          at: earliestAt,
+          category: 'moderation',
+          action: 'security.equivocation',
+          ...actor,
+          targetKind: 'device',
+          targetId: b.deviceId,
+          targetLabel: actor.actorName,
+          summary: `Equivocation detected: device ${fp} signed 2 conflicting messages under id ${b.id}`,
+          params: { fp, count: 2, ...(typeof b.seq === 'number' ? { seq: b.seq } : {}) },
+          verification: v1 === 'verified' && v2 === 'verified' ? 'verified' : 'unverified',
+          ...(includeProofs
+            ? {
+                proof: {
+                  kind: 'equivocation',
+                  ...(typeof b.seq === 'number' ? { deviceSeq: b.seq } : {}),
+                  conflictingIds: [b.id],
+                },
+              }
+            : {}),
+          _sortKey: `equivocation-id:${b.deviceId}:${b.id}`,
         });
       }
     }

@@ -7,6 +7,23 @@ export type { SignedRoster } from './relay-crypto';
  * roster before it (the same host, devices and removed list) with only a new version, time and signature. A refresh is
  * rebuilt from the roster before it and verified like any roster: it saves the room service sending the same entries again.
  */
+/** Why a device did not take the new host its person vouched for (RoomSession.takeNewHost). Nothing changed in each case. */
+export type TakeNewHostError =
+  /** The room is not held on a change of host (anymore). */
+  | 'not-held'
+  /** No room link with a host pin was opened in this page load. */
+  | 'no-link'
+  /** The room link was opened more than 10 minutes ago. */
+  | 'link-expired'
+  /** The fingerprint typed does not match the room link's host pin. */
+  | 'fingerprint-mismatch'
+  /** The room link was used once already. */
+  | 'already-used'
+  | 'failed';
+export type TakeNewHostResult =
+  | { ok: true; hostFingerprint: string }
+  | { ok: false; code: TakeNewHostError; message?: string };
+
 export type RosterChainStep = { roster: SignedRoster } | { refresh: { version: number; at: number; signature: string; head?: string } };
 /**
  * `roster-chain {since}`: the rosters the room service kept from version `since` on, in order, at most
@@ -388,9 +405,11 @@ export type RoomStatus = {
      * This device was away longer than the room service keeps the room's device lists, and the roster the service serves
      * is signed by another host (`served`) than the one it holds the room under (`anchored`): a change of host it cannot
      * check, never taken from a room link (roster-check.ts judgePastHistory). `link`: the host pin of a room link opened
-     * on this device that named another host than `anchored`.
+     * on this device that named another host than `anchored`. `hasFreshHostLink`: present (true or false) once this
+     * device can take a new host the person vouches for (RoomSession.takeNewHost), true while a room link with a host
+     * pin, opened in this page load, can be used for it.
      */
-    hostChanged?: { anchored: string; served: string; link?: string };
+    hostChanged?: { anchored: string; served: string; link?: string; hasFreshHostLink?: boolean };
     /**
      * Host only, and no hold: the room service served a roster signed under another key that does not follow from one
      * this device signed, and this device, which hosts the room, ignored it (roster-check.ts judgePastHistory). Said so
@@ -431,6 +450,8 @@ export type RoomStatus = {
      * never the members the room service reports. Absent without a verified roster.
      */
     ownDevices?: string[];
+    /** Device admission times from the verified roster. Absent when this device has no verified roster. */
+    deviceAdmissions?: Record<string, number>;
     /**
      * This device's own member as the verified roster (or a certificate accepted against it) lists it, for the app's
      * page (server/browser-agent.ts, server/local-api.ts): never the member the room service reports for this device.

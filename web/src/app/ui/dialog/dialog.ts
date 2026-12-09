@@ -74,6 +74,11 @@ export class DialogService {
         hostRef.changeDetectorRef.detectChanges();
       },
       afterClosed: () => closedPromise,
+      setDismissible: (dismissible: boolean) => {
+        if (gone) return;
+        hostRef.instance.dismissible.set(dismissible);
+        hostRef.changeDetectorRef.detectChanges();
+      },
     };
 
     hostRef.instance.onExited = () => {

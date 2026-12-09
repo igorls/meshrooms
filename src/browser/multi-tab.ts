@@ -78,6 +78,16 @@ export function canUseMultiTab(): boolean {
   );
 }
 
+/**
+ * The leader's status as a follower tab shows it: a room link the leader's page load opened (trust.hostChanged
+ * `hasFreshHostLink`) is not one opened in this tab, and a follower takes no new host (createSwitchableSession).
+ */
+export function followerStatus(status: RoomStatus): RoomStatus {
+  const changed = status.trust?.hostChanged;
+  if (!changed?.hasFreshHostLink) return status;
+  return { ...status, trust: { ...status.trust!, hostChanged: { ...changed, hasFreshHostLink: false } } };
+}
+
 /** Structural error payload safe for BroadcastChannel & IndexedDB cloning. */
 export type SerializedError = {
   message: string;
@@ -1192,7 +1202,7 @@ class MultiTabFollowerClient {
     if (snap.position) this.events.position(snap.position);
     if (snap.status) {
       this.reconnecting = false;
-      this.events.status(snap.status);
+      this.events.status(followerStatus(snap.status));
     }
     if (snap.network) {
       this.events.network(
@@ -1207,7 +1217,7 @@ class MultiTabFollowerClient {
     switch (ev.kind) {
       case 'status':
         this.reconnecting = false;
-        this.events.status(ev.status);
+        this.events.status(followerStatus(ev.status));
         return;
       case 'messages':
         this.events.messages(ev.messages, ev.connected, ev.added);
@@ -1810,6 +1820,8 @@ function createSwitchableSession(initial: RoomSession): {
     undoTopic: (scope, key, reason) => target.undoTopic(scope, key, reason),
     evicted: sha => target.evicted(sha),
     paths: () => (target.paths ? target.paths() : Promise.resolve({})),
+    // Only a leader's own engine takes a new host, with a link opened in its own page load (source.ts hostLink).
+    takeNewHost: fingerprint => (target.takeNewHost ? target.takeNewHost(fingerprint) : Promise.resolve({ ok: false, code: 'not-held' })),
     direct: {
       on: listener => {
         const first = directListeners.size === 0;

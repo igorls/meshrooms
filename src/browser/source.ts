@@ -11,7 +11,7 @@
  */
 import type { NotifySettings } from './notify-catalog';
 import type { Task } from '../collab';
-import type { AgentAppListing } from './agent-app-listing';
+import type { AgentAppHarnessId, AgentAppListing } from './agent-app-listing';
 import type { TaskBody, TaskChange } from './board';
 import { BrowserApi, UPGRADE_REQUIRED, type ApiError } from './client';
 import type { Decision, DecisionBody, DecisionDraft, VoteBody } from './decisions';
@@ -19,7 +19,13 @@ import { domainError, type DomainErrorCode } from './errors';
 import type { ActivityRecord } from './activity';
 import type { AttachmentRef } from './files';
 import { BrowserPeers, type DirectView, type FileView, type SavedMessage, type SendThreadOptions } from './peers';
-import { clearPersistedVfsRoomMarker, createBrowserVfsSession, type RoomSessionVfs } from './vfs-browser';
+import type {
+  BrowserVfsActivateReason,
+  BrowserVfsController,
+  BrowserVfsOpenParams,
+  RoomSessionVfs,
+  VfsRoomState,
+} from './vfs-browser';
 import type { RoomSessionCanvas } from './canvas-browser';
 import type { DirectOffer, DirectSink } from './direct';
 import type { SinkPlace } from './direct-sinks';
@@ -42,11 +48,28 @@ import type { AttentionDigest } from './attention';
 import type { DigestPublisher } from './attention-digest';
 import { BACKGROUND_POLL_MS, BackgroundRooms, withDigests, announceRooms, announceVisibility, claimRoom, forgetRoom, holdConnection, onRoomsChanged, recordOpened, type RecentRoom } from './background';
 import { clearWaiting, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, type ReadPosition, type UnreadCount } from './unread';
-import { ROOM_CLOSED, deviceId, type Command, type JoinRequest, type RoomStatus } from './protocol';
-import { desktopSync, forgetDesktopSync } from './desktop-join';
+import { ROOM_CLOSED, type Command, type JoinRequest, type RoomStatus, type TakeNewHostResult } from './protocol';
+import { forgetRemovedDesktopApp } from './desktop-sync';
+import { VfsError } from './vfs/constants';
 import { createdRoomKey, isMemberBinding, type MemberBinding } from './roster-trust';
-import { auditFooterToSign } from './audit-footer';
 import type { LeaderRunHooks, OpenRoomOperatorOps } from './multi-tab';
+
+const VFS_RELAY_REQUIRED_ERROR = 'Shared documents require a relay-enabled room service.';
+const vfsActiveMarkerKey = (roomId: string) => `meshrooms:vfs-active:${roomId}`;
+function hasPersistedVfsMarker(roomId: string): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(vfsActiveMarkerKey(roomId)) === '1';
+  } catch {
+    return false;
+  }
+}
+function clearPersistedVfsMarker(roomId: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(vfsActiveMarkerKey(roomId));
+  } catch {
+    // Non-DOM or storage-restricted environment.
+  }
+}
 
 /**
  * Without status pushed over the relay socket, an open room polls status this often once admitted and connected: inside
@@ -103,6 +126,12 @@ export interface RoomSession {
   evicted(sha: string): boolean;
   /** How this device reaches each other device right now (device id to path), where the session connects peers itself. */
   paths?(): Promise<Record<string, 'direct' | 'turn' | 'relay'>>;
+  /**
+   * The person vouches for a new host while the room is held on a change of host (trust.hostChanged): `fingerprint` is
+   * the new host's, typed as the host read it out outside the room. Taken only with a room link opened in this page
+   * load whose host pin it matches, once, within 10 minutes; it replaces the host this device holds the room under.
+   */
+  takeNewHost?(fingerprint: string): Promise<TakeNewHostResult>;
   /** Direct files (docs/flows/direct-files.md), where this page connects to peers itself; absent on the local page. */
   direct?: {
     on(listener: () => void): () => void;
@@ -150,7 +179,7 @@ export interface RoomSession {
  * identities, putting them into rooms and binding them to sessions. Every string in these shapes comes from the machine
  * (titles, folder labels, names, errors) and is shown as plain text only.
  */
-export type HarnessId = 'claude' | 'codex' | 'hermes' | 'agy' | 'exec';
+export type HarnessId = AgentAppHarnessId;
 export type HarnessScan = { harness: HarnessId; label: string; detected: boolean; version?: string; sessionsAvailable: boolean; reason?: string; enabled?: boolean; codexDelivery?: 'desktop' | 'headless' };
 export type HarnessSession = { id: string; title: string | null; folder: string | null; lastActiveAt: string | null; lastActiveLabel?: string | null };
 export type SessionListing = { harness: HarnessId; sessionsAvailable: boolean; reason?: string; truncated: boolean; sessions: HarnessSession[] };
@@ -548,11 +577,10 @@ export class BrowserSource implements RoomSource {
     if (action === 'create') await write(createdRoomKey((await identity()).id, roomId), Date.now()).catch(() => {});
     // A removal is the host's from the moment it asks: its next rosters leave the devices out whatever the service does.
     if (action === 'remove') await peers?.noteRemoval?.(payload);
-    // Removing the desktop app this browser paired with: its sync key and the app's pinned key go at once (desktop-join.ts),
+    // Removing the desktop app this browser paired with: its sync key and the app's pinned key go at once,
     // so no later link under that key is made from here; pairing again makes new ones.
     if (action === 'remove' && typeof payload.deviceId === 'string') {
-      const paired = desktopSync();
-      if (paired && await deviceId(paired.app).catch(() => undefined) === payload.deviceId) forgetDesktopSync();
+      await forgetRemovedDesktopApp([{ id: payload.deviceId }]).catch(() => false);
     }
     const served = await this.api.command(action as Command['action'], roomId, sent);
     // Only what this command's callers read, and nothing else the service put in its answer (answer-fields.ts): a
@@ -569,7 +597,7 @@ export class BrowserSource implements RoomSource {
     return answer;
   }
   forget(roomId: string) {
-    clearPersistedVfsRoomMarker(roomId);
+    clearPersistedVfsMarker(roomId);
     void Promise.all([identity(), deviceCodes()]).then(([self, codes]) => codes.forgetDeviceCode(self.id, roomId)).catch(() => {});
     try { localStorage.removeItem(`meshrooms:canvas-active:${roomId}`); } catch { /* Ignore. */ }
     return forgetRoom(roomId);
@@ -651,24 +679,134 @@ export class BrowserSource implements RoomSource {
         await hooks?.onClaimed?.(fence);
         const peers = engine;
         withDigests(m => { if (!disposed) digest = m.publish(deviceId, urlRoom, peers, () => digestStatus, fence); });
-        const vfsSession = createBrowserVfsSession({
-          roomId: urlRoom,
-          broadcast: packets => peers.sendVfsPackets(packets),
-          attachEngine: (vfsEngine, opts) => peers.setVfsEngine(vfsEngine, opts ? { allowBootstrapEpoch1: opts.allowBootstrapEpoch1 } : undefined),
-          clearFrameHint: () => {
-            peers.setVfsFrameHint(undefined);
-            peers.setVfsRosterHint(undefined);
+        // Lazy Room VFS loader: 0 VFS chunks/IDB until Docs is accessed, a persisted marker exists, or a peer sends VFS/revokes.
+        let vfsResolved: BrowserVfsController | undefined;
+        let vfsPromise: Promise<BrowserVfsController> | undefined;
+        let vfsClosing: Promise<void> | undefined;
+        let vfsActivated = false;
+        let vfsAllowBootstrap = false;
+        let vfsAdmittedParams: BrowserVfsOpenParams | undefined;
+        const pendingVfsListeners = new Set<(event: Parameters<Parameters<RoomSessionVfs['changes']>[0]>[0]) => void>();
+        const attachedVfsUnsub = new Map<(event: Parameters<Parameters<RoomSessionVfs['changes']>[0]>[0]) => void, () => void>();
+        const requireOpenVfs = () => {
+          if (vfsClosing) throw new VfsError('VFS_STORAGE_CLOSED', "The room's documents are not available.");
+        };
+        const loadVfs = async (): Promise<BrowserVfsController> => {
+          requireOpenVfs();
+          return vfsPromise ??= import('./vfs-browser').then(mod => {
+            requireOpenVfs();
+            const inst = mod.createBrowserVfsSession({
+              roomId: urlRoom,
+              broadcast: packets => peers.sendVfsPackets(packets),
+              attachEngine: (vfsEngine, opts) => peers.setVfsEngine(vfsEngine, opts ? { allowBootstrapEpoch1: opts.allowBootstrapEpoch1 } : undefined),
+              clearFrameHint: () => {
+                peers.setVfsFrameHint(undefined);
+                peers.setVfsRosterHint(undefined);
+              },
+              mayOpen: () => peers.mayOpenWorkspace(),
+            });
+            vfsResolved = inst;
+            for (const listener of [...pendingVfsListeners]) {
+              attachedVfsUnsub.set(listener, inst.changes(listener));
+            }
+            pendingVfsListeners.clear();
+            if (vfsAdmittedParams) inst.setAdmittedParams(vfsAdmittedParams);
+            if (vfsActivated) {
+              void inst.activate({ reason: vfsAllowBootstrap ? 'user' : 'revocation-check' });
+            }
+            return inst;
+          }).catch((err: unknown) => {
+            vfsPromise = undefined;
+            throw err;
+          });
+        };
+        const activateVfs = (reason: BrowserVfsActivateReason) => {
+          if (vfsClosing) return;
+          vfsActivated = true;
+          if (reason !== 'revocation-check') vfsAllowBootstrap = true;
+          if (vfsResolved) void vfsResolved.activate({ reason });
+          else void loadVfs().catch(() => {});
+        };
+        const setVfsAdmittedParams = (params: BrowserVfsOpenParams) => {
+          if (vfsClosing) return;
+          vfsAdmittedParams = params;
+          if (vfsResolved) {
+            vfsResolved.setAdmittedParams(params);
+            return;
+          }
+          if (params.relayEnabled === false) return;
+          if (hasPersistedVfsMarker(urlRoom)) {
+            vfsActivated = true;
+            vfsAllowBootstrap = true;
+          }
+          if (vfsActivated) void loadVfs().catch(() => {});
+        };
+        const resumeVfs = () => {
+          if (vfsClosing) return;
+          if (vfsResolved) vfsResolved.resume();
+          else if (vfsActivated) void loadVfs().catch(() => {});
+        };
+        const closeVfs = (): Promise<void> => {
+          if (vfsClosing) return vfsClosing;
+          vfsClosing = vfsPromise ? vfsPromise.then(v => v.close()).catch(() => {}) : Promise.resolve();
+          pendingVfsListeners.clear();
+          attachedVfsUnsub.clear();
+          peers.setVfsFrameHint(undefined);
+          peers.setVfsRosterHint(undefined);
+          return vfsClosing;
+        };
+        const vfsSession: RoomSessionVfs = {
+          state: (): VfsRoomState => {
+            if (vfsClosing) return { status: 'unavailable', epoch: 0 };
+            if (vfsResolved) return vfsResolved.state();
+            if (vfsAdmittedParams?.relayEnabled === false) {
+              return { status: 'unavailable', epoch: 0, error: VFS_RELAY_REQUIRED_ERROR };
+            }
+            return { status: 'loading', epoch: 0 };
           },
-          mayOpen: () => peers.mayOpenWorkspace(),
-        });
+          list: async opts => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).list(opts); },
+          read: async (nodeIdOrPath, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).read(nodeIdOrPath, opts); },
+          write: async (nodeIdOrPath, text, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).write(nodeIdOrPath, text, opts); },
+          history: async (nodeIdOrPath, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).history(nodeIdOrPath, opts); },
+          attributeRevision: async (nodeIdOrPath, opts) => {
+            vfsActivated = true;
+            vfsAllowBootstrap = true;
+            const inst = await loadVfs();
+            if (!inst.attributeRevision) throw new Error('VFS revision attribution is unavailable for this room.');
+            return inst.attributeRevision(nodeIdOrPath, opts);
+          },
+          diff: async (nodeIdOrPath, fromRev, toRev) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).diff(nodeIdOrPath, fromRev, toRev); },
+          revert: async (nodeIdOrPath, targetCommitId, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).revert(nodeIdOrPath, targetCommitId, opts); },
+          remove: async (nodeIdOrPath, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).remove(nodeIdOrPath, opts); },
+          restore: async (nodeIdOrPath, opts) => { vfsActivated = true; vfsAllowBootstrap = true; return (await loadVfs()).restore(nodeIdOrPath, opts); },
+          changes: listener => {
+            vfsActivated = true;
+            vfsAllowBootstrap = true;
+            if (vfsClosing) return () => {};
+            if (vfsResolved) return vfsResolved.changes(listener);
+            pendingVfsListeners.add(listener);
+            void loadVfs().catch(() => {});
+            return () => {
+              pendingVfsListeners.delete(listener);
+              const unsub = attachedVfsUnsub.get(listener);
+              if (unsub) {
+                attachedVfsUnsub.delete(listener);
+                unsub();
+              }
+            };
+          },
+        };
         // Lazy P2P Canvas loader: 0 canvas chunks/IDB/channels until the user opens Canvas or an admitted peer wakes the host.
         let canvasPromise: Promise<RoomSessionCanvas> | undefined;
         let canvasClosed = false;
         const loadCanvas = (): Promise<RoomSessionCanvas> =>
-          (canvasPromise ??= import('./canvas-browser').then(mod => {
-            const inst = mod.createBrowserCanvasSession({ roomId: urlRoom, peers, vfs: vfsSession });
+          (canvasPromise ??= Promise.all([import('./canvas-browser'), loadVfs()]).then(([mod, vfsInst]) => {
+            const inst = mod.createBrowserCanvasSession({ roomId: urlRoom, peers, vfs: vfsInst });
             if (canvasClosed) void inst.close();
             return inst;
+          }).catch((err: unknown) => {
+            canvasPromise = undefined;
+            throw err;
           }));
         const closeCanvas = (): Promise<void> => {
           canvasClosed = true;
@@ -691,14 +829,14 @@ export class BrowserSource implements RoomSource {
             await c.activateFromPeer(options);
           } catch { /* Ignore transient wake errors. */ }
         };
-        peers.setVfsFrameHint(() => { void vfsSession.activate({ reason: 'frame' }); });
+        peers.setVfsFrameHint(() => { activateVfs('frame'); });
         peers.setVfsRosterHint(() => {
-          void vfsSession.activate({ reason: 'revocation-check' });
+          activateVfs('revocation-check');
           void wakeCanvasIfActive({ skipInitialSync: true });
         });
         peers.setCanvasRevocationHint(() => wakeCanvasIfActive({ skipInitialSync: true }));
         peers.setWorkspaceSharedHint(() => {
-          vfsSession.resume();
+          resumeVfs();
           void wakeCanvasIfActive();
         });
         peers.setCanvasFrameHint(probeOnly => {
@@ -722,6 +860,9 @@ export class BrowserSource implements RoomSource {
           undoTopic: (scope, key, reason) => peers.undoTopic(scope, key, reason),
           evicted: sha => peers.evicted(sha),
           paths: () => peers.paths(),
+          // The link the engine took (freshPin) is the one a new host is taken with; taken, the hold's end wakes the status
+          // loop at once (BrowserPeers.holdChanged).
+          takeNewHost: fingerprint => peers.takeNewHost(fingerprint),
           direct: {
             on: listener => peers.onDirect(listener), state: manifest => peers.directState(manifest),
             download: (offer, sink, place) => peers.directDownload(offer, sink, place), pause: (manifest, paused) => peers.directPause(manifest, paused),
@@ -759,6 +900,7 @@ export class BrowserSource implements RoomSource {
           },
           signAudit: async value => {
             // Only this room's audit export footer, by this device: never a signature over anything a peer would trust.
+            const { auditFooterToSign } = await import('./audit-footer');
             const footer = auditFooterToSign(value, urlRoom, deviceId);
             if (!footer) throw Object.assign(new Error('Only an audit export footer for this room can be signed here.'), { status: 400, code: 'invalid-audit-footer' });
             return sign(footer);
@@ -769,7 +911,7 @@ export class BrowserSource implements RoomSource {
           clearOperatorRequestHistory: () => peers.clearOperatorRequestHistory(),
           operatorAuditLog: () => peers.operatorAuditLog(),
           exportOperatorAuditJsonl: () => peers.exportOperatorAuditJsonl(),
-          stop: () => { digest?.stop(); void closeCanvas(); void vfsSession.close(); peers.stop(); },
+          stop: () => { digest?.stop(); void closeCanvas(); void closeVfs(); peers.stop(); },
         });
         await engine.load();
         const stored = await readPosition(deviceId, urlRoom, latest.map(m => m.packet.body), fence);
@@ -826,7 +968,7 @@ export class BrowserSource implements RoomSource {
             roomEvents.status(next);
             await engine.update(next);
             if (next.memberId && !disposed) {
-              vfsSession.setAdmittedParams({
+              setVfsAdmittedParams({
                 memberId: next.memberId,
                 // The roster's host device when there is a roster (the epoch and key gates judge it from the roster
                 // again at every roster taken); the service's word only where there is none. One from before
@@ -846,7 +988,7 @@ export class BrowserSource implements RoomSource {
             if (closedError(e)) {
               engine.stop(); publishCount(deviceId, urlRoom, undefined);
               digest?.stop(); // Its digest goes with the leader's next pass (background.ts).
-              clearPersistedVfsRoomMarker(urlRoom);
+              clearPersistedVfsMarker(urlRoom);
               if (!disposed) { roomEvents.closed((e as Error).message); void forgetRoom(urlRoom).then(rooms => { if (!disposed) roomEvents.recent(rooms); }); }
               break;
             }
@@ -887,7 +1029,7 @@ export class BrowserSource implements RoomSource {
         digest?.stop();
         // Every write finishes before the connection is handed back to the background.
         await closeCanvas();
-        await vfsSession.close();
+        await closeVfs();
         await engine.close();
         if (this.openPeers.get(urlRoom) === engine) {
           this.openPeers.delete(urlRoom);

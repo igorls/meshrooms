@@ -22,9 +22,12 @@ import { messageKey } from './history-sync';
 import type { RecentRoom } from './background';
 import type { UnreadCount, Waiting } from './unread';
 import type { AttentionDigest } from './attention';
-import type { BrowserDevice, RoomStatus } from './protocol';
+import type { BrowserDevice, RoomStatus, TakeNewHostError } from './protocol';
 import type { HarnessScan, LocalAgent, LocalAgents, LocalControl, LocalControlView, LocalNotifySettings, MessageNotificationLevel, RoomAction, RoomEvents, RoomNotifications, RoomSession, RoomSource, SessionListing } from './source';
 import { localRoomVfs } from './local-room-vfs';
+
+/** The reasons a person device gives for not taking a new host (server/person.ts takeNewHost); any other is `failed`. */
+const TAKE_NEW_HOST_ERRORS: readonly TakeNewHostError[] = ['not-held', 'no-link', 'link-expired', 'fingerprint-mismatch', 'already-used', 'failed'];
 
 const TOKEN_KEY = 'meshrooms:local-session';
 const SIGN_IN = 'Open Meshrooms and choose Open your rooms to sign in again. Keep this tab open if you have an unsent draft.';
@@ -679,6 +682,15 @@ export class LocalSource implements RoomSource {
       },
       // The person device keeps the room's newest files, as a browser does; what it let go is fetched again on request.
       evicted: () => false,
+      // The person vouches for a new host (server/person.ts takeNewHost), with a room link the app opened for the room.
+      takeNewHost: async fingerprint => {
+        let taken: Partial<{ ok: unknown; hostFingerprint: unknown; code: unknown; message: unknown }>;
+        try { taken = await this.call(`${base}/take-new-host`, { method: 'POST', json: { fingerprint } }); }
+        catch { return { ok: false, code: 'failed' }; }
+        if (taken?.ok === true && typeof taken.hostFingerprint === 'string') { soon(); return { ok: true, hostFingerprint: taken.hostFingerprint }; }
+        const code = TAKE_NEW_HOST_ERRORS.find(c => c === taken?.code) ?? 'failed';
+        return { ok: false, code, ...(typeof taken?.message === 'string' ? { message: taken.message } : {}) };
+      },
       requestFile: sha => {
         if (disposed || files.get(sha)?.url) return;
         if (!files.get(sha)?.transfer) {

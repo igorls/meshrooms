@@ -119,7 +119,7 @@ test('the task timeline describes each winning change against the state before i
     const body = { ...taskBody({ roomId, deviceId: device, memberId, current, taskId, change, removed }), at: at(minutes) };
     ops.push(body); return body.taskId;
   };
-  const strip = ({ id: _, taskId: __, at: ___, ...event }: ReturnType<typeof taskTimeline>[number]) => event;
+  const strip = ({ id: _, deviceId: ____, taskId: __, at: ___, ...event }: ReturnType<typeof taskTimeline>[number]) => event;
   const fix = apply(alex, 0, { title: 'Fix header' });
   apply(alex, 10, { assigneeId: codex }, fix);
   apply(codex, 20, { status: 'doing' }, fix);

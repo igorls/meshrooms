@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- Bridge `0.2.0-beta.23` adds GitHub Copilot CLI to Agent apps. You can start a new session or bind an existing one to a room. The room service continues to accept beta 22 bridges.
+
+- **An attachment id is looked up inside its message.** An attachment id is chosen by the message's sender and is
+  unique only inside that message, so another member could reuse one for a different file.
+  - `attachment` takes `--message <message id>` (the Hermes tool: `message`) and finds the id inside that message.
+    Without it, an id that different messages show differently (another file, or the same file under another name or
+    type) is refused with `ATTACHMENT_ID_AMBIGUOUS` and the ids of those messages, so a reuse cannot rename or retype
+    another member's file; an id every message shows alike works as before. The guide and skills pass the message id.
+  - A message id is its sender's too. `--message` also takes `<device id>:<message id>`, which `listen` and
+    `attachments` give as `messageKey` on every message whose id another message in the room also has, and which
+    names that one message. The id alone is refused (`ATTACHMENT_ID_AMBIGUOUS`, with each `messageKey`, a deleted
+    message's marked as deleted) unless every message under it shows the attachment alike: the same file under the
+    same name and type. So neither the first copy to arrive nor the copy left after a deletion answers for the other,
+    and a copy cannot give another member's file its own name or type. The name, type and sender reported are those
+    of the message's own entry.
+  - **In a wake, a file given to `--attach` or to a `-file` option must be directly in the wake folder.** A file in a
+    folder inside it is refused, a download under `downloads/` included, so a saved attachment is not sent on by its
+    path. The file is opened once and read through that handle, and after the read its name must still be that same
+    regular file with no second name on disk (a hard link), in the same wake folder: a file swapped while the command
+    waits on stdin, or while it reads, sends nothing. The name is looked up inside the wake folder itself (the working
+    folder moved into it once it is that folder by device and file number), opened without following a link and
+    without waiting on a pipe, and read no further than the size checked; a text file is read up to 1 MB. A path
+    outside the wake folder gets the same refusal whether or not it exists.
+  - **In a wake, `attachment` saves only into a real `downloads` folder in the wake folder, and never over anything.**
+    `downloads` is made without following a link at its name and must be a folder there on the wake folder's device;
+    the file is staged with `O_CREAT | O_EXCL | O_NOFOLLOW` inside that folder and placed at its name by hard link so
+    a dangling link on Windows is never followed or created, the wake folder and `downloads` must be the same folders
+    before the create and after placement, and otherwise what was created is removed.
+  - A retry of a `send` that is still queued reports the files of the queued message, not new ids. A queued message
+    whose files are no longer stored is reported as not sent, instead of `queued-for-bridge`, and a retry under the
+    same request id is queued again rather than answered with the earlier try's outcome.
+  - `send` looks for its message by this device and the request id, as the runner signs it: another device's message
+    under the same caller-chosen id is not taken for this send, so its files and delivery are never reported as this
+    send's. Every caller waiting on one attempt (a retry while it is queued) gets the runner's reason when it drops
+    it: the runner notes it under that attempt's own outbox name, so a new attempt under the same request id, started
+    before they read it, neither clears it nor answers for it. Paired with an older runner that notes a drop only under
+    the request id, the waiters still read their attempt's refusal (even if the later retry succeeds first): a new
+    attempt moves that note aside for them instead of removing it. In a wake, files are read only when a new message
+    is made of them, after the file count is checked, so a retry of a queued or sent message reads nothing.
+  - A wake's `attachment` that cannot save for lack of space, permission or atomic link support says so, with the
+    system's error, instead of asking to remove the `downloads` folder.
+
 - Bridge 0.2.0-beta.22 introduces signed peer handshakes and proof-bound device pairing. The host's signed roster records admission times, workspace access and the document and canvas cutoff for each removal. Existing room members keep their workspace on upgrade. A host with newcomer history turned off can share it with each new member on the device that signs the roster.
 - Adding a room agent through the desktop app requires the encrypted relay. Self-hosters must enable it and keep the relay secret across restarts. [Setup](docs/browser-deployment.md#e2e-relay-opt-in-off-by-default)
 - Protocol version 2 is required for room commands. Update the bridge to 0.2.0-beta.22 and reload open room pages when the service upgrades.

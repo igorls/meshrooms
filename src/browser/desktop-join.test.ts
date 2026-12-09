@@ -126,6 +126,25 @@ test("the installers come from this room service's update manifests: the Windows
   expect(await desktopDownloads(origin, async () => ({ ok: true, json: async () => 'nope' }))).toEqual({});
 });
 
+test('the hosted room names offer both shared installers on the origin the tester opened', async () => {
+  const hosted = ['https://meshrooms.ai', 'https://meshrooms.wormdb.dev'];
+  for (const origin of hosted) {
+    const published = hosted.find(name => name !== origin)!;
+    const root = '/desktop/releases/0.1.0-alpha.12/Meshrooms';
+    const fetcher = async (path: string) => ({ ok: true, json: async () => ({
+      version: '0.1.0-alpha.12',
+      url: published + root + (path.endsWith('/windows-x86_64/latest.json') ? '_x64-setup.exe' : '_aarch64.app.tar.gz'),
+    }) });
+    expect(await desktopDownloads(origin, fetcher)).toEqual({
+      windows: { version: '0.1.0-alpha.12', url: origin + root + '_x64-setup.exe' },
+      mac: { version: '0.1.0-alpha.12', url: origin + root + '_aarch64.dmg' },
+    });
+    expect(await desktopDownloads('https://rooms.example', fetcher)).toEqual({});
+    const elsewhere = async () => ({ ok: true, json: async () => ({ version: '1', url: published + '/other/setup.exe' }) });
+    expect(await desktopDownloads(origin, elsewhere)).toEqual({});
+  }
+});
+
 test("the installer offered first is the browser's own system", () => {
   expect(desktopPlatform({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe('windows');
   expect(desktopPlatform({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' })).toBe('mac');

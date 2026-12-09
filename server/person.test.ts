@@ -6,7 +6,7 @@ import { BrowserAgent, HOST_CHANGED_FILE, RELINK_FILE, outboxProblem, recordLoca
 import { BrowserLobby } from './browser/lobby';
 import { browserHandler } from './browser/http';
 import { deviceCodeKeys, verifyDeviceCodeProof } from '../src/browser/device-code';
-import { companionAsk, companionCode, createRoom, defaultRoomService, initPerson, joinRoom, knownServices, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, recordPersonRoom, roomGone, roomState } from './person';
+import { HOST_LINK_FILE, companionAsk, companionCode, createRoom, defaultRoomService, initPerson, joinRoom, knownServices, personAgent, personHome, personIdentity, personRoomStatus, personRooms, personStatus, queueMessage, recordPersonRoom, roomGone, roomState } from './person';
 import { PUBLIC_ROOM_SERVICES, deviceId } from '../src/browser/protocol';
 import { mintInvite } from './browser/invites';
 import { cleanups, coordinator, hostedRoom, folders, until, noRunner, usePersonSandbox } from './person-test-kit';
@@ -180,15 +180,19 @@ test("a pinned join keeps the pin in room.json, which every later join and the r
   // room's own pin stays as it was.
   await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow('names another host');
   expect(robinAgent.reanchorPin()).toBeUndefined();
-  // The runner says the host changed (the service serves a list another host signed): the app says how to go on, with
-  // both fingerprints, and records nothing.
+  // The runner says the host changed (the service serves a list another host signed): a link naming another host joins
+  // as before and takes nothing (no re-anchor recorded, the pin kept as it was); it is only kept, for the person to vouch
+  // for that host by its fingerprint (person-new-host.test.ts).
   rmSync(join(robinAgent.dir, RELINK_FILE));
   writeFileSync(join(robinAgent.dir, HOST_CHANGED_FILE), JSON.stringify({ version: 1, offered: 3000, anchored: hostId, served: otherPin }));
-  const refused = joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin);
-  await expect(refused).rejects.toThrow('Ask the host, outside the room, to read out their host fingerprint');
-  await expect(joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).rejects.toThrow(`Host this room link names: ${otherPin.slice(0, 32)}`);
+  expect(await joinRoom({ url: `${url}#h=${otherPin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).toMatchObject({ state: 'joined', hostLink: 'kept' });
   expect(robinAgent.reanchorPin()).toBeUndefined();
   expect(personAgent(roomId, robin).hostPin).toBe(pin);
+  expect(readJson(join(robinAgent.dir, HOST_LINK_FILE))).toEqual({ pin: otherPin, at: expect.any(Number) });
+  // The host's own link is no new host: nothing is kept for it.
+  rmSync(join(robinAgent.dir, HOST_LINK_FILE));
+  expect(await joinRoom({ url: `${url}#h=${pin}`, kind: 'person', name: 'Robin', label: 'Meshrooms app' }, noRunner, robin)).not.toHaveProperty('hostLink');
+  expect(existsSync(join(robinAgent.dir, HOST_LINK_FILE))).toBe(false);
   rmSync(join(robinAgent.dir, HOST_CHANGED_FILE));
 
   await host.command('close', {});

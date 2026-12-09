@@ -7,11 +7,13 @@
  */
 
 import { HOST_PIN, JOIN_KEY } from './join-proof';
-import { DEVICE_ID, decodeSecret } from './pairing';
-import { PAIRING_NOT_FOUND, deviceId } from './protocol';
+import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from './prefs';
+import { PAIRING_NOT_FOUND } from './protocol';
+
+export { desktopSync, forgetDesktopSync, forgetRemovedDesktopApp, saveDesktopSync, type DesktopSync } from './desktop-sync';
 
 /** Set once this browser paired with the desktop app (DesktopPairing). Read here to offer opening rooms in the app. */
-export const PAIRED_FLAG = 'meshrooms:paired';
+export { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY };
 export const DOWNLOAD_URL = 'https://github.com/igorls/meshrooms/releases';
 
 /**
@@ -33,56 +35,6 @@ export function pairedHere(storage: Pick<Storage, 'getItem'> | undefined = globa
 }
 
 /**
- * The sync key this browser adds rooms to the paired app with (pairing.ts addLink), the browser device it belongs to, and
- * the app's public key (`app`), pinned from the first link of the pairing whose proof this browser checked: every later
- * link under this key is taken only for that key (desktop-pairing-run.ts, desktop-room-add.ts send it as `expectKey`),
- * so someone else holding the sync key, with a key of their own, gets nothing vouched for and no statement. Kept once a
- * room of a pairing linked, replaced by the next pairing, and deleted when this browser removes the app's device
- * (source.ts), or once a verified roster lists the app's device as removed, whichever device removed it (peers.ts,
- * forgetRemovedDesktopApp). *Add to desktop app* uses it only from that same device (a browser that lost its device key pairs again).
- * A pairing from before sync keys left none, and one from before the pin has no key pinned: both read as none, and the
- * room page offers to pair again, which makes a new sync key and pins the app's key in its first checked link. A sync
- * key kept for a long time is never trusted to pin whatever key links under it first.
- */
-export const SYNC_KEY = 'meshrooms:desktop-sync';
-export type DesktopSync = { readonly device: string; readonly key: string; readonly app: string };
-export function desktopSync(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): DesktopSync | undefined {
-  try {
-    const value: unknown = JSON.parse(storage?.getItem(SYNC_KEY) ?? 'null');
-    if (!value || typeof value !== 'object') return undefined;
-    const { device, key, app } = value as Record<string, unknown>;
-    if (typeof device !== 'string' || !DEVICE_ID.test(device) || !decodeSecret(key) || typeof app !== 'string' || !app) return undefined;
-    return { device, key: key as string, app };
-  } catch { return undefined; }
-}
-export function saveDesktopSync(sync: DesktopSync, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage) {
-  try { storage?.setItem(SYNC_KEY, JSON.stringify({ device: sync.device, key: sync.key, app: sync.app })); return true; } catch { return false; }
-}
-/** Deletes the sync key and the app's pinned key: the next pairing makes new ones. */
-export function forgetDesktopSync(storage: Pick<Storage, 'removeItem'> | undefined = globalThis.localStorage) {
-  try { storage?.removeItem(SYNC_KEY); } catch { /* Storage that can't be written: nothing kept to forget. */ }
-}
-let pinnedId: { app: string; id: string } | undefined;
-/**
- * The desktop app this browser paired with, once a verified roster lists its device as removed (removed here or from
- * another device): its sync key and pinned key go, so no later link vouches for it, and the next Add to desktop app is
- * a new pairing, with the words. Whether it went.
- */
-export async function forgetRemovedDesktopApp(removed: readonly { readonly id: string }[], storage: Pick<Storage, 'getItem' | 'removeItem'> | undefined = globalThis.localStorage): Promise<boolean> {
-  if (!removed.length) return false;
-  const paired = desktopSync(storage);
-  if (!paired) return false;
-  if (pinnedId?.app !== paired.app) {
-    const id = await deviceId(paired.app).catch(() => undefined);
-    if (!id) return false;
-    pinnedId = { app: paired.app, id };
-  }
-  if (!removed.some(r => r.id === pinnedId!.id)) return false;
-  forgetDesktopSync(storage);
-  return true;
-}
-
-/**
  * What a desktop pairing or Add to desktop app does when the room service refuses its link (desktop-pairing-run.ts,
  * desktop-room-add.ts), by the codes the service sends (server/browser/lobby.ts, http.ts): `not-asked`, no request in
  * the room answers the link yet (the app has not asked, or is in the room already), so it tries again later;
@@ -101,7 +53,6 @@ export function desktopLinkMiss(error: unknown): 'not-asked' | 'limited' | undef
  * and tabs, since the room service counts a device's wrong codes per room for 10 minutes whatever the page does: the
  * misses since `since`, and when a request was left to the room's host. Entries older than `keep` are dropped.
  */
-export const ADD_TRIES_KEY = 'meshrooms:desktop-add-tries';
 export type AddTries = Partial<Record<string, { count: number; since: number; host?: number }>>;
 export function readAddTries(storage: Pick<Storage, 'getItem'> | undefined, now: number, keep: number): AddTries {
   try {
@@ -137,7 +88,15 @@ export async function desktopDownloads(origin: string, fetcher: (url: string) =>
       const manifest: unknown = await response.json();
       if (!manifest || typeof manifest !== 'object') return undefined;
       const { version, url } = manifest as Record<string, unknown>;
-      return typeof version === 'string' && typeof url === 'string' && new URL(url).origin === origin ? { version, url } : undefined;
+      if (typeof version !== 'string' || typeof url !== 'string') return undefined;
+      const asset = new URL(url);
+      if (asset.origin === origin) return { version, url };
+      // The two hosted names share the same release directory and static update manifests.
+      // Offer the file on the origin the browser opened, including when the publisher used the other name.
+      const hosted = ['https://meshrooms.ai', 'https://meshrooms.wormdb.dev'];
+      if (!hosted.includes(origin) || !hosted.includes(asset.origin) || !asset.pathname.startsWith('/desktop/releases/')) return undefined;
+      if (asset.username || asset.password || asset.search || asset.hash) return undefined;
+      return { version, url: origin + asset.pathname };
     } catch { return undefined; }
   };
   const [windows, mac] = await Promise.all([read('windows-x86_64'), read('darwin-aarch64')]);

@@ -4,7 +4,7 @@ import { LocalNode, NodeError, type Principal } from './node';
 import { NodeAccess } from './access';
 import type { StartupManager } from './startup';
 import type { PeerBridge } from './peer-bridge';
-import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../src/browser/artifact-frame';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../src/browser/artifact-frame';
 import { MAX_ATTACHMENT_BYTES } from './attachments';
 
 type HttpOptions = { node: LocalNode; origins: string[]; distDir: string; dataDir: string; access: NodeAccess;
@@ -118,6 +118,8 @@ export function createHandler({ node, origins, distDir, dataDir, access, startup
     try {
       const url = new URL(request.url);
       if (!allowedHosts.has(request.headers.get('host') || url.host)) throw new NodeError(403, 'Use the local daemon address.');
+      // The app frames nothing but the /artifact-frame shell: anything else asked for a frame is a framed document reaching for this origin.
+      if (isRefusedFramedRequest(request, url)) throw new NodeError(403, 'This address does not load in a frame.');
       if (url.pathname.startsWith('/api/')) {
         const origin = request.headers.get('origin');
         // Another localhost port is the same site (and shares this cookie), so same-site is refused like cross-site.
@@ -199,9 +201,10 @@ export function createHandler({ node, origins, distDir, dataDir, access, startup
       if (!await file.exists()) throw new NodeError(503, 'Build the local web UI with bun run build, then reload.');
       const relativeReal = relative(realpathSync(distDir), realpathSync(filePath));
       if (relativeReal.startsWith('..') || isAbsolute(relativeReal)) throw new NodeError(404, 'Asset not found.');
+      // frame-src, naming the shell's exact address, is what keeps a sandboxed card or document frame from navigating itself to another site: the frame's own policy and sandbox do not. /artifact-frame is only safe inside a page that sends it.
       return new Response(request.method === 'HEAD' ? null : file, { headers: {
         'Content-Type': file.type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; ${artifactFrameSrc(origins)}; font-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
       } });
     } catch (error) {
       if (error instanceof NodeError) return json({ message: error.message }, error.status);

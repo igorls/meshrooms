@@ -294,6 +294,7 @@ export interface PinnedActionView {
 
 export interface TaskEventSummary {
   readonly eventId: string;
+  readonly deviceId?: string;
   readonly taskId: string;
   readonly title: string;
   readonly status: TaskStatus;
@@ -379,6 +380,8 @@ export type TimelineRowView =
       readonly blocks: readonly Block[];
       readonly segments: readonly MentionSegment[];
       readonly attachments: readonly AttachmentRef[];
+      /** The card the message carries (#407), read by the shared rules in the projection; the row checks it again with `readCard`. */
+      readonly card?: unknown;
       /** Direct files offered in the message (docs/flows/direct-files.md): fetched only by whoever downloads them. */
       readonly offers?: readonly DirectOffer[];
       readonly replyTo: ReplyPreviewView | null;
@@ -643,8 +646,10 @@ export interface RoomTrustView {
   /**
    * The room's host changed while this device was away past the device lists the room service keeps: the host it knows
    * (`anchored`), the one the current list names (`served`), and the one a room link opened here named (`link`).
+   * `hasFreshHostLink`: present once the person can vouch for a new host here (DataPlane.takeNewHost), true while a room
+   * link opened in this page load can be used for it.
    */
-  readonly hostChanged?: { readonly anchored: string; readonly served: string; readonly link?: string };
+  readonly hostChanged?: { readonly anchored: string; readonly served: string; readonly link?: string; readonly hasFreshHostLink?: boolean };
   /** Host only: the room service served a device list this device did not sign, and it ignored it. Informational. */
   readonly ignoredRoster?: boolean;
   /** The verified roster's host device, for the pin in agent links this device makes. */
@@ -665,6 +670,8 @@ export interface RoomTrustView {
   readonly certified?: readonly string[];
   /** The devices the verified roster lists under this person's own member; absent without a verified roster. */
   readonly ownDevices?: readonly string[];
+  /** Admission times of the devices listed in the host-signed roster this device verified. */
+  readonly deviceAdmissions?: Readonly<Record<string, number>>;
 }
 
 export interface BoardView {

@@ -218,7 +218,7 @@ export class YouTab {
     if (!selfId) return;
     this.confirmingLeave.set(false);
     await this.runAction(async () => {
-      await this.commands?.removeMember(this.roomId(), selfId);
+      await this.commands?.leaveRoom(this.roomId(), selfId);
       this.emitNotice(this.t().roomDetails.you.leftRoomNotice);
     });
   }

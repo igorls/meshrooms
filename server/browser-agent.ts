@@ -19,28 +19,30 @@ import { answerFields } from '../src/browser/answer-fields';
 import { tryLock } from './locks';
 import { PAUSE_GAP_MS, pauseExcess, stalledTransport, type PausedBetween } from './pause-clock';
 import { guardNetworkInterfaces, interfacesUnavailable, withoutMdnsCandidates } from './interfaces';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, writeSync, type BigIntStats, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RTCPeerConnection, type RTCDataChannel } from 'werift';
 import { ROOM_CLOSED, browserProtocol, DEFAULT_ROOM_SETTINGS, keyRotationDue, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type MessageVisibility, type RoomStatus, type WakeFrom, PROTOCOL_HEADER, PROTOCOL_VERSION, type JoinRequest } from '../src/browser/protocol';
 import { serviceErrorCode } from '../src/browser/errors';
 import { LOCAL_API_CODES } from './local-api-codes';
 import { PROMPT_HARNESSES, type PromptHarness } from '../src/browser/agent-prompt';
-import { COMPACT_AT, compactBoard, foldBoard, MAX_TASK_OPS, MAX_TIME, syncChunks, taskBody, validIssueLink, validTaskBody, capLiveTasks, mayAddTask, withinRevisionJump, type BoardSync, type TaskChange, type TaskPacket } from '../src/browser/board';
+import { COMPACT_AT, compactBoard, foldBoard, MAX_TASK_OPS, MAX_TIME, syncChunks, taskBody, taskOpKey, validIssueLink, validTaskBody, capLiveTasks, mayAddTask, type BoardSync, type TaskChange, type TaskPacket } from '../src/browser/board';
 import {
   FileTransfers, IMAGE_TYPES, LOW_WATER, MAX_ATTACHMENT_BYTES, displayKind, MAX_MESSAGE_ATTACHMENTS, attachmentRef, attachmentText, isFilePacket, isSha256, retainedFiles, shownText,
   validAttachments, type AttachmentRef, type FileStore, type TransferState,
 } from '../src/browser/files';
 import { cleanName, defaultName, sniff } from '../src/attachments';
+import { messageCard, type MessageCard } from '../src/browser/card';
+import { CARD_NEEDS_TEXT, cardFallbackProblem, readCardFile, type CardDraft } from './agent-card';
 import { admissible, castVote, isSteward, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionOpKey, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody, voteOptionIds,
   type Decision, type DecisionBody, type DecisionMode, type DecisionPacket, type DecisionSync, type VoteBody } from '../src/browser/decisions';
 import { ACTIVITY_RESEND_MS, LISTEN_HEARTBEAT_MS, activityPacket, isActivityPacket, receiveActivity, validActivity, validActivityPacket, validNote, type Activity, type ActivityOn, type ActivityRecord } from '../src/browser/activity';
 import {
-  COMPACT_REACTIONS_AT, MAX_REACTION_OPS, REACTION_EMOJI, capReactions, compactReactions, currentRevision,
+  COMPACT_REACTIONS_AT, MAX_PENDING_PER_MEMBER, MAX_PENDING_REACTIONS, MAX_REACTION_OPS, REACTION_EMOJI, capReactions, compactReactions, currentRevision,
   foldReactions, isReactionEmoji, mayHoldPending, memberReacted, reactionSyncChunks, validReactionBody,
   type ReactionBody, type ReactionEmoji, type ReactionPacket,
 } from '../src/browser/reactions';
-import { addRetractions, applyRetractions, isRetracted, mayRetract, opKey, retractedStub, retractionSyncChunks, validRetractBody, type RetractBody, type RetractPacket, type RetractionSync } from '../src/browser/retractions';
+import { addRetractions, applyRetractions, isRetracted, mayRetract, opKey, retractTargetKey, retractedStub, retractionSyncChunks, validRetractBody, type RetractBody, type RetractPacket, type RetractionSync } from '../src/browser/retractions';
 import { assignmentWakes, authorWakes, claimHolder, claimRefusal, evaluateWake, heldByAnother, takenBy, mayAgentSpeak, mentionedIds, needsClaim, resolveMessageById, speakRefusal, wakes, type AgentLoopGuardPreset, type Claim, type Floor, type Task } from '../src/collab';
 import type { Message, Participant } from '../src/room';
 import { releaseIssueTask } from './github-issues';
@@ -87,14 +89,16 @@ import {
   type OperatorRequestStoreState,
   type OperatorResponsePacket,
 } from '../src/browser/operator-requests';
+import { historyChunks, mergeHistoryMessages, selectHistoryEntries } from '../src/browser/history-exchange';
 import {
-  buildHistoryHave, canonicalMessageKeys, HISTORY_ACCEPT_ENTRIES_BURST,
+  buildHistoryHave, canonicalMessageKeys, entryDigest, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
-  historyChunks, isHistoryHavePacket, isHistoryPacket, MAX_HISTORY_ROUND_TIMEOUTS, MAX_HISTORY_ROUNDS,
-  maxSeqByDevice, maxSeqForDevice, mayServeMessage, memberJoinedAt, mergeHistoryMessages, messageKey, nextAuthorSeq,
-  PeerRateLimiter, RELAY_HISTORY_RETRY_MS, rosterSeen, selectHistoryEntries, validHistoryFields, type ServeOptions, storedCursorIndex, withinSeqJump,
+  isHistoryHavePacket, isHistoryPacket, MAX_HISTORY_ROUND_TIMEOUTS, MAX_HISTORY_ROUNDS,
+  maxSeqByDevice, maxSeqForDevice, mayServeMessage, memberJoinedAt, messageKey, nextAuthorSeq,
+  PeerRateLimiter, RELAY_HISTORY_RETRY_MS, rosterSeen, stepBodyHashScan, validHistoryFields, type BodyHashScan, type ServeOptions, storedCursorIndex, withinSeqJump,
   type HistoryCursor, type HistoryHavePacket, type HistoryPacket,
 } from '../src/browser/history-sync';
+import { chooseByKey, mergeReactionOps, selectTaskOps, supersedes } from '../src/browser/op-choice';
 import { boundaryFrom, historyForNewcomers, lacksStart, landsOn, type HeldBack, receiveCuration, receiveDecisions, receiveTasks, receiveViewer, stateAudience, stateChunks } from '../src/browser/state-boundary';
 import { messageAudience, rosterServeRule } from '../src/browser/history-roster';
 import {
@@ -124,16 +128,17 @@ import {
   MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
   excludesEntry, exclusionsOf, isLocalRemoval, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
 } from '../src/browser/roster-trust';
-import { formerSigner, rosterSigner } from '../src/browser/roster-signer';
+import { formerSigner, rosterSigner, verifiedPriorHosts, type VerifiedHostChain } from '../src/browser/roster-signer';
 import { freshAdmissionTime, hostClockWarning, nextMemberJoins, rosterSignedAt, stampAdmissions } from '../src/browser/roster-stamp';
 import { DEVICE_SHARE, deviceHasWorkspace, shareDone, shareMembers, NOT_SHARED_MESSAGE, withWorkspace, workspaceGate, workspaceView } from '../src/browser/roster-workspace';
-import { acceptDelegations, catchUpToRoster, judgePastHistory, listsDevice, proveClaim, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember } from '../src/browser/roster-check';
+import { HandoffBackfillTracker, acceptDelegations, catchUpToRoster, judgePastHistory, listsDevice, planDelegatedHaveGrant, proveClaim, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember } from '../src/browser/roster-check';
 import { certificateLapsed } from '../src/browser/roster-publish';
 import { RelayReplayGuard, type RelayReplayRecord } from '../src/browser/relay-replay';
 import {
   MAX_ROSTER_HISTORY,
   appendRosterHistory,
   isSignedRosterShape,
+  trimRosterHistoryPreservingHandoffs,
   type AuditRoomInput,
 } from '../src/browser/audit-trail';
 import { VFS_PROTOCOL_VERSION, VfsError } from '../src/browser/vfs/constants';
@@ -407,6 +412,8 @@ type MessageBody = {
   audienceRoster?: number;
   /** A work thread and its surface (docs/flows/work-threads.md), checked by validateThreadFields where they are signed. */
   threadId?: string; surface?: string; topicTag?: string;
+  /** An agent card (src/browser/card.ts): signed with the rest, kept as received, and read only through `messageCard`. */
+  card?: MessageCard;
 };
 /**
  * Whether a received message's work thread, surface and topic are well formed, as a browser checks them (peers.ts).
@@ -416,7 +423,7 @@ export const validMessageWork = (b: { id: string; threadId?: unknown; surface?: 
   validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface }) && (b.topicTag === undefined || isValidTopicTag(b.topicTag));
 type ReceiptBody = { kind: 'receipt'; roomId: string; id: string; deviceId: string };
 type Packet = { body: MessageBody | ReceiptBody | ReactionBody | RetractBody | TopicCurationOpBody; signature: string };
-export type Stored = { packet: { body: MessageBody; signature: string }; targets: string[]; receipts: string[]; retracted?: true; receivedAt?: number; replicated?: true };
+export type Stored = { packet: { body: MessageBody; signature: string }; targets: string[]; receipts: string[]; retracted?: true; receivedAt?: number; replicated?: true; conflict?: { body: MessageBody; signature: string } };
 /**
  * `online`: the device polled the room service within its presence window, as the runner last heard it (absent in a
  * folder an older runner wrote, which recorded it for a person device's folder only).
@@ -805,6 +812,7 @@ export function pageTrust(status: RoomStatus, trust: TrustedDevices, self: strin
   const removedDevices = trust.roster ? (status.devices ?? []).filter(d => trust.roster!.body.removed.some(r => r.id === d.id)
     || removedHereIds.has(d.id) || removedHereMembers.has(d.memberId)).map(d => d.id) : [];
   const host = trust.roster?.body.host, hostMember = rosterHostMember(trust.roster);
+  const deviceAdmissions = trust.admissionTimes();
   const certified = (status.devices ?? []).filter(d => trust.isDelegated(d.id)).map(d => d.id);
   return {
     unconfirmed: trust.unconfirmed(status.devices, self),
@@ -813,6 +821,7 @@ export function pageTrust(status: RoomStatus, trust: TrustedDevices, self: strin
     ...(link.stale ? { stale: true as const } : {}),
     ...(host ? { host } : {}),
     ...(hostMember ? { hostMember } : {}),
+    ...(deviceAdmissions ? { deviceAdmissions } : {}),
     ...(link.key ? { invite: roomLinkFragment(link.key, host) } : {}),
     ...(link.linkedRequests?.length ? { linkedRequests: [...link.linkedRequests] } : {}),
     ...(attestedRequests.length ? { attestedRequests: [...attestedRequests] } : {}),
@@ -1453,9 +1462,59 @@ export class BrowserAgent {
    * The visible message that carries an attachment (by attachment id or hash) and its reference there; the first such
    * message when the same file was shared more than once. Listing, fetching, serving and the holder diagnostics all
    * resolve files here, so a file only deleted messages carried resolves to nothing, and they never disagree.
+   *
+   * A hash names its bytes whichever message carries it. An attachment id does not: its sender chose it, and it is
+   * unique only inside one message, so another member can sign a message that reuses it for a different file.
+   * `message` says which message is meant, and the entry returned is that message's own (its name, type and sender).
+   * Without it, an id that different messages show differently (other bytes, or the same bytes under another name or
+   * type) is refused (`ATTACHMENT_ID_AMBIGUOUS`), never resolved to whichever message happens to be stored first.
+   *
+   * A message id is not unique either: a member can sign a message under an id another member's message has, and the
+   * copy that arrived first is the one the room shows under that id. So `message` is `<id>` or `<deviceId>:<id>`
+   * (as a `listen` cursor is). The device form resolves inside exactly that copy. A bare id resolves only while it
+   * cannot matter which copy is meant: one stored copy, or every stored copy showing that attachment alike (the same
+   * bytes under the same name and type, and whatever else is reported of it). A copy that is deleted, one that lacks
+   * the attachment, or one that shows it differently makes the bare id ambiguous: it is refused with the device form
+   * of every copy, each marked with what it is, never resolved to the copy that is left.
    */
-  attachmentReference(key: string): { ref: AttachmentRef; body: MessageBody } | undefined {
-    for (const { packet: { body } } of this.visibleMessages()) for (const ref of body.attachments || []) if (ref.id === key || ref.sha256 === key) return { ref, body };
+  attachmentReference(key: string, message?: string): { ref: AttachmentRef; body: MessageBody } | undefined {
+    const ambiguous = (text: string) => Object.assign(new Error(text), { code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    // Alike in everything `attachment` reports, so the answer is the same whichever entry is meant.
+    const reported = ({ id, name, type, size, sha256, width, height }: AttachmentRef) => JSON.stringify([id, name, type, size, sha256, width, height]);
+    if (message === undefined) {
+      const visible = this.visibleMessages();
+      if (isSha256(key)) {
+        for (const { packet: { body } } of visible) for (const ref of body.attachments || []) if (ref.sha256 === key) return { ref, body };
+        return undefined;
+      }
+      const found = visible.flatMap(({ packet: { body } }) => (body.attachments || []).filter(ref => ref.id === key).map(ref => ({ ref, body })));
+      // The same bytes under another name or type are another answer too: a message that reuses an id for the same
+      // file does not get to rename it, or retype it, for whoever asks by that id.
+      if (new Set(found.map(({ ref }) => reported(ref))).size <= 1) return found[0];
+      // Each by its id, or by `<deviceId>:<id>` when another stored message has that id.
+      const stored = this.messages(), shared = (id: string) => stored.filter(m => m.packet.body.id === id).length > 1;
+      const forms = [...new Set(found.map(({ body }) => shared(body.id) ? messageKey(body.deviceId, body.id) : body.id))];
+      throw ambiguous(`Attachment id ${key} names different files (or the same file under another name or type) in ${forms.length} messages (${forms.join(', ')}). `
+        + (forms.some(form => form.includes(':')) ? 'Say which message you mean with --message, written as it is listed here.' : 'Say which message you mean with --message <message id>.'));
+    }
+    const at = message.indexOf(':'), deviceId = at < 0 ? undefined : message.slice(0, at), id = message.slice(at + 1);
+    const copies = this.messages().filter(m => m.packet.body.id === id);
+    const entry = (m: Stored | undefined) => {
+      const ref = m && !isRetracted(m) ? (m.packet.body.attachments || []).find(ref => ref.id === key || ref.sha256 === key) : undefined;
+      return ref && { ref, body: m!.packet.body };
+    };
+    if (deviceId !== undefined) return entry(copies.find(m => m.packet.body.deviceId === deviceId));
+    if (copies.length <= 1) return entry(copies[0]);
+    const entries = copies.map(entry);
+    if (!entries.some(found => found)) return undefined;
+    if (entries.every(found => found) && new Set(entries.map(found => reported(found!.ref))).size === 1) {
+      const shown = canonicalMessageKeys(copies).get(id);
+      return entries.find(found => messageKey(found!.body.deviceId, found!.body.id) === shown);
+    }
+    // Every copy is listed, a deleted one too: the one that is left is not thereby the one that was meant.
+    const forms = copies.map((m, i) => `${messageKey(m.packet.body.deviceId, m.packet.body.id)}${isRetracted(m) ? ' (deleted)' : entries[i] ? '' : ' (without this attachment)'}`);
+    throw ambiguous(`${copies.length} messages in this room have the id ${id}, and they do not all show attachment ${key} alike (the same file, name and type), so the id alone does not say which is meant. `
+      + `Say which with --message <device id>:<message id>, the messageKey listen shows on each: ${forms.join(', ')}.`);
   }
   attachment(key: string): AttachmentRef | undefined { return this.attachmentReference(key)?.ref; }
   transfers(): Record<string, TransferState> { return readJson(this.path('transfers.json'), {}); }
@@ -1853,7 +1912,14 @@ export class BrowserAgent {
   }
   /** Verified reaction operations this device holds (only for messages it also holds). */
   reactionOps(): ReactionPacket[] { return this.mem ? this.mem.reactionOps : readJson(this.path('reactions.json'), []); }
-  reactionChips() { return foldReactions(this.reactionOps().map(p => p.body)); }
+  reactionChips() {
+    const messages = this.messages();
+    const live = new Set<string>(), retracted = new Set<string>();
+    for (const m of messages) (isRetracted(m) ? retracted : live).add(m.packet.body.id);
+    for (const id of live) retracted.delete(id);
+    const ops = this.reactionOps();
+    return foldReactions((retracted.size ? ops.filter(p => !retracted.has(p.body.messageId)) : ops).map(p => p.body));
+  }
   /** Verified retractions, including those of messages this device doesn't hold (yet, or any more). */
   retractOps(): RetractPacket[] { return this.mem ? this.mem.retractOps : readJson(this.path('retractions.json'), []); }
   /** Private operator-only request store (never shared with room history, sync, or room audit log). */
@@ -1882,19 +1948,24 @@ export class BrowserAgent {
     for (const item of raw) {
       if (isSignedRosterShape(item, this.roomId)) byVersion.set(item.body.version, item);
     }
-    return [...byVersion.values()]
-      .sort((a, b) => a.body.version - b.body.version)
-      .slice(-MAX_ROSTER_HISTORY);
+    return trimRosterHistoryPreservingHandoffs(
+      [...byVersion.values()].sort((a, b) => a.body.version - b.body.version),
+      MAX_ROSTER_HISTORY,
+    );
   }
   /**
    * Records a newly verified SignedRoster snapshot into bounded local history (up to 64 versions).
    * Uses `readJsonStrict` so an unreadable or corrupt `roster-history.json` throws instead of being
    * silently replaced with a single-entry history.
    */
-  recordVerifiedRoster(roster: SignedRoster, anchorHost?: string): SignedRoster[] {
+  recordVerifiedRoster(
+    roster: SignedRoster,
+    anchorHost?: string,
+    priorityVersions?: ReadonlySet<number>,
+  ): SignedRoster[] {
     if (anchorHost !== undefined) this.recordRosterAnchorHost(anchorHost, roster.body.version, roster.body.hv === 1);
     if (this.mem) {
-      const next = appendRosterHistory(this.rosterHistory(), roster, MAX_ROSTER_HISTORY);
+      const next = appendRosterHistory(this.rosterHistory(), roster, MAX_ROSTER_HISTORY, priorityVersions);
       this.mem.rosterHistory = next;
       return next;
     }
@@ -1904,7 +1975,7 @@ export class BrowserAgent {
       throw new Error('Corrupt roster-history.json: expected a JSON array.');
     }
     const valid = raw.filter((item): item is SignedRoster => isSignedRosterShape(item, this.roomId));
-    const next = appendRosterHistory(valid, roster, MAX_ROSTER_HISTORY);
+    const next = appendRosterHistory(valid, roster, MAX_ROSTER_HISTORY, priorityVersions);
     writeJson(filePath, next);
     return next;
   }
@@ -2154,14 +2225,19 @@ export class BrowserAgent {
       state: m.id === memberId ? 'local' : 'remote', detail: 'Browser room member', ...(m.operatorId ? { operatorId: m.operatorId } : {}) }));
     const stored = this.messages();
     const canonicalKeys = canonicalMessageKeys(stored);
+    // An id more than one stored message has: each of them also carries its `<deviceId>:<id>` (messageKey), which names it alone.
+    const copies = new Map<string, number>();
+    for (const { packet: { body } } of stored) copies.set(body.id, (copies.get(body.id) ?? 0) + 1);
     const messages: Message[] = stored.map(({ packet: { body }, retracted }) => {
       const author = participants.find(p => p.id === body.memberId);
       const text = retracted ? 'Message deleted' : shownText(body), mentions = mentionedIds(text, participants);
       // `kind` follows the declared type here; `attachment` re-checks it against the verified bytes.
       const attachments = body.attachments?.map(ref => ({ ...ref, kind: IMAGE_TYPES.includes(ref.type) ? 'image' as const : 'file' as const }));
+      // A card is listed as data (its title, frame and file id), never as its HTML; one that fails its rules is absent.
+      const card = retracted ? undefined : messageCard(body.card, body.attachments);
       const collidingCopy = canonicalKeys.get(body.id) !== messageKey(body.deviceId, body.id);
       return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', text,
-        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}) };
+        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
     });
     const ops = this.taskOps();
     const settings = this.settings();
@@ -2217,6 +2293,19 @@ export function activityAnnouncer(agent: BrowserAgent, channels: () => (Channel 
   };
 }
 
+/**
+ * Resolves a reply or claim target ID across colliding copies: prefers an open-floor broadcast copy that wakes `memberId`
+ * (claims aside), then any open-floor broadcast copy, then the canonical first-seen copy.
+ */
+function resolveClaimTarget(view: Parameters<typeof wakes>[0], id: string, memberId: string | undefined): Message | undefined {
+  const copies = view.messages.filter(m => m.id === id);
+  return (memberId
+    ? copies.find(m => needsClaim(view, m) && wakes({ ...view, claims: [] }, m, memberId))
+    : undefined)
+    ?? copies.find(m => needsClaim(view, m))
+    ?? resolveMessageById(copies, id);
+}
+
 /** Whether the runner may sign a queued message: the room's floor rules, as `send` checks them, for its reply target. */
 export function queuedMaySpeak(agent: BrowserAgent, memberId: string, replyTo: string | undefined, text?: string) {
   return mayAgentSpeak(agent.view(), memberId, replyTo, text);
@@ -2268,16 +2357,16 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
   if (it.type === 'reaction') return id(it.messageId) ? undefined : 'its message id is not a UUID';
   if (it.type === 'retract') {
     if (!id(it.messageId)) return 'its message id is not a UUID';
-    const target = agent.messages().find(m => m.packet.body.id === it.messageId);
-    return target && target.packet.body.memberId !== memberId ? 'only its author can delete a message' : undefined;
+    const matches = agent.messages().filter(m => m.packet.body.id === it.messageId);
+    return matches.length && !matches.some(m => m.packet.body.memberId === memberId) ? 'only its author can delete a message' : undefined;
   }
   if (it.type === 'claim') {
     if (agent.person) return 'only agents claim messages';
     if (!id(it.messageId)) return 'its message id is not a UUID';
     if (it.release !== undefined && it.release !== true) return 'it is neither a claim nor a release';
-    const target = resolveMessageById(view.messages, it.messageId);
+    const target = resolveClaimTarget(view, it.messageId, memberId);
     if (!target || !needsClaim(view, target)) return 'it is not a message that went to every agent';
-    return it.release || wakes(view, target, memberId) ? undefined : 'the message does not wake the agent';
+    return it.release || wakes({ ...view, claims: [] }, target, memberId) ? undefined : 'the message does not wake the agent';
   }
   if (it.type === 'topic-assign' || it.type === 'topic-merge' || it.type === 'topic-undo') {
     const refusal = agent.curatorRefusal();
@@ -2627,7 +2716,7 @@ export function retractionLog(agent: BrowserAgent, status: () => RoomStatus | un
     release(released);
   };
   const add = (incoming: RetractPacket[]) => {
-    const { log, added } = addRetractions(readLog(), incoming, readMessages());
+    const { log, added } = addRetractions(readLog(), incoming, readMessages(), undefined, supersedes);
     if (added.length) writeJson(join(agent.dir, 'retractions.json'), log);
     apply(log);
   };
@@ -2635,19 +2724,23 @@ export function retractionLog(agent: BrowserAgent, status: () => RoomStatus | un
     apply, add,
     /** Keep those signed by a device of their author that may still sign (see signerOf), whichever device relayed them. */
     async accept(packets: unknown[]) {
-      const accepted: RetractPacket[] = [], known = new Set(readLog().map(p => opKey(p.body))), room = status();
+      const log = readLog(), accepted: RetractPacket[] = [], seen = new Set<string>(), room = status();
+      const known = new Map(log.map(p => [retractTargetKey(p.body), p]));
       for (const packet of packets as RetractPacket[]) {
         const b = packet?.body;
         if (!validRetractBody(b, agent.roomId) || typeof packet.signature !== 'string') continue;
-        const k = opKey(b);
-        if (known.has(k)) continue;
+        const prev = known.get(retractTargetKey(b));
+        if (!supersedes(prev, packet)) continue;
+        const raw = JSON.stringify(b);
+        if (seen.has(raw)) continue;
         // The roster's signer when the runner holds one (roster-signer.ts rosterSigner), never the service's word then.
         const author = signer ? signer(b.deviceId, b.at) : signerOf(room, b.deviceId, b.at);
         if (!author || author.memberId !== b.memberId || !await agent.verify(author.publicKey, b, packet.signature)) continue;
-        known.add(k);
+        seen.add(raw);
         accepted.push({ body: b, signature: packet.signature });
       }
-      add(accepted);
+      if (accepted.length) add(accepted);
+      else if (log.length) apply(log);
     },
     /** A message arriving after its retraction is stored as a stub, so its content never reaches the disk. */
     arriving: (stored: Stored): Stored => readLog().some(op => mayRetract(op.body, stored.packet.body)) ? retractedStub(stored) : stored,
@@ -3034,6 +3127,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const historyAcceptLimiter = new PeerRateLimiter(now, HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ACCEPT_ENTRIES_BURST);
   const historyRounds = new Map<string, number>();
   const historyCursors = new Map<string, HistoryCursor>();
+  const historyBodyScans = new Map<string, BodyHashScan>();
   const historyRoundDropped = new Set<string>();
   const historyRetryAt = new Map<string, number>();
   const historyInFlight = new Map<string, { sentAt: number; expectReply: boolean; timeouts: number }>();
@@ -3139,32 +3233,42 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let evictedSinceLog = 0, evictionLogged = 0;
   /** When a channel to another device first opened: the room's history and state arrive right after. */
   let syncedAt: number | undefined;
-  /** Append verified operations at the next cursors; a large board is compacted like a browser's, without moving the cursor. */
+  /** Append verified operations at the next cursors (replacing any superseded higher-hash copy); a large board is compacted like a browser's, without moving the cursor. */
   const storeOps = (ops: StoredOp[], added: TaskPacket[], under: { boundaryFrom?: number } = {}) => {
+    const { admitted } = selectTaskOps(ops, added, under);
+    if (!admitted.length) return;
     let seq = readBoardCursor(ops);
+    const taken = new Set(admitted.map(p => taskOpKey(p.body)));
     // Each member keeps their oldest MAX_LIVE_TASKS_PER_MEMBER live tasks over everything held, as browsers do (capLiveTasks).
-    let next: StoredOp[] = capLiveTasks([...ops, ...added.map(p => ({ ...p, seq: ++seq }))], under);
+    let next: StoredOp[] = capLiveTasks([...ops.filter(p => !taken.has(taskOpKey(p.body))), ...admitted.map(p => ({ ...p, seq: ++seq }))], under);
     if (next.length > COMPACT_AT) { writeJson(join(agent.dir, 'board.json'), { seq }); next = compactBoard(next); }
     writeJson(join(agent.dir, 'tasks.json'), next);
   };
-  /** Keep a task operation signed by a current device of its author; duplicates and a full board are ignored. */
+  /** Keep task operations signed by a current or former device of their author; one per (deviceId, id) chosen by lowest signed-body hash. */
   const acceptOps = async (packets: unknown[], from: string) => {
-    const ops = readTaskOps(); const known = new Set(ops.map(p => p.body.id)); const added: TaskPacket[] = [];
+    const ops = readTaskOps();
+    const known = new Map<string, TaskPacket>(ops.map(p => [taskOpKey(p.body), p]));
+    const added: TaskPacket[] = [];
     for (const packet of packets as TaskPacket[]) {
       const b = packet?.body;
-      if (ops.length + added.length >= MAX_TASK_OPS) break;
-      if (!validTaskBody(b, agent.roomId) || known.has(b.id) || typeof packet.signature !== 'string') continue;
+      if (!validTaskBody(b, agent.roomId) || typeof packet.signature !== 'string') continue;
+      const k = taskOpKey(b), prev = known.get(k);
+      if (!prev && known.size >= MAX_TASK_OPS) continue;
+      if (!supersedes(prev, packet)) continue;
       // The roster's signer (a device it removed signs what it dated before; see roster-signer.ts rosterSigner).
       const author = signerFor(b.deviceId, b.at, false);
       if (!author || author.memberId !== b.memberId || !await agent.verify(author.publicKey, b, packet.signature)) continue;
-      known.add(b.id); added.push({ body: b, signature: packet.signature });
+      const clean = { body: b, signature: packet.signature };
+      known.set(k, clean);
+      added.push(clean);
     }
     // Revisions stay within MAX_REVISION_JUMP of pre-batch held state; storeOps applies the live-task cap.
     // This device's own member's join time: an agent's own, never its operator's (src/browser/audience.ts, boundaryFrom).
     const under = { boundaryFrom: boundaryFrom(verifiedRoster, selfMemberId()) };
     // Only what a correct peer serves this device (src/browser/state-boundary.ts, receiveTasks).
-    const kept = withinRevisionJump(ops.map(p => p.body), receiveTasks(receiveViewerFrom(from), added), under);
-    if (kept.length) storeOps(ops, kept, under);
+    const chosen = chooseByKey([], added, p => taskOpKey(p.body)).next;
+    const { admitted } = selectTaskOps(ops, receiveTasks(receiveViewerFrom(from), chosen), under);
+    if (admitted.length) storeOps(ops, admitted, under);
   };
   const storeDecisionOps = (added: DecisionPacket[]) => {
     const ops = readDecisionOps(); let seq = readDecisionCursor(ops);
@@ -3209,33 +3313,51 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   });
   /** Verified reactions whose message has not arrived yet; retried when that message is stored. */
   let pendingReactions: ReactionPacket[] = [];
+  const retractedOnlySet = (messages = readMessages()): Set<string> => {
+    const live = new Set<string>(), retracted = new Set<string>();
+    for (const m of messages) (isRetracted(m) ? retracted : live).add(m.packet.body.id);
+    for (const id of live) retracted.delete(id);
+    return retracted;
+  };
   /** Persist ready reaction ops; refuse past the cap after compaction instead of truncating live keys. */
-  const storeReactionOps = (ops: ReactionPacket[], added: ReactionPacket[]) => {
-    if (!added.length) return true;
+  const writeReactionList = (list: ReactionPacket[], isRetractedOnly?: (messageId: string) => boolean) => {
+    const retractedFn = isRetractedOnly ?? (() => {
+      const set = retractedOnlySet();
+      return (id: string) => set.has(id);
+    })();
     // Each member keeps their newest MAX_REACTION_KEYS_PER_MEMBER live reactions over everything held, as browsers do.
-    let next = capReactions([...ops, ...added]);
-    if (next.length > COMPACT_REACTIONS_AT) next = compactReactions(next);
+    let next = capReactions(list, undefined, retractedFn);
+    if (next.length > COMPACT_REACTIONS_AT) next = compactReactions(next, undefined, retractedFn);
     if (next.length > MAX_REACTION_OPS) return false;
     writeJson(join(agent.dir, 'reactions.json'), next);
     return true;
   };
-  /** Keep verified reactions for live held messages; retracted messages take none and are not parked; unknown messages stay pending until stored. */
+  const storeReactionOps = (ops: ReactionPacket[], added: ReactionPacket[]) => {
+    if (!added.length) return true;
+    return writeReactionList([...ops, ...added]);
+  };
+  const parkPendingReaction = (op: ReactionPacket) => {
+    if (!mayHoldPending(pendingReactions, op)) {
+      const memberCount = pendingReactions.filter(p => p.body.memberId === op.body.memberId).length;
+      const dropIndex = memberCount >= MAX_PENDING_PER_MEMBER
+        ? pendingReactions.findIndex(p => p.body.memberId === op.body.memberId)
+        : pendingReactions.length >= MAX_PENDING_REACTIONS ? 0 : -1;
+      if (dropIndex >= 0) pendingReactions.splice(dropIndex, 1);
+    }
+    if (mayHoldPending(pendingReactions, op)) pendingReactions.push(op);
+  };
+  /** Keep verified reactions for held messages (live or retracted stubs, keeping retracted ones hidden); unknown messages stay pending until stored. */
   const addReactionOps = (incoming: ReactionPacket[]) => {
     const messages = readMessages();
     const held = new Set(messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
-    const retractedIds = new Set(messages.filter(m => isRetracted(m) && !held.has(m.packet.body.id)).map(m => m.packet.body.id));
+    const retractedIds = retractedOnlySet(messages);
+    const isRetractedOnly = (id: string) => retractedIds.has(id);
     const ops = readReactionOps();
-    const known = new Set([...ops.map(p => opKey(p.body)), ...pendingReactions.map(p => opKey(p.body))]);
-    let ready: ReactionPacket[] = [];
-    for (const op of incoming) {
-      const k = opKey(op.body);
-      if (known.has(k) || retractedIds.has(op.body.messageId)) continue;
-      known.add(k);
-      if (held.has(op.body.messageId)) ready.push(op);
-      else if (mayHoldPending(pendingReactions, op)) pendingReactions.push(op);
-    }
-    if (!ready.length) return true;
-    return storeReactionOps(ops, ready);
+    const merged = mergeReactionOps(ops, pendingReactions, incoming, id => held.has(id), isRetractedOnly);
+    if (merged.readyChanged && !writeReactionList(merged.nextReady, isRetractedOnly)) return false;
+    pendingReactions = merged.remainingPending;
+    for (const op of merged.toPark) parkPendingReaction(op);
+    return true;
   };
   const flushPendingReactions = (messageId: string) => {
     const due = pendingReactions.filter(op => op.body.messageId === messageId);
@@ -3246,21 +3368,22 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const landing = due.filter(op => landsOn(self, messages, messageId, op.body));
     if (!addReactionOps(landing)) pendingReactions.push(...landing);
   };
-  /** Keep reaction operations signed by a current or former device of their author; duplicates are ignored. */
+  /** Keep reaction operations signed by a current or former device of their author; one per (deviceId, id) chosen by lowest signed-body hash. */
   const acceptReactions = async (packets: unknown[]) => {
     const accepted: ReactionPacket[] = [];
-    const known = new Set([...readReactionOps().map(p => opKey(p.body)), ...pendingReactions.map(p => opKey(p.body))]);
+    const known = new Map([...readReactionOps(), ...pendingReactions].map(p => [opKey(p.body), p]));
     for (const packet of packets as ReactionPacket[]) {
       const b = packet?.body;
       if (!validReactionBody(b, agent.roomId) || typeof packet.signature !== 'string') continue;
       const k = opKey(b);
-      if (known.has(k)) continue;
+      if (!supersedes(known.get(k), packet)) continue;
       const author = signerFor(b.deviceId, b.at, false);
       if (!author || author.memberId !== b.memberId || !await agent.verify(author.publicKey, b, packet.signature)) continue;
-      known.add(k);
-      accepted.push({ body: b, signature: packet.signature });
+      const clean = { body: b, signature: packet.signature };
+      known.set(k, clean);
+      accepted.push(clean);
     }
-    if (accepted.length) addReactionOps(accepted);
+    if (accepted.length) addReactionOps(chooseByKey([], accepted, p => opKey(p.body)).next);
   };
   // Members' roles for topic curation come from the anchor, a legacy roster included (it lists them); no device is trusted by it.
   const curationContext = () => curationRoomContextFrom(rosterAnchor, status ?? agent.members());
@@ -3310,7 +3433,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       decisions: agent.decisions(readDecisionOps()),
     });
     const next = compactTopicCurationOps(pruneTopicCurationOps(held, liveTargets, liveTopics), curationContext());
-    if (next.length !== held.length || next.some((p, i) => p.body.id !== held[i]?.body.id || p.body.memberId !== held[i]?.body.memberId)) {
+    if (next.length !== held.length || next.some((p, i) => p !== held[i] && JSON.stringify(p.body) !== JSON.stringify(held[i]?.body))) {
       writeJson(join(agent.dir, 'topic-curation.json'), next);
     }
   };
@@ -3596,7 +3719,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const caught = await catchUpToRoster({ roomId: agent.roomId, anchor, anchorHost: pinnedHost ?? anchor.body.host, target: claim, entryChecks: rosterEntryChecks,
       fetch: async since => answerFields('roster-chain', { since }, await agent.command('roster-chain', { since })), now: now() }).catch(() => undefined);
     if (!caught?.reached || !caught.host || rosterAnchor !== anchor) return;
-    await adoptRoster(anchor, { roster: caught.reached, host: caught.host, ...(caught.before ? { before: caught.before } : {}) });
+    await adoptRoster(anchor, {
+      roster: caught.reached,
+      host: caught.host,
+      ...(caught.before ? { before: caught.before } : {}),
+      ...(caught.handoffs ? { handoffs: caught.handoffs } : {}),
+    });
     if (status) await refreshTrust(status);
   };
   /** Catches up to a claimed roster from the room service only; if it does not supply the steps, the bridge stays behind and held. */
@@ -3605,7 +3733,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (!behind || behind.running || !anchor) return;
     if (behind.failed && now() - behind.at < ROSTER_CATCH_UP_RETRY_MS) return;
     behind.running = true;
-    let caught: { reached?: SignedRoster; host?: string; before?: SignedRoster; reason?: string };
+    let caught: { reached?: SignedRoster; host?: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string };
     try {
       caught = await catchUpToRoster({ roomId: agent.roomId, anchor, anchorHost: pinnedHost ?? anchor.body.host, target: behind.claim, entryChecks: rosterEntryChecks,
         fetch: async since => answerFields('roster-chain', { since }, await agent.command('roster-chain', { since })), now: now() });
@@ -3617,7 +3745,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     if (rosterBehind !== behind || rosterAnchor !== anchor) return;
     if (caught.reached && caught.host) {
-      await adoptRoster(anchor, { roster: caught.reached, host: caught.host, ...(caught.before ? { before: caught.before } : {}) });
+      await adoptRoster(anchor, {
+        roster: caught.reached,
+        host: caught.host,
+        ...(caught.before ? { before: caught.before } : {}),
+        ...(caught.handoffs ? { handoffs: caught.handoffs } : {}),
+      });
       if (status) await refreshTrust(status);
       return;
     }
@@ -3980,9 +4113,6 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   }, ids => {
     const retracted = new Set(ids);
     pendingReactions = pendingReactions.filter(op => !retracted.has(op.body.messageId));
-    // A deleted message's reactions go too, so they count toward nobody's cap here or on a device that joins later.
-    const ops = readReactionOps(), kept = ops.filter(op => !retracted.has(op.body.messageId));
-    if (kept.length !== ops.length) writeJson(join(agent.dir, 'reactions.json'), kept);
     pruneTopicCuration();
   }, (deviceId, at) => signerFor(deviceId, at, false));
   // A runner that stopped between saving the log and the messages is finished here.
@@ -4317,8 +4447,15 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const prev = historyRetryAt.get(peerId);
     if (prev === undefined || dueAt < prev) historyRetryAt.set(peerId, dueAt);
   };
+  const resetBodyHashScan = (peerId: string) => {
+    historyBodyScans.set(peerId, { offset: historyBodyScans.get(peerId)?.offset ?? 0 });
+  };
   const sendHistoryHaveTo = (peerId: string, cursor: HistoryCursor | undefined, peer: Peer | undefined, expectReply: boolean, timeouts = 0): boolean => {
-    const have = buildHistoryHave(agent.roomId, readMessages(), cursor ? { cursor } : undefined);
+    let scan = historyBodyScans.get(peerId);
+    if (!scan) { scan = { offset: 0 }; historyBodyScans.set(peerId, scan); }
+    const have = buildHistoryHave(agent.roomId, readMessages(), { ...(cursor ? { cursor } : {}), scan });
+    const replyGuaranteed = !!cursor || !!have.moreHashes;
+    const wantReply = expectReply || replyGuaranteed;
     const active = peer ?? peers.get(peerId);
     const isWebRtc = !!(active?.queue && hasLiveWebRtc(peerId) && active.channel?.readyState === 'open');
     const sent = sendHistoryPackets(peerId, [have], active);
@@ -4327,7 +4464,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return false;
     }
     if (!isWebRtc) relayHistorySynced.set(peerId, now());
-    historyInFlight.set(peerId, { sentAt: now(), expectReply, timeouts });
+    if (!wantReply && (historyRounds.get(peerId) ?? 0) > 0) historyInFlight.delete(peerId);
+    else historyInFlight.set(peerId, { sentAt: now(), expectReply: wantReply, timeouts });
     return true;
   };
   const flushHistoryRetries = () => {
@@ -4365,6 +4503,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const lastSent = relayHistorySynced.get(entry.id);
       if (lastSent !== undefined && at - lastSent < RELAY_HISTORY_RETRY_MS) continue;
       historyRounds.set(entry.id, 0);
+      if (!historyCursors.has(entry.id)) resetBodyHashScan(entry.id);
       historyRoundDropped.delete(entry.id);
       sendHistoryHaveTo(entry.id, historyCursors.get(entry.id), undefined, historyCursors.has(entry.id), 0);
     }
@@ -4380,7 +4519,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     const { entries, more, nextCursor } = selectHistoryEntries(readMessages(), have, peerId, status, selfMemberId(), undefined, verifiedRoster, undefined, serveOptions());
     if (!entries.length) {
-      if (have.cursor) sendHistoryPackets(peerId, [{ kind: 'history', roomId: agent.roomId, entries: [], done: true }], peer);
+      if (have.cursor || have.moreHashes) sendHistoryPackets(peerId, [{ kind: 'history', roomId: agent.roomId, entries: [], done: true }], peer);
       return;
     }
     sendHistoryPackets(peerId, historyChunks(agent.roomId, entries, more, nextCursor), peer);
@@ -4403,7 +4542,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return;
     }
     const messages = readMessages();
-    const held = new Set(messages.map(m => messageKey(m.packet.body.deviceId, m.packet.body.id)));
+    const held = new Map(messages.map(m => [messageKey(m.packet.body.deviceId, m.packet.body.id), m]));
+    const conflicted = new Set<string>();
     const baseMaxSeq = maxSeqByDevice(messages);
     const batchAnchor = new Map<string, number>();
     const accepted: Stored[] = [];
@@ -4411,8 +4551,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     for (const entry of packet.entries) {
       const b = entry?.body;
       if (!b || b.kind !== 'message' || b.roomId !== agent.roomId || typeof b.id !== 'string' || !UUID.test(b.id) || typeof b.deviceId !== 'string') continue;
-      const key = messageKey(b.deviceId, b.id);
-      if (held.has(key)) continue;
+      const key = messageKey(b.deviceId, b.id), prev = held.get(key);
+      if (prev && (isRetracted(prev) || prev.conflict || conflicted.has(key) || JSON.stringify(prev.packet.body) === JSON.stringify(b))) continue;
       if (typeof entry.signature !== 'string') continue;
       if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > 4000 || !Number.isSafeInteger(b.at) || b.at < 0 || b.at > MAX_TIME) continue;
       if (b.replyTo !== undefined && (typeof b.replyTo !== 'string' || !UUID.test(b.replyTo))) continue;
@@ -4429,15 +4569,25 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         historyRoundDropped.add(fromPeerId);
         continue;
       }
-      held.add(key);
-      if (typeof b.seq === 'number' && !baseMaxSeq.has(b.deviceId) && !batchAnchor.has(b.deviceId)) batchAnchor.set(b.deviceId, b.seq);
       const arrived = retractions.arriving({ packet: { body: b, signature: entry.signature }, targets: [], receipts: [], receivedAt: Date.now(), replicated: true });
+      if (prev) {
+        if (isRetracted(arrived)) continue;
+        conflicted.add(key);
+      } else {
+        held.set(key, arrived);
+      }
+      if (typeof b.seq === 'number' && !baseMaxSeq.has(b.deviceId) && !batchAnchor.has(b.deviceId)) batchAnchor.set(b.deviceId, b.seq);
       accepted.push(arrived);
     }
     let windowUnchanged = false;
     if (accepted.length) {
-      const { messages: merged, added } = mergeHistoryMessages(messages, accepted);
-      if (added.length) {
+      const { messages: merged, added, conflicted: hadConflict } = mergeHistoryMessages(messages, accepted);
+      if (added.length || hadConflict) {
+        const scan = historyBodyScans.get(fromPeerId);
+        if (scan) {
+          scan.checked ??= new Set();
+          for (const m of added) scan.checked.add(entryDigest(m.packet.body.deviceId, m.packet.body.id));
+        }
         const { kept } = windowHistory(merged, awaiting);
         const changed = kept.length !== messages.length || kept.some((m, i) => m !== messages[i]);
         if (changed) {
@@ -4474,7 +4624,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
     } else if (packet.done && !droppedByQuota && !historyRoundDropped.has(fromPeerId)) {
       historyCursors.delete(fromPeerId);
-      historyInFlight.delete(fromPeerId);
+      const rounds = (historyRounds.get(fromPeerId) ?? 0) + 1;
+      if (stepBodyHashScan(historyBodyScans.get(fromPeerId)) && rounds <= MAX_HISTORY_ROUNDS) {
+        historyRounds.set(fromPeerId, rounds);
+        sendHistoryHaveTo(fromPeerId, undefined, peer, false, 0);
+      } else {
+        historyInFlight.delete(fromPeerId);
+      }
     } else if (!droppedByQuota && !historyRoundDropped.has(fromPeerId) && packet.entries.length > 0 && historyInFlight.has(fromPeerId)) {
       historyInFlight.set(fromPeerId, { sentAt: now(), expectReply: true, timeouts: 0 });
     }
@@ -4665,6 +4821,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (opts?.resetBackoff) vfsKeyProbeBackoff.clear();
     if (!verifiedRoster) return;
     const activeEpoch = vfsEngine.keyring.activeEpoch;
+    const hasMissingEpochs =
+      typeof vfsEngine.keyring.missingEpochs === 'function' && vfsEngine.keyring.missingEpochs(1).length > 0;
     const at = now();
     const humans = trust.entries
       .filter(d => d.role === 'human' && d.id !== identity.id && canDeliverVfsToPeer(d.id))
@@ -4675,7 +4833,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (probed >= limit) break;
       const st = vfsKeyProbeBackoff.get(human.id);
       if (st) {
-        if (activeEpoch >= 1 && st.confirmedAtEpoch !== undefined && st.confirmedAtEpoch >= activeEpoch) continue;
+        if (!hasMissingEpochs && activeEpoch >= 1 && st.confirmedAtEpoch !== undefined && st.confirmedAtEpoch >= activeEpoch) continue;
         const waitMs = Math.min(VFS_KEY_PROBE_MAX_MS, VFS_KEY_PROBE_BASE_MS * (2 ** Math.min(5, Math.max(0, st.attempts - 1))));
         if (at - st.lastAt < waitMs) continue;
       }
@@ -4731,7 +4889,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const highestObserved = typeof (vfsEngine as unknown as { highestObservedEpoch?: number }).highestObservedEpoch === 'number'
         ? vfsEngine.highestObservedEpoch
         : vfsEngine.keyring.activeEpoch;
-      if (vfsEngine.keyring.activeEpoch === 0 || vfsEngine.keyring.activeEpoch < highestObserved) {
+      const hasMissingEpochs =
+        typeof vfsEngine.keyring.missingEpochs === 'function' && vfsEngine.keyring.missingEpochs(1).length > 0;
+      if (vfsEngine.keyring.activeEpoch === 0 || vfsEngine.keyring.activeEpoch < highestObserved || hasMissingEpochs) {
         requestVfsKeyGrant();
       }
     }
@@ -4787,26 +4947,40 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     let pendingGrantTarget: { deviceId: string; epoch: number; encVersion: number } | undefined;
     let grantCostUnits = 0;
     let grantedEpochs: Set<number> | undefined;
-    // If an admitted human peer holds newer epochs whose broadcast wraps do not cover `peerId`
-    // (newcomer admitted after bootstrap, upgraded encVersion, or human who received keys via grant),
-    // mint (or reuse cached) multi-packet delegated key grants on demand (H4/R2-M6).
+    // If an admitted human peer holds epochs whose broadcast wraps do not cover `peerId`
+    // (newcomer admitted after bootstrap, upgraded encVersion, explicit historical `missingEpochs`,
+    // or human who received keys via grant), mint (or reuse cached) multi-packet delegated key grants on demand.
     const canMintGrants = agent.person || vfsEngine.selfRole === 'human';
     const roster = verifiedRoster;
-    if (vfsEngine.keyring && canMintGrants && roster && !rosterHeld() && have.latestEpoch < vfsEngine.keyring.activeEpoch) {
+    if (
+      vfsEngine.keyring
+      && canMintGrants
+      && roster
+      && !rosterHeld()
+      && (have.latestEpoch < vfsEngine.keyring.activeEpoch || (have.missingEpochs?.length ?? 0) > 0)
+    ) {
       const activeEpoch = vfsEngine.keyring.activeEpoch;
-      const missingEpochs = typeof vfsEngine.keyring.listEpochs === 'function'
-        ? vfsEngine.keyring.listEpochs().filter(e => e > have.latestEpoch)
+      const heldEpochs = typeof vfsEngine.keyring.listEpochs === 'function'
+        ? vfsEngine.keyring.listEpochs()
         : [activeEpoch];
-      const target = roster.body.devices.find(d => d.id === peerId);
-      const targetEncVersion = target?.encVersion ?? 1;
-      const coversAllWithBroadcastWrap = targetEncVersion === 1 && missingEpochs.every(ep =>
-        keyPackets.some(
-          p => p.kind === 'vfs-key-wrap'
-            && p.chunk.body.epoch === ep
-            && Object.prototype.hasOwnProperty.call(p.chunk.body.wraps, peerId),
-        ));
-      if (target && missingEpochs.length > 0 && !coversAllWithBroadcastWrap) {
-        const cacheKey = `${target.id}:${targetEncVersion}:${roster.body.version}:${missingEpochs.join(',')}`;
+      const target = trust.get(peerId);
+      const plan = planDelegatedHaveGrant({
+        have,
+        heldEpochs,
+        activeEpoch,
+        getEpochHost: ep => typeof vfsEngine!.keyring.getRecord === 'function'
+          ? vfsEngine!.keyring.getRecord(ep)?.header.body.hostDeviceId
+          : undefined,
+        roster,
+        selfId: identity.id,
+        isCurrentRosterHost: agent.person && roster.body.host === identity.id,
+        target,
+        targetAuthorized: !!target && workspacePeer(target.id) && workspaceSelf(),
+        keyPackets,
+      });
+      if (target && plan) {
+        const targetEncVersion = target.encVersion ?? 1;
+        const cacheKey = `${target.id}:${targetEncVersion}:${roster.body.version}:${plan.epochs.join(',')}`;
         const atNow = now();
         const cached = vfsGrantCache.get(cacheKey);
         let grants: VfsPacket[] | undefined;
@@ -4817,7 +4991,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             const minted = await buildKeyGrantPackets(vfsEngine.keyring, {
               recipient: target,
               roster,
-              epochs: missingEpochs,
+              epochs: plan.epochs,
             });
             if (!vfsEngine || !isVfsPeerAuthorized(peerId, fromRelay)) return;
             if (minted.length > 0) {
@@ -4838,10 +5012,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           }
         }
         if (grants && grants.length > 0) {
-          outbound.push(...grants);
-          grantedEpochs = new Set(missingEpochs);
-          grantCostUnits = Math.min(16, grants.length * 2 + Math.ceil(missingEpochs.length / 4));
-          if (vfsEngine.keyring.needsKeyGrant(target.id, targetEncVersion, activeEpoch)) {
+          outbound.push(...(grants.length > 1 ? [...grants].reverse() : grants));
+          grantedEpochs = new Set(plan.epochs);
+          grantCostUnits = Math.min(16, grants.length * 2 + Math.ceil(plan.epochs.length / 4));
+          if (plan.coversActiveTip && vfsEngine.keyring.needsKeyGrant(target.id, targetEncVersion, activeEpoch)) {
             pendingGrantTarget = { deviceId: target.id, epoch: activeEpoch, encVersion: targetEncVersion };
           }
         }
@@ -4887,8 +5061,60 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     if (!matched && opsPages.length === 0 && vfsSyncTracker.shouldSendHave(peerId, selfFrontier, now())) {
       await sendVfsHave(peerId, peer);
+    } else if (opsPages.length === 0 && !noMissingVfsEpochs()) {
+      requestVfsKeyGrant({ maxTargets: 1 });
     }
   };
+  const handoffBackfillTracker = new HandoffBackfillTracker();
+
+  const vfsKeyContext = async (
+    packet: VfsPacket,
+  ): Promise<({ roster: SignedRoster } & VerifiedHostChain & { incomplete?: boolean; readyToContinue?: boolean }) | undefined> => {
+    const roster = verifiedRoster;
+    if (!roster || !vfsEngine?.keyring) return undefined;
+    const readHistory = () => [...(rostersKept() ?? []), ...unpublished];
+    const resolved = await handoffBackfillTracker.resolveForKeyPacket({
+      roomId: agent.roomId,
+      roster,
+      readHistory,
+      packet,
+      keyring: {
+        selfDeviceId: vfsEngine.keyring.selfDeviceId ?? identity.id,
+        selfEncVersion: vfsEngine.keyring.selfEncVersion ?? 1,
+        activeEpoch: vfsEngine.keyring.activeEpoch,
+        highestSeenRosterVersion: vfsEngine.keyring.highestSeenRosterVersion ?? 0,
+        hostPin: vfsEngine.keyring.hostPin,
+        listEpochs: () => typeof vfsEngine!.keyring.listEpochs === 'function' ? vfsEngine!.keyring.listEpochs() : [],
+        getRecord: ep => typeof vfsEngine!.keyring.getRecord === 'function' ? vfsEngine!.keyring.getRecord(ep) : undefined,
+      },
+      entryChecks: rosterEntryChecks,
+      now: now(),
+      retryMs: ROSTER_CATCH_UP_RETRY_MS,
+      fetch: async (since, include) => {
+        const payload = include ? { since, include: true } : { since };
+        return answerFields('roster-chain', payload, await agent.command('roster-chain', payload));
+      },
+      persist: async (steps, priorityVersions) => {
+        try {
+          for (const step of steps) agent.recordVerifiedRoster(step, undefined, priorityVersions);
+          keptFor = undefined;
+        } catch (error) {
+          log(`roster handoff history write skipped: ${error instanceof Error ? error.message : String(error)}`);
+          throw error;
+        }
+      },
+    });
+    const fresh = verifiedRoster;
+    if (!fresh) return undefined;
+    if (fresh !== roster) {
+      return { roster: fresh, ...verifiedPriorHosts({ roster: fresh, history: readHistory() }) };
+    }
+    return resolved;
+  };
+
+  const noMissingVfsEpochs = (): boolean =>
+    !vfsEngine || typeof vfsEngine.keyring.missingEpochs !== 'function' || vfsEngine.keyring.missingEpochs(1).length === 0;
+
   const acceptVfsPacket = async (
     id: string,
     memberId: string,
@@ -4994,10 +5220,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
       const prevEpoch = vfsEngine.keyring.activeEpoch;
+      let readyToContinue = false;
       try {
-        const res = await vfsEngine.acceptKeyEpoch(packet, { roster: verifiedRoster });
+        const ctx = await vfsKeyContext(packet);
+        if (!vfsEngine || !ctx) return true;
+        readyToContinue = !!ctx.readyToContinue;
+        const res = await vfsEngine.acceptKeyEpoch(packet, ctx);
         if (res.installed) {
-          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+          if (vfsEngine.keyring.activeEpoch > prevEpoch || noMissingVfsEpochs()) {
             vfsKeyProbeBackoff.clear();
             await syncVfsNow();
           } else {
@@ -5006,11 +5236,24 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             relayVfsPauseCount.delete(id);
             await sendVfsHave(id, peer);
           }
+        } else if (readyToContinue) {
+          vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
+          await sendVfsHave(id, peer, undefined, true);
         } else if (packet.header.body.epoch > vfsEngine.keyring.activeEpoch) {
           requestVfsKeyGrant({ resetBackoff: true });
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) {
+          if (readyToContinue && vfsEngine) {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer, undefined, true);
+          }
+          return true;
+        }
         throw err;
       }
       return true;
@@ -5019,10 +5262,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
       const prevEpoch = vfsEngine.keyring.activeEpoch;
+      let readyToContinue = false;
       try {
-        const res = await vfsEngine.acceptKeyWrap(packet, { roster: verifiedRoster });
+        const ctx = await vfsKeyContext(packet);
+        if (!vfsEngine || !ctx) return true;
+        readyToContinue = !!ctx.readyToContinue;
+        const res = await vfsEngine.acceptKeyWrap(packet, ctx);
         if (res.installed) {
-          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+          if (vfsEngine.keyring.activeEpoch > prevEpoch || noMissingVfsEpochs()) {
             vfsKeyProbeBackoff.clear();
             await syncVfsNow();
           } else {
@@ -5031,11 +5278,24 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             relayVfsPauseCount.delete(id);
             await sendVfsHave(id, peer);
           }
+        } else if (readyToContinue) {
+          vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
+          await sendVfsHave(id, peer, undefined, true);
         } else if (packet.chunk.body.epoch > vfsEngine.keyring.activeEpoch) {
           requestVfsKeyGrant({ resetBackoff: true });
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) {
+          if (readyToContinue && vfsEngine) {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer, undefined, true);
+          }
+          return true;
+        }
         throw err;
       }
       return true;
@@ -5044,10 +5304,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (!allowed(memberId, 'vfs-key', id)) return true;
       if (!verifiedRoster) return true;
       const prevEpoch = vfsEngine.keyring.activeEpoch;
+      let readyToContinue = false;
       try {
-        const installed = await vfsEngine.acceptKeyGrant(packet, { roster: verifiedRoster });
+        const ctx = await vfsKeyContext(packet);
+        if (!vfsEngine || !ctx) return true;
+        readyToContinue = !!ctx.readyToContinue;
+        const installed = await vfsEngine.acceptKeyGrant(packet, ctx);
         if (installed.length > 0) {
-          if (vfsEngine.keyring.activeEpoch > prevEpoch) {
+          if (vfsEngine.keyring.activeEpoch > prevEpoch || noMissingVfsEpochs()) {
             vfsKeyProbeBackoff.clear();
             await syncVfsNow();
           } else {
@@ -5056,9 +5320,22 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             relayVfsPauseCount.delete(id);
             await sendVfsHave(id, peer);
           }
+        } else if (readyToContinue) {
+          vfsSyncTracker.resetPeer(id);
+          relayVfsPausedRetryAt.delete(id);
+          relayVfsPauseCount.delete(id);
+          await sendVfsHave(id, peer, undefined, true);
         }
       } catch (err) {
-        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) return true;
+        if (err instanceof VfsError || err instanceof VfsUnauthorizedError) {
+          if (readyToContinue && vfsEngine) {
+            vfsSyncTracker.resetPeer(id);
+            relayVfsPausedRetryAt.delete(id);
+            relayVfsPauseCount.delete(id);
+            await sendVfsHave(id, peer, undefined, true);
+          }
+          return true;
+        }
         throw err;
       }
       return true;
@@ -5094,6 +5371,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       void sendVfsHave(id, peer, undefined, true).catch(() => {});
     }
     if (historyRetryAt.has(id)) return;
+    if (!historyCursors.has(id)) {
+      stepBodyHashScan(historyBodyScans.get(id));
+      historyRounds.set(id, 0);
+    }
     historyRoundDropped.delete(id);
     sendHistoryHaveTo(id, historyCursors.get(id), peer, true, 0);
   };
@@ -5466,8 +5747,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const sync = packet as unknown as BoardSync;
       if (sync?.kind === 'board') { if (sync.roomId === agent.roomId && Array.isArray(sync.ops) && sync.ops.length <= 500) await acceptOps(sync.ops, id); return true; }
       if ((packet?.body as { kind?: string })?.kind === 'task') {
-        if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
-        if (!fresh(readTaskOps(), packet) || allowed(device.memberId, 'task', id)) await acceptOps([packet], id);
+        const b = packet.body as { deviceId?: string; id?: string };
+        if (b?.deviceId !== id) return false;
+        const held = typeof b.id === 'string' ? readTaskOps().find(p => taskOpKey(p.body) === `${b.deviceId}:${b.id}`) : undefined;
+        if (supersedes(held, packet) && allowed(device.memberId, 'task', id)) await acceptOps([packet], id);
         return true;
       }
       const decisions = packet as unknown as DecisionSync;
@@ -5485,15 +5768,21 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const reactions = packet as unknown as { kind?: string; roomId?: string; ops?: unknown };
       if (reactions?.kind === 'reactions') { if (reactions.roomId === agent.roomId && Array.isArray(reactions.ops) && reactions.ops.length <= 500) await acceptReactions(reactions.ops); return true; }
       if ((packet?.body as { kind?: string })?.kind === 'reaction') {
-        if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
-        if (!fresh([...readReactionOps(), ...pendingReactions], packet) || allowed(device.memberId, 'reaction', id)) await acceptReactions([packet]);
+        const b = packet.body as { deviceId?: string; id?: string };
+        if (b?.deviceId !== id) return false;
+        const held = typeof b.id === 'string' ? [...readReactionOps(), ...pendingReactions].find(p => opKey(p.body) === `${b.deviceId}:${b.id}`) : undefined;
+        if (supersedes(held, packet) && allowed(device.memberId, 'reaction', id)) await acceptReactions([packet]);
         return true;
       }
       const retracted = packet as unknown as RetractionSync;
       if (retracted?.kind === 'retractions') { if (retracted.roomId === agent.roomId && Array.isArray(retracted.ops) && retracted.ops.length <= 500) await retractions.accept(retracted.ops); return true; }
       if ((packet?.body as { kind?: string })?.kind === 'retract') {
-        if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
-        if (!fresh(readRetractOps(), packet) || allowed(device.memberId, 'retract', id)) await retractions.accept([packet]);
+        const b = packet.body as { deviceId?: string; memberId?: string; target?: string; targetDeviceId?: string };
+        if (b?.deviceId !== id) return false;
+        const held = typeof b.memberId === 'string' && typeof b.target === 'string' && (b.targetDeviceId === undefined || typeof b.targetDeviceId === 'string')
+          ? readRetractOps().find(p => retractTargetKey(p.body) === retractTargetKey(b as RetractBody))
+          : undefined;
+        if (supersedes(held, packet) && allowed(device.memberId, 'retract', id)) await retractions.accept([packet]);
         return true;
       }
       const curation = packet as unknown as TopicCurationSync;
@@ -5503,8 +5792,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if ((packet?.body as { deviceId?: string })?.deviceId !== id) return false;
         const heldCuration = readTopicCurationOps();
         const opBody = packet.body as TopicCurationOpBody;
-        const alreadyHeld = heldCuration.some(p => p.body.memberId === opBody.memberId && p.body.id === opBody.id);
-        if (alreadyHeld || allowed(device.memberId, 'curation', id)) await acceptTopicCuration([packet], fromRelay, id);
+        const existing = heldCuration.find(p => p.body.memberId === opBody.memberId && p.body.id === opBody.id);
+        if (supersedes(existing, packet) && allowed(device.memberId, 'curation', id)) await acceptTopicCuration([packet], fromRelay, id);
         return true;
       }
       if (isHistoryHavePacket(packet, agent.roomId)) { serveHistory(id, packet, peer); return true; }
@@ -5520,7 +5809,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (!validMessageWork(b)) return false;
         const messages = readMessages(); const existing = messages.find(m => m.packet.body.deviceId === b.deviceId && m.packet.body.id === b.id);
         // A stub no longer matches the original its sender may still be retrying, and it only needs confirming.
-        if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(b)) return false;
+        if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(b)) {
+          if (!existing.conflict) save(messages.map(m => m === existing ? { ...m, conflict: { body: b, signature: packet.signature } } : m));
+          return false;
+        }
         if (!existing && !withinSeqJump(b.seq, maxSeqForDevice(messages, b.deviceId))) return false;
         // Over quota: not stored and not confirmed, so its sender retries later.
         if (!existing && !allowed(device.memberId, 'message', id)) return false;
@@ -5804,6 +6096,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       stateSent = true;
       historyRounds.set(id, 0);
       historyCursors.delete(id);
+      resetBodyHashScan(id);
       historyRoundDropped.delete(id);
       historyRetryAt.delete(id);
       historyInFlight.delete(id);
@@ -6113,7 +6406,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (agent.messages().some(m => m.packet.body.memberId === memberId && m.packet.body.id === item.id)) continue;
         // A reply the outbox step will drop anyway takes no claim; it drops it.
         if (outboxProblem(agent, memberId, item)) continue;
-        const view = agent.view(), target = resolveMessageById(view.messages, item.replyTo);
+        const view = agent.view(), target = resolveClaimTarget(view, item.replyTo, memberId);
         if (target && needsClaim(view, target)) claimVerdicts.set(item.id, await settleClaim(agent, view, target.id, CLAIM_CALL_MS));
       } catch (error) { log(`claims: ${file}: ${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -6253,7 +6546,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // 3. Admitted humans (including host) grant keys to reachable newly admitted devices (or upgraded encVersion)
     //    using multi-packet `buildKeyGrantPackets` (`<= 18 KB`/packet), marking granted ONLY after send succeeds (H4 + R2-M6).
     //    Never on a stale roster: a device it no longer lists could still be on it.
-    if (vfsEngine.keyring.activeEpoch >= 1 && (agent.person || vfsEngine.selfRole === 'human') && !rosterHeld()) {
+    if (
+      vfsEngine.keyring.activeEpoch >= 1
+      && (agent.person || vfsEngine.selfRole === 'human')
+      && !rosterHeld()
+      && noMissingVfsEpochs()
+    ) {
       const activeEpoch = vfsEngine.keyring.activeEpoch;
       for (const entry of trust.entries) {
         if (entry.id === identity.id) continue;
@@ -6264,7 +6562,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         try {
           const grants = await buildKeyGrantPackets(vfsEngine.keyring, { recipient: entry, roster: verifiedRoster });
           if (grants.length === 0) continue;
-          const delivered = sendVfsPackets(grants, [entry.id]);
+          const delivered = sendVfsPackets(grants.length > 1 ? [...grants].reverse() : grants, [entry.id]);
           if (delivered) {
             const confirmGrant = (vfsEngine as unknown as {
               confirmKeyGrantSent?: (deviceId: string, encVersion: number, epoch: number) => Promise<void> | void;
@@ -6408,8 +6706,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             if (!replyTo) return false;
             try {
               const view = agent.view();
-              const target = view.messages.find(m => m.id === replyTo);
-              return Boolean(target && target.role === 'human' && target.mentions?.includes(status!.memberId!));
+              return view.messages.some(m => m.id === replyTo && !m.deleted && m.role === 'human' && Boolean(m.mentions?.includes(status!.memberId!)));
             } catch {
               return false;
             }
@@ -6473,7 +6770,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (file.startsWith('q-')) continue; // VFS queries are handled by `deliverVfsOutbox`.
         // A harness sandbox can write the outbox: only regular files are read, and a planted link is removed, not followed.
         if (!lstatSync(join(outbox, file)).isFile()) { log(`outbox ${file}: not a regular file, removed`); unlinkSync(join(outbox, file)); continue; }
-        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[] } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | TopicCurationIntent | OperatorRequestIntent | OperatorRequestCancelIntent | null>(join(outbox, file), null);
+        const item = readJson<{ id: string; text: string; replyTo?: string; threadId?: string; surface?: string; topicTag?: string; attachments?: AttachmentRef[]; card?: unknown } | TaskIntent | DecisionIntent | ReactionIntent | RetractIntent | ClaimIntent | TopicCurationIntent | OperatorRequestIntent | OperatorRequestCancelIntent | null>(join(outbox, file), null);
         if (!item || !status?.memberId) continue;
         // VFS RPC mutations are handled by `deliverVfsOutbox` (with 10ms fs.watch latency & live/vfs-reply replies).
         if (isVfsRpcOutboxItem(item)) continue;
@@ -6486,6 +6783,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           const kind = (item as { type?: string }).type;
           if ((kind === 'task' || kind === 'decision' || kind === 'claim' || kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || kind === 'operator-request' || kind === 'operator-request-cancel' || 'text' in item) && UUID.test(String(item.id))) {
             noteDropped(outbox, item.id, kind === 'topic-assign' || kind === 'topic-merge' || kind === 'topic-undo' || kind === 'operator-request' || kind === 'operator-request-cancel' ? problem : `This was not done: ${problem}.`);
+            if ('text' in item) noteAttemptDropped(outbox, file, `This was not done: ${problem}.`);
           }
           unlinkSync(join(outbox, file)); continue;
         }
@@ -6619,12 +6917,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           unlinkSync(join(outbox, file)); continue;
         }
         if ('type' in item && item.type === 'task') {
-          const ops = readTaskOps();
-          if (!ops.some(p => p.body.id === item.id)) {
+          const ops = readTaskOps(), ownMember = selfMemberId()!;
+          if (!ops.some(p => p.body.id === item.id && p.body.memberId === ownMember)) {
             const current = foldBoard(ops.map(p => p.body)).find(t => t.id === item.taskId);
             const creating = !ops.some(p => p.body.taskId === item.taskId);
             if (creating || current) { // A task someone removed meanwhile is not recreated by an update.
-              const body = { ...taskBody({ roomId: agent.roomId, deviceId: identity.id, memberId: selfMemberId()!, current, taskId: item.taskId, change: item.change, removed: item.removed, repositories: agent.settings().repositories }), id: item.id, ...opAudience() };
+              const body = { ...taskBody({ roomId: agent.roomId, deviceId: identity.id, memberId: ownMember, current, taskId: item.taskId, change: item.change, removed: item.removed, repositories: agent.settings().repositories }), id: item.id, ...opAudience() };
               if (!validTaskBody(body, agent.roomId)) { log(`dropped ${file}: the task change is not within the room's limits`); noteDropped(outbox, item.id, 'The task change is not within the room\'s limits.'); unlinkSync(join(outbox, file)); continue; }
               if (!current && !item.removed && !mayAddTask(ops.map(p => p.body), body)) {
                 log(`dropped ${file}: this member reached its live task limit`); noteDropped(outbox, item.id, 'This member reached its live task limit.'); unlinkSync(join(outbox, file)); continue;
@@ -6640,8 +6938,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           continue;
         }
         if ('type' in item && item.type === 'reaction') {
-          const ops = readReactionOps();
-          if (ops.some(p => p.body.id === item.id)) { unlinkSync(join(outbox, file)); continue; }
+          const ops = readReactionOps(), ownMember = selfMemberId()!;
+          if (ops.some(p => p.body.id === item.id && p.body.memberId === ownMember)) { unlinkSync(join(outbox, file)); continue; }
           // Wait until the message is held; do not drop the outbox item forever. A deleted one takes no reactions.
           const messages = readMessages(), target = messages.find(m => m.packet.body.id === item.messageId);
           if (!target) continue;
@@ -6666,9 +6964,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         }
         if ('type' in item && item.type === 'retract') {
           // Already in the log: a pass signed it and failed before finishing, and this one finishes it.
-          let packet = readRetractOps().find(p => p.body.id === item.id);
+          let packet = readRetractOps().find(p => p.body.id === item.id && p.body.deviceId === identity.id);
           if (!packet) {
-            const target = readMessages().find(m => m.packet.body.id === item.messageId && m.packet.body.memberId === status!.memberId);
+            const target = readMessages().find(m => !isRetracted(m) && m.packet.body.id === item.messageId && m.packet.body.memberId === status!.memberId);
             if (!target || isRetracted(target)) { unlinkSync(join(outbox, file)); continue; }
             const body: RetractBody = {
               kind: 'retract', roomId: agent.roomId, id: item.id, deviceId: identity.id, memberId: selfMemberId()!,
@@ -6684,12 +6982,26 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (!('text' in item)) continue;
         const messages = readMessages();
         const files = item.attachments;
-        if (files && (!validAttachments(files) || !files.every(ref => agent.files.has(ref.sha256)))) { log(`dropped message ${item.id}: its files are missing`); unlinkSync(join(outbox, file)); continue; }
+        if (files && (!validAttachments(files) || !files.every(ref => agent.files.has(ref.sha256)))) {
+          log(`dropped message ${item.id}: its files are missing`);
+          const reason = 'This message was not sent: the files attached to it are no longer stored on this device. Send it again.';
+          noteDropped(outbox, String(item.id), reason); noteAttemptDropped(outbox, file, reason);
+          unlinkSync(join(outbox, file)); continue;
+        }
+        // A card goes out whole or not at all: the outbox is writable by a wake, so its card is checked again here.
+        const card = item.card === undefined ? undefined : messageCard(item.card, files);
+        const cardProblem = item.card === undefined ? undefined : card ? cardFallbackProblem(item.text, files!) : 'Its card is not valid.';
+        if (cardProblem) {
+          log(`dropped message ${item.id}: ${cardProblem}`);
+          const reason = `This was not sent. ${cardProblem}`;
+          noteDropped(outbox, String(item.id), reason); noteAttemptDropped(outbox, file, reason);
+          unlinkSync(join(outbox, file)); continue;
+        }
         let answering: string | undefined;
         if (!messages.some(m => m.packet.body.deviceId === identity.id && m.packet.body.id === item.id) && item.replyTo) {
           // A reply to a message that went to every agent waits for its claim (settleOutboxClaims), and is dropped when
           // another agent got there first.
-          const view = agent.view(), target = resolveMessageById(view.messages, item.replyTo);
+          const view = agent.view(), target = resolveClaimTarget(view, item.replyTo, status.memberId);
           if (!agent.person && target && needsClaim(view, target)) {
             if (!claimVerdicts.has(item.id)) continue;
             const refused = claimVerdicts.get(item.id);
@@ -6697,7 +7009,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             if (refused) {
               log(`dropped message ${item.id}: ${refused.reason}`);
               // Answered by another agent: noted as such, so send can tell it from a failure.
-              noteDropped(outbox, item.id, refused.answeredBy !== undefined ? JSON.stringify(refused) : refused.reason);
+              const reason = refused.answeredBy !== undefined ? JSON.stringify(refused) : refused.reason;
+              noteDropped(outbox, item.id, reason); noteAttemptDropped(outbox, file, reason);
               unlinkSync(join(outbox, file)); continue;
             }
             answering = target.id;
@@ -6714,7 +7027,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             text: item.text.trim() || (files ? attachmentText(files) : ''), at, visibility, seq,
             ...audience, ...(item.replyTo ? { replyTo: item.replyTo } : {}),
             ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.surface ? { surface: item.surface } : {}),
-            ...(item.topicTag ? { topicTag: item.topicTag } : {}), ...(files ? { attachments: files } : {}) };
+            ...(item.topicTag ? { topicTag: item.topicTag } : {}), ...(files ? { attachments: files } : {}), ...(card ? { card } : {}) };
           saveAuthorSeq(seq);
           if (store(messages, { packet: { body, signature: await agent.sign(body) }, targets: (status.devices || []).filter(d => d.id !== identity.id).map(d => d.id), receipts: [], receivedAt: Date.now() })) flushPendingReactions(item.id);
         }
@@ -6898,7 +7211,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     vfsEngine?.noteRosterStanding?.(trust.anchored && !trust.has(identity.id));
   };
   /** Takes `adopted` (verified against `anchor`) as this bridge's roster, unless another one was taken meanwhile. */
-  const adoptRoster = async (anchor: SignedRoster | undefined, adopted: { roster: SignedRoster; host: string; before?: SignedRoster }) => {
+  const adoptRoster = async (
+    anchor: SignedRoster | undefined,
+    adopted: { roster: SignedRoster; host: string; before?: SignedRoster; handoffs?: readonly SignedRoster[] },
+  ) => {
     await rosterHashOf(adopted.roster);
     if (rosterAnchor !== anchor) return;
     if (agent.person) {
@@ -6926,7 +7242,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         agent.replaceRosterHistory(adopted.roster, adopted.host);
         lostAnchor = false;
       } else {
-        // The roster before a handoff is kept with it: the handoff verifies only against it at a restart.
+        // Every handoff pair walked during catch-up, and the roster before a handoff, stays in history:
+        // a handoff verifies only against its predecessor at restart, and key fill-in checks former hosts along this chain.
+        for (const step of adopted.handoffs ?? []) {
+          if (step !== anchor) agent.recordVerifiedRoster(step);
+        }
         if (adopted.before && adopted.before !== anchor) agent.recordVerifiedRoster(adopted.before);
         agent.recordVerifiedRoster(adopted.roster, adopted.host);
       }
@@ -7054,6 +7374,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     try { agent.replaceRosterHistory(incoming, past.host); } catch (error) { log(`re-anchor: ${error instanceof Error ? error.message : String(error)}`); return undefined; }
     drop(RELINK_FILE);
     drop(HOST_CHANGED_FILE);
+    // A person device's room pinned to the host it was joined under keeps the new host its person vouched for instead
+    // (person.ts takeNewHost): a link of that host is no conflict from now on.
+    if (past.hostChanged && agent.person && agent.dir) {
+      try {
+        const roomFile = join(agent.dir, 'room.json'), kept = JSON.parse(readFileSync(roomFile, 'utf8')) as Record<string, unknown> | null;
+        if (kept && typeof kept === 'object' && typeof kept.hostPin === 'string') replaceFile(roomFile, JSON.stringify({ ...kept, hostPin: past.host }));
+      } catch (error) { log(`re-anchor: the room's host pin was not replaced: ${error instanceof Error ? error.message : String(error)}`); }
+    }
     if (past.hostChanged) trustNotice(`roster-reanchored:${incoming.body.version}`, `this bridge took the room's device list (version ${incoming.body.version}) again from host ${past.host.slice(0, 32)}, the new host its operator named: the room's host changed while it was away`);
     return { roster: incoming, host: past.host };
   };
@@ -7076,17 +7404,26 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const ahead = incoming.body.at > now() + ROSTER_MAX_AHEAD_MS, clock = ahead ? incoming.body.at : now();
         if (ahead) trustNotice(`roster-ahead:${incoming.body.version}`, `roster rejected: version ${incoming.body.version} is dated more than ten minutes ahead of this computer's clock; check the clock, and if it is right, the roster cannot be trusted`);
         const anchor = rosterAnchor;
-        let adopted: { roster: SignedRoster; host: string; before?: SignedRoster } | undefined, reanchored = false;
+        let adopted: { roster: SignedRoster; host: string; before?: SignedRoster; handoffs?: SignedRoster[] } | undefined, reanchored = false;
         if (anchor && incoming.body.version !== anchor.body.version + 1) {
           // Behind by more than one version: every roster in between is fetched and verified in order from the anchor
           // (roster-check.ts catchUpToRoster), never skipped on signatures alone; until then the bridge keeps its anchor.
-          if (!rosterCatchUp || rosterCatchUp.version < incoming.body.version || now() - rosterCatchUp.at >= ROSTER_CATCH_UP_RETRY_MS) {
+          // A room link recorded for a re-anchor (REANCHOR_FILE, used once) since the last catch-up is judged at the next
+          // pass, not a retry later.
+          const until = pastHistory !== undefined && !agent.stateless && agent.dir && agent.reanchorPin(now()) ? readJson<{ until?: unknown } | undefined>(join(agent.dir, REANCHOR_FILE), undefined)?.until : undefined;
+          const linkWaiting = typeof until === 'number' && until - REANCHOR_WAIT_MS > (rosterCatchUp?.at ?? 0);
+          if (!rosterCatchUp || rosterCatchUp.version < incoming.body.version || now() - rosterCatchUp.at >= ROSTER_CATCH_UP_RETRY_MS || linkWaiting) {
             rosterCatchUp = { version: incoming.body.version, at: now() };
             const caught = await catchUpToRoster({
               roomId: agent.roomId, anchor, anchorHost: pinnedHost ?? anchor.body.host, target: incoming, entryChecks: rosterEntryChecks,
               fetch: async since => answerFields('roster-chain', { since }, await agent.command('roster-chain', { since })), now: clock,
             });
-            if (caught.reached && caught.host) adopted = { roster: caught.reached, host: caught.host, ...(caught.before ? { before: caught.before } : {}) };
+            if (caught.reached && caught.host) adopted = {
+              roster: caught.reached,
+              host: caught.host,
+              ...(caught.before ? { before: caught.before } : {}),
+              ...(caught.handoffs ? { handoffs: caught.handoffs } : {}),
+            };
             else {
               trustNotice(`roster-behind:${anchor.body.version}:${incoming.body.version}:${caught.reason}`, `room roster could not be verified: this bridge holds version ${anchor.body.version}, the room service offers version ${incoming.body.version}, and ${caught.reason}; it keeps version ${anchor.body.version}`);
               // Only an answer in which the service says it no longer keeps the rosters in between (never a fetch that
@@ -7805,7 +8142,7 @@ export function peekWork(agent: BrowserAgent, wakeOn?: unknown): PeekResult {
   const { result, wakes, view } = snapshot;
   const all = { addressed: result.addressed, tasks: result.tasks.map(t => t.id), decisions: [...wakes.asked, ...wakes.resolved, ...wakes.withdrawn].map(d => d.id) };
   const kept: typeof all & { skipped?: PeekResult['skipped'] } = wakeOn === undefined ? all : applyWakePolicy(wakePolicyOf(wakeOn), view, view.memberId!,
-    { addressed: all.addressed, tasks: all.tasks, asked: wakes.asked, outcomes: [...wakes.resolved, ...wakes.withdrawn].map(d => d.id) });
+    { addressed: all.addressed, messages: result.messages, tasks: all.tasks, asked: wakes.asked, outcomes: [...wakes.resolved, ...wakes.withdrawn].map(d => d.id) });
   const left = kept.skipped, skipped = left && (left.addressed.length || left.tasks.length || left.decisions.length) ? { skipped: left } : {};
   const work = result.state !== 'waiting' && (kept.addressed.length > 0 || kept.tasks.length > 0 || kept.decisions.length > 0);
   return { admitted: true, work, state: result.state, addressed: kept.addressed, tasks: kept.tasks, decisions: kept.decisions, ...skipped };
@@ -7859,21 +8196,21 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
       // one would read as 0, so that listen waits on, within the grace. A stopped runner is handled below, as always.
       if (Date.now() >= deadline && (last || decisionsAfter !== undefined)) return unchanged('timeout');
     } else {
-      const { view, result, wakes, decided, decisionCursor } = snapshot;
+      const { view, result, wakes: decisionWakeResult, decided, decisionCursor } = snapshot;
       if (result.state !== 'waiting') {
         // History without anything for this agent is catching up, not work.
         if (result.addressed.length || result.tasks.length || decided) agent.recordActivity('working', { messages: result.addressed.slice(-8), tasks: result.tasks.map(t => t.id).slice(-8) });
         else agent.recordActivity('idle');
         // Messages that went to every agent: one of them answers, the first to claim it.
-        const toClaim = result.addressed.filter(id => { const m = resolveMessageById(view.messages, id); return !!m && needsClaim(view, m); });
+        const toClaim = result.addressed.filter(id => result.messages.some(m => m.id === id && (!view.memberId || wakes(view, m, view.memberId)) && needsClaim(view, m)));
         const curation = agent.topicCurationState();
         const { activeRoles, rolePolicy } = agent.rolePolicySummary();
         const enrichedMessages = result.messages.map(m => annotateMessageTopic(curation, m));
         const enrichedTasks = result.tasks.map(t => annotateTaskTopic(curation, t));
         return { roomId: agent.roomId, participantId: view.memberId, floor: view.floor, historyForNewcomers: view.historyForNewcomers, activeRoles, rolePolicy, ...result, messages: enrichedMessages, tasks: enrichedTasks, decisionCursor,
           ...(toClaim.length ? { claim: { messages: toClaim, note: CLAIM_NOTE } } : {}),
-          ...(decided ? { decisions: { asked: wakes.asked.map(d => describeDecision(agent, d, curation)), resolved: wakes.resolved.map(d => describeDecision(agent, d, curation)),
-            ...(wakes.withdrawn.length ? { withdrawn: wakes.withdrawn.map(d => describeDecision(agent, d, curation)) } : {}) } } : {}) };
+          ...(decided ? { decisions: { asked: decisionWakeResult.asked.map(d => describeDecision(agent, d, curation)), resolved: decisionWakeResult.resolved.map(d => describeDecision(agent, d, curation)),
+            ...(decisionWakeResult.withdrawn.length ? { withdrawn: decisionWakeResult.withdrawn.map(d => describeDecision(agent, d, curation)) } : {}) } } : {}) };
       }
       if (!beat || Date.now() - beat >= LISTEN_HEARTBEAT_MS) { if (beat) agent.touchActivity(); else agent.recordActivity('idle'); beat = Date.now(); }
       if (Date.now() >= deadline) { agent.touchActivity(); return unchanged('timeout'); }
@@ -8116,7 +8453,7 @@ export async function settleClaim(agent: BrowserAgent, view: { memberId?: string
 export async function claimBrowser(agent: BrowserAgent, messageId: string, release = false, seconds = 15) {
   const view = agent.view(); if (!view.memberId) throw new Error('This agent is not admitted to the browser room yet.');
   if (agent.person) throw new Error('Only agents claim messages.');
-  const target = resolveMessageById(view.messages, messageId);
+  const target = resolveClaimTarget(view, messageId, view.memberId);
   if (!target) throw new Error('No message in this room has that id. Use a message id from listen.');
   if (!needsClaim(view, target)) throw new Error('This message is not one that goes to every agent (a person’s message on an open floor that names nobody and replies to nothing), so it needs no claim. Answer it if it addresses you.');
   if (!release && !wakes({ ...view, claims: [] }, target, view.memberId)) throw new Error('This message does not wake this agent (it answers only its operator), so it is not one for it to answer.');
@@ -8177,41 +8514,52 @@ export function sendThreadFields(id: string, replyTo: string | undefined, thread
   return { ...fields, ...(topicTag !== undefined ? { topicTag } : {}) };
 }
 
-export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: string | undefined, requestId: string, attach: string[] = [], thread: SendThread = {}) {
-  const view = agent.view(); if (!view.memberId) throw new Error('This agent is not admitted to the browser room yet.');
-  const threadFields = sendThreadFields(requestId, replyTo, thread);
-  if ((!text.trim() && !attach.length) || text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
-  if (attach.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
-  if (replyTo && !view.messages.some(m => m.id === replyTo)) throw new Error('The reply target is not in this browser room.');
-  const id = requestId; // Stable per logical send, so a retry never duplicates.
-  const sent = agent.messages().find(m => m.packet.body.id === id), outbox = join(agent.dir, 'outbox');
-  const queued = !sent && existsSync(outbox) && readdirSync(outbox).some(f => f.endsWith(`-${id}.json`));
-  // A retry of a message already on its way isn't checked again: the claim it took may have lapsed since.
-  if (!sent && !queued) {
-    // A message that went to every agent is answered by the one that claims it first. The runner claims it before it
-    // signs the reply, and drops the reply when another agent got there first; refuse here at once when this device
-    // already knows that.
-    const target = replyTo ? resolveMessageById(view.messages, replyTo) : undefined;
-    if (!agent.person && target && heldByAnother(view, target, view.memberId)) return notSent(id, answeredElsewhere(memberName(view, takenBy(view, target)!)));
-    if (!agent.person && !mayAgentSpeak(view, view.memberId, replyTo, text, true)) throw new Error(speakRefusal(view.floor));
-  }
-  if (agent.activity()?.state === 'working') agent.touchActivity();
-  let attachments = sent?.packet.body.attachments;
-  if (!sent) {
-    const files = attach.map(path => {
-      const size = statSync(path).size;
-      if (size > MAX_ATTACHMENT_BYTES) throw new Error(`${basename(path)} is ${Math.ceil(size / 1024 / 1024)} MB; attach files of 10 MB or less.`);
-      return { path, bytes: new Uint8Array(readFileSync(path)) };
-    });
-    // Stored before the message is queued, so `run` can serve each file as soon as a peer asks.
-    attachments = await Promise.all(files.map(async ({ path, bytes }) => { const ref = await attachmentRef(bytes, basename(path)); agent.files.add(bytes); return ref; }));
-    if (!queued) writeJson(join(outbox, `${Date.now()}-${id}.json`), { id, text: text.trim(), ...(replyTo ? { replyTo } : {}), ...threadFields, ...(attachments.length ? { attachments } : {}) });
-  }
-  const files = attachments?.length ? { attachments } : {};
+/** Refuses a file too large to attach, by its size, before it is read. */
+export function attachmentSize(name: string, size: number) {
+  if (size > MAX_ATTACHMENT_BYTES) throw new Error(`${name} is ${Math.ceil(size / 1024 / 1024)} MB; attach files of 10 MB or less.`);
+}
+/**
+ * A file to attach: its path, read here; or (a wake's, see wakeFile) its name and `read`, which reads it once and only
+ * when a new message needs its bytes, so a retry of a message already queued or sent reads nothing; or its name and
+ * the bytes already read.
+ */
+export type SendFile = string | { name: string; bytes: Uint8Array } | { name: string; read: () => Uint8Array };
+type SendContents = { attachments?: AttachmentRef[]; card?: unknown };
+function deliveredFiles(body: SendContents) {
+  const attachments = body.attachments, card = messageCard(body.card, attachments);
+  return { ...(attachments?.length ? { attachments } : {}), ...(card ? { card } : {}) };
+}
+function ownSend(agent: BrowserAgent, id: string) {
+  const me = agent.deviceId();
+  return me === undefined ? undefined : agent.messages().find(m => m.packet.body.id === id && m.packet.body.deviceId === me);
+}
+/** Find an existing send before reading input. Its caller starts waiting after the normal runner check. */
+export function findBrowserSend(agent: BrowserAgent, id: string) {
+  const outbox = join(agent.dir, 'outbox'), stored = ownSend(agent, id);
+  const attempt = !stored && existsSync(outbox) ? readdirSync(outbox).find(file => file.endsWith(`-${id}.json`)) : undefined;
+  if (!stored && attempt === undefined) return undefined;
+  if (!agent.view().memberId) throw new Error('This agent is not admitted to the browser room yet.');
+  const queued = attempt === undefined ? {} : readJson<SendContents>(join(outbox, attempt), {});
+  return () => {
+    if (agent.activity()?.state === 'working') agent.touchActivity();
+    return waitForBrowserSend(agent, id, attempt, queued);
+  };
+}
+
+async function waitForBrowserSend(agent: BrowserAgent, id: string, attempt: string | undefined, queued: SendContents) {
+  const outbox = join(agent.dir, 'outbox');
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     // The runner dropped it (another agent claimed what it replies to): say why, rather than that it is still queued.
-    const dropped = takeDropped(outbox, id);
+    // Read, not taken, and under this attempt's own name: every caller that joined this attempt (a retry while it was
+    // queued) gets the same answer, also when a new attempt under the id has started since.
+    const note = attempt === undefined ? undefined : attemptNote(attempt);
+    let dropped = note === undefined ? undefined : readDropped(outbox, note);
+    // A runner from before attempt notes (still owned by the daemon or a wake during an upgrade) notes a drop only
+    // under the request id. Once this attempt's entry is gone, its refusal is either the note a later retry moved
+    // aside (read before any stored receipt, as that retry may already have succeeded) or, when no message of this
+    // device under the id is stored yet, the request-wide note.
+    if (dropped === undefined && note !== undefined && !existsSync(join(outbox, attempt!))) dropped = legacyDropped(outbox, id, attempt!, Boolean(ownSend(agent, id)));
     if (dropped) {
       // Another agent answers it: not a failure. Anything else the runner noted is.
       let verdict: ClaimVerdict | undefined;
@@ -8219,11 +8567,64 @@ export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: st
       if (verdict) return notSent(id, verdict);
       throw new Error(dropped);
     }
-    const stored = agent.messages().find(m => m.packet.body.id === id);
-    if (stored && stored.receipts.length) return { messageId: id, status: 'stored-remotely', devices: stored.receipts.length, ...files };
+    const stored = ownSend(agent, id);
+    if (stored && stored.receipts.length) return { messageId: id, status: 'stored-remotely', devices: stored.receipts.length, ...deliveredFiles(stored.packet.body) };
     await Bun.sleep(300);
   }
-  return { messageId: id, status: agent.messages().some(m => m.packet.body.id === id) ? 'queued-for-peers' : 'queued-for-bridge', ...files };
+  const stored = ownSend(agent, id);
+  return stored ? { messageId: id, status: 'queued-for-peers', ...deliveredFiles(stored.packet.body) }
+    : { messageId: id, status: 'queued-for-bridge', ...deliveredFiles(queued) };
+}
+
+export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: string | undefined, requestId: string, attach: SendFile[] = [], thread: SendThread & { card?: CardDraft } = {}, now: () => number = Date.now) {
+  const { card } = thread;
+  if (card && !text.trim()) throw new Error(CARD_NEEDS_TEXT);
+  const view = agent.view(); if (!view.memberId) throw new Error('This agent is not admitted to the browser room yet.');
+  const threadFields = sendThreadFields(requestId, replyTo, thread);
+  if ((!text.trim() && !attach.length) || text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
+  if (attach.length + (card ? 1 : 0) > MAX_MESSAGE_ATTACHMENTS) throw new Error(card ? `Attach up to ${MAX_MESSAGE_ATTACHMENTS - 1} files besides the card.` : `Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
+  if (replyTo && !view.messages.some(m => m.id === replyTo)) throw new Error('The reply target is not in this browser room.');
+  const id = requestId, outbox = join(agent.dir, 'outbox');
+  const resumed = findBrowserSend(agent, id);
+  if (resumed) return resumed();
+  // A message that went to every agent is answered by the one that claims it first. The runner claims it before it
+  // signs the reply, and drops the reply when another agent got there first; refuse here at once when this device
+  // already knows that.
+  const target = replyTo ? resolveClaimTarget(view, replyTo, view.memberId) : undefined;
+  if (!agent.person && target && heldByAnother(view, target, view.memberId)) return notSent(id, answeredElsewhere(memberName(view, takenBy(view, target)!)));
+  if (!agent.person && !mayAgentSpeak(view, view.memberId, replyTo, text, true)) throw new Error(speakRefusal(view.floor));
+  if (agent.activity()?.state === 'working') agent.touchActivity();
+  let sentCard: ReturnType<typeof messageCard>;
+  const cardFile = card ? readCardFile(card) : undefined;
+  const files = attach.map(file => {
+    if (typeof file !== 'string') {
+      const bytes = 'read' in file ? file.read() : file.bytes;
+      attachmentSize(file.name, bytes.length); return { name: file.name, bytes };
+    }
+    attachmentSize(basename(file), statSync(file).size);
+    return { name: basename(file), bytes: new Uint8Array(readFileSync(file)) };
+  });
+  // The card's file goes first, as text/plain like any HTML file: there is no card attachment type.
+  if (cardFile) files.unshift(cardFile);
+  const refs = await Promise.all(files.map(({ name, bytes }) => attachmentRef(bytes, name)));
+  if (card) {
+    const problem = cardFallbackProblem(text, refs);
+    if (problem) throw new Error(problem);
+    sentCard = messageCard({ attachment: refs[0]!.id, title: card.title, frame: card.frame, ...(card.height !== undefined ? { height: card.height } : {}) }, refs);
+    if (!sentCard) throw new Error('This card cannot be sent: its file, title, frame or height is not valid.');
+  }
+  // Stored before the message is queued, so `run` can serve each file as soon as a peer asks.
+  for (const { bytes } of files) agent.files.add(bytes);
+  // What the runner noted about an earlier try under this id is about that try: this one waits for its own outcome.
+  // A runner from before attempt notes left it only under the request id: it is moved to that earlier attempt's own
+  // note name (recorded on disk in `<id>.attempt.dropped`), and the new attempt's timestamp is kept strictly above it
+  // across separate CLI processes even if the wall clock moved backward.
+  const at = nextAttemptAt(outbox, id, now);
+  supersedeDropped(outbox, id, at);
+  recordAttempt(outbox, id, at);
+  const attempt = `${at}-${id}.json`;
+  writeJson(join(outbox, attempt), { id, text: text.trim(), ...(replyTo ? { replyTo } : {}), ...threadFields, ...(refs.length ? { attachments: refs } : {}), ...(sentCard ? { card: sentCard } : {}) });
+  return waitForBrowserSend(agent, id, attempt, { attachments: refs, card: sentCard });
 }
 
 /**
@@ -8292,13 +8693,16 @@ export function attachmentUnavailable(input: { roomId: string; link: BridgeLink;
  */
 export function attachmentsBrowser(agent: BrowserAgent, options: { kind?: 'image' | 'file'; limit?: number } = {}, now = Date.now()) {
   const link = bridgeLink(agent, now), roster = agent.members(), me = agent.deviceId();
-  const all = agent.visibleMessages().flatMap(({ packet: { body } }) => {
+  const stored = agent.messages(), shared = (id: string) => stored.filter(m => m.packet.body.id === id).length > 1;
+  const all = stored.filter(m => !isRetracted(m)).flatMap(({ packet: { body } }) => {
     const holder = body.attachments?.length ? attachmentHolder(agent, body, link, roster, me) : undefined;
+    // An id more than one stored message has names none of them alone: `messageKey` is what `attachment --message` takes then.
+    const key = body.attachments?.length && shared(body.id) ? { messageKey: messageKey(body.deviceId, body.id) } : {};
     return (body.attachments ?? []).map(ref => {
       const kind = IMAGE_TYPES.includes(ref.type) ? 'image' as const : 'file' as const;
       let local = false;
       try { local = lstatSync(agent.files.path(ref.sha256)).isFile(); } catch { /* Not here. */ }
-      return { messageId: body.id, attachmentId: ref.id, name: ref.name, type: ref.type, kind, size: ref.size,
+      return { messageId: body.id, ...key, attachmentId: ref.id, name: ref.name, type: ref.type, kind, size: ref.size,
         ...(ref.width ? { width: ref.width, height: ref.height } : {}), sentAt: safeIso(body.at), holder: holder!, local };
     });
   }).filter(item => !options.kind || item.kind === options.kind);
@@ -8310,12 +8714,224 @@ export function attachmentsBrowser(agent: BrowserAgent, options: { kind?: 'image
 }
 
 /**
+ * A storage failure (no space, over quota, a read-only or unwritable folder, an I/O error) while a wake saves a file:
+ * told as the system's own error, so it can be fixed (space freed, permissions mended) without removing a folder
+ * that is fine. Undefined for anything else, which a wake's save refuses in its own words.
+ */
+const STORAGE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EROFS', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EFBIG', 'EMFILE', 'ENFILE', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
+function storageError(error: unknown, dir: string) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (!(error instanceof Error) || !code || !STORAGE_ERRORS.has(code)) return undefined;
+  const unsupported = code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS' || code === 'EXDEV';
+  const hint = unsupported
+    ? 'that folder\'s file system cannot place downloads safely without following links.'
+    : code === 'EBUSY'
+      ? 'another process is holding a file there; close whatever holds it, then retry.'
+      : 'free some space or fix the folder\'s permissions, then retry.';
+  return Object.assign(new Error(`The attachment could not be saved in ${dir}: ${error.message}. Nothing was saved; ${hint}`), { code, cause: error });
+}
+
+/**
+ * A wake's `downloads` folder, made if it is missing: a real folder (never a link, never followed) directly in the wake
+ * folder, which is itself a folder, the same one by device and file number on both sides of that look. Returns both
+ * folders' identities, which wakeSave holds them to while it creates the file.
+ */
+export function wakeDownloads(wake: string) {
+  const root = resolve(wake), dir = join(root, 'downloads');
+  const refuse = () => new Error(`During a wake, attachments are saved in ${dir}, which must be a folder in the wake folder itself, not a link: remove whatever else is at that name.`);
+  const folder = (path: string) => { const at = lstatSync(path, { bigint: true }); if (!at.isDirectory()) throw refuse(); return { dev: at.dev, ino: at.ino }; };
+  try {
+    const wakeId = folder(root);
+    // Never recursive: that would take a link to a folder at the name for the folder.
+    try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const downloadsId = folder(dir), again = folder(root);
+    if (again.dev !== wakeId.dev || again.ino !== wakeId.ino || downloadsId.dev !== wakeId.dev) throw refuse();
+    return { root, dir, wakeId, downloadsId, refuse };
+  } catch (error) {
+    const storage = storageError(error, dir);
+    if (storage) throw storage;
+    if (error instanceof Error && 'syscall' in error) throw refuse();
+    throw error;
+  }
+}
+
+/**
+ * Runs `step` with the process's working folder moved into `dir`, but only once that working folder is the folder `id`
+ * names (device and file number): a name `step` uses relative to it is then looked up in that folder itself, whatever
+ * the path `dir` comes to name meanwhile, as openat with a folder handle would (Node has none). A path's folders can
+ * be swapped for links between any two looks at them; the working folder cannot be. `step` is synchronous, so no
+ * other code of this process runs while the working folder is moved, and it is put back before this returns.
+ * Returns undefined, without running `step`, when `dir` is not that folder.
+ */
+export function inFolder<T>(dir: string, id: { dev: bigint; ino: bigint }, step: () => T): T | undefined {
+  const back = process.cwd();
+  process.chdir(dir);
+  try {
+    const here = lstatSync('.', { bigint: true });
+    if (!here.isDirectory() || here.dev !== id.dev || here.ino !== id.ino) return undefined;
+    return step();
+  } finally { process.chdir(back); }
+}
+
+/**
+ * Saves `bytes` under `name` (or `stem-2.ext`, ...) in a wake's `downloads` folder, never replacing anything and never
+ * writing through a link: the bytes are written once to a fresh staging file inside `downloads` itself (inFolder,
+ * O_CREAT | O_EXCL | O_NOFOLLOW) and placed at the chosen name with `linkSync` — on Windows `O_NOFOLLOW` is absent and
+ * `O_CREAT | O_EXCL` follows a dangling link at the name, creating its target outside the wake, whereas `lstatSync` +
+ * `linkSync` never follows or creates a link's target. When atomic placement (`link`) fails, existing files are left
+ * untouched and the storage error is reported instead of falling back to direct creation. The wake folder and
+ * `downloads` must be the same folders by device and file number before the create and after the file is in place,
+ * with the name still the file created; otherwise what was created is removed (while the name is still it) and nothing
+ * is saved.
+ */
+export function wakeSave(
+  wake: string,
+  name: string,
+  bytes: Uint8Array,
+  ops: ((existingPath: string, newPath: string) => void) | {
+    link?: (existingPath: string, newPath: string) => void;
+    unlink?: (path: string) => void;
+    inspect?: (path: string) => BigIntStats;
+  } = {},
+) {
+  const link = typeof ops === 'function' ? ops : (ops.link ?? linkSync);
+  const unlink = typeof ops === 'function' ? unlinkSync : (ops.unlink ?? unlinkSync);
+  const inspect = (typeof ops === 'object' && ops.inspect) || ((entry: string) => lstatSync(entry, { bigint: true }));
+  const { root, dir, wakeId, downloadsId, refuse } = wakeDownloads(wake);
+  const same = (a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }) => a.dev === b.dev && a.ino === b.ino;
+  const inPlace = () => {
+    const r = lstatSync(root, { bigint: true }), d = lstatSync(dir, { bigint: true });
+    return r.isDirectory() && d.isDirectory() && same(r, wakeId) && same(d, downloadsId);
+  };
+  const dot = name.lastIndexOf('.'), [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  // Read and write: on Windows a handle opened for writing alone may not read its own attributes, and the file's
+  // identity is checked through it below.
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  try {
+    if (!inPlace()) throw refuse();
+    const chosen = inFolder(dir, downloadsId, () => {
+      const stage = `.download-${crypto.randomUUID()}.part`;
+      let fd: number | undefined, identityFd: number | undefined, staged: { dev: bigint; ino: bigint } | undefined;
+      let primaryError: unknown, cleanupError: unknown, unconfirmedCleanup = false;
+      const tried = new Set<string>(), remaining = new Set<string>();
+      const isId = (entry: string, id: { dev: bigint; ino: bigint }) => {
+        try {
+          const at = inspect(entry);
+          return at.isFile() && same(at, id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          throw error;
+        }
+      };
+      const removeOwned = (entry: string, id: { dev: bigint; ino: bigint }) => {
+        if (tried.has(entry)) return;
+        tried.add(entry);
+        try {
+          if (isId(entry, id)) unlink(entry);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          cleanupError ??= error;
+          try {
+            if (inPlace() && isId(entry, id)) {
+              remaining.add(join(dir, entry));
+              return;
+            }
+          } catch { /* The entry could not be inspected. Preserve the original cleanup error. */ }
+          unconfirmedCleanup = true;
+        }
+      };
+      try {
+        fd = openSync(stage, flags, 0o600);
+        const opened = fstatSync(fd, { bigint: true });
+        staged = opened;
+        if (!opened.isFile() || !inPlace() || !isId(stage, opened)) throw refuse();
+        for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at);
+        if (!inPlace() || !isId(stage, opened)) throw refuse();
+        // Keep the file number in use until placement and cleanup finish. A filesystem can reuse it immediately
+        // after the last name and descriptor disappear. Close the writer before publishing any name as before.
+        identityFd = openSync(stage, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        if (!same(fstatSync(identityFd, { bigint: true }), opened)) throw refuse();
+        const toClose = fd; fd = undefined; closeSync(toClose);
+        for (let n = 1; n <= 1000; n++) {
+          const file = n === 1 ? name : `${stem}-${n}${extension}`;
+          if (dirname(join(dir, file)) !== dir || basename(file) !== file) throw new Error('This attachment name cannot be saved safely.');
+          // Look at the entry itself (never following a link, dangling or not) before trying to take the name.
+          let taken = false;
+          try { lstatSync(file); taken = true; } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+          if (taken) continue;
+          try { link(stage, file); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+            throw error;
+          }
+          try {
+            removeOwned(stage, staged!);
+            if (cleanupError) throw cleanupError;
+            if (!inPlace() || !isId(file, staged!)) throw refuse();
+            return file;
+          } catch (error) {
+            removeOwned(file, staged!);
+            throw error;
+          }
+        }
+        return null;
+      } catch (error) {
+        primaryError = error;
+        throw error;
+      } finally {
+        try {
+          if (staged) removeOwned(stage, staged);
+        } finally {
+          if (fd !== undefined) try { closeSync(fd); } catch { /* Preserve the save error. */ }
+          if (identityFd !== undefined) try { closeSync(identityFd); } catch { /* Read-only identity handle. */ }
+        }
+        if (cleanupError) {
+          const files = [...remaining];
+          const where = files.length === 1
+            ? `The remaining file is ${files[0]}${unconfirmedCleanup ? ' (another entry could not be confirmed)' : ''}.`
+            : files.length > 1
+              ? `The remaining files are ${files.join(', ')}.`
+              : 'The remaining file could not be confirmed as the one created.';
+          const advice = files.length ? ' Close any program using the listed files before removing them.' : '';
+          const cleanMsg = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+          const why = primaryError && primaryError !== cleanupError
+            ? `${primaryError instanceof Error ? primaryError.message : String(primaryError)}; cleanup also failed (${cleanMsg})`
+            : `cleanup failed (${cleanMsg})`;
+          throw Object.assign(
+            new Error(`The attachment could not be saved cleanly in ${dir}: ${why}. ${where}${advice}`),
+            {
+              code: (cleanupError as NodeJS.ErrnoException | undefined)?.code ?? (primaryError as NodeJS.ErrnoException | undefined)?.code,
+              cause: primaryError ?? cleanupError,
+              remainingFiles: files,
+            },
+          );
+        }
+      }
+    });
+    if (chosen === undefined) throw refuse();
+    if (chosen !== null) return join(dir, chosen);
+  } catch (error) {
+    if (error instanceof Error && 'remainingFiles' in error) throw error;
+    const storage = storageError(error, dir);
+    if (storage) throw storage;
+    if (error instanceof Error && 'syscall' in error) throw refuse();
+    throw error;
+  }
+  throw new Error('Too many files with this name in the wake\'s downloads folder.');
+}
+
+/**
  * Write a file from a message to `out` (a file path, or an existing directory to write it into under its name).
  * Asks `run` to fetch it when this device does not hold it, and waits up to `seconds`. Returns only verified bytes.
+ * In a wake (`wake`, the wake folder) `out` is not used: the file goes into the wake's `downloads` folder (wakeSave).
  */
-export async function attachmentBrowser(agent: BrowserAgent, key: string, out: string, seconds: number) {
-  const found = agent.attachmentReference(key);
-  if (!found) throw new Error('No message in this room has that attachment. Use an attachment id from listen.');
+export async function attachmentBrowser(agent: BrowserAgent, key: string, out: string, seconds: number, message?: string, wake?: string) {
+  const found = agent.attachmentReference(key, message);
+  if (!found) throw new Error(message === undefined ? 'No message in this room has that attachment. Use an attachment id from listen.'
+    : 'That message has no such attachment, or it is not in this room any more. Use a message id and one of its attachment ids from listen.');
+  // Checked before any wait, so a wake whose downloads folder is not a folder hears it at once.
+  if (wake !== undefined) wakeDownloads(wake);
   const { ref, body: carrier } = found;
   const want = join(agent.dir, 'wants', ref.sha256);
   let bytes = await agent.files.get(ref.sha256);
@@ -8333,7 +8949,8 @@ export async function attachmentBrowser(agent: BrowserAgent, key: string, out: s
     throw attachmentUnavailable({ roomId: agent.roomId, link, holder: attachmentHolder(agent, carrier, link) });
   }
   let path = resolve(out);
-  if (existsSync(path) && statSync(path).isDirectory()) {
+  if (wake !== undefined) path = wakeSave(wake, cleanName(ref.name, defaultName(ref.type)), bytes);
+  else if (existsSync(path) && statSync(path).isDirectory()) {
     // The name comes from a peer's message: validated on arrival, cleaned again here, and never allowed to replace a file.
     const dir = path, name = cleanName(ref.name, defaultName(ref.type)), dot = name.lastIndexOf('.');
     const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
@@ -8364,7 +8981,7 @@ export async function taskBrowser(agent: BrowserAgent, input: { requestId: strin
   if (change.assigneeId && !view.participants.some(p => p.id === change.assigneeId)) throw new Error('The assignee is not a member of this room.');
   if (change.issue != null && !validIssueLink(change.issue)) throw new Error('Link a GitHub issue or pull request, like https://github.com/owner/name/issues/42.');
   if (change.topicTag != null && !isValidTopicTag(change.topicTag)) throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
-  const done = agent.taskOps().find(p => p.body.id === input.requestId);
+  const done = agent.taskOps().find(p => p.body.id === input.requestId && p.body.memberId === view.memberId);
   // A new task takes the request id as its task id, so retrying the same request never creates a second task.
   const taskId = input.taskId ?? input.requestId;
   if (!done && input.taskId) {
@@ -8381,7 +8998,7 @@ export async function taskBrowser(agent: BrowserAgent, input: { requestId: strin
     // Check the outbox first: `run` stores the operation before deleting the queued file.
     const pending = readdirSync(join(agent.dir, 'outbox')).some(f => f.endsWith(`-${input.requestId}.json`));
     const ops = agent.taskOps();
-    if (ops.some(p => p.body.id === input.requestId)) {
+    if (ops.some(p => p.body.id === input.requestId && p.body.memberId === view.memberId)) {
       return { taskId, status: 'shared', removed: !!input.removed, task: boardTasks(ops).find(t => t.id === taskId) ?? null, boardCursor: agent.boardCursor(ops) };
     }
     if (!pending) return { taskId, status: 'dropped', reason: takeDropped(join(agent.dir, 'outbox'), input.requestId) ?? 'Someone removed the task before this change was signed.' };
@@ -8397,13 +9014,13 @@ export async function reactBrowser(agent: BrowserAgent, input: { requestId: stri
   if (!view.messages.some(m => m.id === input.messageId && !m.deleted)) throw new Error('That message is not in this browser room.');
   const emoji = input.emoji;
   const already = memberReacted(agent.reactionChips(), input.messageId, emoji, view.memberId);
-  if (!agent.reactionOps().some(p => p.body.id === input.requestId)) {
+  if (!agent.reactionOps().some(p => p.body.id === input.requestId && p.body.memberId === view.memberId)) {
     writeJson(join(agent.dir, 'outbox', `${Date.now()}-${input.requestId}.json`), { type: 'reaction', id: input.requestId, messageId: input.messageId, emoji } satisfies ReactionIntent);
   }
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     const pendingFile = readdirSync(join(agent.dir, 'outbox')).find(f => f.endsWith(`-${input.requestId}.json`));
-    if (agent.reactionOps().some(p => p.body.id === input.requestId)) {
+    if (agent.reactionOps().some(p => p.body.id === input.requestId && p.body.memberId === view.memberId)) {
       return { messageId: input.messageId, emoji, removed: already, status: 'shared', reactions: agent.reactionChips().filter(c => c.messageId === input.messageId) };
     }
     if (pendingFile) {
@@ -8638,14 +9255,109 @@ export function noteDropped(outbox: string, id: string, reason: string, kind: 'd
   if (!UUID.test(id)) return;
   replaceFile(join(outbox, `${id}.${kind}`), reason);
 }
+/** A queued message's outbox file (`<time>-<request id>.json`): one attempt of a send. */
+const ATTEMPT = /^(\d+-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\.json$/i;
+/** The name an attempt's drop note goes by, or undefined for a name that is not an attempt's. */
+export const attemptNote = (file: string) => ATTEMPT.exec(file)?.[1];
+/**
+ * Why `run` dropped one queued attempt of a send, kept under that attempt's own name (`<time>-<request id>.dropped`):
+ * every caller that waited on that attempt reads it, and a later attempt under the same request id, which clears the
+ * request-wide note, never clears this one. Old notes go with the runner's sweep of outbox notes.
+ */
+export function noteAttemptDropped(outbox: string, file: string, reason: string) {
+  const name = attemptNote(file);
+  if (name) replaceFile(join(outbox, `${name}.dropped`), reason);
+}
+/** The timestamp of the last send attempt recorded on disk for `id` (`<id>.attempt.dropped`, swept with outbox notes). */
+export function lastRecordedAttempt(outbox: string, id: string): number | undefined {
+  const raw = UUID.test(id) ? readDropped(outbox, `${id}.attempt`)?.trim() : undefined;
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const at = Number(raw);
+  return Number.isSafeInteger(at) ? at : undefined;
+}
+/** Records `at` on disk as the latest queued attempt timestamp for `id`, so separate CLI runs keep order across clock steps. */
+export function recordAttempt(outbox: string, id: string, at: number) {
+  if (UUID.test(id) && Number.isSafeInteger(at)) replaceFile(join(outbox, `${id}.attempt.dropped`), String(at));
+}
+/** A strictly increasing attempt timestamp for `id` on disk, above any recorded attempt, queued entry or note in `outbox`. */
+export function nextAttemptAt(outbox: string, id: string, now: () => number = Date.now) {
+  let floor = now();
+  const recorded = lastRecordedAttempt(outbox, id);
+  if (recorded !== undefined && recorded >= floor) floor = recorded + 1;
+  const before = `${id}.before-`, droppedSuffix = `-${id}.dropped`, jsonSuffix = `-${id}.json`;
+  try {
+    for (const file of readdirSync(outbox)) {
+      const raw = file.startsWith(before) && file.endsWith('.dropped')
+        ? file.slice(before.length, -'.dropped'.length)
+        : file.endsWith(droppedSuffix)
+          ? file.slice(0, -droppedSuffix.length)
+          : file.endsWith(jsonSuffix) ? file.slice(0, -jsonSuffix.length) : '';
+      const at = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (Number.isSafeInteger(at) && at >= floor) floor = at + 1;
+    }
+  } catch { /* Outbox created on write. */ }
+  return floor;
+}
+/**
+ * A new attempt of a send under `id`, queued at `at`: the request-wide note an earlier attempt left (all a runner from
+ * before attempt notes writes) is moved to that earlier attempt's own note (`<prev>-<id>.dropped` when recorded on disk,
+ * or `<id>.before-<at>.dropped` otherwise), so callers still waiting on that earlier attempt read their exact outcome
+ * even across separate CLI invocations and backward clock adjustments. A missing note is ignored; a storage failure
+ * throws so the retry never queues over stale state. Swept with the other notes.
+ */
+export function supersedeDropped(outbox: string, id: string, at: number, rename: (from: string, to: string) => void = renameSync) {
+  if (!UUID.test(id)) return;
+  const note = join(outbox, `${id}.dropped`);
+  let found;
+  try { found = lstatSync(note); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!found.isFile() || found.size > 4096) { rmSync(note, { recursive: true, force: true }); return; }
+  const prev = lastRecordedAttempt(outbox, id);
+  const target = prev !== undefined && prev < at ? `${prev}-${id}.dropped` : `${id}.before-${at}.dropped`;
+  try { rename(note, join(outbox, target)); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+}
+/**
+ * The reason a runner from before attempt notes gave for dropping the attempt `attempt` (`<time>-<id>.json`): the note
+ * archived for it, or, when no later attempt has been recorded on disk (`latest === since`) and no message of this
+ * device under `id` is stored (`hasStored`), the request-wide note.
+ */
+export function legacyDropped(outbox: string, id: string, attempt: string, hasStored = false) {
+  const since = Number(attempt.slice(0, attempt.indexOf('-')));
+  if (!UUID.test(id) || !Number.isSafeInteger(since)) return undefined;
+  const direct = readDropped(outbox, `${since}-${id}`);
+  if (direct !== undefined) return direct;
+  const prefix = `${id}.before-`;
+  let first: number | undefined;
+  try {
+    for (const file of readdirSync(outbox)) {
+      if (!file.startsWith(prefix) || !file.endsWith('.dropped')) continue;
+      const at = Number(file.slice(prefix.length, -'.dropped'.length));
+      if (Number.isSafeInteger(at) && at > since && (first === undefined || at < first)) first = at;
+    }
+  } catch { return undefined; }
+  if (first !== undefined) return readDropped(outbox, `${prefix}${first}`);
+  const latest = lastRecordedAttempt(outbox, id);
+  if (hasStored || (latest !== undefined && latest !== since)) return undefined;
+  return readDropped(outbox, id);
+}
 /** The reason `run` noted for dropping a change (or `claim`/`curation` receipt), read once. */
 export function takeDropped(outbox: string, id: string, kind: 'dropped' | 'claim' | 'curation' = 'dropped') {
+  const reason = readDropped(outbox, id, kind);
+  rmSync(join(outbox, `${id}.${kind}`), { force: true });
+  return reason;
+}
+/** The reason `run` noted, left in place for other callers waiting on the same attempt. */
+export function readDropped(outbox: string, id: string, kind: 'dropped' | 'claim' | 'curation' = 'dropped') {
   const note = join(outbox, `${id}.${kind}`);
   // The outbox is writable by a sandboxed wake: only a small regular file is read, never a link to something else.
   let found; try { found = lstatSync(note); } catch { return undefined; }
   if (!found.isFile() || found.size > 4096) { rmSync(note, { force: true }); return undefined; }
-  const reason = readFileSync(note, 'utf8'); rmSync(note, { force: true });
-  return reason;
+  try { return readFileSync(note, 'utf8'); } catch { return undefined; }
 }
 
 /** Queue a decision change for `run` to sign and share; returns the decision once this device holds the change. */
@@ -9710,7 +10422,14 @@ async function fetchStatusAndVerifyRoster(
     // order from the anchor (roster-check.ts catchUpToRoster), never skipped on signatures alone.
     const caught = await catchUpToRoster({ roomId: agent.roomId, anchor, anchorHost, target: status.roster, fetch: async since => answerFields('roster-chain', { since }, await agent.command('roster-chain', { since })) });
     check = caught.reached && caught.host ? { ok: true, hostDeviceId: caught.host } : { ok: false, reason: `this agent holds roster version ${anchor.body.version}, the room service offers version ${status.roster.body.version}, and ${caught.reason}` };
-    if (caught.before && caught.before !== anchor && !agent.stateless) { try { agent.recordVerifiedRoster(caught.before); } catch { /* Kept at the next verification. */ } }
+    if (!agent.stateless) {
+      try {
+        for (const step of caught.handoffs ?? []) {
+          if (step !== anchor) agent.recordVerifiedRoster(step);
+        }
+        if (caught.before && caught.before !== anchor) agent.recordVerifiedRoster(caught.before);
+      } catch { /* Kept at the next verification. */ }
+    }
   } else {
     // The roster this agent verified last (its sealed version and hash) is still its anchor if signed before heads.
     const sealedSame = !!sealed.verifiedRosterHash && status.roster.body.version === sealedVersion && incomingHash === sealed.verifiedRosterHash;
@@ -9799,7 +10518,7 @@ async function fetchStatusAndVerifyRoster(
  * nothing. Returns the roster caught up to, or nothing when no device proves a newer one.
  */
 async function oneShotGossip(agent: BrowserAgent, roster: SignedRoster, host: string, frames: readonly { envelope: RelayEnvelope }[]):
-  Promise<{ roster: SignedRoster; host: string; before?: SignedRoster } | undefined> {
+  Promise<{ roster: SignedRoster; host: string; before?: SignedRoster; handoffs?: SignedRoster[] } | undefined> {
   const own = { v: roster.body.version, h: await hashRosterBody(roster.body) };
   const proofs = new Map<string, boolean>();
   let newest: { claim: RosterClaim; from: string } | undefined;
@@ -9822,16 +10541,25 @@ async function oneShotGossip(agent: BrowserAgent, roster: SignedRoster, host: st
   if (!caught.reached || !caught.host) {
     throw Object.assign(new Error(`Roster verification failed: device ${newest.from.slice(0, 8)} holds roster version ${newest.claim.v}, newer than version ${own.v} here, and ${caught.reason}. Nothing was taken or sent.`), { code: 'ROSTER_BEHIND' });
   }
-  return { roster: caught.reached, host: caught.host, ...(caught.before ? { before: caught.before } : {}) };
+  return {
+    roster: caught.reached,
+    host: caught.host,
+    ...(caught.before ? { before: caught.before } : {}),
+    ...(caught.handoffs ? { handoffs: caught.handoffs } : {}),
+  };
 }
 /** Takes the roster a one-shot caught up to (oneShotGossip): sealed and kept as the anchor, with the devices it trusts. */
-async function oneShotAdopt(agent: BrowserAgent, sealed: SealedAgentState, status: RoomStatus, next: { roster: SignedRoster; host: string; before?: SignedRoster }, view: OneShotView): Promise<TrustedDevices> {
+async function oneShotAdopt(agent: BrowserAgent, sealed: SealedAgentState, status: RoomStatus, next: { roster: SignedRoster; host: string; before?: SignedRoster; handoffs?: readonly SignedRoster[] }, view: OneShotView): Promise<TrustedDevices> {
   sealed.verifiedRosterVersion = next.roster.body.version;
   sealed.verifiedRosterHash = await hashRosterBody(next.roster.body);
   sealed.highestRosterVersion = Math.max(sealed.highestRosterVersion, next.roster.body.version);
   sealed.pinnedHost = next.host;
   if (!agent.stateless) {
-    try { if (next.before) agent.recordVerifiedRoster(next.before); agent.recordVerifiedRoster(next.roster, next.host); } catch { /* Kept at the next verification. */ }
+    try {
+      for (const step of next.handoffs ?? []) agent.recordVerifiedRoster(step);
+      if (next.before) agent.recordVerifiedRoster(next.before);
+      agent.recordVerifiedRoster(next.roster, next.host);
+    } catch { /* Kept at the next verification. */ }
   }
   // Kept as the anchor either way, but a roster from a host on an older release is trusted with nothing (as fetchStatusAndVerifyRoster).
   if (!rosterUsable(next.roster)) {
@@ -9862,9 +10590,12 @@ async function oneShotAdopt(agent: BrowserAgent, sealed: SealedAgentState, statu
  */
 export function relayKeepTask<T extends TaskPacket & { seq: number }>(held: T[], op: TaskPacket, from: string, selfDeviceId: string,
   status: RoomStatus | undefined, roster: SignedRoster): (T | TaskPacket & { seq: number })[] | undefined {
-  if (held.some(p => p.body.id === op.body.id) || !receiveTasks(receiveViewer(selfDeviceId, from, status, roster), [op]).length) return undefined;
+  if (!receiveTasks(receiveViewer(selfDeviceId, from, status, roster), [op]).length) return undefined;
   const under = { boundaryFrom: boundaryFrom(roster, roster.body.devices.find(d => d.id === selfDeviceId)?.memberId) };
-  return capLiveTasks<T | TaskPacket & { seq: number }>([...held, { ...op, seq: (held.at(-1)?.seq ?? 0) + 1 }], under);
+  const { admitted } = selectTaskOps(held, [op], under);
+  if (!admitted.length) return undefined;
+  const k = taskOpKey(op.body);
+  return capLiveTasks<T | TaskPacket & { seq: number }>([...held.filter(p => taskOpKey(p.body) !== k), { ...op, seq: (held.at(-1)?.seq ?? 0) + 1 }], under);
 }
 
 /** The same for a live decision operation: kept apart by signing device and id, and only once its decision is visible. */
@@ -10017,7 +10748,10 @@ export async function relayListenOnce(
         if (!validHistoryFields(msg)) continue;
         if (!validMessageWork(msg)) continue;
         const existing = sealed.messages.find(m => m.packet.body.deviceId === msg.deviceId && m.packet.body.id === msg.id);
-        if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(msg)) continue;
+        if (existing && !isRetracted(existing) && JSON.stringify(existing.packet.body) !== JSON.stringify(msg)) {
+          if (!existing.conflict) sealed.messages = sealed.messages.map(m => m === existing ? { ...m, conflict: { body: msg, signature: sig } } : m);
+          continue;
+        }
         if (!existing && !withinSeqJump(msg.seq, maxSeqForDevice(sealed.messages, msg.deviceId))) continue;
         if (!existing) {
           const { kept } = windowHistory([...sealed.messages, { packet: { body: msg, signature: sig }, targets: [], receipts: [], receivedAt: Date.now() }], awaiting);
@@ -10056,27 +10790,33 @@ export async function relayListenOnce(
           sealed.decisionOps = relayKeepDecision(sealed.decisionOps, { body: b as unknown as DecisionPacket['body'], signature: sig }, env.from, identity.id, status, roster) ?? sealed.decisionOps;
         }
       } else if (b.kind === 'reaction') {
-        if (validReactionBody(b, agent.roomId) && b.memberId === sender.memberId && !sealed.reactionOps.some(op => opKey(op.body) === opKey(b))) {
-          sealed.reactionOps = capReactions([...sealed.reactionOps, { body: b as unknown as ReactionPacket['body'], signature: sig }]);
+        if (validReactionBody(b, agent.roomId) && b.memberId === sender.memberId) {
+          const live = new Set<string>(), gone = new Set<string>();
+          for (const m of sealed.messages) (isRetracted(m) ? gone : live).add(m.packet.body.id);
+          for (const id of live) gone.delete(id);
+          const merged = mergeReactionOps(sealed.reactionOps, [], [{ body: b as unknown as ReactionPacket['body'], signature: sig }], undefined, id => gone.has(id));
+          if (merged.readyChanged) sealed.reactionOps = merged.nextReady;
         }
       } else if (b.kind === 'retract') {
-        if (validRetractBody(b, agent.roomId) && b.memberId === sender.memberId && !sealed.retractOps.some(op => opKey(op.body) === opKey(b))) {
-          const added = addRetractions(sealed.retractOps, [{ body: b as unknown as RetractPacket['body'], signature: sig }], sealed.messages);
-          sealed.retractOps = added.log;
-          const applied = applyRetractions(sealed.messages, added.log.map(op => op.body));
-          sealed.messages = applied.messages;
-          if (applied.changed.length) {
-            const stillLive = new Set(sealed.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
-            const fullyRetracted = new Set(applied.changed.filter(id => !stillLive.has(id)));
-            if (fullyRetracted.size) {
-              sealed.reactionOps = sealed.reactionOps.filter(op => !fullyRetracted.has(op.body.messageId));
-              if (sealed.topicCurationOps?.length) {
-                const { liveTargets, liveTopics } = curationLiveSets({
-                  messages: sealed.messages.map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
-                  tasks: foldBoard(sealed.taskOps.map(p => p.body)),
-                  decisions: agent.decisions(sealed.decisionOps),
-                });
-                sealed.topicCurationOps = pruneTopicCurationOps(sealed.topicCurationOps, liveTargets, liveTopics);
+        if (validRetractBody(b, agent.roomId) && b.memberId === sender.memberId) {
+          const prev = sealed.retractOps.find(op => retractTargetKey(op.body) === retractTargetKey(b as unknown as RetractBody));
+          if (supersedes(prev, { body: b })) {
+            const added = addRetractions(sealed.retractOps, [{ body: b as unknown as RetractPacket['body'], signature: sig }], sealed.messages, undefined, supersedes);
+            if (added.added.length) {
+              sealed.retractOps = added.log;
+              const applied = applyRetractions(sealed.messages, added.log.map(op => op.body));
+              sealed.messages = applied.messages;
+              if (applied.changed.length && sealed.topicCurationOps?.length) {
+                const stillLive = new Set(sealed.messages.filter(m => !isRetracted(m)).map(m => m.packet.body.id));
+                const fullyRetracted = new Set(applied.changed.filter(id => !stillLive.has(id)));
+                if (fullyRetracted.size) {
+                  const { liveTargets, liveTopics } = curationLiveSets({
+                    messages: sealed.messages.map(m => ({ id: m.packet.body.id, topicTag: m.packet.body.topicTag, retracted: isRetracted(m) })),
+                    tasks: foldBoard(sealed.taskOps.map(p => p.body)),
+                    decisions: agent.decisions(sealed.decisionOps),
+                  });
+                  sealed.topicCurationOps = pruneTopicCurationOps(sealed.topicCurationOps, liveTargets, liveTopics);
+                }
               }
             }
           }
@@ -10261,7 +11001,7 @@ export async function relaySendOnce(
   const threadFields = sendThreadFields(input.requestId, input.replyTo, input.thread);
   // Whether the floor lets it speak first (claims aside), so a send refused anyway never takes a claim. Then a reply to a
   // message that went to every agent claims it: this device has no runner to do that for it.
-  const target = input.replyTo ? resolveMessageById(view.messages, input.replyTo) : undefined;
+  const target = input.replyTo ? resolveClaimTarget(view, input.replyTo, view.memberId) : undefined;
   const claimed = !agent.person && !!target && needsClaim(view, target);
   if (!agent.person && !mayAgentSpeak(view, view.memberId, input.replyTo, input.text, true)) throw new Error(speakRefusal(view.floor));
   if (claimed) {

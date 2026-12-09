@@ -42,6 +42,81 @@ export const ROSTER_CATCH_UP_RETRY_MS = 30_000;
 export const ROSTER_UNPROVEN_CATCH_UP_MS = 10 * 60_000;
 /** At most this many verified rosters are kept per room (the newest; a host transfer's roster with the one before it). */
 export const MAX_LOCAL_ROSTER_HISTORY = 64;
+
+/**
+ * Trims a version-sorted roster history to at most `max` entries while pinning host-handoff boundary
+ * pairs `(v_N, v_{N+1})` (up to `max - 2` slots, always leaving room for the newest tip pair):
+ * 1. Explicit `priorityVersions` (e.g. an older tenure just backfilled on demand) are pinned first.
+ * 2. Pre-gap handoff boundary pairs already retained across an earlier compaction gap are pinned next so
+ *    previously recovered older tenures survive reloads (including unpublished-roster merges) and refreshes.
+ * 3. Remaining slots pin the most recent handoff boundary pairs from newest to oldest, then newest refreshes.
+ */
+export function trimRosterHistoryPreservingHandoffs(
+  sorted: readonly SignedRoster[],
+  max = MAX_LOCAL_ROSTER_HISTORY,
+  priorityVersions?: ReadonlySet<number>,
+): SignedRoster[] {
+  if (sorted.length <= max) return [...sorted];
+  if (max <= 0) return [];
+  const cap = max >= 4 ? max - 2 : max;
+  const reservedHalf = Math.max(2, Math.floor(cap / 2));
+  const pinned = new Set<number>();
+
+  if (priorityVersions && priorityVersions.size > 0) {
+    for (const r of sorted) {
+      if (pinned.size >= reservedHalf) break;
+      if (priorityVersions.has(r.body.version)) pinned.add(r.body.version);
+    }
+  }
+
+  // Detect compaction gaps (`sorted[k + 1].version > sorted[k].version + 1`): any compact pre-gap island,
+  // oldest anchor, or handoff boundary before/across the final contiguous tail was explicitly preserved
+  // across an earlier trim and stays pinned (within `reservedHalf`).
+  let tailStart = sorted.length - 1;
+  while (tailStart > 0 && sorted[tailStart]!.body.version === sorted[tailStart - 1]!.body.version + 1) {
+    tailStart--;
+  }
+  if (tailStart > 0) {
+    if (tailStart <= 8) {
+      for (let i = 0; i < tailStart && pinned.size < reservedHalf; i++) {
+        pinned.add(sorted[i]!.body.version);
+      }
+    } else if (pinned.size < reservedHalf) {
+      pinned.add(sorted[0]!.body.version);
+    }
+    for (let i = 1; i <= tailStart; i++) {
+      if (sorted[i]!.body.host !== sorted[i - 1]!.body.host) {
+        const prevV = sorted[i - 1]!.body.version;
+        const currV = sorted[i]!.body.version;
+        const add = (pinned.has(prevV) ? 0 : 1) + (pinned.has(currV) ? 0 : 1);
+        if (pinned.size + add > reservedHalf) break;
+        pinned.add(prevV);
+        pinned.add(currV);
+      }
+    }
+  }
+
+  for (let i = sorted.length - 1; i >= 1; i--) {
+    if (sorted[i]!.body.host !== sorted[i - 1]!.body.host) {
+      const currV = sorted[i]!.body.version;
+      const prevV = sorted[i - 1]!.body.version;
+      const add = (pinned.has(currV) ? 0 : 1) + (pinned.has(prevV) ? 0 : 1);
+      if (pinned.size + add > cap) break;
+      pinned.add(currV);
+      pinned.add(prevV);
+    }
+  }
+  if (pinned.size === 0) return sorted.slice(-max);
+  const kept = new Set<number>();
+  for (let i = sorted.length - 1; i >= 0 && kept.size < max; i--) {
+    const v = sorted[i]!.body.version;
+    if (pinned.has(v) || kept.size + pinned.size < max) {
+      kept.add(v);
+      pinned.delete(v);
+    }
+  }
+  return sorted.filter(r => kept.has(r.body.version));
+}
 /**
  * How many deliveries of a roster the host signed the room service refused in a row before the host says so (its page's
  * trust notice, a bridge's status line): a roster the service has not taken yet, past a moment's outage.
@@ -133,6 +208,15 @@ export class TrustedDevices {
   /** Whether the service's device list no longer counts: there is a verified roster, or a host pin waiting for one. */
   get anchored(): boolean { return !!this.roster || this.pinned; }
   get(id: unknown): RosterEntry | undefined { return typeof id === 'string' ? this.byId.get(id) : undefined; }
+  /** Admission times signed by the host, for listed devices still trusted here. Certificates carry no admission time. */
+  admissionTimes(): Record<string, number> | undefined {
+    if (!this.roster) return undefined;
+    const times: Record<string, number> = {};
+    for (const entry of this.roster.body.devices) {
+      if (this.get(entry.id) === entry && entry.admittedAt !== undefined) times[entry.id] = entry.admittedAt;
+    }
+    return times;
+  }
   /** Only a capable human device the host lists may vouch for another device. A certificate alone lets its holder participate. */
   listedHuman(id: string): RosterEntry | undefined {
     const entry = this.get(id);

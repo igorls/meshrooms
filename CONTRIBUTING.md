@@ -72,6 +72,26 @@ The full `bun run test` suite additionally requires the compatible native WormDB
 [the native adapter documentation](docs/wormdb-adapter.md) for the frozen experimental local node. Source-only checks
 do not qualify live WebRTC delivery or native persistence on their own.
 
+### CI jobs
+
+The public snapshot uses GitHub-hosted runners for every job, including fork pull requests. In the private development repository,
+`.github/workflows/ci.yml` runs its Linux jobs on the [self-hosted runner](docs/self-hosted-runner.md)
+(`[self-hosted, linux, meshrooms-ci]`), except `desktop`, which runs on hosted Linux, and its two Windows jobs on hosted
+Windows. A new push to a pull request cancels
+its run in progress; pushes to `main`, the nightly run and tag checks always finish. `scripts/ci-changes.ts` picks the
+optional lanes a pull request needs, and skips a lane only when every changed file is one the lane never reads.
+
+| Job | Pull request | `main`, nightly |
+| --- | --- | --- |
+| `privacy`, `check`, `test-source` | Always (the source tests read docs, the workflow and the whole tree as data) | Always |
+| `web` (`web:check`, `web:test`, `build`) | Unless every change is prose, `desktop/`, `native/`, `deploy/` or the landing site | Always |
+| `web-perf` (`web:perf`) | With `web`; advisory: a failure is reported, never blocks | Required (not on tag checks) |
+| `build` + `e2e` (4 Chromium shards) | Unless every change is prose, `desktop/`, `native/` or `deploy/` | Always |
+| `package` (deploy scripts, release tarball) | Unless every change is prose, `desktop/` or `native/` | Always |
+| `desktop` (Linux app build and smokes, hosted Linux) | Unless every change is prose or `deploy/` | Always (not on tag checks) |
+| `source`, `desktop-windows` (hosted Windows) | When `desktop/`, `native/`, `packages/meshrooms/`, the workflow, the toolchain pins or a Windows-specific path changes | Always (`desktop-windows` not on tag checks) |
+| `ci-ok` | Always: the status to require. Rejects fork pull requests in the private repository | Always |
+
 ## Working safely
 
 Use a temporary data directory (`MESHROOMS_BROWSER_DATA` / scratch `HOME`) and loopback port for integration work. Do

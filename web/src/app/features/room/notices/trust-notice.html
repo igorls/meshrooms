@@ -7,10 +7,16 @@
     <p>{{ text().notices.deviceListHostChanged }}</p>
     <p class="mr-trust-notice__hosts">
       <span>{{ hostLine(text().notices.deviceListHostKnown, changed.anchored) }}</span>
-      @if (changed.link) {
+      <!-- Where the person can vouch for a new host, the link's host is never shown: it is typed, not compared. -->
+      @if (changed.link && changed.hasFreshHostLink === undefined) {
         <span>{{ hostLine(text().notices.deviceListHostLink, changed.link) }}</span>
       }
     </p>
+    @if (changed.hasFreshHostLink !== undefined && roomId()) {
+      <button mrButton actions type="button" variant="secondary" size="compact" data-trust-confirm-host (click)="confirmHost(changed)">
+        {{ text().newHost.open }}
+      </button>
+    }
   </div>
 } @else if (relink()) {
   <p mrNotice tone="info" live="status" class="mr-trust-notice" data-trust-notice="relink">

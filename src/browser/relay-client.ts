@@ -17,6 +17,7 @@ import {
   type EncryptEnvelopeOptions,
   type RelayEnvelope,
   type RelayLane,
+  type RosterEntry,
 } from './relay-crypto';
 
 export type RelayTransportState = 'disconnected' | 'connecting' | 'wss' | 'https';
@@ -119,12 +120,24 @@ type QueuedItem =
       lane: RelayLane;
       /** Whether the sender named a recipient to wake (it addresses someone): such a packet is never dropped for room chatter. */
       addressed: boolean;
+      excluded: ReadonlySet<string>;
       build: (seq: number) => Promise<RelayEnvelope>;
       /** Takes devices off its recipients (withdraw); whether anyone is left. */
       narrow: (ids: ReadonlySet<string>) => boolean;
+      expand?: (queue?: QueuedItem[]) => Promise<void>;
+      loadFailures?: number;
+      settle?: (ok: boolean, reason?: string, status?: number) => void;
       envelope?: RelayEnvelope;
       wireBytes?: number;
     };
+
+type HttpsBatchEntry = {
+  item: QueuedItem;
+  queue: QueuedItem[];
+  envelope: RelayEnvelope;
+  wireBytes: number;
+  withdrawn?: boolean;
+};
 
 type InFlightEntry = {
   item: QueuedItem;
@@ -291,8 +304,8 @@ export class RelayClient {
   private wsAuthed = false;
   private wsUpgradeTimer?: ReturnType<typeof setTimeout>;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
-  /** The one pending retry of a held queue (holding): never more than one per client. */
-  private heldRetryTimer?: ReturnType<typeof setTimeout>;
+  /** At most one delayed drain is pending while a queue is held or its split module is loading. */
+  private drainRetryTimer?: ReturnType<typeof setTimeout>;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private wssRetryTimer?: ReturnType<typeof setTimeout>;
   private lastPongAt = 0;
@@ -307,6 +320,7 @@ export class RelayClient {
   private httpsAbort?: AbortController;
   private httpsLoopRunning = false;
   private httpsSendRunning = false;
+  private httpsInFlight?: HttpsBatchEntry[];
   private drainScheduled = false;
   private wssDrainRunning = false;
 
@@ -373,7 +387,7 @@ export class RelayClient {
   }
 
   get currentFileInFlightBytes(): number {
-    return this.fileInFlightBytes;
+    return this.fileInFlightBytes + (this.httpsInFlight?.find(b => b.item.lane === 'file')?.wireBytes ?? 0);
   }
 
   /**
@@ -506,17 +520,22 @@ export class RelayClient {
     this.stop();
   }
 
+  private openTransport() {
+    if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) this.connectWss();
+    else this.startHttpsFallback();
+  }
+
+  private backoffMs(attempt: number): number {
+    return Math.min(this.reconnectMaxMs, this.reconnectBaseMs * (2 ** Math.min(attempt, 6)));
+  }
+
   /** Start maintaining the relay connection (WSS first, automatic HTTPS fallback on failure/timeout). */
   start() {
     if (!this.stopped) return;
     this.stopped = false;
     this.terminalAuthFailed = false;
     this.reconnectAttempt = 0;
-    if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) {
-      this.connectWss();
-    } else {
-      this.startHttpsFallback();
-    }
+    this.openTransport();
   }
 
   /** Timestamp of the latest frame, ping, pong, or control reply delivered by the relay socket (0 before auth). */
@@ -536,28 +555,22 @@ export class RelayClient {
     this.stopped = false;
     this.reconnectAttempt = attempt;
     if (attempt > 0) {
-      const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * (2 ** Math.min(attempt, 6)));
+      const delay = this.backoffMs(attempt);
       this.reconnectAttempt = attempt + 1;
       this.setState('connecting');
       this.reconnectTimer = setTimeout(() => {
-        if (this.stopped || this.terminalAuthFailed) return;
-        if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) this.connectWss();
-        else this.startHttpsFallback();
+        if (!this.stopped && !this.terminalAuthFailed) this.openTransport();
       }, delay);
       return;
     }
-    if (this.WebSocketImpl && this.now() >= this.nextWssRetryAt) {
-      this.connectWss();
-    } else {
-      this.startHttpsFallback();
-    }
+    this.openTransport();
   }
 
   /** Stop the relay connection cleanly and cancel timers/long-polls. */
   stop() {
     this.stopped = true;
     this.clearTimers();
-    if (this.heldRetryTimer) { clearTimeout(this.heldRetryTimer); this.heldRetryTimer = undefined; }
+    if (this.drainRetryTimer) { clearTimeout(this.drainRetryTimer); this.drainRetryTimer = undefined; }
     this.closeSocket();
     if (this.httpsAbort) {
       this.httpsAbort.abort();
@@ -627,12 +640,21 @@ export class RelayClient {
    * Makes room in a full lane without ever blocking it: the oldest frame that addresses nobody goes first (the room
    * resends its state on request). Returns false when every queued frame is addressed to someone, so the caller decides.
    */
-  private makeRoom(queue: QueuedItem[], limit: number): boolean {
-    if (queue.length < limit) return true;
-    const victim = queue.findIndex(item => !RelayClient.addressed(item));
-    if (victim < 0) return false;
-    queue.splice(victim, 1);
-    this.droppedUnaddressed++;
+  private resetSeq() {
+    this.seq = 0;
+    for (const q of [this.primaryQueue, this.fileQueue]) {
+      for (const it of q) if (it.kind === 'packet') { it.envelope = undefined; it.wireBytes = undefined; }
+    }
+  }
+
+  private makeRoom(queue: QueuedItem[], limit: number, keep?: QueuedItem): boolean {
+    while (queue.length >= limit) {
+      const victim = queue.findIndex(item => item !== keep && !RelayClient.addressed(item));
+      if (victim < 0) return false;
+      const [dropped] = queue.splice(victim, 1);
+      if (dropped?.kind === 'packet') dropped.settle?.(false, 'queue-full');
+      this.droppedUnaddressed++;
+    }
     return true;
   }
 
@@ -666,29 +688,72 @@ export class RelayClient {
       if (!addressed) { this.droppedUnaddressed++; return id; }
       throw new Error(`Relay ${options.lane} queue is full`);
     }
-    // Devices withdrawn while it waits (withdraw) are left out when it is encrypted.
-    const without = new Set<string>();
-    const build = (seq: number) => encryptRelayEnvelope(plaintextPacket, {
-      ...options,
-      recipients: options.recipients.filter(r => !without.has(r.id)),
-      ...(options.wake ? { wake: options.wake.filter(w => !without.has(w)) } : {}),
-      room: this.roomId,
-      from: this.deviceId,
-      id,
-      seq,
-      sign: this.signFn,
-    });
-    const item: QueuedItem = {
-      kind: 'packet', id, lane: options.lane, addressed, build,
-      narrow: ids => {
-        if (!options.recipients.some(r => ids.has(r.id))) return true;
-        for (const r of options.recipients) if (ids.has(r.id)) without.add(r.id);
-        item.envelope = undefined;
-        item.wireBytes = undefined;
-        return options.recipients.some(r => !without.has(r.id));
-      },
+    const makeItem = (
+      partId: string,
+      recipients: readonly RosterEntry[],
+      wake: string[] | undefined,
+      settle?: (ok: boolean, reason?: string, status?: number) => void,
+    ): Extract<QueuedItem, { kind: 'packet' }> => {
+      // Devices withdrawn while it waits (withdraw) are left out when it is encrypted.
+      const without = new Set<string>();
+      const entry: Extract<QueuedItem, { kind: 'packet' }> = {
+        kind: 'packet',
+        id: partId,
+        lane: options.lane,
+        addressed,
+        excluded: without,
+        settle,
+        build: seq => encryptRelayEnvelope(plaintextPacket, {
+          ...options,
+          recipients: recipients.filter(r => !without.has(r.id)),
+          wake: wake?.filter(w => !without.has(w)),
+          room: this.roomId,
+          from: this.deviceId,
+          id: partId,
+          seq,
+          sign: this.signFn,
+        }),
+        narrow: ids => {
+          if (recipients.some(r => ids.has(r.id))) {
+            for (const r of recipients) if (ids.has(r.id)) without.add(r.id);
+            entry.envelope = entry.wireBytes = undefined;
+          }
+          return !recipients.length || recipients.some(r => !without.has(r.id));
+        },
+      };
+      if (!settle && recipients.length > 1 && (recipients.length > 64 || utf8Length(JSON.stringify(plaintextPacket) ?? '') > 4092)) {
+        let expanding: Promise<void> | undefined;
+        let activeQueue = queue;
+        entry.expand = targetQueue => {
+          if (targetQueue) activeQueue = targetQueue;
+          return expanding ??= this.loadSplitMod().then(
+            ({ expandPacketSlices }) => {
+              entry.expand = undefined;
+              expandPacketSlices({
+                entry: entry as QueuedItem,
+                queue: activeQueue,
+                limit,
+                packet: plaintextPacket,
+                options: { ...options, recipients, wake, room: this.roomId, from: this.deviceId },
+                id,
+                seqFloor: this.seq + 1,
+                without,
+                isAddressed: RelayClient.addressed,
+                evictTo: maxLen => this.makeRoom(activeQueue, maxLen, entry),
+                noteDropped: () => { this.droppedUnaddressed++; },
+                mayReceive: this.options.mayReceive,
+                onAccepted: this.options.onAccepted,
+                onRejected: this.options.onRejected,
+                makeItem,
+              });
+            },
+            err => { expanding = undefined; throw err; },
+          );
+        };
+      }
+      return entry;
     };
-    queue.push(item);
+    queue.push(makeItem(id, options.recipients, options.wake));
     this.scheduleDrain();
     return id;
   }
@@ -710,6 +775,7 @@ export class RelayClient {
       }
     }
     for (const entry of this.inFlight.values()) keeps(entry.item);
+    for (const entry of this.httpsInFlight ?? []) if (!keeps(entry.item)) entry.withdrawn = true;
   }
 
   /** Records a delivered inbox cursor for ordered contiguous commit tracking and advances the fetch cursor. */
@@ -797,18 +863,29 @@ export class RelayClient {
    * before a recipient left is encrypted again for the rest; undefined when nobody is left. A pre-encrypted envelope
    * (enqueue) cannot be re-addressed without its plaintext, so it goes only while every recipient may receive it.
    */
-  private async resolveEnvelope(item: QueuedItem): Promise<{ envelope: RelayEnvelope; wireBytes: number } | undefined> {
+  private async resolveEnvelope(item: QueuedItem, queue?: QueuedItem[]): Promise<{ envelope: RelayEnvelope; wireBytes: number } | undefined> {
     const may = this.options.mayReceive;
-    const gone = (envelope: RelayEnvelope) => may ? Object.keys(envelope.to).filter(id => !may(id)) : [];
+    const gone = (envelope: RelayEnvelope) =>
+      Object.keys(envelope.to).filter(id => (may && !may(id)) || (item.kind === 'packet' && item.excluded.has(id)));
     if (item.kind === 'envelope') {
       if (gone(item.envelope).length) return undefined;
       if (item.envelope.seq > this.seq) this.seq = item.envelope.seq;
       return { envelope: item.envelope, wireBytes: item.wireBytes };
     }
+    if (item.expand) {
+      const session = this.session;
+      await item.expand(queue);
+      if (queue && this.session !== session) throw new StaleBatch();
+      if (queue && !queue.includes(item)) return undefined;
+    }
     // Checked again after each build: trust may change while it is encrypted. Each round leaves fewer recipients.
     for (;;) {
-      if (!item.envelope || item.wireBytes === undefined) {
+      // An earlier packet may have been resealed since this one was prepared. Keep the outgoing sequences in lane order.
+      if (!item.envelope || item.wireBytes === undefined || item.envelope.seq < this.seq) {
+        if (!item.narrow(new Set())) return undefined;
+        const session = this.session;
         const envelope = await item.build(this.nextSeq());
+        if (session !== this.session) throw new StaleBatch();
         item.envelope = envelope;
         item.wireBytes = utf8Length(JSON.stringify(envelope));
       }
@@ -829,10 +906,16 @@ export class RelayClient {
    */
   private holding(): boolean {
     if (!this.options.held?.()) return false;
-    if (!this.heldRetryTimer && !this.stopped && (this.primaryQueue.length > 0 || this.fileQueue.length > 0)) {
-      this.heldRetryTimer = setTimeout(() => { this.heldRetryTimer = undefined; this.scheduleDrain(); }, HELD_RETRY_MS);
-    }
+    if (this.primaryQueue.length || this.fileQueue.length) this.retryDrainAfter(HELD_RETRY_MS);
     return true;
+  }
+
+  private retryDrainAfter(delay: number) {
+    if (this.drainRetryTimer || this.stopped) return;
+    this.drainRetryTimer = setTimeout(() => {
+      this.drainRetryTimer = undefined;
+      this.scheduleDrain();
+    }, delay);
   }
   /** Takes `item` out of `queue` wherever it is now; whether it was there. */
   private static take(queue: QueuedItem[], item: QueuedItem): boolean {
@@ -840,9 +923,43 @@ export class RelayClient {
     if (at >= 0) queue.splice(at, 1);
     return at >= 0;
   }
+  private loadSplitMod() {
+    return import('./relay-split');
+  }
+
+  private fail(error: unknown): Error {
+    const err = error instanceof Error ? error : new Error(String(error));
+    this.options.onError?.(err);
+    return err;
+  }
+
+  /** Handles an error thrown by `resolveEnvelope`; returns true when the drain loop must pause rather than advance. */
+  private dropFailed(queue: QueuedItem[], item: QueuedItem, error: unknown): boolean {
+    if (error instanceof StaleBatch) {
+      this.retryDrainAfter(0);
+      return true;
+    }
+    const err = this.fail(error);
+    if (item.kind === 'packet' && item.expand) {
+      item.loadFailures = (item.loadFailures ?? 0) + 1;
+      if (item.loadFailures <= 3) {
+        this.retryDrainAfter(this.backoffMs(item.loadFailures - 1));
+        return true;
+      }
+    }
+    if (RelayClient.take(queue, item)) this.reportItem(item, item.id, false, err.message);
+    return false;
+  }
+
   /** A frame nobody it was addressed to may receive any more (resolveEnvelope): gone, and reported refused. */
   private withdrawn(item: QueuedItem) {
-    this.options.onRejected?.(item.id, 'withdrawn: its recipients were removed from the room');
+    this.reportItem(item, item.id, false, 'withdrawn: its recipients were removed from the room');
+  }
+
+  private reportItem(item: QueuedItem | undefined, id: string, ok: boolean, reason = 'rejected', status?: number) {
+    if (item?.kind === 'packet' && item.settle) item.settle(ok, reason, status);
+    else if (ok) this.options.onAccepted?.(id);
+    else this.options.onRejected?.(id, reason, status);
   }
 
   /**
@@ -860,47 +977,42 @@ export class RelayClient {
           return;
         }
         if (this.holding()) return;
-        let item: QueuedItem | undefined;
+        let queue: QueuedItem[] | undefined;
         if (this.primaryQueue.length > 0) {
-          item = this.primaryQueue.shift();
-        } else if (this.fileQueue.length > 0 && this.fileInFlightBytes < this.fileInFlightCapBytes) {
-          item = this.fileQueue.shift();
+          queue = this.primaryQueue;
+        } else if (this.fileQueue.length > 0 && this.currentFileInFlightBytes < this.fileInFlightCapBytes) {
+          queue = this.fileQueue;
         } else {
           return;
         }
+        const item = queue[0];
         if (!item) return;
 
         let resolved: { envelope: RelayEnvelope; wireBytes: number } | undefined;
         try {
-          resolved = await this.resolveEnvelope(item);
+          resolved = await this.resolveEnvelope(item, queue);
         } catch (error) {
-          this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+          if (this.dropFailed(queue, item, error)) return;
           continue;
         }
-        if (!resolved) { this.withdrawn(item); continue; }
+        if (!queue.includes(item)) continue;
+        if (!resolved) { RelayClient.take(queue, item); this.withdrawn(item); continue; }
 
         if (this.stopped || this.state !== 'wss' || !this.ws || !this.wsAuthed || this.ws.readyState !== 1) {
           if (item.kind === 'packet') { item.envelope = undefined; item.wireBytes = undefined; }
-          if (item.lane === 'primary') this.primaryQueue.unshift(item);
-          else this.fileQueue.unshift(item);
           return;
         }
-        // Asked once more as it leaves: trust or the hold may have changed since it was resolved. It goes back in its
+        // Asked once more as it leaves: trust or the hold may have changed since it was resolved. It stays in its
         // place, to be encrypted for the rest (resolveEnvelope) or kept while held.
-        if (!this.mayLeave(resolved.envelope)) {
-          if (item.lane === 'primary') this.primaryQueue.unshift(item);
-          else this.fileQueue.unshift(item);
-          continue;
-        }
+        if (!this.mayLeave(resolved.envelope)) continue;
 
         try {
           this.ws.send(JSON.stringify({ t: 'frame', envelope: resolved.envelope }));
         } catch {
           if (item.kind === 'packet') { item.envelope = undefined; item.wireBytes = undefined; }
-          if (item.lane === 'primary') this.primaryQueue.unshift(item);
-          else this.fileQueue.unshift(item);
           return;
         }
+        RelayClient.take(queue, item);
 
         this.inFlight.set(resolved.envelope.id, {
           item,
@@ -999,9 +1111,9 @@ export class RelayClient {
       // Established WSS dropped: reset session seq and uncommitted fetch cursor, then reconnect with backoff.
       this.resetUncommittedFetchCursor();
       this.session = crypto.randomUUID();
-      this.seq = 0;
+      this.resetSeq();
       this.setState('connecting');
-      const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * (2 ** Math.min(this.reconnectAttempt, 6)));
+      const delay = this.backoffMs(this.reconnectAttempt);
       this.reconnectAttempt += 1;
       this.reconnectTimer = setTimeout(() => {
         if (!this.stopped) this.connectWss();
@@ -1029,7 +1141,7 @@ export class RelayClient {
     if (t === 'challenge' && typeof msg.nonce === 'string') {
       try {
         this.session = crypto.randomUUID();
-        this.seq = 0;
+        this.resetSeq();
         const signed = await this.signCommand('relay-open', {
           nonce: msg.nonce,
           session: this.session,
@@ -1039,7 +1151,7 @@ export class RelayClient {
         if (this.ws !== ws || this.stopped) return;
         ws.send(JSON.stringify({ t: 'auth', signed }));
       } catch (error) {
-        this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+        this.fail(error);
         if (this.ws === ws && !this.wsAuthed) {
           this.closeSocket();
           this.triggerHttpsFallback();
@@ -1068,7 +1180,7 @@ export class RelayClient {
       if (this.ws !== ws || !this.statusWatch) return;
       this.lastStatusAt = this.now();
       try { this.options.onStatus?.(msg.status as RoomStatus); }
-      catch (error) { this.options.onError?.(error instanceof Error ? error : new Error(String(error))); }
+      catch (error) { this.fail(error); }
       return;
     }
 
@@ -1090,16 +1202,12 @@ export class RelayClient {
       return;
     }
 
-    if (t === 'accepted' && typeof msg.id === 'string') {
-      this.markAccepted(msg.id);
-      return;
-    }
-
-    if (t === 'rejected' && typeof msg.id === 'string') {
-      const reason = typeof msg.reason === 'string' ? msg.reason : 'rejected';
+    if ((t === 'accepted' || t === 'rejected') && typeof msg.id === 'string') {
       // For a frame this device never sent (or one already settled): nothing to settle, report or retry.
-      if (!this.markSettled(msg.id)) return;
-      this.options.onRejected?.(msg.id, reason);
+      const item = this.markSettled(msg.id);
+      if (!item) return;
+      const reason = typeof msg.reason === 'string' ? msg.reason : 'rejected';
+      this.reportItem(item, msg.id, t === 'accepted' || reason === 'duplicate', reason);
       this.scheduleDrain();
       return;
     }
@@ -1108,8 +1216,8 @@ export class RelayClient {
       const status = mapWssErrorStatus(msg);
       const reason = wssErrorMessage(msg);
       if (typeof msg.id === 'string') {
-        this.markSettled(msg.id);
-        this.options.onRejected?.(msg.id, reason, status);
+        const item = this.markSettled(msg.id);
+        if (item) this.reportItem(item, msg.id, status === undefined && reason === 'duplicate', reason, status);
       }
       if (status === 403 || status === 410) {
         this.handleTerminalAuthError(status, reason);
@@ -1130,27 +1238,20 @@ export class RelayClient {
       try {
         await this.options.onEnvelope?.(msg.envelope, { cursor, carrier: 'wss' });
       } catch (error) {
-        this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+        this.fail(error);
       }
     }
   }
 
-  /** Settles a frame this device sent over WSS; whether it was in flight (an id never sent, or settled already, is not). */
-  private markSettled(id: string): boolean {
+  /** Settles a frame this device sent over WSS; returns the queued item when it was in flight. */
+  private markSettled(id: string): QueuedItem | undefined {
     const entry = this.inFlight.get(id);
-    if (!entry) return false;
+    if (!entry) return undefined;
     this.inFlight.delete(id);
     if (entry.lane === 'file') {
       this.fileInFlightBytes = Math.max(0, this.fileInFlightBytes - entry.wireBytes);
     }
-    return true;
-  }
-
-  private markAccepted(id: string) {
-    // For a frame this device never sent (or one already settled): nothing to settle, report or retry.
-    if (!this.markSettled(id)) return;
-    this.options.onAccepted?.(id);
-    this.scheduleDrain();
+    return entry.item;
   }
 
   private startHeartbeat(ws: WebSocket) {
@@ -1184,7 +1285,7 @@ export class RelayClient {
     this.requeueInFlight();
     this.resetUncommittedFetchCursor();
     this.session = crypto.randomUUID();
-    this.seq = 0;
+    this.resetSeq();
 
     if (this.WebSocketImpl) {
       const retryDelay = Math.max(100, this.nextWssRetryAt - this.now());
@@ -1244,7 +1345,7 @@ export class RelayClient {
               try {
                 await this.options.onEnvelope?.(entry.envelope, { cursor: entryCursor, carrier: 'https' });
               } catch (error) {
-                this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+                this.fail(error);
               }
             } else if (entryCursor !== undefined && entryCursor > this.cursor) {
               this.cursor = entryCursor;
@@ -1255,14 +1356,14 @@ export class RelayClient {
           }
         } catch (error) {
           if (this.stopped || abort.signal.aborted || this.terminalAuthFailed) return;
-          this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+          this.fail(error);
           await new Promise(resolve => setTimeout(resolve, 1_000));
         }
       }
     } catch (error) {
       if (this.stopped || abort.signal.aborted || this.terminalAuthFailed) return;
-      this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
-      const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * (2 ** Math.min(this.reconnectAttempt, 6)));
+      this.fail(error);
+      const delay = this.backoffMs(this.reconnectAttempt);
       this.reconnectAttempt += 1;
       this.reconnectTimer = setTimeout(() => {
         if (!this.stopped) this.startHttpsFallback();
@@ -1279,68 +1380,46 @@ export class RelayClient {
     try {
       while (!this.stopped && this.state === 'https' && (this.primaryQueue.length > 0 || this.fileQueue.length > 0)) {
         if (this.holding()) return;
-        const batchItems: { item: QueuedItem; envelope: RelayEnvelope; wireBytes: number }[] = [];
-        let batchBytes = 0;
-
-        // Always fill from primary queue first.
-        while (this.primaryQueue.length > 0 && batchItems.length < HTTPS_SEND_BATCH_MAX_COUNT) {
-          const item = this.primaryQueue[0];
-          let resolved: { envelope: RelayEnvelope; wireBytes: number } | undefined;
-          try {
-            resolved = await this.resolveEnvelope(item);
-          } catch (error) {
-            RelayClient.take(this.primaryQueue, item);
-            this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
-            continue;
+        const session = this.session;
+        const current = () => !this.stopped && this.state === 'https' && this.session === session;
+        const batch: HttpsBatchEntry[] = [];
+        const prepared = new Set<QueuedItem>();
+        let bytes = 0;
+        // Preparation leaves each frame in its lane so a session reset, withdrawal or queue eviction still sees it.
+        const fill = async (queue: QueuedItem[], file = false): Promise<boolean> => {
+          while (batch.length < HTTPS_SEND_BATCH_MAX_COUNT) {
+            const item = queue.find(entry => !prepared.has(entry));
+            if (!item) break;
+            let resolved: { envelope: RelayEnvelope; wireBytes: number } | undefined;
+            try {
+              resolved = await this.resolveEnvelope(item, queue);
+            } catch (error) {
+              if (this.dropFailed(queue, item, error)) return false;
+              continue;
+            }
+            if (!current()) return false;
+            if (!queue.includes(item)) continue;
+            if (!resolved) { RelayClient.take(queue, item); this.withdrawn(item); continue; }
+            if (batch.length && bytes + resolved.wireBytes > HTTPS_SEND_BATCH_MAX_BYTES) break;
+            prepared.add(item);
+            batch.push({ item, queue, ...resolved });
+            bytes += resolved.wireBytes;
+            if (file) break;
           }
-          // Withdrawn while it was encrypted (withdraw): no longer here to send.
-          if (!this.primaryQueue.includes(item)) continue;
-          if (!resolved) { RelayClient.take(this.primaryQueue, item); this.withdrawn(item); continue; }
-          if (batchItems.length > 0 && batchBytes + resolved.wireBytes > HTTPS_SEND_BATCH_MAX_BYTES) break;
-          RelayClient.take(this.primaryQueue, item);
-          batchItems.push({ item, ...resolved });
-          batchBytes += resolved.wireBytes;
-        }
-
-        // Only pull from file queue when primary queue is completely drained.
-        while (this.primaryQueue.length === 0 && this.fileQueue.length > 0 && batchItems.length < HTTPS_SEND_BATCH_MAX_COUNT && this.fileInFlightBytes < this.fileInFlightCapBytes) {
-          const item = this.fileQueue[0];
-          let resolved: { envelope: RelayEnvelope; wireBytes: number } | undefined;
-          try {
-            resolved = await this.resolveEnvelope(item);
-          } catch (error) {
-            RelayClient.take(this.fileQueue, item);
-            this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
-            continue;
-          }
-          // Withdrawn while it was encrypted (withdraw): no longer here to send.
-          if (!this.fileQueue.includes(item)) continue;
-          if (!resolved) { RelayClient.take(this.fileQueue, item); this.withdrawn(item); continue; }
-          if (batchItems.length > 0 && batchBytes + resolved.wireBytes > HTTPS_SEND_BATCH_MAX_BYTES) break;
-          RelayClient.take(this.fileQueue, item);
-          batchItems.push({ item, ...resolved });
-          batchBytes += resolved.wireBytes;
-          this.fileInFlightBytes += resolved.wireBytes;
-          // Send one file batch step so newly arriving primary messages jump ahead immediately.
-          break;
-        }
-
-        // Checked once more as the batch leaves: a frame for a device that may no longer receive it goes back to be
-        // encrypted for the rest (resolveEnvelope), in its place; while held, the whole batch goes back.
-        const putBack = (b: (typeof batchItems)[number]) => {
-          if (b.item.lane === 'file') { this.fileInFlightBytes = Math.max(0, this.fileInFlightBytes - b.wireBytes); this.fileQueue.unshift(b.item); }
-          else this.primaryQueue.unshift(b.item);
+          return true;
         };
-        if (this.options.mayReceive || this.options.held) {
-          for (let i = batchItems.length - 1; i >= 0; i--) {
-            const b = batchItems[i];
-            if (this.mayLeave(b.envelope)) continue;
-            batchItems.splice(i, 1);
-            putBack(b);
-          }
-          if (!batchItems.length) continue;
+        if (!await fill(this.primaryQueue)) return;
+        if (!this.primaryQueue.some(item => !prepared.has(item)) && this.currentFileInFlightBytes < this.fileInFlightCapBytes) {
+          if (!await fill(this.fileQueue, true)) return;
         }
-        if (!batchItems.length) return;
+        if (!batch.length || !current()) return;
+        // Called synchronously just before fetch, after signing. Transfer ownership to this POST only at dispatch.
+        const dispatch = () => {
+          if (!current() || !batch.every(b => b.queue.includes(b.item) && b.item.envelope === b.envelope && this.mayLeave(b.envelope))) return false;
+          for (const b of batch) RelayClient.take(b.queue, b.item);
+          this.httpsInFlight = batch;
+          return true;
+        };
 
         try {
           const res = await this.postRelayJson<{
@@ -1349,39 +1428,30 @@ export class RelayClient {
           }>(
             '/send',
             'relay-send',
-            { session: this.session, envelopes: batchItems.map(b => b.envelope) },
+            { session, envelopes: batch.map(b => b.envelope) },
             this.httpsAbort?.signal,
             undefined,
-            // And again once the command is signed, just before the fetch: a removal taken while it was signed sends
-            // the whole batch back, each frame to be encrypted for the rest or withdrawn (resolveEnvelope).
-            () => batchItems.every(b => this.mayLeave(b.envelope)),
+            dispatch,
           );
-          for (const b of batchItems) {
-            if (b.item.lane === 'file') {
-              this.fileInFlightBytes = Math.max(0, this.fileInFlightBytes - b.wireBytes);
-            }
-          }
-          for (const id of res.accepted || []) this.options.onAccepted?.(id);
-          for (const r of res.rejected || []) this.options.onRejected?.(r.id, r.reason);
+          const byId = new Map(batch.map(b => [b.envelope.id, b.item]));
+          for (const id of res.accepted || []) if (byId.has(id)) this.reportItem(byId.get(id), id, true);
+          for (const r of res.rejected || []) if (byId.has(r.id)) this.reportItem(byId.get(r.id), r.id, r.reason === 'duplicate', r.reason);
         } catch (error) {
-          if (error instanceof StaleBatch) {
-            for (let i = batchItems.length - 1; i >= 0; i--) putBack(batchItems[i]);
-            continue;
-          }
-          // Put unsent batch back at the front of their lanes so zero frames are lost.
-          for (let i = batchItems.length - 1; i >= 0; i--) {
-            const b = batchItems[i];
-            if (b.item.lane === 'file') {
-              this.fileInFlightBytes = Math.max(0, this.fileInFlightBytes - b.wireBytes);
-              this.fileQueue.unshift(b.item);
-            } else {
-              this.primaryQueue.unshift(b.item);
+          if (this.httpsInFlight === batch) {
+            for (let i = batch.length - 1; i >= 0; i--) {
+              const b = batch[i];
+              if (b.withdrawn) { this.withdrawn(b.item); continue; }
+              if (b.item.kind === 'packet' && this.session !== session) b.item.envelope = b.item.wireBytes = undefined;
+              b.queue.unshift(b.item);
             }
           }
+          if (error instanceof StaleBatch) continue;
           if (this.terminalAuthFailed || this.stopped) return;
-          this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
-          await new Promise(resolve => setTimeout(resolve, 1_000));
+          this.fail(error);
+          this.retryDrainAfter(1_000);
           return;
+        } finally {
+          if (this.httpsInFlight === batch) this.httpsInFlight = undefined;
         }
       }
     } finally {
@@ -1400,203 +1470,13 @@ export class RelayClient {
     cursor: number;
     carrier: 'wss' | 'https';
   }> {
-    const waitSeconds = options.waitSeconds ?? 0;
-    if (!options.preferHttps && this.WebSocketImpl) {
-      const wssResult = await this.tryDrainOnceWss(waitSeconds, options.ack === true);
-      if (wssResult) return wssResult;
-    }
-    return this.drainOnceHttps(options);
-  }
-
-  private tryDrainOnceWss(waitSeconds: number, ack: boolean): Promise<{
-    frames: { cursor: number; envelope: RelayEnvelope }[];
-    cursor: number;
-    carrier: 'wss';
-  } | null> {
-    const WsCtor = this.WebSocketImpl;
-    if (!WsCtor) return Promise.resolve(null);
-    return new Promise((resolve, reject) => {
-      let ws: WebSocket;
-      try {
-        ws = new WsCtor(this.relayUrl);
-      } catch {
-        resolve(null);
-        return;
-      }
-      let settled = false;
-      let authed = false;
-      let targetCursor = 0;
-      let maxCursor = this.cursor;
-      const frames: { cursor: number; envelope: RelayEnvelope }[] = [];
-      let idleTimer: ReturnType<typeof setTimeout> | undefined;
-      let upgradeTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const cleanup = () => {
-        if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
-        if (upgradeTimer) { clearTimeout(upgradeTimer); upgradeTimer = undefined; }
-        try {
-          ws.onopen = null;
-          ws.onmessage = null;
-          ws.onerror = null;
-          ws.onclose = null;
-          ws.close();
-        } catch { /* ignore */ }
-      };
-
-      const finishSuccess = () => {
-        if (settled) return;
-        settled = true;
-        if (ack && maxCursor > 0 && ws.readyState === 1) {
-          try { ws.send(JSON.stringify({ t: 'ack', cursor: maxCursor })); } catch { /* ignore */ }
-          this.ackedCursor = Math.max(this.ackedCursor, maxCursor);
-        }
-        this.cursor = Math.max(this.cursor, maxCursor);
-        cleanup();
-        resolve({ frames, cursor: maxCursor, carrier: 'wss' });
-      };
-
-      const fallbackToHttps = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(null);
-      };
-
-      const failTerminal = (status: number, message: string) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(makeStatusError(message, status));
-      };
-
-      const armIdle = (ms: number) => {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(finishSuccess, ms);
-      };
-
-      upgradeTimer = setTimeout(() => {
-        if (!authed) fallbackToHttps();
-      }, this.wssUpgradeTimeoutMs);
-
-      ws.onerror = () => {
-        if (!authed) fallbackToHttps();
-      };
-
-      ws.onclose = event => {
-        if (settled) return;
-        const terminalClose = mapWssCloseStatus(event?.code);
-        if (terminalClose !== undefined) {
-          failTerminal(terminalClose, event?.reason || (terminalClose === 403 ? 'Removed from room.' : 'Room closed.'));
-          return;
-        }
-        if (!authed) fallbackToHttps();
-        else finishSuccess();
-      };
-
-      ws.onmessage = async event => {
-        if (settled) return;
-        const raw = typeof event.data === 'string'
-          ? event.data
-          : event.data instanceof ArrayBuffer
-            ? new TextDecoder().decode(event.data)
-            : ArrayBuffer.isView(event.data)
-              ? new TextDecoder().decode(event.data)
-              : '';
-        let msg: Record<string, unknown>;
-        try { msg = JSON.parse(raw); } catch { return; }
-        if (msg.t === 'challenge' && typeof msg.nonce === 'string') {
-          try {
-            this.session = crypto.randomUUID();
-            this.seq = 0;
-            const signed = await this.signCommand('relay-open', {
-              nonce: msg.nonce,
-              session: this.session,
-              rosterVersion: this.rosterVersionFn(),
-              ...(this.cursor > 0 ? { after: this.cursor } : {}),
-            });
-            if (!settled && ws.readyState === 1) ws.send(JSON.stringify({ t: 'auth', signed }));
-          } catch {
-            fallbackToHttps();
-          }
-          return;
-        }
-        if (msg.t === 'error') {
-          const status = mapWssErrorStatus(msg);
-          const reason = wssErrorMessage(msg);
-          if (status === 403 || status === 410) { failTerminal(status, reason); return; }
-          if (!authed) fallbackToHttps();
-          return;
-        }
-        if (msg.t === 'ready' || msg.t === 'authed' || msg.t === 'open' || msg.t === 'ok') {
-          if (upgradeTimer) { clearTimeout(upgradeTimer); upgradeTimer = undefined; }
-          authed = true;
-          if (typeof msg.cursor === 'number' && Number.isInteger(msg.cursor)) {
-            targetCursor = Math.max(targetCursor, msg.cursor);
-          }
-          armIdle(waitSeconds > 0 ? waitSeconds * 1000 : 120);
-          return;
-        }
-        if (msg.t === 'frame' && isValidRelayEnvelopeShape(msg.envelope)) {
-          const c = typeof msg.cursor === 'number' && Number.isInteger(msg.cursor) ? msg.cursor : maxCursor;
-          if (c > maxCursor) maxCursor = c;
-          frames.push({ cursor: c, envelope: msg.envelope });
-          if (authed) {
-            armIdle(waitSeconds > 0 ? Math.min(waitSeconds * 1000, 150) : 80);
-          }
-        }
-      };
+    const { drainRelayOnce } = await this.loadSplitMod();
+    return drainRelayOnce(this as unknown as import('./relay-split').RelayOneShotHost, options, {
+      makeStatusError,
+      mapWssCloseStatus,
+      mapWssErrorStatus,
+      wssErrorMessage,
     });
-  }
-
-  private async drainOnceHttps(options: { waitSeconds?: number; maxPolls?: number; ack?: boolean } = {}): Promise<{
-    frames: { cursor: number; envelope: RelayEnvelope }[];
-    cursor: number;
-    carrier: 'https';
-  }> {
-    const maxPolls = options.maxPolls ?? 10;
-    const waitSeconds = options.waitSeconds ?? 0;
-    this.session = crypto.randomUUID();
-    this.seq = 0;
-
-    const opened = await this.postRelayJson<{ session?: string; cursor?: number }>(
-      '/open',
-      'relay-open',
-      { session: this.session, rosterVersion: this.rosterVersionFn() },
-    );
-    if (typeof opened.session === 'string' && opened.session) this.session = opened.session;
-
-    let cursor = this.cursor;
-    const frames: { cursor: number; envelope: RelayEnvelope }[] = [];
-    for (let i = 0; i < maxPolls; i++) {
-      const res = await this.postRelayJson<{
-        frames?: { cursor: number; envelope: RelayEnvelope }[];
-        cursor?: number;
-      }>('/poll', 'relay-poll', {
-        session: this.session,
-        after: cursor,
-        waitSeconds: i === 0 ? waitSeconds : 0,
-        ...(options.ack && cursor > 0 ? { ackCursor: cursor } : {}),
-      });
-      const batch = Array.isArray(res.frames) ? res.frames : [];
-      if (!batch.length) {
-        if (typeof res.cursor === 'number' && res.cursor > cursor) cursor = res.cursor;
-        break;
-      }
-      for (const item of batch) {
-        if (typeof item?.cursor === 'number' && item.cursor > cursor) cursor = item.cursor;
-        if (isValidRelayEnvelopeShape(item?.envelope)) {
-          frames.push({ cursor: item.cursor, envelope: item.envelope });
-        }
-      }
-      if (typeof res.cursor === 'number' && res.cursor > cursor) cursor = res.cursor;
-      // If fewer than a full page arrived and we aren't waiting, we drained the inbox.
-      if (batch.length < 50) break;
-    }
-    if (options.ack && cursor > 0) {
-      await this.ackInboxCursor(cursor);
-    }
-    this.cursor = Math.max(this.cursor, cursor);
-    return { frames, cursor, carrier: 'https' };
   }
 
   /**
@@ -1620,61 +1500,8 @@ export class RelayClient {
     rejected: { id: string; reason: string }[];
   }> {
     if (!envelopes.length) return { accepted: [], rejected: [] };
-    if (!this.isConnected()) {
-      const opened = await this.postRelayJson<{ session?: string }>(
-        '/open',
-        'relay-open',
-        { session: this.session, rosterVersion: this.rosterVersionFn() },
-      );
-      if (typeof opened.session === 'string' && opened.session) this.session = opened.session;
-    }
-    const accepted: string[] = [];
-    const rejected: { id: string; reason: string }[] = [];
-    let batch: RelayEnvelope[] = [];
-    let batchBytes = 0;
-
-    // Pre-encrypted, so a frame cannot be re-addressed: one for a device that may no longer receive it (mayReceive), or
-    // any while this device is held, is withdrawn, asked as it is batched and again once the batch is signed.
-    const withdraw = (env: RelayEnvelope) => rejected.push({ id: env.id, reason: 'withdrawn: its recipients were removed from the room' });
-    const flushBatch = async () => {
-      let res: { accepted?: string[]; rejected?: { id: string; reason: string }[] } | undefined;
-      while (batch.length) {
-        const leaving = batch.filter(env => this.mayLeave(env));
-        for (const env of batch) if (!leaving.includes(env)) withdraw(env);
-        batch = leaving;
-        if (!batch.length) break;
-        try {
-          res = await this.postRelayJson<{
-            accepted?: string[];
-            rejected?: { id: string; reason: string }[];
-          }>('/send', 'relay-send', { session: this.session, envelopes: batch }, undefined, undefined, () => batch.every(env => this.mayLeave(env)));
-          break;
-        } catch (error) {
-          if (!(error instanceof StaleBatch)) throw error;
-        }
-      }
-      if (!res) { batch = []; batchBytes = 0; return; }
-      if (Array.isArray(res.accepted)) accepted.push(...res.accepted);
-      if (Array.isArray(res.rejected)) rejected.push(...res.rejected);
-      batch = [];
-      batchBytes = 0;
-    };
-
-    for (const env of envelopes) {
-      const bytes = utf8Length(JSON.stringify(env));
-      if (bytes > RELAY_MAX_FRAME_BYTES) {
-        rejected.push({ id: env.id, reason: 'oversized' });
-        continue;
-      }
-      if (!this.mayLeave(env)) { withdraw(env); continue; }
-      if (batch.length >= HTTPS_SEND_BATCH_MAX_COUNT || (batch.length > 0 && batchBytes + bytes > HTTPS_SEND_BATCH_MAX_BYTES)) {
-        await flushBatch();
-      }
-      batch.push(env);
-      batchBytes += bytes;
-    }
-    await flushBatch();
-    return { accepted, rejected };
+    const { sendRelayOnce } = await this.loadSplitMod();
+    return sendRelayOnce(this as unknown as import('./relay-split').RelayOneShotHost, envelopes, StaleBatch);
   }
 
   /** Reads this device's opaque sealed state blob from the relay (`POST /api/relay/v1/state`). */

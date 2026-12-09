@@ -34,12 +34,23 @@ function workflowParts(yaml: string) {
 }
 const workflow = () => workflowParts(readFileSync(join(import.meta.dir, '../.github/workflows/ci.yml'), 'utf8'));
 
+/** CI splits the Playwright e2e projects across four 2-worker shards; ci:local runs the same two projects in one pass. */
+const E2E_SHARD_FLAGS = ' --shard=${{ matrix.shard }}/4 --workers=2';
+const expectedWorkflowLine = (step: ReturnType<typeof ciSteps>[number]) =>
+  workflowCommand(step) + (step.name === 'e2e' ? E2E_SHARD_FLAGS : '');
+
 /**
  * Workflow lines ci:local does not run, each written out in full with the reason. A line is matched whole, so a check
  * added inside a loop, behind a variable or in a new script block is a new line, and fails the test until it is placed.
  */
 const NOT_IN_CI_LOCAL: Record<string, string[]> = {
   'setup, done once (CONTRIBUTING.md)': ['bun install --frozen-lockfile', 'bun run web:install'],
+  'picks the optional lanes a pull request needs (scripts/ci-changes.ts); ci:local runs on the checkout, lanes by flag': ['bun scripts/ci-changes.ts'],
+  'the workflow\'s status gate over its own jobs (scripts/ci-ok.ts), and its refusal of a pull request from a fork': [
+    'bun scripts/ci-ok.ts',
+    'echo "::error::Pull requests from forks do not run on the self-hosted runner, so nothing was checked. A maintainer reruns the change from a branch of this repository."',
+    'exit 1',
+  ],
   'these files are in test:source': ['bun test ./scripts/check-public.test.ts ./scripts/export-public.test.ts'],
   'installs the pinned gitleaks on the runner; --tools asks for gitleaks on PATH instead': [
     'archive={temp}/gitleaks.tar.gz',
@@ -51,10 +62,17 @@ const NOT_IN_CI_LOCAL: Record<string, string[]> = {
   ],
   'chooses the privacy gate\'s flags by repository; ci:local chooses by whether internal/ exists': ['if [[ $DEV_REPO == true ]]; then', 'else', 'fi'],
   'copies the export manifest to the job summary': ["sed -n '1,10p' {temp}/public-export/MANIFEST.md >> $GITHUB_STEP_SUMMARY"],
-  'installs Playwright\'s Chromium and system packages on the runner (CONTRIBUTING.md: `bunx playwright install chromium`)': [
+  'packs and unpacks the e2e build the four Playwright shards share': [
+    'tar -czf {temp}/e2e-build.tar.gz web/dist-served dist/agent',
+    'tar -xzf {temp}/e2e-build/e2e-build.tar.gz',
+  ],
+  'installs Playwright\'s Chromium on the runner (CONTRIBUTING.md: `bunx playwright install chromium`); its system libraries are installed on the runner (docs/self-hosted-runner.md)': [
+    'bunx playwright install chromium',
+  ],
+  'the hosted Linux desktop job installs Playwright\'s Chromium and the app\'s system packages with apt (CONTRIBUTING.md: `bunx playwright install chromium`)': [
     'bunx playwright install --with-deps chromium',
-    'sudo apt-get update',
-    'sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev xvfb dbus',
+    'sudo apt-get -o Acquire::Retries=3 update',
+    'sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev xvfb dbus',
   ],
   'the Linux desktop job\'s link, notification and approval smokes: they need Xvfb and a D-Bus session': [
     'mkdir -p .impeccable/review',
@@ -91,15 +109,16 @@ const ACTIONS: Record<string, string> = {
   'actions/setup-node': 'Node for the Angular CLI (CONTRIBUTING.md)',
   'Swatinem/rust-cache': 'a build cache for the desktop jobs',
   'actions/upload-artifact': 'keeps a job\'s files for download',
+  'actions/download-artifact': 'fetches the e2e build made once by the build job',
 };
 
 const allLanes = new Set<Lane>(['default', ...LANES]);
-const localCommands = () => new Set([true, false].flatMap(devRepo => ciSteps(allLanes, devRepo).map(workflowCommand)));
+const localCommands = () => new Set([true, false].flatMap(devRepo => ciSteps(allLanes, devRepo).map(expectedWorkflowLine)));
 
 test('every ci:local command is a command of the CI workflow', () => {
   const { commands } = workflow();
   for (const devRepo of [true, false]) {
-    for (const step of ciSteps(allLanes, devRepo)) expect({ step: step.name, inWorkflow: commands.has(workflowCommand(step)) }).toEqual({ step: step.name, inWorkflow: true });
+    for (const step of ciSteps(allLanes, devRepo)) expect({ step: step.name, inWorkflow: commands.has(expectedWorkflowLine(step)) }).toEqual({ step: step.name, inWorkflow: true });
   }
 });
 

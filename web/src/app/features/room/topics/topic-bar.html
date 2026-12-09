@@ -1,37 +1,60 @@
 @let t = text().topics;
 @if (showChips()) {
   <div class="mr-topic-bar__chips">
-    <mr-chip-strip [label]="t.chipsLabel">
-      <ul class="mr-topic-bar__chip-list">
-        <li>
-          <button
-            type="button"
-            class="mr-topic-bar__chip mr-focus-ring"
-            [class.is-active]="active() === null"
-            [attr.aria-pressed]="active() === null"
-            (click)="store.setActiveTopic(null)"
-          >
-            {{ t.all }}
-          </button>
-        </li>
-        @for (chip of chips(); track chip.path) {
+    @if (adding()) {
+      <mr-topic-add (added)="onAdded($event)" (closed)="closeAdd($event.refocus)" />
+    } @else {
+      <mr-chip-strip [label]="t.chipsLabel">
+        <ul class="mr-topic-bar__chip-list">
+          @if (chips().length > 0) {
+            <li>
+              <button
+                type="button"
+                class="mr-topic-bar__chip mr-focus-ring"
+                [class.is-active]="active() === null"
+                [attr.aria-pressed]="active() === null"
+                (click)="store.setActiveTopic(null)"
+              >
+                {{ t.all }}
+              </button>
+            </li>
+          }
+          @for (chip of chips(); track chip.path) {
+            <li>
+              <button
+                type="button"
+                class="mr-topic-bar__chip mr-focus-ring"
+                [class.is-active]="chip.active"
+                [attr.aria-pressed]="chip.active"
+                (click)="store.toggleTopic(chip.path)"
+              >
+                <span dir="auto">{{ chip.label }}</span>
+                @if (chip.unread > 0) {
+                  <span class="mr-topic-bar__chip-dot" aria-hidden="true"></span>
+                }
+              </button>
+            </li>
+          }
           <li>
             <button
+              #addButton
               type="button"
-              class="mr-topic-bar__chip mr-focus-ring"
-              [class.is-active]="chip.active"
-              [attr.aria-pressed]="chip.active"
-              (click)="store.toggleTopic(chip.path)"
+              class="mr-topic-bar__chip mr-topic-bar__add mr-focus-ring"
+              [class.is-labelled]="chips().length === 0"
+              [attr.aria-label]="chips().length === 0 ? null : t.add"
+              [mrTooltip]="chips().length === 0 ? null : t.add"
+              mrTooltipAria="none"
+              (click)="adding.set(true)"
             >
-              <span dir="auto">{{ chip.label }}</span>
-              @if (chip.unread > 0) {
-                <span class="mr-topic-bar__chip-dot" aria-hidden="true"></span>
+              <svg mrIcon name="plus" [size]="16" />
+              @if (chips().length === 0) {
+                <span>{{ t.add }}</span>
               }
             </button>
           </li>
-        }
-      </ul>
-    </mr-chip-strip>
+        </ul>
+      </mr-chip-strip>
+    }
   </div>
 }
 

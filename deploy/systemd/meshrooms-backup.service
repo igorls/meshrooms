@@ -47,5 +47,7 @@ SystemCallArchitectures=native
 # Only what setpriv needs to become meshrooms. Without CAP_DAC_OVERRIDE root cannot even read the
 # meshrooms-only data folder, and without CAP_CHOWN/CAP_FOWNER it cannot chown or chmod anything there.
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+# Keep the UID switch effective when Bun starts setpriv. The snapshot worker drops the capability as it becomes meshrooms.
+AmbientCapabilities=CAP_SETUID
 MemoryMax=256M
 TimeoutStartSec=10min

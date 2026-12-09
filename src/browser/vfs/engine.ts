@@ -88,12 +88,15 @@ import {
   type VfsTurnMarks,
   computeRevocationPrefixCidDigest,
   coveringRevocationCutoff,
+  inferCurrentHostFromVersion,
   isRecordAllowedByRevocationCutoff,
   isValidKeyEpochHeaderShape,
   judgeByRevocationCutoffs,
   isValidKeyGrantPacketShape,
   isValidKeyWrapChunkShape,
-  openEpochRecordFromStorage,
+  hashEpochHeaderBody,
+  openEpochEntryFromStorage,
+  resolvePriorHostPublicKey,
   sealEpochRecordForStorage,
   verifyKeyEpochHeader,
   type VfsEpochRecord,
@@ -103,6 +106,7 @@ import {
   type VfsKeyringSyncState,
   type VfsRevocationCutoff,
   type VfsRevocationCutoffRecord,
+  type VfsTrustedPriorHosts,
 } from './keyring';
 import {
   VfsEditCoalescer,
@@ -283,7 +287,8 @@ export type VfsSignerLookup = (
 
 export type VfsKeyAcceptContext = {
   roster: SignedRoster;
-  trustedPriorHosts?: Readonly<Record<string, string>>;
+  trustedPriorHosts?: VfsTrustedPriorHosts;
+  currentHostFromVersion?: number;
 };
 
 export type VfsTreeAction =
@@ -1293,9 +1298,17 @@ export class VfsRoomEngine {
       const hexPart = entry.key.slice(`${roomPrefix}epoch:`.length);
       const epoch = Number.parseInt(hexPart, 16);
       if (!Number.isInteger(epoch) || epoch < 1) continue;
-      const rec = await openEpochRecordFromStorage(this.roomId, epoch, entry.value, this.deviceSealKey);
+      const { record: rec, wrapChunks } = await openEpochEntryFromStorage(this.roomId, epoch, entry.value, this.deviceSealKey);
       epochRecords.push(rec);
+      // The epoch entry can survive a shutdown before the separate keyring metadata is written.
+      if (wrapChunks) this.epochBundles.set(epoch, { header: rec.header, wrapChunks });
     }
+    // A stored bundle is only taken for the header of the key this device holds at that epoch.
+    const bundleMatchesHeldKey = async (bundle: PersistedEpochBundle): Promise<boolean> => {
+      const held = this.keyring.getRecord(bundle.header.body.epoch)?.headerHash;
+      if (held === undefined) return true;
+      return (await hashEpochHeaderBody(bundle.header.body)) === held;
+    };
     if (epochRecords.length > 0) {
       await this.keyring.hydrate(epochRecords);
       // Defense-in-depth: any revoked device already carrying a host-signed cutoff was rotated (H4).
@@ -1320,7 +1333,7 @@ export class VfsRoomEngine {
         }
         if (Array.isArray(meta.epochBundles)) {
           for (const bundle of meta.epochBundles) {
-            if (isValidKeyEpochHeaderShape(bundle.header) && Array.isArray(bundle.wrapChunks)) {
+            if (isValidKeyEpochHeaderShape(bundle.header) && Array.isArray(bundle.wrapChunks) && await bundleMatchesHeldKey(bundle)) {
               this.epochBundles.set(bundle.header.body.epoch, bundle);
             }
           }
@@ -1338,7 +1351,7 @@ export class VfsRoomEngine {
       if (kmeta && kmeta.v === 1) {
         if (Array.isArray(kmeta.epochBundles)) {
           for (const bundle of kmeta.epochBundles) {
-            if (isValidKeyEpochHeaderShape(bundle.header) && Array.isArray(bundle.wrapChunks)) {
+            if (isValidKeyEpochHeaderShape(bundle.header) && Array.isArray(bundle.wrapChunks) && await bundleMatchesHeldKey(bundle)) {
               this.epochBundles.set(bundle.header.body.epoch, bundle);
             }
           }
@@ -2948,7 +2961,7 @@ export class VfsRoomEngine {
     return this.serializeWrite(async () => {
       // Round 12: minted staged and published only once written, as a key turn is (rotateEpoch).
       const minted = await this.keyring.bootstrapEpoch1(roster, { staged: true });
-      const sealed = await sealEpochRecordForStorage(this.roomId, minted.record, this.deviceSealKey);
+      const sealed = await sealEpochRecordForStorage(this.roomId, minted.record, this.deviceSealKey, minted.wrapChunks);
       const marksBefore = this.keyring.captureTurnMarks();
       const publish = () => {
         this.keyring.commitMinted([minted.record]);
@@ -3098,7 +3111,7 @@ export class VfsRoomEngine {
       let marksAfter: VfsTurnMarks;
       let keyringSnapshot: PersistedKeyringMeta;
       let metaSnapshot: PersistedEngineMeta;
-      const toSeal: VfsEpochRecord[] = [];
+      const toSeal: Array<{ rec: VfsEpochRecord; wrapChunks?: readonly VfsKeyWrapChunk[] }> = [];
       publish();
       try {
         // The marks go into the keyring state this turn writes (revoked, retired and per-removal marks alike).
@@ -3121,7 +3134,7 @@ export class VfsRoomEngine {
         metaSnapshot = this.buildMetaSnapshot();
         for (let e = minted[0]!.record.epoch - 1; e <= finalMinted.record.epoch; e++) {
           const rec = this.keyring.getRecord(e);
-          if (rec) toSeal.push({ ...rec });
+          if (rec) toSeal.push({ rec: { ...rec }, wrapChunks: this.epochBundles.get(e)?.wrapChunks });
         }
       } finally {
         this.keyring.restoreTurnMarks(marksBefore);
@@ -3129,8 +3142,8 @@ export class VfsRoomEngine {
       }
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
-      for (const rec of toSeal) {
-        const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey);
+      for (const { rec, wrapChunks } of toSeal) {
+        const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey, wrapChunks);
         kvEntries.push({ key: sealed.kvKey, value: sealed.bytes });
       }
       const keyringKey = vfsKeyringMetaKey(this.roomId);
@@ -3164,6 +3177,21 @@ export class VfsRoomEngine {
     });
   }
 
+  private cutoffDevicesForInstalledEpochs(
+    minInstalledEpoch: number,
+    direct: Iterable<string>,
+    field: 'revocationCutoffs' | 'canvasRevocationCutoffs',
+  ): string[] {
+    const ids = new Set<string>(direct);
+    for (const epoch of this.keyring.listEpochs()) {
+      if (epoch <= minInstalledEpoch) continue;
+      const cutoffs = this.keyring.getRecord(epoch)?.header.body[field];
+      if (!cutoffs) continue;
+      for (const devId of Object.keys(cutoffs)) ids.add(devId);
+    }
+    return [...ids];
+  }
+
   private async tryInstallBufferedEpoch(
     headerHash: string,
     ctx: VfsKeyAcceptContext,
@@ -3179,6 +3207,7 @@ export class VfsRoomEngine {
       wrapChunks: chunks,
       roster: ctx.roster,
       trustedPriorHosts: ctx.trustedPriorHosts,
+      currentHostFromVersion: ctx.currentHostFromVersion,
     });
 
     this.pendingKeyHeaders.delete(headerHash);
@@ -3193,7 +3222,7 @@ export class VfsRoomEngine {
       this.keyring.markRevokedRotated(Object.keys(headerCanvasCutoffs));
     }
 
-    const sealed = await sealEpochRecordForStorage(this.roomId, record, this.deviceSealKey);
+    const sealed = await sealEpochRecordForStorage(this.roomId, record, this.deviceSealKey, chunks);
     const keyringKey = vfsKeyringMetaKey(this.roomId);
     const keyringBytes = await this.sealDeviceLocal(keyringKey, this.buildKeyringMetaSnapshot());
     const metaKey = vfsMetaKey(this.roomId);
@@ -3207,12 +3236,23 @@ export class VfsRoomEngine {
       publishValue: metaBytes,
     });
 
-    // R2-B3 replica reconciliation: purge any already-held ops excluded by the host-signed cutoff!
-    if (headerCutoffs && Object.keys(headerCutoffs).length > 0) {
-      await this.reconcileRevocationCutoffs(Object.keys(headerCutoffs));
+    // R2-B3 replica reconciliation: purge any already-held ops excluded by the host-signed cutoff,
+    // and unblock/re-judge any device whose higher-epoch cutoff waited on this backfilled epoch!
+    const vfsCutoffIds = this.cutoffDevicesForInstalledEpochs(
+      record.epoch,
+      headerCutoffs ? Object.keys(headerCutoffs) : [],
+      'revocationCutoffs',
+    );
+    if (vfsCutoffIds.length > 0) {
+      await this.reconcileRevocationCutoffs(vfsCutoffIds);
     }
-    if (headerCanvasCutoffs && Object.keys(headerCanvasCutoffs).length > 0 && this.canvasCutoffReconciler) {
-      await this.canvasCutoffReconciler(Object.keys(headerCanvasCutoffs));
+    const canvasCutoffIds = this.cutoffDevicesForInstalledEpochs(
+      record.epoch,
+      headerCanvasCutoffs ? Object.keys(headerCanvasCutoffs) : [],
+      'canvasRevocationCutoffs',
+    );
+    if (canvasCutoffIds.length > 0 && this.canvasCutoffReconciler) {
+      await this.canvasCutoffReconciler(canvasCutoffIds);
     }
 
     this.emitChange({
@@ -3240,22 +3280,35 @@ export class VfsRoomEngine {
         throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid vfs-key-epoch packet.');
       }
 
-      const { headerHash } = await verifyKeyEpochHeader(header, {
+      const historical = header.body.epoch >= 1 && header.body.epoch < this.keyring.activeEpoch;
+      const { headerHash, priorHost } = await verifyKeyEpochHeader(header, {
         roomId: this.roomId,
         roster: ctx.roster,
         pinnedHost: this.keyring.hostPin,
         trustedPriorHosts: ctx.trustedPriorHosts,
+        currentHostFromVersion: ctx.currentHostFromVersion,
+        allowPriorHost: historical && !!ctx.trustedPriorHosts,
       });
-      this.noteObservedEpoch(header.body.epoch);
 
       // Idempotent if we already hold this exact epoch header.
       const existing = this.keyring.getRecord(header.body.epoch);
       if (existing) {
         if (existing.headerHash === headerHash && existing.header.body.keyCommit === header.body.keyCommit) {
+          this.noteObservedEpoch(header.body.epoch);
           return { accepted: true, installed: existing };
         }
         throw new VfsError('VFS_EPOCH_ROLLBACK', `Conflicting header for already-held epoch ${header.body.epoch}.`);
       }
+
+      this.keyring.validateEpochHeaderPlacement({
+        header,
+        headerHash,
+        priorHost,
+        currentHostFromVersion: ctx.currentHostFromVersion,
+        trustedPriorHosts: ctx.trustedPriorHosts,
+      });
+
+      this.noteObservedEpoch(header.body.epoch);
 
       if (this.pendingKeyHeaders.size >= MAX_PENDING_KEY_HEADERS && !this.pendingKeyHeaders.has(headerHash)) {
         const oldest = this.pendingKeyHeaders.keys().next().value;
@@ -3285,14 +3338,58 @@ export class VfsRoomEngine {
         throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid vfs-key-wrap packet.');
       }
 
-      // Verify sender is the verified host (or a trusted prior host) and authenticate the chunk signature
-      // BEFORE caching it in `epochBundles` or `pendingWrapChunks` (prevents wrap-cache poisoning).
+      // Verify sender is the verified host (or a verified prior host on an anchored backfill) and authenticate
+      // the chunk signature BEFORE caching it in `epochBundles` or `pendingWrapChunks` (prevents wrap-cache poisoning).
       const senderDeviceId = chunk.body.senderDeviceId;
+      const { headerHash, epoch } = chunk.body;
+      const existing = this.keyring.getRecord(epoch);
+      const historical = epoch >= 1 && epoch < this.keyring.activeEpoch;
+      if (historical && !existing) {
+        const next = this.keyring.getRecord(epoch + 1);
+        if (next && next.header.body.prevEpochHash !== headerHash) {
+          throw new VfsError(
+            'VFS_EPOCH_ROLLBACK',
+            `Backfilled key wrap for epoch ${epoch} does not match held epoch ${epoch + 1} prevEpochHash.`,
+          );
+        }
+        if (!next) {
+          let nearestLowerRosterVersion = 1;
+          for (const heldEp of this.keyring.listEpochs()) {
+            if (heldEp < epoch) nearestLowerRosterVersion = this.keyring.getRecord(heldEp)?.rosterVersion ?? 1;
+          }
+          const currentHostFrom = inferCurrentHostFromVersion(ctx.currentHostFromVersion, ctx.trustedPriorHosts);
+          if (senderDeviceId !== ctx.roster.body.host || currentHostFrom > nearestLowerRosterVersion) {
+            throw new VfsError(
+              'VFS_EPOCH_UNAUTHORIZED',
+              `Backfilled key wrap for epoch ${epoch} across a host handoff requires held successor epoch ${epoch + 1}.`,
+              { status: 403 },
+            );
+          }
+        }
+      }
       let senderSignPub: string | undefined;
       if (senderDeviceId === ctx.roster.body.host) {
-        senderSignPub = ctx.roster.body.devices.find(d => d.id === senderDeviceId)?.sign;
-      } else if (ctx.trustedPriorHosts?.[senderDeviceId]) {
-        senderSignPub = ctx.trustedPriorHosts[senderDeviceId];
+        senderSignPub = ctx.roster.body.devices.find(d => d.id === senderDeviceId)?.sign
+          ?? (historical
+            ? resolvePriorHostPublicKey(
+                senderDeviceId,
+                existing?.rosterVersion,
+                ctx.roster.body.version,
+                ctx.trustedPriorHosts,
+              )
+            : undefined);
+      } else {
+        if (!historical) {
+          throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'VfsKeyWrapChunk sender is not the verified room host.', {
+            status: 403,
+          });
+        }
+        senderSignPub = resolvePriorHostPublicKey(
+          senderDeviceId,
+          existing?.rosterVersion,
+          ctx.roster.body.version,
+          ctx.trustedPriorHosts,
+        );
       }
       if (!senderSignPub) {
         throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'VfsKeyWrapChunk sender is not the verified room host.', {
@@ -3308,9 +3405,7 @@ export class VfsRoomEngine {
         throw new VfsError('VFS_INVALID_SIGNATURE', 'Invalid host signature on VfsKeyWrapChunk.');
       }
 
-      const { headerHash, epoch } = chunk.body;
       this.noteObservedEpoch(epoch);
-      const existing = this.keyring.getRecord(epoch);
       if (existing && existing.headerHash === headerHash) {
         // Cache additional verified wrap chunks so this peer can serve them if needed, and return idempotently.
         const bundle = this.epochBundles.get(epoch);
@@ -3422,12 +3517,15 @@ export class VfsRoomEngine {
         grant,
         roster: ctx.roster,
         trustedPriorHosts: ctx.trustedPriorHosts,
+        currentHostFromVersion: ctx.currentHostFromVersion,
       });
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];
       const cutoffsToReconcile = new Set<string>();
       const canvasCutoffsToReconcile = new Set<string>();
+      let minInstalledEpoch = Number.POSITIVE_INFINITY;
       for (const rec of installed) {
+        if (rec.epoch < minInstalledEpoch) minInstalledEpoch = rec.epoch;
         const sealed = await sealEpochRecordForStorage(this.roomId, rec, this.deviceSealKey);
         kvEntries.push({ key: sealed.kvKey, value: sealed.bytes });
         const headerCutoffs = rec.header.body.revocationCutoffs;
@@ -3452,11 +3550,17 @@ export class VfsRoomEngine {
         publishValue: metaBytes,
       });
 
-      if (cutoffsToReconcile.size > 0) {
-        await this.reconcileRevocationCutoffs(cutoffsToReconcile);
+      const vfsCutoffIds = Number.isFinite(minInstalledEpoch)
+        ? this.cutoffDevicesForInstalledEpochs(minInstalledEpoch, cutoffsToReconcile, 'revocationCutoffs')
+        : [...cutoffsToReconcile];
+      if (vfsCutoffIds.length > 0) {
+        await this.reconcileRevocationCutoffs(vfsCutoffIds);
       }
-      if (canvasCutoffsToReconcile.size > 0 && this.canvasCutoffReconciler) {
-        await this.canvasCutoffReconciler([...canvasCutoffsToReconcile]);
+      const canvasCutoffIds = Number.isFinite(minInstalledEpoch)
+        ? this.cutoffDevicesForInstalledEpochs(minInstalledEpoch, canvasCutoffsToReconcile, 'canvasRevocationCutoffs')
+        : [...canvasCutoffsToReconcile];
+      if (canvasCutoffIds.length > 0 && this.canvasCutoffReconciler) {
+        await this.canvasCutoffReconciler(canvasCutoffIds);
       }
 
       if (installed.length > 0) {
@@ -5595,10 +5699,11 @@ export class VfsRoomEngine {
         keyPackets.push(wrapKeyWrapPacket(chunk));
       }
     }
-    // Round 12: epochs below its latest the peer says it lacks. Only what the host already wrapped for that device goes
-    // back: the epoch's signed header with the original chunks holding its wrap, nothing for an epoch it was never
-    // wrapped for. Callers answer only a device the verified roster lists now, whose id the transport bound to the have.
-    for (const epoch of have.missingEpochs ?? []) {
+    // Round 12: epochs below its latest the peer says it lacks, served newest-first so consecutive missed headers
+    // chain backwards from the authenticated successor epoch the peer already holds. Only what the host already wrapped
+    // for that device goes back: the epoch's signed header with the original chunks holding its wrap, nothing for an
+    // epoch it was never wrapped for. Callers answer only a device the verified roster lists now, whose id the transport bound to the have.
+    for (const epoch of [...(have.missingEpochs ?? [])].reverse()) {
       const bundle = this.epochBundles.get(epoch);
       if (!bundle) continue;
       const own = bundle.wrapChunks.filter(c => Object.prototype.hasOwnProperty.call(c.body.wraps, have.deviceId));

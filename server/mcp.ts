@@ -27,7 +27,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { validateVfsPath } from '../src/browser/vfs/path';
-import { agentCli, TEXT_OPTIONS } from './agent-cli';
+import { agentCli, MESSAGE_FORM, TEXT_OPTIONS } from './agent-cli';
 import { VFS_WAKE_COMMANDS } from './agent-watch';
 import { DEFAULT_VFS_ENABLED, readRunnerVfsEnabled, resolveVfsEnabled } from './browser-agent';
 import { VFS_DISABLED_MESSAGE } from './vfs-rpc';
@@ -184,7 +184,7 @@ export const TOOL_SCHEMAS: Record<McpTool, { title: string; description: string;
     },
   },
   attachment: { title: 'Save an attachment', description: 'Fetch a file someone attached to a message, verify it against its signed hash, and save it in the wake folder. Returns the path it saved to.',
-    schema: { type: 'object', properties: { id: str('The attachment id from listen.'), wait_seconds: num('How long to wait for a device that has it (1-300).') }, required: ['id'], additionalProperties: false } },
+    schema: { type: 'object', properties: { id: str('The attachment id from listen.'), message: str('The id of the message that carries it, from listen. Pass it: an attachment id is unique only inside its message. When that listen entry has a messageKey, pass the messageKey instead: more than one message has its id.'), wait_seconds: num('How long to wait for a device that has it (1-300).') }, required: ['id'], additionalProperties: false } },
   status: { title: 'Read room status', description: 'Show members and whether this agent is admitted. Setting a note is not available during a wake.',
     schema: { type: 'object', properties: {}, additionalProperties: false } },
   'role-status': { title: 'Read room role status', description: 'Show the room Curator policy, active role lease holder and epoch, opt-ins, and whether this agent holds the Curator role.',
@@ -258,6 +258,12 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
       throw new Error(`${flag} must be a valid UUID.`);
     }
     argv.push(flag, value.trim().toLowerCase());
+  };
+  // `attachment`'s message: a message id, or the `<deviceId>:<id>` listen gives as messageKey. Nothing else is passed on.
+  const pushMessageForm = (value: unknown) => {
+    if (value === undefined || value === null) return;
+    if (typeof value !== 'string' || !MESSAGE_FORM.test(value.trim())) throw new Error('message must be a message id from listen, or the messageKey listen shows for it (<device id>:<message id>).');
+    argv.push('--message', value.trim().toLowerCase());
   };
   const pushVfsRequestId = (value: unknown) => {
     if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
@@ -360,7 +366,7 @@ export function toolArgv(tool: McpTool, args: Record<string, unknown>, room: str
       push('--reason', args.reason);
       break;
     case 'wake_needs_owner': push('--reason', args.reason); push('--summary', args.summary); break;
-    case 'attachment': push('--id', args.id); push('--wait-seconds', args.wait_seconds); break;
+    case 'attachment': push('--id', args.id); pushMessageForm(args.message); push('--wait-seconds', args.wait_seconds); break;
     case 'vfs-list':
       pushVfsPrefix(args.prefix);
       if (args.include_deleted === true) argv.push('--include-deleted');

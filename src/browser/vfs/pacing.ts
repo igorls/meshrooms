@@ -5,10 +5,7 @@
  * Pure TypeScript with zero runtime dependencies (identical in Browser and Bun).
  */
 
-import {
-  RELAY_MAX_PADDED_PLAINTEXT_BYTES,
-  RELAY_PADDING_BUCKETS,
-} from '../relay-crypto';
+import { paddedRelayWireBytes } from '../relay-crypto';
 import {
   VFS_COALESCE_RELAY_MS,
   VFS_COALESCE_WEBRTC_MS,
@@ -19,39 +16,7 @@ import {
   VfsError,
 } from './constants';
 
-// ---------------------------------------------------------------------------
-// Relay Wire Padding Estimator (matches `src/browser/relay-crypto.ts`)
-// ---------------------------------------------------------------------------
-
-const RELAY_GCM_TAG_BYTES = 16;
-const RELAY_ENVELOPE_BASE_OVERHEAD_BYTES = 480;
-const RELAY_ENVELOPE_PER_RECIPIENT_BYTES = 152;
-
-/**
- * Computes the conservative post-padding E2E relay wire byte size for a plaintext JSON frame of
- * `rawBytes` addressed to `recipientCount` devices, matching `relay-crypto.ts`'s `padPlaintext`
- * buckets (`[1024, 4096, 16384, 32768]`, capped at `RELAY_MAX_PADDED_PLAINTEXT_BYTES = 21 KiB`),
- * AES-256-GCM 16-byte tag, base64 ciphertext expansion, and signed `RelayEnvelope` JSON overhead.
- */
-export function paddedRelayWireBytes(rawBytes: number, recipientCount = 1): number {
-  if (typeof rawBytes !== 'number' || !Number.isFinite(rawBytes) || rawBytes < 0) {
-    return Infinity;
-  }
-  const recipients = Number.isInteger(recipientCount) && recipientCount > 0 ? recipientCount : 1;
-  const needed = 4 + Math.ceil(rawBytes);
-  let bucketSize = 0;
-  for (const rawBucket of RELAY_PADDING_BUCKETS) {
-    const effective = Math.min(rawBucket, RELAY_MAX_PADDED_PLAINTEXT_BYTES);
-    if (needed <= effective) {
-      bucketSize = effective;
-      break;
-    }
-  }
-  const overhead = RELAY_ENVELOPE_BASE_OVERHEAD_BYTES + recipients * RELAY_ENVELOPE_PER_RECIPIENT_BYTES;
-  const effectivePlaintext = bucketSize > 0 ? bucketSize : needed;
-  const ctB64 = Math.ceil((effectivePlaintext + RELAY_GCM_TAG_BYTES) / 3) * 4;
-  return ctB64 + overhead;
-}
+export { paddedRelayWireBytes };
 
 // ---------------------------------------------------------------------------
 // VfsRelayBudget — Sliding-Window Relay Frame & Byte Pacer with Chat Yield

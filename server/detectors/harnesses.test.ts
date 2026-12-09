@@ -4,9 +4,9 @@ import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  AGY_MIN_VERSION, CLAUDE_VERIFIED, CODEX_MIN_VERSION, SESSION_LIMIT, TITLE_CODE_POINTS, agyVersionSupported, claudeSessionFolder, codexVersionSupported, folderLabel, freshAgySession, freshClaudeSession, freshCodexThread, harnessScanner, headLines, hermesIdFresh,
-  listAgySessions, listClaudeSessions, listCodexThreads, listSessions, newestAgySession,
-  parseAgyVersion, parseClaudeVersion, parseCodexVersion, plainText, promptTitle, resolveHarnessProgram, runBounded, scanHarnesses, type CommandResult, type ScanDeps,
+  AGY_MIN_VERSION, CLAUDE_VERIFIED, CODEX_MIN_VERSION, SESSION_LIMIT, TITLE_CODE_POINTS, agyVersionSupported, claudeSessionFolder, codexVersionSupported, copilotSessionFolder, folderLabel, freshAgySession, freshClaudeSession, freshCodexThread, freshCopilotSession, harnessScanner, headLines, hermesIdFresh,
+  listAgySessions, listClaudeSessions, listCodexThreads, listCopilotSessions, listSessions, newestAgySession,
+  parseAgyVersion, parseClaudeVersion, parseCodexVersion, parseCopilotVersion, plainText, promptTitle, resolveHarnessProgram, runBounded, scanHarnesses, type CommandResult, type ScanDeps,
 } from './harnesses';
 import { HERMES_VERIFIED_BUILD } from './hermes';
 import { testDirectory } from '../test-directory';
@@ -67,6 +67,9 @@ test('versions: only the version is kept, and semver minimums open the sessions'
   expect(AGY_MIN_VERSION).toBe('1.2.0');
   expect(parseAgyVersion('1.5.17\n')).toBe('1.5.17');
   expect(parseAgyVersion('agy 1.5.17')).toBeNull();
+  expect(parseCopilotVersion('GitHub Copilot CLI version 1.0.12\n')).toBe('1.0.12');
+  expect(parseCopilotVersion('copilot CLI 1.0.12-beta.1\n')).toBe('1.0.12-beta.1');
+  expect(parseCopilotVersion('not a version')).toBeNull();
   for (const ok of ['1.2.0', '1.5.17', '2.0.0']) expect(agyVersionSupported(ok)).toBe(true);
   for (const old of ['1.1.9', '0.9.0', null]) expect(agyVersionSupported(old)).toBe(false);
 });
@@ -135,7 +138,7 @@ test('Codex threads: newest first, subagents\' threads left out, Codex\'s own th
 });
 
 /** A machine where `found` programs answer `--version` with what `answers` says. */
-function machine(answers: Partial<Record<'claude' | 'codex' | 'hermes' | 'agy', CommandResult | 'missing'>>, dirs: { claudeDir?: string; codexHome?: string; agyCliDir?: string } = {}) {
+function machine(answers: Partial<Record<'claude' | 'codex' | 'hermes' | 'agy' | 'copilot', CommandResult | 'missing'>>, dirs: { claudeDir?: string; codexHome?: string; agyCliDir?: string; copilotHome?: string } = {}) {
   const asked: string[] = [];
   const deps: ScanDeps = {
     resolve: name => { if (answers[name as 'claude'] === 'missing' || answers[name as 'claude'] === undefined) throw new Error('not on PATH'); return { file: `/bin/${name}`, prefix: [] }; },
@@ -146,7 +149,7 @@ function machine(answers: Partial<Record<'claude' | 'codex' | 'hermes' | 'agy', 
       if (args[0] === '--version') return answer;
       return { ok: true, stdout: 'No sessions found.\n' };
     },
-    claudeDir: dirs.claudeDir ?? folder(), codexHome: dirs.codexHome ?? folder(), agyCliDir: dirs.agyCliDir ?? folder(),
+    claudeDir: dirs.claudeDir ?? folder(), codexHome: dirs.codexHome ?? folder(), agyCliDir: dirs.agyCliDir ?? folder(), copilotHome: dirs.copilotHome ?? folder(),
   };
   return { deps, asked };
 }
@@ -161,6 +164,7 @@ test('the scan: what is installed and which sessions can be listed, failing clos
     { harness: 'codex', label: 'Codex', detected: true, version: '0.158.0', sessionsAvailable: false, reason: 'unsupported-version' },
     { harness: 'hermes', label: 'Hermes', detected: true, version: HERMES_VERIFIED_BUILD, sessionsAvailable: true },
     { harness: 'agy', label: 'Antigravity', detected: true, version: '1.5.17', sessionsAvailable: true },
+    { harness: 'copilot', label: 'GitHub Copilot', detected: false, sessionsAvailable: false, reason: 'not-found' },
     { harness: 'exec', label: 'Custom command', detected: true, sessionsAvailable: false, reason: 'custom-command' },
   ]);
   // Newer Codex versions >= 0.159.0 are supported without needing narrow allowlist bumps.
@@ -181,12 +185,49 @@ test('the scan: what is installed and which sessions can be listed, failing clos
     { harness: 'codex', label: 'Codex', detected: true, sessionsAvailable: false, reason: 'version-command-failed' },
     { harness: 'hermes', label: 'Hermes', detected: true, version: '0.21.4', sessionsAvailable: false, reason: 'unsupported-version' },
     { harness: 'agy', label: 'Antigravity', detected: true, version: '1.0.0', sessionsAvailable: false, reason: 'unsupported-version' },
+    { harness: 'copilot', label: 'GitHub Copilot', detected: false, sessionsAvailable: false, reason: 'not-found' },
     { harness: 'exec', label: 'Custom command', detected: true, sessionsAvailable: false, reason: 'custom-command' },
   ]);
   const garbled = machine({ claude: ok('C:\\private\\path\\claude.exe crashed'), codex: { ok: false, reason: 'not-found' } });
   const [claude, codex] = await scanHarnesses(garbled.deps);
   expect(claude).toEqual({ harness: 'claude', label: 'Claude Code', detected: true, sessionsAvailable: false, reason: 'unsupported-version' });
   expect(codex).toMatchObject({ detected: false, reason: 'not-found' });
+});
+
+test('Copilot CLI and app sessions are listed by ID and activity without reading or exposing their conversation text', async () => {
+  const home = folder(), state = join(home, 'session-state'), older = uuid(), newer = uuid();
+  const newerCwd = process.platform === 'win32' ? 'C:\\work\\newer' : '/work/newer';
+  mkdirSync(join(state, older), { recursive: true });
+  mkdirSync(join(state, newer), { recursive: true });
+  writeFileSync(join(state, older, 'events.jsonl'), jsonl([
+    { type: 'session.start', data: { sessionId: older, context: { cwd: 'C:\\work\\older' } } },
+    { type: 'user.message', data: { content: 'private older prompt' } },
+  ]));
+  writeFileSync(join(state, newer, 'events.jsonl'), jsonl([
+    { type: 'session.start', data: { sessionId: newer, context: { cwd: newerCwd } } },
+    { type: 'user.message', data: { content: 'private newer prompt' } },
+  ]));
+  age(join(state, older, 'events.jsonl'), 30);
+  age(join(state, newer, 'events.jsonl'), 5);
+  mkdirSync(join(state, 'not-a-session'));
+  writeFileSync(join(state, 'not-a-session', 'ignore.jsonl'), 'private');
+
+  const sessions = listCopilotSessions(home).sessions;
+  expect(sessions.map(session => session.id)).toEqual([newer, older]);
+  expect(sessions[0]).toMatchObject({ title: null, folder: 'newer' });
+  expect(sessions[0].lastActiveAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  expect(JSON.stringify(sessions)).not.toMatch(/private|events\.jsonl|session-state/);
+  expect(copilotSessionFolder(newer, home)).toBe(newerCwd);
+  expect(copilotSessionFolder(uuid(), home)).toBeUndefined();
+  expect(freshCopilotSession(newer, Date.now() - 10_000, home)).toBe(true);
+  expect(freshCopilotSession(older, Date.now() + 10_000, home)).toBe(false);
+
+  const copilot = machine({ copilot: { ok: true, stdout: 'GitHub Copilot CLI version 1.0.12\n' } }, { copilotHome: home });
+  expect((await scanHarnesses(copilot.deps)).find(scan => scan.harness === 'copilot')).toEqual({
+    harness: 'copilot', label: 'GitHub Copilot', detected: true, version: '1.0.12', sessionsAvailable: true,
+  });
+  expect(copilot.asked).toContain('/bin/copilot --no-auto-update --version');
+  expect((await listSessions('copilot', copilot.deps)).sessions.map(session => session.id)).toEqual([newer, older]);
 });
 
 test('the daemon\'s scanner scans once per period, and asks again after a failure', async () => {

@@ -1,14 +1,17 @@
+import { DOCUMENT } from '@angular/common';
 import { Service, inject, signal } from '@angular/core';
 import type { RecentRoom } from '@domain/browser/background';
 import type { RoomSettings } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import type { AnswerOf, PayloadOf, RoomAction } from '../../data-plane/protocol.model';
+import { forgetCardRoom } from '../prefs/card-trust-forget';
 import { RoomsStore } from './rooms-store';
 
 @Service()
 export class RoomCommands {
   private readonly plane = inject(DATA_PLANE);
   private readonly rooms = inject(RoomsStore);
+  private readonly doc = inject(DOCUMENT);
 
   private readonly _busy = signal(false);
   private readonly _error = signal<unknown>(null);
@@ -81,6 +84,13 @@ export class RoomCommands {
     return this.run(roomId, 'remove', { memberId });
   }
 
+  /** The reader leaves the room: what this device kept for its cards goes with their place in it. */
+  async leaveRoom(roomId: string, selfId: string): Promise<Record<string, unknown>> {
+    const answer = await this.removeMember(roomId, selfId);
+    forgetCardRoom(this.doc, roomId);
+    return answer;
+  }
+
   /** Shares the room's documents and canvas with a member, earlier ones included; it cannot be taken back. */
   shareWorkspace(roomId: string, memberId: string): Promise<Record<string, unknown>> {
     return this.run(roomId, 'share-workspace', { memberId });
@@ -99,6 +109,8 @@ export class RoomCommands {
     this._error.set(null);
     try {
       const remaining = await this.plane.forget(roomId);
+      // Whose cards to show without asking was a choice made in this room; it does not outlive the reader's place in it.
+      forgetCardRoom(this.doc, roomId);
       this.rooms.applyRecent(remaining);
       return remaining;
     } catch (error) {

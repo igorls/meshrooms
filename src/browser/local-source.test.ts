@@ -576,3 +576,37 @@ test('an older view answer cannot undo a newer status, nor an older status a new
     }
   }
 });
+
+test('takeNewHost on the local page asks the person device (take-new-host) and passes its answer on: taken, a known reason, or failed', async () => {
+  session('test-session');
+  const roomId = crypto.randomUUID();
+  const view = () => Response.json({ roomId, origin: 'http://127.0.0.1', title: 'Room', state: 'joined', memberId: 'm',
+    status: { memberId: 'm', devices: [], connected: [], activity: {} }, messages: [], deleted: [], more: false, taskOps: [], decisionOps: [], reactions: [], files: {}, read: { at: 0 } });
+  const asked: unknown[] = [];
+  let answer: () => Response = () => Response.json({ ok: true, hostFingerprint: 'cd34'.repeat(8) });
+  fakeFetch(async (path, init?: RequestInit) => {
+    const url = String(path);
+    if (url.endsWith(`/api/local/rooms/${roomId}/take-new-host`)) {
+      expect(init?.method).toBe('POST');
+      asked.push(JSON.parse(String(init?.body)));
+      return answer();
+    }
+    if (url.includes('/events')) return Response.json({ cursor: 'c.0', events: [] });
+    return view();
+  });
+  let room: RoomSession | undefined;
+  const events = new Proxy({}, { get: (_, name) => name === 'ready' ? (next: RoomSession) => { room = next; } : () => {} }) as RoomEvents;
+  const opened = new LocalSource().open(roomId, 'local', events);
+  for (let i = 0; i < 200 && !room; i++) await Bun.sleep(10);
+  expect(await room!.takeNewHost!('CD34 cd34 CD34 cd34 CD34 cd34 CD34 cd34')).toEqual({ ok: true, hostFingerprint: 'cd34'.repeat(8) });
+  expect(asked).toEqual([{ fingerprint: 'CD34 cd34 CD34 cd34 CD34 cd34 CD34 cd34' }]);
+  for (const code of ['not-held', 'no-link', 'link-expired', 'fingerprint-mismatch', 'already-used'] as const) {
+    answer = () => Response.json({ ok: false, code });
+    expect(await room!.takeNewHost!('cd34'.repeat(8))).toEqual({ ok: false, code });
+  }
+  answer = () => Response.json({ ok: false, code: 'something-else', message: 'Nothing was changed.' });
+  expect(await room!.takeNewHost!('cd34'.repeat(8))).toEqual({ ok: false, code: 'failed', message: 'Nothing was changed.' });
+  answer = () => Response.json({ error: 'Meshrooms could not complete this request.' }, { status: 500 });
+  expect(await room!.takeNewHost!('cd34'.repeat(8))).toEqual({ ok: false, code: 'failed' });
+  opened.dispose();
+});

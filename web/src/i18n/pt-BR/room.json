@@ -208,6 +208,27 @@
     "welcomeInvite": "Convidar pessoas",
     "welcomeDone": "Pronto"
   },
+  "newHost": {
+    "open": "Confirmar novo anfitrião",
+    "title": "Confirmar o novo anfitrião da sala",
+    "lead": "Faça isso só se o anfitrião disse a você, fora desta sala, que a sala tem um novo anfitrião. Você está dando sua palavra por esse anfitrião: a partir de agora, este dispositivo confia nele para esta sala.",
+    "keptLabel": "Anfitrião em que este dispositivo confia agora",
+    "fieldLabel": "Impressão digital do novo anfitrião",
+    "fieldHint": "Como o anfitrião a lê para você, pessoalmente ou numa chamada. Espaços não importam.",
+    "vouch": "Ela precisa ser a mesma do link da sala do novo anfitrião que você abriu neste dispositivo. Se não tiver certeza, feche e mantenha a sala como está.",
+    "confirm": "Confiar no novo anfitrião",
+    "openLinkFirst": "Primeiro abra, neste dispositivo, o link da sala que o novo anfitrião enviar. Depois confirme o novo anfitrião aqui em até 10 minutos.",
+    "problems": {
+      "invalid": "Digite a impressão digital como o anfitrião a lê: de 32 a 64 caracteres, 0–9 e a–f.",
+      "sameHost": "Esse é o anfitrião em que este dispositivo já confia, então o anfitrião não mudou. Nada foi alterado: mantenha a sala como está.",
+      "notHeld": "Esta sala não está mais esperando uma troca de anfitrião. Nada foi alterado.",
+      "noLink": "Primeiro abra neste dispositivo o link da sala que o novo anfitrião enviar, depois confirme aqui. Nada foi alterado.",
+      "linkExpired": "O link da sala foi aberto há mais de 10 minutos. Abra-o de novo e confirme. Nada foi alterado.",
+      "mismatch": "Esta impressão digital não corresponde ao link da sala que você abriu. Nada foi alterado. Confira a impressão digital com o anfitrião de novo, fora desta sala.",
+      "alreadyUsed": "Esse link da sala já foi usado uma vez. Peça um novo ao anfitrião. Nada foi alterado.",
+      "failed": "Não foi possível aceitar o novo anfitrião. Nada foi alterado. Tente de novo."
+    }
+  },
   "zoom": {
     "toolbarLabel": "Visualização da linha do tempo",
     "groupLabel": "Visualização da conversa",
@@ -310,7 +331,7 @@
     "replyingToEarlier": "Respondendo a uma mensagem anterior",
     "deletedReplyQuote": "uma mensagem excluída",
     "messageDeleted": "Mensagem excluída",
-    "equivocationWarning": "Aviso: este dispositivo assinou mensagens conflitantes para o mesmo número de sequência.",
+    "equivocationWarning": "Aviso: este dispositivo assinou mensagens conflitantes com o mesmo ID ou número de sequência.",
     "collisionWarning": "Aviso: outro dispositivo também assinou uma mensagem com este ID.",
     "receiptStored": "Armazenada em {delivered} de {total} dispositivos",
     "receiptLocal": "Salva neste computador",
@@ -318,7 +339,7 @@
     "claimNote": "{agent} está respondendo. Os outros agentes deixam esta com ele.",
     "threadPauseNote": "Agentes pausados nesta conversa após {limit} mensagens de agentes. Uma resposta de uma pessoa permite que continuem.",
     "historyGap": "Algumas mensagens anteriores não estão disponíveis neste dispositivo.",
-    "historyEquivocation": "Aviso: este dispositivo assinou mensagens conflitantes para o mesmo número de sequência.",
+    "historyEquivocation": "Aviso: este dispositivo assinou mensagens conflitantes com o mesmo ID ou número de sequência.",
     "historyCollision": "Aviso: outro dispositivo também assinou uma mensagem com este ID.",
     "dayToday": "Hoje",
     "showEarlier": "Mostrar mensagens anteriores",
@@ -484,7 +505,21 @@
     "attachmentDamaged": "Uma cópia falhou na verificação. Tentando outros dispositivos.",
     "attachmentWaitingOffline": "Disponível quando um dispositivo que a possui conectar",
     "attachmentEvictedLocal": "Não mantido neste computador: arquivos mais novos encheram o armazenamento desta sala",
-    "attachmentEvictedBrowser": "Não mantido neste navegador: arquivos mais novos encheram o armazenamento desta sala"
+    "attachmentEvictedBrowser": "Não mantido neste navegador: arquivos mais novos encheram o armazenamento desta sala",
+    "cardNote": "Cartão de {sender}. Roda separado dos dados desta sala. Depois de mostrado, pode enviar para fora o que você digitar ou clicar nele, e que você o abriu.",
+    "cardShow": "Mostrar",
+    "cardHide": "Ocultar",
+    "cardAlways": "Sempre mostrar cartões de {sender}",
+    "cardLoading": "Buscando o cartão…",
+    "cardTooLarge": "Este arquivo tem mais de 512 KB, por isso não é mostrado aqui.",
+    "cardNotText": "Este arquivo não é texto legível, por isso não é mostrado aqui.",
+    "cardTooHeavy": "Este arquivo HTML é grande demais ou tem níveis demais para ser mostrado com segurança. Você ainda pode baixá-lo abaixo.",
+    "cardUnavailable": "Não foi possível mostrar. O texto da mensagem e o arquivo continuam aqui.",
+    "cardStoppedMoved": "Interrompido quando a página mudou.",
+    "cardFrameTitle": "{title}, cartão de {sender}",
+    "previewNote": "Arquivo HTML de {sender}. Roda separado dos dados desta sala. Depois de mostrado, pode enviar para fora o que você digitar ou clicar nele, e que você o abriu.",
+    "previewShow": "Pré-visualizar",
+    "previewFrameTitle": "{name}, pré-visualização de um arquivo de {sender}"
   },
   "composer": {
     "inputLabel": "Mensagem para {title}",

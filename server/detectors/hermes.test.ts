@@ -1,8 +1,8 @@
-import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, jest, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectHermes, HERMES_MAX_OUTPUT_BYTES, HERMES_MIN_VERSION, HERMES_VERIFIED_BUILD, hermesVersionSupported, parseHermesSessions, parseHermesVersion, runHermesCommand, type HermesCommandResult, type HermesRunner } from './hermes';
+import { detectHermes, HERMES_MAX_OUTPUT_BYTES, HERMES_MIN_VERSION, HERMES_TIMEOUT_MS, HERMES_VERIFIED_BUILD, hermesVersionSupported, parseHermesSessions, parseHermesVersion, runHermesCommand, type HermesCommandResult, type HermesRunner } from './hermes';
 import { cappedFixture, headerFixture, listingFixture, rowFixture, versionFixture } from './fixtures/hermes-fixtures';
 
 const good = (stdout: string): HermesCommandResult => ({ ok: true, stdout });
@@ -122,7 +122,16 @@ test('transport enforces stdout/stderr bounds, errors, missing binary and hard t
   const oldPath = process.env.PATH, oldMode = process.env.HERMES_DETECTOR_FIXTURE_MODE;
   try {
     const launcher = join(dir, 'hermes');
-    writeFileSync(launcher, `#!${process.execPath}\nconst mode = process.env.HERMES_DETECTOR_FIXTURE_MODE;\nif (mode === 'stdout') process.stdout.write('x'.repeat(200000));\nelse if (mode === 'stderr') process.stderr.write('x'.repeat(200000));\nelse if (mode === 'fail') { process.stderr.write('PRIVATE_SYNTHETIC_ERROR'); process.exit(3); }\nelse if (mode === 'hang') setInterval(() => {}, 1000);\nelse process.stdout.write('fixture');\n`);
+    writeFileSync(launcher, `#!${process.execPath}
+const mode = process.env.HERMES_DETECTOR_FIXTURE_MODE;
+if (mode === 'stdout') process.stdout.write('x'.repeat(200000));
+else if (mode === 'stderr') process.stderr.write('x'.repeat(200000));
+else if (mode === 'fail') { process.stderr.write('PRIVATE_SYNTHETIC_ERROR'); process.exit(3); }
+else if (mode === 'hang') {
+  require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'ready'))}, '');
+  setTimeout(() => {}, 10_000); // Let a broken transport test release its child.
+} else process.stdout.write('fixture');
+`);
     chmodSync(launcher, 0o700);
     process.env.PATH = dir;
     expect(await runHermesCommand(['--version'])).toEqual(good('fixture'));
@@ -133,7 +142,22 @@ test('transport enforces stdout/stderr bounds, errors, missing binary and hard t
     process.env.HERMES_DETECTOR_FIXTURE_MODE = 'fail';
     expect(await runHermesCommand(['--version'])).toEqual({ ok: false, reason: 'failed' });
     process.env.HERMES_DETECTOR_FIXTURE_MODE = 'hang';
-    expect(await runHermesCommand(['--version'])).toEqual({ ok: false, reason: 'timeout' });
+    const ready = Promise.withResolvers<void>();
+    const watcher = watch(dir, (_event, name) => { if (name === 'ready') ready.resolve(); });
+    jest.useFakeTimers();
+    try {
+      const result = runHermesCommand(['--version']);
+      await Promise.race([ready.promise, result.then(() => { throw new Error('Hermes fixture exited before it was ready'); })]);
+      expect(HERMES_TIMEOUT_MS).toBe(30_000);
+      jest.advanceTimersByTime(HERMES_TIMEOUT_MS - 1);
+      const pending = Symbol('pending');
+      expect(await Promise.race([result, Promise.resolve(pending)])).toBe(pending);
+      jest.advanceTimersByTime(1);
+      expect(await result).toEqual({ ok: false, reason: 'timeout' });
+    } finally {
+      jest.useRealTimers();
+      watcher.close();
+    }
     rmSync(launcher);
     expect(await runHermesCommand(['--version'])).toEqual({ ok: false, reason: 'not-found' });
   } finally {

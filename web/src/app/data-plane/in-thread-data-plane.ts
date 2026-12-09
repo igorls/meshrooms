@@ -1,3 +1,4 @@
+import type { TakeNewHostResult } from '@domain/browser/protocol';
 import type { Task } from '@domain/collab';
 import type { ActivityRecord } from '@domain/browser/activity';
 import {
@@ -9,7 +10,7 @@ import {
 } from '@domain/browser/background';
 import type { TaskBody } from '@domain/browser/board';
 import type { ControlSelf } from '@domain/browser/control-client';
-import { due, foldDecisions, type Decision, type DecisionBody, type VoteBody } from '@domain/browser/decisions';
+import type { Decision, DecisionBody, VoteBody } from '@domain/browser/decisions';
 import { messageKey } from '@domain/browser/history-sync';
 import {
   BrowserSource,
@@ -1073,6 +1074,12 @@ export class InThreadDataPlane implements DataPlane {
     return state.session.paths();
   }
 
+  async takeNewHost(roomId: string, fingerprint: string): Promise<TakeNewHostResult> {
+    const session = this.rooms.get(roomId)?.session;
+    if (!session?.takeNewHost) return { ok: false, code: 'not-held' };
+    return session.takeNewHost(fingerprint);
+  }
+
   async auditSnapshot(roomId: string): Promise<AuditRoomInput | undefined> {
     const state = this.rooms.get(roomId);
     if (!state) return undefined;
@@ -1386,7 +1393,7 @@ export class InThreadDataPlane implements DataPlane {
 
   private recomputeDecisions(state: OpenRoomState, events: DataEvent[]): void {
     const members = state.status?.members ?? [];
-    const decisions = foldDecisions(state.decisionOps, {
+    const decisions = state.projection.foldDecisions(state.decisionOps, {
       ownerId: state.status?.ownerId,
       members: [...members],
       former: (state.status?.formerDevices ?? []).map(f => ({ id: f.memberId, role: f.role })),
@@ -1435,7 +1442,7 @@ export class InThreadDataPlane implements DataPlane {
         state.decisionRetryCounts.delete(d.key);
         continue;
       }
-      if (d.createdBy !== selfId || !due(d, at)) continue;
+      if (d.createdBy !== selfId || !state.projection.due(d, at)) continue;
       if (!d.settled && !deadlineReady) continue;
       const attemptKey = `${d.key}:${String(d.revision)}:${String(d.votes.length)}`;
       if (state.closingDecisions.has(attemptKey)) continue;

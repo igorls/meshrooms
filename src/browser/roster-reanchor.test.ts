@@ -347,7 +347,8 @@ describe('a browser device away longer than the service keeps the room\'s roster
       expect(engine.verifiedRoster.body.version).toBe(1);
       expect(engine.verifiedRoster.body.host).toBe(host.id);
       expect(status.trust.relink).toBeUndefined();
-      expect(status.trust.hostChanged).toEqual({ anchored: host.id, served: newHost.id, ...(freshPin === newHost.id.slice(0, 32) ? { link: freshPin } : {}) });
+      // The link opened in this page load is kept for the person to vouch for a new host with (take-new-host.test.ts).
+      expect(status.trust.hostChanged).toEqual({ anchored: host.id, served: newHost.id, ...(freshPin === newHost.id.slice(0, 32) ? { link: freshPin } : {}), hasFreshHostLink: !!freshPin });
       expect(engine.freshPin).toBeUndefined();
       await engine.close();
     }

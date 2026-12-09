@@ -30,7 +30,9 @@
 ./server/identity-keys.test.ts
 ./server/person-pairing.test.ts
 ./server/person-retract.test.ts
+./server/person-attachment-copies.test.ts
 ./server/person-live.test.ts
+./server/person-new-host.test.ts
 ./server/process-identity.test.ts
 ./server/session-process.test.ts
 ./server/local-api.test.ts

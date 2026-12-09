@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RTCPeerConnection } from 'werift';
 import { attachmentRef } from '../../src/browser/files';
-import { buildHistoryHave } from '../../src/browser/history-sync';
+import { historyChunks, selectHistoryEntries } from '../../src/browser/history-exchange';
+import { rosterServeRule } from '../../src/browser/history-roster';
+import { analyzeHistory, buildHistoryHave } from '../../src/browser/history-sync';
 import { base64, DEFAULT_ROOM_SETTINGS, deviceId, encode, type RoomStatus } from '../../src/browser/protocol';
 import type { RelayClient, RelayClientOptions } from '../../src/browser/relay-client';
 import {
@@ -530,3 +532,80 @@ test('a bridge\'s status file shows the history setting from its verified roster
   await until(() => shown()?.settings?.floor === 'open', 'the service\'s rules');
   expect(shown()).toMatchObject({ historyForNewcomers: true, settings: { historyForNewcomers: true } });
 }, 60_000);
+
+test('a bridge keeps its active body-digest slice across paginated history responses until the terminal page (#419)', async () => {
+  const roomId = crypto.randomUUID(), hostMember = crypto.randomUUID(), botMember = crypto.randomUUID();
+  const bridge = await lowestAgent(roomId);
+  const self = await bridge.ensureIdentity();
+  const host = await deviceAbove(self.id, hostMember);
+  const hostEntry = await entryOf(roomId, host, 1000);
+  const botEntry = await agentEntry(bridge, botMember, hostMember, 1000);
+  const v1 = await signRoster({ ...(await rosterOf(roomId, host, [hostEntry, botEntry], 1)).body, historyForNewcomers: true }, host.sign);
+  bridge.recordVerifiedRoster(v1);
+
+  const conflictId = crypto.randomUUID();
+  const bodyA = { kind: 'message' as const, roomId, id: conflictId, deviceId: host.id, memberId: hostMember, text: 'promise A', at: 3000, seq: 1, visibility: 'room' as const };
+  const bodyB = { kind: 'message' as const, roomId, id: conflictId, deviceId: host.id, memberId: hostMember, text: 'promise B', at: 3001, seq: 1, visibility: 'room' as const };
+  const shared: Stored[] = [];
+  for (let i = 0; i < 40; i++) {
+    const body = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: host.id, memberId: hostMember, text: `same-${i}`, at: 3100 + i, seq: 2 + i, visibility: 'room' as const };
+    shared.push({ packet: { body, signature: await host.sign(body) }, targets: [], receipts: [], receivedAt: 3100 + i } as Stored);
+  }
+  // Bridge holds bodyB + 40 matching messages (<= 128 total, so no `moreHashes` flag on page 1);
+  // Host holds bodyA (oldest receivedAt, landing on Page 2) + 40 matching messages + 64 newer missing messages filling Page 1 (`more: true, nextCursor`).
+  writeFileSync(join(bridge.dir, 'messages.json'), JSON.stringify([
+    { packet: { body: bodyB, signature: await host.sign(bodyB) }, targets: [], receipts: [], receivedAt: 3000 },
+    ...shared,
+  ]));
+  const page1Missing: Stored[] = [];
+  for (let i = 0; i < 64; i++) {
+    const body = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: host.id, memberId: hostMember, text: `missing-${i}`, at: 5000 + i, seq: 42 + i, visibility: 'room' as const };
+    page1Missing.push({ packet: { body, signature: await host.sign(body) }, targets: [], receipts: [], receivedAt: 5000 + i } as Stored);
+  }
+  const hostHeld: Stored[] = [
+    { packet: { body: bodyA, signature: await host.sign(bodyA) }, targets: [], receipts: [], receivedAt: 3000 } as Stored,
+    ...shared,
+    ...page1Missing,
+  ];
+
+  const relay = fakeRelay(bridge);
+  const status = (): RoomStatus => ({
+    roomId, epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: botMember, ownerId: hostMember, relayUrl: 'ws://127.0.0.1:1/api/relay/v1',
+    members: [
+      { id: hostMember, name: 'Host', role: 'human', joinedAt: 1000 },
+      { id: botMember, name: 'Bot', role: 'agent', operatorId: hostMember, joinedAt: 1000 },
+    ],
+    devices: [record(botEntry, 1000, 's-self'), record(hostEntry, 1000, 's-host')],
+    roster: v1, settings: { ...DEFAULT_ROOM_SETTINGS, historyForNewcomers: true },
+  } as unknown as RoomStatus);
+  startBridge(bridge, status);
+
+  let envSeq = 0, pagesServed = 0;
+  const processed = new Set<object>();
+  await until(() => {
+    const haves = relay.enqueued.filter(e => e.packet?.kind === 'history-have' && e.recipients.includes(host.id));
+    for (const item of haves) {
+      if (processed.has(item)) continue;
+      processed.add(item);
+      const page = selectHistoryEntries(hostHeld, item.packet, self.id, status(), hostMember, undefined, v1, undefined, { selfDeviceId: host.id, rosterRule: rosterServeRule });
+      pagesServed++;
+      void (async () => {
+        const chunks = page.entries.length
+          ? historyChunks(roomId, page.entries, page.more, page.nextCursor)
+          : (item.packet.cursor || item.packet.moreHashes ? [{ kind: 'history' as const, roomId, entries: [], done: true as const }] : []);
+        for (const chunk of chunks) {
+          relay.send(await encryptRelayEnvelope(chunk, {
+            room: roomId, from: host.id, id: `h-${++envSeq}`, seq: envSeq, rosterVersion: 1, lane: 'primary', recipients: [botEntry], sign: host.sign,
+          }));
+        }
+      })();
+    }
+    const stored = bridge.messages();
+    return stored.length === 105 && analyzeHistory(stored).equivocatingMessageIds.has(conflictId);
+  }, 'bridge paginated conflict discovery');
+
+  expect(pagesServed).toBeGreaterThanOrEqual(2);
+  const conflicted = bridge.messages().find(m => m.packet.body.id === conflictId) as Stored | undefined;
+  expect(conflicted?.packet.body.text).toBe('promise B');
+  expect(conflicted?.conflict?.body.text).toBe('promise A');
+}, 30_000);

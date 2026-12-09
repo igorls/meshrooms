@@ -5,7 +5,10 @@ import { Icon } from '../../../ui/icon/icon';
 import { topicLabel } from './topic-path';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
-/** Naming a new topic in the rail: a hash, the name as it is typed, and beneath it what the name will become. */
+/**
+ * Naming a new topic, in the rail or, on a phone, in the topic bar above the conversation: a hash, the name as it is
+ * typed, and beneath it what the name will become.
+ */
 @Component({
   selector: 'mr-topic-add',
   imports: [Icon, Tooltip],

@@ -1,0 +1,34 @@
+<div class="mr-agent-card__head">
+  <div class="mr-agent-card__what">
+    <span class="mr-agent-card__title">{{ labels().heading }}</span>
+    <span class="mr-agent-card__note">{{ labels().note }}</span>
+  </div>
+  @if (down()) {
+    <!-- Taken down: neither Show nor Hide is offered for this file again. -->
+  } @else if (wanted()) {
+    <button mrButton variant="quiet" size="compact" type="button" class="mr-agent-card__toggle" (click)="hide()">{{ labels().hide }}</button>
+  } @else {
+    <button mrButton variant="secondary" size="compact" type="button" class="mr-agent-card__toggle" (click)="show()">{{ labels().show }}</button>
+  }
+</div>
+@if (offerAlways() && !down()) {
+  <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+  <label mrCheckboxRow class="mr-agent-card__always" [checked]="always()" (checkedChange)="onAlways($event)">{{ labels().always }}</label>
+}
+@if (loading()) {
+  <p class="mr-agent-card__status" role="status">{{ labels().loading }}</p>
+}
+@if (problem()) {
+  <p class="mr-agent-card__status mr-agent-card__status--problem" role="status">{{ problem() }}</p>
+}
+@if (frameHtml() !== null) {
+  <iframe
+    #frame
+    class="mr-agent-card__frame"
+    sandbox="allow-scripts"
+    referrerpolicy="no-referrer"
+    loading="eager"
+    (load)="onFrameLoad()"
+    [title]="labels().frameTitle"
+  ></iframe>
+}

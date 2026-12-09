@@ -13,6 +13,7 @@
  *   preserved and surfaced as evidence rather than hidden; missing sequence numbers are exposed as O(N) ranges.
  */
 import type { AttachmentRef } from './files';
+import type { MessageCard } from './card';
 import type { DirectOffer } from './direct';
 import { MAX_STORED_MESSAGES } from './history';
 import type { MessageVisibility, RoomStatus } from './protocol';
@@ -90,6 +91,8 @@ export type HistoryMessageBody = {
   attachments?: AttachmentRef[];
   /** Direct files offered (docs/flows/direct-files.md). */
   offers?: DirectOffer[];
+  /** An agent card (card.ts): served on exactly as signed, and read only through `messageCard`. */
+  card?: MessageCard;
   visibility?: MessageVisibility;
   seq?: number;
   /**
@@ -128,6 +131,8 @@ export type HistoryStoredMessage = {
   retracted?: true;
   receivedAt?: number;
   replicated?: true;
+  /** Verified second signed packet under the same `(deviceId, id)` with a distinct body (ID equivocation evidence). */
+  conflict?: HistoryEntryPacket;
 };
 
 export type HistoryHavePacket = {
@@ -137,8 +142,12 @@ export type HistoryHavePacket = {
   vector: Record<string, number>;
   /** Coalesced `[start, end]` sequence ranges strictly above `vector[dev]` (excluding equivocating seqs). */
   haveSeqs?: Record<string, SeqRange[]>;
-  /** 16-hex `(deviceId, id)` digests of already-held equivocating messages so peers still forward unknown conflicting evidence without infinite resends. */
+  /** 16-hex digests of already-held equivocating messages so peers forward unknown conflicting evidence without infinite resends. */
   conflictIds?: string[];
+  /** 16-hex `(deviceId, id)` -> 16-hex `(deviceId, signedBody)` digests rotated across retained live messages so split peers detect same-ID body equivocation. */
+  bodyHashes?: Record<string, string>;
+  /** True when the requester still has older retained `bodyHashes` slices to rotate through in this sync pass. */
+  moreHashes?: true;
   /** 16-hex `(deviceId, id)` digests of held legacy (seq-less) messages, used only between devices qualifying for `'members'`. */
   legacyIds?: string[];
   /** Server-side pagination cursor echoed from the previous round's `nextCursor` so progress never depends on summary caps or author clocks. */
@@ -350,11 +359,17 @@ export function isHistoryHavePacket(value: unknown, roomId: string): value is Hi
     if (!Array.isArray(p.conflictIds) || p.conflictIds.length > MAX_CONFLICT_IDS) return false;
     for (const id of p.conflictIds) if (typeof id !== 'string' || !DIGEST_HEX.test(id)) return false;
   }
+  if (p.bodyHashes !== undefined) {
+    if (!p.bodyHashes || typeof p.bodyHashes !== 'object' || Array.isArray(p.bodyHashes)) return false;
+    const es = Object.entries(p.bodyHashes as Record<string, unknown>);
+    if (es.length > MAX_CONFLICT_IDS || es.some(([k, v]) => !DIGEST_HEX.test(k) || typeof v !== 'string' || !DIGEST_HEX.test(v))) return false;
+  }
   if (p.legacyIds !== undefined) {
     if (!Array.isArray(p.legacyIds) || p.legacyIds.length > MAX_LEGACY_IDS) return false;
     for (const id of p.legacyIds) if (typeof id !== 'string' || !DIGEST_HEX.test(id)) return false;
   }
   if (p.cursor !== undefined && !isHistoryCursor(p.cursor)) return false;
+  if (p.moreHashes !== undefined && p.moreHashes !== true) return false;
   if (p.windowFullAt !== undefined && (typeof p.windowFullAt !== 'number' || !Number.isSafeInteger(p.windowFullAt) || p.windowFullAt < 0 || p.windowFullAt > MAX_TIME)) return false;
   return true;
 }
@@ -481,21 +496,41 @@ function subtractSeqs(ranges: readonly SeqRange[], explained: ReadonlySet<number
  * time and O(N) space (never iterating `1..maxSeq`), detects `(deviceId, seq)` equivocation and cross-device ID
  * collisions, and distinguishes protocol sync gaps (`gapsByDevice`) from unexplained interior gaps (`unexplainedGapsByDevice`).
  */
+const bodyDigest = (b: HistoryMessageBody): string => entryDigest(b.deviceId, JSON.stringify(b));
+
 export function analyzeHistory(
-  messages: readonly Pick<HistoryStoredMessage, 'packet'>[],
+  messages: readonly Pick<HistoryStoredMessage, 'packet' | 'conflict'>[],
   retractions?: readonly RetractBody[],
 ): HistoryAnalysis {
   const byDevice = new Map<string, Map<number, Set<string>>>();
   const memberByDevice = new Map<string, string>();
   const heldTargets = new Set<string>();
+  const heldDeviceTargets = new Set<string>();
   const devicesById = new Map<string, Set<string>>();
+  const equivocatingDevices = new Set<string>();
+  const equivocatingMessageKeys = new Set<string>();
+  const equivocatingMessageIds = new Set<string>();
+  const conflictSeqsByDevice = new Map<string, Set<number>>();
   for (const m of messages) {
     const b = m.packet.body;
     heldTargets.add(`${b.memberId}\0${b.id}`);
+    heldDeviceTargets.add(`${b.deviceId}\0${b.id}`);
     memberByDevice.set(b.deviceId, b.memberId);
     let idDevs = devicesById.get(b.id);
     if (!idDevs) { idDevs = new Set(); devicesById.set(b.id, idDevs); }
     idDevs.add(b.deviceId);
+    if (m.conflict) {
+      equivocatingDevices.add(b.deviceId);
+      equivocatingMessageKeys.add(messageKey(b.deviceId, b.id));
+      equivocatingMessageIds.add(b.id);
+      for (const s of [b.seq, m.conflict.body.seq]) {
+        if (typeof s === 'number' && Number.isSafeInteger(s) && s >= 1) {
+          let set = conflictSeqsByDevice.get(b.deviceId);
+          if (!set) { set = new Set(); conflictSeqsByDevice.set(b.deviceId, set); }
+          set.add(s);
+        }
+      }
+    }
     if (typeof b.seq !== 'number' || !Number.isSafeInteger(b.seq) || b.seq < 1) continue;
     let seqMap = byDevice.get(b.deviceId);
     if (!seqMap) { seqMap = new Map(); byDevice.set(b.deviceId, seqMap); }
@@ -514,7 +549,7 @@ export function analyzeHistory(
   const retractedSeqsByMember = new Map<string, Set<number>>();
   const unresolvedByMember = new Map<string, { count: number }>();
   for (const op of retractions ?? []) {
-    if (heldTargets.has(`${op.memberId}\0${op.target}`)) continue;
+    if (op.targetDeviceId ? heldDeviceTargets.has(`${op.targetDeviceId}\0${op.target}`) : heldTargets.has(`${op.memberId}\0${op.target}`)) continue;
     if (typeof op.seq === 'number' && Number.isSafeInteger(op.seq) && op.seq >= 1) {
       if (op.targetDeviceId) {
         let set = retractedSeqsByDevice.get(op.targetDeviceId);
@@ -534,9 +569,6 @@ export function analyzeHistory(
 
   const vector: Record<string, number> = {};
   const haveSeqs: Record<string, SeqRange[]> = {};
-  const equivocatingDevices = new Set<string>();
-  const equivocatingMessageKeys = new Set<string>();
-  const equivocatingMessageIds = new Set<string>();
   const firstConflictSeq = new Map<string, number>();
   const gapsByDevice = new Map<string, SeqRange[]>();
   const interiorGapsByDevice = new Map<string, SeqRange[]>();
@@ -544,7 +576,8 @@ export function analyzeHistory(
 
   for (const [dev, seqMap] of byDevice) {
     const sorted = [...seqMap.keys()].sort((a, b) => a - b);
-    let firstConflict: number | undefined;
+    const conflictSeqs = conflictSeqsByDevice.get(dev);
+    let firstConflict: number | undefined = conflictSeqs ? Math.min(...conflictSeqs) : undefined;
     for (const seq of sorted) {
       const ids = seqMap.get(seq)!;
       if (ids.size > 1) {
@@ -553,7 +586,7 @@ export function analyzeHistory(
           equivocatingMessageIds.add(id);
           equivocatingMessageKeys.add(messageKey(dev, id));
         }
-        if (firstConflict === undefined) firstConflict = seq;
+        if (firstConflict === undefined || seq < firstConflict) firstConflict = seq;
       }
     }
     if (firstConflict !== undefined) firstConflictSeq.set(dev, firstConflict);
@@ -582,7 +615,7 @@ export function analyzeHistory(
       expected = seq + 1;
       const ids = seqMap.get(seq)!;
       // Keep equivocating seqs out of `haveSeqs` so peers still forward unknown conflicting evidence.
-      if (seq > contiguous && ids.size === 1) {
+      if (seq > contiguous && ids.size === 1 && !conflictSeqs?.has(seq)) {
         const last = sparse.at(-1);
         if (last && last[1] + 1 === seq) last[1] = seq;
         else sparse.push([seq, seq]);
@@ -619,11 +652,40 @@ export function analyzeHistory(
   };
 }
 
+/** Per-peer rotating cursor over retained `bodyHashes` slices (`MAX_CONFLICT_IDS` entries per `history-have`). */
+export type BodyHashScan = {
+  offset: number;
+  checked?: Set<string>;
+  active?: Record<string, string>;
+  lastKeys?: string[];
+  uncheckedTotal?: number;
+  total?: number;
+};
+
+const MIN_BODY_HASHES = 32;
+
+/** Advances `scan` past the completed `bodyHashes` slice; returns `true` when unread entries remain in the current pass. */
+export function stepBodyHashScan(scan: BodyHashScan | undefined): boolean {
+  if (!scan) return false;
+  const keys = scan.lastKeys, remainingBefore = scan.uncheckedTotal ?? 0;
+  scan.active = undefined;
+  scan.lastKeys = undefined;
+  scan.uncheckedTotal = 0;
+  if (!scan.total) return false;
+  const sent = keys?.length ?? 0;
+  if (sent > 0) {
+    scan.checked ??= new Set();
+    for (const k of keys!) scan.checked.add(k);
+    scan.offset = (scan.offset + sent) % scan.total;
+  }
+  return sent > 0 && remainingBefore > sent;
+}
+
 /** Builds a bounded `history-have` summary packet guaranteed to fit under `HISTORY_CHUNK_CHARS`. */
 export function buildHistoryHave(
   roomId: string,
-  messages: readonly Pick<HistoryStoredMessage, 'packet'>[],
-  options: { cursor?: HistoryCursor; maxStored?: number; analysis?: HistoryAnalysis } = {},
+  messages: readonly Pick<HistoryStoredMessage, 'packet' | 'conflict' | 'retracted'>[],
+  options: { cursor?: HistoryCursor; maxStored?: number; analysis?: HistoryAnalysis; bodyHashOffset?: number; scan?: BodyHashScan } = {},
 ): HistoryHavePacket {
   const analysis = options.analysis ?? analyzeHistory(messages);
   const vector: Record<string, number> = Object.fromEntries(
@@ -648,15 +710,49 @@ export function buildHistoryHave(
     legacyIds.push(digest);
   }
 
-  const conflictSeen = new Set<string>();
-  const conflictIds: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && conflictIds.length < MAX_CONFLICT_IDS; i--) {
-    const b = messages[i].packet.body;
-    if (!analysis.equivocatingMessageKeys.has(messageKey(b.deviceId, b.id))) continue;
-    const digest = entryDigest(b.deviceId, b.id);
-    if (conflictSeen.has(digest)) continue;
-    conflictSeen.add(digest);
-    conflictIds.push(digest);
+  const conflictSeen = new Set<string>(), conflictIds: string[] = [], eligible: [string, HistoryMessageBody][] = [], eligibleSeen = new Set<string>();
+  const pushConflict = (d: string) => { if (!conflictSeen.has(d) && conflictIds.length < MAX_CONFLICT_IDS) { conflictSeen.add(d); conflictIds.push(d); } };
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i], b = m.packet.body, isEq = analysis.equivocatingMessageKeys.has(messageKey(b.deviceId, b.id));
+    if (isEq) {
+      if (conflictIds.length < MAX_CONFLICT_IDS) {
+        if (m.conflict) { pushConflict(bodyDigest(b)); pushConflict(bodyDigest(m.conflict.body)); }
+        else pushConflict(entryDigest(b.deviceId, b.id));
+      }
+    } else if (!isRetracted(m)) {
+      const k = entryDigest(b.deviceId, b.id);
+      if (!eligibleSeen.has(k)) { eligibleSeen.add(k); eligible.push([k, b]); }
+    }
+  }
+  const totalEligible = eligible.length, scan = options.scan;
+  let bodyHashes: Record<string, string> = {};
+  let take = 0, uncheckedCount = 0;
+  if (options.cursor && scan?.active) {
+    bodyHashes = { ...scan.active };
+    take = Object.keys(bodyHashes).length;
+    uncheckedCount = scan.uncheckedTotal ?? 0;
+  } else {
+    if (scan) scan.checked ??= new Set();
+    const rawOffset = options.bodyHashOffset ?? scan?.offset ?? 0;
+    const start = totalEligible ? ((Math.trunc(rawOffset) % totalEligible) + totalEligible) % totalEligible : 0;
+    for (let n = 0; n < totalEligible; n++) {
+      const [k, b] = eligible[(start + n) % totalEligible]!;
+      if (scan?.checked) {
+        if (scan.checked.has(k)) continue;
+        uncheckedCount++;
+        if (take < MAX_CONFLICT_IDS) { bodyHashes[k] = bodyDigest(b); take++; }
+      } else if (take < MAX_CONFLICT_IDS) {
+        bodyHashes[k] = bodyDigest(b);
+        take++;
+      } else break;
+    }
+    if (scan && uncheckedCount === 0 && totalEligible > 0) {
+      take = Math.min(MAX_CONFLICT_IDS, totalEligible);
+      for (let n = 0; n < take; n++) {
+        const [k, b] = eligible[(start + n) % totalEligible]!;
+        bodyHashes[k] = bodyDigest(b);
+      }
+    }
   }
 
   // When our rolling window is full and no single member holds >= half (where windowMessages would evict by half-cap
@@ -683,13 +779,20 @@ export function buildHistoryHave(
     vector,
     ...(haveSeqs ? { haveSeqs } : {}),
     ...(conflictIds.length ? { conflictIds } : {}),
+    ...(take ? { bodyHashes } : {}),
+    ...(!options.cursor && scan && uncheckedCount > 0 ? { moreHashes: true } : {}),
     ...(legacyIds.length ? { legacyIds } : {}),
     ...(options.cursor ? { cursor: options.cursor } : {}),
     ...(windowFullAt !== undefined ? { windowFullAt } : {}),
   };
 
-  // Enforce `HISTORY_CHUNK_CHARS` across summary fields (`legacyIds -> conflictIds -> haveSeqs -> vector`),
-  // always keeping `cursor` intact so server-side pagination still converges past any summary cap.
+  // Enforce `HISTORY_CHUNK_CHARS` across summary fields while preserving at least `MIN_BODY_HASHES` digest room
+  // (plus 160 chars of cursor headroom on page 1 so paginated follow-ups keep the active slice intact) before trimming sparse summaries.
+  const firstPassCap = HISTORY_CHUNK_CHARS - (options.cursor ? 0 : 160);
+  while (packet.bodyHashes && Object.keys(packet.bodyHashes).length > MIN_BODY_HASHES && JSON.stringify(packet).length > firstPassCap) {
+    const keys = Object.keys(packet.bodyHashes), keep = Math.max(MIN_BODY_HASHES, keys.length >> 1);
+    packet.bodyHashes = Object.fromEntries(keys.slice(0, keep).map(k => [k, packet.bodyHashes![k]]));
+  }
   while (packet.legacyIds?.length && JSON.stringify(packet).length > HISTORY_CHUNK_CHARS) {
     packet.legacyIds = packet.legacyIds.slice(0, Math.floor(packet.legacyIds.length / 2));
     if (!packet.legacyIds.length) delete packet.legacyIds;
@@ -710,10 +813,30 @@ export function buildHistoryHave(
       if (!Object.keys(packet.haveSeqs).length) delete packet.haveSeqs;
     }
   }
+  while (packet.bodyHashes && JSON.stringify(packet).length > HISTORY_CHUNK_CHARS) {
+    const keys = Object.keys(packet.bodyHashes), keep = keys.length >> 1;
+    if (!keep) delete packet.bodyHashes;
+    else packet.bodyHashes = Object.fromEntries(keys.slice(0, keep).map(k => [k, packet.bodyHashes![k]]));
+  }
   while (Object.keys(packet.vector).length > 0 && JSON.stringify(packet).length > HISTORY_CHUNK_CHARS) {
     const keys = Object.keys(packet.vector);
     const keep = Math.floor(keys.length / 2);
     packet.vector = Object.fromEntries(keys.slice(0, keep).map(k => [k, packet.vector[k]]));
+  }
+  const sentKeys = packet.bodyHashes ? Object.keys(packet.bodyHashes) : [];
+  if (scan) {
+    scan.total = Math.max(scan.total ?? 0, totalEligible);
+    if (options.cursor && scan.active) {
+      if (scan.lastKeys && sentKeys.length < scan.lastKeys.length) {
+        const survived = new Set(sentKeys);
+        scan.lastKeys = scan.lastKeys.filter(k => survived.has(k));
+      }
+    } else {
+      scan.active = packet.bodyHashes;
+      scan.lastKeys = sentKeys;
+      scan.uncheckedTotal = uncheckedCount;
+    }
+    if (!packet.moreHashes || !sentKeys.length || uncheckedCount <= sentKeys.length) delete packet.moreHashes;
   }
   return packet;
 }
@@ -835,7 +958,7 @@ export const AUDIENCE_AHEAD_MS = 10 * 60_000;
  * `mayServeMessage` with the requester resolved once: the roster/device lookup, the member and its `joinedAt` do not
  * depend on the entry, so a history page over N messages costs N cheap checks instead of N roster scans.
  */
-function servePolicy(
+export function servePolicy(
   requesterDeviceId: string,
   status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
   selfMemberId?: string,
@@ -901,168 +1024,4 @@ function servePolicy(
     const receiptTime = entry.receivedAt ?? body.at;
     return j <= Math.min(receiptTime, body.at);
   };
-}
-
-function serveCursorOf(m: Pick<HistoryStoredMessage, 'packet' | 'receivedAt'>): HistoryCursor {
-  const b = m.packet.body;
-  const r = typeof m.receivedAt === 'number' && Number.isSafeInteger(m.receivedAt) && m.receivedAt >= 0 && m.receivedAt <= MAX_TIME ? m.receivedAt : 0;
-  const s = typeof b.seq === 'number' && Number.isSafeInteger(b.seq) && b.seq >= 1 && b.seq <= MAX_MESSAGE_SEQ ? b.seq : 0;
-  return { r, d: b.deviceId, s, i: b.id };
-}
-
-/**
- * Strict total order for serving history pages, newest-received first:
- * `(receivedAt desc, deviceId desc, seq desc, id desc)`.
- * Never depends on author-chosen `at`, so a malicious member signing far-future `at` values can never
- * jump to the front of every batch or stall pagination for other members.
- */
-function compareServeCursor(a: HistoryCursor, b: HistoryCursor): number {
-  if (a.r !== b.r) return b.r - a.r;
-  if (a.d !== b.d) return b.d < a.d ? -1 : 1;
-  if (a.s !== b.s) return b.s - a.s;
-  if (a.i !== b.i) return b.i < a.i ? -1 : 1;
-  return 0;
-}
-
-/**
- * Selects the next authorized page of messages that `requesterDeviceId` is missing according to `have`,
- * using the serving peer's deterministic `(receivedAt, deviceId, seq, id)` order and optional `have.cursor`
- * so progress is guaranteed even past sparse-range, conflict-digest, or legacy-digest summary caps.
- */
-export function selectHistoryEntries(
-  messages: readonly HistoryStoredMessage[],
-  have: HistoryHavePacket,
-  requesterDeviceId: string,
-  status: Pick<RoomStatus, 'devices' | 'members'> | undefined,
-  selfMemberId?: string,
-  limit = MAX_HISTORY_PER_RESPONSE,
-  verifiedRoster?: SignedRoster,
-  /** `analyzeHistory(messages)` when the caller already holds it for this exact array (it is O(N log N)). */
-  analysis: HistoryAnalysis = analyzeHistory(messages),
-  options: ServeOptions = {},
-): { entries: HistoryEntryPacket[]; more: boolean; nextCursor?: HistoryCursor } {
-  const mayServe = servePolicy(requesterDeviceId, status, selfMemberId, verifiedRoster, options);
-  const conflictHave = new Set(have.conflictIds ?? []);
-  const legacyHave = new Set(have.legacyIds ?? []);
-  const candidates: { msg: HistoryStoredMessage; cursor: HistoryCursor }[] = [];
-
-  for (const m of messages) {
-    if (!mayServe(m)) continue;
-    const b = m.packet.body;
-    if (have.windowFullAt !== undefined && b.at < have.windowFullAt) continue;
-    const cursor = serveCursorOf(m);
-    if (have.cursor && compareServeCursor(cursor, have.cursor) <= 0) continue;
-    if (typeof b.seq === 'number' && Number.isSafeInteger(b.seq) && b.seq >= 1) {
-      const isConflict = analysis.equivocatingMessageKeys.has(messageKey(b.deviceId, b.id));
-      if (isConflict) {
-        if (conflictHave.has(entryDigest(b.deviceId, b.id))) continue;
-        candidates.push({ msg: m, cursor });
-        continue;
-      }
-      const theirContiguous = have.vector[b.deviceId] ?? 0;
-      if (b.seq <= theirContiguous) continue;
-      if (inSeqRanges(have.haveSeqs?.[b.deviceId], b.seq)) continue;
-      candidates.push({ msg: m, cursor });
-    } else {
-      if (legacyHave.has(entryDigest(b.deviceId, b.id))) continue;
-      candidates.push({ msg: m, cursor });
-    }
-  }
-
-  candidates.sort((a, b) => compareServeCursor(a.cursor, b.cursor));
-
-  const more = candidates.length > limit;
-  const page = candidates.slice(0, limit);
-  const entries = page.map(c => c.msg.packet);
-  const nextCursor = more && page.length ? page.at(-1)!.cursor : undefined;
-  return { entries, more, ...(nextCursor ? { nextCursor } : {}) };
-}
-
-/** Splits history entries into wire chunks under `HISTORY_CHUNK_CHARS`, tagging the final chunk with `more`+`nextCursor` or `done: true`. */
-export function historyChunks(
-  roomId: string,
-  entries: readonly HistoryEntryPacket[],
-  more = false,
-  nextCursor?: HistoryCursor,
-): HistoryPacket[] {
-  const chunks: HistoryPacket[] = [];
-  let current: HistoryEntryPacket[] = [];
-  let size = 0;
-  for (const entry of entries) {
-    const length = JSON.stringify(entry).length + 1;
-    if (current.length && size + length > HISTORY_CHUNK_CHARS) {
-      chunks.push({ kind: 'history', roomId, entries: current });
-      current = [];
-      size = 0;
-    }
-    current.push(entry);
-    size += length;
-  }
-  if (current.length) {
-    chunks.push({
-      kind: 'history',
-      roomId,
-      entries: current,
-      ...(more ? { more: true, ...(nextCursor ? { nextCursor } : {}) } : { done: true as const }),
-    });
-  }
-  return chunks;
-}
-
-function compareHistoryOrder(a: Pick<HistoryStoredMessage, 'packet'>, b: Pick<HistoryStoredMessage, 'packet'>): number {
-  const dt = a.packet.body.at - b.packet.body.at;
-  if (dt !== 0) return dt;
-  if (a.packet.body.deviceId === b.packet.body.deviceId) {
-    const ds = (a.packet.body.seq ?? 0) - (b.packet.body.seq ?? 0);
-    if (ds !== 0) return ds;
-  }
-  if (a.packet.body.id !== b.packet.body.id) return a.packet.body.id < b.packet.body.id ? -1 : 1;
-  return a.packet.body.deviceId < b.packet.body.deviceId ? -1 : a.packet.body.deviceId > b.packet.body.deviceId ? 1 : 0;
-}
-
-/**
- * Merges newly accepted replicated history messages into `existing` WITHOUT reordering any two elements of `existing`.
- *
- * - Deduplicates by composite `(deviceId, id)` so an attacker cannot squat on another member's message ID.
- * - Preserves live arrival order (protecting positional agent cursors in `evaluateWake` and `windowMessages` eviction),
- *   inserting each sorted incoming entry right after the last existing entry that precedes it chronologically.
- * - Never inserts a cross-device ID collision copy ahead of an already-held message with the same bare `id`,
- *   preventing backdated colliding copies from rewinding cursors or hijacking bare-ID references.
- */
-export function mergeHistoryMessages<T extends Pick<HistoryStoredMessage, 'packet'>>(
-  existing: readonly T[],
-  incoming: readonly T[],
-): { messages: T[]; added: T[] } {
-  const held = new Set(existing.map(m => messageKey(m.packet.body.deviceId, m.packet.body.id)));
-  const lastExistingIndexById = new Map<string, number>();
-  for (let i = 0; i < existing.length; i++) {
-    lastExistingIndexById.set(existing[i].packet.body.id, i);
-  }
-  const added: T[] = [];
-  for (const m of incoming) {
-    const k = messageKey(m.packet.body.deviceId, m.packet.body.id);
-    if (held.has(k)) continue;
-    held.add(k);
-    added.push(m);
-  }
-  if (!added.length) return { messages: [...existing], added: [] };
-  added.sort(compareHistoryOrder);
-
-  const buckets: T[][] = Array.from({ length: existing.length + 1 }, () => []);
-  for (const item of added) {
-    const minSlot = lastExistingIndexById.has(item.packet.body.id) ? lastExistingIndexById.get(item.packet.body.id)! + 1 : 0;
-    let slot = minSlot;
-    for (let i = existing.length - 1; i >= minSlot; i--) {
-      if (compareHistoryOrder(existing[i], item) <= 0) {
-        slot = i + 1;
-        break;
-      }
-    }
-    buckets[slot].push(item);
-  }
-  const merged: T[] = [...buckets[0]];
-  for (let i = 0; i < existing.length; i++) {
-    merged.push(existing[i], ...buckets[i + 1]);
-  }
-  return { messages: merged, added };
 }

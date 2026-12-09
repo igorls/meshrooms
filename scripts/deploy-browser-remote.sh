@@ -345,7 +345,9 @@ prune_asset_pool() {
   [[ -d $ASSET_POOL ]] || return 0
   local removed
   removed=$(find "$ASSET_POOL" -maxdepth 1 -type f -mtime +"$ASSET_POOL_DAYS" -print -delete | wc -l | tr -d ' ')
-  ((removed > 0)) && log "pruned $removed expired asset(s) older than ${ASSET_POOL_DAYS}d from $ASSET_POOL" || true
+  if ((removed > 0)); then
+    log "pruned $removed expired asset(s) older than ${ASSET_POOL_DAYS}d from $ASSET_POOL"
+  fi
 }
 
 ensure_asset_fallback_env() {

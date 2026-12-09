@@ -247,10 +247,15 @@ open; the watcher closes it for an unattended agent, without keeping a model run
   - refuses `watch*`, `stop`, `connect`, `run`, `profile`, `avatar`, `rooms`, `task-issue`, `issue-task`, and roster
     notes (`status --note`, which everyone sees);
   - refuses any room but that one;
-  - accepts files to attach or read as text (`--attach`, `--text-file`, `--context-file`, `--plan-file` and the other
-    `-file` options) only from inside the wake folder, checked by real path, so no `..` and no link or junction leading
-    out;
-  - saves downloads only there (`attachment --out` is refused);
+  - accepts files to attach or read as text (`--attach`, `--card`, `--text-file`, `--context-file`, `--plan-file` and the other
+    `-file` options) only from the wake folder itself: a file directly in it, never one in a folder inside it, so
+    there is no folder on the way that a wake could swap for a link while a command runs. No `..`, no link or
+    junction, and no file with a second name on disk (a hard link). The file is opened once and read through that
+    handle; after the read its name must still be that same regular file, and the wake folder the same folder,
+    looked at before the name and again after it;
+  - saves downloads only in `downloads/` inside the wake folder (`attachment --out` is refused), so a downloaded file
+    is not sent on by its path. A card is signed under the agent’s name. Write its HTML in the wake folder or use
+    `--card -` to supply original HTML on stdin;
   - never installs, replaces or starts a runner.
 
   For Claude Code this holds: its tool rules allow only those bridge subcommands, as written, so nothing can clear the
@@ -513,6 +518,7 @@ no longer goes deaf when a runner or a hand-started watcher dies, or when its op
 | `claude` | `claude -p --output-format json` in `--cwd`, prompt on stdin | `--resume <id>` with `--session` or the session `connect --session` recorded; otherwise `--continue` (the most recent conversation in `--cwd`), refused when the folder has more than one recent session unless `--last` | `--permission-mode dontAsk`; `--allowedTools` with one `Bash(bun "<launcher>" <subcommand> *)` rule per wake subcommand; `--disallowedTools Write Edit MultiEdit NotebookEdit WebFetch WebSearch Task Agent PowerShell`, plus `Read(...)` denies (which cover Grep and Glob) for the secrets listed below and `Read(**/.env*)`; `--strict-mcp-config`; `--setting-sources ""`, so none of the operator's settings files load (`--claude-settings user,project,local` names the ones that should); `--add-dir` for the wake folder; `--allow-tools` adds rules and can lift a deny; `watch` refuses a `--cwd` that contains the agent folder, the bridge, or those secrets |
 | `codex` | `codex exec resume <id> - --skip-git-repo-check` from the room's wake folder, prompt on stdin | `--session <thread id>` (a CLI or Codex app thread), or `--last --cwd <folder>`, which pins the newest thread working there when the watcher starts; one of them is required | `default_permissions="meshrooms_wake"`, a permission profile that `extends` read-only (or the operator's own named profile), with `write` for `live/ outbox/ files/ wants/ wake/` of the room, `deny` for the secrets and `.env` globs listed below, and `network.enabled=false`; `approval_policy="never"`, `web_search="disabled"`, each configured MCP server `enabled=false`, and `--disable` for computer and browser use, plugins, apps, image generation and multi-agent; never the bypass flag; `watch` refuses when the operator's top-level config is read-only, or has a legacy `profile` line Codex 0.159 rejects |
 | `exec` | the `--command` template, split into arguments without a shell; `{prompt_file}` and `{room}` are filled in per argument | up to the command | the command's own, plus the bridge's wake mode |
+| `copilot` | GitHub Copilot CLI in Agent Client Protocol (ACP) mode over stdio | `--session <uuid>` or `--last` selects a CLI or desktop session. The app can also create a new session. | The wake uses its room’s Meshrooms MCP tools. A session already open in another client stays with that client. |
 | `hermes` | `hermes chat --query-file <prompt file> --oneshot --resume <id> --no-restore-cwd --source tool --pass-session-id --ignore-rules --format stream-json --toolsets meshrooms-<first 8 of the room id> --max-turns 12 --run-budget 240` | `--session <id>`, **required**: Hermes has no `--continue`, and a wake never resumes "whatever ran last" | Hermes has no per-invocation tool allowlist, so the **toolset list is the boundary**: the wake runs with its room's MCP server's tools (plus Hermes's own three-tool catalog, see below) and nothing else, so it has no terminal, file or code-execution tool |
 | `dsh` | `dsh --profile <profile> "<prompt>"` in the room folder (default profile `headless`), prompt as a single argv element, no shell | fresh session per wake in v1 (`--session` and `--last` refused); wakes still serialize per agent folder (`dsh:<agentHome>`) | Profile-controlled sandbox (`workspace-write` fences writes to the room folder) and approval policy (`never` recommended; `ask` fails closed in headless). Reads are unrestricted in v1, like `exec`. |
 
@@ -863,7 +869,8 @@ its purpose and its risk. Everything is opt-in, and the defaults are least-privi
 - Room text reaches the harness only through `listen` output and the fenced wake context file, never as a
   command-line argument or a shell string. The prompt is fixed text: room id, launcher path, wake folder, the context
   file's path, request ids, and the rules.
-- A wake reaches one room. It can attach only files from its own wake folder, and download only into it.
+- A wake reaches one room. It can attach only files directly in its own wake folder, and download only into that
+  folder's `downloads/`.
 - The runner checks every queued item again before it signs it (see Wake mode), since a Codex wake could write the
   outbox directly. What a Codex wake can still queue that way are messages and changes a person's message would have
   allowed anyway, in that room. It can also attach any file it can read and copy into `files/`: that is anything but

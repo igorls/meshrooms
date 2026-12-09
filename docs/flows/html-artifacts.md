@@ -196,10 +196,16 @@ Sandboxed artifacts are treated as untrusted room content (`web/src/app/features
 Running an HTML artifact grants it JavaScript execution inside the browser; it can still send out data it is allowed to
 read:
 
-- **Frame self-navigation & WebRTC STUN:** Once running, an artifact can send data it read from its folder to an
-  external host by navigating its own frame (`location.href = ...`) or, in Chromium, via `RTCPeerConnection` STUN
-  requests (Chromium does not enforce `webrtc 'block'`). Navigated pages can never access the VFS bridge, and folder
-  scoping restricts what the artifact could read beforehand.
+- **Outside hosts:** Once running, an artifact can send data it read from its folder to an external host. Measured
+  ways: `RTCPeerConnection` STUN and TURN requests (Chromium does not enforce `webrtc 'block'`), and the framed
+  document's own link hints (`dns-prefetch`, `preconnect`, and in Chromium a full GET through
+  `<link rel="prerender">`). No frame policy closes these, so the app never says a running artifact or card cannot
+  reach the network. Folder scoping restricts what the artifact could read beforehand.
+- **Frame self-navigation:** The framed document cannot navigate itself to another site: every app page sends a
+  `frame-src` that names the shell's exact address and nothing else, and the servers refuse any other framed request
+  (`web/e2e/specs/room/card-navigation.spec.ts`). Known limits: a request for the shell's address with a query, or
+  with an escaped path, passes the page policy and is sent before the server refuses it; in Firefox a blocked
+  navigation fires no `load`, so it can be repeated.
 - **Referrer overrides in WebKit and Firefox:** Fixed-head `<meta name="referrer" content="no-referrer">` stops default
   origin referrers in Firefox and WebKit, but an artifact's own later `<a referrerpolicy="unsafe-url">` can still
   override it to send the parent app origin in Firefox, and in WebKit either `<meta name="referrer" content="unsafe-url">`

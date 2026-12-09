@@ -9,12 +9,12 @@ import { listRetiredDevices, MAX_HISTORY_FORMER_DEVICES, openAdmission, upsertRe
 import { attachmentRef } from './files';
 import { deviceCodeRequest, newDeviceCodeAsk } from './device-code';
 import { MAX_STORED_MESSAGES } from './history';
+import { historyChunks } from './history-exchange';
 import {
   analyzeHistory,
   buildHistoryHave,
   HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_SERVE_BURST,
-  historyChunks,
   MAX_SEQ_JUMP,
   type HistoryPacket,
 } from './history-sync';

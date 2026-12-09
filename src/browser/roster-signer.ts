@@ -95,3 +95,65 @@ export function rosterSigner(input: {
   const kept = chain.some(r => r.body.devices.some(d => d.id === deviceId));
   return { publicKey: former.publicKey, memberId: kept ? prior(former.publicKey, former.memberId) : former.memberId };
 }
+
+/** One uninterrupted host tenure `[fromVersion, toVersion]` from a room's verified roster chain. */
+export type PriorHostTenure = {
+  signPublicKey: string;
+  fromVersion: number;
+  toVersion: number;
+};
+
+/** Verified prior host tenures and the roster version where the current host's active tenure began. */
+export type VerifiedHostChain = {
+  trustedPriorHosts?: Record<string, PriorHostTenure[]>;
+  currentHostFromVersion: number;
+};
+
+/**
+ * Extracts every former host's verified signing key and roster-version tenure bounds `[fromVersion, toVersion]`
+ * from the verified roster chain (`history` + `roster`), plus `currentHostFromVersion` where `roster.body.host`'s
+ * current uninterrupted tenure began. Each host transfer step `v_N (host A) -> v_{N+1} (host B, signed by A)`
+ * partitions authority disjointly: `A` up to `v_N`, `B` from `v_{N+1}` onward.
+ */
+export function verifiedPriorHosts(input: {
+  roster: SignedRoster;
+  history: readonly SignedRoster[];
+}): VerifiedHostChain {
+  const { roster } = input;
+  const byVersion = new Map<number, SignedRoster>();
+  for (const r of input.history) {
+    if (r.body.room === roster.body.room && r.body.version < roster.body.version) {
+      byVersion.set(r.body.version, r);
+    }
+  }
+  byVersion.set(roster.body.version, roster);
+  const chain = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
+  const first = chain[0]!;
+  let runHost = first.body.host;
+  let runSign = first.body.devices.find(d => d.id === runHost)?.sign;
+  let runFrom = 1;
+  const prior: Record<string, PriorHostTenure[]> = {};
+
+  for (let i = 1; i < chain.length; i++) {
+    const prev = chain[i - 1]!, curr = chain[i]!;
+    if (curr.body.host !== runHost) {
+      if (runSign) {
+        (prior[runHost] ??= []).push({
+          signPublicKey: runSign,
+          fromVersion: runFrom,
+          toVersion: prev.body.version,
+        });
+      }
+      runHost = curr.body.host;
+      runSign = curr.body.devices.find(d => d.id === runHost)?.sign;
+      runFrom = curr.body.version;
+    } else if (!runSign) {
+      runSign = curr.body.devices.find(d => d.id === runHost)?.sign;
+    }
+  }
+
+  return {
+    ...(Object.keys(prior).length > 0 ? { trustedPriorHosts: prior } : {}),
+    currentHostFromVersion: runFrom,
+  };
+}

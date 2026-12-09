@@ -446,6 +446,7 @@ test('the nightly unit and the script it runs are one pair the deploy installs t
   expect(execStart).toStartWith('ExecStart=/opt/meshrooms/bin/bun /opt/meshrooms/backup/backup-admission.ts backup --run-as meshrooms ');
   expect(unit).not.toContain('/opt/meshrooms/current/deploy/backup');
   expect(unit).toContain('CapabilityBoundingSet=CAP_SETUID CAP_SETGID');
+  expect(unit).toMatch(/^AmbientCapabilities=CAP_SETUID$/m);
   expect(deploy).toContain('BACKUP_HOME=$ROOT/backup\nBACKUP_SCRIPT=$BACKUP_HOME/backup-admission.ts');
   expect(deploy).toContain('BACKUP_PAIR=("$BACKUP_UNIT_FILE" "$BACKUP_TIMER_FILE" "$BACKUP_SCRIPT")');
   for (const source of ['deploy/systemd/meshrooms-backup.service', 'deploy/systemd/meshrooms-backup.timer', 'deploy/backup/backup-admission.ts']) {

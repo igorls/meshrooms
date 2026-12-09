@@ -48,7 +48,7 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
   templateUrl: './room-nav.html',
   styleUrl: './room-nav.css',
   host: {
-    class: 'mr-room-nav',
+    class: 'mr-room-nav mr-scrollbar-slim',
     '[class.is-collapsed]': 'collapsed()',
   },
 })

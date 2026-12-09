@@ -15,6 +15,7 @@ import {
   type SignedRoster,
 } from '../relay-crypto';
 import { signDelegatedEntry, signDeviceCapability } from '../roster-crypto';
+import { verifiedPriorHosts } from '../roster-signer';
 import {
   VFS_EPOCH_WRAP_DOMAIN,
   VFS_GRANT_WRAP_DOMAIN,
@@ -1128,5 +1129,388 @@ describe('VfsKeyring — history for newcomers off: keys only for members with t
     const v1 = await buildSignedRoster({ version: 1, host, peers: [host, guest], memberJoins: joinsOf([host], [host, guest]), historyForNewcomers: true });
     const ep1 = await makeKeyring(host).bootstrapEpoch1(v1);
     expect(ep1.wrapChunks.flatMap(c => Object.keys(c.body.wraps))).toContain(guest.id);
+  });
+
+  test('fills two consecutive missed pre-handoff headers newest first via prevEpochHash and preserves active epoch and host pin', async () => {
+    const hostA = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const hostB = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const memberC = await makePeer({ memberId: 'cccc3333-3333-4333-8333-333333333333' });
+
+    const r1 = await buildSignedRoster({ version: 1, host: hostA, peers: [hostA, hostB, memberC] });
+    const r2 = await buildSignedRoster({ version: 2, prev: r1, host: hostA, peers: [hostA, hostB, memberC] });
+    const krA = makeKeyring(hostA);
+    const krB = makeKeyring(hostB, hostA.id.slice(0, 32));
+    const krC = makeKeyring(memberC, hostA.id.slice(0, 32));
+
+    const ep1 = await krA.bootstrapEpoch1(r1);
+    const ep2 = await krA.rotateEpoch(r2);
+    const ep3 = await krA.rotateEpoch(r2);
+
+    // Host B receives all 3 epochs; Member C only receives Epoch 1 (misses consecutive Epochs 2 and 3).
+    for (const ep of [ep1, ep2, ep3]) {
+      await krB.acceptEpochBroadcast({ header: ep.header, wrapChunks: ep.wrapChunks, roster: r2 });
+    }
+    await krC.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: r1 });
+
+    // Host A transfers host to Host B (r3 signed by A naming B; r4 signed by B).
+    const r3 = await buildSignedRoster({ version: 3, prev: r2, host: hostB, signer: hostA, peers: [hostA, hostB, memberC] });
+    const r4 = await buildSignedRoster({ version: 4, prev: r3, host: hostB, peers: [hostA, hostB, memberC] });
+    const ep4 = await krB.rotateEpoch(r4);
+
+    const chain = verifiedPriorHosts({ roster: r4, history: [r1, r2, r3] });
+    expect(chain.currentHostFromVersion).toBe(3);
+    expect(chain.trustedPriorHosts?.[hostA.id]).toEqual([
+      { signPublicKey: hostA.signPub, fromVersion: 1, toVersion: 2 },
+    ]);
+
+    // Member C accepts Epoch 4 from new Host B.
+    await krC.acceptEpochBroadcast({
+      header: ep4.header,
+      wrapChunks: ep4.wrapChunks,
+      roster: r4,
+      ...chain,
+    });
+    expect(krC.listEpochs()).toEqual([1, 4]);
+    expect(krC.activeEpoch).toBe(4);
+    expect(krC.hostPin).toBe(hostB.id);
+
+    // Out-of-order Epoch 2 before Epoch 3 has no authenticated successor yet -> rejected!
+    await expectVfsError(
+      krC.acceptEpochBroadcast({
+        header: ep2.header,
+        wrapChunks: ep2.wrapChunks,
+        roster: r4,
+        ...chain,
+      }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    expect(krC.listEpochs()).toEqual([1, 4]);
+
+    // Filling newest-first (Epoch 3 anchored to held Epoch 4, then Epoch 2 anchored to Epoch 3) succeeds!
+    await krC.acceptEpochBroadcast({
+      header: ep3.header,
+      wrapChunks: ep3.wrapChunks,
+      roster: r4,
+      ...chain,
+    });
+    await krC.acceptEpochBroadcast({
+      header: ep2.header,
+      wrapChunks: ep2.wrapChunks,
+      roster: r4,
+      ...chain,
+    });
+
+    expect(krC.listEpochs()).toEqual([1, 2, 3, 4]);
+    expect(krC.activeEpoch).toBe(4);
+    expect(krC.highestSeenRosterVersion).toBe(4);
+    expect(krC.hostPin).toBe(hostB.id);
+    for (const [e, minted] of [[1, ep1], [2, ep2], [3, ep3], [4, ep4]] as const) {
+      expect(constantTimeEqual(krC.getKey(e)!, minted.record.key)).toBe(true);
+    }
+  });
+
+  test('former host cannot mint post-handoff epochs, equivocate pre-handoff headers, skip grant epochs, or sign outside its tenure', async () => {
+    const hostA = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const hostB = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const memberC = await makePeer({ memberId: 'cccc3333-3333-4333-8333-333333333333' });
+    const newcomer = await makePeer({ memberId: 'dddd4444-4444-4444-8444-444444444444' });
+
+    const r1 = await buildSignedRoster({ version: 1, host: hostA, peers: [hostA, hostB, memberC] });
+    const krA = makeKeyring(hostA);
+    const krB = makeKeyring(hostB, hostA.id.slice(0, 32));
+    const krC = makeKeyring(memberC, hostA.id.slice(0, 32));
+
+    const ep1 = await krA.bootstrapEpoch1(r1);
+    const ep2 = await krA.rotateEpoch(r1);
+    await krB.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: r1 });
+    await krB.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: r1 });
+    // Member C holds Epoch 1, missed Epoch 2.
+    await krC.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: r1 });
+
+    // Host A hands off to Host B (r2 signed by A naming B; r3 signed by B admitting newcomer).
+    const r2 = await buildSignedRoster({ version: 2, prev: r1, host: hostB, signer: hostA, peers: [hostA, hostB, memberC] });
+    const r3 = await buildSignedRoster({ version: 3, prev: r2, host: hostB, peers: [hostA, hostB, memberC, newcomer] });
+    const chain = verifiedPriorHosts({ roster: r3, history: [r1, r2] });
+
+    // 1. Before Host B rotates or commits, former Host A mints a post-handoff Epoch 3 (backdated to r1!)
+    //    and tries to deliver it via broadcast OR via a VfsKeyGrantPacket signed by Host A as human granter.
+    const postHandoffForgedEp3 = await krA.rotateEpoch(r1);
+    await expectVfsError(
+      krC.acceptEpochBroadcast({
+        header: postHandoffForgedEp3.header,
+        wrapChunks: postHandoffForgedEp3.wrapChunks,
+        roster: r3,
+        ...chain,
+      }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    const newcomerEntry = await toRosterEntry(newcomer);
+    const cEntry = await toRosterEntry(memberC);
+    // Host A signs a grant under r3 (where Host A is still a listed human member!) carrying forged Epoch 3.
+    const krAForgingGranter = makeKeyring(hostA);
+    await krAForgingGranter.hydrate([ep1.record, ep2.record, postHandoffForgedEp3.record]);
+    const forgedGrantToC = await krAForgingGranter.createKeyGrant({ recipient: cEntry, roster: r3, epochs: [2, 3] });
+    await expectVfsError(
+      krC.acceptKeyGrant({ grant: forgedGrantToC, roster: r3, ...chain }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    const krNew = makeKeyring(newcomer, hostB.id.slice(0, 32));
+    const forgedGrantToNew = await krAForgingGranter.createKeyGrant({ recipient: newcomerEntry, roster: r3 });
+    await expectVfsError(
+      krNew.acceptKeyGrant({ grant: forgedGrantToNew, roster: r3, ...chain }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    // Even real [1, 2] granted by former Host A WITHOUT Host B's commitment yet is refused on newcomer!
+    const krARealOnly = makeKeyring(hostA);
+    await krARealOnly.hydrate([ep1.record, ep2.record]);
+    const unanchoredGrantFromA = await krARealOnly.createKeyGrant({ recipient: newcomerEntry, roster: r3 });
+    await expectVfsError(
+      krNew.acceptKeyGrant({ grant: unanchoredGrantFromA, roster: r3, ...chain }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    // Whereas when current Host B itself signs the grant committing to [1, 2] as the handoff tip, newcomer accepts!
+    const committedGrantFromB = await krB.createKeyGrant({ recipient: newcomerEntry, roster: r3 });
+    await krNew.acceptKeyGrant({ grant: committedGrantFromB, roster: r3, ...chain });
+    expect(krNew.listEpochs()).toEqual([1, 2]);
+    expect(krNew.hostPin).toBe(hostB.id);
+
+    // 2. Host B now rotates to Epoch 3, which Member C accepts.
+    const ep3ByB = await krB.rotateEpoch(r3);
+    await krC.acceptEpochBroadcast({ header: ep3ByB.header, wrapChunks: ep3ByB.wrapChunks, roster: r3, ...chain });
+    expect(krC.listEpochs()).toEqual([1, 3]);
+
+    // Former Host A tries to equivocate/re-sign Epoch 2 with a forged cutoff for memberC/newcomer: rejected by prevEpochHash!
+    const krAFork2 = makeKeyring(hostA);
+    await krAFork2.hydrate([ep1.record]);
+    const forgedEp2 = await krAFork2.rotateEpoch(r1, {
+      revocationCutoffs: { [newcomer.id]: { seq: 0, lamport: 0, exactCids: [] } },
+    });
+    await expectVfsError(
+      krC.acceptEpochBroadcast({ header: forgedEp2.header, wrapChunks: forgedEp2.wrapChunks, roster: r3, ...chain }),
+      'VFS_EPOCH_ROLLBACK',
+    );
+
+    // 3. Gap-skipping grant attack: former Host A crafts [Epoch 1_forged (by A), Epoch 3 (by B)] omitting Epoch 2!
+    const krAFork1 = makeKeyring(hostA);
+    const forgedEp1 = await krAFork1.bootstrapEpoch1(r1);
+    const krAGapGranter = makeKeyring(hostA);
+    // Bypass hydrate chain check by granting only [1, 3] where 1 is forgedEp1 and 3 is ep3ByB:
+    await krAGapGranter.hydrate([forgedEp1.record, ep3ByB.record]);
+    const gapGrant = await krAGapGranter.createKeyGrant({ recipient: newcomerEntry, roster: r3, epochs: [1, 3] });
+    const krNewGap = makeKeyring(newcomer, hostB.id.slice(0, 32));
+    await expectVfsError(
+      krNewGap.acceptKeyGrant({ grant: gapGrant, roster: r3, ...chain }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+
+    // 4. Tenure bound enforcement across round-trip handoff (A: v1..v1 -> B: v2..v3 -> A: v4..v5):
+    //    Host A cannot claim authority over rosterVersion 3 (which belonged to Host B!).
+    const r4 = await buildSignedRoster({ version: 4, prev: r3, host: hostA, signer: hostB, peers: [hostA, hostB, memberC, newcomer] });
+    const r5 = await buildSignedRoster({ version: 5, prev: r4, host: hostA, peers: [hostA, hostB, memberC, newcomer] });
+    const roundTripChain = verifiedPriorHosts({ roster: r5, history: [r1, r2, r3, r4] });
+    expect(roundTripChain.currentHostFromVersion).toBe(4);
+    const bogusBody = { ...ep2.header.body, rosterVersion: 3 };
+    const bogusSig = await hostA.sign(canonicalize({ d: 'vfs-key-epoch-v1', body: bogusBody }));
+    await expectVfsError(
+      verifyKeyEpochHeader(
+        { body: bogusBody, signature: bogusSig },
+        { roomId: ROOM_ID, roster: r5, allowPriorHost: true, ...roundTripChain },
+      ),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+
+    // Finally, authentic Epoch 2 from Host A matches Epoch 3's prevEpochHash and heals Member C!
+    await krC.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: r3, ...chain });
+    expect(krC.listEpochs()).toEqual([1, 2, 3]);
+    expect(krC.activeEpoch).toBe(3);
+  });
+
+  test('rejects current-host non-contiguous gap grants, cross-gap rosterVersion inversions, round-trip A -> B -> A unanchored backfills, and exposes lower-floor gaps on reverse multi-packet grants', async () => {
+    const hostA = await makePeer({ memberId: 'aaaa1111-1111-4111-8111-111111111111' });
+    const hostB = await makePeer({ memberId: 'bbbb2222-2222-4222-8222-222222222222' });
+    const memberC = await makePeer({ memberId: 'cccc3333-3333-4333-8333-333333333333' });
+    const newcomer = await makePeer({ memberId: 'dddd4444-4444-4444-8444-444444444444' });
+    const removedDev = await makePeer({ memberId: 'eeee5555-5555-4555-8555-555555555555' });
+    const newcomerEntry = await toRosterEntry(newcomer);
+
+    // 1. Round-trip handoff chain: Host A (v1..v2, Ep 1..2) -> Host B (v3..v4, Ep 3) -> Host A (v5..v6, Ep 4).
+    const r1 = await buildSignedRoster({ version: 1, host: hostA, peers: [hostA, hostB, memberC, newcomer, removedDev] });
+    const r2 = await buildSignedRoster({
+      version: 2,
+      prev: r1,
+      host: hostA,
+      peers: [hostA, hostB, memberC, newcomer],
+      removed: [{ id: removedDev.id, at: 1_750_000_002_000, revoked: true }],
+    });
+    const krA = makeKeyring(hostA);
+    const krB = makeKeyring(hostB, hostA.id.slice(0, 32));
+    const krC = makeKeyring(memberC, hostA.id.slice(0, 32));
+
+    const ep1 = await krA.bootstrapEpoch1(r1);
+    const ep2 = await krA.rotateEpoch(r2, {
+      revocationCutoffs: { [removedDev.id]: { seq: 1, lamport: 1, exactCids: [] } },
+    });
+    for (const ep of [ep1, ep2]) {
+      await krB.acceptEpochBroadcast({ header: ep.header, wrapChunks: ep.wrapChunks, roster: r2 });
+    }
+    await krC.acceptEpochBroadcast({ header: ep1.header, wrapChunks: ep1.wrapChunks, roster: r1 });
+
+    // Transfer A -> B (r3 signed by A naming B; r4 signed by B); Host B mints Epoch 3.
+    const r3 = await buildSignedRoster({
+      version: 3,
+      prev: r2,
+      host: hostB,
+      signer: hostA,
+      peers: [hostA, hostB, memberC, newcomer],
+      removed: r2.body.removed,
+    });
+    const r4 = await buildSignedRoster({
+      version: 4,
+      prev: r3,
+      host: hostB,
+      peers: [hostA, hostB, memberC, newcomer],
+      removed: r2.body.removed,
+    });
+    const ep3ByB = await krB.rotateEpoch(r4);
+    const chainAtB = verifiedPriorHosts({ roster: r4, history: [r1, r2, r3] });
+    await krA.acceptEpochBroadcast({ header: ep3ByB.header, wrapChunks: ep3ByB.wrapChunks, roster: r4, ...chainAtB });
+
+    // Current Host B tries to forge Epoch 1' stamped at r4 (>= currentHostFromVersion = 3, so !isPrior)
+    // and grant non-contiguous [Epoch 1', Epoch 3] (omitting Epoch 2) to a newcomer: MUST fail!
+    const krBForging1 = makeKeyring(hostB);
+    const forgedEp1ByB = await krBForging1.bootstrapEpoch1(r4);
+    const krBGapGranter = makeKeyring(hostB);
+    await krBGapGranter.hydrate([forgedEp1ByB.record, ep3ByB.record]);
+    const gapGrantFromB = await krBGapGranter.createKeyGrant({
+      recipient: newcomerEntry,
+      roster: r4,
+      epochs: [1, 3],
+    });
+    const krNew1 = makeKeyring(newcomer, hostB.id.slice(0, 32));
+    await expectVfsError(
+      krNew1.acceptKeyGrant({ grant: gapGrantFromB, roster: r4, ...chainAtB }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+
+    // Transfer back B -> A (r5 signed by B naming A; r6 signed by A); returned Host A mints Epoch 4.
+    const r5 = await buildSignedRoster({
+      version: 5,
+      prev: r4,
+      host: hostA,
+      signer: hostB,
+      peers: [hostA, hostB, memberC, newcomer],
+      removed: r2.body.removed,
+    });
+    const r6 = await buildSignedRoster({
+      version: 6,
+      prev: r5,
+      host: hostA,
+      peers: [hostA, hostB, memberC, newcomer],
+      removed: r2.body.removed,
+    });
+    const ep4ByA = await krA.rotateEpoch(r6);
+    const roundTripChain = verifiedPriorHosts({ roster: r6, history: [r1, r2, r3, r4, r5] });
+    expect(roundTripChain.currentHostFromVersion).toBe(5);
+
+    // Member C receives Epoch 4 (now holds {Epoch 1 @ v1, Epoch 4 @ v6}, missing Epochs 2 and 3).
+    await krC.acceptEpochBroadcast({ header: ep4ByA.header, wrapChunks: ep4ByA.wrapChunks, roster: r6, ...roundTripChain });
+    expect(krC.listEpochs()).toEqual([1, 4]);
+
+    // Returned Host A tries to broadcast a forged Epoch 2' stamped at rosterVersion 5 (>= currentHostFromVersion = 5,
+    // so !priorHost) BEFORE Epoch 3 arrives: MUST be rejected because a prior-host tenure lies above Epoch 1's v1!
+    const krAForging2 = makeKeyring(hostA);
+    await krAForging2.hydrate([ep1.record]);
+    const forgedEp2ActiveTenure = await krAForging2.rotateEpoch(r5);
+    await expectVfsError(
+      krC.acceptEpochBroadcast({
+        header: forgedEp2ActiveTenure.header,
+        wrapChunks: forgedEp2ActiveTenure.wrapChunks,
+        roster: r6,
+        ...roundTripChain,
+      }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+    // Returned Host A also tries to grant non-contiguous [Epoch 1, forged Epoch 2', Epoch 4] omitting Host B's Epoch 3: rejected!
+    const krAGapGranter2 = makeKeyring(hostA);
+    await krAGapGranter2.hydrate([ep1.record, forgedEp2ActiveTenure.record, ep4ByA.record]);
+    const gapGrantRoundTrip = await krAGapGranter2.createKeyGrant({
+      recipient: newcomerEntry,
+      roster: r6,
+      epochs: [1, 2, 4],
+    });
+    const krNew2 = makeKeyring(newcomer, hostA.id.slice(0, 32));
+    await expectVfsError(
+      krNew2.acceptKeyGrant({ grant: gapGrantRoundTrip, roster: r6, ...roundTripChain }),
+      'VFS_EPOCH_UNAUTHORIZED',
+    );
+
+    // Cross-gap rosterVersion inversion check (single-tenure chain so `!spansPriorHostTenure`):
+    // holding {Epoch 3 @ v1, Epoch 4 @ v2}, an Epoch 1' stamped at v2 (> v1) is rejected with VFS_EPOCH_ROLLBACK!
+    const krSingleHost = makeKeyring(hostA);
+    await krSingleHost.bootstrapEpoch1(r1);
+    await krSingleHost.rotateEpoch(r1);
+    const singleEp3AtV1 = await krSingleHost.rotateEpoch(r1);
+    const singleEp4AtV2 = await krSingleHost.rotateEpoch(r2);
+    const krCrossGap = makeKeyring(newcomer, hostA.id.slice(0, 32));
+    await krCrossGap.hydrate([singleEp3AtV1.record, singleEp4AtV2.record]);
+    const krAForging1 = makeKeyring(hostA);
+    const forgedEp1AtV2 = await krAForging1.bootstrapEpoch1(r2);
+    await expectVfsError(
+      krCrossGap.acceptEpochBroadcast({
+        header: forgedEp1AtV2.header,
+        wrapChunks: forgedEp1AtV2.wrapChunks,
+        roster: r2,
+      }),
+      'VFS_EPOCH_ROLLBACK',
+    );
+
+    // Authentic newest-first fill-in (Epoch 3 by Host B, then Epoch 2 by Host A) succeeds on Member C!
+    await krC.acceptEpochBroadcast({ header: ep3ByB.header, wrapChunks: ep3ByB.wrapChunks, roster: r6, ...roundTripChain });
+    await krC.acceptEpochBroadcast({ header: ep2.header, wrapChunks: ep2.wrapChunks, roster: r6, ...roundTripChain });
+    expect(krC.listEpochs()).toEqual([1, 2, 3, 4]);
+
+    // 2. Reverse multi-packet grant lower-floor check:
+    // Mint up to 35 epochs on krA (with a second cutoff for removedDev at Epoch 30), split into bounded grant packets,
+    // and install ONLY the upper packet [k..35] (simulating the lower packet [1..k-1] dropping in transit).
+    for (let ep = 5; ep <= 35; ep++) {
+      await krA.rotateEpoch(
+        r6,
+        ep === 30
+          ? {
+              revocationCutoffs: { [removedDev.id]: { seq: 5, lamport: 5, exactCids: [] } },
+              canvasRevocationCutoffs: { [removedDev.id]: { seq: 5, lamport: 5, exactCids: [] } },
+            }
+          : undefined,
+      );
+    }
+    const splitGrants = await krA.createKeyGrantPackets({ recipient: newcomerEntry, roster: r6 });
+    expect(splitGrants.length).toBeGreaterThanOrEqual(2);
+    const reversed = [...splitGrants].reverse();
+
+    const krPartial = makeKeyring(newcomer, hostA.id.slice(0, 32));
+    await krPartial.acceptKeyGrant({ grant: reversed[0]!, roster: r6, ...roundTripChain });
+    const firstHeld = krPartial.listEpochs()[0]!;
+    expect(firstHeld).toBeGreaterThan(1);
+    expect(krPartial.activeEpoch).toBe(35);
+
+    // `missingEpochs` MUST report the missing lower floor [1 .. firstHeld - 1], never `[]`!
+    expect(krPartial.missingEpochs(35)).toEqual(Array.from({ length: firstHeld - 1 }, (_, i) => i + 1));
+
+    // `revocationCutoffsOf` and `canvasRevocationCutoffsOf` MUST mark every unheld epoch 2 .. firstHeld - 1 as `unheld: true`
+    // so Epoch 30's cutoff cannot prematurely judge records from Epochs 1 .. firstHeld - 1 before the lower packet arrives!
+    const vfsCuts = krPartial.revocationCutoffsOf(removedDev.id);
+    const cvCuts = krPartial.canvasRevocationCutoffsOf(removedDev.id);
+    for (let ep = 2; ep < firstHeld; ep++) {
+      expect(vfsCuts.some(c => c.epoch === ep && c.unheld === true)).toBe(true);
+      expect(cvCuts.some(c => c.epoch === ep && c.unheld === true)).toBe(true);
+    }
+
+    // Installing the remaining lower packet(s) clears all `missingEpochs` and resolves Epoch 2's cutoff!
+    for (const pkt of reversed.slice(1)) {
+      await krPartial.acceptKeyGrant({ grant: pkt, roster: r6, ...roundTripChain });
+    }
+    expect(krPartial.missingEpochs(35)).toEqual([]);
+    expect(krPartial.revocationCutoffsOf(removedDev.id).some(c => c.unheld)).toBe(false);
+    expect(krPartial.revocationCutoffsOf(removedDev.id).map(c => c.epoch)).toEqual([2, 30]);
   });
 });

@@ -466,11 +466,11 @@ export function assignmentWakes(room: RoomView, task: Task, agentId: string): bo
 export function mayAgentSpeak(room: RoomView, agentId: string, replyTo: string | undefined, text?: string, claimsAside = false): boolean {
   const operatorOnly = room.participants.find(p => p.id === agentId)?.wake === 'operator';
   const floor = room.floor ?? DEFAULT_FLOOR;
-  const target = replyTo ? resolveMessageById(room.messages, replyTo) : undefined;
+  const targets = replyTo ? room.messages.filter(m => m.id === replyTo && !m.deleted) : [];
   // A message that went to every agent is answered by the one that claimed it.
-  if (!claimsAside && target && heldByAnother(room, target, agentId)) return false;
+  if (!claimsAside && targets.some(target => heldByAnother(room, target, agentId))) return false;
   if (floor === 'open' && !operatorOnly) return true;
-  if (target && wakes(room, target, agentId)) return true;
+  if (targets.some(target => wakes(room, target, agentId))) return true;
   if (floor === 'people-and-agents' && !operatorOnly && text !== undefined && room.participants.every(p => typeof p.name === 'string')
     && mentionedIds(text, room.participants as Pick<Participant, 'id' | 'name' | 'role'>[], { broadcast: false }).some(id => id !== agentId)) return true;
   return (room.tasks || []).some(task => assignmentWakes(room, task, agentId));

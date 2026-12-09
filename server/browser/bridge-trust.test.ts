@@ -2268,7 +2268,12 @@ test('a companion the host admits while the service refuses its rosters is trust
   const step3 = await verifyRoster(room.svc.kept[2]!, { roomId: room.roomId, previous: room.svc.kept[1]!, expectedHostPin: room.self.id });
   expect([step2.ok, step3.ok]).toEqual([true, true]);
   expect(pageTrust(served, new TrustedDevices(v3, []), room.alex.id)?.unconfirmed).toEqual([]);
-  expect(pageTrust(served, new TrustedDevices(v3, []), companion.id)).not.toHaveProperty('waiting');
+  const page = pageTrust(served, new TrustedDevices(v3, []), companion.id);
+  expect(page).not.toHaveProperty('waiting');
+  const admission = v3.body.devices.find(entry => entry.id === companion.id)?.admittedAt;
+  expect(admission).toBeGreaterThan(0);
+  expect(page?.deviceAdmissions?.[companion.id]).toBe(admission);
+  expect(pageTrust(served, atV1, room.alex.id)?.deviceAdmissions?.[companion.id]).toBeUndefined();
 }, 60_000);
 
 test('a host bridge\'s own removal changes whom it sends to at once, while the service fails the roster and drops the device from its list (PoC r4 host removal)', async () => {
@@ -3126,3 +3131,101 @@ test('round 9: a hold that starts while the certificate is signed stops roster-d
   expect(delegated.length).toBe(1);
   expect(delegated[0]).toMatchObject({ id: bot.id, cert: { by: self.id, base: { version: 1 } } });
 }, 30_000);
+
+test('tasks, reactions, retractions, and topic curation on a bridge converge by lowest signed-body hash regardless of arrival order, and task keys scope by signer (#419)', async () => {
+  const { foldBoard } = await import('../../src/browser/board');
+  const { isRetracted } = await import('../../src/browser/retractions');
+  const { buildTopicAssignOp, effectiveTopicTag } = await import('../../src/browser/topic-curation');
+  const { supersedes } = await import('../../src/browser/op-choice');
+
+  const roomId = crypto.randomUUID(), botMember = crypto.randomUUID(), hostMember = crypto.randomUUID(), alexMember = crypto.randomUUID();
+  const host = await makeDevice(hostMember), alex = await makeDevice(alexMember);
+
+  const sharedTaskOpId = crypto.randomUUID();
+  const taskA = { ...taskBody({ roomId, deviceId: alex.id, memberId: alexMember, change: { title: 'Board Alpha', status: 'todo' } }), id: sharedTaskOpId, visibility: 'room' as const };
+  const taskB = { ...taskA, title: 'Board Beta', status: 'doing' as const };
+  const hostTaskSameId = { ...taskBody({ roomId, deviceId: host.id, memberId: hostMember, change: { title: 'Host Task' } }), id: sharedTaskOpId, visibility: 'room' as const };
+  const lowerTask = supersedes({ body: taskA }, { body: taskB }) ? taskB : taskA;
+
+  const msgLive = { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: alex.id, memberId: alexMember, text: 'hello bridge', at: 1000, visibility: 'room' as const, seq: 1 };
+  const msgDel = { ...msgLive, id: crypto.randomUUID(), text: 'delete me', seq: 2 };
+
+  const reactId = crypto.randomUUID();
+  const reactA = { kind: 'reaction' as const, roomId, id: reactId, deviceId: alex.id, memberId: alexMember, messageId: msgLive.id, emoji: '👍' as const, revision: 1, at: 1100, visibility: 'room' as const };
+  const reactB = { ...reactA, emoji: '🎉' as const };
+  const lowerReact = supersedes({ body: reactA }, { body: reactB }) ? reactB : reactA;
+
+  const retractId = crypto.randomUUID(), decoyTarget = crypto.randomUUID();
+  const retractReal = { kind: 'retract' as const, roomId, id: retractId, deviceId: alex.id, memberId: alexMember, at: 1200, target: msgDel.id, visibility: 'room' as const };
+  let retractDecoy = { ...retractReal, target: decoyTarget, at: 1201 };
+  for (let t = 1201; !supersedes({ body: retractDecoy }, { body: retractReal }); t++) retractDecoy = { ...retractDecoy, at: t };
+
+  const curId = crypto.randomUUID();
+  const curA = { ...buildTopicAssignOp({ roomId, deviceId: alex.id, memberId: alexMember, id: curId, targetKind: 'message', targetId: msgLive.id, topicTag: 'alpha', revision: 1, at: 1300 }), visibility: 'room' as const };
+  const curB = { ...curA, topicTag: 'beta' };
+  const lowerCur = supersedes({ body: curA }, { body: curB }) ? curB : curA;
+
+  for (const forward of [true, false]) {
+    const bridge = await lowestAgent(roomId, false);
+    const self = await bridge.ensureIdentity();
+    const botEntry = await agentEntry(bridge, botMember, 'agent');
+    const roster = await rosterOf(roomId, host, [await entryOf(roomId, host), await entryOf(roomId, alex), botEntry]);
+    const { relay } = fakeRelay();
+    let onEnvelope: ((envelope: RelayEnvelope, meta: { cursor?: number }) => unknown) | undefined;
+    (bridge as unknown as { createRelayClient: (o: { onEnvelope: typeof onEnvelope }) => Promise<RelayClient> }).createRelayClient = async o => { onEnvelope = o.onEnvelope; return relay; };
+    const status = (): RoomStatus => ({
+      roomId, epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: botMember, ownerId: hostMember, relayUrl: 'ws://127.0.0.1:1/api/relay/v1',
+      members: [{ id: hostMember, name: 'Host', role: 'human' }, { id: alexMember, name: 'Alex', role: 'human' }, { id: botMember, name: 'Bot', role: 'agent', operatorId: hostMember }],
+      devices: [{ id: self.id, memberId: botMember, publicKey: self.publicKey, label: 'bot', admittedAt: 1, session: 's-self' }, listed(host), listed(alex)],
+      roster,
+      settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+    } as RoomStatus);
+
+    let seq = 0;
+    const sendFrom = async (sender: Dev, packet: unknown) => onEnvelope!(await encryptRelayEnvelope(packet, {
+      room: roomId, from: sender.id, id: crypto.randomUUID(), seq: ++seq, rosterVersion: 1, lane: 'primary', recipients: [botEntry], sign: sender.sign,
+    }), { cursor: seq });
+    const signBy = async <T extends object>(sender: Dev, body: T) => ({ body, signature: await sender.sign(body) });
+
+    const run = startBridge(bridge, status);
+    await until(() => !!onEnvelope && run.polls() >= 2, 'the relay');
+
+    await sendFrom(alex, await signBy(alex, msgLive));
+    await sendFrom(alex, await signBy(alex, msgDel));
+    await until(() => bridge.messages().length === 2, 'initial messages');
+
+    const tasks = forward ? [taskA, taskB] : [taskB, taskA];
+    const reacts = forward ? [reactA, reactB] : [reactB, reactA];
+    const retracts = forward ? [retractDecoy, retractReal] : [retractReal, retractDecoy];
+    const curations = forward ? [curA, curB] : [curB, curA];
+
+    await sendFrom(host, { kind: 'board', roomId, ops: [await signBy(host, hostTaskSameId)] });
+    await sendFrom(alex, { kind: 'board', roomId, ops: [await signBy(alex, tasks[0])] });
+    await sendFrom(alex, { kind: 'reactions', roomId, ops: [await signBy(alex, reacts[0])] });
+    await sendFrom(alex, { kind: 'retractions', roomId, ops: [await signBy(alex, retracts[0])] });
+    await sendFrom(alex, { kind: 'topic-curation', roomId, ops: [await signBy(alex, curations[0])] });
+    await until(() => bridge.taskOps().length === 2 && bridge.reactionOps().length === 1 && bridge.retractOps().length === 1 && bridge.topicCurationOps().length === 1, 'first ops');
+
+    // Deliver the second body via sync envelopes (simulating peer resync), then resend both in reverse order.
+    await sendFrom(alex, { kind: 'board', roomId, ops: [await signBy(alex, tasks[1])] });
+    await sendFrom(alex, { kind: 'reactions', roomId, ops: [await signBy(alex, reacts[1])] });
+    await sendFrom(alex, { kind: 'retractions', roomId, ops: [await signBy(alex, retracts[1])] });
+    await sendFrom(alex, { kind: 'topic-curation', roomId, ops: [await signBy(alex, curations[1])] });
+    await sendFrom(alex, { kind: 'board', roomId, ops: [await signBy(alex, tasks[0]), await signBy(alex, tasks[1])] });
+
+    await until(() => foldBoard(bridge.taskOps().map(p => p.body)).some(t => t.title === lowerTask.title)
+      && bridge.reactionChips()[0]?.emoji === lowerReact.emoji
+      && isRetracted(bridge.messages().find(m => m.packet.body.id === msgDel.id)!)
+      && effectiveTopicTag(bridge.topicCurationState(), 'message', msgLive.id, undefined) === lowerCur.topicTag, 'converged state');
+
+    expect(foldBoard(bridge.taskOps().map(p => p.body)).map(t => t.title).sort()).toEqual([lowerTask.title, 'Host Task'].sort());
+    const taskSeqs = bridge.taskOps().map(p => p.seq);
+    expect(taskSeqs).toEqual([...taskSeqs].sort((a, b) => a - b));
+    expect(new Set(taskSeqs).size).toBe(taskSeqs.length);
+    expect(bridge.reactionChips()).toEqual([{ messageId: msgLive.id, emoji: lowerReact.emoji, memberIds: [alexMember] }]);
+    expect(bridge.retractOps().filter(p => p.body.target === msgDel.id).map(p => p.body)).toEqual([retractReal]);
+    expect(bridge.topicCurationOps().map(p => p.body)).toEqual([lowerCur]);
+
+    for (const stop of stops.splice(0)) await stop();
+  }
+}, 90_000);

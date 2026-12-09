@@ -45,6 +45,7 @@ export const HARNESS_DESCRIPTIONS: Record<HarnessId, { description: string; deli
   claude: { description: 'Connect a Claude Code session to your rooms.', delivery: 'Bound session wake', setup: 'Install Claude Code and sign in, then choose a session in a room.' },
   hermes: { description: 'Connect a Hermes session through its room toolset.', delivery: 'Bound session wake', setup: 'Install Hermes and register the Meshrooms toolset for each room.' },
   agy: { description: 'Connect an Antigravity CLI session with workspace pre-tool hook confinement.', delivery: 'Bound session wake', setup: 'Install the Antigravity CLI (`agy`) and sign in, then choose or start a session in a room.' },
+  copilot: { description: 'Connect a Copilot CLI or app session to your rooms through ACP.', delivery: 'Bound ACP session wake', setup: 'Install GitHub Copilot CLI, sign in, then choose a Copilot CLI or app session in a room.' },
   exec: { description: 'Use another agent through an operator-configured command.', delivery: 'Custom command', setup: 'Create a custom-command agent in the Meshrooms app or from your terminal.' },
 };
 export async function desktopAvailability(): Promise<DesktopAvailability> {

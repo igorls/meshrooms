@@ -4,48 +4,57 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The private development repository uses its own Linux runner (docs/self-hosted-runner.md). Public snapshots use
+# GitHub-hosted runners. The native desktop smoke always uses hosted Linux. In the private repository, every
+# job but ci-ok checks that the pull request's branch is in this repository, and ci-ok fails a fork's run on a hosted
+# runner. `scripts/ci-changes.ts` decides which optional lanes a pull request needs; it only skips a lane when every
+# changed file is one the lane provably never reads.
+#
 # `bun run ci:local` runs these jobs' commands on a contributor's machine (scripts/ci-local.ts); its test fails when a
 # check here has no counterpart there, so add a new check to both.
 jobs:
-  source:
-    runs-on: windows-latest
-    timeout-minutes: 15
+  changes:
+    if: ${{ github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: &linux-runner ${{ github.repository == 'igorls/meshrooms-dev' && github.event.repository.private == true && fromJSON('["self-hosted", "linux", "meshrooms-ci"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      deploy: ${{ steps.filter.outputs.deploy }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      windows: ${{ steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
-      - run: bun run web:install
-      - run: bun run check
-      # Parallel, one worker per core (at most 8); `bun run test:source:serial` runs the same files one by one.
-      # A failed test is retried (--retry=2): the summary lists each test that passed only on a retry.
-      - name: Source tests
-        shell: bash
-        run: bun run test:source 2>&1 | tee "$RUNNER_TEMP/test-source.log"
-      - name: Tests that passed only on a retry
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: bun scripts/test-retries.ts "$RUNNER_TEMP/test-source.log" | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: bun run build
+          # The shared Actions cache holds a Bun archive saved with a hosted runner's paths.
+          no-cache: true
+      - id: filter
+        run: bun scripts/ci-changes.ts
 
   # The public snapshot must never carry private data. Runs the privacy gate (private terms,
   # built-in patterns, pinned gitleaks) over the tracked tree, the gate's tests against the file
   # versions that leaked from history, and a dry run of the export. Required for merge.
   privacy:
-    runs-on: ubuntu-latest
+    if: ${{ github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: *linux-runner
     timeout-minutes: 10
     env:
       GITLEAKS_VERSION: 8.30.1
@@ -54,10 +63,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
           fetch-depth: 0 # the known-leak test reads the leaked file versions from history
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Install gitleaks (pinned, checksum verified)
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
@@ -87,27 +98,39 @@ jobs:
           bash scripts/export-public.sh --dry-run HEAD "$RUNNER_TEMP/public-export"
           sed -n '1,10p' "$RUNNER_TEMP/public-export/MANIFEST.md" >> "$GITHUB_STEP_SUMMARY"
 
-  # Mirrors production (Linux, pinned Bun): build both bundles, then drive real browsers
-  # against a loopback coordinator, and package the release the deploy script would ship.
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  check:
+    if: ${{ github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: *linux-runner
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      # The UI is the Angular app in web/: its CLI needs Node.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
+          no-cache: true
       - run: bun install --frozen-lockfile
-      - run: bun run web:install
       - run: bun run check
-      # Parallel, one worker per core (at most 8); `bun run test:source:serial` runs the same files one by one.
-      # A failed test is retried (--retry=2): the summary lists each test that passed only on a retry.
+
+  # Never path-filtered: the source tests read files as data (the workflow, docs, styles, the whole tracked tree).
+  # Parallel, one worker per core (at most 8); `bun run test:source:serial` runs the same files one by one.
+  # A failed test is retried (--retry=2): the summary lists each test that passed only on a retry.
+  test-source:
+    if: ${{ github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: *linux-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - run: bun install --frozen-lockfile
       - name: Source tests
         shell: bash
         run: bun run test:source 2>&1 | tee "$RUNNER_TEMP/test-source.log"
@@ -115,60 +138,52 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: bun scripts/test-retries.ts "$RUNNER_TEMP/test-source.log" | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: bun run build
-      - run: bun run build:agent
-      - name: Install Chromium
-        working-directory: web
-        run: bunx playwright install --with-deps chromium
-      # The browser rooms, background rooms, local page, local agents, desktop pairing, phone pairing and history
-      # checks: the web app's Playwright specs, on the `e2e` build, desktop and mobile (they start their own
-      # coordinators and daemons). The unit tests here check behaviour only: the timing budgets run in web-perf.
-      - name: Web app checks
-        run: |
-          bun run web:check
-          bun run web:test
-      - name: Web app end-to-end (Chromium desktop and mobile)
-        run: |
-          bun run --cwd web build:e2e
-          bun run e2e --project=chromium-desktop --project=chromium-mobile
-      - name: Upload smoke evidence
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-e2e-linux
-          path: web/test-results
-          retention-days: 7
-      - name: Deploy and probe scripts
-        run: |
-          shellcheck scripts/deploy-browser.sh scripts/deploy-browser-remote.sh deploy/probe/install.sh
-          bash scripts/deploy-browser.sh --dry-run HEAD
-          bash scripts/deploy-browser.sh --package-only --out "$RUNNER_TEMP/release" HEAD
-      - name: Upload release tarball
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: meshrooms-browser-release
-          path: ${{ runner.temp }}/release
-          retention-days: 14
 
-  # The web app's performance budgets (bun run web:perf), apart from the unit tests: a timing measured on a shared
-  # runner says as much about the runner as about the code. One spec file at a time; each metric is checked against
-  # its ceiling and against 3x the stored baseline in units of a calibration workload timed in the same process.
-  # The numbers go to the job summary and an artifact on every run. Advisory on pull requests (a failure shows,
-  # but does not fail the workflow; keep this job out of the required checks), and it fails the workflow on main.
-  # Skipped when the tag check calls this workflow, so a busy runner never holds up a release check.
+  # The web app's lint, production bundle budget, i18n check and unit tests (behaviour only; the timing budgets run in
+  # web-perf), and the production build.
+  web:
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.web == 'true' }}
+    runs-on: *linux-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run web:install
+      - run: bun run web:check
+      - run: bun run web:test
+      - run: bun run build
+
+  # The web app's performance budgets (bun run web:perf), apart from the unit tests: one spec file at a time; each
+  # metric is checked against its ceiling and against 3x the stored baseline in units of a calibration workload timed
+  # in the same process. Advisory on pull requests: continue-on-error keeps a failure from failing the run, and ci-ok
+  # only reports it (scripts/ci-ok.ts). Required on main; skipped on tag checks.
   web-perf:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !startsWith(github.ref, 'refs/tags/') && needs.changes.outputs.web == 'true' }}
+    runs-on: *linux-runner
     timeout-minutes: 15
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      # The UI is the Angular app in web/: its CLI needs Node.
+          no-cache: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -185,13 +200,126 @@ jobs:
           path: web/test-results/perf
           retention-days: 30
 
+  # Builds the e2e UI and the agent bundle once; the Playwright shards download them instead of rebuilding.
+  build:
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.e2e == 'true' }}
+    runs-on: *linux-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run web:install
+      - run: bun run build:agent
+      - run: bun run --cwd web build:e2e
+      - name: Archive build outputs for shards
+        run: tar -czf "$RUNNER_TEMP/e2e-build.tar.gz" web/dist-served dist/agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-build
+          path: ${{ runner.temp }}/e2e-build.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  # The browser rooms, background rooms, local page, local agents, desktop pairing, phone pairing and history
+  # checks: the web app's Playwright specs on the `e2e` build, desktop and mobile, in 4 shards. The same projects and
+  # spec files as one unsharded run: `--shard` splits them, it does not select.
+  e2e:
+    needs: [changes, build]
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.e2e == 'true' }}
+    runs-on: *linux-runner
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run web:install
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: web-e2e-build
+          path: ${{ runner.temp }}/e2e-build
+      - name: Unpack build outputs
+        run: tar -xzf "$RUNNER_TEMP/e2e-build/e2e-build.tar.gz"
+      - name: Install Chromium on the preprovisioned runner
+        if: runner.environment == 'self-hosted'
+        working-directory: web
+        run: bunx playwright install chromium
+      - name: Install Chromium and its libraries on hosted Linux
+        if: runner.environment == 'github-hosted'
+        working-directory: web
+        run: bunx playwright install --with-deps chromium
+      - name: Web app end-to-end (shard ${{ matrix.shard }}/4)
+        run: bun run e2e --project=chromium-desktop --project=chromium-mobile --shard=${{ matrix.shard }}/4 --workers=2
+      - name: Upload smoke evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-linux-shard-${{ matrix.shard }}
+          path: web/test-results
+          retention-days: 7
+
+  # The deploy and probe scripts, and the reproducible release tarball the deploy script would ship.
+  package:
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.deploy == 'true' }}
+    runs-on: *linux-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Deploy and probe scripts
+        run: |
+          shellcheck scripts/deploy-browser.sh scripts/deploy-browser-remote.sh deploy/probe/install.sh
+          bash scripts/deploy-browser.sh --dry-run HEAD
+          bash scripts/deploy-browser.sh --package-only --out "$RUNNER_TEMP/release" HEAD
+      - name: Upload release tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meshrooms-browser-release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 14
+
   # The desktop app's own windows, links and notifications, driven through its development hooks: the debug build of the
   # Tauri app from this checkout (`--dev-*` hooks and MESHROOMS_DEV_* exist only in debug builds), in a scratch home, under
   # Xvfb with a private D-Bus session bus (on Linux the single-instance plugin hands a second launch, a link or a hook, to
-  # the running app over D-Bus). Runs beside the other jobs and ends before the linux job does (about 6 minutes with a
-  # cold Rust cache). Skipped when the tag check calls this workflow, so it never holds up a release check.
+  # the running app over D-Bus). On a hosted Linux runner: it installs the app's system libraries with apt, which the
+  # self-hosted runner's jobs never do. Skipped when the tag check calls this workflow, so it never holds up a release check.
   desktop:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !startsWith(github.ref, 'refs/tags/') && needs.changes.outputs.desktop == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -202,13 +330,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Install the app's system libraries
+        timeout-minutes: 6
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev xvfb dbus
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev xvfb dbus
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
@@ -274,12 +405,44 @@ jobs:
           path: .impeccable/review
           retention-days: 7
 
-  # The desktop app on Windows: its Rust tests (the Run key round trip included, on a throwaway value in the runner's
-  # own HKCU), then the release NSIS installer with the bundled bridge, uploaded with its SHA-256 for the team to install.
-  # The installer is not code signed (docs/desktop-shell.md, "Code signing"). Skipped when the tag check calls this
-  # workflow, like the Linux desktop job.
+  # The full source suite on Windows, on a hosted runner (#368): on every push to main, nightly and tag check, and on a
+  # pull request that touches desktop/, native/, the bridge package, the workflow or a Windows-specific path
+  # (scripts/ci-changes.ts).
+  source:
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.windows == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      # The UI is the Angular app in web/: its CLI needs Node.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run web:install
+      - run: bun run check
+      - name: Source tests
+        shell: bash
+        run: bun run test:source 2>&1 | tee "$RUNNER_TEMP/test-source.log"
+      - name: Tests that passed only on a retry
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bun scripts/test-retries.ts "$RUNNER_TEMP/test-source.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: bun run build
+
+  # The desktop app on Windows, on a hosted runner: its Rust tests (the Run key round trip included, on a throwaway value
+  # in the runner's own HKCU), then the release NSIS installer with the bundled bridge, uploaded with its SHA-256 for the
+  # team to install. The installer is not code signed (docs/desktop-shell.md, "Code signing"). When it runs: as the
+  # Windows source suite, and never on tag checks.
   desktop-windows:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: changes
+    if: ${{ (github.repository != 'igorls/meshrooms-dev' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !startsWith(github.ref, 'refs/tags/') && needs.changes.outputs.windows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -332,3 +495,32 @@ jobs:
             desktop/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
+
+  # The one status to require for merge. It needs every other job, and scripts/ci-ok.ts decides: required jobs must
+  # succeed, path-filtered ones succeed or be skipped, web-perf is only reported on pull requests. A pull request from a
+  # fork runs this job alone, on a hosted runner, and it fails there, so a fork's run, whose jobs are all skipped,
+  # never reads as green.
+  ci-ok:
+    if: ${{ always() }}
+    needs: [changes, privacy, check, test-source, web, web-perf, build, e2e, package, desktop, source, desktop-windows]
+    runs-on: ${{ github.repository == 'igorls/meshrooms-dev' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "meshrooms-ci"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    env:
+      FORK_PR: ${{ github.repository == 'igorls/meshrooms-dev' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      NEEDS: ${{ toJSON(needs) }}
+    steps:
+      - name: A pull request from a fork is never checked here
+        if: ${{ env.FORK_PR == 'true' }}
+        run: |
+          echo "::error::Pull requests from forks do not run on the self-hosted runner, so nothing was checked. A maintainer reruns the change from a branch of this repository."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - name: Required and path-filtered jobs
+        run: bun scripts/ci-ok.ts

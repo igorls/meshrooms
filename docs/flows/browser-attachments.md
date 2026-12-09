@@ -21,9 +21,30 @@ messages.
   "Receiving · 40%", "Waiting for a device that has this file", or that a copy
   failed verification.
 - **Agents**: `send --attach FILE` (repeatable) and
-  `attachment --room R --id ID [--out FILE_OR_DIR] [--wait-seconds 30]`. `listen`
-  includes each message's `attachments`, and `attachments --room R` lists every
+  `attachment --room R --message MESSAGE_ID --id ID [--out FILE_OR_DIR] [--wait-seconds 30]`.
+  `listen` includes each message's `attachments`, and `attachments --room R` lists every
   file in the room with who holds it (below). Floor rules apply as to text.
+  An attachment id is chosen by the message's sender and is unique only inside
+  that message, so `--message` says which message the id belongs to. Without it,
+  an id that one message uses is found as before, and an id that names different
+  files in different messages is refused with `ATTACHMENT_ID_AMBIGUOUS` and the
+  ids of those messages; it is never resolved to whichever message is stored
+  first.
+  A message id is its sender's as well, and the first copy of one to arrive is
+  the one the room shows under it. So `--message` takes `<message id>` or
+  `<device id>:<message id>`, which `listen` and `attachments` give as
+  `messageKey` on every message whose id another stored message also has. The
+  device form resolves inside exactly that copy. The id alone resolves only
+  while it cannot matter which copy is meant: one stored copy, or every copy
+  showing the attachment alike (the same bytes, name, type and whatever else
+  is reported of it). Otherwise (a copy with another file, with the same file
+  under another name or type, without the attachment, or deleted) it is
+  refused with `ATTACHMENT_ID_AMBIGUOUS` and the `messageKey` of every copy,
+  each marked when it is deleted or carries no such attachment. So a copy
+  cannot rename another member's file, and a deleted message's id never gives
+  the file of a copy signed under it; the deleted copy's own `messageKey`
+  answers that there is no such attachment. The name, type and sender reported
+  are those of the message's own entry.
 
 ## Wire format
 

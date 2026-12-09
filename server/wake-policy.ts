@@ -8,7 +8,7 @@
  *
  * A binding without a policy wakes for everything it always did (WAKE_ALL), and keeps its digest.
  */
-import { resolveMessageById, wakeReasons } from '../src/collab';
+import { wakeReasons } from '../src/collab';
 import type { Message } from '../src/room';
 
 export type WakePolicy = {
@@ -77,11 +77,12 @@ export const messageWakeKinds = (view: View, message: Message, agentId: string) 
 
 /** What a peek found, split by the policy into what wakes the agent and what it leaves for the agent's next listen. */
 export function applyWakePolicy(policy: WakePolicy, view: View, agentId: string,
-  found: { addressed: string[]; tasks: string[]; asked: { id: string; askAgents: boolean | string[] }[]; outcomes: string[] }) {
+  found: { addressed: string[]; messages?: readonly Message[]; tasks: string[]; asked: { id: string; askAgents: boolean | string[] }[]; outcomes: string[] }) {
   const addressed: string[] = [], skipped = { addressed: [] as string[], tasks: [] as string[], decisions: [] as string[] };
+  const window = found.messages ?? view.messages;
   for (const id of found.addressed) {
-    const message = resolveMessageById(view.messages, id);
-    const kinds = message ? messageWakeKinds(view, message, agentId) : [];
+    const copies = window.filter(m => m.id === id);
+    const kinds = [...new Set(copies.flatMap(m => messageWakeKinds(view, m, agentId)))];
     // One that can't be told apart wakes, as it always did.
     if (!kinds.length || kinds.some(kind => policy[kind])) addressed.push(id); else skipped.addressed.push(id);
   }

@@ -547,10 +547,62 @@ function grantWrapInfo(
 // Header verification against verified SignedRoster & host pin
 // ---------------------------------------------------------------------------
 
+/** One verified host tenure `[fromVersion, toVersion]` from the room's verified roster handoff chain. */
+export type VfsHostTenure = {
+  signPublicKey: string;
+  fromVersion: number;
+  toVersion: number;
+};
+
+export type VfsTrustedPriorHostEntry = string | VfsHostTenure | readonly VfsHostTenure[];
+export type VfsTrustedPriorHosts = Readonly<Record<string, VfsTrustedPriorHostEntry>>;
+
+/**
+ * Resolves a former host's verified signing key from `trustedPriorHosts`, checking that the header's
+ * `rosterVersion` (when known) falls strictly within a verified pre-handoff tenure `[fromVersion, toVersion]`
+ * before `currentRosterVersion`.
+ */
+export function resolvePriorHostPublicKey(
+  hostDeviceId: string,
+  rosterVersion: number | undefined,
+  currentRosterVersion: number,
+  trustedPriorHosts?: VfsTrustedPriorHosts,
+): string | undefined {
+  const entry = trustedPriorHosts?.[hostDeviceId];
+  if (!entry) return undefined;
+  if (rosterVersion !== undefined && rosterVersion >= currentRosterVersion) return undefined;
+  if (typeof entry === 'string') return entry;
+  const tenures: readonly VfsHostTenure[] = Array.isArray(entry) ? entry : [entry as VfsHostTenure];
+  if (rosterVersion === undefined) {
+    const valid = tenures.find(t => t.fromVersion >= 1 && t.fromVersion <= t.toVersion && t.toVersion < currentRosterVersion);
+    return valid?.signPublicKey;
+  }
+  const matched = tenures.find(
+    t => rosterVersion >= t.fromVersion && rosterVersion <= t.toVersion && t.toVersion < currentRosterVersion,
+  );
+  return matched?.signPublicKey;
+}
+
+export function inferCurrentHostFromVersion(
+  currentHostFromVersion: number | undefined,
+  trustedPriorHosts?: VfsTrustedPriorHosts,
+): number {
+  if (currentHostFromVersion !== undefined) return currentHostFromVersion;
+  let maxPriorTo = 0;
+  for (const entry of Object.values(trustedPriorHosts ?? {})) {
+    if (typeof entry === 'string') continue;
+    const tenures: readonly VfsHostTenure[] = Array.isArray(entry) ? entry : [entry as VfsHostTenure];
+    for (const t of tenures) {
+      if (t.toVersion > maxPriorTo) maxPriorTo = t.toVersion;
+    }
+  }
+  return maxPriorTo > 0 ? maxPriorTo + 1 : 1;
+}
+
 /**
  * Verifies a host-signed `VfsKeyEpochHeader` against the verified `SignedRoster`, optional
  * `pinnedHost` (hex prefix or full 64-hex deviceId), and optional `trustedPriorHosts` map
- * (`priorHostDeviceId -> signPubKey`) for historical epochs signed before a `transfer-host`.
+ * (`priorHostDeviceId -> signPubKey | VfsHostTenure[]`) for historical epochs signed before a `transfer-host`.
  */
 export async function verifyKeyEpochHeader(
   header: unknown,
@@ -558,10 +610,11 @@ export async function verifyKeyEpochHeader(
     roomId: string;
     roster: SignedRoster;
     pinnedHost?: string;
-    trustedPriorHosts?: Readonly<Record<string, string>>;
+    trustedPriorHosts?: VfsTrustedPriorHosts;
+    currentHostFromVersion?: number;
     allowPriorHost?: boolean;
   },
-): Promise<{ headerHash: string; signerPublicKey: string }> {
+): Promise<{ headerHash: string; signerPublicKey: string; priorHost: boolean }> {
   if (!isValidKeyEpochHeaderShape(header)) {
     throw new VfsError('VFS_INVALID_ENVELOPE', 'Malformed VfsKeyEpochHeader.');
   }
@@ -573,31 +626,45 @@ export async function verifyKeyEpochHeader(
     throw new VfsError('VFS_INVALID_ENVELOPE', 'SignedRoster room mismatch.');
   }
 
+  let pin: string | undefined;
+  if (options.pinnedHost !== undefined) {
+    pin = options.pinnedHost.trim().toLowerCase();
+    if (!HEX_PIN.test(pin)) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Invalid pinned room host format.');
+    }
+  }
+  const pinMatchesHostChain = (p: string): boolean =>
+    options.roster.body.host.startsWith(p)
+    || (!!options.trustedPriorHosts
+      && Object.keys(options.trustedPriorHosts).some(priorId => priorId.toLowerCase().startsWith(p)));
+
   let signerPublicKey: string | undefined;
-  const isCurrentHost = b.hostDeviceId === options.roster.body.host;
-  if (isCurrentHost) {
+  let priorHost = false;
+  const currentHostFrom = inferCurrentHostFromVersion(options.currentHostFromVersion, options.trustedPriorHosts);
+  const isCurrentHostActiveTenure = b.hostDeviceId === options.roster.body.host && b.rosterVersion >= currentHostFrom;
+  if (isCurrentHostActiveTenure) {
     const hostEntry = options.roster.body.devices.find(d => d.id === options.roster.body.host);
     if (!hostEntry) {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Current roster host is missing from roster devices.');
     }
     signerPublicKey = hostEntry.sign;
-    if (options.pinnedHost !== undefined) {
-      const pin = options.pinnedHost.trim().toLowerCase();
-      if (!HEX_PIN.test(pin)) {
-        throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Invalid pinned room host format.');
-      }
-      if (!b.hostDeviceId.startsWith(pin)) {
-        // After a verified `transfer-host` (hostA -> hostB), allow the new roster host when
-        // `trustedPriorHosts` explicitly vouches for the previously pinned host.
-        const pinInPriorHosts = !!options.trustedPriorHosts
-          && Object.keys(options.trustedPriorHosts).some(priorId => priorId.toLowerCase().startsWith(pin));
-        if (!pinInPriorHosts) {
-          throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Epoch header host does not match pinned room host.');
-        }
-      }
+    if (pin !== undefined && !pinMatchesHostChain(pin)) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Epoch header host does not match pinned room host.');
     }
-  } else if (options.allowPriorHost && options.trustedPriorHosts && options.trustedPriorHosts[b.hostDeviceId]) {
-    signerPublicKey = options.trustedPriorHosts[b.hostDeviceId];
+  } else if (options.allowPriorHost) {
+    if (pin !== undefined && !pinMatchesHostChain(pin)) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Epoch header host does not match pinned room host.');
+    }
+    signerPublicKey = resolvePriorHostPublicKey(
+      b.hostDeviceId,
+      b.rosterVersion,
+      options.roster.body.version,
+      options.trustedPriorHosts,
+    );
+    if (!signerPublicKey) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Only the verified room host may sign VFS key epoch headers.');
+    }
+    priorHost = true;
   } else {
     throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Only the verified room host may sign VFS key epoch headers.');
   }
@@ -614,7 +681,7 @@ export async function verifyKeyEpochHeader(
     throw new VfsError('VFS_INVALID_SIGNATURE', 'Invalid host signature on VfsKeyEpochHeader.');
   }
 
-  return { headerHash: await hashEpochHeaderBody(b), signerPublicKey };
+  return { headerHash: await hashEpochHeaderBody(b), signerPublicKey, priorHost };
 }
 
 // ---------------------------------------------------------------------------
@@ -630,13 +697,19 @@ type PersistedEpochRecordJson = {
   keyB64: string;
   createdAt: number;
   revokedAt?: number;
+  /** Older sealed entries and grants may have no wrap chunks. */
+  wrapChunks?: VfsKeyWrapChunk[];
 };
 
-/** Seals a `VfsEpochRecord` under `K_device_seal` for Tier 1 KV persistence (`vfs:v1:<roomId>:epoch:<epoch8>`). */
+/**
+ * Seals a `VfsEpochRecord` under `K_device_seal` for Tier 1 KV persistence (`vfs:v1:<roomId>:epoch:<epoch8>`), with the
+ * epoch's wrap chunks when available.
+ */
 export async function sealEpochRecordForStorage(
   roomId: string,
   record: VfsEpochRecord,
   deviceSealKey: Uint8Array,
+  wrapChunks?: readonly VfsKeyWrapChunk[],
 ): Promise<{ kvKey: string; bytes: Uint8Array<ArrayBuffer>; cid: string }> {
   const kvKey = vfsEpochKey(roomId, record.epoch);
   const payload: PersistedEpochRecordJson = {
@@ -648,6 +721,7 @@ export async function sealEpochRecordForStorage(
     keyB64: bytesToBase64(record.key),
     createdAt: record.createdAt,
     ...(record.revokedAt !== undefined ? { revokedAt: record.revokedAt } : {}),
+    ...(wrapChunks && wrapChunks.length > 0 ? { wrapChunks: [...wrapChunks] } : {}),
   };
   const sealed = await sealVfsEnvelope({
     roomId,
@@ -667,6 +741,18 @@ export async function openEpochRecordFromStorage(
   bytes: Uint8Array,
   deviceSealKey: Uint8Array,
 ): Promise<VfsEpochRecord> {
+  return (await openEpochEntryFromStorage(roomId, epoch, bytes, deviceSealKey)).record;
+}
+
+/**
+ * Returns the verified epoch record and the wrap chunks stored with its header.
+ */
+export async function openEpochEntryFromStorage(
+  roomId: string,
+  epoch: number,
+  bytes: Uint8Array,
+  deviceSealKey: Uint8Array,
+): Promise<{ record: VfsEpochRecord; wrapChunks?: VfsKeyWrapChunk[] }> {
   const kvKey = vfsEpochKey(roomId, epoch);
   const opened = await openVfsEnvelope({
     bytes,
@@ -703,7 +789,7 @@ export async function openEpochRecordFromStorage(
   if (parsed.headerHash !== headerHash) {
     throw new VfsError('VFS_INVALID_ENVELOPE', 'Persisted EpochKeyRecord headerHash mismatch.');
   }
-  return {
+  const record: VfsEpochRecord = {
     epoch,
     rosterVersion: parsed.rosterVersion,
     header: parsed.header,
@@ -712,6 +798,11 @@ export async function openEpochRecordFromStorage(
     createdAt: parsed.createdAt,
     ...(typeof parsed.revokedAt === 'number' ? { revokedAt: parsed.revokedAt } : {}),
   };
+  const wrapChunks = Array.isArray(parsed.wrapChunks)
+    ? parsed.wrapChunks.filter((c): c is VfsKeyWrapChunk => isValidKeyWrapChunkShape(c)
+      && c.body.roomId === roomId && c.body.epoch === epoch && c.body.headerHash === headerHash)
+    : [];
+  return { record, ...(wrapChunks.length > 0 ? { wrapChunks } : {}) };
 }
 
 const PLACEHOLDER_SIG_88 = 'A'.repeat(88);
@@ -769,7 +860,7 @@ export class VfsKeyring {
   readonly roomId: string;
   readonly selfDeviceId: string;
   private readonly selfEncPrivateKey: CryptoKey;
-  private readonly selfEncVersion: number;
+  readonly selfEncVersion: number;
   private readonly signFn: SignFn;
   private readonly now: () => number;
   private pinnedHost?: string;
@@ -846,7 +937,7 @@ export class VfsKeyring {
         || (body.canvasRevocationCutoffs && Object.keys(body.canvasRevocationCutoffs).length > 0)) topCut = e;
     }
     const gaps: number[] = [];
-    for (let e = this.currentEpoch - 1; e > held[0]!; e--) if (!this.epochs.has(e)) gaps.push(e);
+    for (let e = this.currentEpoch - 1; e >= 1; e--) if (!this.epochs.has(e)) gaps.push(e);
     const ordered = [...gaps.filter(e => e < topCut), ...gaps.filter(e => e >= topCut)];
     const next = this.nextMissingByPeer.get(peerId);
     const start = ordered.length <= limit || next === undefined ? 0 : Math.max(0, ordered.indexOf(next));
@@ -934,7 +1025,7 @@ export class VfsKeyring {
     // held cutoff may hold an earlier one, so it is marked: the later cutoff never judges what that one would.
     if (out.length > 0 && epochs.length > 0) {
       const top = out[out.length - 1]!.epoch;
-      for (let e = epochs[0]! + 1; e < top; e++) if (!this.epochs.has(e)) out.push({ epoch: e, seq: 0, lamport: 0, unheld: true });
+      for (let e = 2; e < top; e++) if (!this.epochs.has(e)) out.push({ epoch: e, seq: 0, lamport: 0, unheld: true });
       out.sort((a, b) => a.epoch - b.epoch);
     }
     return out;
@@ -1172,7 +1263,14 @@ export class VfsKeyring {
   }
 
   /** Loads verified persisted `VfsEpochRecord`s (e.g. opened from WormDB/IDB via `openEpochRecordFromStorage`). */
-  async hydrate(records: readonly VfsEpochRecord[]): Promise<void> {
+  async hydrate(records: readonly VfsEpochRecord[], opts?: { pinnedHost?: string }): Promise<void> {
+    if (opts?.pinnedHost !== undefined) {
+      const pin = opts.pinnedHost.trim().toLowerCase();
+      if (!HEX_PIN.test(pin)) {
+        throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid pinnedHost hex prefix.');
+      }
+      this.pinnedHost = pin;
+    }
     const sorted = [...records].sort((a, b) => a.epoch - b.epoch);
     for (const rec of sorted) {
       if (rec.header.body.roomId !== this.roomId || rec.header.body.epoch !== rec.epoch) {
@@ -1397,48 +1495,40 @@ export class VfsKeyring {
   }
 
   /**
-   * Verifies and installs a host-broadcast epoch (`VfsKeyEpochHeader` + `VfsKeyWrapChunk[]`),
-   * enforcing host authority, monotonicity, `prevEpochHash` chaining, and `keyCommit` equality.
+   * Validates epoch placement, `prevEpochHash` successor/predecessor chaining, nearest-neighbor `rosterVersion`
+   * monotonicity, and prior-host / round-trip (`A -> B -> A`) successor-anchor requirements for a verified header.
    */
-  async acceptEpochBroadcast(options: {
-    header: unknown;
-    wrapChunks: readonly unknown[];
-    roster: SignedRoster;
-    trustedPriorHosts?: Readonly<Record<string, string>>;
-  }): Promise<VfsEpochRecord> {
-    const { header, wrapChunks, roster, trustedPriorHosts } = options;
-    // Round 12: an epoch below the active one that this keyring never held (its broadcast was lost) is filled in, as a
-    // grant fills one in: chained to the held epochs on both sides, its key checked against the host's commit, signed
-    // by the host or a trusted prior host, and the active epoch, roster version and host pin left as they are. Only a
-    // filled-in epoch may be a prior host's: a new one is always the current host's.
-    const claimedEpoch = isValidKeyEpochHeaderShape(header) ? header.body.epoch : 0;
-    const backfill = claimedEpoch >= 1 && claimedEpoch < this.currentEpoch && !this.epochs.has(claimedEpoch);
-    const { headerHash, signerPublicKey } = await verifyKeyEpochHeader(header, {
-      roomId: this.roomId,
-      roster,
-      pinnedHost: this.pinnedHost,
-      trustedPriorHosts,
-      allowPriorHost: backfill && !!trustedPriorHosts,
-    });
-    const typedHeader = header as VfsKeyEpochHeader;
-    const b = typedHeader.body;
-
-    // Anti-rollback & anti-equivocation checks.
-    const existing = this.epochs.get(b.epoch);
-    if (existing) {
-      if (existing.headerHash === headerHash && existing.header.body.keyCommit === b.keyCommit) {
-        return existing;
-      }
-      throw new VfsError('VFS_EPOCH_ROLLBACK', `Conflicting header received for already-held epoch ${b.epoch}.`);
-    }
+  validateEpochHeaderPlacement(options: {
+    header: VfsKeyEpochHeader;
+    headerHash: string;
+    priorHost: boolean;
+    currentHostFromVersion?: number;
+    trustedPriorHosts?: VfsTrustedPriorHosts;
+  }): void {
+    const b = options.header.body;
+    const backfill = b.epoch >= 1 && b.epoch < this.currentEpoch && !this.epochs.has(b.epoch);
     if (b.epoch < this.currentEpoch && !backfill) {
       throw new VfsError(
         'VFS_EPOCH_ROLLBACK',
         `Rejected epoch downgrade ${b.epoch} < current epoch ${this.currentEpoch}.`,
       );
     }
+    let nearestLower: VfsEpochRecord | undefined;
+    let nearestHigher: VfsEpochRecord | undefined;
+    for (const [ep, rec] of this.epochs) {
+      if (ep < b.epoch && (!nearestLower || ep > nearestLower.epoch)) nearestLower = rec;
+      else if (ep > b.epoch && (!nearestHigher || ep < nearestHigher.epoch)) nearestHigher = rec;
+    }
     const next = backfill ? this.epochs.get(b.epoch + 1) : undefined;
-    if (next && (next.header.body.prevEpochHash !== headerHash || b.rosterVersion > next.rosterVersion)) {
+    const currentHostFrom = inferCurrentHostFromVersion(options.currentHostFromVersion, options.trustedPriorHosts);
+    const spansPriorHostTenure = currentHostFrom > (nearestLower?.rosterVersion ?? 1);
+    if (backfill && !next && (options.priorHost || spansPriorHostTenure)) {
+      throw new VfsError(
+        'VFS_EPOCH_UNAUTHORIZED',
+        `Backfilled epoch ${b.epoch} across a host handoff requires held successor epoch ${b.epoch + 1} to verify prevEpochHash.`,
+      );
+    }
+    if (next && (next.header.body.prevEpochHash !== options.headerHash || b.rosterVersion > next.rosterVersion)) {
       throw new VfsError('VFS_EPOCH_ROLLBACK', `Backfilled epoch ${b.epoch} does not match held epoch ${b.epoch + 1}.`);
     }
     if (!backfill && b.rosterVersion < this.highestRosterVersion) {
@@ -1451,9 +1541,60 @@ export class VfsKeyring {
     if (b.epoch > 1 && prev && b.prevEpochHash !== prev.headerHash) {
       throw new VfsError('VFS_EPOCH_ROLLBACK', `Epoch ${b.epoch} prevEpochHash does not chain to epoch ${b.epoch - 1}.`);
     }
-    if (backfill && prev && b.rosterVersion < prev.rosterVersion) {
-      throw new VfsError('VFS_EPOCH_ROLLBACK', `Backfilled epoch ${b.epoch} regressed rosterVersion.`);
+    if (nearestLower && b.rosterVersion < nearestLower.rosterVersion) {
+      throw new VfsError('VFS_EPOCH_ROLLBACK', `Epoch ${b.epoch} regressed rosterVersion below epoch ${nearestLower.epoch}.`);
     }
+    if (nearestHigher && b.rosterVersion > nearestHigher.rosterVersion) {
+      throw new VfsError('VFS_EPOCH_ROLLBACK', `Backfilled epoch ${b.epoch} rosterVersion exceeds epoch ${nearestHigher.epoch}.`);
+    }
+  }
+
+  /**
+   * Verifies and installs a host-broadcast epoch (`VfsKeyEpochHeader` + `VfsKeyWrapChunk[]`),
+   * enforcing host authority, monotonicity, `prevEpochHash` chaining, and `keyCommit` equality.
+   */
+  async acceptEpochBroadcast(options: {
+    header: unknown;
+    wrapChunks: readonly unknown[];
+    roster: SignedRoster;
+    trustedPriorHosts?: VfsTrustedPriorHosts;
+    currentHostFromVersion?: number;
+  }): Promise<VfsEpochRecord> {
+    const { header, wrapChunks, roster, trustedPriorHosts, currentHostFromVersion } = options;
+    // Round 12: an epoch below the active one that this keyring never held (its broadcast was lost) is filled in, as a
+    // grant fills one in: chained to the held epochs on both sides, its key checked against the host's commit, signed
+    // by the host or a trusted prior host, and the active epoch, roster version and host pin left as they are. Only a
+    // filled-in epoch anchored to a held successor (`prevEpochHash`) may be a prior host's: a new one is always the current host's.
+    const claimedEpoch = isValidKeyEpochHeaderShape(header) ? header.body.epoch : 0;
+    const historical = claimedEpoch >= 1 && claimedEpoch < this.currentEpoch;
+    const backfill = historical && !this.epochs.has(claimedEpoch);
+    const { headerHash, signerPublicKey, priorHost } = await verifyKeyEpochHeader(header, {
+      roomId: this.roomId,
+      roster,
+      pinnedHost: this.pinnedHost,
+      trustedPriorHosts,
+      currentHostFromVersion,
+      allowPriorHost: historical && !!trustedPriorHosts,
+    });
+    const typedHeader = header as VfsKeyEpochHeader;
+    const b = typedHeader.body;
+
+    // Anti-rollback & anti-equivocation checks.
+    const existing = this.epochs.get(b.epoch);
+    if (existing) {
+      if (existing.headerHash === headerHash && existing.header.body.keyCommit === b.keyCommit) {
+        return existing;
+      }
+      throw new VfsError('VFS_EPOCH_ROLLBACK', `Conflicting header received for already-held epoch ${b.epoch}.`);
+    }
+    this.validateEpochHeaderPlacement({
+      header: typedHeader,
+      headerHash,
+      priorHost,
+      currentHostFromVersion,
+      trustedPriorHosts,
+    });
+    const prev = this.epochs.get(b.epoch - 1);
 
     // Locate and verify our recipient wrap chunk.
     let wrappedForSelf: string | undefined;
@@ -1638,8 +1779,10 @@ export class VfsKeyring {
   /**
    * Creates one or more independently signed `VfsKeyGrantPacket`s packing `epochs` so EVERY
    * wire-wrapped `vfs-key-grant` packet stays strictly `<= maxPacketBytes` (default
-   * `VFS_KEY_PACKET_MAX_BYTES = 18,000` UTF-8 JSON bytes). Recipients may apply the resulting
-   * packets in any arrival order via `acceptKeyGrant()`.
+   * `VFS_KEY_PACKET_MAX_BYTES = 18,000` UTF-8 JSON bytes). Multi-packet grants across a host
+   * handoff are sent newest-batch-first (`[...grants].reverse()`) so the authenticated current-host
+   * tip batch installs first and anchors earlier pre-handoff batches via `prevEpochHash` (while
+   * single-host grants or grants signed directly by the current host also accept forward order).
    */
   async createKeyGrantPackets(options: VfsCreateKeyGrantPacketsOptions): Promise<VfsKeyGrantPacket[]> {
     const maxPacketBytes = options.maxPacketBytes ?? VFS_KEY_PACKET_MAX_BYTES;
@@ -1728,9 +1871,10 @@ export class VfsKeyring {
   async acceptKeyGrant(options: {
     grant: unknown;
     roster: SignedRoster;
-    trustedPriorHosts?: Readonly<Record<string, string>>;
+    trustedPriorHosts?: VfsTrustedPriorHosts;
+    currentHostFromVersion?: number;
   }): Promise<VfsEpochRecord[]> {
-    const { grant, roster, trustedPriorHosts } = options;
+    const { grant, roster, trustedPriorHosts, currentHostFromVersion } = options;
     if (!isValidKeyGrantPacketShape(grant)) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'Malformed VfsKeyGrantPacket.');
     }
@@ -1772,6 +1916,7 @@ export class VfsKeyring {
     // Stage and verify EVERY entry atomically before mutating keyring state.
     const staged: VfsEpochRecord[] = [];
     const stagedByEpoch = new Map<number, VfsEpochRecord>();
+    const priorHostByEpoch = new Map<number, boolean>();
     let lastEpoch = 0;
 
     for (const entry of b.entries) {
@@ -1781,13 +1926,15 @@ export class VfsKeyring {
       }
       lastEpoch = epoch;
 
-      const { headerHash } = await verifyKeyEpochHeader(entry.header, {
+      const { headerHash, priorHost } = await verifyKeyEpochHeader(entry.header, {
         roomId: this.roomId,
         roster,
         pinnedHost: this.pinnedHost,
         trustedPriorHosts,
+        currentHostFromVersion,
         allowPriorHost: !!trustedPriorHosts,
       });
+      priorHostByEpoch.set(epoch, priorHost);
 
       const existing = this.epochs.get(epoch);
       if (existing && (existing.headerHash !== headerHash || existing.header.body.keyCommit !== entry.header.body.keyCommit)) {
@@ -1837,13 +1984,84 @@ export class VfsKeyring {
       stagedByEpoch.set(epoch, record);
     }
 
+    // Enforce global `rosterVersion` monotonicity and adjacent `prevEpochHash` chaining across held + staged epochs.
+    const combinedEpochs = new Map<number, VfsEpochRecord>(this.epochs);
+    for (const rec of staged) combinedEpochs.set(rec.epoch, rec);
+    let prevCombined: VfsEpochRecord | undefined;
+    for (const ep of [...combinedEpochs.keys()].sort((a, b) => a - b)) {
+      const cur = combinedEpochs.get(ep)!;
+      if (prevCombined) {
+        if (cur.rosterVersion < prevCombined.rosterVersion) {
+          throw new VfsError(
+            'VFS_EPOCH_ROLLBACK',
+            `Key grant epoch ${cur.epoch} regressed rosterVersion below epoch ${prevCombined.epoch}.`,
+          );
+        }
+        if (cur.epoch === prevCombined.epoch + 1 && cur.header.body.prevEpochHash !== prevCombined.headerHash) {
+          throw new VfsError(
+            'VFS_EPOCH_ROLLBACK',
+            `Key grant epoch ${cur.epoch} prevEpochHash does not chain to epoch ${prevCombined.epoch}.`,
+          );
+        }
+      }
+      prevCombined = cur;
+    }
+
+    // Walk backwards from the highest epoch: every entry below a forward tip (`i < staged.length - 1` or
+    // `rec.epoch < this.currentEpoch`) must chain via `prevEpochHash` from an authenticated `rec.epoch + 1`
+    // (either already held or authenticated above it in this grant), even when signed under the current host's
+    // active tenure (preventing gap-skipping split-view grants). A prior-host forward tip is allowed only when
+    // the current verified host (`roster.body.host`) itself signed this grant committing to the handoff tip.
+    const grantedByCurrentHost = b.granterDeviceId === roster.body.host;
+    const authenticatedInGrant = new Set<number>();
+    for (let i = staged.length - 1; i >= 0; i--) {
+      const rec = staged[i]!;
+      const isPrior = priorHostByEpoch.get(rec.epoch) === true;
+      const isTopForwardTip =
+        i === staged.length - 1
+        && rec.epoch >= this.currentEpoch
+        && !this.epochs.has(rec.epoch + 1);
+      if (isTopForwardTip) {
+        if (isPrior && !grantedByCurrentHost) {
+          throw new VfsError(
+            'VFS_EPOCH_UNAUTHORIZED',
+            `Prior-host epoch ${rec.epoch} in key grant is not anchored to an authenticated successor epoch.`,
+          );
+        }
+        authenticatedInGrant.add(rec.epoch);
+        continue;
+      }
+      const next = this.epochs.get(rec.epoch + 1)
+        ?? (authenticatedInGrant.has(rec.epoch + 1) ? stagedByEpoch.get(rec.epoch + 1) : undefined);
+      if (!next) {
+        throw new VfsError(
+          'VFS_EPOCH_UNAUTHORIZED',
+          `Epoch ${rec.epoch} in key grant is not anchored to an authenticated successor epoch ${rec.epoch + 1}.`,
+        );
+      }
+      if (next.header.body.prevEpochHash !== rec.headerHash || rec.rosterVersion > next.rosterVersion) {
+        throw new VfsError(
+          'VFS_EPOCH_ROLLBACK',
+          `Epoch ${rec.epoch} in key grant does not match successor epoch ${rec.epoch + 1}.`,
+        );
+      }
+      authenticatedInGrant.add(rec.epoch);
+    }
+
     // Commit atomically once every entry verified.
+    const now = this.now();
+    const topEpoch = Math.max(this.currentEpoch, staged[staged.length - 1]?.epoch ?? 0);
     for (const rec of staged) {
+      if (!this.epochs.has(rec.epoch) && rec.epoch < topEpoch && rec.revokedAt === undefined) {
+        rec.revokedAt = now;
+      }
+      const prev = this.epochs.get(rec.epoch - 1);
+      if (prev && prev.revokedAt === undefined) prev.revokedAt = now;
       this.epochs.set(rec.epoch, rec);
       if (rec.epoch > this.currentEpoch) this.currentEpoch = rec.epoch;
       if (rec.rosterVersion > this.highestRosterVersion) this.highestRosterVersion = rec.rosterVersion;
-      if (rec.header.body.hostDeviceId === roster.body.host) {
-        this.pinnedHost = rec.header.body.hostDeviceId;
+      if (rec.header.body.hostDeviceId === roster.body.host || grantedByCurrentHost) {
+        this.pinnedHost = roster.body.host;
       }
     }
     return staged;

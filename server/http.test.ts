@@ -154,3 +154,34 @@ test('owner cookies and bearer tokens share view accounting and ordinary multi-t
     expect((await f.open('overflow')).status).toBe(429);
   } finally { await f.close(); }
 });
+
+test('the node page policy stays narrow: connect-src is its own origin only, and frames stay on it', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const distDir = mkdtempSync(join(tmpdir(), 'node-page-'));
+  try {
+    writeFileSync(join(distDir, 'index.html'), '<!DOCTYPE html><title>node</title>');
+    const values = new Map<string, string>();
+    const node = new LocalNode({ read: key => values.get(key) ?? null, write: (key, value) => { values.set(key, value); }, close() {} });
+    const handle = createHandler({ node, origins: ['http://127.0.0.1:4318'], distDir, dataDir: 'test-store', access: new NodeAccess('test-control-token-32-bytes-minimum-length', node),
+      startup: testStartupManager(), runtime: { apiVersion: 2, instanceId: 'test-instance', pid: process.pid }, proof: () => 'test-proof' });
+    const page = await handle(new Request('http://127.0.0.1:4318/'));
+    expect(page.status).toBe(200);
+    const csp = page.headers.get('content-security-policy')!;
+    // Pinned whole. Agent cards (#407) are not shown on this page, so it does not get the blob: the room pages have:
+    // a policy is widened only where the feature ships. Adding it here has to be a deliberate change.
+    expect(/(?:^|; )(connect-src [^;]*)/.exec(csp)?.[1]).toBe("connect-src 'self'");
+    // Pinned: this server also serves /artifact-frame, and without frame-src a sandboxed frame could navigate itself to another site.
+    expect(/(?:^|; )(frame-src [^;]*)/.exec(csp)?.[1]).toBe('frame-src http://127.0.0.1:4318/artifact-frame');
+    for (const dest of ['iframe', 'frame', 'embed', 'object']) {
+      const framed = (path: string) => handle(new Request(`http://127.0.0.1:4318${path}`, { headers: { 'Sec-Fetch-Dest': dest } }));
+      expect((await framed('/')).status, dest).toBe(403);
+      expect((await framed('/api/node/rooms')).status, dest).toBe(403);
+      expect((await framed('/artifact-frame?next=/api')).status, dest).toBe(403);
+      expect((await framed('/artifact-frame')).status, dest).toBe(200);
+    }
+  } finally {
+    rmSync(distDir, { recursive: true, force: true });
+  }
+});

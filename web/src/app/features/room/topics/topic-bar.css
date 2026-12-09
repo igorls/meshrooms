@@ -70,8 +70,16 @@
   flex-shrink: 0;
 }
 
+/*
+ * On a phone the chips are a band under the room's header rows, as the agents row is: full width, the same surface and
+ * rule below, and the chips centred in it (the strip adds its own 4px around them for focus rings).
+ */
 .mr-topic-bar__chips {
-  margin-block-start: var(--space-2);
+  margin-inline: calc(-1 * var(--room-gutter));
+  padding-block: var(--space-1);
+  padding-inline: var(--room-gutter);
+  border-block-end: 1px solid var(--color-border);
+  background: var(--color-surface);
 }
 
 .mr-topic-bar__chip-list {
@@ -80,6 +88,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Each item holds its chip and nothing else: no line box around it to add space under the chip. */
+.mr-topic-bar__chip-list > li {
+  display: flex;
 }
 
 .mr-topic-bar__chip {
@@ -118,6 +131,33 @@
 
 .mr-topic-bar__chip.is-active .mr-topic-bar__chip-dot {
   background: var(--color-text-on-accent);
+}
+
+/* The last chip names a new topic: a plus, as square as a chip gets; alone, in a room with no topics yet, it says so. */
+.mr-topic-bar__add {
+  justify-content: center;
+  min-inline-size: var(--target-min);
+  padding-inline: var(--space-2);
+}
+
+.mr-topic-bar__add.is-labelled {
+  padding-inline: var(--space-3) var(--space-4);
+}
+
+/*
+ * The naming field takes the chips' place, on the page's colours, and focuses as every field a person types in. It sits
+ * as far below the band's top as a chip does; its hint gives the room beneath.
+ */
+.mr-topic-bar__chips mr-topic-add {
+  margin-block-start: var(--space-1);
+  --topic-add-text: var(--color-text);
+  --topic-add-muted: var(--color-text-secondary);
+  --topic-add-bg: var(--color-surface);
+  --topic-add-border: var(--color-border-field);
+  --topic-add-focus-border: var(--color-accent);
+  --topic-add-focus-shadow: var(--field-halo);
+  --topic-add-press-bg: var(--color-surface-soft);
+  --topic-add-height: var(--target-min);
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

@@ -1,9 +1,20 @@
+/* The rail's colours by default; a host on the page (the phone's topic bar) sets its own. */
 :host {
+  --topic-add-text: var(--color-rail-text);
+  --topic-add-muted: var(--color-rail-secondary);
+  --topic-add-bg: color-mix(in srgb, var(--color-rail) 60%, var(--color-rail-active));
+  --topic-add-border: color-mix(in srgb, var(--color-rail-secondary) 45%, transparent);
+  --topic-add-focus-border: var(--color-rail-text);
+  --topic-add-focus-shadow: none;
+  --topic-add-press-bg: var(--color-rail-active);
+  --topic-add-height: var(--control-height-compact);
   display: block;
 }
 
+/* The column is bounded so the input's natural width (about 20 characters) never pushes the field past the rail. */
 .mr-topic-add {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   animation: mr-topic-add-in var(--dur-quick) var(--ease-out) both;
 }
@@ -12,16 +23,19 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-block-size: var(--control-height-compact);
+  min-block-size: var(--topic-add-height);
   padding-inline: var(--space-2) var(--space-1);
-  border: 1px solid color-mix(in srgb, var(--color-rail-secondary) 45%, transparent);
+  border: 1px solid var(--topic-add-border);
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--color-rail) 60%, var(--color-rail-active));
-  transition: border-color var(--dur-feedback) var(--ease-out);
+  background: var(--topic-add-bg);
+  transition-property: border-color, box-shadow;
+  transition-duration: var(--dur-feedback);
+  transition-timing-function: var(--ease-out);
 }
 
 .mr-topic-add__field:focus-within {
-  border-color: var(--color-rail-text);
+  border-color: var(--topic-add-focus-border);
+  box-shadow: var(--topic-add-focus-shadow);
 }
 
 .mr-topic-add__field.is-invalid {
@@ -29,7 +43,7 @@
 }
 
 .mr-topic-add__hash {
-  color: var(--color-rail-secondary);
+  color: var(--topic-add-muted);
   font-size: var(--text-meta);
   font-weight: 800;
 }
@@ -41,13 +55,13 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--color-rail-text);
+  color: var(--topic-add-text);
   font: inherit;
   font-size: var(--text-meta);
 }
 
 .mr-topic-add__input::placeholder {
-  color: color-mix(in srgb, var(--color-rail-secondary) 65%, transparent);
+  color: color-mix(in srgb, var(--topic-add-muted) 65%, transparent);
 }
 
 .mr-topic-add__submit {
@@ -59,13 +73,13 @@
   border: 0;
   border-radius: var(--radius-label);
   background: transparent;
-  color: var(--color-rail-secondary);
+  color: var(--topic-add-muted);
   cursor: pointer;
 }
 
 .mr-topic-add__submit:not(:disabled):hover {
-  background: var(--color-rail-active);
-  color: var(--color-rail-text);
+  background: var(--topic-add-press-bg);
+  color: var(--topic-add-text);
 }
 
 .mr-topic-add__submit:disabled {
@@ -77,7 +91,7 @@
   min-block-size: 1.4em;
   margin: 0;
   padding-inline: var(--space-2);
-  color: var(--color-rail-secondary);
+  color: var(--topic-add-muted);
   font-size: var(--text-micro);
   line-height: 1.4;
 }

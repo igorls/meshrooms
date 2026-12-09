@@ -600,6 +600,51 @@
   display: none;
 }
 
+/*
+ * A slim scrollbar for a side panel: a rounded thumb with no arrows and no track, tinted from the panel's own text
+ * colour, brighter under the pointer. Chromium draws ::-webkit-scrollbar only where scrollbar-color is auto (html sets
+ * one for the page), so this resets it; a browser without ::-webkit-scrollbar gets its own thin scrollbar instead.
+ */
+.mr-scrollbar-slim {
+  --mr-scrollbar-thumb: color-mix(in srgb, currentColor 24%, transparent);
+  --mr-scrollbar-thumb-hover: color-mix(in srgb, currentColor 48%, transparent);
+  scrollbar-color: auto;
+}
+
+.mr-scrollbar-slim::-webkit-scrollbar {
+  inline-size: 10px;
+  block-size: 10px;
+}
+
+.mr-scrollbar-slim::-webkit-scrollbar-track,
+.mr-scrollbar-slim::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.mr-scrollbar-slim::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* A 4px pill in a 10px lane, 6px under the pointer or held. */
+.mr-scrollbar-slim::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--mr-scrollbar-thumb) padding-box;
+}
+
+.mr-scrollbar-slim::-webkit-scrollbar-thumb:hover,
+.mr-scrollbar-slim::-webkit-scrollbar-thumb:active {
+  border-width: 2px;
+  background-color: var(--mr-scrollbar-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .mr-scrollbar-slim {
+    scrollbar-width: thin;
+    scrollbar-color: var(--mr-scrollbar-thumb) transparent;
+  }
+}
+
 @media (pointer: coarse) {
   .mr-touch-target {
     position: relative;

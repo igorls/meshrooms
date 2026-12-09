@@ -130,10 +130,18 @@ export function validTaskBody(b: any, roomId: string): b is TaskBody {
 }
 
 /**
- * Operations of one task in the order every device applies them: revision, then operation id. Device clocks never
- * decide a conflict, so a skewed clock cannot win; `at` is shown to people only.
+ * What a device keeps task operations apart by: the signing device and the operation's id, so one member's operation
+ * never shadows another's that reuses the same id.
  */
-function compare(a: TaskBody, b: TaskBody) { return a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); }
+export const taskOpKey = (b: Pick<TaskBody, 'deviceId' | 'id'>) => `${b.deviceId}:${b.id}`;
+
+/**
+ * Operations of one task in the order every device applies them: revision, operation id, then signing device. Device
+ * clocks never decide a conflict, so a skewed clock cannot win; `at` is shown to people only.
+ */
+function compare(a: TaskBody, b: TaskBody) {
+  return a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
+}
 
 /**
  * The operations that decide a task, in order: at each revision only its winner counts, so a losing concurrent edit
@@ -207,11 +215,13 @@ const KEPT_TAIL = 32;
  * means unassigned. `updated` stands for a change whose previous state is no longer known.
  */
 export type TaskEvent = {
-  id: string; taskId: string; memberId: string; at: number; title: string;
+  id: string; deviceId?: string; taskId: string; memberId: string; at: number; title: string;
   created?: true; removed?: true; updated?: true; renamedFrom?: string; status?: TaskStatus; assigneeId?: string | null; notes?: true;
   /** The issue the change linked, or null when it unlinked one. */
   issue?: string | null;
 };
+/** Composite `(deviceId, id)` key for a task timeline event, falling back to bare `id` when `deviceId` is absent. */
+export const taskEventKey = (ev: { id: string; deviceId?: string }) => ev.deviceId ? `${ev.deviceId}:${ev.id}` : ev.id;
 /** Consecutive changes by one person to one task within this window read as one line. */
 export const TASK_EVENT_WINDOW = 120_000;
 
@@ -231,7 +241,7 @@ export function taskTimeline(ops: TaskBody[]): TaskEvent[] {
       const next = steps[i + 1];
       if (next && next.memberId === last.memberId && next.revision === last.revision + 1 && next.at - last.at <= TASK_EVENT_WINDOW) return;
       const first = steps[start], before = steps[start - 1]; start = i + 1;
-      const line: TaskEvent = { id: last.id, taskId: last.taskId, memberId: last.memberId, at: last.at, title: last.title };
+      const line: TaskEvent = { id: last.id, deviceId: last.deviceId, taskId: last.taskId, memberId: last.memberId, at: last.at, title: last.title };
       if (!before) Object.assign(line, first.revision === 1 ? { created: true } : { updated: true }, first.revision === 1 && last.status !== 'todo' ? { status: stageOf(last) } : {}, first.revision === 1 && last.assigneeId ? { assigneeId: last.assigneeId } : {},
         first.revision === 1 && last.issue ? { issue: last.issue } : {});
       else if (before.revision + 1 !== first.revision) line.updated = true;
@@ -241,18 +251,18 @@ export function taskTimeline(ops: TaskBody[]): TaskEvent[] {
         if (before.assigneeId !== last.assigneeId) line.assigneeId = last.assigneeId;
         if (before.notes !== last.notes) line.notes = true;
         if ((before.issue ?? null) !== (last.issue ?? null)) line.issue = last.issue ?? null;
-        if (Object.keys(line).length === 5) return; // Changed and changed back.
+        if (Object.keys(line).length === 6) return; // Changed and changed back.
       }
       lines.push(line);
     });
     if (removal) {
       const previous = lines.at(-1);
       if (previous?.memberId === removal.memberId && removal.at - previous.at <= TASK_EVENT_WINDOW) lines.pop();
-      lines.push({ id: removal.id, taskId: removal.taskId, memberId: removal.memberId, at: removal.at, title: removal.title, removed: true });
+      lines.push({ id: removal.id, deviceId: removal.deviceId, taskId: removal.taskId, memberId: removal.memberId, at: removal.at, title: removal.title, removed: true });
     }
     events.push(...lines);
   }
-  return events.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  return events.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || ((a.deviceId ?? '') < (b.deviceId ?? '') ? -1 : (a.deviceId ?? '') > (b.deviceId ?? '') ? 1 : 0) || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
 }
 
 /**
@@ -277,11 +287,11 @@ export function compactBoard<T extends { body: TaskBody }>(packets: T[], maxRemo
     const removed = list.filter(op => op.removed);
     if (removed.length) { removals.push(...removed); continue; }
     const steps = chain(list), at = assignmentIndex(steps);
-    for (const index of [0, at - 1, at]) if (index >= 0) keep.add(steps[index].id);
-    for (let index = Math.max(at, steps.length - KEPT_TAIL); index < steps.length; index++) keep.add(steps[index].id);
+    for (const index of [0, at - 1, at]) if (index >= 0) keep.add(taskOpKey(steps[index]));
+    for (let index = Math.max(at, steps.length - KEPT_TAIL); index < steps.length; index++) keep.add(taskOpKey(steps[index]));
   }
-  for (const id of newestPerMember(removals, maxRemovals)) keep.add(id);
-  return packets.filter(p => keep.has(p.body.id));
+  for (const key of newestPerMember(removals, maxRemovals)) keep.add(key);
+  return packets.filter(p => keep.has(taskOpKey(p.body)));
 }
 
 /** Live (non-removed) tasks one member may hold on a board (see capLiveTasks). */
@@ -356,7 +366,9 @@ export function capLiveTasks<T extends { body: TaskBody }>(ops: T[], options: { 
   const dropped = new Set<string>();
   for (const tasks of byMember.values()) {
     if (tasks.length <= cap) continue;
-    tasks.sort((a, b) => a.first.at - b.first.at || (a.first.id < b.first.id ? -1 : a.first.id > b.first.id ? 1 : 0));
+    tasks.sort((a, b) => a.first.at - b.first.at || (a.first.id < b.first.id ? -1 : a.first.id > b.first.id ? 1 : 0)
+      || (a.first.deviceId < b.first.deviceId ? -1 : a.first.deviceId > b.first.deviceId ? 1 : 0)
+      || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
     for (const { taskId } of tasks.slice(cap)) dropped.add(taskId);
   }
   return dropped.size ? ops.filter(op => !dropped.has(op.body.taskId)) : ops;

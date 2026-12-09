@@ -11,15 +11,20 @@
  */
 import type { BrowserPeers } from './peers';
 import { hashRosterBody, type SignedRoster } from './relay-crypto';
-import { catchUpToRoster, judgeIncomingRoster, proveClaim, resumeRosterAnchor, ROSTER_NOTICES, samePin, hostArrival, keptOnHostArrival } from './roster-check';
+import { HandoffBackfillTracker, catchUpToRoster, judgeIncomingRoster, judgePastHistory, planDelegatedHaveGrant, proveClaim, resumeRosterAnchor, ROSTER_NOTICES, samePin, hostArrival, keptOnHostArrival, verifiedPriorHosts, type VerifiedHostChain } from './roster-check';
+import { HOST_LINK_MS } from './host-link';
+import { typedHostFingerprint, typedMatchesPin } from './host-fingerprint';
 import { rosterKnown, rosterUsable } from './roster-crypto';
 import { read } from './storage';
-import { judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, type LocalRemoval, type RosterClaim } from './roster-trust';
+import { judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
 import { newJoinKey } from './join-proof';
 import { deviceHasWorkspace, shareDone } from './roster-workspace';
 import { answerFields } from './answer-fields';
 import { domainError } from './errors';
-import type { RoomStatus } from './protocol';
+import type { RoomStatus, TakeNewHostResult } from './protocol';
+import { VfsError } from './vfs/constants';
+import type { VfsSyncTracker } from './vfs/pacing';
+import { buildKeyGrantPackets, isVfsKeyEpochPacket, isVfsKeyWrapPacket, type VfsHavePacket, type VfsPacket } from './vfs/wire';
 
 /**
  * A device's signed claim (peers.ts noteClaim: its hello or relay envelope). Only a device the verified roster lists
@@ -100,7 +105,7 @@ async function unprovenCatchUp(p: BrowserPeers, from: string, claim: RosterClaim
     roomId: p['roomId'], anchor, anchorHost: p['pinnedHost'] ?? anchor.body.host, target: claim, entryChecks: p['rosterEntryChecks'],
     fetch: async since => answerFields('roster-chain', { since }, await p['api'].command('roster-chain', p['roomId'], { since })),
   }).catch(() => undefined);
-  if (caught?.reached && caught.host && !p['stopped'] && p['rosterAnchor'] === anchor) await adoptRoster(p, anchor, caught.reached, caught.host, caught.before);
+  if (caught?.reached && caught.host && !p['stopped'] && p['rosterAnchor'] === anchor) await adoptRoster(p, anchor, caught.reached, caught.host, caught.before, undefined, caught.handoffs);
 }
 
 /**
@@ -114,7 +119,7 @@ export async function catchUpToClaim(p: BrowserPeers): Promise<void> {
   if (!behind || behind.running || !anchor || p['stopped']) return;
   if (behind.failed && p['now']() - behind.at < ROSTER_CATCH_UP_RETRY_MS) return;
   behind.running = true;
-  let caught: { reached?: SignedRoster; host?: string; before?: SignedRoster; reason?: string };
+  let caught: { reached?: SignedRoster; host?: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string };
   try {
     caught = await catchUpToRoster({
       roomId: p['roomId'], anchor, anchorHost: p['pinnedHost'] ?? anchor.body.host, target: behind.claim, entryChecks: p['rosterEntryChecks'],
@@ -128,7 +133,7 @@ export async function catchUpToClaim(p: BrowserPeers): Promise<void> {
   }
   if (p['stopped'] || p['rosterBehind'] !== behind) return;
   if (caught.reached && caught.host && p['rosterAnchor'] === anchor) {
-    await adoptRoster(p, anchor, caught.reached, caught.host, caught.before);
+    await adoptRoster(p, anchor, caught.reached, caught.host, caught.before, undefined, caught.handoffs);
     return;
   }
   if (p['rosterAnchor'] !== anchor) return;
@@ -279,7 +284,15 @@ export function ignoredRemovals(p: BrowserPeers, status: RoomStatus): void {
  * roster before it) as this device's roster, unless another one was taken meanwhile: kept across reloads, with what a
  * removal in it means for admissions and link secrets, and what it settles of the roster gossip (settleClaims).
  */
-export async function adoptRoster(p: BrowserPeers, anchor: SignedRoster | undefined, adopted: SignedRoster, host: string, before: SignedRoster | undefined, status?: RoomStatus): Promise<void> {
+export async function adoptRoster(
+  p: BrowserPeers,
+  anchor: SignedRoster | undefined,
+  adopted: SignedRoster,
+  host: string,
+  before: SignedRoster | undefined,
+  status?: RoomStatus,
+  handoffs?: readonly SignedRoster[],
+): Promise<void> {
   await p['rosterHashOf'](adopted);
   // Another, newer roster may have been verified while this one was.
   if (p['rosterAnchor'] !== anchor || (p['rosterAnchor'] && p['rosterAnchor'].body.version >= adopted.body.version)) return;
@@ -331,7 +344,11 @@ export async function adoptRoster(p: BrowserPeers, anchor: SignedRoster | undefi
   }
   const prevLatest = p['rosterHistoryCache'].find(r => r.body.version === adopted.body.version);
   if (!prevLatest || prevLatest.signature !== adopted.signature) {
-    // The roster before a handoff stays with it: the handoff verifies only against it (seedRosterAnchor).
+    // Every handoff pair walked during catch-up, plus the roster right before this one, stays in history:
+    // a handoff verifies only against its predecessor, and key fill-in checks former hosts along this chain.
+    for (const step of handoffs ?? []) {
+      if (step !== anchor) p['rosterHistoryCache'] = mergeRosterHistory(p['rosterHistoryCache'], step);
+    }
     if (before && before !== anchor) p['rosterHistoryCache'] = mergeRosterHistory(p['rosterHistoryCache'], before);
     p['rosterHistoryCache'] = mergeRosterHistory(p['rosterHistoryCache'], adopted);
     if (p['fence'] && !p['stopped']) {
@@ -369,12 +386,17 @@ export async function adoptRoster(p: BrowserPeers, anchor: SignedRoster | undefi
   }
 }
 
-function mergeRosterHistory(current: readonly SignedRoster[], incoming: SignedRoster): SignedRoster[] {
+function mergeRosterHistory(
+  current: readonly SignedRoster[],
+  incoming: SignedRoster | readonly SignedRoster[],
+  priorityVersions?: ReadonlySet<number>,
+): SignedRoster[] {
   const byVersion = new Map<number, SignedRoster>();
   for (const snap of current) byVersion.set(snap.body.version, snap);
-  byVersion.set(incoming.body.version, incoming);
+  const items = Array.isArray(incoming) ? incoming : [incoming];
+  for (const snap of items) byVersion.set((snap as SignedRoster).body.version, snap as SignedRoster);
   const sorted = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version);
-  return sorted.length > MAX_LOCAL_ROSTER_HISTORY ? sorted.slice(-MAX_LOCAL_ROSTER_HISTORY) : sorted;
+  return trimRosterHistoryPreservingHandoffs(sorted, MAX_LOCAL_ROSTER_HISTORY, priorityVersions);
 }
 
 /**
@@ -475,7 +497,202 @@ export async function verifyIncomingRoster(p: BrowserPeers, status: RoomStatus, 
     }
     return;
   }
-  await adoptRoster(p, anchor, judged.adopted, judged.host, judged.before, status);
+  await adoptRoster(p, anchor, judged.adopted, judged.host, judged.before, status, judged.handoffs);
+}
+
+const VFS_GRANT_CACHE_TTL_MS = 60_000;
+const VFS_GRANT_CACHE_MAX = 64;
+
+const handoffBackfills = new WeakMap<BrowserPeers, HandoffBackfillTracker>();
+
+function trackerFor(p: BrowserPeers): HandoffBackfillTracker {
+  let tracker = handoffBackfills.get(p);
+  if (!tracker) {
+    tracker = new HandoffBackfillTracker();
+    handoffBackfills.set(p, tracker);
+  }
+  return tracker;
+}
+
+/**
+ * Mints (or reuses cached) on-demand delegated `vfs-key-grant` packets for `serveVfsHave`, covering both
+ * forward epochs (`e > have.latestEpoch`) and explicit historical `have.missingEpochs` under per-recipient
+ * workspace authorization and verified-successor chaining rules. Kept out of initial JS.
+ */
+export async function serveDelegatedHaveGrant(
+  p: BrowserPeers,
+  peerId: string,
+  have: VfsHavePacket,
+  keyPackets: readonly VfsPacket[],
+  fromRelay: boolean,
+): Promise<
+  | { aborted: true; result: boolean }
+  | {
+      aborted?: false;
+      grants?: VfsPacket[];
+      grantedEpochs?: Set<number>;
+      grantCostUnits: number;
+      pendingGrantTarget?: { deviceId: string; epoch: number; encVersion: number };
+    }
+> {
+  const engine = p['vfsEngine'];
+  const roster = p['verifiedRoster'];
+  if (!engine?.keyring || engine.selfRole !== 'human' || !roster || p['rosterHeld']()) {
+    return { grantCostUnits: 0 };
+  }
+  const activeEpoch = engine.keyring.activeEpoch;
+  if (have.latestEpoch >= activeEpoch && !(have.missingEpochs && have.missingEpochs.length > 0)) {
+    return { grantCostUnits: 0 };
+  }
+  const target = p['trust'].get(peerId);
+  const plan = planDelegatedHaveGrant({
+    have,
+    heldEpochs: engine.keyring.listEpochs(),
+    activeEpoch,
+    getEpochHost: ep => engine.keyring.getRecord(ep)?.header.body.hostDeviceId,
+    roster,
+    selfId: p['deviceId'],
+    isCurrentRosterHost: roster.body.host === p['deviceId'],
+    target,
+    targetAuthorized: !!target && p['workspacePeer'](target.id) && p.hasWorkspace(),
+    keyPackets,
+  });
+  if (!target || !plan) return { grantCostUnits: 0 };
+
+  const targetEncVersion = target.encVersion ?? 1;
+  const cacheKey = `${target.id}:${targetEncVersion}:${roster.body.version}:${plan.epochs.join(',')}`;
+  const atNow = p['now']();
+  const cache = p['vfsGrantCache'];
+  const cached = cache.get(cacheKey);
+  let grants: VfsPacket[] | undefined;
+  if (cached && atNow - cached.at < VFS_GRANT_CACHE_TTL_MS) {
+    grants = cached.packets;
+  } else {
+    try {
+      const minted = await buildKeyGrantPackets(engine.keyring, {
+        recipient: target,
+        roster,
+        epochs: plan.epochs,
+      });
+      if (p['stopped'] || p['vfsEngine'] !== engine) return { aborted: true, result: false };
+      if (!p['isVfsPeerAuthorized'](peerId, fromRelay)) return { aborted: true, result: fromRelay };
+      if (minted.length > 0) {
+        grants = minted;
+        if (cache.size >= VFS_GRANT_CACHE_MAX) {
+          cache.delete(cache.keys().next().value!);
+        }
+        cache.set(cacheKey, { packets: minted, at: p['now']() });
+      }
+    } catch {
+      // Fall back to cached broadcast key packets if grant signing fails (e.g. stale roster).
+    }
+  }
+  if (!grants || grants.length === 0) return { grantCostUnits: 0 };
+  return {
+    grants: grants.length > 1 ? [...grants].reverse() : grants,
+    grantedEpochs: new Set(plan.epochs),
+    grantCostUnits: Math.min(16, grants.length * 2 + Math.ceil(plan.epochs.length / 4)),
+    ...(plan.coversActiveTip && engine.keyring.needsKeyGrant(target.id, targetEncVersion, activeEpoch)
+      ? { pendingGrantTarget: { deviceId: target.id, epoch: activeEpoch, encVersion: targetEncVersion } }
+      : {}),
+  };
+}
+
+/**
+ * Builds the `VfsKeyAcceptContext` (`roster`, `trustedPriorHosts`, `currentHostFromVersion`) from this peer's
+ * verified roster handoff chain, resolving unproven `roster-chain` intervals in bounded 16-page passes when an
+ * eligible anchored historical key packet needs an uncovered host tenure.
+ */
+export async function vfsKeyContext(
+  p: BrowserPeers,
+  packet: VfsPacket,
+): Promise<({ roster: SignedRoster } & VerifiedHostChain & { incomplete?: boolean; readyToContinue?: boolean }) | undefined> {
+  const roster = p['verifiedRoster'];
+  const engine = p['vfsEngine'];
+  if (!roster || !engine?.keyring) return undefined;
+  const resolved = await trackerFor(p).resolveForKeyPacket({
+    roomId: p['roomId'],
+    roster,
+    readHistory: () => [...p['rosterHistoryCache'], ...p['unpublished']],
+    packet,
+    keyring: engine.keyring,
+    entryChecks: p['rosterEntryChecks'],
+    now: p['now'](),
+    retryMs: ROSTER_CATCH_UP_RETRY_MS,
+    fetch: async (since, include) => {
+      const payload = include ? { since, include: true } : { since };
+      return answerFields('roster-chain', payload, await p['api'].command('roster-chain', p['roomId'], payload));
+    },
+    persist: async (steps, priorityVersions) => {
+      if (p['stopped']) throw new Error('stopped');
+      const next = mergeRosterHistory(p['rosterHistoryCache'], steps, priorityVersions);
+      if (p['fence'] && !p['stopped']) {
+        await p['put']([[p['rosterHistoryKey'], next]]);
+      }
+      p['rosterHistoryCache'] = next;
+    },
+  });
+  const fresh = p['verifiedRoster'];
+  if (!fresh) return undefined;
+  if (fresh !== roster) {
+    return { roster: fresh, ...verifiedPriorHosts({ roster: fresh, history: [...p['rosterHistoryCache'], ...p['unpublished']] }) };
+  }
+  return resolved;
+}
+
+/** BrowserPeers VFS key-packet intake (`vfs-key-epoch`, `vfs-key-wrap`, `vfs-key-grant`), kept out of initial JS. */
+export async function acceptVfsKeyPacket(
+  p: BrowserPeers,
+  id: string,
+  packet: VfsPacket,
+  peer: Parameters<BrowserPeers['sendVfsHave']>[1],
+  tracker: VfsSyncTracker,
+  requestMissingEpochs: () => void,
+): Promise<boolean> {
+  const engine = p['vfsEngine'];
+  if (!engine || p['stopped'] || !p['verifiedRoster']) return !p['stopped'];
+  const prevEpoch = engine.keyring.activeEpoch;
+  let readyToContinue = false;
+  try {
+    const ctx = await vfsKeyContext(p, packet);
+    if (p['stopped'] || p['vfsEngine'] !== engine) return false;
+    if (!ctx) return true;
+    readyToContinue = !!ctx.readyToContinue;
+    const isEpoch = isVfsKeyEpochPacket(packet, p['roomId']);
+    const isWrap = !isEpoch && isVfsKeyWrapPacket(packet, p['roomId']);
+    const installed = isEpoch
+      ? !!(await engine.acceptKeyEpoch(packet, ctx)).installed
+      : isWrap
+        ? !!(await engine.acceptKeyWrap(packet, ctx)).installed
+        : (await engine.acceptKeyGrant(packet as Extract<VfsPacket, { kind: 'vfs-key-grant' }>, ctx)).length > 0;
+    if (p['stopped'] || p['vfsEngine'] !== engine) return false;
+    if (installed) {
+      if (engine.keyring.activeEpoch > prevEpoch || engine.keyring.missingEpochs(1).length === 0) {
+        p['vfsKeyProbeBackoff'].clear();
+        await p.syncVfsNow();
+      } else {
+        tracker.resetPeer(id);
+        await p['sendVfsHave'](id, peer);
+      }
+    } else if (readyToContinue) {
+      tracker.resetPeer(id);
+      await p['sendVfsHave'](id, peer, undefined, true);
+    } else if (isEpoch || isWrap) {
+      const claimed = isEpoch ? packet.header.body.epoch : (packet as Extract<VfsPacket, { kind: 'vfs-key-wrap' }>).chunk.body.epoch;
+      if (claimed > engine.keyring.activeEpoch) requestMissingEpochs();
+    }
+  } catch (err) {
+    if (p['stopped'] || p['vfsEngine'] !== engine) return false;
+    if (err instanceof VfsError || (err instanceof Error && (err as { code?: unknown }).code === 'VFS_UNAUTHORIZED')) {
+      if (readyToContinue) {
+        tracker.resetPeer(id);
+        await p['sendVfsHave'](id, peer, undefined, true);
+      }
+      return true;
+    }
+    throw err;
+  }
+  return true;
 }
 
 /** At most this many members are kept asked to share with at once (BrowserPeers.workspaceShares). */
@@ -537,7 +754,8 @@ export async function loadAsked(p: BrowserPeers): Promise<void> {
  * Taking the room's current roster again from a room link of the same host opened on this device (judgeIncomingRoster
  * `reanchored`): what this device kept of the old chain goes (the history and rosters it signed that the service never
  * took). The roster gossip stays: the claims heard and the holds they proved are judged again under the roster taken
- * (adoptRoster, settleClaims), so a hold naming a version above it stays. A browser never takes another host this way.
+ * (adoptRoster, settleClaims), so a hold naming a version above it stays. A browser takes another host this way only
+ * when its person vouched for it by its fingerprint (takeNewHost).
  */
 async function reanchor(p: BrowserPeers, roster: SignedRoster, host: string, hostChanged: boolean): Promise<void> {
   p['rosterRelink'] = false;
@@ -553,4 +771,54 @@ async function reanchor(p: BrowserPeers, roster: SignedRoster, host: string, hos
     p['vfsKnownRevokedIds'].clear();
     p['trustNotice'](`roster-reanchored:${roster.body.version}`, ROSTER_NOTICES.reanchoredHost(roster.body.version, host));
   }
+}
+
+/** The person's decisions to vouch for a new host here (takeNewHost), newest last: what was taken, from what, and when. */
+export const hostVouchedKey = (deviceId: string, roomId: string) => `host-vouched:${deviceId}:${roomId}`;
+const MAX_HOST_VOUCHES = 16;
+
+/**
+ * BrowserPeers.takeNewHost (issue #424): the person vouches for a new host of a room held on a change of host
+ * (rosterHostChanged), by its fingerprint typed as the host read it out to them outside the room. Taken only with the
+ * room link with a host pin opened in this page load (hostLink), once, within HOST_LINK_MS, and only when the typed
+ * fingerprint names the host that link pins: then the served roster is judged as a bridge's `reanchor --new-host`
+ * judges it (judgePastHistory with `newHost`: it must verify on its own under that host, be newer than any this device
+ * accepted, be fresh and list this device). Taken, it replaces the host this device holds the room under and keeps,
+ * and the decision is recorded (hostVouchedKey). Nothing a refusal says names a host: a fingerprint said back would
+ * be one to copy. A typed fingerprint that does not match leaves the link as it was; any other attempt spends it.
+ */
+export async function takeNewHost(p: BrowserPeers, typed: string): Promise<TakeNewHostResult> {
+  const changed = p['rosterHostChanged'], anchor = p['rosterAnchor'], link = p['hostLink'];
+  if (!changed || !anchor || p['stopped']) return { ok: false, code: 'not-held' };
+  if (!link) return { ok: false, code: 'no-link' };
+  if (link.used) return { ok: false, code: 'already-used' };
+  const now = p['now']();
+  if (now - link.at > HOST_LINK_MS) return { ok: false, code: 'link-expired' };
+  const fingerprint = typedHostFingerprint(typed);
+  if (!fingerprint || !typedMatchesPin(fingerprint, link.pin)) return { ok: false, code: 'fingerprint-mismatch' };
+  // Used or refused from here, the link counts once.
+  link.used = true;
+  const failed: TakeNewHostResult = { ok: false, code: 'failed', message: "The room's device list could not be taken from this host, so nothing was changed. Ask the host for a new room link." };
+  const status = p['status'], incoming = status?.roster;
+  if (!status || !incoming) return failed;
+  let past: Awaited<ReturnType<typeof judgePastHistory>>;
+  try {
+    past = await judgePastHistory({ roomId: p['roomId'], incoming, anchor, anchoredHost: changed.anchored, highest: p['highestRosterVersion'],
+      everMarked: p['everMarked'], selfId: p['deviceId'], delegations: status.delegations, now, reanchor: { pin: link.pin, newHost: true } });
+  } catch { return failed; }
+  // The hold ended meanwhile (a roster verified), or changed: nothing is taken over it.
+  if (p['stopped'] || p['rosterAnchor'] !== anchor || p['rosterHostChanged'] !== changed) return { ok: false, code: 'not-held' };
+  if (past.kind !== 'reanchored') return failed;
+  await reanchor(p, incoming, past.host, past.hostChanged);
+  await adoptRoster(p, anchor, incoming, past.host, undefined, status);
+  if (p['rosterAnchor'] !== incoming) return failed;
+  // The host this device holds the room under is the new one from now on, across reloads, and the decision is kept.
+  if (p['fence'] && !p['stopped']) {
+    const kept = await read<unknown>(hostVouchedKey(p['deviceId'], p['roomId'])).catch(() => undefined);
+    const vouched = { at: now, from: changed.anchored, host: past.host, version: incoming.body.version, linkAt: link.at };
+    await p['put']([[p['hostPinKey'], past.host], [hostVouchedKey(p['deviceId'], p['roomId']), [...(Array.isArray(kept) ? kept : []), vouched].slice(-MAX_HOST_VOUCHES)]]).catch(() => {});
+  }
+  p['holdChanged']();
+  p['flush']();
+  return { ok: true, hostFingerprint: past.host.slice(0, 32) };
 }

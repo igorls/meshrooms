@@ -1,0 +1,50 @@
+@let d = t();
+@let c = common();
+<form class="mr-new-host" (submit)="$event.preventDefault(); confirm()">
+  <header class="mr-dialog-header">
+    <h2 class="mr-dialog-title" id="mr-new-host-title">{{ d.title }}</h2>
+    <button mrButton type="button" variant="close" [attr.aria-label]="c.actions.close" [disabled]="busy()" (click)="close()">
+      <svg mrIcon name="close" [size]="18" />
+    </button>
+  </header>
+
+  <div class="mr-dialog-body mr-stack">
+    <p id="mr-new-host-desc">{{ d.lead }}</p>
+
+    <div class="mr-new-host__kept">
+      <span class="mr-eyebrow">{{ d.keptLabel }}</span>
+      <code class="mr-code mr-code--fingerprint" data-new-host-kept>{{ kept }}</code>
+    </div>
+
+    @if (asking()) {
+      <mr-field [label]="d.fieldLabel" [hint]="d.fieldHint" [errorText]="problemText()">
+        <input
+          class="mr-field-control mr-new-host__input"
+          type="text"
+          dir="ltr"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          data-new-host-input
+          [value]="typed()"
+          (input)="onInput($event)"
+        />
+      </mr-field>
+      <p class="mr-muted">{{ d.vouch }}</p>
+    } @else {
+      @if (problemText(); as message) {
+        <p mrNotice tone="error" live="alert" data-new-host-problem>{{ message }}</p>
+      }
+      <p mrNotice tone="info" data-new-host-open-link>{{ d.openLinkFirst }}</p>
+    }
+  </div>
+
+  <footer class="mr-dialog-footer">
+    @if (asking()) {
+      <button mrButton type="button" variant="secondary" data-new-host-cancel [disabled]="busy()" (click)="close()">{{ c.actions.cancel }}</button>
+      <button mrButton type="submit" variant="primary" data-new-host-confirm [busy]="busy()">{{ d.confirm }}</button>
+    } @else {
+      <button mrButton type="button" variant="secondary" (click)="close()">{{ c.actions.close }}</button>
+    }
+  </footer>
+</form>

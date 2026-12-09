@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { BrowserLobby, LobbyError } from './lobby';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
-import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH } from '../../src/browser/artifact-frame';
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../../src/browser/artifact-frame';
 import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, type SignedCommand } from '../../src/browser/protocol';
 import { RELAY_SEND_MAX_BODY_BYTES, RELAY_STATE_MAX_BODY_BYTES, type RelayService } from './relay';
 import type { ControlService } from './control';
@@ -256,9 +256,10 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
   try {
     if (lobby.relayEnabled && lobby.relayUrl) wsOrigins.add(new URL(lobby.relayUrl).origin);
   } catch { /* ignore invalid test stub */ }
+  // frame-src, naming the shell's exact address, is what keeps a sandboxed card or document frame from navigating itself to another site: the frame's own policy and sandbox do not. /artifact-frame is only safe inside a page that sends it.
   const headers = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${[...wsOrigins].join(' ')}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: ${[...wsOrigins].join(' ')}; ${artifactFrameSrc(served.values())}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
@@ -354,6 +355,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     const requestId = crypto.randomUUID().slice(0, 8);
     const origin = served.get(request.headers.get('host') || url.host);
     if (!origin) return jsonError('Unexpected host.', 403, 'unexpected-host');
+    // The app frames nothing but the /artifact-frame shell: anything else asked for a frame is a framed document reaching for this origin.
+    if (isRefusedFramedRequest(request, url)) return jsonError('This address does not load in a frame.', 403, 'framed-request');
     const requestOrigin = request.headers.get('origin');
     if (requestOrigin !== null && requestOrigin !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
     // Nginx must overwrite this header. Direct clients can never choose their quota key.

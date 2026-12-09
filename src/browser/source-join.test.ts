@@ -525,6 +525,23 @@ test('the host admits a companion of a member as confirmed only on a statement i
   expect(vouches.at(-1)).toEqual({ device: { ...shown, member, companion: true }, decided: true, member });
 });
 
+test('a device removal reaches the service when the browser cannot read local pairing storage', async () => {
+  const { source, roomId, sent } = sourceWith(() => ({}));
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const id = 'a'.repeat(64);
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() { throw new DOMException('Storage is unavailable', 'SecurityError'); },
+  });
+  try {
+    await source.command('remove', roomId, { deviceId: id });
+    expect(sent).toContainEqual({ action: 'remove', payload: { deviceId: id } });
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
 test('removing the desktop app this browser paired with deletes its sync key and pinned key; removing any other device keeps them', async () => {
   const store = new Map<string, string>();
   const real = (globalThis as { localStorage?: unknown }).localStorage;

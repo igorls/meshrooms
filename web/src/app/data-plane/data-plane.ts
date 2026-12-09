@@ -3,6 +3,7 @@ import type { RecentRoom } from '@domain/browser/background';
 import type { AuditRoomInput } from '@domain/browser/audit-trail';
 import { BrowserSource, type AccountSource, type RoomSource } from '@domain/browser/source';
 import type { PeerPath } from '@domain/browser/peers';
+import type { TakeNewHostResult } from '@domain/browser/protocol';
 import { ENTRY_CONTEXT, type EntryContext } from '../boot/entry-context';
 import type { CanvasSceneAdapter } from './canvas-contract';
 import type {
@@ -62,6 +63,8 @@ export interface DataPlane {
   command<A extends RoomAction>(roomId: string, action: A, payload: PayloadOf<A>): Promise<AnswerOf<A>>;
   session<C extends SessionCall>(roomId: string, call: C): Promise<ResultOf<C>>;
   paths?(roomId: string): Promise<Record<string, PeerPath>>;
+  /** The person vouches for a new host of a room held on a change of host (RoomSession.takeNewHost). */
+  takeNewHost?(roomId: string, fingerprint: string): Promise<TakeNewHostResult>;
   /** Locally held signed room records for the lazy-loaded Layer 1 audit trail. */
   auditSnapshot?(roomId: string): Promise<AuditRoomInput | undefined>;
   /** Whether this room session can sign JSONL audit export footers with the device's ECDSA P-256 key. */

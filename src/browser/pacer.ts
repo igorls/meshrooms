@@ -119,6 +119,27 @@ export const MAX_DATA_PACKET_CHARS = 20_000;
 export const CANVAS_LIVE_CHANNEL_LABEL = 'meshrooms-canvas-live-v1';
 export const CANVAS_LIVE_CHANNEL_ID = 1001;
 
+/** Canonical Room VFS outer packet kinds (single source of truth shared by `peers.ts` and `vfs/wire.ts`). */
+export const VFS_PACKET_KINDS = [
+  'vfs-record',
+  'vfs-have',
+  'vfs-ops',
+  'vfs-key-epoch',
+  'vfs-key-wrap',
+  'vfs-key-grant',
+  'vfs-block-want',
+  'vfs-block-chunk',
+  'vfs-block-have',
+] as const;
+
+export type VfsPacketKind = (typeof VFS_PACKET_KINDS)[number];
+
+const VFS_PACKET_KIND_SET = /* @__PURE__ */ new Set<string>(VFS_PACKET_KINDS);
+
+export function isVfsPacketKind(kind: unknown): kind is VfsPacketKind {
+  return typeof kind === 'string' && VFS_PACKET_KIND_SET.has(kind);
+}
+
 /** Canonical Canvas outer packet kinds (single source of truth shared by `peers.ts` and `canvas/wire.ts`, N3). */
 export const CANVAS_OPS_PACKET_KINDS = [
   'canvas-record',

@@ -901,7 +901,7 @@ describe('Work Threads projection, visibility, summaries, and threads.snapshot',
 
       // Existing task-line and decision rows were patched with their new threadSummary
       const taskLineRow = insertedRows.find(r => r.kind === 'task-line' && r.taskId === TASK_ID);
-      const taskPatch = patchesByKey.get('task-line:ev-live') as { threadSummary?: { count: number } } | undefined;
+      const taskPatch = patchesByKey.get('task-line:dev-self:ev-live') as { threadSummary?: { count: number } } | undefined;
       expect(
         (taskLineRow?.kind === 'task-line' ? taskLineRow.threadSummary?.count : undefined) ??
           taskPatch?.threadSummary?.count
@@ -1149,5 +1149,92 @@ describe('statusPartsOf trust', () => {
     expect(plain.lost).toBeUndefined();
     expect(statusPartsOf(makeRoomStatus({ trust: { unconfirmed: [], behind: true } })).trust).toEqual({ unconfirmed: [], waiting: false, behind: true });
     expect(plain.behind).toBeUndefined();
+  });
+
+  it('gives cross-device task events sharing an operation id distinct task-line keys and fold destinations, and surfaces same-id message body conflicts (#419)', async () => {
+    const drv = createInThreadDriver(false);
+    const plane = drv.plane;
+    await plane.start(ENTRY_FIXTURE);
+    await plane.open('room-1', { ...DEFAULT_TIMELINE_VIEW, zoom: 'focused' });
+    const base = 1_700_000_000_000;
+    const sharedOpId = '00000000-0000-4000-8000-000000000419';
+    const taskA = '00000000-0000-4000-8000-0000000000a1';
+    const taskB = '00000000-0000-4000-8000-0000000000b2';
+    const taskA2 = '00000000-0000-4000-8000-0000000000a2';
+    const taskB2 = '00000000-0000-4000-8000-0000000000b3';
+    const devA = 'a'.repeat(64);
+    const devB = 'b'.repeat(64);
+
+    drv.pushStatus(
+      makeRoomStatus({
+        memberId: 'm-1',
+        members: [
+          { id: 'm-1', name: 'Alex', role: 'human' },
+          { id: 'm-a1', name: 'Scout', role: 'agent', operatorId: 'm-1' },
+          { id: 'm-a2', name: 'Planner', role: 'agent', operatorId: 'm-1' },
+        ],
+      })
+    );
+
+    const conflictedMsg = {
+      ...makeSavedMessage({
+        id: '00000000-0000-4000-8000-0000000000c1',
+        deviceId: devA,
+        memberId: 'm-1',
+        text: 'First signed body',
+        at: base + 500,
+        seq: 1,
+      }),
+      conflict: {
+        body: {
+          kind: 'message' as const,
+          roomId: 'room-1',
+          id: '00000000-0000-4000-8000-0000000000c1',
+          deviceId: devA,
+          memberId: 'm-1',
+          text: 'Second signed body under same ID',
+          at: base + 501,
+          seq: 1,
+        },
+        signature: 'sig-2',
+      },
+    } as SavedMessage;
+    const dividerMsg = makeSavedMessage({
+      id: '00000000-0000-4000-8000-0000000000d2',
+      deviceId: devB,
+      memberId: 'm-1',
+      text: 'Divider message between two folds',
+      at: base + 500,
+      seq: 1,
+    });
+    drv.pushMessages([conflictedMsg, dividerMsg]);
+
+    const taskOps: TaskBody[] = [
+      { kind: 'task', roomId: 'room-1', id: sharedOpId, deviceId: devA, memberId: 'm-a1', at: base + 100, taskId: taskA, revision: 1, title: 'Alpha one', notes: '', status: 'todo', assigneeId: null },
+      { kind: 'task', roomId: 'room-1', id: '00000000-0000-4000-8000-000000000420', deviceId: devA, memberId: 'm-a1', at: base + 150, taskId: taskA2, revision: 1, title: 'Alpha two', notes: '', status: 'todo', assigneeId: null },
+      { kind: 'task', roomId: 'room-1', id: sharedOpId, deviceId: devB, memberId: 'm-a2', at: base + 900, taskId: taskB, revision: 1, title: 'Beta one', notes: '', status: 'todo', assigneeId: null },
+      { kind: 'task', roomId: 'room-1', id: '00000000-0000-4000-8000-000000000421', deviceId: devB, memberId: 'm-a2', at: base + 950, taskId: taskB2, revision: 1, title: 'Beta two', notes: '', status: 'todo', assigneeId: null },
+    ];
+    drv.pushBoard?.([], taskOps);
+
+    // Jumping to devA's sharedOpId expands only the first fold; jumping to devB's sharedOpId expands the second fold.
+    const jumpA = await plane.page('room-1', { around: `task-line:${devA}:${sharedOpId}` });
+    expect(jumpA.found).not.toBe(false);
+    expect(jumpA.expandedFolds).toEqual([`events:${devA}:${sharedOpId}`]);
+
+    const jumpB = await plane.page('room-1', { around: `task-line:${devB}:${sharedOpId}` });
+    expect(jumpB.found).not.toBe(false);
+    expect(jumpB.expandedFolds).toEqual([`events:${devA}:${sharedOpId}`, `events:${devB}:${sharedOpId}`]);
+
+    const fullPage = await plane.page('room-1', { newest: true });
+    const rows = fullPage.ops.flatMap(op => (op.op === 'reset' || op.op === 'insert' ? op.rows : []));
+    const taskKeys = rows.filter(r => r.kind === 'task-line').map(r => r.key);
+    expect(taskKeys).toContain(`task-line:${devA}:${sharedOpId}`);
+    expect(taskKeys).toContain(`task-line:${devB}:${sharedOpId}`);
+
+    const msgRow = rows.find(r => r.kind === 'message' && r.id === conflictedMsg.packet.body.id);
+    expect(msgRow?.kind === 'message' && msgRow.equivocating).toBe(true);
+    const eqNote = rows.find(r => r.kind === 'history-note' && r.noteKind === 'equivocation');
+    expect(eqNote).toBeDefined();
   });
 });

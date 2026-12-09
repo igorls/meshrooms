@@ -26,10 +26,15 @@ import type { TaskPacket } from './board';
 import type { ReactionPacket } from './reactions';
 import type { RetractPacket } from './retractions';
 import type { TopicCurationPacket } from './topic-curation';
+import { historyChunks, mergeHistoryMessages, selectHistoryEntries } from './history-exchange';
 import { mayServeMessage, memberJoinedAt, messageKey, type HistoryStoredMessage, type ServeOptions } from './history-sync';
 import { messageAudience, rosterJoinedAt, rosterServeRule } from './history-roster';
 import type { RoomStatus } from './protocol';
 import type { SignedRoster } from './relay-crypto';
+
+/** The content choice between two operations under one key (op-choice.ts) and history exchange helpers, loaded with this module. */
+export { chooseByKey, mergeReactionOps, selectTaskOps, supersedes, verifyAndMergeHistory, verifyBoardSync, verifyReactionSync, verifyRetractionSync } from './op-choice';
+export { historyChunks, mergeHistoryMessages, selectHistoryEntries };
 
 const MAX_TIME = 8_640_000_000_000_000;
 const validTime = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= MAX_TIME;

@@ -14,6 +14,9 @@ export const INVITE_HARNESS_KEY = 'meshrooms:invite-harness';
 export const BOARD_DONE_KEY = 'meshrooms:board-done';
 export const LOCALE_KEY = 'meshrooms:locale';
 export const THEME_KEY = 'meshrooms:theme';
+export const PAIRED_FLAG = 'meshrooms:paired';
+export const SYNC_KEY = 'meshrooms:desktop-sync';
+export const ADD_TRIES_KEY = 'meshrooms:desktop-add-tries';
 
 type StorageRead = Pick<Storage, 'getItem'>;
 type StorageWrite = Pick<Storage, 'setItem' | 'removeItem'>;

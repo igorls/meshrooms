@@ -1,6 +1,6 @@
 /** Explicit DTO for local agent-app listings shared between `server/harness-apps.ts` and `src/browser/`. */
 
-export type AgentAppHarnessId = 'claude' | 'codex' | 'hermes' | 'agy' | 'exec';
+export type AgentAppHarnessId = 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot' | 'exec';
 export type CodexDelivery = 'desktop' | 'headless';
 
 export type DesktopAvailability = {

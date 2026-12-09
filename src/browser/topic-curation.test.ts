@@ -572,4 +572,28 @@ describe('partial-subset compaction invariance & human-precedence fuzz suite (12
     // Without a roster it is all there is.
     expect(curationRoomContextFrom(undefined, { former: [{ id: formerHuman, role: 'human' }] }).former).toEqual([{ id: formerHuman, role: 'human' }]);
   });
+
+  test('same-author equivocation under one (memberId, id) converges to the lower signed-body hash across verify, apply, fold, and compact (#419)', async () => {
+    const { supersedes } = await import('./op-choice');
+    const { verifyIncomingCurationOps } = await import('./topic-curation');
+    const sharedId = crypto.randomUUID(), target = crypto.randomUUID();
+    const alpha = { body: buildTopicAssignOp({ roomId: ROOM, deviceId: DEV_HOST, memberId: HOST, id: sharedId, targetKind: 'message', targetId: target, topicTag: 'alpha', revision: 1, at: T0 }), signature: 's1' };
+    const beta = { body: buildTopicAssignOp({ roomId: ROOM, deviceId: DEV_HOST, memberId: HOST, id: sharedId, targetKind: 'message', targetId: target, topicTag: 'beta', revision: 1, at: T0 }), signature: 's2' };
+    const lower = supersedes(alpha, beta) ? beta : alpha;
+    const higher = lower === alpha ? beta : alpha;
+    const signer = () => ({ publicKey: 'pub', memberId: HOST });
+
+    for (const [first, second] of [[alpha, beta], [beta, alpha]] as const) {
+      const v1 = await verifyIncomingCurationOps(ROOM, [first], [], signer, async () => true);
+      const a1 = applyCurationOps([], v1, room);
+      expect(a1.changed).toBe(true);
+
+      const v2 = await verifyIncomingCurationOps(ROOM, [second], a1.next, signer, async () => true);
+      const a2 = applyCurationOps(a1.next, v2, room);
+      expect(a2.changed).toBe(first === higher);
+      expect(a2.next.map(p => p.body)).toEqual([lower.body]);
+      expect(effectiveTopicTag(a2.state, 'message', target, undefined)).toBe(lower.body.topicTag ?? undefined);
+      expect(compactTopicCurationOps([first, second], room).map(p => p.body)).toEqual([lower.body]);
+    }
+  });
 });

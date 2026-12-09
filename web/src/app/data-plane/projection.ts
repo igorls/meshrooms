@@ -8,16 +8,19 @@ import {
 import type { Participant } from '@domain/room';
 import { parseMarkdown, type Block } from '@domain/markdown';
 import type { TaskBody, TaskEvent } from '@domain/browser/board';
-import { taskTimeline } from '@domain/browser/board';
+import { taskEventKey, taskTimeline } from '@domain/browser/board';
 import {
+  due,
   foldDecisions,
   isSteward,
   type Decision,
   type DecisionBody,
   type VoteBody,
 } from '@domain/browser/decisions';
+export { due, foldDecisions };
 import type { ForYou } from '@domain/browser/attention';
 import { companyOf } from '@domain/browser/company';
+import { messageCard } from '@domain/browser/card';
 import type { AttachmentRef } from '@domain/browser/files';
 import { shownText as attachmentShownText, type AttachmentRef as ShownAttachment } from '@domain/browser/files';
 import { offerText, type DirectOffer } from '@domain/browser/direct';
@@ -933,7 +936,7 @@ function buildStreamEntriesFast(
     if (eventBuf.length === 1) {
       result.push({ kind: 'item', item: { event: eventBuf[0] }, at: eventBuf[0].at });
     } else {
-      result.push({ kind: 'events-fold', id: `events:${eventBuf[0].id}`, at: eventBuf[0].at, events: eventBuf });
+      result.push({ kind: 'events-fold', id: `events:${taskEventKey(eventBuf[0])}`, at: eventBuf[0].at, events: eventBuf });
     }
     eventBuf = [];
   };
@@ -1047,6 +1050,7 @@ function buildTaskEventSummary(
   const assignee = ev.assigneeId ? memberMap.get(ev.assigneeId) : undefined;
   return {
     eventId: ev.id,
+    ...(ev.deviceId ? { deviceId: ev.deviceId } : {}),
     taskId: ev.taskId,
     title: ev.title,
     status: nextStatus,
@@ -1784,6 +1788,7 @@ export class TimelineProjector {
         typeof seq === 'number' &&
         Number.isSafeInteger(seq) &&
         seq === nextContiguous &&
+        !added.conflict &&
         !prevMeta.equivocatingDevices.has(b.deviceId) &&
         !hasSparse &&
         noCollision
@@ -1795,7 +1800,7 @@ export class TimelineProjector {
     }
     this.prevMessagesForHistory = messages;
     this.prevRetractionsForHistory = retractions;
-    if (retractions.length === 0) {
+    if (retractions.length === 0 && !messages.some(m => m.conflict)) {
       this.historyMeta = analyzeHistoryFastNoRetractions(messages, new Set(this.canonicalCollidingIds));
       return this.historyMeta;
     }
@@ -2214,7 +2219,7 @@ export class TimelineProjector {
                 (ev.assigneeId !== undefined && ev.assigneeId !== null && matchingMemberIds.has(ev.assigneeId))))
           ) {
             matches.push({
-              key: `task-line:${ev.id}`,
+              key: `task-line:${taskEventKey(ev)}`,
               messageId: ev.id,
               kind: 'task-line',
               at: ev.at,
@@ -2239,7 +2244,7 @@ export class TimelineProjector {
               (ev.assigneeId !== undefined && ev.assigneeId !== null && matchingMemberIds.has(ev.assigneeId))))
         ) {
           matches.push({
-            key: `task-line:${ev.id}`,
+            key: `task-line:${taskEventKey(ev)}`,
             messageId: ev.id,
             kind: 'task-line',
             at: ev.at,
@@ -2835,7 +2840,7 @@ export class TimelineProjector {
             for (const summary of events) {
               pushSlot({
                 kind: 'task-line',
-                key: `task-line:${summary.eventId}`,
+                key: `task-line:${taskEventKey({ id: summary.eventId, deviceId: summary.deviceId })}`,
                 summary,
               });
             }
@@ -2920,7 +2925,7 @@ export class TimelineProjector {
           const summary = buildTaskEventSummary(ev, previousTaskStatus, ctx.memberMap, taskIdSet);
           pushSlot({
             kind: 'task-line',
-            key: `task-line:${ev.id}`,
+            key: `task-line:${taskEventKey(ev)}`,
             summary,
           });
           continue;
@@ -2977,7 +2982,7 @@ export class TimelineProjector {
           }
         } else if (entry.kind === 'events-fold') {
           for (const ev of entry.events) {
-            lazyFoldByEventKey.set(`task-line:${ev.id}`, entry.id);
+            lazyFoldByEventKey.set(`task-line:${taskEventKey(ev)}`, entry.id);
           }
         }
       }
@@ -3109,6 +3114,8 @@ export class TimelineProjector {
         (mentionedViewer || targetBody?.memberId === viewerId);
 
       const blocks = gone || !shown ? EMPTY_BLOCKS : parseMarkdownCached(shown, issueRepository);
+      // An agent card (#407), by the shared rules: one that fails any of them is absent, and a deleted message has none.
+      const card = gone ? undefined : messageCard(body.card, body.attachments);
 
       const msgTopicRes = topicCuration ? resolveOverlay(topicCuration, 'message', body.id, body.topicTag) : undefined;
       const msgTopicTag = msgTopicRes ? msgTopicRes.topicTag : body.topicTag;
@@ -3134,6 +3141,7 @@ export class TimelineProjector {
         blocks,
         segments,
         attachments: gone || !body.attachments?.length ? EMPTY_ATTACHMENTS : [...body.attachments],
+        ...(card ? { card } : {}),
         offers: gone || !body.offers?.length ? EMPTY_OFFERS : [...body.offers],
         replyTo,
         reactions: chips,

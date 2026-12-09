@@ -47,6 +47,24 @@ describe('the relay one-shot path keeps what the runner keeps (review round 2, f
     const opened = { ...openDecision({ roomId, deviceId: dev(A), memberId: A, question: 'q', options: ['a', 'b'] }), at: 500, ...BEFORE };
     expect(relayKeepDecision([], { body: opened, signature: 's' }, dev(A), dev(N), status(), roster())).toBeUndefined();
   });
+  test('relayKeepTask scopes keys by signing device and replaces a higher-hash body under a rising cursor (#419)', async () => {
+    const { supersedes } = await import('../src/browser/op-choice');
+    const sharedId = crypto.randomUUID();
+    const byA = { ...task(crypto.randomUUID(), 1, A, AFTER, 1100), body: { ...task(crypto.randomUUID(), 1, A, AFTER, 1100).body, id: sharedId, title: 'Task A' } };
+    const byB = { ...task(crypto.randomUUID(), 1, B, AFTER, 1200), body: { ...task(crypto.randomUUID(), 1, B, AFTER, 1200).body, id: sharedId, title: 'Task B' } };
+    const held1 = relayKeepTask([], byA, dev(A), dev(N), status(), roster())!;
+    const held2 = relayKeepTask(held1, byB, dev(B), dev(N), status(), roster())!;
+    expect(foldBoard(held2.map(p => p.body)).map(t => t.title).sort()).toEqual(['Task A', 'Task B']);
+
+    const altA: TaskPacket = { body: { ...byA.body, title: 'Task A Revised' }, signature: 's2' };
+    const lower = supersedes(byA, altA) ? altA : byA;
+    for (const [first, second] of [[byA, altA], [altA, byA]] as const) {
+      const one = relayKeepTask([], first, dev(A), dev(N), status(), roster())!;
+      const two = relayKeepTask(one, second, dev(A), dev(N), status(), roster()) ?? one;
+      expect(two.map(p => p.body)).toEqual([lower.body]);
+      expect(two.map(p => p.seq)).toEqual([first === lower ? 1 : 2]);
+    }
+  });
 });
 
 describe('decision operations are kept apart by signing device and id (review round 2, finding 5)', () => {

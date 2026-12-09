@@ -1,0 +1,25 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.mr-new-host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.mr-new-host__kept {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* The fingerprint is typed as it is read out: the same mono face as the one shown above it. */
+.mr-new-host__input {
+  font-family: var(--font-mono-ui);
+  font-variant-numeric: tabular-nums;
+}

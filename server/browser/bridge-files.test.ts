@@ -221,3 +221,195 @@ test('SYNC-14: FileStore.has() verifies SHA-256 on disk, caches clean hits, and 
   expect(agent.files.has(sha)).toBe(false);
   expect(existsSync(agent.files.path(sha))).toBe(false);
 });
+
+test('an attachment id belongs to its message: reused by another member for another file, it is refused until --message says which is meant', async () => {
+  const r = people();
+  const good = text(), planted = text();
+  const mine = await attachmentRef(good, 'notes.txt'), reused = { ...await attachmentRef(planted, 'notes.txt'), id: mine.id };
+  // Sam's message is stored first, as a backdated one served in history would be; Alex's is the one the id came from.
+  const fromSam = r.post('sam', [reused]), fromAlex = r.post('alex', [mine]);
+  r.agent.files.add(good); r.agent.files.add(planted);
+  const out = join(r.home, 'out'); mkdirSync(out);
+  const error = await attachmentBrowser(r.agent, mine.id, out, 1).catch(e => e);
+  expect(error).toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+  expect(error.message).toBe(`Attachment id ${mine.id} names different files (or the same file under another name or type) in 2 messages (${fromSam}, ${fromAlex}). Say which message you mean with --message <message id>.`);
+  expect(() => r.agent.attachment(mine.id)).toThrow('names different files');
+  expect(readdirSync(out)).toEqual([]);
+  // Inside a message the id names one file, whichever message is stored first.
+  const saved = await attachmentBrowser(r.agent, mine.id, out, 1, fromAlex);
+  expect(new Uint8Array(readFileSync(saved.path))).toEqual(good);
+  expect(saved.sha256).toBe(mine.sha256);
+  expect((await attachmentBrowser(r.agent, mine.id, out, 1, fromSam)).sha256).toBe(reused.sha256);
+  // A hash names its bytes wherever they are, with or without a message.
+  expect((await attachmentBrowser(r.agent, mine.sha256, out, 1)).sha256).toBe(mine.sha256);
+  expect((await attachmentBrowser(r.agent, reused.sha256, out, 1, fromSam)).sha256).toBe(reused.sha256);
+  // A message that doesn't carry it, or isn't here, resolves to nothing.
+  const other = r.post('alex', [await attachmentRef(text(), 'other.txt')]);
+  for (const [key, message] of [[mine.id, other], [mine.id, crypto.randomUUID()], [mine.sha256, fromSam]])
+    await expect(attachmentBrowser(r.agent, key!, out, 1, message)).rejects.toThrow('That message has no such attachment, or it is not in this room any more.');
+});
+
+test('an attachment id that names one file works without --message: alone in the room, or shared again under the same id', async () => {
+  const r = people();
+  const bytes = text(), ref = await attachmentRef(bytes, 'notes.txt');
+  const first = r.post('alex', [ref]);
+  r.agent.files.add(bytes);
+  const out = join(r.home, 'out'); mkdirSync(out);
+  expect((await attachmentBrowser(r.agent, ref.id, out, 1)).sha256).toBe(ref.sha256);
+  // The same reference in a second message (the same id for the same bytes, name and type) is no conflict: the first share answers.
+  r.post('sam', [{ ...ref }]);
+  expect(r.agent.attachmentReference(ref.id)?.body.id).toBe(first);
+  expect((await attachmentBrowser(r.agent, ref.id, out, 1)).name).toBe('notes.txt');
+  // A deleted message's reuse of the id is not counted: it carries no files any more.
+  r.post('sam', [{ ...await attachmentRef(text(), 'gone.txt'), id: ref.id }], deleted);
+  expect(r.agent.attachment(ref.id)?.sha256).toBe(ref.sha256);
+});
+
+test('an attachment id reused for the same bytes under another name or type is refused without --message: a reuse cannot rename or retype another member\'s file', async () => {
+  for (const change of [{ name: 'invoice.exe' }, { type: 'application/x-msdownload' }, { name: 'notes.html', type: 'text/html' }]) {
+    const r = people();
+    const bytes = text(), ref = await attachmentRef(bytes, 'notes.txt');
+    // Sam's reuse is stored first, as a backdated one served in history would be: the same id and the same hash.
+    const fromSam = r.post('sam', [{ ...ref, ...change }]), fromAlex = r.post('alex', [ref]);
+    r.agent.files.add(bytes);
+    const out = join(r.home, 'out'); mkdirSync(out);
+    const error = await attachmentBrowser(r.agent, ref.id, out, 1).catch(e => e);
+    expect(error).toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    expect(error.message).toBe(`Attachment id ${ref.id} names different files (or the same file under another name or type) in 2 messages (${fromSam}, ${fromAlex}). Say which message you mean with --message <message id>.`);
+    expect(() => r.agent.attachmentReference(ref.id)).toThrow('names different files');
+    expect(readdirSync(out)).toEqual([]);
+    // Each message answers with its own entry; the hash still names its bytes.
+    const saved = await attachmentBrowser(r.agent, ref.id, out, 1, fromAlex);
+    expect([saved.name, saved.type]).toEqual([ref.name, ref.type]);
+    expect((await attachmentBrowser(r.agent, ref.sha256, out, 1)).sha256).toBe(ref.sha256);
+  }
+});
+
+/** Two stored copies of one message id: Alex's message, and Sam's signed under the same id with the same attachment id. `first` says whose arrived first. */
+async function copies(first: 'alex' | 'sam', names: { alex?: string; sam?: string; sameFile?: boolean } = {}) {
+  const r = people();
+  const good = text(), planted = names.sameFile ? good : text();
+  const mine = await attachmentRef(good, names.alex ?? 'notes.txt'), reused = { ...await attachmentRef(planted, names.sam ?? 'notes.txt'), id: mine.id };
+  r.post('sam', [reused]); const id = r.post('alex', [mine]);
+  const file = join(r.agent.dir, 'messages.json'), held = JSON.parse(readFileSync(file, 'utf8'));
+  held[0].packet.body.id = id; held[0].receivedAt = first === 'sam' ? 500 : 2_000; held[1].receivedAt = 1_000;
+  const write = () => writeFileSync(file, JSON.stringify(held));
+  write();
+  r.agent.files.add(good); r.agent.files.add(planted);
+  const out = join(r.home, 'out'); mkdirSync(out);
+  return { ...r, id, mine, reused, good, planted, held, write, out, alexs: `${device.alex}:${id}`, sams: `${device.sam}:${id}` };
+}
+
+test('a message id two messages have does not say which is meant: whichever arrived first, the id alone is refused, and <deviceId>:<id> names one copy', async () => {
+  for (const first of ['sam', 'alex'] as const) {
+    const r = await copies(first);
+    // listen marks the later arrival, and gives each of the two the form that names it alone.
+    expect(r.agent.view().messages.map(m => [m.author, 'collidingCopy' in m, m.messageKey])).toEqual([['Sam', first === 'alex', r.sams], ['Alex', first === 'sam', r.alexs]]);
+    expect(attachmentsBrowser(r.agent).attachments.map(a => [a.messageId, a.messageKey, a.holder.name])).toEqual([[r.id, r.sams, 'Sam'], [r.id, r.alexs, 'Alex']]);
+    const error = await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.id).catch(e => e);
+    expect(error).toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    expect(error.message).toBe(`2 messages in this room have the id ${r.id}, and they do not all show attachment ${r.mine.id} alike (the same file, name and type), so the id alone does not say which is meant. `
+      + `Say which with --message <device id>:<message id>, the messageKey listen shows on each: ${r.sams}, ${r.alexs}.`);
+    expect(readdirSync(r.out)).toEqual([]);
+    // The device form resolves inside exactly that copy, by attachment id or by hash.
+    expect(new Uint8Array(readFileSync((await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.alexs)).path))).toEqual(r.good);
+    expect(new Uint8Array(readFileSync((await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.sams)).path))).toEqual(r.planted);
+    expect(r.agent.attachmentReference(r.mine.sha256, r.alexs)?.body.deviceId).toBe(device.alex);
+    expect(r.agent.attachmentReference(r.mine.sha256, r.sams)).toBeUndefined();
+    expect(r.agent.attachmentReference(r.mine.id, `${device.ivy}:${r.id}`)).toBeUndefined();
+    // Without a message at all, the two are listed in that form too.
+    const bare = await attachmentBrowser(r.agent, r.mine.id, r.out, 1).catch(e => e);
+    expect(bare.message).toBe(`Attachment id ${r.mine.id} names different files (or the same file under another name or type) in 2 messages (${r.sams}, ${r.alexs}). Say which message you mean with --message, written as it is listed here.`);
+    // A message whose id is its own alone carries no such form.
+    const alone = r.post('alex', [await attachmentRef(text(), 'other.txt')]);
+    expect(r.agent.view().messages.find(m => m.id === alone)).not.toHaveProperty('messageKey');
+    expect(attachmentsBrowser(r.agent).attachments.find(a => a.messageId === alone)).not.toHaveProperty('messageKey');
+  }
+});
+
+test('a deleted message\'s id never falls through to the copy that is left: the id alone is refused, whichever copy was deleted, and the deleted copy is listed as that', async () => {
+  for (const [first, gone] of [['alex', 'alex'], ['sam', 'alex'], ['alex', 'sam']] as const) {
+    const r = await copies(first);
+    r.held[gone === 'sam' ? 0 : 1].retracted = true; r.write();
+    const left = gone === 'alex' ? r.sams : r.alexs, deleted = gone === 'alex' ? r.alexs : r.sams;
+    const error = await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.id).catch(e => e);
+    expect(error).toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    // Both are listed, in the order they are stored: the copy that is left is not offered as the only one there is.
+    expect(error.message).toEndWith(`the messageKey listen shows on each: ${r.sams}${gone === 'sam' ? ' (deleted)' : ''}, ${r.alexs}${gone === 'alex' ? ' (deleted)' : ''}.`);
+    expect(readdirSync(r.out)).toEqual([]);
+    // The deleted copy carries nothing; the other is still there for whoever names it.
+    await expect(attachmentBrowser(r.agent, r.mine.id, r.out, 1, deleted)).rejects.toThrow('That message has no such attachment, or it is not in this room any more.');
+    expect((await attachmentBrowser(r.agent, r.mine.id, r.out, 1, left)).sha256).toBe(gone === 'alex' ? r.reused.sha256 : r.mine.sha256);
+  }
+  // Both deleted: nothing is left to mean.
+  const r = await copies('alex');
+  r.held[0].retracted = r.held[1].retracted = true; r.write();
+  await expect(attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.id)).rejects.toThrow('That message has no such attachment, or it is not in this room any more.');
+  // A copy that carries no such attachment is no better than a deleted one.
+  const q = await copies('alex');
+  delete q.held[0].packet.body.attachments; q.write();
+  expect(() => q.agent.attachmentReference(q.mine.id, q.id)).toThrow(`the messageKey listen shows on each: ${q.sams} (without this attachment), ${q.alexs}.`);
+  expect(q.agent.attachmentReference(q.mine.id, q.sams)).toBeUndefined();
+  expect(q.agent.attachmentReference(q.mine.id, q.alexs)?.ref.sha256).toBe(q.mine.sha256);
+});
+
+test('with --message, the name, type and sender are that message\'s own entry: copies of an id that show the same bytes under another name or type do not answer for each other', async () => {
+  for (const first of ['sam', 'alex'] as const) {
+    // The same bytes, renamed: whichever arrived first, the id alone is refused, and each device form answers with its own entry.
+    const r = await copies(first, { sameFile: true, alex: 'report.txt', sam: 'renamed.md' });
+    expect(r.reused.sha256).toBe(r.mine.sha256);
+    const error = await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.id).catch(e => e);
+    expect(error).toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    expect(error.message).toEndWith(`the messageKey listen shows on each: ${r.sams}, ${r.alexs}.`);
+    expect(readdirSync(r.out)).toEqual([]);
+    expect(await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.alexs)).toMatchObject({ name: 'report.txt', type: r.mine.type });
+    expect(await attachmentBrowser(r.agent, r.mine.sha256, r.out, 1, r.sams)).toMatchObject({ name: 'renamed.md', type: r.reused.type });
+    expect(readdirSync(r.out).sort()).toEqual(['renamed.md', 'report.txt']);
+    // The same name with another type, or another size or picture size said of it, is no better.
+    for (const change of [{ type: 'application/pdf' }, { size: r.mine.size + 1 }, { width: 8, height: 8 }]) {
+      r.held[0].packet.body.attachments = [{ ...r.mine, ...change }]; r.write();
+      expect(() => r.agent.attachmentReference(r.mine.id, r.id)).toThrow('they do not all show attachment');
+      expect(r.agent.attachmentReference(r.mine.id, r.alexs)?.ref).toEqual(r.mine);
+    }
+    // Alike in everything, the two copies are no question: the id alone answers, with the copy listen shows under it.
+    r.held[0].packet.body.attachments = [r.mine]; r.write();
+    expect(r.agent.attachmentReference(r.mine.id, r.id)).toMatchObject({ ref: r.mine, body: { deviceId: first === 'sam' ? device.sam : device.alex } });
+    expect((await attachmentBrowser(r.agent, r.mine.id, r.out, 1, r.id)).name).toBe('report.txt');
+  }
+  // The same file in two messages of their own: by hash, each message answers with its own entry and its own sender.
+  const r = people();
+  const bytes = text(), ref = await attachmentRef(bytes, 'notes.txt'), again = { ...await attachmentRef(bytes, 'again.md'), id: crypto.randomUUID() };
+  const fromSam = r.post('sam', [ref]), fromAlex = r.post('alex', [again]);
+  expect(r.agent.attachmentReference(ref.sha256)?.body.id).toBe(fromSam);
+  expect(r.agent.attachmentReference(ref.sha256, fromAlex)).toMatchObject({ ref: { id: again.id, name: 'again.md' }, body: { id: fromAlex } });
+  // Not stored here, so the answer names who holds it: Sam is offline, Alex is online.
+  for (const [message, code, who] of [[fromSam, 'ATTACHMENT_HOLDER_OFFLINE', 'Sam'], [fromAlex, 'ATTACHMENT_HOLDER_NOT_SENDING', 'Alex']] as const) {
+    const error = await attachmentBrowser(r.agent, ref.sha256, r.home, 1, message).catch(e => e);
+    expect(error).toMatchObject({ code });
+    expect(error.message).toContain(who);
+  }
+}, 15_000);
+
+test('the attachment command takes --message, and refuses one that is not a message id before it looks for anything', async () => {
+  const r = people({ runner: 'down' });
+  writeFileSync(join(r.agent.dir, 'room.json'), JSON.stringify({ origin: 'http://127.0.0.1:1', roomId }));
+  const good = text(), mine = await attachmentRef(good, 'notes.txt'), reused = { ...await attachmentRef(text(), 'notes.txt'), id: mine.id };
+  r.post('sam', [reused]); const fromAlex = r.post('alex', [mine]);
+  r.agent.files.add(good);
+  // In a wake, where the command never starts a runner and saves in the wake's own folder.
+  const wake = join(r.agent.dir, 'wake'); mkdirSync(wake);
+  const env = { MESHROOMS_AGENT_HOME: r.home, MESHROOMS_WAKE_ROOM: roomId, MESHROOMS_WAKE_DIR: wake }, before = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try {
+    await expect(agentCli(['attachment', '--room', roomId, '--id', mine.id, '--wait-seconds', '1'])).rejects.toMatchObject({ code: 'ATTACHMENT_ID_AMBIGUOUS' });
+    for (const junk of ['the-first-one', `${device.alex}:the-first-one`, `${'g'.repeat(64)}:${fromAlex}`, `${device.alex.slice(1)}:${fromAlex}`, `:${fromAlex}`, `${device.alex}:${fromAlex}:${fromAlex}`, `${device.alex} ${fromAlex}`])
+      await expect(agentCli(['attachment', '--room', roomId, '--id', mine.id, '--message', junk])).rejects.toThrow('Use --message with the id of the message that carries the attachment, from listen (or its messageKey, <device id>:<message id>, where listen shows one).');
+    // The device form is taken as listen gives it, in either case; a device that sent no such message finds nothing.
+    expect(await agentCli(['attachment', '--room', roomId, '--id', mine.id, '--message', `${device.alex}:${fromAlex}`.toUpperCase(), '--wait-seconds', '1'])).toMatchObject({ sha256: mine.sha256 });
+    await expect(agentCli(['attachment', '--room', roomId, '--id', mine.id, '--message', `${device.sam}:${fromAlex}`, '--wait-seconds', '1'])).rejects.toThrow('That message has no such attachment');
+    const saved = await agentCli(['attachment', '--room', roomId, '--id', mine.id, '--message', fromAlex.toUpperCase(), '--wait-seconds', '1']) as { path: string; sha256: string };
+    expect(saved.path).toBe(join(wake, 'downloads', 'notes-2.txt'));
+    expect(saved.sha256).toBe(mine.sha256);
+    expect(new Uint8Array(readFileSync(saved.path))).toEqual(good);
+  } finally { for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+});

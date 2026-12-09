@@ -71,6 +71,8 @@ export class ModalDialog {
   readonly role = input<DialogRole>('dialog');
   readonly labelledBy = input<string | null>(null);
   readonly describedBy = input<string | null>(null);
+  /** False while the dialog waits on an answer it must show: Escape, the backdrop and a dragged sheet leave it open. */
+  readonly dismissible = input<boolean>(true);
   /** The dialog has left the page: its exit finished and focus is back where it was. */
   readonly closed = output();
 
@@ -152,7 +154,7 @@ export class ModalDialog {
   }
 
   private dismiss(): void {
-    if (this.phase === 'open') this.open.set(false);
+    if (this.phase === 'open' && this.dismissible()) this.open.set(false);
   }
 
   protected onCancel(event: Event): void {
@@ -182,7 +184,8 @@ export class ModalDialog {
   }
 
   protected onGrabStart(event: PointerEvent): void {
-    if (this.phase !== 'open' || !event.isPrimary || event.button !== 0) return;
+    // A dialog that cannot be dismissed now has no sheet to pull down: the grabber does nothing.
+    if (this.phase !== 'open' || !this.dismissible() || !event.isPrimary || event.button !== 0) return;
     const dialog = this.el.nativeElement;
     // The grabber never takes focus: the field being typed in keeps it, and the keyboard stays where it is.
     event.preventDefault();
@@ -219,7 +222,8 @@ export class ModalDialog {
     const far = offset > drag.height * DISMISS_DISTANCE;
     const moving = event.timeStamp - drag.lastTime < FLICK_REST_MS;
     const flicked = moving && offset > FLICK_MIN_PX && drag.velocity > DISMISS_VELOCITY;
-    if (letGo && (far || flicked)) {
+    // A lock that arrived while the sheet was held lets it settle back, like a pull that was too short.
+    if (letGo && (far || flicked) && this.dismissible()) {
       // The exit takes over from where the finger left the sheet.
       this.dismiss();
     } else {

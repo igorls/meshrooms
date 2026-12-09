@@ -29,6 +29,8 @@ import { DirectOffers } from '../direct/direct';
 import { DeferError } from '../../../boot/defer-error';
 import type { AttachmentView } from '../../../ui/attachments/attachments.model';
 import { buildAttachmentViews } from './attachment-views';
+import { MessageCards } from './card/message-cards';
+import { isHtmlPreview } from './card/card-model';
 import { attachMessageGestures } from './message-gestures';
 import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
@@ -63,7 +65,7 @@ interface ReactionButtonView {
 
 @Component({
   selector: 'article[mrMessageRow]',
-  imports: [AgentMark, Avatar, Button, CompanyBadge, DeferError, Icon, InlineConfirm, Markdown, Attachments, DirectOffers, Popover, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge, Tooltip],
+  imports: [AgentMark, Avatar, Button, MessageCards, CompanyBadge, DeferError, Icon, InlineConfirm, Markdown, Attachments, DirectOffers, Popover, ReactionChip, ReactionPicker, ThreadPill, TimeAgo, TopicBadge, Tooltip],
   templateUrl: './message-row.html',
   styleUrl: './message-row.css',
   host: {
@@ -314,6 +316,11 @@ export class MessageRow {
       copy: this.text().rows,
       format: (template, params) => this.copy.format(template, params),
     });
+  });
+
+  protected readonly hasCardAttachment = computed(() => {
+    const row = this.row();
+    return !row.retracted && row.attachments.length > 0 && (!!row.card || row.attachments.some(isHtmlPreview));
   });
 
   private readonly reactionSeen = inject(ReactionSeen);

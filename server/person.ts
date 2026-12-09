@@ -9,16 +9,21 @@
  * runners and the daemon in.
  */
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { deviceCodeLive, deviceCodeRequest, isDeviceCodeAsk, newDeviceCodeAsk, type DeviceCodeAsk } from '../src/browser/device-code';
-import { ADMISSION_FILE, COMPANION_CODE_FILE, BrowserAgent, PERSON_STATUS_FILE, RUNNER_ALIVE, parseRoomUrl, pickDecision, recordReanchorPin, relinkState, replaceFile, roomClosed, roomClosedAnswer, safeIso, type PersonStatus, type RelinkState } from './browser-agent';
+import { ADMISSION_FILE, COMPANION_CODE_FILE, BrowserAgent, HOST_CHANGED_FILE, PERSON_STATUS_FILE, REANCHOR_FILE, RUNNER_ALIVE, parseRoomUrl, pickDecision, recordReanchorPin, relinkState, replaceFile, roomClosed, roomClosedAnswer, safeIso, type PersonStatus, type RelinkState } from './browser-agent';
 import { agentHomesFile } from './agent-watch';
 import { writeNewIdentity } from './identity-keys';
 import { MAX_MESSAGE_ATTACHMENTS, attachmentRef, isSha256, shownText, type AttachmentRef } from '../src/browser/files';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
+import { messageCard, type MessageCard } from '../src/browser/card';
 import { HOST_PIN, joinProof } from '../src/browser/join-proof';
+import { HOST_LINK_MS, freshHostLink, type HostLink } from '../src/browser/host-link';
+import { typedHostFingerprint, typedMatchesPin } from '../src/browser/host-fingerprint';
+import { samePin } from '../src/browser/roster-check';
+import type { TakeNewHostResult } from '../src/browser/protocol';
 import { foldBoard, taskBody, validTaskBody, type TaskChange } from '../src/browser/board';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { castVote, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
@@ -163,6 +168,76 @@ export function personAgent(roomId: string, home = personHome(), origin?: string
 }
 
 const readJson = <T>(path: string): T | undefined => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
+
+/**
+ * A room link with a host pin the app opened for a room held on a change of host (joinRoom): `{ pin, at, used? }`
+ * (host-link.ts HostLink). Kept for the person to vouch for that host by its fingerprint (takeNewHost), never taken by
+ * itself. The newest link opened replaces the one kept.
+ */
+export const HOST_LINK_FILE = 'host-link.json';
+/** The person's decisions to vouch for a new host in the room (takeNewHost), newest last. */
+export const HOST_VOUCHED_FILE = 'host-vouched.json';
+const MAX_HOST_VOUCHES = 16;
+export function keepHostLink(agent: BrowserAgent, pin: string, now = Date.now()) {
+  replaceFile(join(agent.dir, HOST_LINK_FILE), JSON.stringify({ pin, at: now } satisfies HostLink));
+}
+/** The link kept (HOST_LINK_FILE), if it is one. */
+export function hostLinkOf(agent: BrowserAgent): HostLink | undefined {
+  const raw = readJson<Partial<Record<keyof HostLink, unknown>>>(join(agent.dir, HOST_LINK_FILE));
+  if (!raw || typeof raw.pin !== 'string' || !HOST_PIN.test(raw.pin) || typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return undefined;
+  return { pin: raw.pin, at: raw.at, ...(raw.used === true ? { used: true } : {}) };
+}
+
+/**
+ * The person vouches for a new host of a room this device holds on a change of host (issue #424; RoomSession.takeNewHost
+ * on the local page): `typed` is the new host's fingerprint as the host read it out to them outside the room. Taken
+ * only with the room link the app opened for the room (HOST_LINK_FILE), once, within ten minutes, and only when the
+ * fingerprint names the host that link pins: then the link is handed to the room's runner as its operator's
+ * `reanchor --new-host` would be (recordReanchorPin with `newHost`, REANCHOR_FILE), which takes the served roster on
+ * it only if it verifies on its own under that host, is newer than any it accepted, fresh, and lists this device; once
+ * taken, the runner holds the room under the new host and keeps it (the hold ends with the trust it reports). The
+ * decision is recorded (HOST_VOUCHED_FILE). No answer names a host but the one typed: a fingerprint said back would be
+ * one to copy. A fingerprint that does not match leaves the link as it was; any other attempt spends it.
+ */
+export function takeNewHost(agent: BrowserAgent, typed: unknown, now = Date.now()): TakeNewHostResult {
+  const held = relinkState(agent.dir);
+  if (held?.kind !== 'hostChanged' || !agent.members().memberId) return { ok: false, code: 'not-held' };
+  const link = hostLinkOf(agent);
+  if (!link) return { ok: false, code: 'no-link' };
+  if (link.used) return { ok: false, code: 'already-used' };
+  if (now - link.at > HOST_LINK_MS) return { ok: false, code: 'link-expired' };
+  const fingerprint = typedHostFingerprint(typed);
+  if (!fingerprint || !typedMatchesPin(fingerprint, link.pin)) return { ok: false, code: 'fingerprint-mismatch' };
+  // Used or refused from here, the link counts once.
+  replaceFile(join(agent.dir, HOST_LINK_FILE), JSON.stringify({ ...link, used: true } satisfies HostLink));
+  try { recordReanchorPin(agent.dir, link.pin, { newHost: true, now }); } catch {
+    return { ok: false, code: 'failed', message: "The room service does not present the room under this host, so nothing was changed. Ask the host for a new room link." };
+  }
+  const kept = readJson<unknown>(join(agent.dir, HOST_VOUCHED_FILE));
+  const vouched = { at: now, from: held.anchored, host: link.pin, linkAt: link.at };
+  try { replaceFile(join(agent.dir, HOST_VOUCHED_FILE), JSON.stringify([...(Array.isArray(kept) ? kept : []), vouched].slice(-MAX_HOST_VOUCHES))); } catch { /* The runner's notice says it too. */ }
+  return { ok: true, hostFingerprint: link.pin.slice(0, 32) };
+}
+/**
+ * takeNewHost, then the room's runner's answer, for the local page (`waitMs` at most): taken once it no longer reports
+ * the change of host; refused once it used the link (REANCHOR_FILE gone) and reported the change of host again
+ * (HOST_CHANGED_FILE written anew). With no answer in time (the runner is not running), what was recorded stands: the
+ * runner takes it within the link's ten minutes, and the hold ends with the trust it reports.
+ */
+export async function takeNewHostSettled(agent: BrowserAgent, typed: unknown, options: { waitMs?: number; now?: number } = {}): Promise<TakeNewHostResult> {
+  const told = () => { try { const s = statSync(join(agent.dir, HOST_CHANGED_FILE)); return `${s.ino}:${s.mtimeMs}`; } catch { return undefined; } };
+  const before = told();
+  const taken = takeNewHost(agent, typed, options.now);
+  if (!taken.ok) return taken;
+  for (const by = Date.now() + (options.waitMs ?? 8_000); Date.now() < by; await new Promise(resolve => setTimeout(resolve, 100))) {
+    const now = told();
+    if (now === undefined) return taken;
+    if (!existsSync(join(agent.dir, REANCHOR_FILE)) && now !== before) {
+      return { ok: false, code: 'failed', message: "The room's device list could not be taken from this host, so nothing was changed. Ask the host for a new room link." };
+    }
+  }
+  return taken;
+}
 /** Where the room's request stands as the runner last heard it, while this device isn't admitted. */
 export type Admission = { state: 'pending' | 'admitted' | 'declined' | 'expired' | 'none'; kind?: string; linkedMemberId?: string; expiresAt?: number; at: number };
 export const admission = (agent: BrowserAgent) => readJson<Admission>(join(agent.dir, ADMISSION_FILE));
@@ -248,7 +323,14 @@ export async function joinRoom(input: { url: string; kind: 'person' | 'companion
   // device lists (its runner says it needs a link from the same host, relinkState) takes the roster again on this link,
   // once (reanchor.json); a host that changed meanwhile is never taken from a link.
   const conflict = pinConflict(agent.hostPin, link.hostPin, currentHost(agent), relinkState(agent.dir));
-  if (conflict) throw new Error(conflict);
+  // A room held on a change of host (its runner says so, HOST_CHANGED_FILE), opened from a link pinned to another host
+  // than the one this device holds it under: nothing is taken from the link and the pin kept stays. The link is only
+  // kept, for ten minutes and once, for the person to vouch for that host by the fingerprint the host reads out to them
+  // (takeNewHost). Joining goes on as for the room it is.
+  const held = relinkState(agent.dir);
+  const vouchable = !!known && !!link.hostPin && !!agent.members().memberId && held?.kind === 'hostChanged' && !samePin(link.hostPin, held.anchored);
+  if (vouchable) keepHostLink(agent, link.hostPin!);
+  else if (conflict) throw new Error(conflict);
   if (known && link.hostPin && agent.members().memberId && relinkState(agent.dir)?.kind === 'relink') recordReanchorPin(agent.dir, link.hostPin);
   // Admitted already: the runner's own record says so, and no status poll from here disturbs its presence.
   let status: any = agent.members().memberId ? { memberId: agent.members().memberId, title: agent.members().title } : undefined;
@@ -266,11 +348,11 @@ export async function joinRoom(input: { url: string; kind: 'person' | 'companion
       status = await agent.command('status', { session: randomUUID() });
     }
   }
-  const pinned = recordPersonRoom({ roomId, origin, kind: known?.kind ?? input.kind, ...(input.kind === 'person' ? { name } : known?.name ? { name: known.name } : {}), joinedAt: Date.now() }, home, link.hostPin);
+  const pinned = recordPersonRoom({ roomId, origin, kind: known?.kind ?? input.kind, ...(input.kind === 'person' ? { name } : known?.name ? { name: known.name } : {}), joinedAt: Date.now() }, home, vouchable ? undefined : link.hostPin);
   const runner = await ensureRunner(pinned);
   const request = status.request, { code, expired } = status.memberId ? {} : codeOf(agent, request);
   return { roomId, title: status.title ?? null, deviceId: identity.id, state: status.memberId ? 'joined' : expired ? 'expired' : request?.state === 'pending' ? 'waiting' : request?.state ?? 'waiting',
-    ...(code ? { code } : {}), runner: runner.outcome, runnerPid: runner.pid ?? null };
+    ...(code ? { code } : {}), ...(vouchable ? { hostLink: 'kept' as const } : {}), runner: runner.outcome, runnerPid: runner.pid ?? null };
 }
 
 /** A room service's origin as a pairing or a new room names it: HTTPS, or plain HTTP on this machine only, and no path. */
@@ -716,14 +798,17 @@ export function markReadUpTo(agent: BrowserAgent, messageId: unknown) {
 
 /** A message as the local API hands it out: plain text and metadata, never a signature or a key. `deleted`: its author deleted it, and its text is empty. */
 export type LocalMessage = { id: string; authorId: string; author: string; role: 'human' | 'agent'; own: boolean; text: string; at: string; replyTo?: string; topicTag?: string; deleted?: true;
-  attachments?: { id: string; name: string; type: string; size: number }[] };
+  attachments?: { id: string; name: string; type: string; size: number }[];
+  /** The message's agent card (src/browser/card.ts), as data: its title, frame and the id of its attachment. */
+  card?: MessageCard };
 export function localMessages(agent: BrowserAgent, stored = agent.messages()): LocalMessage[] {
   const { memberId, members } = agent.members(), names = new Map(members.map(m => [m.id, m]));
   return stored.map(({ packet: { body }, retracted }) => {
-    const author = names.get(body.memberId);
+    const author = names.get(body.memberId), card = retracted ? undefined : messageCard(body.card, body.attachments);
     return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', own: body.memberId === memberId,
       text: shownText(body), at: safeIso(body.at), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(retracted ? { deleted: true as const } : {}),
-      ...(body.attachments?.length ? { attachments: body.attachments.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
+      ...(body.attachments?.length ? { attachments: body.attachments.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}),
+      ...(card ? { card } : {}) };
   });
 }
 /** Who is in the room, and who has a device online now (as the person device's runner last heard). */
@@ -733,8 +818,11 @@ export function roomMembers(agent: BrowserAgent) {
     online: devices.some(d => d.memberId === m.id && d.online === true) }));
 }
 /** The room as the person device's runner last heard it from the room service (see PERSON_STATUS_FILE). */
-export function personRoomStatus(agent: BrowserAgent): PersonStatus | undefined {
-  const status = readJson<PersonStatus>(join(agent.dir, PERSON_STATUS_FILE));
+export function personRoomStatus(agent: BrowserAgent, now = Date.now()): PersonStatus | undefined {
+  const read = readJson<PersonStatus>(join(agent.dir, PERSON_STATUS_FILE));
+  // Held on a change of host: whether a room link kept for vouching for a new host (takeNewHost) can be used now.
+  const changed = read?.trust?.hostChanged;
+  const status = changed ? { ...read!, trust: { ...read!.trust!, hostChanged: { ...changed, hasFreshHostLink: freshHostLink(hostLinkOf(agent), now) } } } : read;
   if (!status?.request) return status;
   // The device code shown with this device's own companion request is the one it made, for its ten minutes; one the
   // service names is dropped, and a request whose code was retired here is expired.

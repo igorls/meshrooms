@@ -170,6 +170,50 @@ describe('DialogService & dialog[mrDialog]', () => {
     for (const name of ['--dur-dialog-out', '--ease-exit', '--dialog-scale-out']) root.removeProperty(name);
   });
 
+  it('keeps a sheet that cannot be dismissed in place: no pull starts, and a pull that was locked midway settles back', async () => {
+    const { fixture } = await setup();
+    // Synthetic pointers are not active pointers: capture would throw, and is not what is tested here.
+    const capture = vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => undefined);
+    const ref = TestBed.inject(DialogService).open<CustomDialogBody, { heading: string }, string>(CustomDialogBody, {
+      data: { heading: 'Locked sheet' },
+      presentation: 'sheet-compact',
+      labelledBy: 'custom-title',
+    });
+    await fixture.whenStable();
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    const grab = dialog.querySelector('.mr-dialog__grab') as HTMLElement;
+    const pointer = (type: string, y: number) =>
+      grab.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, pointerId: 7, clientY: y }));
+
+    try {
+      ref.setDismissible?.(false);
+      pointer('pointerdown', 100);
+      expect(dialog.hasAttribute('data-dragging')).toBe(false);
+      pointer('pointermove', 900);
+      pointer('pointerup', 900);
+      await fixture.whenStable();
+      expect(dialog.open).toBe(true);
+      expect(dialog.style.getPropertyValue('--sheet-drag')).toBe('');
+
+      ref.setDismissible?.(true);
+      pointer('pointerdown', 100);
+      expect(dialog.hasAttribute('data-dragging')).toBe(true);
+      pointer('pointermove', 900);
+      expect(dialog.style.getPropertyValue('--sheet-drag')).toBe('800px');
+      ref.setDismissible?.(false);
+      pointer('pointerup', 900);
+      await fixture.whenStable();
+      expect(dialog.open).toBe(true);
+      expect(dialog.hasAttribute('data-state')).toBe(false);
+      expect(dialog.hasAttribute('data-dragging')).toBe(false);
+      expect(dialog.style.getPropertyValue('--sheet-drag')).toBe('');
+    } finally {
+      capture.mockRestore();
+      ref.close();
+      await ref.afterClosed();
+    }
+  });
+
   it('opens custom components with desktop modal & compact sheet classes in light and dark themes', async () => {
     const { fixture, rootLoader } = await setup();
     document.documentElement.setAttribute('data-theme', 'dark');

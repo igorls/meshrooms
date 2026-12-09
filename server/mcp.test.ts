@@ -270,6 +270,16 @@ describe('MCP server — vote and task-update parameters, and unsafe/extra input
     expect(toolArgv('decisions', { all: 'false' }, ROOM)).toEqual(['decisions', '--room', ROOM]);
     expect(toolArgv('listen', { peek: 'false' }, ROOM)).toEqual(['listen', '--room', ROOM]);
     expect(toolArgv('attachment', { id: 'a1', out: '/tmp/escape' }, ROOM)).toEqual(['attachment', '--room', ROOM, '--id', 'a1']);
+    // The message the attachment id belongs to goes through as --message: a message id, or the <device id>:<message id>
+    // listen gives as messageKey, and nothing else.
+    const message = '0B6F7C1E-52D4-4E0A-9C55-3F1E8A7D2B10', sender = 'AB'.repeat(32);
+    expect(toolArgv('attachment', { id: 'a1', message }, ROOM)).toEqual(['attachment', '--room', ROOM, '--id', 'a1', '--message', message.toLowerCase()]);
+    expect(toolArgv('attachment', { id: 'a1', message: ` ${sender}:${message} ` }, ROOM)).toEqual(['attachment', '--room', ROOM, '--id', 'a1', '--message', `${sender}:${message}`.toLowerCase()]);
+    for (const junk of ['the first one', `${sender}:the first one`, `${sender.slice(1)}:${message}`, `${'g'.repeat(64)}:${message}`, `:${message}`, `${sender}:${message}:${message}`, `${sender}:${message} --out /tmp/escape`, `${message}
+--out`, 7, { id: message }])
+      expect(() => toolArgv('attachment', { id: 'a1', message: junk }, ROOM)).toThrow('message must be a message id from listen, or the messageKey listen shows for it (<device id>:<message id>).');
+    expect(TOOL_SCHEMAS.attachment.schema.properties).toHaveProperty('message');
+    expect(TOOL_SCHEMAS.attachment.schema.properties.message).toMatchObject({ description: expect.stringContaining('messageKey') });
   });
 
   test('stdin "-" is refused on every TEXT_OPTIONS field, and non-array options or non-object arguments are rejected', async () => {

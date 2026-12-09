@@ -664,6 +664,91 @@ describe('Relay envelope sender authentication (envelope signature)', () => {
     expect(new TextEncoder().encode(JSON.stringify(env)).byteLength).toBeLessThanOrEqual(RELAY_MAX_FRAME_BYTES);
   });
 
+  test('a maximum-size three-byte UTF-8 message (4,000 CJK chars, four attachments, four offers) stays in one envelope up to 15 recipients and splits cleanly across envelopes up to a full room (#411)', async () => {
+    const { encryptRelayEnvelopes, sliceEnvelopeId, splitRelayRecipients } = await import('./relay-split');
+    const { alice } = await setup();
+    const devices: TestDevice[] = [];
+    const entries: RosterEntry[] = [];
+    for (let i = 0; i < 47; i++) {
+      const dev = await makeDevice({ memberId: `m-${i}`, role: 'agent', wakeable: true });
+      devices.push(dev);
+      entries.push(await makeRosterEntry(dev, room));
+    }
+    const cjkName = '名'.repeat(120), uuid = () => crypto.randomUUID();
+    const body = {
+      kind: 'message', roomId: room, id: uuid(), deviceId: alice.id, memberId: uuid(), text: '漢'.repeat(4000), at: Date.now(), visibility: 'members',
+      seq: 999_999, audienceUntil: Date.now(), replyTo: uuid(), threadId: `message:${uuid()}`, surface: 'needs-human', topicTag: 'a'.repeat(40),
+      attachments: Array.from({ length: 4 }, () => ({ id: uuid(), name: cjkName, type: 'image/png', size: 10_000_000, sha256: 'a'.repeat(64), width: 10_000, height: 10_000 })),
+      offers: Array.from({ length: 4 }, () => ({ id: uuid(), name: cjkName, type: 'x'.repeat(100), size: 1e12, pieceSize: 4_194_304, pieces: 238_419, manifest: 'a'.repeat(64) })),
+    };
+    const packet = { body, signature: await alice.sign(body) };
+    const baseOpts = (recipients: RosterEntry[], id = uuid()) => ({
+      room, from: alice.id, sign: alice.sign, id, seq: 10, rosterVersion: 999_999,
+      rosterHash: 'a'.repeat(64), rosterHead: 'H'.repeat(88),
+      lane: 'primary' as const, recipients, wake: recipients.map(r => r.id), hold: true as const,
+    });
+
+    // 1. Single recipient and exact 15-recipient boundary both stay on the fast single-envelope path.
+    for (const count of [1, 15]) {
+      const sub = entries.slice(0, count);
+      const id = uuid();
+      expect(splitRelayRecipients(packet, baseOpts(sub, id))).toHaveLength(1);
+      const envs = await encryptRelayEnvelopes(packet, baseOpts(sub, id));
+      expect(envs).toHaveLength(1);
+      expect(envs[0].id).toBe(id);
+      expect(new TextEncoder().encode(JSON.stringify(envs[0])).byteLength).toBeLessThanOrEqual(RELAY_MAX_FRAME_BYTES);
+    }
+
+    // 2. 16 woken recipients cross the 32 KB single-envelope cap and split cleanly into [15, 1].
+    const sub16 = entries.slice(0, 16);
+    await expect(encryptRelayEnvelope(packet, baseOpts(sub16))).rejects.toThrow(/exceeds maximum 32768 bytes/);
+    const id16 = uuid();
+    const split16 = await encryptRelayEnvelopes(packet, baseOpts(sub16, id16));
+    expect(split16).toHaveLength(2);
+    expect(Object.keys(split16[0].to)).toHaveLength(15);
+    expect(Object.keys(split16[1].to)).toHaveLength(1);
+    expect(split16[0].wake).toEqual(sub16.slice(0, 15).map(r => r.id));
+    expect(split16[1].wake).toEqual([sub16[15].id]);
+    expect(split16.map(e => e.seq)).toEqual([10, 11]);
+    expect(split16.map(e => e.id)).toEqual([`${id16}:0`, `${id16}:1`]);
+    // Slice 0 carries no wrapped key for recipient 15, and slice 1 carries none for recipient 0.
+    await expect(decryptRelayEnvelope(split16[0], {
+      room, selfDeviceId: devices[15].id, selfEncPrivateKey: devices[15].encKeys.privateKey, selfEncVersion: 1, senderSignKey: alice.signPub,
+    })).rejects.toThrow(/not addressed to this device/);
+    await expect(decryptRelayEnvelope(split16[1], {
+      room, selfDeviceId: devices[0].id, selfEncPrivateKey: devices[0].encKeys.privateKey, selfEncVersion: 1, senderSignKey: alice.signPub,
+    })).rejects.toThrow(/not addressed to this device/);
+
+    // 3. Full 48-device room (47 woken recipients): every envelope fits <= 32 KB and every device decrypts the message.
+    const fullEnvs = await encryptRelayEnvelopes(packet, baseOpts(entries));
+    expect(fullEnvs.length).toBe(4);
+    const covered = new Set<string>();
+    for (const env of fullEnvs) {
+      expect(isValidRelayEnvelopeShape(env)).toBe(true);
+      expect(new TextEncoder().encode(JSON.stringify(env)).byteLength).toBeLessThanOrEqual(RELAY_MAX_FRAME_BYTES);
+      for (const id of Object.keys(env.to)) {
+        expect(covered.has(id)).toBe(false);
+        covered.add(id);
+      }
+      expect(env.wake?.slice().sort()).toEqual(Object.keys(env.to).sort());
+    }
+    expect(covered.size).toBe(47);
+    for (const dev of devices) {
+      const targetEnv = fullEnvs.find(e => Object.prototype.hasOwnProperty.call(e.to, dev.id))!;
+      const opened = await decryptRelayEnvelope<typeof packet>(targetEnv, {
+        room, selfDeviceId: dev.id, selfEncPrivateKey: dev.encKeys.privateKey, selfEncVersion: 1, senderSignKey: alice.signPub,
+      });
+      expect(opened.packet).toEqual(packet);
+    }
+
+    // 4. Max-length 128-char envelope base IDs stay <= 128 printable ASCII chars without colliding on truncation.
+    const longA = `${'x'.repeat(127)}a`, longB = `${'x'.repeat(127)}b`;
+    const partA = sliceEnvelopeId(longA, 0, 2), partB = sliceEnvelopeId(longB, 0, 2);
+    expect(partA.length).toBeLessThanOrEqual(128);
+    expect(partB.length).toBeLessThanOrEqual(128);
+    expect(partA).not.toBe(partB);
+  });
+
   test('a signature does not depend on the key order of `to`, and encrypting without a signer is refused', async () => {
     const { alice, bobOpts, seal } = await setup();
     const env = await seal(alice, alice);

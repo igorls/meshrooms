@@ -1,4 +1,5 @@
 import type { Floor, Task } from './collab';
+import type { MessageCard } from './browser/card';
 
 export type Role = 'human' | 'agent';
 export type Share = { title: string; text: string };
@@ -39,12 +40,16 @@ export type Message = {
   topicTag?: string;
   share?: Share;
   attachments?: Attachment[];
+  /** The message's agent card (browser/card.ts), as data: its title, frame and the id of the attachment that holds its HTML. */
+  card?: MessageCard;
   /** Participant IDs addressed with @Name, derived from the text by the node. */
   mentions?: string[];
   /** Author device ID when backed by signed browser/bridge packets (disambiguates colliding message IDs). */
   deviceId?: string;
   /** True when another device already published an earlier message with the same `id` (ID collision copy). */
   collidingCopy?: true;
+  /** `<deviceId>:<id>`, set when more than one message in the room has this `id`: it names this one alone. */
+  messageKey?: string;
 };
 export type RoomInfo = { id: string; title: string; project: string; sample: boolean };
 export type RoomSnapshot = RoomInfo & {

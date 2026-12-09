@@ -1,11 +1,13 @@
-import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from '@domain/browser/desktop-join';
 import {
+  ADD_TRIES_KEY,
   ANNOUNCED_KEY,
   BOARD_DONE_KEY,
   INVITE_HARNESS_KEY,
   LOCALE_KEY,
+  PAIRED_FLAG,
   RAIL_KEY,
   SIDE_PANEL_KEY,
+  SYNC_KEY,
   THEME_KEY,
   TIMELINE_ZOOM_KEY,
 } from '@domain/browser/prefs';
@@ -43,4 +45,6 @@ export const STORAGE_PREFIXES = {
   draft: `${P}draft:`,
   reactionsSeen: `${P}reactions-seen:`,
   operatorAudit: `${P}operator-audit:`,
+  cardsAlways: `${P}cards-always:`,
+  cardsUnasked: `${P}cards-unasked:`,
 } as const;

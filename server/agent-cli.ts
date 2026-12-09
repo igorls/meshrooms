@@ -7,7 +7,8 @@
  *   bun x @wormdb/meshrooms@<version> connect '<https://host/agent/<room>#<token>&k=…&h=…>'
  *   bun x @wormdb/meshrooms@<version> listen --room <room> [--wait-seconds 30] [--from-start]   (continues where the last listen stopped)
  *   bun x @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> [--text '<text>'] [--attach <file>]... [--reply-to <message id>] [--topic <tag>]
- *   bun x @wormdb/meshrooms@<version> attachment --room <room> --id <attachment id> [--out <file or dir>] [--wait-seconds 30]
+ *   bun x @wormdb/meshrooms@<version> send --room <room> --request-id <uuid> --text '<fallback>' --card <file.html | -> --title '<title>' [--frame card|bleed] [--height <px>]
+ *   bun x @wormdb/meshrooms@<version> attachment --room <room> --message <message id> --id <attachment id> [--out <file or dir>] [--wait-seconds 30]
  *   bun x @wormdb/meshrooms@<version> tasks --room <room>
  *   bun x @wormdb/meshrooms@<version> task-add --room <room> --request-id <uuid> --title '<title>' [--notes '<notes>'] [--assignee me|<member id>] [--topic <tag>]
  *   bun x @wormdb/meshrooms@<version> task-update --room <room> --request-id <uuid> --task <task id> [--status todo|doing|review|done] [--assignee me|none|<member id>] [--topic <tag>|none]
@@ -31,7 +32,7 @@
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { MCP_TOOLS, serveMcp } from './mcp';
@@ -39,7 +40,7 @@ import { GROK_DEFAULTS, grokKeepalive, grokPing, grokSetup, grokWake, grokWakeGu
 import { watchDesktop } from './desktop-watch';
 import { harnessPreferences } from './harness-apps';
 import { CODEX_DESKTOP_FALLBACK, CODEX_DESKTOP_FLAG, CODEX_DESKTOP_RISK, codexDeliveryChoice, deliveredConfig, deliveryFacts, desktopChosen, desktopUnchosen } from './codex-delivery';
-import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readJson, readRoomHosts, readRunnerVfsEnabled, readVfsConfig, rememberRoomHost, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, roomClosedAnswer, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, attachmentsBrowser, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, needsRelink, parseConnectLink, parseRoomUrl, peekWork, recordReanchorPin, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
+import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readJson, readRoomHosts, readRunnerVfsEnabled, readVfsConfig, rememberRoomHost, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, roomClosedAnswer, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, attachmentsBrowser, attachmentSize, inFolder, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, needsRelink, parseConnectLink, parseRoomUrl, peekWork, recordReanchorPin, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, findBrowserSend, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
 import {
   OPERATOR_REQUEST_DEFAULT_TTL_MS,
   OPERATOR_REQUEST_MAX_TTL_MS,
@@ -54,7 +55,7 @@ import { createPauseGrace, type PauseGrace, type PausedBetween } from './pause-c
 import { isAgentRole, type AgentRole } from '../src/browser/roles';
 import { isCurationTargetKind, parseTopicUndoKey, validCurationTargetId, type CurationTargetKind, type CurationUndoScope } from '../src/browser/topic-curation';
 import {
-  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DSH_READ_RISK, DSH_RISK_FLAG, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, retryTimedOut, type RunSync, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
+  DEFAULT_DSH_PROFILE, DSH_PROFILE_NAME, DSH_READ_RISK, DSH_RISK_FLAG, DEFAULT_MAX_AGENT_WAKES_PER_HOUR, DEFAULT_HERMES_MAX_TURNS, DEFAULT_HERMES_RUN_BUDGET_SECONDS, HERMES_TOOLSET, HERMES_EXPECTED_TOOLS, hermesToolsProblem, toolsetNameProblem, DEFAULT_MAX_WAKES_PER_HOUR, DEFAULT_RUN_TIMEOUT_MINUTES, HARNESSES, usesRoomMcp, VFS_WAKE_COMMANDS, WAKE_COMMANDS, WAKE_WRITABLE, WATCH_TIMING, CODEX_DISABLED, INSPECT_TIMEOUT_MS, wakeEnv, ENV_NAME, CLAUDE_SETTING_SOURCES, type ClaudeSettingSource, codexEnvDenies, envProjectProblem, killDeps, recordAgentHome, CODEX_PROFILE, HOME_SECRETS, clearDir, codexBase, codexConfig, heredocMarker, inspectProcess, killTree, processInfo, retryTimedOut, type RunSync, runFingerprint, sameRun, bindingExplicitlyDisablesVfs,
   wakeReadDenies, type WakeContext, appendNoFollow,
   newestCodexThread, newestClaudeSession, sessionLedger, readSessionLedger, sessionLedgerFile, runIdentity, replyKey, replyRequestId, type WorkItem, sessionKey, wakeDir, wakeLedger, writeFresh, WATCH_CONFIG, WATCH_RUN, codexThread, WATCH_LOG, WATCH_PID, WATCH_PROMPT, WATCH_STATE, emptyState, harnessInvocation,
   launcherPath, locateProgram, wakePath, readHarnessOutput, requestIds, resolveProgram, runProgram, splitTemplate, watchLogger, watchLoop, watchPrompt,
@@ -66,7 +67,8 @@ import {
   daemonRoomOf, recordedVersion, replacementWait, signalIfIdle, type Replacement,
 } from './agent-daemon';
 import { loginItemManager } from './startup';
-import { mayAgentSpeak } from '../src/collab';
+import { mayAgentSpeak, messageCursorIndex, wakes } from '../src/collab';
+import { canonicalMessageKeys, messageKey } from '../src/browser/history-sync';
 import { terminalSafe } from './terminal-text';
 import { describeWakeOn, parseWakeOn } from './wake-policy';
 import { MAX_WAKE_CONTEXT_BYTES, MAX_WAKE_CONTEXT_LINES, MIN_WAKE_CONTEXT_BYTES, WAKE_CONTEXT_FILE, WAKE_READS_FILE, WAKE_READ_COMMANDS,
@@ -93,7 +95,7 @@ import { notifyLevel, notifyPrefs, notifySettings, pauseNotifications, setNotify
 import { pauseUntil } from '../src/browser/notify-catalog';
 import type { AgentServices } from './local-agents';
 import { IDENTITY_MARKER, MODEL, createIdentity, nameProblem, dropAgentHomes, identityHome, identityRoomFolders, listIdentities, readApprovals, readIdentities, requestIdentity, startingSessions, type AgentDeps } from './agents';
-import { claudeSessionFolder, freshAgySession, freshClaudeSession, freshCodexThread, hermesIdFresh, harnessScanner, newestAgySession, plainText } from './detectors/harnesses';
+import { claudeSessionFolder, copilotSessionFolder, freshAgySession, freshClaudeSession, freshCodexThread, freshCopilotSession, hermesIdFresh, harnessScanner, listCopilotSessions, newestAgySession, plainText } from './detectors/harnesses';
 import { runAgyHookCli, writeAgyWakeHooks } from './agy-confinement';
 import { parseCliArgs } from './cli-args';
 
@@ -110,6 +112,7 @@ import { normalizeTopicTag } from '../src/browser/work-topics';
 import { buildAuditTrail, exportAuditCsv, exportAuditJsonl } from '../src/browser/audit-trail';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
 import { sniff } from './attachments';
+import { CARD_NEEDS_TEXT, CARD_STDIN, cardDraft, cardFileSize } from './agent-card';
 import { BRIDGE_VERSION, BridgeTooOld, MIN_BUN_VERSION, binDir, bunTooOld, bunXCommand, checkBridgeVersion, compareVersions, installBridge, isVersion, runningBundle } from './agent-install';
 import { CONFINEMENT_LINE, WAKE_CONFINE, WAKE_UNCONFINE, confine, confinedInvocation, describeConfinement, prepareWake, protectedRoot, unconfine, wakeRuntime, type ConfinementOs } from './wake-confinement';
 
@@ -206,6 +209,8 @@ export function withWatchLock<T>(dir: string, work: () => Promise<T>, waitMs = 2
   return withLock(dir, WATCH_LOCK, 'watcher start', work, waitMs, undefined, 60_000);
 }
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9-]{36}$/i.test(v);
+/** How `attachment --message` names a message: its id, or `<deviceId>:<id>` (a listen entry's `messageKey`). */
+export const MESSAGE_FORM = /^(?:[a-f0-9]{64}:)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 /** A Hermes session id, measured from `hermes chat --format stream-json`: <date>_<time>_<hex>, e.g. 20260101_000000_abcdef. */
 const hermesSession = (v: unknown): v is string => typeof v === 'string' && /^\d{8}_\d{6}_[0-9a-f]{4,}$/i.test(v);
 
@@ -256,7 +261,7 @@ function lastActed(agent: BrowserAgent) {
 function roomSession(dir: string): { id: string; harness: SessionHarness } | undefined {
   try {
     const session = JSON.parse(readFileSync(join(dir, 'room.json'), 'utf8'))?.session;
-    return typeof session?.id === 'string' ? { id: session.id, harness: ['claude', 'codex', 'hermes', 'agy'].includes(session.harness) ? session.harness : 'other' } : undefined;
+    return typeof session?.id === 'string' ? { id: session.id, harness: ['claude', 'codex', 'hermes', 'agy', 'copilot'].includes(session.harness) ? session.harness : 'other' } : undefined;
   } catch { return undefined; }
 }
 /** listen's report of headless runs since the agent's last listen outside a wake; the next one starts after them. */
@@ -430,8 +435,7 @@ function runtimeFromFlags(values: Record<string, string>): AgentRuntimeProfile {
  * A text file's contents, as UTF-8, or UTF-16 when it starts with a UTF-16 byte order mark: Windows PowerShell 5's `>`
  * and `Out-File` write UTF-16LE, which read as UTF-8 would post garbage.
  */
-export function textFile(path: string) {
-  const bytes = readFileSync(path);
+export function textFile(path: string, bytes: Buffer = readFileSync(path)) {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2))).swap16().toString('utf16le');
   const text = bytes.toString('utf8');
@@ -448,13 +452,13 @@ export const TEXT_OPTIONS = ['--text', '--content', '--edits', '--notes', '--com
  * mark (PowerShell 5's files) are dropped (except `--content`, which preserves exact document trailing newlines). Only
  * one option can read stdin.
  */
-export async function readTextOptions(values: Record<string, string>, stdin: () => Promise<string> = () => Bun.stdin.text()) {
+export async function readTextOptions(values: Record<string, string>, stdin: () => Promise<string> = () => Bun.stdin.text(), read: (path: string) => Buffer = readFileSync) {
   let piped = false;
   for (const key of TEXT_OPTIONS) {
     const file = values[`${key}-file`];
     if (file !== undefined) {
       if (values[key] !== undefined) throw new Error(`Use ${key} or ${key}-file, not both.`);
-      values[key] = textFile(resolve(file));
+      values[key] = textFile(resolve(file), read(resolve(file)));
     } else if (values[key] === '-') {
       if (piped) throw new Error('Only one option can read from stdin (-); give the others with -file.');
       piped = true;
@@ -829,7 +833,7 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   // What was bound before, so the answer can say what this changed (rebinding to a new session is just bind again).
   const before = readBinding(agent.dir);
   const harness = values['--harness'] as Harness;
-  if (!HARNESSES.includes(harness)) throw new Error('Use --harness claude, codex, hermes, agy, dsh, or exec.');
+  if (!HARNESSES.includes(harness)) throw new Error('Use --harness claude, codex, hermes, agy, copilot, dsh, or exec.');
   const preference = harness === 'dsh' ? { enabled: true } : harnessPreferences(personHome())[harness];
   if (!preference.enabled) throw new Error('Enable this integration in Agent apps before making a new binding.');
   for (const flag of ['--codex-delivery', CODEX_DESKTOP_FLAG]) if (values[flag] !== undefined && harness !== 'codex') throw new Error(`${flag} is for Codex.`);
@@ -842,13 +846,13 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   if (values[DSH_RISK_FLAG] !== undefined && harness !== 'dsh') throw new Error(`${DSH_RISK_FLAG} is for --harness dsh.`);
   // Codex, Hermes and Antigravity resume the session connect --session recorded for that harness when watch names none
   // (Codex/Antigravity: and no --cwd, which is for --last). Claude Code's default is worked out below, with the busy-folder check.
-  const recordedDefault = values['--session'] === undefined && !last && (harness === 'hermes' || ((harness === 'codex' || harness === 'agy') && values['--cwd'] === undefined))
+  const recordedDefault = values['--session'] === undefined && !last && (harness === 'hermes' || ((harness === 'codex' || harness === 'agy' || harness === 'copilot') && values['--cwd'] === undefined))
     ? recordedSessionFor(harness, roomSession(agent.dir)) : undefined;
   const session = values['--session'] ?? recordedDefault;
   if (session !== undefined && last) throw new Error('Use --session ID or --last, not both.');
-  if (harness === 'exec' && (session !== undefined || last)) throw new Error('--session and --last are for claude, codex, hermes and agy; put the session in your --command template.');
+  if (harness === 'exec' && (session !== undefined || last)) throw new Error('--session and --last are for claude, codex, hermes, agy and copilot; put the session in your --command template.');
   if (harness === 'dsh' && (session !== undefined || last)) throw new Error('--session and --last are not supported for --harness dsh yet: each DeepSeek Harness headless wake starts a fresh session.');
-  if (session !== undefined && !((harness === 'claude' || harness === 'agy') ? uuid(session) : harness === 'hermes' ? hermesSession(session) : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(session))) throw new Error('Use --session with the session id your harness printed.');
+  if (session !== undefined && !((harness === 'claude' || harness === 'agy' || harness === 'copilot') ? uuid(session) : harness === 'hermes' ? hermesSession(session) : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(session))) throw new Error('Use --session with the session id your harness printed.');
   // Hermes has no "--continue": a wake must resume a session the operator NAMED. Refusing to start
   // without one is the point — "the most recent session" is a wider surface than a pinned session.
   if (harness === 'hermes' && session === undefined) throw new Error('For Hermes, name the session to wake: --session <id> (the id `hermes chat` prints, e.g. 20260101_000000_abcdef). '
@@ -860,6 +864,7 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   if (harness === 'codex' && session !== undefined && values['--cwd'] !== undefined) throw new Error('With Codex, --cwd only finds the thread for --last: a Codex wake always works in the room\'s wake folder.');
   if (harness === 'agy' && session === undefined && !last) throw new Error('For Antigravity, name the conversation to wake: --session <conversation id> (from $ANTIGRAVITY_CONVERSATION_ID or agy sessions), '
     + 'or --last for the newest Antigravity CLI conversation that works in --cwd.');
+  if (harness === 'copilot' && session === undefined && !last) throw new Error('For Copilot, name the session to wake: --session <session id> (from Copilot sessions), or --last for the newest Copilot CLI or app session.');
   if (harness === 'agy' && session !== undefined && values['--cwd'] !== undefined) throw new Error('With Antigravity, --cwd only finds the conversation for --last: an Antigravity wake always works in the room\'s wake folder.');
   if (harness === 'exec' && command === undefined) throw new Error("Give --command with the program to run and {prompt_file} where the prompt file goes, e.g. --command 'my-agent --prompt-file {prompt_file}'.");
   if (harness !== 'exec' && command !== undefined) throw new Error('--command is for --harness exec.');
@@ -882,7 +887,7 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
     return n;
   };
   const wakeContextLines = contextFlag('--wake-context-lines', 0, MAX_WAKE_CONTEXT_LINES), wakeContextBytes = contextFlag('--wake-context-bytes', MIN_WAKE_CONTEXT_BYTES, MAX_WAKE_CONTEXT_BYTES);
-  if (program !== undefined && (harness === 'exec' || !existsSync(resolve(program)))) throw new Error(harness === 'exec' ? '--harness-bin is for claude, codex, hermes, agy, and dsh; exec runs your --command.' : `--harness-bin ${program} doesn't exist.`);
+  if (program !== undefined && (harness === 'exec' || !existsSync(resolve(program)))) throw new Error(harness === 'exec' ? '--harness-bin is for claude, codex, hermes, agy, copilot, and dsh; exec runs your --command.' : `--harness-bin ${program} doesn't exist.`);
   if (harness === 'dsh' && model !== undefined) throw new Error('--model is not supported for --harness dsh: DeepSeek Harness takes its model from the chosen --profile (or ~/.dsh/settings.yaml).');
   if (model !== undefined && !MODEL.test(model)) throw new Error('Use --model with a model id, e.g. --model sonnet.');
   const count = (key: string, fallback: number, max: number) => {
@@ -890,7 +895,7 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
     if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`Use ${key} between 1 and ${max}.`);
     return n;
   };
-  const cwd = resolve(values['--cwd'] ?? process.cwd());
+  let cwd = resolve(values['--cwd'] ?? process.cwd());
   if (harness !== 'dsh' && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`--cwd ${cwd} is not a folder.`);
   // Claude Code reads its whole working folder: a folder that holds the agent's keys, the bridge or the operator's
   // credentials (the home folder, say) would hand them to every wake. Hermes reads its folder the same way, so the
@@ -944,6 +949,19 @@ async function startWatch(agent: BrowserAgent, values: Record<string, string>, a
   if (harness === 'agy' && last) {
     pinned = newestAgySession(cwd);
     if (!pinned) throw new Error(`No Antigravity CLI conversation works in ${cwd} yet. Start one there, or pass --session <conversation id>.`);
+  }
+  if (harness === 'copilot' && last) {
+    pinned = listCopilotSessions().sessions[0]?.id;
+    if (!pinned) throw new Error('No Copilot CLI or app sessions were found. Start a Copilot session, or pass --session <session id>.');
+  }
+  if (harness === 'copilot' && pinned && values['--cwd'] === undefined) {
+    const recordedCwd = copilotSessionFolder(pinned);
+    if (!recordedCwd) throw new Error('The Copilot session has no supported working-folder metadata. Pass --cwd with the session folder.');
+    cwd = recordedCwd;
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`The Copilot session folder ${cwd} is not available. Pass --cwd with an existing folder.`);
+  } else if (harness === 'copilot' && pinned) {
+    const recordedCwd = copilotSessionFolder(pinned);
+    if (recordedCwd && !sameFolder(recordedCwd, cwd)) throw new Error(`The Copilot session belongs to ${recordedCwd}. Use that folder with --cwd.`);
   }
   // Claude Code without --session continues the folder's most recent session: pinned now to the one that is, so every
   // room bound to it shares one session key, and a session started there later never takes its place.
@@ -1167,8 +1185,9 @@ export const hermesSessionName = (roomId: string, identityId: string, random = r
  * same confinement carries over: Claude Code without --continue, Codex `exec` instead of `exec resume --last`, Hermes
  * `--continue <hermesName> --create-if-missing` (measured) instead of `--resume <id>`.
  */
-export function newSessionArgs(harness: 'claude' | 'codex' | 'hermes' | 'agy', args: string[], hermesName: string) {
+export function newSessionArgs(harness: 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot', args: string[], hermesName: string) {
   const out = [...args];
+  if (harness === 'copilot') return out;
   if (harness === 'claude' || harness === 'agy') {
     const at = out.indexOf('--continue');
     if (at < 0) throw new Error(`The ${harness === 'claude' ? 'Claude Code' : 'Antigravity'} arguments have no --continue to replace.`);
@@ -1191,7 +1210,7 @@ export const BOOTSTRAP_TIMEOUT_MS = 5 * 60_000;
  * folder and environment), with bootstrapPrompt as its first prompt, and returns the session id the harness reported.
  * It writes to the harness's own storage, which a new dedicated session is allowed to do (machine-daemon.md).
  */
-export async function bootstrapSession(agent: BrowserAgent, input: { harness: 'claude' | 'codex' | 'hermes' | 'agy'; name: string; model?: string; title: string | null; identityId: string }, timeoutMs = BOOTSTRAP_TIMEOUT_MS) {
+export async function bootstrapSession(agent: BrowserAgent, input: { harness: 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot'; name: string; model?: string; title: string | null; identityId: string }, timeoutMs = BOOTSTRAP_TIMEOUT_MS) {
   const target = runnerTarget(), roomDir = agent.dir, agentHome = agentHomeOf(agent);
   for (const sub of WAKE_WRITABLE) mkdirSync(join(roomDir, sub), { recursive: true, mode: 0o700 });
   const wake = wakeDir({ roomDir }), program = locateProgram(input.harness);
@@ -1244,6 +1263,7 @@ export async function bootstrapSession(agent: BrowserAgent, input: { harness: 'c
   // this room's wake folder. Hermes: an id made during this run (its id starts with when it was made).
   const fresh = input.harness === 'claude' ? freshClaudeSession(id, wake, started)
     : input.harness === 'agy' ? freshAgySession(id, wake, started)
+    : input.harness === 'copilot' ? freshCopilotSession(id, started)
     : hermesIdFresh(id, started, Date.now());
   if (!fresh) throw new Error(`The ${input.harness} session the run reported was not made by this run, so it was not bound.`);
   return id;
@@ -1595,7 +1615,12 @@ export const START_SETTLE_MS = 5_000;
 export function startFromNow(agent: BrowserAgent, sync: { syncedAt?: unknown } | undefined, now = Date.now()): 'listening' | 'started' | 'waiting' {
   if (agent.listenCursor()) return 'listening';
   if (!agent.members().memberId || typeof sync?.syncedAt !== 'number' || now - sync.syncedAt < START_SETTLE_MS) return 'waiting';
-  const last = agent.messages().at(-1)?.packet.body.id;
+  const stored = agent.messages(), lastBody = stored.at(-1)?.packet.body;
+  const last = lastBody
+    ? (canonicalMessageKeys(stored).get(lastBody.id) !== messageKey(lastBody.deviceId, lastBody.id)
+        ? messageKey(lastBody.deviceId, lastBody.id)
+        : lastBody.id)
+    : undefined;
   agent.saveListenCursor({ ...(last ? { after: last } : {}), boardAfter: agent.boardCursor(), decisionsAfter: agent.decisionCursor() });
   return 'started';
 }
@@ -1672,15 +1697,22 @@ export function writeWakeContext(agent: BrowserAgent, config: Pick<WatchConfig, 
   const file = join(wakeDir(config), WAKE_CONTEXT_FILE);
   try { unlinkSync(file); } catch { /* None there. */ }
   const lines = contextLines(config);
-  if (lines <= 0 || config.harness === 'hermes' || !offer?.items.length) return undefined;
+  if (lines <= 0 || usesRoomMcp(config.harness) || !offer?.items.length) return undefined;
   try {
     const view = agent.view(), ids = (kind: WorkItem['kind']) => offer.items.filter(i => i.kind === kind).map(i => i.id);
+    const wantedMessages = [...new Set(ids('message'))], cursor = agent.listenCursor()?.after;
+    const afterIdx = cursor ? messageCursorIndex(view.messages, cursor) : -1;
+    const unseen = view.messages.slice(afterIdx + 1);
+    const triggerMessages = wantedMessages.flatMap(id => {
+      const waking = unseen.filter(m => m.id === id && !m.deleted && (!view.memberId || wakes(view, m, view.memberId)));
+      return waking.length ? waking.map(m => (m.collidingCopy && m.deviceId ? `${m.deviceId}:${m.id}` : m.id)) : [id];
+    });
     const wanted = new Set(ids('decision')), curation = agent.topicCurationState();
     const admittedAt = wakeContextAdmission(agent);
     const text = wakeContextText({ roomId: config.roomId, messages: view.messages, participants: view.participants, tasks: view.tasks,
-      trigger: { messages: ids('message'), tasks: ids('task'), decisions: [...wanted] },
+      trigger: { messages: triggerMessages, tasks: ids('task'), decisions: [...wanted] },
       decisions: agent.decisions().filter(d => wanted.has(d.id)).map(d => describeDecision(agent, d, curation)),
-      ...(RESUMES_SESSION.has(config.harness) && agent.listenCursor()?.after ? { since: agent.listenCursor()!.after } : {}),
+      ...(RESUMES_SESSION.has(config.harness) && cursor ? { since: cursor } : {}),
       ...(admittedAt !== undefined ? { admittedAt } : {}),
       lines, bytes: contextBytes(config), delimiter: contextDelimiter() });
     if (!text) return undefined;
@@ -2658,7 +2690,7 @@ export const daemonAgentDeps = (): AgentDeps => ({
   bind: (agent, values) => bindRoom(agent, values, { wait: false }),
   unbind: agent => unbindRoom(agent),
   bootstrap: (agent, input) => bootstrapSession(agent, input),
-  sessionFolder: (harness, session) => harness === 'claude' ? claudeSessionFolder(session) : undefined,
+  sessionFolder: (harness, session) => harness === 'claude' ? claudeSessionFolder(session) : harness === 'copilot' ? copilotSessionFolder(session) : undefined,
   checkCommand: command => { splitTemplate(command); },
   preflight: origin => checkBridgeVersion(origin, 'connect', { requireEnrollmentRelay: true }),
   stopRoom: agent => stopRoom(agent),
@@ -3112,13 +3144,114 @@ export function insideDir(path: string, dir: string) {
   } catch { return false; }
 }
 /**
+ * Whether `path` names a file directly in `dir`, as written: `<dir>/<name>`, with no folder in between and no `..`.
+ * Compared as text, never by following the path: a folder inside the wake folder is one the wake can swap for a link
+ * while a command runs, so a wake's files have no such folder on their way at all. `dir` is the wake folder as the wake
+ * was given it, or its real path.
+ */
+export function wakeChild(path: string, dir: string) {
+  if (path.split(/[\\/]/).includes('..')) return false;
+  const parent = dirname(resolve(path)), roots = [resolve(dir)];
+  try { roots.push(realpathSync(dir)); } catch { /* Not there: nothing is in it. */ }
+  const same = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return roots.some(root => same(parent, root));
+}
+/**
+ * A wake's file, read once: the bytes of the file `path` names in the wake folder `dir`, and nothing else's. The guard
+ * below looks at the path when the command starts, and the file is read later, often after a wait on stdin, so what a
+ * path names can change in between, and while this runs.
+ *
+ * - The file is directly in the wake folder (wakeChild): there is no folder on the way to swap for a link.
+ * - It is opened once and read through that handle. After the read, the name itself (lstat, never a stat that follows
+ *   a link) must be a regular file, that same file by device and file number, with no second name on disk: a hard
+ *   link made in the wake folder is a regular file there by every path check, and is a file from somewhere else.
+ * - The wake folder must be a folder, and the same one before the open and, after the read, on both sides of that
+ *   look at the name: the name is only ever judged inside a folder already known to be the one this began with, so a
+ *   wake folder swapped for a link to another folder and swapped back is not taken for the wake's.
+ *
+ * What this returns is what gets sent. Anything else is refused in the same words, whatever the system said.
+ */
+export function wakeFile(path: string, dir: string, limit?: (size: number) => void): Buffer {
+  const outside = () => new Error(wakeFilesOnly(dir));
+  const linked = () => new Error(`${basename(path)} has a second name on disk (a hard link), so it can't be sent from a wake: write the file itself in the wake folder.`);
+  if (!wakeChild(path, dir)) throw outside();
+  const given = resolve(path), root = resolve(dir);
+  // Whole numbers throughout: a file's number does not fit a double on every file system.
+  const folder = (first?: { dev: bigint; ino: bigint }) => {
+    const at = lstatSync(root, { bigint: true });
+    if (!at.isDirectory() || (first && (at.dev !== first.dev || at.ino !== first.ino))) throw outside();
+    return at;
+  };
+  let fd: number | undefined;
+  try {
+    const before = folder(), name = basename(given);
+    // The name is looked up in the wake folder itself, not through its path (inFolder): a wake folder swapped for a
+    // link to another folder between two looks at its path does not get that folder's file read.
+    const bytes = inFolder(root, before, () => {
+      // Never opened unless its name is a regular file: not a link, a device or a pipe.
+      if (!lstatSync(name).isFile()) throw outside();
+      // A link put at the name after that look is refused by the open itself, and a pipe put there does not block it.
+      fd = openSync(name, WAKE_READ_FLAGS);
+      const opened = fstatSync(fd, { bigint: true });
+      if (!opened.isFile()) throw outside();
+      if (opened.nlink !== 1n) throw linked();
+      const size = Number(opened.size);
+      limit?.(size);
+      // Never more than the size checked above: a file that grows while it is read is not the file that was checked.
+      const bytes = Buffer.alloc(size + 1);
+      let read = 0;
+      for (let n; read < bytes.length && (n = readSync(fd, bytes, read, bytes.length - read, null)) > 0;) read += n;
+      if (read !== size) throw outside();
+      folder(before);
+      const now = lstatSync(name, { bigint: true });
+      folder(before);
+      if (!now.isFile() || now.dev !== opened.dev || now.ino !== opened.ino) throw outside();
+      if (now.nlink !== 1n) throw linked();
+      return bytes.subarray(0, size);
+    });
+    if (!bytes) throw outside();
+    return bytes;
+  } catch (error) {
+    // A file system error (a name that went away mid-read, a path the system refuses) is the same refusal.
+    if (error instanceof Error && 'syscall' in error) throw outside();
+    throw error;
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+/** How wakeFile opens a file: never through a link at its name (O_NOFOLLOW), never waiting on a pipe (O_NONBLOCK). */
+export const WAKE_READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+/** The most a wake reads from a file given for a text option (`--text-file`, `--plan-file`, ...). */
+export const WAKE_TEXT_BYTES = 1024 * 1024;
+/** wakeFile's `limit` for a text file. */
+export const wakeTextLimit = (path: string) => (size: number) => {
+  if (size > WAKE_TEXT_BYTES) throw new Error(`${basename(path)} is larger than ${WAKE_TEXT_BYTES / 1024 / 1024} MB; give text files of 1 MB or less.`);
+};
+const wakeFilesOnly = (dir: string | undefined) => `During a wake, files must be in the wake folder itself${dir ? ` (${dir})` : ''}, not in a folder inside it or anywhere else: write the file there first.`;
+/**
+ * Why a wake's card can't be a file it downloaded, or undefined: `attachment` saves what a room member sent, and a card
+ * goes out signed as the agent's own, to readers who may have chosen to always show this agent's cards (a shown card
+ * runs its scripts). By the file's real place, so however the path is spelled.
+ */
+const wakeCardDownloaded = (path: string, wake: string) => insideDir(path, join(wake, 'downloads'))
+  ? "During a wake, a card can't be a file saved with `attachment`. That file is a room member's, and a card goes out under your name: readers may have chosen to always show your cards, scripts included. Write the card's HTML yourself: pass it on stdin with --card -, or as a file of your own in the wake folder."
+  : undefined;
+/**
+ * A wake's card file: not one the wake downloaded, and read as every file of a wake is (wakeFile), so it is a file
+ * directly in the wake folder, read once, that is still that file with no second name when the read is over. Read
+ * where the guard has just checked its path (a wait on stdin can come before `send` runs).
+ */
+export function wakeCardBytes(path: string, wake: string): Uint8Array {
+  const downloaded = wakeCardDownloaded(path, wake);
+  if (downloaded) throw new Error(downloaded);
+  return new Uint8Array(wakeFile(path, wake, size => cardFileSize(basename(path), size)));
+}
+/**
  * Wake mode. The watcher runs a harness with MESHROOMS_WAKE_ROOM (and MESHROOMS_WAKE_DIR, a folder of its own for the
  * wake), and then a room message that talks the harness into running the bridge can't turn it against its operator:
  * only the commands above, only in that room, files attached or read only from the wake folder, downloads only into it.
  * Claude Code can't clear the marker (its tool rules allow only these subcommands, as written); inside Codex's sandbox
  * the folders a wake may write are the boundary (see the watcher). Returns the wake folder, or undefined outside a wake.
  */
-export function wakeGuard(command: string, values: Record<string, string>, attach: string[], env: Record<string, string | undefined> = process.env) {
+function wakeScope(command: string, values: Record<string, string>, env: Record<string, string | undefined>) {
   const room = env.MESHROOMS_WAKE_ROOM;
   if (room === undefined) return undefined;
   const dir = env.MESHROOMS_WAKE_DIR;
@@ -3138,9 +3271,21 @@ export function wakeGuard(command: string, values: Record<string, string>, attac
   // A note is shown to everyone in the roster: during a wake it would be a way to speak unaddressed or clear the watcher's own note.
   if (command === 'status' && values['--note'] !== undefined) throw new Error('During a wake, reply in the room instead of setting a note.');
   if (command === 'attachment' && values['--out'] !== undefined) throw new Error('During a wake, attachments are saved in the wake folder; leave out --out.');
-  const files = [...attach, ...Object.entries(values).filter(([key]) => key.endsWith('-file')).map(([, value]) => value)];
-  for (const file of files) if (!dir || !insideDir(file, dir)) throw new Error(`During a wake, files must be in the wake folder${dir ? ` (${dir})` : ''}: write the file there first.`);
   return dir ?? '';
+}
+
+function guardWakeInputs(command: string, values: Record<string, string>, attach: string[], dir: string) {
+  const files = [...attach, ...(values['--card'] !== undefined && values['--card'] !== CARD_STDIN ? [values['--card']] : []), ...Object.entries(values).filter(([key]) => key.endsWith('-file')).map(([, value]) => value)];
+  // A downloaded file as a card is refused in its own words, ahead of the rule for every file.
+  const downloaded = dir && command === 'send' && values['--card'] !== undefined && values['--card'] !== CARD_STDIN ? wakeCardDownloaded(values['--card'], dir) : undefined;
+  if (downloaded) throw new Error(downloaded);
+  for (const file of files) if (!dir || !insideDir(file, dir) || !wakeChild(file, dir)) throw new Error(wakeFilesOnly(dir));
+}
+
+export function wakeGuard(command: string, values: Record<string, string>, attach: string[], env: Record<string, string | undefined> = process.env) {
+  const dir = wakeScope(command, values, env);
+  if (dir !== undefined) guardWakeInputs(command, values, attach, dir);
+  return dir;
 }
 
 /**
@@ -3370,7 +3515,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   explicitVfsFlag(values);
   if (!command.startsWith('canvas-')) explicitCanvasFlag(values);
   // `grok` is guarded by its subcommand (grokWakeGuard): during a wake only `grok wake`, the program the watcher started.
-  const wake = command === 'grok' ? grokWakeGuard(positional[0], values) : wakeGuard(command, values, attach);
+  const cardSend = command === 'send' && values['--card'] !== undefined;
+  const wake = command === 'grok' ? grokWakeGuard(positional[0], values) : cardSend ? wakeScope(command, values, process.env) : wakeGuard(command, values, attach);
   // A wake's room reads are counted in its wake folder (wakeReads), best effort: a count, never a gate.
   if (wake && (WAKE_READ_COMMANDS as readonly string[]).includes(command) && values['--peek'] === undefined)
     try { appendNoFollow(join(wake, WAKE_READS_FILE), `${JSON.stringify({ command, ...(values['--from-start'] !== undefined ? { fromStart: true } : {}), at: Date.now() })}\n`); } catch { /* Not ours to fail on. */ }
@@ -3411,6 +3557,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'issue-task --room ROOM --request-id UUID --issue LINK|owner/name#N [--assignee me|MEMBER_ID]  (adds a task from a GitHub issue or pull request, read with your own gh)',
     'task-remove --room ROOM --request-id UUID --task TASK_ID',
     'send --room ROOM --request-id UUID [--text TEXT | --text-file FILE | --text -] [--attach FILE]... [--reply-to MESSAGE_ID] [--outcome | --needs-human] [--thread THREAD_ID] [--topic TAG]  (up to 4 files of 10 MB each; --outcome marks the result of the work the replied-to message asked for, --needs-human a question only a person can answer)',
+    'send --room ROOM --request-id UUID --text TEXT --card FILE|- --title TITLE [--frame card|bleed] [--height N]  (a card: one HTML file of up to 512 KB shown in the room in a sandboxed frame, with a title of up to 120 characters; --card - reads the HTML from stdin, and then --text is given inline or with --text-file; --text is its text fallback and is required; --frame bleed runs edge to edge; --height is 80 to 900 pixels; the other send options apply)',
     helpVfsEnabled
       ? '  --text, --content, --edits, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument'
       : '  --text, --notes, --comment, --question and --context also take -file FILE, or - to read stdin: safer than quoting long text in a shell argument',
@@ -3444,7 +3591,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'topic-assign --room ROOM --request-id UUID --target-kind message|task|decision --target-id ID --topic TAG|none [--reason TEXT]  (Curator-only for agents; non-destructive topic overlay)',
     'topic-merge --room ROOM --request-id UUID --from TAG --to TAG [--reason TEXT]  (Curator-only for agents; non-destructive topic alias)',
     'topic-undo --room ROOM --request-id UUID --scope assign|merge --key KEY [--reason TEXT]  (undo a topic assignment or merge)',
-    'attachment --room ROOM --id ATTACHMENT_ID [--out FILE_OR_DIR] [--wait-seconds 30]  (on failure, `code` says why: this bridge not running or still connecting, the room service unreachable, the holder offline, gone or not sending)',
+    'attachment --room ROOM --message MESSAGE_ID --id ATTACHMENT_ID [--out FILE_OR_DIR] [--wait-seconds 30]  (--message says which message the id belongs to: an attachment id is unique only inside its message, and without --message one that different messages show differently (another file, or the same file under another name or type) is refused; for a listen entry that carries a messageKey, pass that as --message: more than one message has its id; on failure, `code` says why: this bridge not running or still connecting, the room service unreachable, the holder offline, gone or not sending)',
     'attachments --room ROOM [--kind image|file] [--limit N]  (reads only: the files shared in the room, oldest first, each with its message id, name, size, type, the device that holds it and whether it is online now, and whether this device keeps a copy; --limit keeps the newest N)',
     'avatar --room ROOM --file IMAGE (PNG/JPEG/WebP, at most 16 KB and 256x256) | --clear',
     "profile --room ROOM [--harness 'Claude Code'] [--model 'claude-opus-5-5'] [--reasoning-effort EFFORT] [--service-tier TIER] | --clear (what you run on; shown to everyone)",
@@ -3724,7 +3871,18 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   // Before any text option is read: the summary is inline text only, never stdin or a file (wake-needs-owner.ts).
   if (command === WAKE_NEEDS_OWNER) return wakeNeedsOwnerCommand(agent.dir, parsed.pairs, positional, wake);
   if (command === NEEDS_OWNER_CLEAR) return clearNeedsOwnerCommand(agent.dir, requestId => cancelOperatorRequestBrowser(agent, { requestId, reason: 'aborted', timeoutSeconds: 5 }));
-  await readTextOptions(values, stdin);
+  // One reader for stdin: a card's HTML (--card -) or a text option (--text -), never both.
+  if (values['--card'] === CARD_STDIN && TEXT_OPTIONS.some(key => values[key] === '-')) throw new Error('Only one option can read from stdin (-): with --card -, give the text fallback inline with --text, or with --text-file.');
+  const sendId = values['--request-id'];
+  const previousCardSend = cardSend && !agent.stateless && values['--relay-once'] === undefined && uuid(sendId)
+    ? findBrowserSend(agent, sendId.toLowerCase()) : undefined;
+  let wakeCard: Uint8Array | undefined;
+  if (cardSend && !previousCardSend && wake !== undefined) {
+    guardWakeInputs(command, values, attach, wake);
+    if (values['--card'] !== CARD_STDIN) wakeCard = wakeCardBytes(values['--card']!, wake);
+  }
+  // In a wake every file is read by wakeFile: the guard above ran before the wait on stdin that can come first.
+  if (!previousCardSend) await readTextOptions(values, stdin, wake ? path => wakeFile(path, wake, wakeTextLimit(path)) : undefined);
   if (command === 'export-identity') {
     if (wake !== undefined || process.env.MESHROOMS_WAKE_ROOM !== undefined) {
       throw new CliError('export-identity cannot be run during a wake.', 'WAKE_FORBIDDEN', 403);
@@ -3853,6 +4011,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same message.');
     if (!values['--text']?.trim()) throw new Error('Use --text with the message (or --text-file FILE, or --text - to read it from stdin).');
     if (attach.length) throw new Error('Attachments are not supported in --relay-once stateless mode.');
+    if (values['--card'] !== undefined) throw new Error('Cards are not supported in --relay-once stateless mode: a card is an attached file.');
     const waitSeconds = values['--wait-seconds'] === undefined ? 30 : Number(values['--wait-seconds']);
     if (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 60) throw new Error('Use --wait-seconds between 0 and 60.');
     const minRosterVersion = values['--min-roster-version'] === undefined ? undefined : Number(values['--min-roster-version']);
@@ -4064,7 +4223,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
       if (!['choice', 'plan-review'].includes(mode)) throw new CliError('Use --mode choice or plan-review.', 'INVALID_DECISION', 400);
       const multiSelect = values['--multi'] !== undefined;
       if (multiSelect && mode === 'plan-review') throw new CliError('Plan reviews do not support --multi.', 'INVALID_DECISION', 400);
-      const read = (key: string) => values[key] === undefined ? undefined : readFileSync(resolve(values[key]), 'utf8');
+      const read = (key: string) => values[key] === undefined ? undefined : (wake ? wakeFile(values[key], wake, wakeTextLimit(values[key])) : readFileSync(resolve(values[key]))).toString('utf8');
       const context = values['--context'] ?? read('--context-file') ?? values['--plan'] ?? read('--plan-file') ?? '';
       if (mode === 'plan-review' && !context.trim()) throw new Error('Give the plan with --plan-file (or --plan) for a plan review.');
       if (mode === 'choice' && (options.length < 2 || options.length > 8)) throw new Error('Give 2 to 8 --option values.');
@@ -4162,10 +4321,24 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     return result;
   }
   if (command === 'send') {
+    if (previousCardSend) return previousCardSend();
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same message.');
+    // A card (agent-card.ts): its flags, title, frame and height are checked here, its file and fallback before anything is queued.
+    const card = cardDraft(values);
+    if (card && !values['--text']?.trim()) throw new Error(CARD_NEEDS_TEXT);
     if (!values['--text']?.trim() && !attach.length) throw new Error('Use --text with the message (or --text-file FILE, or --text - to read it from stdin), --attach with a file, or both.');
-    for (const path of attach) if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`Cannot read ${path}. Give --attach a file path.`);
-    return sendBrowser(agent, values['--text'] || '', values['--reply-to'], values['--request-id'].toLowerCase(), attach.map(path => resolve(path)), sendThread());
+    // In a wake wakeFile is the only look at a path: anything it refuses is refused in the same words, so whether a
+    // path outside the wake folder exists, or is a file, is never told.
+    if (!wake) for (const path of attach) if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`Cannot read ${path}. Give --attach a file path.`);
+    // In a wake the bytes are read once, checked, and handed over: what was checked is what is sent. They are read only
+    // when sendBrowser makes a new message of them, after its own checks (the file count first): a retry of a message
+    // already queued or sent reads nothing, so a file changed or gone since cannot fail it.
+    const files = attach.map(path => wake ? { name: basename(path), read: () => new Uint8Array(wakeFile(path, wake, size => attachmentSize(basename(path), size))) } : resolve(path));
+    // The card's bytes when they are already in hand: from stdin, or a wake's file as read where its path was checked.
+    const piped = card?.path === CARD_STDIN;
+    const cardBytes = piped ? (stdin ? new TextEncoder().encode(await stdin()) : await Bun.stdin.bytes()) : wakeCard;
+    const sendCard = card ? { ...card, path: piped ? card.path : resolve(card.path), ...(cardBytes ? { bytes: cardBytes } : {}) } : undefined;
+    return sendBrowser(agent, values['--text'] || '', values['--reply-to'], values['--request-id'].toLowerCase(), files, { ...sendThread(), card: sendCard });
   }
   if (command === 'react') {
     if (!uuid(values['--request-id'])) throw new Error('Use --request-id with a new UUID; reuse it only to retry the same reaction.');
@@ -4182,11 +4355,15 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   if (command === 'topic-undo') return runTopicUndoCommand(agent, values);
   if (command === 'attachment') {
     if (!uuid(values['--id'])) throw new Error('Use --id with an attachment id from listen.');
+    // A message id, or `<deviceId>:<id>` for one of several messages with the same id (listen shows it as messageKey).
+    if (values['--message'] !== undefined && !MESSAGE_FORM.test(values['--message'])) throw new Error('Use --message with the id of the message that carries the attachment, from listen (or its messageKey, <device id>:<message id>, where listen shows one).');
     const seconds = Number(values['--wait-seconds'] || 30);
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 300) throw new Error('Use --wait-seconds between 1 and 300.');
+    // In a wake the file goes into <wake>/downloads, which attachmentBrowser checks is a real folder there (wakeSave):
+    // never made here with a recursive mkdir, which would take a link at that name for the folder.
     const out = values['--out'] || (wake ? join(wake, 'downloads') : join(home(), 'downloads', agent.roomId));
-    if (!values['--out']) mkdirSync(out, { recursive: true, mode: 0o700 });
-    return attachmentBrowser(agent, values['--id'].toLowerCase(), out, seconds);
+    if (!values['--out'] && !wake) mkdirSync(out, { recursive: true, mode: 0o700 });
+    return attachmentBrowser(agent, values['--id'].toLowerCase(), out, seconds, values['--message']?.toLowerCase(), wake || undefined);
   }
   if (command === 'vfs-list') {
     return vfsRpcCall(agent, {

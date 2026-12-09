@@ -345,8 +345,8 @@ export type AgentDeps = {
    * A new session of `harness` for the identity in this room, with its name and the room in the first prompt: its id,
    * proven made by this run (never an id the run merely printed).
    */
-  bootstrap(agent: BrowserAgent, input: { harness: 'claude' | 'codex' | 'hermes' | 'agy'; name: string; model?: string; title: string | null; identityId: string }): Promise<string>;
-  /** Where an existing session of this harness works (Claude Code: its transcript's folder), when binding needs it. */
+  bootstrap(agent: BrowserAgent, input: { harness: 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot'; name: string; model?: string; title: string | null; identityId: string }): Promise<string>;
+  /** Where an existing session of this harness works (Claude Code or Copilot: its session metadata's folder), when binding needs it. */
   sessionFolder(harness: HarnessId, session: string): string | undefined;
   /** Throws when a custom command's template doesn't parse (splitTemplate). */
   checkCommand?(command: string): void;
@@ -565,7 +565,7 @@ const setBound = (home: string, identity: AgentIdentity, roomId: string, record:
 
 /**
  * Binds an identity in a room to a NEW session, which needs no approval: it starts empty. Logged. exec binds its command
- * at once; Claude Code, Codex and Hermes first start a session for the identity (deps.bootstrap, with its name and the
+ * at once; Claude Code, Codex, Hermes, Antigravity and Copilot first start a session for the identity (deps.bootstrap, with its name and the
  * room in the first prompt), which can take a while, so that runs on after this returns (`state: starting`) and the
  * agents list says how it went. A new session always works in the room's own wake folder: a working folder of the
  * person's choice is a terminal decision (meshrooms bind --cwd).
@@ -590,7 +590,7 @@ export async function bindNewSession(roomId: string, key: string, deps: AgentDep
       return { identityId: identity.id, roomId, harness: identity.harness, kind: 'new' as const, state: 'bound' as const, session: null };
     });
   }
-  const harness = identity.harness as 'claude' | 'codex' | 'hermes' | 'agy';
+  const harness = identity.harness as 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot';
   const key2 = identity.id;
   if (inProgress.has(key2)) throw busy();
   // Each one is a model run: a few per agent per window, however often the page asks.
@@ -672,7 +672,7 @@ export async function pauseIdentity(roomId: string, key: string, deps: Pick<Agen
 /**
  * The bind arguments that bind a recorded binding again, from the person's own records only (agents.json and the
  * identity), never from the room folder's watch.json, which only `watch` makes trusted: a new session in the room's wake
- * folder (Codex in its own), an approved existing Claude Code session in the folder that was approved (and only while
+ * folder (Codex in its own), an approved existing Claude Code or Copilot session in the folder that was approved (and only while
  * its transcript still says so), a custom command with its command. Undefined when there is nothing to bind again.
  */
 function rebindValues(identity: AgentIdentity, record: BoundRecord, agent: BrowserAgent, deps: Pick<AgentDeps, 'sessionFolder'>): Record<string, string> | undefined {
@@ -683,6 +683,12 @@ function rebindValues(identity: AgentIdentity, record: BoundRecord, agent: Brows
   if (record.kind === 'existing' && identity.harness === 'claude') {
     if (!record.cwd) return undefined;
     if (deps.sessionFolder('claude', record.session) !== record.cwd)
+      throw httpError(409, 'That session\'s folder changed since you approved it, so it was not bound again. Bind it from the Meshrooms page.');
+    cwd = record.cwd;
+  }
+  if (record.kind === 'existing' && identity.harness === 'copilot') {
+    if (!record.cwd) return undefined;
+    if (deps.sessionFolder('copilot', record.session) !== record.cwd)
       throw httpError(409, 'That session\'s folder changed since you approved it, so it was not bound again. Bind it from the Meshrooms page.');
     cwd = record.cwd;
   }
@@ -856,11 +862,11 @@ function approvalLabeller(home: string) {
     : { identityName: identities.get(a.identityId)?.name ?? null, identityModel: identities.get(a.identityId)?.model ?? null, roomTitle: titleOf(a.roomId) };
 }
 /**
- * The folder an existing session would be bound to work in: Claude Code's own (its transcript says, and it resumes only
- * there), Hermes the room's wake folder, Codex none (it always works in the room's). Undefined when it can't be told.
+ * The folder an existing session would be bound to work in: Claude Code or Copilot's own (its session records it),
+ * Hermes the room's wake folder, Codex none (it always works in the room's). Undefined when it can't be told.
  */
 function existingCwd(deps: Pick<AgentDeps, 'sessionFolder'>, harness: HarnessId, session: string, agent: BrowserAgent): string | null | undefined {
-  if (harness === 'claude') return deps.sessionFolder('claude', session);
+  if (harness === 'claude' || harness === 'copilot') return deps.sessionFolder(harness, session);
   if (harness === 'hermes') return wakeDir({ roomDir: agent.dir });
   return null;
 }
@@ -882,7 +888,7 @@ export async function requestExistingBinding(roomId: string, key: string, sessio
 }
 /**
  * The app's answer to an approval. Reject drops it. Approve does what it asked: makes the identity, or binds the existing
- * session (bind, with the session's own folder for Claude Code). An approval whose action fails stays waiting, with
+ * session (bind, with the session's own folder for Claude Code and Copilot). An approval whose action fails stays waiting, with
  * the reason returned, so the person can fix the cause or reject it.
  */
 export async function decideApproval(id: string, approve: boolean, deps: AgentDeps, home = personHome(), shown?: unknown, detected: (harness: HarnessId) => Promise<boolean> = async () => true, deliveryReview?: unknown) {

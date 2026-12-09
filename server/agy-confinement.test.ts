@@ -586,6 +586,13 @@ test('flags pair with values exactly as the bridge parses them: no value that is
     expect(checkAgyCommand(lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --outcome --text-file "${path(join(wake, 'reply.md'))}"`), policy, undefined, platform)).toEqual({ ok: true });
     expect(checkAgyCommand(lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --text hi --attach "${path(join(wake, 'reply.md'))}" --attach "${path(join(wake, 'reply.md'))}"`), policy, undefined, platform)).toEqual({ ok: true });
     expect(checkAgyCommand(lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --text hi --attach "${path(join(wake, 'reply.md'))}" --attach "${path(outside)}"`), policy, undefined, platform).ok).toBe(false);
+    // A card's file is a path like any other: from the wake folder only.
+    expect(checkAgyCommand(lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --text hi --card "${path(join(wake, 'reply.md'))}" --title Status --frame bleed --height 320`), policy, undefined, platform)).toEqual({ ok: true });
+    expect(checkAgyCommand(lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --text hi --card "${path(outside)}" --title Status`), policy, undefined, platform).ok).toBe(false);
+    // Its HTML may come on stdin instead, through the wake heredoc, with the fallback text inline.
+    const piped = lineFor(platform, `send --room ${ROOM} --request-id ${REQ} --text "Build 412 passed" --card - --title Status`);
+    expect(checkAgyCommand(`${piped} <<'${DELIM}'\n<p class="ui-label">Build 412</p>\n${DELIM}`, policy, undefined, platform)).toEqual({ ok: true });
+    expect(checkAgyCommand(piped, policy, undefined, platform)).toEqual({ ok: true });
   }
 });
 

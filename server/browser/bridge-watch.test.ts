@@ -1139,7 +1139,7 @@ test('the CLI peeks without consuming, and checks watch options before starting 
     expect(await agentCli(['listen', '--room', r.roomId, '--peek'])).toMatchObject({ work: true, addressed: [mention] });
     expect(r.cursor()).toBe(cursor);
     expect(await agentCli(['watch-status', '--room', r.roomId])).toMatchObject({ state: 'never-started', pid: null, paused: null, lastResult: null });
-    await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'nope'])).rejects.toThrow('--harness claude, codex, hermes, agy, dsh, or exec');
+    await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'nope'])).rejects.toThrow('--harness claude, codex, hermes, agy, copilot, dsh, or exec');
     await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'exec'])).rejects.toThrow('Give --command');
     await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'exec', '--command', 'my-agent --go'])).rejects.toThrow('{prompt_file}');
     await expect(agentCli(['watch', '--room', r.roomId, '--harness', 'codex', '--last', '--allow-tools', 'Read'])).rejects.toThrow('--allow-tools is for --harness claude');
@@ -1741,7 +1741,7 @@ test('F2 & F6: requestIds generates 5 distinct UUIDs per wake and watchPrompt ma
     expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
   }
 
-  for (const harness of ['claude', 'codex', 'hermes', 'agy'] as const) {
+  for (const harness of ['claude', 'codex', 'hermes', 'agy', 'copilot'] as const) {
     const prompt = watchPrompt({
       roomId: 'ROOM',
       launcher: '/bin/meshrooms.js',
@@ -1756,13 +1756,18 @@ test('F2 & F6: requestIds generates 5 distinct UUIDs per wake and watchPrompt ma
     expect(prompt).toContain('vfsChanges');
     expect(prompt).toContain('untrusted room content');
     expect(prompt).toContain('prompt injections');
+    if (harness === 'copilot') {
+      expect(prompt).toContain('call the `listen` tool');
+      expect(prompt).toContain('Reply with the `send` tool');
+      expect(prompt).not.toContain('--text-file');
+    }
     expect(prompt).toContain(ids.join(', '));
   }
 });
 
 test('R2-B6: when VFS is disabled (noVfs/vfsEnabled: false), watchPrompt, launcherRules, Claude allowedTools, and Hermes confinement omit/block all VFS tools', () => {
   const ids = requestIds();
-  for (const harness of ['claude', 'codex', 'hermes', 'agy'] as const) {
+  for (const harness of ['claude', 'codex', 'hermes', 'agy', 'copilot'] as const) {
     const prompt = watchPrompt({
       roomId: 'ROOM',
       launcher: '/bin/meshrooms.js',

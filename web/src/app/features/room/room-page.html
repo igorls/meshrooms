@@ -126,7 +126,7 @@
     <!-- Loaded after the room: the trust notice speaks only while this device waits for the host or its roster is
          stale or lost, and join requests reach only a host's devices. -->
     @defer (on immediate) {
-      <mr-trust-notice [waiting]="roomStore.trust().waiting" [stale]="!!roomStore.trust().stale" [behind]="!!roomStore.trust().behind" [lost]="!!roomStore.trust().lost" [relink]="!!roomStore.trust().relink" [hostChanged]="roomStore.trust().hostChanged" [unpublished]="roomStore.trust().unpublished" [askDropped]="!!roomStore.trust().askDropped" [ignoredRoster]="!!roomStore.trust().ignoredRoster" />
+      <mr-trust-notice [waiting]="roomStore.trust().waiting" [stale]="!!roomStore.trust().stale" [behind]="!!roomStore.trust().behind" [lost]="!!roomStore.trust().lost" [relink]="!!roomStore.trust().relink" [hostChanged]="roomStore.trust().hostChanged" [roomId]="id()" [unpublished]="roomStore.trust().unpublished" [askDropped]="!!roomStore.trust().askDropped" [ignoredRoster]="!!roomStore.trust().ignoredRoster" />
       <mr-join-requests
         [isHost]="roomStore.isHost()"
         [requests]="roomStore.requests()"

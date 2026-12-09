@@ -192,4 +192,65 @@ describe('forgotten reaction removals', () => {
     expect(pending).toHaveLength(25 * MAX_PENDING_PER_MEMBER);
     expect(pending.length).toBeLessThanOrEqual(MAX_PENDING_REACTIONS);
   });
+
+  test('same-signer reaction equivocation under one (deviceId, id) converges to the lower signed-body hash (#419)', async () => {
+    const { mergeReactionOps, supersedes } = await import('./op-choice');
+    const m1 = msg(1), mUnknown = msg(999);
+    const thumbs = packet({ memberId: alice, messageId: m1, emoji: '👍', revision: 1, at: 1000 });
+    const heart: ReactionPacket = { body: { ...thumbs.body, emoji: '❤️' }, signature: 'sig-2' };
+    const lower = supersedes(thumbs, heart) ? heart : thumbs;
+
+    for (const [first, second] of [[thumbs, heart], [heart, thumbs]] as const) {
+      const r1 = mergeReactionOps([], [], [first], x => x === m1);
+      const r2 = mergeReactionOps(r1.nextReady, [...r1.remainingPending, ...r1.toPark], [second], x => x === m1);
+      expect(r2.nextReady.map(p => p.body)).toEqual([lower.body]);
+      expect(foldReactions(r2.nextReady.map(p => p.body))).toEqual([{ messageId: m1, emoji: lower.body.emoji, memberIds: [alice] }]);
+    }
+
+    // Pending-to-ready and ready-to-pending replacements under the same (deviceId, id) leave no stale copy behind.
+    const onUnknown: ReactionPacket = { body: { ...thumbs.body, messageId: mUnknown, emoji: '🎉' }, signature: 'sig-3' };
+    const pair = [thumbs, onUnknown] as const;
+    const winUnknown = supersedes(thumbs, onUnknown);
+    for (const [first, second] of [pair, [onUnknown, thumbs] as const]) {
+      let ready: ReactionPacket[] = [], pending: ReactionPacket[] = [];
+      for (const op of [first, second]) {
+        const m = mergeReactionOps(ready, pending, [op], x => x === m1);
+        ready = m.nextReady;
+        pending = [...m.remainingPending, ...m.toPark];
+      }
+      if (winUnknown) {
+        expect(ready).toEqual([]);
+        expect(pending.map(p => p.body)).toEqual([onUnknown.body]);
+      } else {
+        expect(ready.map(p => p.body)).toEqual([thumbs.body]);
+        expect(pending).toEqual([]);
+      }
+    }
+
+    // Two companion devices reusing one op id at the same revision fold deterministically regardless of arrival order.
+    const dev1: ReactionPacket = { body: { ...thumbs.body, deviceId: '1'.repeat(64), removed: undefined }, signature: 's1' };
+    const dev2: ReactionPacket = { body: { ...thumbs.body, deviceId: '2'.repeat(64), removed: true }, signature: 's2' };
+    expect(foldReactions([dev1.body, dev2.body])).toEqual(foldReactions([dev2.body, dev1.body]));
+
+    // When the winning lower-hash reaction targets a retracted message while the higher-hash body targets a live message,
+    // the winning record stays in `nextReady` for subsequent synchronization without parking pending or counting against the live cap.
+    const mRetracted = msg(2);
+    const onLive = packet({ memberId: alice, messageId: m1, emoji: '👍', revision: 1, at: 2000 });
+    let onRetracted: ReactionPacket = { body: { ...onLive.body, messageId: mRetracted, emoji: '❤️', at: 2001 }, signature: 'sig-ret' };
+    for (let t = 2001; !supersedes(onLive, onRetracted); t++) {
+      onRetracted = { body: { ...onLive.body, messageId: mRetracted, emoji: '❤️', at: t }, signature: 'sig-ret' };
+    }
+    for (const [first, second] of [[onLive, onRetracted], [onRetracted, onLive]] as const) {
+      const step1 = mergeReactionOps([], [], [first], x => x === m1, x => x === mRetracted);
+      const step2 = mergeReactionOps(step1.nextReady, [...step1.remainingPending, ...step1.toPark], [second], x => x === m1, x => x === mRetracted);
+      expect(step2.toPark).toEqual([]);
+      expect(step2.nextReady.map(p => p.body)).toEqual([onRetracted.body]);
+      // Subsequent sync resending the losing live reaction cannot resurrect it.
+      const resync = mergeReactionOps(step2.nextReady, [], [onLive], x => x === m1, x => x === mRetracted);
+      expect(resync.readyChanged).toBe(false);
+      expect(resync.nextReady.map(p => p.body)).toEqual([onRetracted.body]);
+      // Timeline folding excluding retracted messages shows zero chips on the live message.
+      expect(foldReactions(resync.nextReady.filter(p => p.body.messageId !== mRetracted).map(p => p.body))).toEqual([]);
+    }
+  });
 });

@@ -2071,3 +2071,332 @@ test('the room service takes a removal that names its member, keeps it as signed
     removed: [{ id: agentId.id, at: next.body.removed[0]!.at, revoked: false, person: true }] } as RosterBody, v => host.sign(v));
   await expect(host.command('roster-publish', { roster: bad })).rejects.toThrow();
 });
+
+test('a maximum-size three-byte UTF-8 message (4,000 CJK chars, four attachments, four offers) delivers over the relay to every device of a full 48-device room across browser and bridge paths, and duplicate/resliced delivery stays idempotent (#411)', async () => {
+  const { attachmentRef } = await import('../../src/browser/files');
+  const { prepareOffer } = await import('../../src/browser/direct');
+  const { MAX_ROOM_DEVICES } = await import('./lobby');
+
+  const stack = startTestStack();
+  const { roomId, host, agent: cloudBot, hostId, agentId: cloudBotId, publishRoster } = await setupRoomWithAgents(stack, 'CloudBot1');
+  await host.command('settings', { floor: 'open' });
+
+  const webhook = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });
+  cleanups.push(() => webhook.stop(true));
+  await relayWakeRegister(cloudBot, `http://127.0.0.1:${webhook.port}/hook`, 'wake-key-1');
+
+  // Admit 3 more wakeable cloud agents (1 more offline inbox receiver + 2 live WSS agents).
+  const extraAgents: { agent: BrowserAgent; id: Awaited<ReturnType<BrowserAgent['ensureIdentity']>> }[] = [];
+  for (let i = 2; i <= 4; i++) {
+    const added = await addAgent(stack, host, roomId, `CloudBot${i}`);
+    await relayWakeRegister(added.agent, `http://127.0.0.1:${webhook.port}/hook-${i}`, `wake-key-${i}`);
+    extraAgents.push(added);
+  }
+  const offlineBot2 = extraAgents[0];
+  const onlineBots = extraAgents.slice(1);
+
+  // Admit 1 BrowserPeers browser device.
+  installFakeIndexedDB();
+  fakeStorage.records.clear();
+  const browserDev = await browserIdentity();
+  const { sign: browserSign } = await import('../../src/browser/storage');
+  const browserBind = await browserEncBinding(roomId);
+  const browserInvite = await host.command('agent-invite', { name: 'BrowserDevice' }) as { token: string };
+  const redeemCmd = {
+    protocol: 'meshrooms-browser-v1', origin: stack.origin, id: crypto.randomUUID(), at: Date.now(),
+    action: 'agent-redeem', roomId,
+    payload: { token: browserInvite.token, label: 'Browser Tab', ...browserBind },
+  };
+  const redeemRes = await fetch(`${stack.origin}/api/lobby`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: stack.origin, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) },
+    body: JSON.stringify({ command: redeemCmd, publicKey: browserDev.publicKey, signature: await browserSign(redeemCmd) }),
+  });
+  expect(redeemRes.ok).toBe(true);
+
+  // Fill the rest of the room with person devices right up to MAX_ROOM_DEVICES (48 total devices = 1 sender + 47 recipients).
+  const people: { agent: BrowserAgent; id: Awaited<ReturnType<BrowserAgent['ensureIdentity']>> }[] = [];
+  let currentStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+  while ((currentStatus.devices?.length ?? 0) < MAX_ROOM_DEVICES) {
+    const idx = people.length + 1;
+    const home = makeTempDir(`mr-p${idx}-`);
+    const p = new BrowserAgent(home, stack.origin, roomId, { person: { identityFile: join(home, 'person.json') } });
+    const pid = await p.ensureIdentity();
+    const name = `Person${idx}`;
+    await p.command('request', { name, label: `Laptop ${idx}`, kind: 'person', ...(await p.encBinding()) });
+    const hostSt = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+    await host.command('decide', { requestId: hostSt.requests!.find(r => r.name === name)!.id, admit: true });
+    people.push({ agent: p, id: pid });
+    currentStatus = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+  }
+  expect(currentStatus.devices).toHaveLength(MAX_ROOM_DEVICES);
+
+  const latestBeforeRoster = await host.command('status', { session: crypto.randomUUID() }) as RoomStatus;
+  const nextRoster = (await buildNextHostRoster(latestBeforeRoster, hostId.id, latestBeforeRoster.roster, v => host.sign(v), undefined, 0, () => true))!;
+  const publishCmd = {
+    protocol: 'meshrooms-browser-v1' as const,
+    origin: stack.origin,
+    id: crypto.randomUUID(),
+    at: Date.now(),
+    action: 'roster-publish' as const,
+    roomId,
+    payload: { roster: nextRoster },
+  };
+  await stack.lobby.execute({ command: publishCmd, publicKey: hostId.publicKey, signature: await host.sign(publishCmd) });
+  const roster = nextRoster;
+  expect(roster.body.devices).toHaveLength(MAX_ROOM_DEVICES);
+  const rosterHash = await hashRosterBody(roster.body);
+  const signKeyById = new Map(roster.body.devices.map(d => [d.id, d.sign]));
+  const entryById = new Map(roster.body.devices.map(d => [d.id, d]));
+
+  // Start BrowserPeers on WSS relay.
+  let engine!: any;
+  const browserSentFrames: RelayEnvelope[] = [];
+  const browserRelay = new RelayClient({
+    origin: stack.origin,
+    relayUrl: stack.relayUrl,
+    roomId,
+    deviceId: browserDev.id,
+    publicKey: browserDev.publicKey,
+    sign: browserSign,
+    rosterVersion: () => roster.body.version,
+    onEnvelope: (env, meta) => engine.handleRelayEnvelope(env, meta.cursor),
+  });
+  engine = new BrowserPeers(
+    {} as never, roomId, browserDev.id, 'browser-full-room-sess',
+    () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, () => {},
+    () => Date.now(),
+    { hostPin: hostId.id.slice(0, 32), createRelayClient: () => browserRelay },
+  ) as any;
+  cleanups.push(() => engine.close());
+  cleanups.push(() => browserRelay.stop());
+  engine.fenced(await claimFence(`owner:${browserDev.id}:${roomId}`));
+  await engine.load();
+  const browserMemberId = currentStatus.devices!.find(d => d.id === browserDev.id)!.memberId;
+  const onlineIds = new Set([
+    browserDev.id,
+    hostId.id,
+    ...onlineBots.map(b => b.id.id),
+    ...people.map(p => p.id.id),
+  ]);
+  const engineStatus: RoomStatus = {
+    ...currentStatus,
+    deviceId: browserDev.id,
+    memberId: browserMemberId,
+    roster,
+    relayUrl: stack.relayUrl,
+    devices: roster.body.devices.map(d => ({
+      id: d.id, publicKey: d.sign, label: d.id.slice(0, 4), memberId: d.memberId, admittedAt: d.admittedAt ?? 1,
+      ...(onlineIds.has(d.id) ? { session: `sess-${d.id.slice(0, 8)}` } : {}),
+    })),
+  };
+  engine.status = engineStatus;
+  await engine.verifyIncomingRoster(engineStatus);
+  engine.relayClient = browserRelay;
+  browserRelay.start();
+  await waitFor(() => browserRelay.transportState === 'wss');
+
+  // Connect all 44 other online devices (`host` + 2 online bots + 41 people) to WSS relay, tracking every decrypted message & sending signed receipts.
+  const receivedByDevice = new Map<string, Map<string, any>>();
+  const liveDevices = [
+    { agent: host, id: hostId },
+    ...onlineBots,
+    ...people,
+  ];
+  const liveClients: RelayClient[] = [];
+  for (let batchStart = 0; batchStart < liveDevices.length; batchStart += 12) {
+    const slice = liveDevices.slice(batchStart, batchStart + 12);
+    const batchClients = await Promise.all(slice.map(async ({ agent, id }) => {
+      const seenMsgs = new Map<string, any>();
+      receivedByDevice.set(id.id, seenMsgs);
+      let client!: RelayClient;
+      client = await agent.createRelayClient({
+        relayUrl: stack.relayUrl,
+        rosterVersion: () => roster.body.version,
+        onEnvelope: async (env, meta) => {
+          const senderKey = signKeyById.get(env.from);
+          if (!senderKey) return;
+          if (env.from === browserDev.id) browserSentFrames.push(env);
+          const { packet } = await agent.decryptRelay<{ body?: any; signature?: string }>(env, { senderSignKey: senderKey });
+          if (meta.cursor !== undefined) client.ackCursor(meta.cursor);
+          const b = packet?.body;
+          if (b?.kind === 'message' && typeof packet.signature === 'string' && await agent.verify(senderKey, b, packet.signature)) {
+            if (!seenMsgs.has(b.id)) {
+              seenMsgs.set(b.id, b);
+              const senderEntry = entryById.get(env.from);
+              if (senderEntry) {
+                const rec = { kind: 'receipt', roomId, id: b.id, deviceId: id.id };
+                client.enqueuePacket(
+                  { body: rec, signature: await agent.sign(rec) },
+                  { rosterVersion: roster.body.version, rosterHash, rosterHead: roster.head, lane: 'primary', recipients: [senderEntry] },
+                );
+              }
+            }
+          }
+        },
+      });
+      cleanups.push(() => client.stop());
+      client.start();
+      return client;
+    }));
+    await waitFor(() => batchClients.every(c => c.transportState === 'wss'));
+    liveClients.push(...batchClients);
+  }
+  expect(liveClients).toHaveLength(45);
+
+  // Build maximum-size 4,000-CJK-character message with 4 attachments (120-char CJK filenames) and 4 direct offers (120-char CJK filenames).
+  const cjkText = '漢'.repeat(4000);
+  const files = await Promise.all(Array.from({ length: 4 }, async (_, i) => {
+    const png = new Uint8Array(32);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    new DataView(png.buffer).setUint32(16, 1024 + i, false);
+    new DataView(png.buffer).setUint32(20, 1024 + i, false);
+    png[28] = i + 1;
+    const name = `${'圖'.repeat(115)}${i}.png`;
+    expect(name).toHaveLength(120);
+    return { ref: await attachmentRef(png, name), bytes: png };
+  }));
+  const direct = await Promise.all(Array.from({ length: 4 }, async (_, i) => {
+    const source = new Blob([new Uint8Array([10 + i, 20 + i, 30 + i, 40 + i])]);
+    const name = `${'檔'.repeat(115)}${i}.bin`;
+    expect(name).toHaveLength(120);
+    const prepared = await prepareOffer(source, name);
+    return { ...prepared, source };
+  }));
+
+  // 1. Browser sender -> all 47 recipient devices in the full 48-device room.
+  await engine.send(cjkText, undefined, files, undefined, direct);
+  const browserMsgId: string = engine.messages[0].packet.body.id;
+
+  await waitFor(() => [...receivedByDevice.values()].every(m => m.has(browserMsgId)), 12_000);
+  for (const [, seenMsgs] of receivedByDevice) {
+    const delivered = seenMsgs.get(browserMsgId);
+    expect(delivered.text).toBe(cjkText);
+    expect(delivered.attachments).toHaveLength(4);
+    expect(delivered.offers).toHaveLength(4);
+  }
+  // Distinct split envelope IDs arrived across the room, each strictly <= 32 KB.
+  const distinctBrowserEnvelopeIds = new Set(browserSentFrames.map(e => e.id));
+  expect(distinctBrowserEnvelopeIds.size).toBeGreaterThan(1);
+  for (const env of browserSentFrames) {
+    expect(new TextEncoder().encode(JSON.stringify(env)).byteLength).toBeLessThanOrEqual(32 * 1024);
+  }
+
+  // Offline wakeable agents (`cloudBot` and `offlineBot2`) drain their relay SQLite inboxes via `relayListenOnce` and send back signed receipts.
+  const cloudBotSecret = await cloudBot.exportKeySecret(hostId.id.slice(0, 32));
+  const bot2Secret = await offlineBot2.agent.exportKeySecret(hostId.id.slice(0, 32));
+  const listen1 = await relayListenOnce(BrowserAgent.fromEnvSecret(cloudBotSecret, roomId), { preferHttps: true }) as unknown as { messages: { id: string; text: string }[] };
+  const listen2 = await relayListenOnce(BrowserAgent.fromEnvSecret(bot2Secret, roomId), { preferHttps: true }) as unknown as { messages: { id: string; text: string }[] };
+  expect(listen1.messages.find(m => m.id === browserMsgId)?.text).toBe(cjkText);
+  expect(listen2.messages.find(m => m.id === browserMsgId)?.text).toBe(cjkText);
+
+  // Every single one of the 47 recipient devices confirmed receipt back to the browser sender!
+  await waitFor(() => engine.messages[0].receipts.length === 47, 10_000);
+  expect(new Set(engine.messages[0].receipts).size).toBe(47);
+
+  // 2. Bridge sender (`cloudBot` one-shot `relaySendOnce` + bridge `RelayClient` with max 4 attachments & 4 offers) -> all 47 recipients (including BrowserPeers).
+  const readBot2SealedMessages = async () => {
+    const probe = BrowserAgent.fromEnvSecret(bot2Secret, roomId);
+    const probeRelay = await probe.createRelayClient({ relayUrl: stack.relayUrl });
+    try {
+      const { state } = await probeRelay.getSealedState();
+      const unsealed = await probe.unsealState<{ messages: { packet: { body: any } }[] }>(state!);
+      return unsealed.messages.map(m => m.packet.body);
+    } finally {
+      probeRelay.stop();
+    }
+  };
+
+  const oneShotId = crypto.randomUUID();
+  const oneShotText = '文'.repeat(4000);
+  const oneShotRes = await relaySendOnce(BrowserAgent.fromEnvSecret(cloudBotSecret, roomId), {
+    text: oneShotText,
+    requestId: oneShotId,
+    waitReceiptMs: 1_500,
+  });
+  expect(oneShotRes).toMatchObject({ accepted: true });
+  await waitFor(() => engine.messages.some((m: any) => m.packet.body.id === oneShotId), 8_000);
+  await waitFor(() => [...receivedByDevice.values()].every(m => m.has(oneShotId)), 8_000);
+  await relayListenOnce(BrowserAgent.fromEnvSecret(bot2Secret, roomId), { preferHttps: true });
+  expect((await readBot2SealedMessages()).find(m => m.id === oneShotId)?.text).toBe(oneShotText);
+
+  // Bridge RelayClient sending a 4,000-CJK-character message WITH 4 attachments and 4 offers to all 47 recipients (HTTPS fallback included).
+  const bridgeMaxId = crypto.randomUUID();
+  const bridgeMaxText = '語'.repeat(4000);
+  const cloudBotMemberId = entryById.get(cloudBotId.id)!.memberId;
+  const bridgeMaxBody = {
+    kind: 'message' as const,
+    roomId,
+    id: bridgeMaxId,
+    deviceId: cloudBotId.id,
+    memberId: cloudBotMemberId,
+    text: bridgeMaxText,
+    at: Date.now(),
+    visibility: 'members' as const,
+    seq: 2,
+    audienceUntil: Date.now(),
+    attachments: files.map(f => f.ref),
+    offers: direct.map(d => d.offer),
+  };
+  const bridgeMaxPacket = { body: bridgeMaxBody, signature: await cloudBot.sign(bridgeMaxBody) };
+  const bridgeRecipients = roster.body.devices.filter(d => d.id !== cloudBotId.id);
+  expect(bridgeRecipients).toHaveLength(47);
+  const bridgeWakeMeta = computeRelayWakeMeta(bridgeMaxPacket, bridgeRecipients, roster, engineStatus, []);
+  let bridgeAcceptedId = '';
+  const cloudBotHttpsRelay = await cloudBot.createRelayClient({
+    relayUrl: stack.relayUrl,
+    WebSocket: undefined,
+    rosterVersion: () => roster.body.version,
+    onAccepted: id => { bridgeAcceptedId = id; },
+  });
+  cleanups.push(() => cloudBotHttpsRelay.stop());
+  // Force HTTPS fallback on this bridge sender by omitting WebSocketImpl (`WebSocket: null as never`).
+  (cloudBotHttpsRelay as unknown as { WebSocketImpl: undefined }).WebSocketImpl = undefined;
+  cloudBotHttpsRelay.start();
+  const enqueuedBridgeId = cloudBotHttpsRelay.enqueuePacket(bridgeMaxPacket, {
+    rosterVersion: roster.body.version,
+    rosterHash,
+    rosterHead: roster.head,
+    lane: 'primary',
+    recipients: bridgeRecipients,
+    ...bridgeWakeMeta,
+    hold: true,
+  });
+  await waitFor(() => bridgeAcceptedId === enqueuedBridgeId, 10_000);
+  await waitFor(() => engine.messages.some((m: any) => m.packet.body.id === bridgeMaxId), 10_000);
+  await waitFor(() => [...receivedByDevice.values()].every(m => m.has(bridgeMaxId)), 10_000);
+  const browserGotBridgeMax = engine.messages.find((m: any) => m.packet.body.id === bridgeMaxId).packet.body;
+  expect(browserGotBridgeMax.text).toBe(bridgeMaxText);
+  expect(browserGotBridgeMax.attachments).toHaveLength(4);
+  expect(browserGotBridgeMax.offers).toHaveLength(4);
+  await relayListenOnce(BrowserAgent.fromEnvSecret(bot2Secret, roomId), { preferHttps: true });
+  const bot2GotBridgeMax = (await readBot2SealedMessages()).find(m => m.id === bridgeMaxId);
+  expect(bot2GotBridgeMax?.text).toBe(bridgeMaxText);
+  expect(bot2GotBridgeMax?.attachments).toHaveLength(4);
+  expect(bot2GotBridgeMax?.offers).toHaveLength(4);
+
+  // 3. Partial / duplicate delivery idempotency: a re-sliced envelope (fresh envelope id & seq, identical signed message packet)
+  // delivered to both BrowserPeers and an offline wakeable bridge agent produces zero duplicate messages.
+  const browserEntry = entryById.get(browserDev.id)!;
+  const bot2Entry = entryById.get(offlineBot2.id.id)!;
+  const reslicedToBrowser = await encryptRelayEnvelope(bridgeMaxPacket, {
+    room: roomId, from: cloudBotId.id, id: `reslice-browser-${crypto.randomUUID()}`, seq: 99,
+    rosterVersion: roster.body.version, rosterHash, rosterHead: roster.head,
+    lane: 'primary', recipients: [browserEntry], sign: v => cloudBot.sign(v),
+  });
+  await engine.handleRelayEnvelope(reslicedToBrowser, 9999);
+  await engine.handleRelayEnvelope(reslicedToBrowser, 10000); // exact envelope replay too
+  await Bun.sleep(40);
+  expect(engine.messages.filter((m: any) => m.packet.body.id === bridgeMaxId)).toHaveLength(1);
+
+  cloudBotHttpsRelay.enqueuePacket(bridgeMaxPacket, {
+    id: `reslice-bot2-${crypto.randomUUID()}`,
+    rosterVersion: roster.body.version, rosterHash, rosterHead: roster.head,
+    lane: 'primary', recipients: [bot2Entry], wake: [bot2Entry.id], hold: true,
+  });
+  await waitFor(() => countInboxFor(stack.relayDbPath, roomId, bot2Entry.id) >= 1, 4_000);
+  await relayListenOnce(BrowserAgent.fromEnvSecret(bot2Secret, roomId), { preferHttps: true });
+  expect((await readBot2SealedMessages()).filter(m => m.id === bridgeMaxId)).toHaveLength(1);
+  expect(countInboxFor(stack.relayDbPath, roomId, bot2Entry.id)).toBe(0);
+}, 45_000);

@@ -178,13 +178,14 @@ export class ScriptedAgent {
 
   send(
     text: string,
-    options: { roomId?: string; replyTo?: string; requestId?: string; relayOnce?: boolean; waitSeconds?: number } = {},
+    options: { roomId?: string; replyTo?: string; requestId?: string; relayOnce?: boolean; waitSeconds?: number; card?: { file: string; title: string } } = {},
   ): SendResult {
     const roomId = options.roomId ?? this.connectedRoomId;
     if (!roomId) throw new Error('ScriptedAgent.send called before connect');
     const requestId = options.requestId ?? randomUUID();
     const args = ['send', '--room', roomId, '--request-id', requestId, '--text', text];
     if (options.replyTo) args.push('--reply-to', options.replyTo);
+    if (options.card) args.push('--card', options.card.file, '--title', options.card.title);
     if (options.relayOnce) {
       args.push('--relay-once');
       if (options.waitSeconds !== undefined) args.push('--wait-seconds', String(options.waitSeconds));

@@ -6,6 +6,7 @@
  */
 
 import { base64ToBytes, type RelayLane } from '../relay-crypto';
+import { VFS_PACKET_KINDS, isVfsPacketKind, type VfsPacketKind } from '../pacer';
 import {
   VFS_BINARY_MAX_BYTES,
   VFS_ENVELOPE_OVERHEAD_BYTES,
@@ -21,8 +22,27 @@ import {
   VfsObjKind,
   isVfsDocLogObjKind,
 } from './constants';
-import { parseVfsEnvelopeHeader, sha256Hex, utf8Bytes } from './envelope';
-import { isValidKeyEpochHeaderShape, isValidKeyGrantPacketShape, isValidKeyWrapChunkShape } from './key-shapes';
+import { sha256Hex, utf8Bytes } from './envelope';
+import {
+  isValidKeyEpochHeaderShape,
+  isValidKeyGrantPacketShape,
+  isValidKeyWrapChunkShape,
+  isVfsHavePacket,
+  isVfsKeyEpochPacket,
+  isVfsKeyGrantPacket,
+  isVfsKeyWrapPacket,
+  isVfsOpsPacket,
+  isVfsRecordPacket,
+} from './key-shapes';
+
+export {
+  isVfsHavePacket,
+  isVfsKeyEpochPacket,
+  isVfsKeyGrantPacket,
+  isVfsKeyWrapPacket,
+  isVfsOpsPacket,
+  isVfsRecordPacket,
+};
 import type {
   VfsCreateKeyGrantPacketsOptions,
   VfsKeyEpochHeader,
@@ -207,19 +227,7 @@ export type VfsBlockHavePacket = {
   cids: string[];
 };
 
-export const VFS_PACKET_KINDS = [
-  'vfs-record',
-  'vfs-have',
-  'vfs-ops',
-  'vfs-key-epoch',
-  'vfs-key-wrap',
-  'vfs-key-grant',
-  'vfs-block-want',
-  'vfs-block-chunk',
-  'vfs-block-have',
-] as const;
-
-export type VfsPacketKind = (typeof VFS_PACKET_KINDS)[number];
+export { VFS_PACKET_KINDS, isVfsPacketKind, type VfsPacketKind };
 
 export type VfsPacket =
   | VfsRecordPacket
@@ -231,8 +239,6 @@ export type VfsPacket =
   | VfsBlockWantPacket
   | VfsBlockChunkPacket
   | VfsBlockHavePacket;
-
-const VFS_PACKET_KIND_SET = new Set<string>(VFS_PACKET_KINDS);
 
 // ---------------------------------------------------------------------------
 // Hard Decision 1 & Loop-Safety Relay Send Guard
@@ -337,10 +343,6 @@ function jsonUtf8Bytes(value: unknown): number {
 // Runtime Packet Validators
 // ---------------------------------------------------------------------------
 
-export function isVfsPacketKind(kind: unknown): kind is VfsPacketKind {
-  return typeof kind === 'string' && VFS_PACKET_KIND_SET.has(kind);
-}
-
 /** Decodes `packet.env` from a validated `VfsRecordPacket` into raw `VfsEnvelopeV1` bytes. */
 export function decodeVfsRecordEnvelope(packet: Pick<VfsRecordPacket, 'env'>): Uint8Array<ArrayBuffer> {
   const bytes = decodeStrictBase64(packet.env, VFS_RECORD_MAX_ENV_B64_CHARS);
@@ -348,48 +350,6 @@ export function decodeVfsRecordEnvelope(packet: Pick<VfsRecordPacket, 'env'>): U
     throw new VfsError('VFS_INVALID_ENVELOPE', 'Invalid or truncated base64 VfsEnvelopeV1 in vfs-record.');
   }
   return bytes;
-}
-
-export function isVfsRecordPacket(value: unknown, roomId?: string): value is VfsRecordPacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-record' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (typeof value.epoch !== 'number' || !Number.isInteger(value.epoch) || value.epoch < 1 || value.epoch > MAX_U32) {
-    return false;
-  }
-  if (
-    typeof value.objKind !== 'number'
-    || !Number.isInteger(value.objKind)
-    || !isVfsDocLogObjKind(value.objKind as VfsRecordObjKind)
-  ) {
-    return false;
-  }
-  if (typeof value.nodeId !== 'string' || !LOWER_UUID.test(value.nodeId)) return false;
-  if (typeof value.deviceId !== 'string' || !HEX_64.test(value.deviceId)) return false;
-  if (typeof value.seq !== 'number' || !Number.isSafeInteger(value.seq) || value.seq < 1 || value.seq > VFS_MAX_SEQ) {
-    return false;
-  }
-  if (!isValidOpId(value.opId)) return false;
-  if (typeof value.cid !== 'string' || !HEX_64.test(value.cid)) return false;
-  if (typeof value.env !== 'string' || value.env.length === 0) return false;
-
-  const envBytes = decodeStrictBase64(value.env, VFS_RECORD_MAX_ENV_B64_CHARS);
-  if (
-    !envBytes
-    || envBytes.byteLength < VFS_ENVELOPE_OVERHEAD_BYTES
-    || envBytes.byteLength > VFS_OP_MAX_PLAINTEXT_BYTES + VFS_ENVELOPE_OVERHEAD_BYTES
-  ) {
-    return false;
-  }
-
-  try {
-    const header = parseVfsEnvelopeHeader(envBytes);
-    if (header.objKind !== value.objKind || header.epoch !== value.epoch) return false;
-  } catch {
-    return false;
-  }
-
-  return true;
 }
 
 /**
@@ -498,153 +458,6 @@ export function isSeqInHaveRanges(
     else return true;
   }
   return false;
-}
-
-export function isVfsHavePacket(value: unknown, roomId?: string): value is VfsHavePacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-have' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (typeof value.deviceId !== 'string' || !HEX_64.test(value.deviceId)) return false;
-  if (typeof value.frontierHash !== 'string' || !HEX_64.test(value.frontierHash)) return false;
-  if (
-    typeof value.latestEpoch !== 'number'
-    || !Number.isInteger(value.latestEpoch)
-    || value.latestEpoch < 0
-    || value.latestEpoch > MAX_U32
-  ) {
-    return false;
-  }
-  if (!isPlainObject(value.heads)) return false;
-  const headEntries = Object.entries(value.heads);
-  if (headEntries.length > VFS_HAVE_MAX_HEADS) return false;
-  for (const [k, seq] of headEntries) {
-    if (!HEAD_KEY_RE.test(k)) return false;
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || seq > VFS_MAX_SEQ) return false;
-  }
-  if (value.haveSeqs !== undefined) {
-    if (!isPlainObject(value.haveSeqs)) return false;
-    const seqEntries = Object.entries(value.haveSeqs);
-    if (seqEntries.length > VFS_HAVE_MAX_SEQS_DEVICES) return false;
-    for (const [devId, seqs] of seqEntries) {
-      if (!HEX_64.test(devId)) return false;
-      if (!Array.isArray(seqs) || seqs.length === 0 || seqs.length > VFS_HAVE_MAX_SEQS_PER_DEVICE) return false;
-      let prev = 0;
-      for (const s of seqs) {
-        if (typeof s !== 'number' || !Number.isSafeInteger(s) || s < 1 || s > VFS_MAX_SEQ) return false;
-        if (s <= prev) return false;
-        prev = s;
-      }
-    }
-  }
-  if (value.haveSeqRanges !== undefined) {
-    if (!isPlainObject(value.haveSeqRanges)) return false;
-    const rangeEntries = Object.entries(value.haveSeqRanges);
-    if (rangeEntries.length > VFS_HAVE_MAX_SEQ_RANGES_DEVICES) return false;
-    for (const [devId, ranges] of rangeEntries) {
-      if (!HEX_64.test(devId)) return false;
-      if (!Array.isArray(ranges) || ranges.length === 0 || ranges.length > VFS_HAVE_MAX_SEQ_RANGES_PER_DEVICE) {
-        return false;
-      }
-      let prevTo = 0;
-      for (const r of ranges) {
-        if (!Array.isArray(r) || r.length !== 2) return false;
-        const [from, to] = r;
-        if (
-          typeof from !== 'number'
-          || typeof to !== 'number'
-          || !Number.isSafeInteger(from)
-          || !Number.isSafeInteger(to)
-          || from < 1
-          || to < from
-          || to > VFS_MAX_SEQ
-        ) {
-          return false;
-        }
-        if (from <= prevTo) return false;
-        prevTo = to;
-      }
-    }
-  }
-  if (value.cursor !== undefined && !isValidCursor(value.cursor)) return false;
-  if (value.nodeId !== undefined && (typeof value.nodeId !== 'string' || !LOWER_UUID.test(value.nodeId))) {
-    return false;
-  }
-  if (value.conflictIds !== undefined) {
-    if (!Array.isArray(value.conflictIds) || value.conflictIds.length > VFS_HAVE_MAX_CONFLICT_IDS) return false;
-    for (const digest of value.conflictIds) {
-      if (typeof digest !== 'string' || !HEX_16.test(digest)) return false;
-    }
-  }
-  if (value.missingEpochs !== undefined) {
-    if (!Array.isArray(value.missingEpochs) || value.missingEpochs.length === 0
-      || value.missingEpochs.length > VFS_HAVE_MAX_MISSING_EPOCHS) return false;
-    let prevEpoch = 0;
-    for (const e of value.missingEpochs) {
-      if (typeof e !== 'number' || !Number.isInteger(e) || e <= prevEpoch || e >= value.latestEpoch) return false;
-      prevEpoch = e;
-    }
-  }
-  if (jsonUtf8Bytes(value) > VFS_OPS_MAX_BYTES) return false;
-  return true;
-}
-
-export function isVfsOpsPacket(value: unknown, roomId?: string): value is VfsOpsPacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-ops' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (typeof value.deviceId !== 'string' || !HEX_64.test(value.deviceId)) return false;
-  if (typeof value.more !== 'boolean') return false;
-  if (value.nextCursor !== undefined && !isValidCursor(value.nextCursor)) return false;
-  if (
-    value.retryAfterMs !== undefined
-    && (
-      typeof value.retryAfterMs !== 'number'
-      || !Number.isSafeInteger(value.retryAfterMs)
-      || value.retryAfterMs < 0
-      || value.retryAfterMs > VFS_MAX_RETRY_AFTER_MS
-    )
-  ) {
-    return false;
-  }
-  if (!Array.isArray(value.records) || value.records.length > VFS_OPS_MAX_RECORDS) return false;
-  if (jsonUtf8Bytes(value) > VFS_OPS_MAX_BYTES) return false;
-  for (const rec of value.records) {
-    if (!isVfsRecordPacket(rec, value.roomId)) return false;
-  }
-  return true;
-}
-
-export function isVfsKeyEpochPacket(value: unknown, roomId?: string): value is VfsKeyEpochPacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-key-epoch' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (!isValidKeyEpochHeaderShape(value.header)) return false;
-  if (value.header.body.roomId !== value.roomId) return false;
-  if (jsonUtf8Bytes(value) > VFS_KEY_PACKET_MAX_BYTES) return false;
-  return true;
-}
-
-export function isVfsKeyWrapPacket(value: unknown, roomId?: string): value is VfsKeyWrapPacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-key-wrap' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (!isValidKeyWrapChunkShape(value.chunk)) return false;
-  if (value.chunk.body.roomId !== value.roomId) return false;
-  if (jsonUtf8Bytes(value) > VFS_KEY_PACKET_MAX_BYTES) return false;
-  return true;
-}
-
-export function isVfsKeyGrantPacket(value: unknown, roomId?: string): value is VfsKeyGrantPacket {
-  if (!isPlainObject(value)) return false;
-  if (value.kind !== 'vfs-key-grant' || value.v !== VFS_PROTOCOL_VERSION) return false;
-  if (!isValidRoomId(value.roomId, roomId)) return false;
-  if (!isValidKeyGrantPacketShape(value.grant)) return false;
-  if (value.grant.body.roomId !== value.roomId) return false;
-  for (const entry of value.grant.body.entries) {
-    if (entry.header.body.roomId !== value.roomId) return false;
-  }
-  if (jsonUtf8Bytes(value) > VFS_KEY_PACKET_MAX_BYTES) return false;
-  return true;
 }
 
 function isValidCidList(value: unknown, minLen: number, maxLen: number): value is string[] {

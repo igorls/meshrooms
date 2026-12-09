@@ -46,7 +46,7 @@ test('a sender still retrying a deleted message gets its receipt and the content
   await finish();
 }, 90_000);
 
-test('on live channels: drops out-of-range message time, oversized sync envelopes, retracted reactions, spoofed live ops, and trims outbox text', async () => {
+test('on live channels: drops out-of-range message time, oversized sync envelopes and spoofed live ops, hides retracted reactions, and trims outbox text', async () => {
   const { sam, peers: [robin, wren], held, finish } = await runnerAndPeers(['Robin', 'Wren'], 50);
   const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
   const ref = await attachmentRef(bytes, 'pic.png');
@@ -82,7 +82,9 @@ test('on live channels: drops out-of-range message time, oversized sync envelope
   const goodMsg = await robin!.say('valid marker');
   robin!.send(goodMsg);
   await until(() => held(goodMsg.body.id));
-  expect(sam.reactionOps()).toEqual([]);
+  // Peers retain the signed reaction for synchronization. The deleted message has no reaction chips.
+  await until(() => sam.reactionOps().some(op => op.body.messageId === retractMsg.body.id));
+  expect(sam.reactionChips()).toEqual([]);
   expect(sam.taskOps()).toEqual([]);
   expect(held(badAtId)).toBeUndefined();
   expect(held(negAtId)).toBeUndefined();

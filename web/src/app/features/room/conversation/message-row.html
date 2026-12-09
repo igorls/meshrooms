@@ -259,6 +259,12 @@
     }
   }
 
+  @if (hasCardAttachment()) {
+    @defer (when hasCardAttachment()) {
+      <mr-message-cards [row]="row()" [roomId]="roomId()" [authorLabel]="authorLabel()" [attachmentItems]="attachmentItems()" (fetchFile)="fetchFile.emit($event)" />
+    }
+  }
+
   @if (attachmentItems().length > 0) {
     @defer (when attachmentItems().length > 0) {
       <mr-attachments

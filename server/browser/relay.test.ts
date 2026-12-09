@@ -234,7 +234,8 @@ test('Lobby & Store persist enc keys, wakeable, host-signed roster, relayUrl, re
     const handler = browserHandler(lobby, origin, '.', { relay });
     const healthRes = await handler(new Request(`${origin}/api/lobby/health`));
     expect(await healthRes.json()).toMatchObject({ ok: true, relayEnabled: true });
-    expect(healthRes.headers.get('content-security-policy')).toContain(`connect-src 'self' ws://127.0.0.1:4320`);
+    // The whole directive: blob: is there for agent cards (#407), then the socket and the relay.
+    expect(/(?:^|; )(connect-src [^;]*)/.exec(healthRes.headers.get('content-security-policy') ?? '')?.[1]).toBe(`connect-src 'self' blob: ws://127.0.0.1:4320`);
 
     // Roster and enc keys survive restart.
     relay.close();
