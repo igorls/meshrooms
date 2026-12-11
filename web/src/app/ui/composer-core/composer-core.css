@@ -49,6 +49,13 @@
   overflow-y: auto;
 }
 
+@supports (field-sizing: content) {
+  .mr-composer-core__input {
+    field-sizing: content;
+    min-block-size: calc(1.5em + var(--space-1) * 2);
+  }
+}
+
 .mr-composer-core__input:focus {
   outline: none;
 }
@@ -134,6 +141,13 @@
     caret-color: var(--color-accent);
     scrollbar-width: thin;
     scrollbar-color: var(--color-scrollbar-thumb) transparent;
+  }
+
+  @supports (field-sizing: content) {
+    .mr-composer-core__input {
+      min-block-size: var(--control-height);
+      overflow-y: auto;
+    }
   }
 
   .mr-composer-core__input::placeholder {

@@ -1,4 +1,7 @@
+import type { DesktopSeen } from '@domain/browser/pairing';
 import type { DataPlane } from '../../data-plane/data-plane';
+
+export type { DesktopSeen };
 
 export type RecentRoom = Awaited<ReturnType<DataPlane['forget']>>[number];
 
@@ -17,7 +20,10 @@ export interface DesktopRoomRow {
 }
 
 export interface DesktopPairingRunState {
-  readonly phrase: string;
+  /** Key-bound comparison words and the app's key, once previewed from the app's waiting request. */
+  readonly seen?: DesktopSeen;
+  /** True while previewing the app's waiting request. */
+  readonly looking: boolean;
   readonly href: string;
   readonly rooms: readonly DesktopRoomRow[];
   readonly linking: boolean;
@@ -25,4 +31,8 @@ export interface DesktopPairingRunState {
   readonly problem?: string;
 }
 
-export type DesktopLinker = (roomId: string, secret: string) => Promise<Record<string, unknown>>;
+export type DesktopLinker = (
+  roomId: string,
+  secret: string,
+  options?: { preview?: true; desktop?: true; revoke?: true; expectKey?: string; bindKey?: string }
+) => Promise<Record<string, unknown>>;

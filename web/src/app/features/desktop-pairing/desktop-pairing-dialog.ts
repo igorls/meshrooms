@@ -4,12 +4,16 @@ import { DOWNLOAD_URL, desktopDownloads, desktopPlatform, type DesktopDownloads 
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
+import { CodeDisplay } from '../../ui/code-display/code-display';
+import { CopyField } from '../../ui/copy-field/copy-field';
 import { DIALOG_DATA, DIALOG_REF, type DialogRef, type DialogService } from '../../ui/dialog/dialog';
+import { Disclosure } from '../../ui/disclosure/disclosure';
 import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
 import type { OpenRoomTrust } from '../../state/room/device-listing';
 import { DesktopPairing } from './desktop-pairing';
 import { DesktopPairingCopy } from './desktop-pairing-copy';
+import { installerCheck } from './installer-check';
 
 /**
  * Why the dialog opened, when it isn't simply asked for: `needs-key`, Add to desktop app in a browser paired before sync
@@ -38,7 +42,7 @@ export function openDesktopPairingDialog(dialogs: DialogService, data: DesktopPa
  */
 @Component({
   selector: 'mr-desktop-pairing-dialog',
-  imports: [Button, Icon, Notice, DesktopPairing],
+  imports: [Button, CodeDisplay, CopyField, Disclosure, Icon, Notice, DesktopPairing],
   providers: [DesktopPairingCopy],
   templateUrl: './desktop-pairing-dialog.html',
   styleUrl: './desktop-pairing-dialog.css',
@@ -73,6 +77,23 @@ export class DesktopPairingDialog {
     const mac = found.mac ? [{ key: 'mac', label: t.downloadMac, note: t.macNote, ...found.mac }] : [];
     return this.platform === 'mac' ? [...mac, ...windows] : [...windows, ...mac];
   });
+
+  /**
+   * How to check each installer offered (#404), in the offers' order and each with its own version: its published
+   * SHA-256, a command that compares the downloaded file with it, and its release's SHA256SUMS.txt. An installer whose
+   * manifest published neither has no entry; with none, the section is left out.
+   */
+  protected readonly checks = computed(() =>
+    this.offers()
+      .filter(offer => offer.sha256 || offer.checksumsUrl)
+      .map(offer => ({
+        key: offer.key,
+        version: offer.version,
+        sha256: offer.sha256,
+        checksumsUrl: offer.checksumsUrl,
+        run: installerCheck(offer),
+      }))
+  );
 
   constructor() {
     void desktopDownloads(this.doc.location.origin).then(found => { this.downloads.set(found); });

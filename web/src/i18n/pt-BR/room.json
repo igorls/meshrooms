@@ -131,6 +131,7 @@
     "decline": "Recusar",
     "declineAndBlock": "Recusar e bloquear",
     "admit": "Admitir",
+    "enterDeviceCode": "Inserir código",
     "shareWorkspace": "Compartilhar os documentos e o canvas desta sala com este membro, todos, inclusive os anteriores"
   },
   "notices": {
@@ -177,6 +178,7 @@
       "other": "Seus agentes {names} estão fora de alcance"
     },
     "reachOffline": "Ele não está conectado a esta sala: o computador onde ele roda pode estar desligado, em repouso ou sem rede. As mensagens para ele esperam até ele reconectar.",
+    "reachRelayOnly": "Ele está conectado à sala, mas sem canal direto com você. As mensagens passam pelo relay; verifique o relay e o TURN se as conexões diretas continuarem falhando.",
     "reachNotListening": "A sessão dele parou de escutar há {duration}. As mensagens para ele esperam até você abrir essa sessão de novo e pedir que ele escute esta sala.",
     "reachNoCheckIn": "Ele estava trabalhando quando deu o último retorno, há {duration}, e a sessão dele pode ter sido fechada. Se foi, abra essa sessão de novo e peça que ele escute esta sala.",
     "reachSeveral": "As mensagens para eles esperam até eles reconectarem, ou até você abrir as sessões deles de novo e pedir que escutem esta sala.",
@@ -329,6 +331,7 @@
     "reactChipAriaRemove": "{emoji} {count}, incluindo você. Ative para remover sua reação.",
     "replyingTo": "Respondendo a {author}: {quote}",
     "replyingToEarlier": "Respondendo a uma mensagem anterior",
+    "replyingToBeforeJoin": "Respondendo a uma mensagem anterior à sua entrada",
     "deletedReplyQuote": "uma mensagem excluída",
     "messageDeleted": "Mensagem excluída",
     "equivocationWarning": "Aviso: este dispositivo assinou mensagens conflitantes com o mesmo ID ou número de sequência.",

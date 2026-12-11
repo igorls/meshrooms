@@ -1,18 +1,18 @@
-// The pairing window (desktop/src-tauri/src/pair.rs). It shows the link's claim (a name and an address), takes the
-// typed phrase, lists the rooms' public titles before the final Pair, and follows the rooms; it also asks before the app
-// is unpaired. Next and the final Pair wait ARMING_MS after their step shows, and again after the window comes back into
-// focus, so a click or key meant for another window can't press them. It never receives the phrase or the secret: the
-// app checks what is typed. Everything from the app is shown as text, never as markup.
+// The pairing window (desktop/src-tauri/src/pair.rs). It shows the link's claim (a name and an address), lists the
+// rooms' public titles before the final Pair, then shows the four key-bound comparison words computed from this
+// computer's own key while following the rooms; it also asks before the app is unpaired. The final Pair waits ARMING_MS
+// after the rooms show, and again after the window comes back into focus, so a click or key meant for another window
+// can't press it. It never receives the secret. Everything from the app is shown as text, never as markup.
 const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 const $ = id => document.getElementById(id);
 const stateText = { waiting: 'Waiting for your browser', joined: 'Joined', failed: 'Not paired' };
-let focused = false, stage = '', shownStep = '', matched = false, pairing = false, shownId;
+let stage = '', shownStep = '', pairing = false, shownId;
 /** How long a confirming button waits (links.rs ARMING, the Approvals window's SETTLE_MS). */
 const ARMING_MS = 1500;
-/** When Next and the final Pair may be pressed. */
+/** When the final Pair may be pressed. */
 let armedAt = 0, armTimer;
 
-/** The buttons wait `ms` from now (never less than they already wait), then the window shows them ready. */
+/** The button waits `ms` from now (never less than it already waits), then the window shows it ready. */
 function arm(ms) {
   armedAt = Math.max(armedAt, Date.now() + ms);
   clearTimeout(armTimer);
@@ -21,7 +21,6 @@ function arm(ms) {
 }
 const armed = () => Date.now() >= armedAt;
 function buttons() {
-  $('next').disabled = !(matched && armed());
   $('pair').disabled = pairing || !armed();
 }
 
@@ -46,15 +45,12 @@ function text(title, lead) { $('title').textContent = title; $('lead').textConte
 
 function render(view) {
   stage = view.stage;
-  // Another link's pairing: nothing typed for the last one carries over.
+  // Another link's pairing: clear any prior problem text.
   if (view.id !== shownId) {
     shownId = view.id;
-    $('phrase').value = '';
-    $('problem').textContent = '';
-    matched = false;
-    focused = false;
+    $('after-problem').textContent = '';
   }
-  // A step newly shown (the phrase, the rooms once listed): its button waits again, at least as long as the app says.
+  // A step newly shown (the rooms once listed): its button waits again, at least as long as the app says.
   const step = `${view.stage}:${view.titled === true}:${view.roomCount}:${view.name}`;
   if (step !== shownStep) {
     shownStep = step;
@@ -62,27 +58,22 @@ function render(view) {
     arm(Math.max(ARMING_MS, Number(view.armingMs) || 0));
   }
   const count = view.roomCount === 1 ? '1 room' : `${view.roomCount} rooms`;
-  // Exactly one stage's controls: the phrase, then the rooms (once their titles are read), then progress, or unpairing.
-  $('ask').hidden = view.stage !== 'asking';
+  // Exactly one stage's controls: the rooms (once their titles are read), then words + progress, or unpairing.
   $('review').hidden = !(view.stage === 'reviewing' && view.titled === true);
+  $('compare').hidden = !(view.stage === 'waiting' && typeof view.words === 'string' && view.words.length > 0);
+  $('words').textContent = view.stage === 'waiting' && typeof view.words === 'string' ? view.words : '';
   $('unpair').hidden = !['unpair', 'unpair-failed'].includes(view.stage);
   $('unpair-go').disabled = false;
   $('unpair-go').textContent = view.stage === 'unpair-failed' ? 'Try again' : view.soleHost?.length ? 'Unpair anyway' : 'Unpair';
   $('unpair-cancel').textContent = view.stage === 'unpair-failed' ? 'Close' : 'Cancel';
-  $('after').hidden = ['asking', 'reviewing', 'unpair', 'unpair-failed', 'sending', 'cancelling', 'unpairing'].includes(view.stage);
+  $('after').hidden = ['reviewing', 'unpair', 'unpair-failed', 'sending', 'cancelling', 'unpairing'].includes(view.stage);
   $('open').hidden = view.stage !== 'done' && !(view.stage === 'cancelled' && view.rooms?.some(r => r.state === 'joined'));
   $('cancel-pairing').hidden = !['waiting', 'cancel-failed'].includes(view.stage);
   $('cancel-pairing').disabled = false;
   $('after-problem').textContent = view.problem || '';
-  if (view.stage === 'asking') {
-    text('Pair this computer?', `A browser calling itself ${view.name}, at ${view.origin}, asks to add ${count} to this computer.`);
-    if (!focused) { focused = true; $('phrase').focus(); }
-    rooms([], false);
-    return;
-  }
   if (view.stage === 'reviewing') {
-    if (view.titled !== true) { text('The phrase matches', `Reading the rooms' names from ${view.origin}…`); rooms([], false); return; }
-    text('Pair these rooms?', `The phrase matches. ${view.origin} lists these rooms; this computer will join them as one of ${view.name}'s devices.`);
+    if (view.titled !== true) { text('Pair this computer?', `A browser calling itself ${view.name}, at ${view.origin}, asks to add ${count} to this computer. Reading the rooms' names…`); rooms([], false); return; }
+    text('Pair these rooms?', `A browser calling itself ${view.name}, at ${view.origin}, asks to add ${count} to this computer. This computer will join them as one of ${view.name}'s devices.`);
     rooms(view.rooms || [], false);
     return;
   }
@@ -106,7 +97,7 @@ function render(view) {
   }
   rooms(['sending', 'waiting', 'cancelling', 'cancelled', 'cancel-failed', 'done', 'failed'].includes(view.stage) ? view.rooms || [] : [], true);
   if (view.stage === 'sending') text('Asking to join your rooms…', `Sending the requests to ${view.origin}.`);
-  else if (view.stage === 'waiting') text('Now confirm in your browser', `The requests are sent. Return to the browser tab where ${view.name} started pairing (or choose Finish desktop pairing at the top of the room), then press Confirm pairing. Keep that browser tab open until it confirms.`);
+  else if (view.stage === 'waiting') text('Now confirm in your browser', `The requests are sent. Return to the browser tab where ${view.name} started pairing, press "The app shows four words", check that the four words match, and confirm pairing. Keep that browser tab open until it confirms.`);
   else if (view.stage === 'cancelling') text('Cancelling pairing…', 'Withdrawing this computer’s pending requests.');
   else if (view.stage === 'cancel-failed') text('Could not cancel pairing', 'Try again to withdraw the pending requests.');
   else if (view.stage === 'cancelled') text('Pairing cancelled', 'Pending requests were withdrawn. Any rooms already joined are still on this computer. You can start a new pairing from your browser.');
@@ -126,26 +117,6 @@ async function refresh() {
 // it has no core permissions, so the app does.
 const close = () => invoke('pair_reject').catch(() => invoke('pair_close'));
 
-$('phrase').addEventListener('input', async () => {
-  $('problem').textContent = '';
-  // Not matched until the app answers for the phrase as typed now; an answer for earlier text is dropped.
-  const typed = $('phrase').value;
-  matched = false;
-  buttons();
-  let answer = false;
-  try { answer = await invoke('pair_check', { typed }) === true; } catch { answer = false; }
-  if ($('phrase').value !== typed) return;
-  matched = answer;
-  buttons();
-});
-$('ask').addEventListener('submit', async event => {
-  event.preventDefault();
-  if (!armed() || !matched) return;
-  $('next').disabled = true;
-  try { await invoke('pair_verify', { typed: $('phrase').value }); $('phrase').value = ''; matched = false; }
-  catch (error) { $('problem').textContent = String(error); }
-  refresh();
-});
 $('pair').addEventListener('click', async () => {
   if (!armed()) return;
   pairing = true;
@@ -163,7 +134,7 @@ $('cancel-pairing').addEventListener('click', async () => {
   try { await invoke('pair_cancel'); } catch (error) { $('after-problem').textContent = String(error); }
   refresh();
 });
-for (const id of ['reject', 'reject2', 'unpair-cancel']) $(id).addEventListener('click', close);
+for (const id of ['reject', 'unpair-cancel']) $(id).addEventListener('click', close);
 $('close').addEventListener('click', () => (['sending', 'waiting', 'cancel-failed', 'unpairing'].includes(stage) ? invoke('pair_close') : close()).catch(() => {}));
 $('open').addEventListener('click', () => invoke('pair_open').catch(() => {}));
 // Back in focus: the buttons wait again, so the click that brought the window forward can't press them.

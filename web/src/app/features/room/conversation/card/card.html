@@ -29,6 +29,7 @@
     referrerpolicy="no-referrer"
     loading="eager"
     (load)="onFrameLoad()"
+    (error)="onFrameError()"
     [title]="labels().frameTitle"
   ></iframe>
 }

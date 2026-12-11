@@ -6,7 +6,7 @@
     [estimateOf]="estimateEntry"
     [label]="text().workspace.conversationLabel"
     [snapshotKey]="snapshotKey()"
-    [atLiveEnd]="atLiveEnd()"
+    [atLiveEnd]="followLiveEnd()"
     [loading]="loading()"
     [loadingLabel]="text().conversation.loadingLabel"
     (nearTop)="onNearTop()"
@@ -19,34 +19,26 @@
           <mr-day-divider [row]="r" />
         }
         @case ('task-line') {
-          @defer (on immediate) {
-            <mr-task-line
-              [row]="r"
-              [viewerId]="viewerId()"
-              [members]="members()"
-              [admitted]="admitted()"
-              [busy]="busy()"
-              [undoPending]="isUndoPending(r.topicCurated)"
-              (openTask)="onOpenTask($event)"
-              (openThread)="openThreadRequested.emit($event)"
-              (undoTopic)="onUndoTopic($event)"
-            />
-          }
+          <mr-task-line
+            [row]="r"
+            [viewerId]="viewerId()"
+            [members]="members()"
+            [admitted]="admitted()"
+            [busy]="busy()"
+            [undoPending]="isUndoPending(r.topicCurated)"
+            (openTask)="onOpenTask($event)"
+            (openThread)="openThreadRequested.emit($event)"
+            (undoTopic)="onUndoTopic($event)"
+          />
         }
         @case ('room-rename-line') {
-          @defer (on immediate) {
-            <mr-room-rename-line [row]="r" />
-          }
+          <mr-room-rename-line [row]="r" />
         }
         @case ('handoff-line') {
-          @defer (on immediate) {
-            <mr-handoff-line [row]="r" />
-          }
+          <mr-handoff-line [row]="r" />
         }
         @case ('rename-line') {
-          @defer (on immediate) {
-            <mr-rename-line [row]="r" />
-          }
+          <mr-rename-line [row]="r" />
         }
         @case ('decision') {
           @defer (on immediate) {
@@ -78,24 +70,16 @@
           }
         }
         @case ('fold') {
-          @defer (on immediate) {
-            <mr-events-fold [row]="r" (toggled)="onToggleFold($event)" />
-          }
+          <mr-events-fold [row]="r" (toggled)="onToggleFold($event)" />
         }
         @case ('history-note') {
-          @defer (on immediate) {
-            <mr-history-note [row]="r" />
-          }
+          <mr-history-note [row]="r" />
         }
         @case ('claim-note') {
-          @defer (on immediate) {
-            <mr-claim-note [row]="r" />
-          }
+          <mr-claim-note [row]="r" />
         }
         @case ('thread-pause-note') {
-          @defer (on immediate) {
-            <mr-thread-pause-note [row]="r" />
-          }
+          <mr-thread-pause-note [row]="r" />
         }
         @case ('unread-divider') {
           <mr-unread-divider [row]="r" />
@@ -105,19 +89,17 @@
         }
         @case ('message') {
           @if (folded(r)) {
-            @defer (on immediate) {
-              <mr-agent-line
-                [row]="r"
-                [viewerId]="viewerId()"
-                [members]="members()"
-                [admitted]="admitted()"
-                [busy]="busy()"
-                [undoPending]="isUndoPending(r.topicCurated)"
-                [settling]="toggledKey() === r.key"
-                (expand)="unfold($event)"
-                (undoTopic)="onUndoTopic($event)"
-              />
-            }
+            <mr-agent-line
+              [row]="r"
+              [viewerId]="viewerId()"
+              [members]="members()"
+              [admitted]="admitted()"
+              [busy]="busy()"
+              [undoPending]="isUndoPending(r.topicCurated)"
+              [settling]="toggledKey() === r.key"
+              (expand)="unfold($event)"
+              (undoTopic)="onUndoTopic($event)"
+            />
           } @else if (r.surface === 'outcome' && !r.retracted) {
             @defer (on immediate) {
               <mr-outcome-card

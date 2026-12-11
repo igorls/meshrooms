@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash, createHmac, hkdfSync, pbkdf2Sync } from 'node:crypto';
 import { PAIR_WORDS } from './pair-word-list';
-import { decodeSecret, encodeSecret, newSecret, normalPhrase, pairBindKey, pairLink, pairingName, pairingPhrase, pairingProof, pairingSas, OFFER_ALPHABET, OFFER_CODE_BITS, OFFER_CODE_LENGTH, OFFER_ITERATIONS, OFFER_VERSION, newOfferCode, normalOfferCode } from './pairing';
+import { decodeSecret, encodeSecret, newSecret, normalPhrase, pairBindKey, pairLink, pairingName, pairingPhrase, pairingProof, pairingSas, previewDesktop, OFFER_ALPHABET, OFFER_CODE_BITS, OFFER_CODE_LENGTH, OFFER_ITERATIONS, OFFER_VERSION, newOfferCode, normalOfferCode } from './pairing';
+import { deviceId } from './protocol';
 import { phoneKeys } from './phone-pairing';
 import { forgetOfferKeys, offerKeys, offerSecret, offerLookup } from './pairing-offer';
 
@@ -121,4 +122,41 @@ test('the key a pairing binds the app\'s key with is HMAC(K, "meshrooms-pair-bin
   expect(bind).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(await pairBindKey(k, crypto.randomUUID())).not.toBe(bind);
   expect(await pairBindKey(newSecret(), room)).not.toBe(bind);
+});
+
+test('previewDesktop derives key-bound words from the previewed app key and computes deviceId locally so a swapped key changes the words', async () => {
+  const secret = COUNT;
+  const appKey = btoa(String.fromCharCode(...new Uint8Array(65).fill(0x04)));
+  const swappedKey = btoa(String.fromCharCode(...new Uint8Array(65).fill(0x04).map((b, i) => (i === 64 ? 0x05 : b))));
+  const calls: Array<{ roomId: string; secret: string; options: { preview: true; desktop: true } }> = [];
+  const seenApp = await previewDesktop({
+    rooms: ['room-1', 'room-2'],
+    secret,
+    link: async (roomId, s, options) => {
+      calls.push({ roomId, secret: s, options });
+      if (roomId === 'room-1') throw Object.assign(new Error('not found'), { code: 'pairing-not-found' });
+      // Service returns a spoofed deviceId; previewDesktop must ignore it and hash publicKey locally.
+      return { preview: { label: 'Meshrooms app', publicKey: appKey, deviceId: 'f'.repeat(64) } };
+    },
+  });
+  expect(calls).toEqual([
+    { roomId: 'room-1', secret: encodeSecret(secret), options: { preview: true, desktop: true } },
+    { roomId: 'room-2', secret: encodeSecret(secret), options: { preview: true, desktop: true } },
+  ]);
+  expect(seenApp).toEqual({
+    label: 'Meshrooms app',
+    deviceId: await deviceId(appKey),
+    publicKey: appKey,
+    words: await pairingSas(secret, appKey),
+  });
+  expect(seenApp!.deviceId).not.toBe('f'.repeat(64));
+
+  const seenSwapped = await previewDesktop({
+    rooms: ['room-2'],
+    secret,
+    link: async () => ({ preview: { label: 'Meshrooms app', publicKey: swappedKey, deviceId: 'f'.repeat(64) } }),
+  });
+  expect(seenSwapped!.words).toBe(await pairingSas(secret, swappedKey));
+  expect(seenSwapped!.words).not.toBe(seenApp!.words);
+  expect(seenApp!.words).not.toBe(await pairingPhrase(secret));
 });

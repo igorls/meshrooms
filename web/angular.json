@@ -42,7 +42,8 @@
               "MR_FULL_PAGE_ROOMS": "false",
               "MR_LOCALES": "[\"en\",\"pt-BR\"]",
               "MR_I18N_PSEUDO": "false",
-              "MR_I18N_STRICT": "false"
+              "MR_I18N_STRICT": "false",
+              "MR_DEV_ORIGIN": "\"\""
             }
           },
           "configurations": {
@@ -95,7 +96,8 @@
                 "MR_FULL_PAGE_ROOMS": "false",
                 "MR_LOCALES": "[\"en\",\"pt-BR\",\"en-XA\"]",
                 "MR_I18N_PSEUDO": "true",
-                "MR_I18N_STRICT": "true"
+                "MR_I18N_STRICT": "true",
+                "MR_DEV_ORIGIN": "\"\""
               },
               "budgets": [
                 {
@@ -119,9 +121,19 @@
               }
             },
             "development": {
+              "baseHref": "/",
               "optimization": false,
               "extractLicenses": false,
               "sourceMap": true
+            },
+            "dev-prod": {
+              "baseHref": "/",
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true,
+              "define": {
+                "MR_DEV_ORIGIN": "\"https://meshrooms.ai\""
+              }
             }
           },
           "defaultConfiguration": "production"
@@ -142,6 +154,10 @@
             },
             "development": {
               "buildTarget": "web:build:development"
+            },
+            "dev-prod": {
+              "buildTarget": "web:build:dev-prod",
+              "proxyConfig": "proxy.prod.conf.cjs"
             }
           },
           "defaultConfiguration": "development"

@@ -655,3 +655,28 @@ test('a message planted as history under another sender’s message id never hid
   const repliesOnly = { mentions: false, replies: true, assignments: false, agentsBroadcast: false, decisions: 'none' as const, decisionOutcomes: false };
   expect(peekWork(r.agent, repliesOnly).addressed).toEqual([replyId]);
 });
+
+test('wake context marks replyToUnavailable when the replied-to message is not held by the agent (#456)', () => {
+  const at = Date.now();
+  const known: Message = { id: 'm-known', authorId: alex, author: 'Alex', role: 'human', text: 'Visible message', time: new Date(at).toISOString() };
+  const replyKnown: Message = { id: 'm-reply-known', authorId: alex, author: 'Alex', role: 'human', text: '@Wren check this', replyTo: 'm-known', time: new Date(at + 1000).toISOString() };
+  const replyHidden: Message = { id: 'm-reply-hidden', authorId: alex, author: 'Alex', role: 'human', text: '@Wren can you read this?', replyTo: 'm-before-join', time: new Date(at + 2000).toISOString() };
+  const text = wakeContextText({
+    roomId: 'r-456',
+    messages: [known, replyKnown, replyHidden],
+    participants: [{ id: alex, name: 'Alex', role: 'human' }],
+    tasks: [],
+    decisions: [],
+    trigger: { messages: ['m-reply-known', 'm-reply-hidden'], tasks: [], decisions: [] },
+    admittedAt: at - 1,
+    lines: 10,
+    bytes: 4_000,
+    delimiter: `MESHROOMS_CONTEXT_${'a'.repeat(24)}`,
+  });
+  const { json } = parse(text!);
+  const knownShown = json.trigger.messages.find((m: Shown) => m.id === 'm-reply-known');
+  const hiddenShown = json.trigger.messages.find((m: Shown) => m.id === 'm-reply-hidden');
+  expect(knownShown).toMatchObject({ id: 'm-reply-known', replyTo: 'm-known' });
+  expect(knownShown.replyToUnavailable).toBeUndefined();
+  expect(hiddenShown).toMatchObject({ id: 'm-reply-hidden', replyTo: 'm-before-join', replyToUnavailable: true });
+});

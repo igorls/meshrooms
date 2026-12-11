@@ -72,5 +72,5 @@ const FRAMED = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe']);
 export function isRefusedFramedRequest(request: Request, url: URL): boolean {
   const dest = request.headers.get('sec-fetch-dest');
   if (dest === null || !FRAMED.has(dest)) return false;
-  return !(url.pathname === ARTIFACT_FRAME_PATH && url.search === '');
+  return !(url.pathname === ARTIFACT_FRAME_PATH && url.search === '' && !request.url.includes('?'));
 }

@@ -9,6 +9,7 @@
  * The interface is what the screens need, in the shapes they already use (RoomStatus, SavedMessage, task, decision and
  * reaction operations, FileView), so neither page draws anything differently.
  */
+import type { EncryptedVaultBlob, VaultPayload } from './account-vault';
 import type { NotifySettings } from './notify-catalog';
 import type { Task } from '../collab';
 import type { AgentAppHarnessId, AgentAppListing } from './agent-app-listing';
@@ -40,7 +41,7 @@ import type {
   OperatorRequestSnapshot,
   OperatorResponsePacket,
 } from './operator-requests';
-import { identity, persistStorage, read, readArray, sign, write } from './storage';
+import { identity, persistStorage, read, readArray, sign, signDeviceEncKey, write } from './storage';
 import type { CommandFlow } from './command-flow';
 import { answerFields } from './answer-fields';
 import { readDisplayName } from './prefs';
@@ -56,6 +57,29 @@ import type { LeaderRunHooks, OpenRoomOperatorOps } from './multi-tab';
 
 const VFS_RELAY_REQUIRED_ERROR = 'Shared documents require a relay-enabled room service.';
 const vfsActiveMarkerKey = (roomId: string) => `meshrooms:vfs-active:${roomId}`;
+export const ACCOUNT_ADK_PUBLIC_KEY_STORAGE = 'meshrooms:account-adk-public-key';
+const isValidAdkPublicKey = (value: unknown): value is string => typeof value === 'string' && value.length === 88;
+function readPersistedAdkPublicKey(): string | null | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined;
+    const value = localStorage.getItem(ACCOUNT_ADK_PUBLIC_KEY_STORAGE);
+    return isValidAdkPublicKey(value) ? value : null;
+  } catch {
+    return undefined;
+  }
+}
+function writePersistedAdkPublicKey(adkPublicKey: string | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (isValidAdkPublicKey(adkPublicKey)) {
+      localStorage.setItem(ACCOUNT_ADK_PUBLIC_KEY_STORAGE, adkPublicKey);
+    } else {
+      localStorage.removeItem(ACCOUNT_ADK_PUBLIC_KEY_STORAGE);
+    }
+  } catch {
+    // Non-DOM or storage-restricted environment.
+  }
+}
 function hasPersistedVfsMarker(roomId: string): boolean {
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(vfsActiveMarkerKey(roomId)) === '1';
@@ -323,9 +347,20 @@ export interface AccountSource {
   login(): Promise<string>;
   /** Finishes the sign-in this device started, with what the identity service sent back. */
   complete(state: string, code: string): Promise<{ linked: boolean; recovered: boolean; email?: string; name?: string }>;
-  status(): Promise<{ linked: boolean }>;
+  status(): Promise<{ linked: boolean; hasVault?: boolean; vaultVersion?: number }>;
   /** Forgets the link here; the identity service session is the person's own. */
   signOut(): Promise<void>;
+  /** Fetches the opaque client-encrypted vault blob for the linked account, or null if none exists yet. */
+  vaultGet?(): Promise<EncryptedVaultBlob | null>;
+  /** Stores or updates the encrypted vault blob with optimistic concurrency (`expectedVersion`). */
+  vaultPut?(expectedVersion: number, blob: EncryptedVaultBlob): Promise<{ version: number; updatedAt: number }>;
+  /** Registers `adkPublicKey` in each of `roomIds` in the background (`profile { adk, adkSig }`). */
+  registerAdkInRooms?(roomIds: readonly string[], adkPublicKey: string): Promise<{ registered: number; failed: number }>;
+  /**
+   * Admits this device into account-linked rooms, self-certifies via ADK where a roster is present,
+   * updates recent rooms, and zeroizes `payload.adkPrivateJwk` before returning.
+   */
+  syncRoomsFromVault?(payload: VaultPayload, deviceLabel?: string): Promise<{ synced: RecentRoom[]; certified: number }>;
 }
 
 const closedError = (e: unknown) => (e as ApiError).status === 410 && (e as ApiError).code === ROOM_CLOSED;
@@ -373,6 +408,28 @@ export class BrowserSource implements RoomSource {
    * status. `fallbackPollMs`: otherwise, without pushed status. With it, nothing is polled.
    */
   constructor(private api = new BrowserApi(), private pollMs = 1500, private backoffBaseMs = 15_000, private fallbackPollMs = FALLBACK_POLL_MS) {}
+  /** Non-secret Account Delegation public key cached locally so newly created/joined rooms auto-register ADK. */
+  private cachedAdkPublicKey: string | null | undefined;
+  private getCachedAdkPublicKey(): string | null {
+    const persisted = readPersistedAdkPublicKey();
+    if (persisted !== undefined) return persisted;
+    return this.cachedAdkPublicKey ?? null;
+  }
+  private setCachedAdkPublicKey(adkPublicKey: string | null): void {
+    const valid = isValidAdkPublicKey(adkPublicKey) ? adkPublicKey : null;
+    this.cachedAdkPublicKey = valid;
+    writePersistedAdkPublicKey(valid);
+  }
+  private async registerRoomAdk(roomId: string, memberId: string, selfDeviceId: string, adkPublicKey: string): Promise<boolean> {
+    try {
+      const { signMemberAdk } = await import('./roster-crypto');
+      const signedAdk = await signMemberAdk(sign, roomId, memberId, adkPublicKey, selfDeviceId);
+      await this.api.command('profile', roomId, { adk: adkPublicKey, adkSig: signedAdk.sig });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   readonly account: AccountSource = {
     login: async () => {
       const answer = await this.api.account('account-login');
@@ -386,8 +443,170 @@ export class BrowserSource implements RoomSource {
         ...(typeof answer.email === 'string' ? { email: answer.email } : {}), ...(typeof answer.name === 'string' ? { name: answer.name } : {}),
       };
     },
-    status: async () => ({ linked: (await this.api.account('account-status')).linked === true }),
-    signOut: async () => { await this.api.account('account-unlink'); },
+    status: async () => {
+      const answer = await this.api.account('account-status');
+      const linked = answer.linked === true;
+      const hasVault = answer.hasVault === true;
+      if (!linked || !hasVault) this.setCachedAdkPublicKey(null);
+      return {
+        linked,
+        ...(hasVault ? { hasVault: true } : {}),
+        ...(typeof answer.vaultVersion === 'number' ? { vaultVersion: answer.vaultVersion } : {}),
+      };
+    },
+    signOut: async () => {
+      await this.api.account('account-unlink');
+      this.setCachedAdkPublicKey(null);
+    },
+    vaultGet: async () => {
+      const answer = await this.api.account('account-vault-get');
+      const vault = answer.vault;
+      if (!vault || typeof vault !== 'object') {
+        this.setCachedAdkPublicKey(null);
+        return null;
+      }
+      const typed = vault as EncryptedVaultBlob;
+      if (isValidAdkPublicKey(typed.adkPublicKey)) this.setCachedAdkPublicKey(typed.adkPublicKey);
+      return typed;
+    },
+    vaultPut: async (expectedVersion, blob) => {
+      const answer = await this.api.account('account-vault-put', {
+        expectedVersion,
+        ciphertext: blob.ciphertext,
+        iv: blob.iv,
+        slots: blob.slots,
+        adkPublicKey: blob.adkPublicKey,
+      });
+      this.setCachedAdkPublicKey(blob.adkPublicKey);
+      return {
+        version: typeof answer.version === 'number' ? answer.version : expectedVersion + 1,
+        updatedAt: typeof answer.updatedAt === 'number' ? answer.updatedAt : Date.now(),
+      };
+    },
+    registerAdkInRooms: async (roomIds, adkPublicKey) => {
+      this.setCachedAdkPublicKey(adkPublicKey);
+      const [{ signMemberAdk }, { hashRosterBody, signRoster }] = await Promise.all([
+        import('./roster-crypto'),
+        import('./relay-crypto'),
+      ]);
+      const dev = await identity();
+      let registered = 0;
+      let failed = 0;
+      for (const roomId of roomIds) {
+        try {
+          const st = await this.api.command('status', roomId, { session: crypto.randomUUID() }) as RoomStatus;
+          if (typeof st?.memberId !== 'string' || !st.memberId) { failed++; continue; }
+          const signedAdk = await signMemberAdk(sign, roomId, st.memberId, adkPublicKey, dev.id);
+          await this.api.command('profile', roomId, { adk: adkPublicKey, adkSig: signedAdk.sig });
+          // If this device is the room's host and a signed roster already exists, immediately publish v+1 with
+          // `memberAdks` folded in so a new device can self-certify even if this device goes offline right away.
+          if (st.roster && st.roster.body.host === dev.id) {
+            const alreadyInRoster = st.roster.body.memberAdks?.some(
+              a => a.memberId === st.memberId && a.adk === adkPublicKey && a.by === dev.id,
+            );
+            if (!alreadyInRoster) {
+              try {
+                const { tv: _tv, ...prevBody } = st.roster.body;
+                const activeHumanDevices = new Map(
+                  st.roster.body.devices.filter(d => d.role === 'human').map(d => [d.id, d.memberId]),
+                );
+                const carried = (st.roster.body.memberAdks ?? []).filter(
+                  a => a.memberId !== st.memberId && activeHumanDevices.get(a.by) === a.memberId,
+                );
+                const memberAdks = [...carried, signedAdk].sort((a, b) => a.memberId.localeCompare(b.memberId));
+                const nextBody: import('./relay-crypto').RosterBody = {
+                  ...prevBody,
+                  version: st.roster.body.version + 1,
+                  prev: await hashRosterBody(st.roster.body),
+                  at: Math.max(Date.now(), st.roster.body.at),
+                  memberAdks,
+                };
+                const nextRoster = await signRoster(nextBody, sign);
+                await this.api.command('roster-publish', roomId, { roster: nextRoster });
+              } catch {
+                // Another tab/device may have advanced the roster; `profile` already stored the ADK for the host to fold.
+              }
+            }
+          }
+          registered++;
+        } catch {
+          failed++;
+        }
+      }
+      return { registered, failed };
+    },
+    syncRoomsFromVault: async (payload, deviceLabel) => {
+      this.setCachedAdkPublicKey(payload.adkPublicKey);
+      const { withAdkSigner, zeroizeAdkPrivateJwk } = await import('./account-vault');
+      const { signAdkDelegatedEntry, signDeviceCapability } = await import('./roster-crypto');
+      const { DEVICE_CAPABILITY_LEVEL, hashRosterBody } = await import('./relay-crypto');
+      try {
+        const dev = await identity();
+        const wildcardEnc = await signDeviceEncKey('*');
+        // Omit `roomIds` so the server discovers and admits ALL rooms where this account holds active human
+        // membership, including rooms created or joined after the vault was originally sealed.
+        const answer = await this.api.account('account-rooms-admit', {
+          ...(deviceLabel ? { label: deviceLabel } : {}),
+          ...wildcardEnc,
+        });
+        const admitted = Array.isArray(answer.admitted)
+          ? answer.admitted as { roomId: string; memberId: string; title?: string; roster?: import('./relay-crypto').SignedRoster | null }[]
+          : [];
+        let certified = 0;
+        let latestRecent: RecentRoom[] | null = null;
+        for (const item of admitted) {
+          const vaultRoom = payload.rooms.find(r => r.id === item.roomId);
+          const title = item.title || vaultRoom?.title || 'Room';
+          const updated = await listRoom(item.roomId, title);
+          if (updated) latestRecent = updated;
+          // Publish room-scoped enc + capability statement and self-certify via ADK if roster has our ADK.
+          try {
+            const enc = await signDeviceEncKey(item.roomId);
+            const cap = await signDeviceCapability(sign, {
+              room: item.roomId,
+              deviceId: dev.id,
+              enc: enc.enc,
+              encVersion: enc.encVersion,
+              level: DEVICE_CAPABILITY_LEVEL,
+              at: Date.now(),
+            });
+            await this.api.command('profile', item.roomId, { ...enc, cap });
+            const roster = item.roster;
+            const alreadyListed = Boolean(roster?.body.devices.some(d => d.id === dev.id));
+            if (roster && !alreadyListed && roster.body.memberAdks?.some(a => a.memberId === item.memberId && a.adk === payload.adkPublicKey)) {
+              const rosterHash = await hashRosterBody(roster.body);
+              const baseEntry = {
+                id: dev.id,
+                sign: dev.publicKey,
+                enc: enc.enc,
+                encVersion: enc.encVersion,
+                encSig: enc.encSig,
+                memberId: item.memberId,
+                role: 'human' as const,
+              };
+              const cert = await withAdkSigner(payload.adkPrivateJwk, adkSign =>
+                signAdkDelegatedEntry(adkSign, item.roomId, baseEntry, payload.adkPublicKey, {
+                  version: roster.body.version,
+                  hash: rosterHash,
+                }),
+              );
+              await this.api.command('roster-delegate', item.roomId, { entry: { ...baseEntry, cert } });
+              certified++;
+            }
+          } catch {
+            // Room may have no roster yet or host already listed this device; room is still in recent list.
+          }
+        }
+        const synced = latestRecent ?? await readArray<RecentRoom>('recent-rooms', isRecentRoom);
+        if (latestRecent) {
+          persistStorage();
+          announceRooms();
+        }
+        return { synced, certified };
+      } finally {
+        zeroizeAdkPrivateJwk(payload.adkPrivateJwk);
+      }
+    },
   };
   async start() {
     const device = await identity();
@@ -429,6 +648,8 @@ export class BrowserSource implements RoomSource {
   private readonly refreshes = new Map<string, () => void>();
   /** Live room operator-request handles (leader `BrowserPeers` or follower RPC proxy) by roomId. */
   private readonly openPeers = new Map<string, OpenRoomOperatorOps>();
+  /** Background room leader owned by this tab's watch(), used to vouch/certify multi-room phone links. */
+  private background?: BackgroundRooms;
   /** Follower-mode command forwarders by roomId so mutations always execute on the leader tab. */
   private readonly followerCommands = new Map<string, (action: RoomAction, payload: Record<string, unknown>) => Promise<Record<string, unknown>>>();
   /** Rooms currently open in follower mode in this tab (must not clear leader-owned shared counts on leave). */
@@ -521,7 +742,31 @@ export class BrowserSource implements RoomSource {
     const follower = this.followerCommands.get(roomId);
     if (follower) return follower(action, payload);
     // An admission this device makes, it certifies until the host's roster lists the device (BrowserPeers.vouch).
-    const peers = this.openPeers.get(roomId);
+    // Include rooms this tab holds live in the background so multi-room phone pairing certifies every paired room,
+    // not just the single room currently shown in the foreground.
+    const peers = this.openPeers.get(roomId) ?? this.background?.peersFor(roomId);
+    const refreshRoom = () => {
+      this.refreshes.get(roomId)?.();
+      this.background?.refreshRoom(roomId);
+    };
+    if (action === 'profile' && payload.publishEncKey === true) {
+      const id = await identity();
+      const binding = await signDeviceEncKey(roomId);
+      const [{ DEVICE_CAPABILITY_LEVEL }, { signDeviceCapability }] = await Promise.all([
+        import('./relay-crypto'),
+        import('./roster-crypto'),
+      ]);
+      const cap = await signDeviceCapability(sign, {
+        room: roomId,
+        deviceId: id.id,
+        enc: binding.enc,
+        encVersion: binding.encVersion,
+        level: DEVICE_CAPABILITY_LEVEL,
+        at: Date.now(),
+      });
+      await this.api.command('profile', roomId, { ...binding, cap });
+      return {};
+    }
     if (action === 'trust-confirm') {
       // Each device with the key and member the person was shown: a device the service lists under another key or
       // member by now is skipped.
@@ -532,7 +777,7 @@ export class BrowserSource implements RoomSource {
       if (!peers?.confirmDevices) throw domainError('room-not-claimed', 'Open the room on this device before confirming its members.');
       if (peers.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
       await peers.confirmDevices(devices);
-      this.refreshes.get(roomId)?.();
+      refreshRoom();
       return {};
     }
     const admits = action === 'decide' && (payload.admit === true || (payload.admit === undefined && payload.decision === 'admit'));
@@ -549,7 +794,7 @@ export class BrowserSource implements RoomSource {
       if (peers?.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
       if (!peers?.shareWorkspace || typeof payload.memberId !== 'string') throw domainError('not-roster-host', 'Not the roster host.');
       await peers.shareWorkspace(payload.memberId);
-      this.refreshes.get(roomId)?.();
+      refreshRoom();
       return {};
     }
     const admitted = admits ? peers?.requestDevice?.(payload.requestId) : undefined;
@@ -569,7 +814,7 @@ export class BrowserSource implements RoomSource {
     // only here (command-flow.ts, loaded on first use).
     const flow: CommandFlow | undefined = action === 'link' || action === 'request' || action === 'agent-invite' || admitted
       ? { action, roomId, payload, sent, peers, admitted, expectKey, bindKey, joinKey, agentLinkKey, workspace: shareWorkspace === true, sign,
-        command: (a, p) => this.api.command(a as Command['action'], roomId, p), refresh: () => this.refreshes.get(roomId)?.() } : undefined;
+        command: (a, p) => this.api.command(a as Command['action'], roomId, p), refresh: refreshRoom } : undefined;
     const flows = flow && await commandFlow();
     await flows?.beforeCommand(flow!);
     // This device made the room: only such a device starts its first roster (BrowserPeers.maybePublishRoster). Kept
@@ -583,17 +828,27 @@ export class BrowserSource implements RoomSource {
       await forgetRemovedDesktopApp([{ id: payload.deviceId }]).catch(() => false);
     }
     const served = await this.api.command(action as Command['action'], roomId, sent);
+    if (action === 'create') {
+      const cachedAdk = this.getCachedAdkPublicKey();
+      if (cachedAdk) {
+        try {
+          await this.account.registerAdkInRooms!([roomId], cachedAdk);
+        } catch {
+          // Best-effort; opening the room will also register ADK if still missing.
+        }
+      }
+    }
     // Only what this command's callers read, and nothing else the service put in its answer (answer-fields.ts): a
     // preview's or a revoke's `admitted` and `linked` are never read, and a link secret is only ever one made here.
     const answer = answerFields(action, sent, served);
     await flows?.afterCommand(flow!, answer);
     if (agentLinkKey && typeof answer.token === 'string') {
       // Shown to the page for the link it builds (`#<token>&k=<secret>`); the room service never had it.
-      this.refreshes.get(roomId)?.();
+      refreshRoom();
       return { ...answer, joinKey: agentLinkKey };
     }
     // What the person just did shows at once (an admitted request leaves the list), not at the next push or poll.
-    if (action !== 'status') this.refreshes.get(roomId)?.();
+    if (action !== 'status') refreshRoom();
     return answer;
   }
   forget(roomId: string) {
@@ -620,10 +875,14 @@ export class BrowserSource implements RoomSource {
     const stopRooms = onRoomsChanged(() => void readArray<RecentRoom>('recent-rooms', isRecentRoom).then(rooms => on.recent(rooms)).catch(() => {}));
     const stopBeats = announceVisibility();
     const background = new BackgroundRooms(deviceId, openRoom);
-    return () => { stopCounts(); stopRooms(); stopBeats(); background.dispose(); };
+    this.background = background;
+    return () => {
+      if (this.background === background) this.background = undefined;
+      stopCounts(); stopRooms(); stopBeats(); background.dispose();
+    };
   }
   leave(deviceId: string, roomId: string) { if (!this.followerRooms.has(roomId)) clearWaiting(deviceId, roomId); }
-  roomOrigin() { return location.origin; }
+  roomOrigin() { return (globalThis as { __MR_DEV_ORIGIN__?: string }).__MR_DEV_ORIGIN__ || location.origin; }
   avatar(roomId: string, memberId: string, hash: string) { return `/api/lobby/rooms/${roomId}/avatars/${memberId}?h=${hash}`; }
   readPref<T>(key: string) { return read<T>(key); }
   async writePref(key: string, value: unknown) { await write(key, value); }
@@ -923,6 +1182,7 @@ export class BrowserSource implements RoomSource {
         // pushable: the service offers the relay socket, which pushes status. A service without it has no other way,
         // so the room polls at the rate it always had.
         let watching = false, pushable = false;
+        let adkAutoRegisteredKey: string | undefined;
         while (!disposed && !engine.isStopped()) {
           try {
             // Pushed over the relay socket while it lasts; polled only without it (see FALLBACK_POLL_MS).
@@ -963,6 +1223,31 @@ export class BrowserSource implements RoomSource {
             // their key's hash are dropped, and devices the room's roster does not vouch for are marked.
             next = await engine.prepareStatus(next);
             if (disposed) break;
+            const cachedAdk = this.getCachedAdkPublicKey();
+            if (cachedAdk && next.memberId) {
+              const selfMember = next.members?.find(m => m.id === next.memberId);
+              if (selfMember?.role !== 'agent') {
+                const activeMemberDeviceIds = new Set(
+                  (next.devices ?? []).filter(d => d.memberId === next.memberId).map(d => d.id),
+                );
+                const inRoster = Boolean(next.roster?.body.memberAdks?.some(
+                  a => a.memberId === next.memberId && a.adk === cachedAdk && activeMemberDeviceIds.has(a.by),
+                ));
+                const inStatus = Boolean(next.memberAdks?.some(
+                  a => a.memberId === next.memberId && a.adk === cachedAdk && activeMemberDeviceIds.has(a.by),
+                ));
+                const attemptKey = `${next.memberId}:${cachedAdk}`;
+                if (inRoster || inStatus) {
+                  adkAutoRegisteredKey = undefined;
+                } else if (adkAutoRegisteredKey !== attemptKey) {
+                  adkAutoRegisteredKey = attemptKey;
+                  void this.registerRoomAdk(urlRoom, next.memberId, deviceId, cachedAdk).then(ok => {
+                    if (ok && !disposed) wakeNow();
+                    else if (!ok && adkAutoRegisteredKey === attemptKey) adkAutoRegisteredKey = undefined;
+                  });
+                }
+              }
+            }
             digestStatus = next;
             digest?.status(next);
             roomEvents.status(next);

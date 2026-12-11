@@ -1,21 +1,322 @@
 @if (linked() === true) {
-  <p class="mr-muted" data-account-signed-in>{{ signedInLine() }}</p>
+  <div class="mr-account__identity">
+    <div class="mr-account__who">
+      <span class="mr-account__avatar" aria-hidden="true">{{ accountInitials() }}</span>
+      <div class="mr-account__who-text">
+        <div class="mr-account__name-row">
+          <span class="mr-account__name">{{ accountDisplayName() }}</span>
+          <span class="mr-account__pill" [class.is-synced]="hasVault()">
+            <span class="mr-account__pill-dot" aria-hidden="true"></span>
+            <span>{{ hasVault() ? text().accountSyncedBadge : text().accountLinkedBadge }}</span>
+          </span>
+        </div>
+        <p class="mr-account__sub mr-muted" data-account-signed-in>{{ signedInLine() }}</p>
+      </div>
+    </div>
+    <button
+      mrButton
+      variant="quiet"
+      size="compact"
+      type="button"
+      class="mr-account__sign-out"
+      [disabled]="busy()"
+      data-account-sign-out
+      (click)="signOut()"
+    >
+      {{ text().accountSignOut }}
+    </button>
+  </div>
 } @else {
-  <p class="mr-muted">{{ text().accountHint }}</p>
+  <div class="mr-account__row mr-account__row--standalone">
+    <div class="mr-account__row-meta">
+      <div class="mr-account__row-title">{{ text().accountHeading }}</div>
+      <p class="mr-account__row-desc mr-muted">{{ text().accountHint }}</p>
+    </div>
+    @if (linked() !== undefined) {
+      <div class="mr-account__row-action">
+        <button
+          mrButton
+          variant="primary"
+          size="compact"
+          type="button"
+          [disabled]="busy()"
+          data-account-sign-in
+          (click)="signIn()"
+        >
+          {{ text().accountSignIn }}
+        </button>
+      </div>
+    }
+  </div>
 }
+
 @if (outcomeLine(); as line) {
   <p mrNotice [tone]="outcome() === 'recovered' ? 'success' : outcome() === 'cancelled' ? 'info' : 'warn'" live="status" data-account-outcome>{{ line }}</p>
+}
+@if (vaultNotice(); as notice) {
+  <p mrNotice tone="success" live="status" data-account-vault-notice>{{ notice }}</p>
 }
 @if (error(); as message) {
   <p mrNotice tone="error" live="alert" data-account-error>{{ message }}</p>
 }
-@if (linked() !== undefined) {
-  <div class="mr-account__actions">
-    @if (linked()) {
-      <button mrButton type="button" [disabled]="busy()" data-account-sign-out (click)="signOut()">{{ text().accountSignOut }}</button>
+
+@if (linked() === true && vaultCapable()) {
+  <section class="mr-account__vault" data-account-vault>
+    <div class="mr-account__section-label">{{ text().accountSyncHeading }}</div>
+
+    @if (!hasVault()) {
+      @if (vaultMode() === 'setup') {
+        <div class="mr-account__vault-panel" data-vault-setup-form>
+          <label class="mr-account__field" for="mr-vault-pass">
+            <span>{{ text().accountSyncPassphraseLabel }}</span>
+            <input
+              id="mr-vault-pass"
+              class="mr-account__input"
+              type="password"
+              autocomplete="new-password"
+              data-vault-passphrase
+              [placeholder]="text().accountSyncPassphrasePlaceholder"
+              [value]="passphrase()"
+              [disabled]="busy()"
+              (input)="onPassphraseInput($event)"
+            />
+          </label>
+          <label class="mr-account__field" for="mr-vault-pass-confirm">
+            <span>{{ text().accountSyncPassphraseConfirm }}</span>
+            <input
+              id="mr-vault-pass-confirm"
+              class="mr-account__input"
+              type="password"
+              autocomplete="new-password"
+              data-vault-passphrase-confirm
+              [placeholder]="text().accountSyncPassphrasePlaceholder"
+              [value]="confirmPassphrase()"
+              [disabled]="busy()"
+              (input)="onConfirmPassphraseInput($event)"
+            />
+          </label>
+          @if (passkeyAvailable) {
+            <label class="mr-account__checkbox">
+              <input
+                type="checkbox"
+                data-vault-use-passkey
+                [checked]="usePasskey()"
+                [disabled]="busy()"
+                (change)="onUsePasskeyChange($event)"
+              />
+              <span>{{ text().accountSyncUsePasskey }}</span>
+            </label>
+          }
+          <div class="mr-account__form-actions">
+            <button mrButton variant="quiet" size="compact" type="button" [disabled]="busy()" (click)="cancelVaultMode()">
+              {{ text().accountSyncCancel }}
+            </button>
+            <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" data-vault-setup-submit (click)="setupVault()">
+              {{ text().accountSyncSave }}
+            </button>
+          </div>
+        </div>
+      } @else {
+        <div class="mr-account__row">
+          <div class="mr-account__row-meta">
+            <p class="mr-account__row-desc mr-muted">{{ text().accountSyncHint }}</p>
+          </div>
+          <div class="mr-account__row-action">
+            <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" data-vault-enable (click)="openVaultMode('setup')">
+              {{ text().accountSyncEnable }}
+            </button>
+          </div>
+        </div>
+      }
     } @else {
-      <button mrButton variant="primary" type="button" [disabled]="busy()" data-account-sign-in (click)="signIn()">{{ text().accountSignIn }}</button>
+      @if (vaultMode() === 'unlock') {
+        <div class="mr-account__vault-panel" data-vault-unlock-form>
+          <p class="mr-account__row-desc mr-muted">{{ text().accountSyncUnlockHint }}</p>
+          @if (passkeyAvailable && hasPasskeySlot()) {
+            <div class="mr-account__actions">
+              <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" data-vault-unlock-passkey (click)="unlockWithPasskey()">
+                {{ text().accountSyncUnlockPasskey }}
+              </button>
+            </div>
+          }
+          <label class="mr-account__field" for="mr-vault-unlock-pass">
+            <span>{{ text().accountSyncPassphraseLabel }}</span>
+            <input
+              id="mr-vault-unlock-pass"
+              class="mr-account__input"
+              type="password"
+              autocomplete="current-password"
+              data-vault-unlock-passphrase-input
+              [value]="passphrase()"
+              [disabled]="busy()"
+              (input)="onPassphraseInput($event)"
+            />
+          </label>
+          <div class="mr-account__form-actions">
+            <button mrButton variant="quiet" size="compact" type="button" [disabled]="busy()" (click)="cancelVaultMode()">
+              {{ text().accountSyncCancel }}
+            </button>
+            <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" data-vault-unlock-submit (click)="unlockWithPassphrase()">
+              {{ text().accountSyncUnlockPassphrase }}
+            </button>
+          </div>
+        </div>
+      } @else if (vaultMode() === 'add-passkey') {
+        <div class="mr-account__vault-panel" data-vault-add-passkey-form>
+          <label class="mr-account__field" for="mr-vault-add-pk-pass">
+            <span>{{ text().accountSyncCurrentPassphraseLabel }}</span>
+            <input
+              id="mr-vault-add-pk-pass"
+              class="mr-account__input"
+              type="password"
+              autocomplete="current-password"
+              [value]="currentPassphrase()"
+              [disabled]="busy()"
+              (input)="onCurrentPassphraseInput($event)"
+            />
+          </label>
+          <div class="mr-account__form-actions">
+            <button mrButton variant="quiet" size="compact" type="button" [disabled]="busy()" (click)="cancelVaultMode()">
+              {{ text().accountSyncCancel }}
+            </button>
+            <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" (click)="addPasskeySlot()">
+              {{ text().accountSyncAddPasskey }}
+            </button>
+          </div>
+        </div>
+      } @else if (vaultMode() === 'change-passphrase') {
+        <div class="mr-account__vault-panel" data-vault-change-passphrase-form>
+          <label class="mr-account__field" for="mr-vault-cur-pass">
+            <span>{{ text().accountSyncCurrentPassphraseLabel }}</span>
+            <input
+              id="mr-vault-cur-pass"
+              class="mr-account__input"
+              type="password"
+              autocomplete="current-password"
+              data-vault-current-passphrase
+              [value]="currentPassphrase()"
+              [disabled]="busy()"
+              (input)="onCurrentPassphraseInput($event)"
+            />
+          </label>
+          <label class="mr-account__field" for="mr-vault-new-pass">
+            <span>{{ text().accountSyncNewPassphraseLabel }}</span>
+            <input
+              id="mr-vault-new-pass"
+              class="mr-account__input"
+              type="password"
+              autocomplete="new-password"
+              data-vault-new-passphrase
+              [placeholder]="text().accountSyncPassphrasePlaceholder"
+              [value]="passphrase()"
+              [disabled]="busy()"
+              (input)="onPassphraseInput($event)"
+            />
+          </label>
+          <label class="mr-account__field" for="mr-vault-new-pass-confirm">
+            <span>{{ text().accountSyncPassphraseConfirm }}</span>
+            <input
+              id="mr-vault-new-pass-confirm"
+              class="mr-account__input"
+              type="password"
+              autocomplete="new-password"
+              data-vault-new-passphrase-confirm
+              [placeholder]="text().accountSyncPassphrasePlaceholder"
+              [value]="confirmPassphrase()"
+              [disabled]="busy()"
+              (input)="onConfirmPassphraseInput($event)"
+            />
+          </label>
+          <div class="mr-account__form-actions">
+            <button mrButton variant="quiet" size="compact" type="button" [disabled]="busy()" (click)="cancelVaultMode()">
+              {{ text().accountSyncCancel }}
+            </button>
+            <button mrButton variant="primary" size="compact" type="button" [disabled]="busy()" data-vault-change-submit (click)="changePassphrase()">
+              {{ text().accountSyncUpdatePassphrase }}
+            </button>
+          </div>
+        </div>
+      } @else {
+        <p class="mr-account__vault-status mr-muted" data-vault-enabled>{{ text().accountSyncEnabled }}</p>
+
+        <div class="mr-account__rows">
+          @if (passkeyAvailable) {
+            <div class="mr-account__row">
+              <div class="mr-account__row-lead">
+                <svg mrIcon name="shield" [size]="15" class="mr-account__row-icon" />
+                <div class="mr-account__row-meta">
+                  <div class="mr-account__row-title">{{ text().accountSyncPasskeyTitle }}</div>
+                  <p class="mr-account__row-desc mr-muted">{{ text().accountSyncPasskeyRowHint }}</p>
+                </div>
+              </div>
+              <div class="mr-account__row-action">
+                <button
+                  mrButton
+                  variant="secondary"
+                  size="compact"
+                  type="button"
+                  [disabled]="busy()"
+                  data-vault-open-add-passkey
+                  (click)="openVaultMode('add-passkey')"
+                >
+                  {{ text().accountSyncAddPasskey }}
+                </button>
+              </div>
+            </div>
+          }
+
+          <div class="mr-account__row">
+            <div class="mr-account__row-lead">
+              <svg mrIcon name="lock" [size]="15" class="mr-account__row-icon" />
+              <div class="mr-account__row-meta">
+                <div class="mr-account__row-title">{{ text().accountSyncPassphraseRowTitle }}</div>
+                <p class="mr-account__row-desc mr-muted">{{ text().accountSyncPassphraseRowHint }}</p>
+              </div>
+            </div>
+            <div class="mr-account__row-action">
+              <button
+                mrButton
+                variant="quiet"
+                size="compact"
+                type="button"
+                [disabled]="busy()"
+                data-vault-open-change-passphrase
+                (click)="openVaultMode('change-passphrase')"
+              >
+                {{ text().accountSyncChangeShort }}
+              </button>
+            </div>
+          </div>
+
+          <div class="mr-account__row">
+            <div class="mr-account__row-lead">
+              <svg mrIcon name="devices" [size]="15" class="mr-account__row-icon" />
+              <div class="mr-account__row-meta">
+                <div class="mr-account__row-title">{{ text().accountSyncResyncTitle }}</div>
+                <p class="mr-account__row-desc mr-muted">{{ text().accountSyncResyncHint }}</p>
+              </div>
+            </div>
+            <div class="mr-account__row-action">
+              <button
+                mrButton
+                variant="quiet"
+                size="compact"
+                type="button"
+                [disabled]="busy()"
+                data-vault-open-unlock
+                (click)="openVaultMode('unlock')"
+              >
+                {{ text().accountSyncUnlockPassphrase }}
+              </button>
+            </div>
+          </div>
+        </div>
+      }
     }
-  </div>
+  </section>
 }
-<p class="mr-account__privacy mr-muted">{{ text().accountPrivacy }}</p>
+
+<p class="mr-account__privacy mr-muted">
+  <svg mrIcon name="lock" [size]="14" class="mr-account__privacy-icon" />
+  <span>{{ text().accountPrivacy }}</span>
+</p>

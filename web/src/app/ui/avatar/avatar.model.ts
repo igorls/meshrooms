@@ -1,6 +1,6 @@
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg';
 export type MemberRole = 'human' | 'agent';
-export type MemberPresenceState = 'online' | 'idle' | 'working' | 'offline';
+export type MemberPresenceState = 'online' | 'idle' | 'working' | 'relay' | 'offline';
 
 export interface MemberView {
   readonly id: string;

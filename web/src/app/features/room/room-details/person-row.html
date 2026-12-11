@@ -33,7 +33,19 @@
     </div>
 
     @if (deviceAwaitingHost()) {
-      <span class="mr-person-row__note">{{ rm.deviceAwaitingHost }}</span>
+      <span class="mr-person-row__note mr-person-row__note--action">
+        <span>{{ rm.deviceAwaitingHost }}</span>
+        @if (isHostViewer() && awaitingDevices().length > 0 && confirming() !== 'device') {
+          <button
+            type="button"
+            class="mr-person-row__link mr-focus-ring"
+            [disabled]="busy()"
+            (click)="openConfirmDevices()"
+          >
+            {{ rm.confirmDevice }}
+          </button>
+        }
+      </span>
     }
 
     @if (isHostViewer() && withoutWorkspace()) {

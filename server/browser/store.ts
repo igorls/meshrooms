@@ -1069,3 +1069,134 @@ export function getRoomSummary(db: Database, id: string, now = Date.now()): Room
   ).get(ROOM_META_VERSION, id) as RoomSummaryRow | null;
   return row ? toRoomSummary(row) : null;
 }
+
+/** Opaque client-encrypted Account Vault row stored in `account_vaults`. */
+export type StoredAccountVault = {
+  accountId: string;
+  version: number;
+  ciphertext: string;
+  iv: string;
+  slotsJson: string;
+  adkPublicKey: string;
+  updatedAt: number;
+};
+
+/** Additive tables for Account Vault storage and account-linked devices (safe for older releases). */
+export function ensureAccountVaultTables(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS account_vaults (
+      account_id TEXT PRIMARY KEY,
+      version INTEGER NOT NULL,
+      ciphertext TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      slots_json TEXT NOT NULL,
+      adk_public_key TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS account_devices (
+      account_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      linked_at INTEGER NOT NULL,
+      PRIMARY KEY (account_id, device_id)
+    );
+    CREATE INDEX IF NOT EXISTS account_devices_device ON account_devices(device_id);`);
+}
+
+export function getAccountVault(db: Database, accountId: string): StoredAccountVault | null {
+  const row = db.query(
+    'SELECT account_id, version, ciphertext, iv, slots_json, adk_public_key, updated_at FROM account_vaults WHERE account_id=?'
+  ).get(accountId) as {
+    account_id: string; version: number; ciphertext: string; iv: string; slots_json: string; adk_public_key: string; updated_at: number;
+  } | null;
+  if (!row) return null;
+  return {
+    accountId: row.account_id,
+    version: row.version,
+    ciphertext: row.ciphertext,
+    iv: row.iv,
+    slotsJson: row.slots_json,
+    adkPublicKey: row.adk_public_key,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Atomically writes or updates an account's encrypted vault with optimistic concurrency (`expectedVersion`).
+ * Returns `{ ok: true, version }` on success or `{ ok: false, currentVersion }` on version mismatch.
+ */
+export function putAccountVault(
+  db: Database,
+  input: { accountId: string; expectedVersion: number; ciphertext: string; iv: string; slotsJson: string; adkPublicKey: string; updatedAt: number },
+): { ok: true; version: number } | { ok: false; currentVersion: number } {
+  const existing = db.query('SELECT version FROM account_vaults WHERE account_id=?').get(input.accountId) as { version: number } | null;
+  const currentVersion = existing?.version ?? 0;
+  if (input.expectedVersion !== currentVersion) {
+    return { ok: false, currentVersion };
+  }
+  const nextVersion = currentVersion + 1;
+  db.query(
+    `INSERT INTO account_vaults (account_id, version, ciphertext, iv, slots_json, adk_public_key, updated_at)
+     VALUES (?,?,?,?,?,?,?)
+     ON CONFLICT(account_id) DO UPDATE SET
+       version=excluded.version,
+       ciphertext=excluded.ciphertext,
+       iv=excluded.iv,
+       slots_json=excluded.slots_json,
+       adk_public_key=excluded.adk_public_key,
+       updated_at=excluded.updated_at`
+  ).run(input.accountId, nextVersion, input.ciphertext, input.iv, input.slotsJson, input.adkPublicKey, input.updatedAt);
+  return { ok: true, version: nextVersion };
+}
+
+export function deleteAccountVault(db: Database, accountId: string): void {
+  db.query('DELETE FROM account_vaults WHERE account_id=?').run(accountId);
+}
+
+export function recordAccountDevice(db: Database, accountId: string, deviceId: string, linkedAt: number): void {
+  db.query(
+    'INSERT INTO account_devices (account_id, device_id, linked_at) VALUES (?,?,?) ON CONFLICT(account_id, device_id) DO UPDATE SET linked_at=excluded.linked_at'
+  ).run(accountId, deviceId, linkedAt);
+}
+
+export function listAccountDevices(db: Database, accountId: string): string[] {
+  const rows = db.query('SELECT device_id FROM account_devices WHERE account_id=? ORDER BY linked_at ASC').all(accountId) as { device_id: string }[];
+  return rows.map(r => r.device_id);
+}
+
+export function removeAccountDevice(db: Database, accountId: string, deviceId: string): void {
+  db.query('DELETE FROM account_devices WHERE account_id=? AND device_id=?').run(accountId, deviceId);
+}
+
+export function clearAccountDevices(db: Database, accountId: string): void {
+  db.query('DELETE FROM account_devices WHERE account_id=?').run(accountId);
+}
+
+/**
+ * Returns distinct active human `(roomId, memberId)` pairs where any device in `deviceIds` is currently admitted
+ * (`is_human = 1 AND retired = 0`), optionally restricted to `roomIds`.
+ */
+export function listAccountHumanRoomMemberships(
+  db: Database,
+  deviceIds: readonly string[],
+  roomIds?: readonly string[],
+): { roomId: string; memberId: string }[] {
+  const uniqueDevices = [...new Set(deviceIds.filter(d => typeof d === 'string' && d.length > 0))];
+  if (!uniqueDevices.length) return [];
+  const hasTable = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_devices' LIMIT 1").get();
+  if (!hasTable) return [];
+  const devPlaceholders = uniqueDevices.map(() => '?').join(',');
+  if (roomIds && roomIds.length > 0) {
+    const uniqueRooms = [...new Set(roomIds.filter(r => typeof r === 'string' && r.length > 0))];
+    if (!uniqueRooms.length) return [];
+    const roomPlaceholders = uniqueRooms.map(() => '?').join(',');
+    const rows = db.query(
+      `SELECT DISTINCT room_id, member_id FROM room_devices
+       WHERE device_id IN (${devPlaceholders}) AND room_id IN (${roomPlaceholders}) AND is_human = 1 AND retired = 0`
+    ).all(...uniqueDevices, ...uniqueRooms) as { room_id: string; member_id: string }[];
+    return rows.map(r => ({ roomId: r.room_id, memberId: r.member_id }));
+  }
+  const rows = db.query(
+    `SELECT DISTINCT room_id, member_id FROM room_devices
+     WHERE device_id IN (${devPlaceholders}) AND is_human = 1 AND retired = 0`
+  ).all(...uniqueDevices) as { room_id: string; member_id: string }[];
+  return rows.map(r => ({ roomId: r.room_id, memberId: r.member_id }));
+}

@@ -1204,7 +1204,7 @@ export async function requestBrowserLink(dir: string, isOurDaemon: (pid: number)
   return { url: result.url, expiresInSeconds: result.expiresInSeconds ?? TICKET_TTL_MS / 1000 };
 }
 /** The daemon the endpoint file names, once its pid checks out and its server answered the hello challenge for its port. */
-async function provenDaemon(dir: string, isOurDaemon: (pid: number) => boolean, withheld: string) {
+export async function provenDaemon(dir: string, isOurDaemon: (pid: number) => boolean, withheld: string) {
   const record = readLocalApi(dir);
   if (!record || !isOurDaemon(record.pid)) throw new Error('Meshrooms is not running on this machine. Start it with daemon start, then try again.');
   const base = `http://127.0.0.1:${record.port}`, nonce = randomBytes(24).toString('base64url');

@@ -248,7 +248,9 @@ export function buildMeshDisplayNodes(input: {
     ) {
       activities.set(member.id, deriveActivity([input.activity[member.id]], true, input.now));
     } else {
-      activities.set(member.id, deriveActivity([], false, input.now));
+      const memberDevs = input.devices.filter(d => d.memberId === member.id);
+      const onlineAtService = memberDevs.some(d => Boolean((d as { session?: string; online?: boolean }).online || (d as { session?: string }).session));
+      activities.set(member.id, deriveActivity([], false, input.now, onlineAtService));
     }
   }
 
@@ -319,7 +321,7 @@ export function buildMeshDisplayNodes(input: {
     } else {
       const a = activities.get(member.id) ?? { state: 'offline' as const };
       state = a.state;
-      quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
+      quiet = a.state !== 'offline' && a.state !== 'online' && a.state !== 'relay' && a.quiet !== undefined;
       answering = answeringOf(a, canonicalMsgMap);
       path = pathTo(member.id, a.state === 'offline');
 
@@ -399,6 +401,7 @@ function describeActivity(
   }
 ): string {
   if (a.state === 'offline') return ctx.text.activityOffline;
+  if (a.state === 'relay') return ctx.text.activityRelay;
   if (a.state === 'online') return ctx.text.activityOnline;
   const dur = formatMeshDuration(
     a.quiet !== undefined ? a.quiet : ctx.now - a.since,

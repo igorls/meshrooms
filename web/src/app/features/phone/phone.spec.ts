@@ -556,7 +556,7 @@ describe('phone pairing & landing', () => {
       const page = await connected();
       await page.pass(6_000);
       expect(page.requests()).toBe(0);
-      expect(page.heading()).toBe('Phone linked');
+      expect(page.heading()).toBe('Already connected here');
       expect(page.openLink()).not.toBeNull();
       // Listed too (a reload while it waited for the host, then a new code scanned): Recents offers it from now on.
       expect(page.remembered.mock.calls).toEqual([[ROOM, status]]);

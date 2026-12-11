@@ -8,8 +8,10 @@ release is built, signed and published, and how the Windows build goes to the Mi
 - **When it checks.** A minute after the app starts, then every six hours, plus whenever the person presses **Check for
   updates** (tray, or the status window). After a failed check, the next comes 30 minutes later.
 - **What it reads.** One manifest per platform, `https://meshrooms.wormdb.dev/desktop/<platform>/latest.json`
-  (`windows-x86_64`, `darwin-aarch64`), in Tauri's updater format: a version, a URL and a signature. Each platform is
-  published on its own, so a Windows release never points a Mac at the wrong file.
+  (`windows-x86_64`, `darwin-aarch64`), in Tauri's updater format: a version, a URL and a signature, plus `sha256`
+  (of `url`), `installerSha256` on macOS (of the sibling `.dmg` installer, or `installer: false` on an archive-only
+  update), and `checksumsUrl` (`/desktop/releases/<version>/SHA256SUMS.txt`) for the web download dialog. Each platform
+  is published on its own, so a Windows release never points a Mac at the wrong file.
 - **Download and check.** A newer version is downloaded in the background. The updater refuses it unless its signature
   matches the public key in the app (`plugins.updater.pubkey` in `desktop/src-tauri/tauri.conf.json`), and unless that
   signature names the version the manifest announces (`requireSignedVersion`). The manifest itself isn't signed, so
@@ -60,20 +62,22 @@ MESHROOMS_DEPLOY_HOST=user@host bun run desktop:publish -- --version 0.1.0-alpha
 1. **Signs.** It signs each update file with the update key, bound to the version (`--app-version`). It then checks
    the signature against the app's public key and that version, so a release signed with another key, or for another
    version, never goes out.
-2. **Stages.** It stages the site's layout under `.release/desktop-publish/<version>/`. `--dry-run` stops here.
+2. **Stages.** It stages the site's layout under `.release/desktop-publish/<version>/`, including
+   `desktop/releases/<version>/SHA256SUMS.txt`. `--dry-run` stops here.
 3. **Uploads the files.** They go to `desktop/releases/<version>/` under `MESHROOMS_DESKTOP_ROOT` (default
    `/var/www/meshrooms-desktop`). A file already there with other bytes is refused, because published files never
-   change.
-4. **Switches the manifests.** Only once every file is in place does it replace each platform's manifest, with one
-   atomic move each.
-5. **Reads back.** It reads everything back through the public site.
+   change. `SHA256SUMS.txt` keeps any platform already published for `<version>` and is checked on the host with
+   `sha256sum -c` before it is moved into place.
+4. **Switches the manifests.** Only once every file and `SHA256SUMS.txt` are in place does it replace each platform's
+   manifest, with one atomic move each.
+5. **Reads back.** It reads the manifests, release files and `SHA256SUMS.txt` back through the public site.
 
 A platform left out keeps the version it had. `--notes` adds release notes to the manifests. A run that stopped part
 way can be run again as it was: a signature already published for the same bytes and version is kept (a new one
 would differ, since its trusted comment has the time), and a manifest that already offers the version is written again.
 
 The site serves `/desktop/` from `MESHROOMS_DESKTOP_ROOT`, outside the site's own releases (`deploy/nginx/meshrooms.conf`).
-Manifests are `no-cache`. Release files are cached for good, since they never change.
+Manifests and `SHA256SUMS.txt` are `no-cache`. Release files are cached for good, since they never change.
 
 ### The update key
 

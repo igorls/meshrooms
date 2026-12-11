@@ -26,8 +26,10 @@ import { shownText as attachmentShownText, type AttachmentRef as ShownAttachment
 import { offerText, type DirectOffer } from '@domain/browser/direct';
 
 /** The text a row shows: not the stand-in older devices see for attachments or direct offers alone. */
-const shownText = (body: { text: string; attachments?: ShownAttachment[]; offers?: DirectOffer[] }): string =>
-  body.offers?.length && body.text === offerText(body.offers) ? '' : attachmentShownText(body);
+const shownText = (body: { text: string; attachments?: ShownAttachment[]; offers?: DirectOffer[] }): string => {
+  if (!body.attachments?.length && !body.offers?.length) return body.text;
+  return body.offers?.length && body.text === offerText(body.offers) ? '' : attachmentShownText(body);
+};
 const EMPTY_OFFERS: readonly DirectOffer[] = [];
 import {
   analyzeHistory,
@@ -197,23 +199,69 @@ const MARKDOWN_CACHE_LIMIT = 4096;
 const markdownCache = new Map<string, readonly Block[]>();
 
 const EMPTY_STRINGS: readonly string[] = [];
+const EMPTY_RAW_REACTIONS: readonly ReactionChip[] = [];
 const EMPTY_REACTIONS: readonly ReactionChipView[] = [];
 const EMPTY_ATTACHMENTS: readonly AttachmentRef[] = [];
 const EMPTY_BLOCKS: readonly Block[] = [];
 const EMPTY_SEGMENTS: readonly MentionSegment[] = [];
 const EMPTY_PINNED_ACTIONS: PinnedActionItem[] = [];
+const EMPTY_PINNED_ACTION_VIEWS: readonly PinnedActionView[] = [];
 
-const PLAIN_MD_CHAR_RE = /[\r\n\t\\`*_[\]#>~|]/;
+function isPlainMarkdown(text: string, trimmed: string): boolean {
+  const first = trimmed.charCodeAt(0);
+  if (first === 45 || first === 43) return false;
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 32) {
+      if (c === 9 || c === 10 || c === 13) return false;
+      continue;
+    }
+    if (
+      c === 35 ||
+      c === 42 ||
+      c === 62 ||
+      c === 91 ||
+      c === 92 ||
+      c === 93 ||
+      c === 95 ||
+      c === 96 ||
+      c === 124 ||
+      c === 126
+    ) {
+      return false;
+    }
+    if (c >= 48 && c <= 57) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 46 || next === 41) return false;
+    } else if (c === 104) {
+      if (
+        text.charCodeAt(i + 1) === 116 &&
+        text.charCodeAt(i + 2) === 116 &&
+        text.charCodeAt(i + 3) === 112
+      ) {
+        return false;
+      }
+    } else if (c === 72) {
+      if (
+        text.charCodeAt(i + 1) === 84 &&
+        text.charCodeAt(i + 2) === 84 &&
+        text.charCodeAt(i + 3) === 80
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 function parseMarkdownCached(text: string, issueRepository: string | undefined): readonly Block[] {
-  const trimmed = text.trim();
+  const first = text.charCodeAt(0);
+  const last = text.charCodeAt(text.length - 1);
+  const trimmed =
+    first > 32 && first < 127 && last > 32 && last < 127 ? text : text.trim();
   if (!trimmed) return EMPTY_BLOCKS;
-  if (
-    !PLAIN_MD_CHAR_RE.test(text) &&
-    !text.includes('http') &&
-    !text.includes('HTTP') &&
-    !/^\s*[-+]|\s*\d+[.)]/.test(text)
-  ) {
+  if (isPlainMarkdown(text, trimmed)) {
     return [{ type: 'paragraph', children: [{ type: 'text', text: trimmed }] }];
   }
   const key = `${issueRepository ?? ''}\0${text}`;
@@ -370,10 +418,23 @@ interface MentionNameEntry {
   readonly isBroadcast: boolean;
 }
 
+interface MemberDisplayMeta {
+  readonly authorName: string;
+  readonly authorRole: 'human' | 'agent';
+  readonly authorAvatar: string | null;
+  readonly operatorId: string | null;
+  readonly operatorName: string | null;
+  readonly runtimeLabel: string | null;
+  readonly harnessLabel: string | null;
+  readonly authorCompany: string | null;
+}
+
 interface MentionContext {
   readonly membersRef: readonly BrowserMember[];
   readonly viewerId: string | undefined;
   readonly memberMap: ReadonlyMap<string, BrowserMember>;
+  readonly memberMetaById: ReadonlyMap<string, MemberDisplayMeta>;
+  readonly stackAuthorById: ReadonlyMap<string, { readonly memberId: string; readonly name: string; readonly authorKnown: true }>;
   readonly authorTagById: ReadonlyMap<string, { memberId: string; name: string }>;
   readonly agentIds: ReadonlySet<string>;
   readonly humanIds: ReadonlySet<string>;
@@ -434,10 +495,28 @@ function createMentionContext(
     isBroadcast: true,
   });
   entries.sort((a, b) => b.len - a.len);
+  const memberMetaById = new Map<string, MemberDisplayMeta>();
+  const stackAuthorById = new Map<string, { readonly memberId: string; readonly name: string; readonly authorKnown: true }>();
+  for (const m of members) {
+    const operator = m.operatorId ? memberMap.get(m.operatorId) : undefined;
+    memberMetaById.set(m.id, {
+      authorName: m.name,
+      authorRole: m.role ?? 'human',
+      authorAvatar: m.avatar ?? null,
+      operatorId: m.operatorId ?? null,
+      operatorName: operator?.name ?? null,
+      runtimeLabel: runtimeLabelOf(m),
+      harnessLabel: m.role === 'agent' && m.harness ? m.harness : null,
+      authorCompany: companyOf(m, memberMap)?.name ?? null,
+    });
+    stackAuthorById.set(m.id, { memberId: m.id, name: m.name, authorKnown: true });
+  }
   return {
     membersRef: members,
     viewerId,
     memberMap,
+    memberMetaById,
+    stackAuthorById,
     authorTagById,
     agentIds,
     humanIds,
@@ -548,17 +627,42 @@ function fastMentionedIds(
   return ordered;
 }
 
-const SNIPPET_SPECIAL_RE = /[`\n\r#*_\->•]/;
+function isCleanSnippetFast(text: string): boolean {
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (
+      c === 10 ||
+      c === 13 ||
+      c === 35 ||
+      c === 42 ||
+      c === 45 ||
+      c === 62 ||
+      c === 95 ||
+      c === 96 ||
+      c === 8226 ||
+      (c === 32 && text.charCodeAt(i + 1) === 32)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function cleanSnippetText(text: string, maxLen = 120): string {
   if (!text) return '';
-  if (!SNIPPET_SPECIAL_RE.test(text) && !text.includes('  ')) {
-    const trimmed = text.trim();
+  if (isCleanSnippetFast(text)) {
+    const first = text.charCodeAt(0);
+    const last = text.charCodeAt(text.length - 1);
+    const trimmed =
+      first > 32 && first < 127 && last > 32 && last < 127 ? text : text.trim();
     if (trimmed.length <= maxLen) return trimmed;
     return `${trimmed.slice(0, maxLen - 1).trimEnd()}\u2026`;
   }
   const src = text.includes('```') ? text.replace(/```[\s\S]*?```/g, ' ') : text;
-  const firstLine = src.split(/\n+/).map(l => l.trim()).find(Boolean) ?? '';
+  const firstLine = src.includes('\n')
+    ? (src.split(/\n+/).map(l => l.trim()).find(Boolean) ?? '')
+    : src.trim();
   const cleaned = firstLine
     .replace(/^#{1,6}\s+/, '')
     .replace(/^[-*•>]\s+/, '')
@@ -1580,9 +1684,12 @@ export class TimelineProjector {
     msg?: SavedMessage;
     stackEntry?: ResponseStack;
     stackLen?: number;
-    prevKey?: string;
-    nextKey?: string;
+    prevDeviceId?: string;
+    prevId?: string;
+    nextDeviceId?: string;
+    nextId?: string;
     replyMsg?: SavedMessage;
+    historyForNewcomers?: boolean;
     reactionsSig?: readonly ReactionChip[];
     membersRef?: readonly BrowserMember[];
     viewerId?: string;
@@ -2989,8 +3096,20 @@ export class TimelineProjector {
     };
 
     // Lazily index reactions by messageId ONLY when materializing
+    const hasReactions = input.reactions.length > 0;
+    const historyForNewcomers = input.status?.settings.historyForNewcomers ?? false;
+    const hasEquivocating = historyMeta.equivocatingDevices.size > 0;
+    const hasCollisions = historyMeta.collidingMessageIds.size > 0;
+    const hasThreadSummaries = threadSummaries.size > 0;
+    const hasThreadContexts = threadContextByKey.size > 0;
+    const hasCuration = hasTopicCuration(topicCuration);
+    const activeTopicCuration = hasCuration ? topicCuration : undefined;
+    const allCanonical = this.canonicalById.size === messages.length;
+    const viewerIsAgent = !!viewerId && ctx.memberMap.get(viewerId)?.role === 'agent';
+
     let reactionsByMsgId: Map<string, ReactionChip[]> | undefined;
     const getReactions = (msgId: string): readonly ReactionChip[] => {
+      if (!hasReactions) return EMPTY_RAW_REACTIONS;
       if (!reactionsByMsgId) {
         reactionsByMsgId = new Map();
         for (const r of input.reactions) {
@@ -3002,7 +3121,7 @@ export class TimelineProjector {
           list.push(r);
         }
       }
-      return reactionsByMsgId.get(msgId) ?? [];
+      return reactionsByMsgId.get(msgId) ?? EMPTY_RAW_REACTIONS;
     };
 
     const buildMessageRow = (
@@ -3010,29 +3129,37 @@ export class TimelineProjector {
       prevMsg: SavedMessage | undefined,
       nextMsg: SavedMessage | undefined,
       inStackId: string | null,
-      useCache: boolean
+      useCache: boolean,
+      knownKey?: string
     ): MessageRowView => {
       const body = m.packet.body;
-      const msgKey = messageKey(body.deviceId, body.id);
-      const prevKey = prevMsg ? messageKey(prevMsg.packet.body.deviceId, prevMsg.packet.body.id) : '';
-      const nextKey = nextMsg ? messageKey(nextMsg.packet.body.deviceId, nextMsg.packet.body.id) : '';
+      const msgKey = knownKey ?? messageKey(body.deviceId, body.id);
+      const prevBody = prevMsg?.packet.body;
+      const prevDeviceId = prevBody ? prevBody.deviceId : '';
+      const prevId = prevBody ? prevBody.id : '';
+      const nextBody = nextMsg?.packet.body;
+      const nextDeviceId = nextBody ? nextBody.deviceId : '';
+      const nextId = nextBody ? nextBody.id : '';
       const replied = body.replyTo ? this.canonicalById.get(body.replyTo) : undefined;
-      const msgReactions = getReactions(body.id);
-      const isCanonical = this.canonicalById.get(body.id) === m;
-      const eq = historyMeta.equivocatingDevices.has(body.deviceId);
-      const col = historyMeta.collidingMessageIds.has(body.id);
-      const msgThreadSummary = threadSummaries.get(formatMessageThreadId(body.id));
-      const msgThreadContext = threadContextByKey.get(msgKey);
-      if (useCache) {
+      const msgReactions = hasReactions ? getReactions(body.id) : EMPTY_RAW_REACTIONS;
+      const isCanonical = allCanonical || this.canonicalById.get(body.id) === m;
+      const eq = hasEquivocating && historyMeta.equivocatingDevices.has(body.deviceId);
+      const col = hasCollisions && historyMeta.collidingMessageIds.has(body.id);
+      const msgThreadSummary = hasThreadSummaries ? threadSummaries.get(formatMessageThreadId(body.id)) : undefined;
+      const msgThreadContext = hasThreadContexts ? threadContextByKey.get(msgKey) : undefined;
+      if (useCache && this.materializedCache.size > 0) {
         const cached = this.materializedCache.get(msgKey);
         if (
           cached &&
           cached.slotKind === 'message' &&
           cached.row.kind === 'message' &&
           cached.msg === m &&
-          cached.prevKey === prevKey &&
-          cached.nextKey === nextKey &&
+          cached.prevId === prevId &&
+          cached.prevDeviceId === prevDeviceId &&
+          cached.nextId === nextId &&
+          cached.nextDeviceId === nextDeviceId &&
           cached.replyMsg === replied &&
+          cached.historyForNewcomers === historyForNewcomers &&
           cached.reactionsSig === input.reactions &&
           cached.membersRef === members &&
           cached.viewerId === viewerId &&
@@ -3049,13 +3176,12 @@ export class TimelineProjector {
         }
       }
 
-      const member = ctx.memberMap.get(body.memberId);
-      const authorName = member?.name ?? null;
-      const authorKnown = member !== undefined;
-      const authorRole = member?.role ?? 'human';
-      const operator = member?.operatorId ? ctx.memberMap.get(member.operatorId) : undefined;
+      const meta = ctx.memberMetaById.get(body.memberId);
+      const authorName = meta ? meta.authorName : null;
+      const authorKnown = meta !== undefined;
+      const authorRole = meta ? meta.authorRole : 'human';
       const gone = isRetracted(m);
-      const continuation = inStackId === null && isGrouped(prevMsg, m, this.dayClock, topicCuration);
+      const continuation = inStackId === null && isGrouped(prevMsg, m, this.dayClock, activeTopicCuration);
       const targetBody = replied?.packet.body;
       const targetMember = targetBody ? ctx.memberMap.get(targetBody.memberId) : undefined;
       const shown = gone ? '' : shownText(body);
@@ -3074,6 +3200,7 @@ export class TimelineProjector {
             attachmentNames: targetBody ? (targetBody.attachments ?? []).map(a => a.name) : [],
             retracted: repliedRetracted,
             resolved: !!targetBody,
+            ...(!targetBody && !historyForNewcomers ? { fromBeforeJoin: true } : {}),
           }
         : null;
 
@@ -3091,7 +3218,7 @@ export class TimelineProjector {
         ownDevice &&
         !gone &&
         (!nextMsg ||
-          !isGrouped(m, nextMsg, this.dayClock, topicCuration) ||
+          !isGrouped(m, nextMsg, this.dayClock, activeTopicCuration) ||
           m.receipts.length < m.targets.length);
 
       const segments =
@@ -3101,7 +3228,7 @@ export class TimelineProjector {
       if (viewerId && body.memberId !== viewerId && !gone && body.text.includes('@')) {
         if (!body.text.includes('`') && !body.text.includes('~~~') && shown === body.text) {
           mentionedViewer = segments.some(
-            s => s.kind === 'mention' && (s.isSelf || (s.isBroadcast && ctx.memberMap.get(viewerId)?.role === 'agent'))
+            s => s.kind === 'mention' && (s.isSelf || (s.isBroadcast && viewerIsAgent))
           );
         } else {
           mentionedViewer = fastMentionedIds(body.text, ctx, true).includes(viewerId);
@@ -3115,9 +3242,9 @@ export class TimelineProjector {
 
       const blocks = gone || !shown ? EMPTY_BLOCKS : parseMarkdownCached(shown, issueRepository);
       // An agent card (#407), by the shared rules: one that fails any of them is absent, and a deleted message has none.
-      const card = gone ? undefined : messageCard(body.card, body.attachments);
+      const card = gone || !body.card ? undefined : messageCard(body.card, body.attachments);
 
-      const msgTopicRes = topicCuration ? resolveOverlay(topicCuration, 'message', body.id, body.topicTag) : undefined;
+      const msgTopicRes = hasCuration ? resolveOverlay(topicCuration, 'message', body.id, body.topicTag) : undefined;
       const msgTopicTag = msgTopicRes ? msgTopicRes.topicTag : body.topicTag;
       const msgTopicCurated = msgTopicRes ? topicCuratedFrom(msgTopicRes, 'message', body.id, ctx.memberMap) : undefined;
 
@@ -3130,12 +3257,12 @@ export class TimelineProjector {
         authorName,
         authorKnown,
         authorRole,
-        authorAvatar: member?.avatar ?? null,
-        operatorId: member?.operatorId ?? null,
-        operatorName: operator?.name ?? null,
-        runtimeLabel: runtimeLabelOf(member),
-        harnessLabel: member?.role === 'agent' && member.harness ? member.harness : null,
-        authorCompany: companyOf(member, ctx.memberMap)?.name ?? null,
+        authorAvatar: meta ? meta.authorAvatar : null,
+        operatorId: meta ? meta.operatorId : null,
+        operatorName: meta ? meta.operatorName : null,
+        runtimeLabel: meta ? meta.runtimeLabel : null,
+        harnessLabel: meta ? meta.harnessLabel : null,
+        authorCompany: meta ? meta.authorCompany : null,
         at: body.at,
         text: shown,
         blocks,
@@ -3177,9 +3304,12 @@ export class TimelineProjector {
         this.materializedCache.set(msgKey, {
           slotKind: 'message',
           msg: m,
-          prevKey,
-          nextKey,
+          prevDeviceId,
+          prevId,
+          nextDeviceId,
+          nextId,
           replyMsg: replied,
+          historyForNewcomers,
           reactionsSig: input.reactions,
           membersRef: members,
           viewerId,
@@ -3273,64 +3403,86 @@ export class TimelineProjector {
         }
 
         case 'message': {
-          return buildMessageRow(slot.msg, slot.prevMsg, slot.nextMsg, slot.inStackId, true);
+          return buildMessageRow(slot.msg, slot.prevMsg, slot.nextMsg, slot.inStackId, true, slot.key);
         }
 
         case 'stack': {
           const entry = slot.entry;
-          const cached = this.materializedCache.get(slot.key);
-          if (
-            cached &&
-            cached.slotKind === 'stack' &&
-            cached.stackEntry === entry &&
-            cached.stackLen === entry.messages.length &&
-            cached.expanded === slot.expanded &&
-            cached.autoExpanded === slot.autoExpanded &&
-            cached.membersRef === members
-          ) {
-            return cached.row;
+          if (this.materializedCache.size > 0) {
+            const cached = this.materializedCache.get(slot.key);
+            if (
+              cached &&
+              cached.slotKind === 'stack' &&
+              cached.stackEntry === entry &&
+              cached.stackLen === entry.messages.length &&
+              cached.expanded === slot.expanded &&
+              cached.autoExpanded === slot.autoExpanded &&
+              cached.membersRef === members
+            ) {
+              return cached.row;
+            }
           }
-          const firstLive = entry.messages.find(m => !isRetracted(m)) ?? entry.messages.at(0);
-          const preview: StackPreviewView | null = firstLive ? stackPreviewOf(firstLive) : null;
-          const pinnedActions: PinnedActionView[] = entry.pinnedActions.map(pin => {
-            const msg = pin.message;
-            const mKey = messageKey(msg.packet.body.deviceId, msg.packet.body.id);
-            return {
-              messageId: msg.packet.body.id,
-              messageKey: mKey,
-              memberId: msg.packet.body.memberId,
-              authorName: ctx.memberMap.get(msg.packet.body.memberId)?.name ?? null,
-              kind: pin.kind,
-              snippet: pin.snippet,
-              isHint: !!pin.isHint,
-            };
-          });
+          const msgs = entry.messages;
+          const msgLen = msgs.length;
+          const messageKeys = new Array<string>(msgLen);
+          let liveCount = 0;
+          let firstLive: SavedMessage | undefined;
+          for (let k = 0; k < msgLen; k++) {
+            const m = msgs[k];
+            const mb = m.packet.body;
+            messageKeys[k] = messageKey(mb.deviceId, mb.id);
+            if (!isRetracted(m)) {
+              liveCount++;
+              if (firstLive === undefined) firstLive = m;
+            }
+          }
+          const previewMsg = firstLive ?? msgs.at(0);
+          const preview: StackPreviewView | null = previewMsg ? stackPreviewOf(previewMsg) : null;
+          const pinnedActions: readonly PinnedActionView[] =
+            entry.pinnedActions.length === 0
+              ? EMPTY_PINNED_ACTION_VIEWS
+              : entry.pinnedActions.map(pin => {
+                  const msg = pin.message;
+                  const mb = msg.packet.body;
+                  return {
+                    messageId: mb.id,
+                    messageKey: messageKey(mb.deviceId, mb.id),
+                    memberId: mb.memberId,
+                    authorName: ctx.memberMap.get(mb.memberId)?.name ?? null,
+                    kind: pin.kind,
+                    snippet: pin.snippet,
+                    isHint: !!pin.isHint,
+                  };
+                });
 
+          const authorsLen = entry.authors.length;
+          const authors = new Array<{ readonly memberId: string; readonly name: string | null; readonly authorKnown: boolean }>(authorsLen);
           const jumpChips: StackJumpChipView[] = [];
-          for (const a of entry.authors) {
-            const firstMsg = entry.messages.find(
-              m => !isRetracted(m) && m.packet.body.memberId === a.memberId
-            );
-            if (!firstMsg) continue;
-            const mBody = firstMsg.packet.body;
-            const authorMember = ctx.memberMap.get(a.memberId);
+          for (let ai = 0; ai < authorsLen; ai++) {
+            const a = entry.authors[ai];
+            const cachedAuthor = ctx.stackAuthorById.get(a.memberId);
+            const authorEntry = cachedAuthor ?? { memberId: a.memberId, name: null, authorKnown: false };
+            authors[ai] = authorEntry;
+            let firstIdx = -1;
+            for (let k = 0; k < msgLen; k++) {
+              const m = msgs[k];
+              if (!isRetracted(m) && m.packet.body.memberId === a.memberId) {
+                firstIdx = k;
+                break;
+              }
+            }
+            if (firstIdx < 0) continue;
+            const firstMsg = msgs[firstIdx];
             jumpChips.push({
               memberId: a.memberId,
-              authorName: authorMember?.name ?? null,
-              authorKnown: authorMember !== undefined,
-              messageId: mBody.id,
-              messageKey: messageKey(mBody.deviceId, mBody.id),
-              preview: firstMsg === firstLive && preview ? preview : stackPreviewOf(firstMsg),
+              authorName: authorEntry.name,
+              authorKnown: authorEntry.authorKnown,
+              messageId: firstMsg.packet.body.id,
+              messageKey: messageKeys[firstIdx],
+              preview: firstMsg === previewMsg && preview ? preview : stackPreviewOf(firstMsg),
             });
           }
 
-          const messageKeys = entry.messages.map(m =>
-            messageKey(m.packet.body.deviceId, m.packet.body.id)
-          );
-          let liveCount = 0;
-          for (let k = 0; k < entry.messages.length; k++) {
-            if (!isRetracted(entry.messages[k])) liveCount++;
-          }
           const row: TimelineRowView = {
             kind: 'stack',
             key: entry.id,
@@ -3339,17 +3491,10 @@ export class TimelineProjector {
             at: entry.at,
             expanded: slot.expanded,
             autoExpanded: slot.autoExpanded,
-            messageCount: entry.messages.length,
+            messageCount: msgLen,
             liveCount,
             messageKeys,
-            authors: entry.authors.map(a => {
-              const authorMember = ctx.memberMap.get(a.memberId);
-              return {
-                memberId: a.memberId,
-                name: authorMember?.name ?? null,
-                authorKnown: authorMember !== undefined,
-              };
-            }),
+            authors,
             jumpChips,
             pinnedActions,
             hiddenPinnedCount: entry.hiddenPinnedCount,
@@ -3361,7 +3506,7 @@ export class TimelineProjector {
           this.materializedCache.set(slot.key, {
             slotKind: 'stack',
             stackEntry: entry,
-            stackLen: entry.messages.length,
+            stackLen: msgLen,
             expanded: slot.expanded,
             autoExpanded: slot.autoExpanded,
             membersRef: members,
@@ -3694,9 +3839,11 @@ export class TimelineProjector {
       materialize: (start: number, end: number): readonly TimelineRowView[] => {
         const clampedStart = Math.max(0, start);
         const clampedEnd = Math.min(slots.length, end);
-        const out: TimelineRowView[] = [];
-        for (let idx = clampedStart; idx < clampedEnd; idx++) {
-          out.push(materializeSlot(slots[idx]));
+        const count = clampedEnd - clampedStart;
+        if (count <= 0) return [];
+        const out = new Array<TimelineRowView>(count);
+        for (let i = 0; i < count; i++) {
+          out[i] = materializeSlot(slots[clampedStart + i]);
         }
         return out;
       },

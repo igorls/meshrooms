@@ -26,3 +26,5 @@ website/privacy/index.html security@meshrooms.ai  # official public security and
 website/privacy/index.html support@meshrooms.ai  # official public beta support contact address
 SECURITY.md security@meshrooms.ai  # official public security and abuse contact address
 SECURITY.md support@meshrooms.ai  # official public beta support contact address
+Dockerfile MESHROOMS_TRUSTED_PROXIES=172.16.0.0/12  # documented Docker bridge CIDR example
+deploy/docker.env.example MESHROOMS_TRUSTED_PROXIES=172.16.0.0/12  # documented Docker bridge CIDR example

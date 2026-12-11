@@ -74,6 +74,7 @@ export function splitRelayRecipients(packet: unknown, opts: Omit<EncryptEnvelope
       roster: opts.rosterVersion,
       ...(opts.rosterHash ? { rh: opts.rosterHash } : {}),
       ...(opts.rosterHead ? { rs: opts.rosterHead } : {}),
+      ...(opts.rosterTransfers?.length ? { rt: opts.rosterTransfers } : {}),
       lane: opts.lane,
       to: {},
       ...(opts.hold ? { hold: true } : {}),

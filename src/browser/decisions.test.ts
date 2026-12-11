@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  castVote, decisionSummary, decisionTaskTitle, foldDecisions, isSteward, openDecision, reviseDecision,
+  castVote, decisionOpHash, decisionSummary, decisionTaskTitle, foldDecisions, isSteward, openDecision, reviseDecision,
   validDecisionBody, validVoteBody, voteOptionIds,
   type DecisionBody, type RoomMembers, type VoteBody,
 } from './decisions';
@@ -79,8 +79,8 @@ describe('decision revision and close integrity (COL-2, COL-3)', () => {
     const closed = reviseDecision(as(wren), { ...d, tally: { result: 'no-votes', optionIds: [], tally: { o1: 0, o2: 0 }, voters: 0, people: 3 } }, { close: true });
     // Votes cast in the same millisecond are listed by member (the same on every device).
     expect(closed.counted).toEqual([
-      { vote: aliceVote.id, memberId: alice, optionId: 'o1' },
-      { vote: bobVote.id, memberId: bob, optionId: 'o2' },
+      { vote: aliceVote.id, hash: decisionOpHash(aliceVote), memberId: alice, optionId: 'o1' },
+      { vote: bobVote.id, hash: decisionOpHash(bobVote), memberId: bob, optionId: 'o2' },
     ].sort((x, y) => (aliceVote.at === bobVote.at ? (x.memberId < y.memberId ? -1 : 1) : 0)));
     expect(closed.outcome).toEqual({ result: 'draw', optionIds: ['o1', 'o2'], tally: { o1: 1, o2: 1 }, voters: 2, people: 3 });
     expect(validDecisionBody(closed, roomId)).toBe(true);

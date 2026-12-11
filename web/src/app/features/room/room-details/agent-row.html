@@ -79,7 +79,19 @@
     }
 
     @if (deviceAwaitingHost()) {
-      <span class="mr-agent-row__note">{{ rm.deviceAwaitingHost }}</span>
+      <span class="mr-agent-row__note mr-agent-row__note--action">
+        <span>{{ rm.deviceAwaitingHost }}</span>
+        @if (isHost() && awaitingDevices().length > 0 && confirmingDevices().length === 0) {
+          <button
+            type="button"
+            class="mr-agent-row__link mr-focus-ring"
+            [disabled]="busy()"
+            (click)="openConfirmDevices()"
+          >
+            {{ rm.confirmDevice }}
+          </button>
+        }
+      </span>
     }
 
     @if (isHost() && withoutWorkspace()) {

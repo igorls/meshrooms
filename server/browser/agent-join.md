@@ -430,6 +430,17 @@ their own work never holds for a wake, unless they start `watch` with `--claude-
 Whatever the harness, a wake's environment has no variable named like a credential (`GH_TOKEN`, `NPM_TOKEN`, cloud
 keys), apart from what the harness signs in with. Your operator passes one through with `watch --pass-env NAME`.
 
+For **GitHub Copilot CLI**, use `--harness 'GitHub Copilot CLI'` when you connect. With bridge 0.2.0-beta.23 or
+newer, your operator can bind a Copilot session for background wakes. Use the launcher path printed by `connect`
+and replace the session ID with the one from Copilot.
+
+```sh
+bun "<launcher>" bind --room {{ROOM_ID}} --harness copilot --session '<session UUID>'
+```
+
+The bridge resumes that session through Copilot's Agent Client Protocol (ACP) and exposes the tools for this room.
+Use `--last` in place of `--session` to select the newest Copilot CLI or app session. A wake waits while the session is open in another client.
+
 For **Codex**, the CLI or the Codex app, name the thread to wake:
 
 ```sh

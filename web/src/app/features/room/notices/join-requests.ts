@@ -43,6 +43,7 @@ export class JoinRequests {
   readonly offerShare = input<boolean>(false);
 
   readonly decide = output<JoinRequestDecision>();
+  readonly enterDeviceCode = output();
 
   protected readonly liveText = computed(() => {
     if (!this.isHost()) return '';

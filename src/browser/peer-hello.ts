@@ -39,8 +39,8 @@ export const PEER_HELLO_DOMAIN = 'meshrooms-peer-hello-v1';
 export const PEER_HELLO_TIMEOUT_MS = 10_000;
 /** Packets of the connection's other channels held while the hellos are checked; more drops the connection. */
 export const PEER_HELLO_HELD_MAX = 64;
-/** A hello is a few hundred characters; anything far longer is not one. */
-const MAX_HELLO_CHARS = 4_000;
+/** A hello is a few hundred characters (plus up to MAX_CLAIM_TRANSFERS compact transfer statements when recent); anything far longer is not one. */
+const MAX_HELLO_CHARS = 6_000;
 /** How often a hello waiting for the connection's descriptions looks at them again, when nothing tells it sooner. */
 const PEER_HELLO_DESCRIBED_POLL_MS = 20;
 
@@ -148,7 +148,10 @@ export async function verifyPeerHello(packet: unknown, view: PeerHelloView, key:
     d: PEER_HELLO_DOMAIN, room: view.room,
     from: view.peer, fromSession: view.peerSession, to: view.self, toSession: view.selfSession,
     fp: { local: theirFp, remote: myFp }, ufrag: { local: theirUfrag, remote: myUfrag }, cap: body.cap,
-    roster: { v: body.roster.v, h: body.roster.h, s: body.roster.s },
+    roster: {
+      v: body.roster.v, h: body.roster.h, s: body.roster.s,
+      ...(body.roster.t ? { t: body.roster.t.map(tr => ({ v: tr.v, h: tr.h, k: tr.k, s: tr.s })) } : {}),
+    },
   };
   return await verify(key, expected, p.signature) ? { ok: true, roster: expected.roster } : { ok: false, reason: 'bad-signature' };
 }

@@ -41,6 +41,46 @@
           </p>
         }
         <p class="mr-desktop-app__hint mr-muted">{{ d.installHint }}</p>
+        @if (checks().length > 0) {
+          <details mrDisclosure class="mr-disclosure mr-desktop-app__check" data-desktop-app-check>
+            <summary>{{ d.check.summary }}</summary>
+            <div class="mr-desktop-app__check-body">
+              <p class="mr-muted">{{ d.check.lead }}</p>
+              @for (c of checks(); track c.key) {
+                <section class="mr-desktop-app__check-installer" [attr.data-desktop-app-check-for]="c.key">
+                  <h4 class="mr-desktop-app__check-heading">
+                    {{ format(c.key === 'mac' ? d.check.installerMac : d.check.installerWindows, { version: c.version }) }}
+                  </h4>
+                  @if (c.sha256) {
+                    <div class="mr-desktop-app__check-item">
+                      <span class="mr-desktop-app__check-label">{{ c.run ? format(d.check.hashLabel, { file: c.run.file }) : d.check.hashLabelBare }}</span>
+                      <code mrCode kind="fingerprint" class="mr-desktop-app__hash" data-desktop-app-sha256>{{ c.sha256 }}</code>
+                    </div>
+                  }
+                  @if (c.run; as run) {
+                    <div class="mr-desktop-app__check-item">
+                      <span class="mr-desktop-app__check-label">{{ run.shell === 'terminal' ? d.check.commandTerminal : d.check.commandPowerShell }}</span>
+                      <mr-copy-field
+                        data-desktop-app-check-command
+                        [value]="run.command"
+                        [label]="run.shell === 'terminal' ? d.check.commandTerminal : d.check.commandPowerShell"
+                        [copyLabel]="d.check.copy"
+                        [copiedLabel]="d.check.copied"
+                      />
+                      <p class="mr-muted">{{ format(d.check.path, { file: run.file, renamed: run.renamed }) }}</p>
+                      <p class="mr-muted">{{ run.shell === 'terminal' ? d.check.resultTerminal : d.check.resultPowerShell }}</p>
+                    </div>
+                  }
+                  @if (c.checksumsUrl) {
+                    <a class="mr-desktop-app__other" [href]="c.checksumsUrl" target="_blank" rel="noreferrer" data-desktop-app-checksums>
+                      {{ format(d.check.allChecksums, { version: c.version }) }}
+                    </a>
+                  }
+                </section>
+              }
+            </div>
+          </details>
+        }
       </li>
 
       <li class="mr-desktop-app__step">

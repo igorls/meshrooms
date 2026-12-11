@@ -8,9 +8,9 @@
 import { HOST_PIN } from './join-proof';
 import { deviceId, verify } from './protocol';
 import {
-  DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_TIME, RELAY_PROTOCOL_VERSION, canonicalJson, canonicalize, hasCapability, hashRosterBody,
-  importEncPublicKey, rosterHead, verifyEncBinding, type DeviceCapability, type MemberJoin,
-  type RemovedRosterEntry, type RosterBody, type RosterCert, type RosterCertBase, type RosterEntry, type SignFn, type SignedRoster,
+  DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_REMOVED, MAX_ROSTER_TIME, RELAY_PROTOCOL_VERSION, canonicalJson, canonicalize, hasCapability, hashRosterBody,
+  importEncPublicKey, rosterHead, rosterTransfer, verifyEncBinding, type DeviceCapability, type MemberAdk, type MemberJoin,
+  type RemovedRosterEntry, type RosterBody, type RosterCert, type RosterCertBase, type RosterEntry, type RosterTransfer, type SignFn, type SignedRoster,
   type VerifyRosterOptions, type VerifyRosterResult,
 } from './relay-crypto';
 
@@ -61,11 +61,12 @@ function isPlainObj(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function delegatedCertPayload(room: string, entry: Omit<RosterEntry, 'cert'>, base?: RosterCertBase) {
+function delegatedCertPayload(room: string, entry: Omit<RosterEntry, 'cert'>, base?: RosterCertBase, adk?: true) {
   return canonicalize({
     kind: 'roster-cert',
     room,
     ...(base ? { base: { version: base.version, hash: base.hash } } : {}),
+    ...(adk ? { adk: true as const } : {}),
     id: entry.id,
     sign: entry.sign,
     enc: entry.enc,
@@ -76,6 +77,39 @@ function delegatedCertPayload(room: string, entry: Omit<RosterEntry, 'cert'>, ba
     ...(entry.operatorId !== undefined ? { operatorId: entry.operatorId } : {}),
     ...(entry.wakeable ? { wakeable: true as const } : {}),
   });
+}
+
+export function memberAdkPayload(room: string, memberId: string, adk: string) {
+  return canonicalize({ kind: 'member-adk', room, memberId, adk });
+}
+
+export function isValidMemberAdkShape(value: unknown): value is MemberAdk {
+  return isPlainObj(value)
+    && typeof value.memberId === 'string' && value.memberId.length > 0 && value.memberId.length <= 128
+    && typeof value.adk === 'string' && value.adk.length === 88
+    && typeof value.by === 'string' && HEX_64.test(value.by)
+    && typeof value.sig === 'string' && value.sig.length === 88;
+}
+
+/** Signs a member's Account Delegation Key registration using one of that member's trusted human devices. */
+export async function signMemberAdk(
+  signFn: SignFn,
+  room: string,
+  memberId: string,
+  adk: string,
+  byDeviceId: string,
+): Promise<MemberAdk> {
+  if (!room || !memberId || adk.length !== 88 || !HEX_64.test(byDeviceId)) {
+    throw new Error('Invalid member ADK signing arguments');
+  }
+  const sig = await signFn(memberAdkPayload(room, memberId, adk));
+  return { memberId, adk, by: byDeviceId, sig };
+}
+
+/** Verifies a `MemberAdk` registration against the signing public key of `record.by`. */
+export async function verifyMemberAdk(signerSignPubKey: string, room: string, record: MemberAdk): Promise<boolean> {
+  if (!isValidMemberAdkShape(record)) return false;
+  return verify(signerSignPubKey, memberAdkPayload(room, record.memberId, record.adk), record.sig);
 }
 
 export async function signDelegatedEntry(
@@ -93,6 +127,26 @@ export async function signDelegatedEntry(
   return { by: certifierDeviceId, sig, ...(base ? { base: { version: base.version, hash: base.hash } } : {}) };
 }
 
+/**
+ * Signs a delegated roster entry for a human companion device using the member's Account Delegation Key (ADK).
+ * Sets `cert.adk = true` and `cert.by = SHA-256(adkPublicKey)`.
+ */
+export async function signAdkDelegatedEntry(
+  adkSignFn: SignFn,
+  room: string,
+  entry: Omit<RosterEntry, 'cert'>,
+  adkPublicKey: string,
+  base?: RosterCertBase,
+): Promise<RosterCert> {
+  if (!room || adkPublicKey.length !== 88 || entry.role !== 'human' || (base !== undefined && !isValidCertBase(base))) {
+    throw new Error('Invalid ADK delegated roster entry signing arguments');
+  }
+  const by = await deviceId(adkPublicKey);
+  const { cert: _cert, ...withoutCert } = entry as RosterEntry;
+  const sig = await adkSignFn(delegatedCertPayload(room, withoutCert, base, true));
+  return { by, sig, adk: true, ...(base ? { base: { version: base.version, hash: base.hash } } : {}) };
+}
+
 function isValidCertBase(base: unknown): base is RosterCertBase {
   return isPlainObj(base) && typeof base.version === 'number' && Number.isSafeInteger(base.version) && base.version >= 1
     && typeof base.hash === 'string' && HEX_64.test(base.hash) && Object.keys(base).length === 2;
@@ -107,7 +161,7 @@ export async function verifyDelegatedEntry(
     return false;
   }
   const { cert, ...withoutCert } = entry;
-  return verify(certifierSignPubKey, delegatedCertPayload(room, withoutCert, cert.base), cert.sig);
+  return verify(certifierSignPubKey, delegatedCertPayload(room, withoutCert, cert.base, cert.adk), cert.sig);
 }
 
 function isValidRosterEntryShape(entry: unknown): entry is RosterEntry {
@@ -129,6 +183,7 @@ function isValidRosterEntryShape(entry: unknown): entry is RosterEntry {
     if (typeof entry.cert.by !== 'string' || !HEX_64.test(entry.cert.by)) return false;
     if (typeof entry.cert.sig !== 'string' || entry.cert.sig.length !== 88) return false;
     if (entry.cert.base !== undefined && !isValidCertBase(entry.cert.base)) return false;
+    if (entry.cert.adk !== undefined && entry.cert.adk !== true) return false;
   }
   return true;
 }
@@ -225,8 +280,32 @@ export async function verifyDelegatedRosterEntry(
   }
   const removedIds = new Set(roster.body.removed.map(r => r.id));
   if (removedIds.has(entry.id)) return { ok: false, reason: 'Delegated device is removed' };
-  if (removedIds.has(entry.cert.by)) return { ok: false, reason: 'Certifier has been removed' };
   if (rosterKnown(roster.body).some(d => d.id === entry.id)) return { ok: false, reason: 'Delegated device is already in the roster' };
+
+  // Account Delegation Key (ADK) self-certification path: a vault-authenticated human companion device signs its own
+  // delegation certificate with the member's registered ADK from `roster.body.memberAdks`.
+  if (entry.cert.adk === true) {
+    if (entry.role !== 'human' || entry.operatorId !== undefined) {
+      return { ok: false, reason: 'ADK delegation may only certify a human device' };
+    }
+    const join = roster.body.memberJoins?.find(j => j.id === entry.memberId);
+    if (join?.left) return { ok: false, reason: 'Member has departed the room' };
+    if (!roster.body.devices.some(d => d.memberId === entry.memberId && d.role === 'human' && !d.cert && hasCapability(d, options.requiredCapability))) {
+      return { ok: false, reason: 'Member has no active human device in the verified roster' };
+    }
+    const memberAdk = roster.body.memberAdks?.find(a => a.memberId === entry.memberId);
+    if (!memberAdk) return { ok: false, reason: 'Member has no registered ADK in the verified roster' };
+    if (await deviceId(memberAdk.adk) !== entry.cert.by) {
+      return { ok: false, reason: 'ADK certifier key id mismatch' };
+    }
+    const cryptoErr = await verifyEntryCrypto(entry, roomId);
+    if (cryptoErr) return { ok: false, reason: cryptoErr };
+    const sigOk = await verifyDelegatedEntry(memberAdk.adk, roomId, entry);
+    if (!sigOk) return { ok: false, reason: 'Invalid ADK delegation signature' };
+    return { ok: true };
+  }
+
+  if (removedIds.has(entry.cert.by)) return { ok: false, reason: 'Certifier has been removed' };
   const certifier = roster.body.devices.find(d => d.id === entry.cert!.by);
   if (!certifier) return { ok: false, reason: 'Certifier is not in the verified roster' };
   // A certificate counts only from a device whose entry in this host-signed roster carries a capability statement at the
@@ -325,6 +404,11 @@ export async function verifyRoster(
     : body.hv !== undefined || signed.head !== undefined || !options.legacy || options.previous?.body.hv === 1) {
     return { ok: false, reason: 'Roster has no head' };
   }
+  const hasTransferMark = body.tv === 1;
+  if (hasTransferMark ? typeof signed.transfer !== 'string' || signed.transfer.length !== 88
+    : body.tv !== undefined || signed.transfer !== undefined) {
+    return { ok: false, reason: 'Malformed roster transfer statement' };
+  }
   if (body.v !== RELAY_PROTOCOL_VERSION) return { ok: false, reason: 'Unsupported roster version' };
   if (typeof body.room !== 'string' || !body.room || body.room !== options.roomId) {
     return { ok: false, reason: 'Roster room mismatch' };
@@ -375,6 +459,9 @@ export async function verifyRoster(
     return { ok: false, reason: `Roster rollback rejected: version ${typedBody.version} < minVersion ${options.minVersion}` };
   }
 
+  if (typedBody.removed.length > MAX_ROSTER_REMOVED) {
+    return { ok: false, reason: `Roster removed list exceeds maximum of ${MAX_ROSTER_REMOVED} entries` };
+  }
   const removedIds = new Set<string>();
   for (const r of typedBody.removed) {
     if (!isValidRemovedEntryShape(r)) return { ok: false, reason: 'Malformed removed roster entry' };
@@ -494,6 +581,15 @@ export async function verifyRoster(
   if (marked && !await verify(signerPublicKey, rosterHead(options.roomId, typedBody.version, hash), signed.head as string)) {
     return { ok: false, reason: 'Roster head does not match its body or signer' };
   }
+  // On a host-transfer roster marked with `tv: 1`, verify the compact transfer statement under the old host's key.
+  if (hasTransferMark) {
+    if (!options.previous || typedBody.host === options.previous.body.host) {
+      return { ok: false, reason: 'Roster transfer statement on a non-transfer roster' };
+    }
+    if (!await verify(signerPublicKey, rosterTransfer(options.roomId, typedBody.version, hash, newHostEntry.sign), signed.transfer as string)) {
+      return { ok: false, reason: 'Roster transfer statement does not match its body or signer' };
+    }
+  }
 
   // Verify every device's id/sign/enc/encSig binding and any delegated cert.
   const checks = options.entryChecks;
@@ -518,6 +614,28 @@ export async function verifyRoster(
       if (checks && !checks.has(certKey)) checks.set(certKey, certOk ? undefined : 'bad');
       if (!certOk) {
         return { ok: false, reason: `Invalid delegation signature for device ${entry.id}` };
+      }
+    }
+  }
+
+  if (typedBody.memberAdks !== undefined) {
+    if (!Array.isArray(typedBody.memberAdks) || typedBody.memberAdks.length === 0 || typedBody.memberAdks.length > MAX_ROSTER_MEMBERS) {
+      return { ok: false, reason: 'Roster memberAdks must be a non-empty bounded array' };
+    }
+    let prevMemberId = '';
+    for (const record of typedBody.memberAdks as unknown[]) {
+      if (!isValidMemberAdkShape(record)) return { ok: false, reason: 'Malformed roster memberAdk entry' };
+      if (record.memberId <= prevMemberId) return { ok: false, reason: 'Roster memberAdks must be strictly sorted by memberId' };
+      prevMemberId = record.memberId;
+      const byDev = typedBody.devices.find(d => d.id === record.by);
+      if (!byDev) {
+        return { ok: false, reason: `Member ADK for ${record.memberId} names unknown signing device ${record.by}` };
+      }
+      if (byDev.role !== 'human' || byDev.memberId !== record.memberId) {
+        return { ok: false, reason: `Member ADK for ${record.memberId} was signed by a device of another member or role` };
+      }
+      if (!await verifyMemberAdk(byDev.sign, options.roomId, record)) {
+        return { ok: false, reason: `Invalid member ADK signature for ${record.memberId}` };
       }
     }
   }
@@ -620,4 +738,13 @@ export async function splitByCapability(
 export async function verifyRosterHead(hostKey: string, roomId: string, claim: { v: number; h: string; s: string }): Promise<boolean> {
   if (typeof claim.s !== 'string' || claim.s.length !== 88) return false;
   try { return await verify(hostKey, rosterHead(roomId, claim.v, claim.h), claim.s); } catch { return false; }
+}
+
+/**
+ * Whether `transfer` is a valid host-transfer statement signed by `oldHostKey` handing `roomId` at version `transfer.v`
+ * (body hash `transfer.h`) to the new host signing key `transfer.k`.
+ */
+export async function verifyRosterTransfer(oldHostKey: string, roomId: string, transfer: RosterTransfer): Promise<boolean> {
+  if (typeof transfer.s !== 'string' || transfer.s.length !== 88 || typeof transfer.k !== 'string' || transfer.k.length !== 88) return false;
+  try { return await verify(oldHostKey, rosterTransfer(roomId, transfer.v, transfer.h, transfer.k), transfer.s); } catch { return false; }
 }

@@ -20,8 +20,9 @@
  * both on first use.
  */
 import {
-  hasCapability, hashRosterBody, type RosterEntry, type SignedRoster,
+  hasCapability, hashRosterBody, isValidRosterTransferList, type RosterEntry, type RosterTransfer, type SignedRoster,
 } from './relay-crypto';
+export { MAX_CLAIM_TRANSFERS, isRosterTransfer, isValidRosterTransferList, type RosterTransfer } from './relay-crypto';
 import type { BrowserDevice } from './protocol';
 
 /**
@@ -130,13 +131,16 @@ export const UNPUBLISHED_NOTICE_AFTER = 3;
  * anything, so a claim counts only when its head verifies under the host of the roster the receiver holds
  * (roster-check.ts proveClaim): any listed device can relay the host's word, none can make it up.
  */
-export type RosterClaim = { v: number; h: string; s: string };
+export type RosterClaim = { v: number; h: string; s: string; t?: RosterTransfer[] };
 /** No roster held: version 0, no hash, no head. */
 export const NO_ROSTER_CLAIM: RosterClaim = { v: 0, h: '', s: '' };
 export const isRosterClaim = (value: unknown): value is RosterClaim => typeof value === 'object' && value !== null
   && Number.isSafeInteger((value as RosterClaim).v) && (value as RosterClaim).v >= 0 && typeof (value as RosterClaim).h === 'string'
   && typeof (value as RosterClaim).s === 'string' && (value as RosterClaim).s.length <= 88
-  && ((value as RosterClaim).v === 0 ? (value as RosterClaim).h === '' && (value as RosterClaim).s === '' : /^[0-9a-f]{64}$/.test((value as RosterClaim).h));
+  && ((value as RosterClaim).v === 0
+    ? (value as RosterClaim).h === '' && (value as RosterClaim).s === '' && (value as RosterClaim).t === undefined
+    : /^[0-9a-f]{64}$/.test((value as RosterClaim).h)
+      && ((value as RosterClaim).t === undefined || isValidRosterTransferList((value as RosterClaim).t, (value as RosterClaim).v)));
 /**
  * Where a device's claim stands against this device's own roster (`own`): the same; newer (`behind`: once its head is
  * proven, catch up to it, holding sends until the chain to it verifies); the same version under another hash (`fork`:

@@ -818,7 +818,7 @@ export class HtmlArtifactBridge {
       // Informational only; live `srcdoc` confirmation requires answering the post-load `ping`.
       return;
     }
-    if (msgType === 'unloading') {
+    if (msgType === 'unloading' || msgType === 'history') {
       this.handleNavigationAway();
       return;
     }

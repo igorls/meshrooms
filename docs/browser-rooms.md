@@ -7,9 +7,13 @@ and multiple devices for one human. The hosted entry is
 
 ## Run locally
 
+Use **Bun 1.4.5** (pinned in `.bun-version`) and **Node 22 or newer** for the Angular UI build (`web/`):
+
 ```sh
 bun install --frozen-lockfile
+bun run web:install
 bun run build
+bun run build:agent
 bun run browser
 ```
 
@@ -84,7 +88,8 @@ satisfy the browser crypto/storage requirements.
 
 | Environment variable | Purpose |
 | --- | --- |
-| MESHROOMS_BROWSER_PORT | Loopback listener, default 4320. |
+| MESHROOMS_BROWSER_HOST | Bind IP literal or `localhost`, default `127.0.0.1` (e.g. `0.0.0.0` in containers). A non-loopback host refuses `MESHROOMS_TRUST_LOOPBACK_PROXY=1` and requires `MESHROOMS_TRUSTED_PROXIES` with an HTTPS origin. |
+| MESHROOMS_BROWSER_PORT | Listener port, default 4320. |
 | MESHROOMS_BROWSER_ORIGIN | Exact browser origin, default http://127.0.0.1:4320; HTTPS for remote use. |
 | MESHROOMS_BROWSER_ALIASES | Comma-separated other origins of the same service, such as a former or a new domain. Each serves the same rooms; a request is answered as the origin its Host names. None by default. |
 | MESHROOMS_BROWSER_DATA | Coordinator store directory, default .local/browser-rooms. |
@@ -92,8 +97,9 @@ satisfy the browser crypto/storage requirements.
 | MESHROOMS_TURN_URLS | Comma-separated TURN URLs; requires a compatible TURN service. |
 | MESHROOMS_TURN_SECRET | Shared TURN REST credential secret; never serve this value to browsers. |
 | MESHROOMS_TURN_TTL_SECONDS | Seconds a TURN credential works for new relay allocations, default 900 (15 minutes), from 300 to 86400. Every status carries a fresh one, so this only bounds how long a copied credential stays usable, for example by a member who was removed. |
-| MESHROOMS_TRUST_LOOPBACK_PROXY | Set to 1 only behind a loopback proxy that overwrites X-Real-IP. Required with an HTTPS origin: the service refuses to start without it, since every visitor would otherwise share the proxy's 127.0.0.1 rate limit. |
-| MESHROOMS_REVISION | Committed revision reported by /api/lobby/health. |
+| MESHROOMS_TRUST_LOOPBACK_PROXY | Set to 1 behind a loopback reverse proxy that overwrites `X-Real-IP`. With an HTTPS origin, either this (on loopback) or `MESHROOMS_TRUSTED_PROXIES` is required so visitors do not share one rate limit. Refused when `MESHROOMS_BROWSER_HOST` is non-loopback. |
+| MESHROOMS_TRUSTED_PROXIES | Comma-separated IPv4/IPv6 addresses or CIDRs (prefix `/1`–`/32` or `/1`–`/128`; `/0` refused) of reverse proxies trusted to supply the client IP. Honors overwritten `X-Real-IP` first, falling back to right-to-left `X-Forwarded-For` walking (skipping trusted proxies). Required with a non-loopback `MESHROOMS_BROWSER_HOST` and an HTTPS origin. |
+| MESHROOMS_REVISION | Override revision reported by `/api/lobby/health` (otherwise resolved from `release.env`, git tag, or `v<version>+<sha>`). |
 | MESHROOMS_INVITES | `required` or `off`: whether a person needs an operator invite code for their first room. Default `required` with an HTTPS origin, `off` on loopback. Joining a room by its link never needs a code. |
 | MESHROOMS_MAX_ROOMS | Rooms the service holds at once, default 256. |
 | MESHROOMS_AGENTS_PER_OPERATOR | Agents one person may operate in one room, default 8. The room's cap of 16 admitted devices still bounds the total. |

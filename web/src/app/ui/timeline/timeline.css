@@ -25,6 +25,7 @@
   inset-inline: 0;
   padding-inline: var(--room-gutter) max(var(--space-4), calc(var(--room-gutter) - var(--space-3)));
   z-index: var(--z-row);
+  contain: layout style;
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

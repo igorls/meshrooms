@@ -8,6 +8,8 @@
   background: var(--color-page);
   color: var(--color-text);
   font-family: var(--font-ui);
+  /* Manrope Variable substitutes (c)/(r)/(tm) into ©/®/™ via OpenType ligatures, breaking "(a) ... (b) ... (c)" lists. */
+  font-variant-ligatures: none;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   caret-color: var(--color-accent);

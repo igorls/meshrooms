@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bridge `0.2.0-beta.24` adds the interactive terminal chat UI (`tui`, or bare `bun x @wormdb/meshrooms@0.2.0-beta.24` in an interactive TTY when the local daemon is running). Includes a collapsible room rail and `Ctrl+K` switcher, live long-poll sync with optimistic sends, inline Kitty/Sixel/half-block images with a full-viewport lightbox, theme modes (`/theme auto|dark|light`), host join-request admission, and drawers for Needs You, Decisions, Tasks, Members, and Files. The room service continues to accept beta 22+ bridges.
+
 - Bridge `0.2.0-beta.23` adds GitHub Copilot CLI to Agent apps. You can start a new session or bind an existing one to a room. The room service continues to accept beta 22 bridges.
 
 - **An attachment id is looked up inside its message.** An attachment id is chosen by the message's sender and is

@@ -1086,4 +1086,134 @@ describe('Room conversation', () => {
     expect(calls.length).toBe(1);
     expect(calls[0]).toMatchObject({ kind: 'vote', optionId: ['o1', 'o2'] });
   });
+
+  it('shows before-join placeholder for unresolved replies when history for newcomers is off (#456)', async () => {
+    const baseRow = makeAllTwelveRows()[3] as Extract<TimelineRowView, { kind: 'message' }>;
+    const beforeJoinRow: Extract<TimelineRowView, { kind: 'message' }> = {
+      ...baseRow,
+      id: 'm-reply-before-join',
+      key: 'msg:d:m-reply-before-join',
+      replyTo: {
+        id: 'pre-join-msg',
+        key: 'pre-join-msg',
+        authorMemberId: null,
+        authorName: null,
+        authorKnown: false,
+        text: '',
+        attachmentNames: [],
+        retracted: false,
+        resolved: false,
+        fromBeforeJoin: true,
+      },
+    };
+    const earlierRow: Extract<TimelineRowView, { kind: 'message' }> = {
+      ...beforeJoinRow,
+      id: 'm-reply-earlier',
+      key: 'msg:d:m-reply-earlier',
+      replyTo: { ...beforeJoinRow.replyTo!, fromBeforeJoin: undefined },
+    };
+
+    const fixture = TestBed.createComponent(MessageRow);
+    fixture.componentRef.setInput('row', beforeJoinRow);
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Replying to a message from before you joined');
+
+    fixture.componentRef.setInput('row', earlierRow);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Replying to an earlier message');
+  });
+
+  it('holds markRead and live follow across hidden -> visible tab return until settle delay', async () => {
+    const { RETURN_READ_SETTLE_MS } = await import('./transcript');
+    const plane = TestBed.inject(DATA_PLANE);
+    const markReads: string[] = [];
+    vi.spyOn(plane, 'session').mockImplementation((async (_roomId: string, call: { kind: string; messageId?: string }) => {
+      if (call.kind === 'markRead' && call.messageId) markReads.push(call.messageId);
+      return undefined;
+    }) as DataPlane['session']);
+
+    const roomStore = TestBed.inject(RoomStore);
+    const timelineStore = TestBed.inject(TimelineStore);
+    TestBed.inject(DataBridge);
+
+    roomStore.setRoomId('room-conv');
+    timelineStore.setRoomId('room-conv');
+    roomStore.applyStatus(1, {
+      title: 'Conv Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-1',
+      ownerId: 'm-1',
+      deviceId: 'd-self',
+      requests: [],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human' },
+        { id: 'a-1', name: 'Reviewer', role: 'agent', operatorId: 'm-1' },
+      ],
+      devices: [],
+      formerDevices: [],
+      renames: [],
+      settings: DEFAULT_ROOM_SETTINGS,
+      historyForNewcomers: false,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+      expiresAt: undefined,
+      relayUrl: undefined,
+    });
+
+    const fixture = TestBed.createComponent(Conversation);
+    fixture.componentRef.setInput('roomId', 'room-conv');
+    const baseMsg = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm1'
+    )!;
+    timelineStore.apply({ rev: 1, ops: [{ op: 'reset', rows: [baseMsg] }], window: EMPTY_WINDOW });
+    await fixture.whenStable();
+    expect(markReads).toEqual(['m1']);
+    markReads.length = 0;
+
+    // Simulate hiding the tab.
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = 'hidden';
+    const prevDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      fixture.detectChanges();
+
+      // New unread message + divider arrive on return to visible.
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      timelineStore.apply({
+        rev: 2,
+        ops: [
+          {
+            op: 'reset',
+            rows: [
+              baseMsg,
+              { kind: 'unread-divider', key: 'unread-divider', unreadCount: 1, firstUnreadKey: 'msg:d:m-away', estimate: 36 },
+              { ...baseMsg, id: 'm-away', key: 'msg:d:m-away' },
+            ],
+          },
+        ],
+        window: EMPTY_WINDOW,
+      });
+      fixture.detectChanges();
+
+      // Frame 0 on return must NOT immediately markRead the unread message.
+      expect(markReads).toEqual([]);
+      expect(timelineStore.keys()).toContain('unread-divider');
+
+      // After the settle grace period, markRead runs while the unread-divider remains in the timeline.
+      vi.advanceTimersByTime(RETURN_READ_SETTLE_MS + 50);
+      fixture.detectChanges();
+      expect(markReads).toEqual(['m-away']);
+      expect(timelineStore.keys()).toContain('unread-divider');
+    } finally {
+      vi.useRealTimers();
+      if (prevDesc) Object.defineProperty(document, 'visibilityState', prevDesc);
+      else delete (document as unknown as Record<string, unknown>)['visibilityState'];
+    }
+  });
 });

@@ -796,3 +796,22 @@ test('open floor: a person’s message that names nobody goes to every agent unt
   expect(wakes(quiet, named, 'grok')).toBe(true);
   expect(mayAgentSpeak(quiet, 'grok', 'named', 'On it')).toBe(true);
 });
+
+test('evaluateWake marks replyToUnavailable when the replied-to message is not held by this member (#456)', () => {
+  const known = message('m1', 'igor', 'Earlier visible message');
+  const replyKnown = message('m2', 'igor', '@codex see this', { replyTo: 'm1', mentions: ['codex'] });
+  const replyHidden = message('m3', 'igor', '@codex can you read this?', { replyTo: 'pre-join-id', mentions: ['codex'] });
+  const room = {
+    participants: [
+      { id: 'igor', name: 'Igor', role: 'human' as const },
+      { id: 'codex', name: 'Codex', role: 'agent' as const },
+    ],
+    messages: [known, replyKnown, replyHidden],
+    floor: 'humans-first' as const,
+  };
+  const wake = evaluateWake(room, 'codex', 'm1', 0);
+  expect(wake.state).toBe('addressed');
+  expect(wake.messages[0]).toMatchObject({ id: 'm2', replyTo: 'm1' });
+  expect(wake.messages[0].replyToUnavailable).toBeUndefined();
+  expect(wake.messages[1]).toMatchObject({ id: 'm3', replyTo: 'pre-join-id', replyToUnavailable: true });
+});

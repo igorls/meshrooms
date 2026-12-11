@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import {
   IDLE_STALE_MS, PACKET_STALE_MS, WORKING_STALE_MS, activityPacket, deriveActivity, duration, receiveActivity, validActivityPacket, type ActivityPacket,
 } from '../../src/browser/activity';
-import { agentActivities, agentTrouble } from '../../src/browser/agent-presence';
+import { activityText, agentActivities, agentTrouble, rosterState, stateText, stripSummary } from '../../src/browser/agent-presence';
+import { buildMeshNodes } from '../../src/browser/mesh';
+import { notifyWords } from '../notify-text';
 import { BrowserAgent, activityAnnouncer, listenBrowser } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), T = 1_790_000_000_000;
@@ -205,4 +207,67 @@ test('run announces changes at once, repeats every 30 seconds, and greets channe
   const opened = channel(1); announcer.opened(opened);
   expect(sent[1].length).toBe(1);
   expect(sent[0].length).toBe(3);
+});
+
+test('relay-only presence (#467): agent online at room service without an open channel shows relay, not offline', () => {
+  const agents = [{ id: 'via-session' }, { id: 'via-online' }, { id: 'truly-offline' }, { id: 'direct-open' }];
+  const devices = [
+    { id: 'd-session', memberId: 'via-session', session: 'sess-1' },
+    { id: 'd-online', memberId: 'via-online', online: true },
+    { id: 'd-offline', memberId: 'truly-offline', online: false },
+    { id: 'd-open', memberId: 'direct-open', session: 'sess-2' },
+  ];
+  const records = { 'd-open': receiveActivity(idle(), T) };
+  const activities = agentActivities(agents, devices, ['d-open'], records, T);
+
+  expect(activities.get('via-session')).toEqual({ state: 'relay' });
+  expect(activities.get('via-online')).toEqual({ state: 'relay' });
+  expect(activities.get('truly-offline')).toEqual({ state: 'offline' });
+  expect(activities.get('direct-open')).toMatchObject({ state: 'idle' });
+
+  // Trouble distinguishes relay-only from offline.
+  expect(agentTrouble(activities.get('via-session')!)).toEqual({ kind: 'relay-only' });
+  expect(agentTrouble(activities.get('truly-offline')!)).toEqual({ kind: 'offline' });
+
+  // Formatters show "Reachable via relay" and strip summary counts relay separately from offline.
+  expect(stateText({ state: 'relay' }, T)).toBe('Reachable via relay');
+  expect(rosterState({ state: 'relay' }, T)).toEqual({ text: 'Reachable via relay', isWorking: false });
+  expect(activityText({ state: 'relay' }, { now: T, tasks: [], nameOf: s => s, canonicalById: new Map() })).toBe('Reachable via relay');
+  expect(stripSummary(agents, activities, 0, false).label).toContain('2 via relay');
+  expect(stripSummary(agents, activities, 0, false).label).toContain('1 offline');
+
+  // Notify text explains relay-only with a hint to check relay and TURN.
+  expect(notifyWords('en').reach('Wren', 'relay-only')).toContain('relay and TURN');
+  expect(notifyWords('pt-BR').reach('Wren', 'relay-only')).toContain('relay e o TURN');
+
+  // Mesh preserves path='relay' for a relay-only agent while keeping path='none' for a truly offline agent.
+  const nodes = buildMeshNodes({
+    members: [
+      { id: 'human-1', name: 'Alex', role: 'human' },
+      { id: 'via-session', name: 'RelayBot', role: 'agent', operatorId: 'human-1' },
+      { id: 'truly-offline', name: 'DeadBot', role: 'agent', operatorId: 'human-1' },
+    ],
+    devices: [
+      { id: 'd-session', memberId: 'via-session', publicKey: 'k1', label: 'b1', admittedAt: 1 },
+      { id: 'd-offline', memberId: 'truly-offline', publicKey: 'k2', label: 'b2', admittedAt: 1 },
+    ],
+    memberId: 'human-1',
+    ownerId: 'human-1',
+    canonicalById: new Map(),
+    activities,
+    meshPaths: { 'd-session': 'relay', 'd-offline': 'relay' },
+    tasks: [],
+    now: T,
+    olderAvailable: false,
+    runtimeOf: () => undefined,
+    operatorOf: () => 'Alex',
+    nameOf: s => s,
+  });
+  const relayNode = nodes.find(n => n.id === 'via-session')!;
+  const offlineNode = nodes.find(n => n.id === 'truly-offline')!;
+  expect(relayNode.state).toBe('relay');
+  expect(relayNode.path).toBe('relay');
+  expect(relayNode.doing).toBe('Reachable via relay');
+  expect(offlineNode.state).toBe('offline');
+  expect(offlineNode.path).toBe('none');
 });

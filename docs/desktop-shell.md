@@ -168,7 +168,13 @@ window is open (or on **Restart to update**). The daemon and its agents keep run
 
 Windows builds are **not code signed** yet: no signing certificate is available. Windows SmartScreen warns on the
 installer and on first launch ("Windows protected your PC"; *More info*, then *Run anyway*). The installer is
-per-user (no administrator prompt). Check its SHA-256 against the published one before running it.
+per-user (no administrator prompt). Check its SHA-256 against `/desktop/releases/<version>/SHA256SUMS.txt` on the
+room service before running it:
+
+- **Windows (PowerShell):** `(Get-FileHash .\Meshrooms_<version>_x64-setup.exe -Algorithm SHA256).Hash.ToLower()`
+- **macOS:** `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`
+- **Linux:** `sha256sum -c --ignore-missing SHA256SUMS.txt`
+
 [`scripts/windows-release.sh`](../scripts/windows-release.sh) signs once `MESHROOMS_WINDOWS_SIGN_COMMAND` names a
 signing command, and the Microsoft Store build requires it.
 

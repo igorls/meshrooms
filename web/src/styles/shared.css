@@ -673,7 +673,8 @@
   box-shadow: inset 0 0 0 2px var(--color-online);
 }
 
-.mr-status-dot--idle {
+.mr-status-dot--idle,
+.mr-status-dot--relay {
   background: var(--color-online);
 }
 

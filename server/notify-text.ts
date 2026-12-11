@@ -11,7 +11,7 @@ export const notifyLocale = (value: unknown): NotifyLocale => value === 'pt-BR' 
 
 /** How many of what a room's merged entry counts. */
 export type CountWord = 'mention' | 'reply' | 'message' | 'needs-person' | 'decision' | 'task';
-export type ReachWhy = 'offline' | 'not-listening' | 'no-check-in';
+export type ReachWhy = 'offline' | 'relay-only' | 'not-listening' | 'no-check-in';
 
 export type Words = {
   meshrooms: string; aRoom: string; someone: string; anAgent: string; unnamed: string;
@@ -85,7 +85,7 @@ const EN: Words = {
   decision: question => withText('A decision needs your vote', question),
   decisionClosing: (question, minutes) => withText(`A decision closes in ${plural(minutes, 'minute', 'minutes')} and needs your vote`, question),
   task: (name, title) => withText(`${name} handed in a task`, title),
-  reach: (agent, why) => `${agent} can't be reached: ${{ offline: 'it is off the room', 'not-listening': 'its session stopped listening', 'no-check-in': 'it stopped checking in while it was working' }[why]}.`,
+  reach: (agent, why) => `${agent} can't be reached: ${{ offline: 'it is off the room', 'relay-only': 'it is connected to the room with no direct channel to you — check the relay and TURN', 'not-listening': 'its session stopped listening', 'no-check-in': 'it stopped checking in while it was working' }[why]}.`,
   reachSeveral: n => `${n} of your agents can't be reached.`,
   admitted: 'You were let in.', closed: 'This room was closed.', removed: 'You were removed from this room.',
   joined: (name, agent) => agent ? `${name}, an agent, joined.` : `${name} joined.`,
@@ -131,7 +131,7 @@ const PT: Words = {
   decision: question => withText('Uma decisão precisa do seu voto', question),
   decisionClosing: (question, minutes) => withText(`Uma decisão encerra em ${plural(minutes, 'minuto', 'minutos')} e precisa do seu voto`, question),
   task: (name, title) => withText(`${name} entregou uma tarefa`, title),
-  reach: (agent, why) => `${agent} não responde: ${{ offline: 'está fora da sala', 'not-listening': 'a sessão parou de ouvir a sala', 'no-check-in': 'parou de dar sinal enquanto trabalhava' }[why]}.`,
+  reach: (agent, why) => `${agent} não responde: ${{ offline: 'está fora da sala', 'relay-only': 'está conectado à sala, mas sem canal direto com você — verifique o relay e o TURN', 'not-listening': 'a sessão parou de ouvir a sala', 'no-check-in': 'parou de dar sinal enquanto trabalhava' }[why]}.`,
   reachSeveral: n => `${n} dos seus agentes não respondem.`,
   admitted: 'Você foi aceito na sala.', closed: 'Esta sala foi encerrada.', removed: 'Você foi removido desta sala.',
   joined: (name, agent) => agent ? `${name}, um agente, entrou.` : `${name} entrou.`,

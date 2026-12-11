@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, Signal, WritableSignal, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, Signal, WritableSignal, computed, inject, signal, untracked } from '@angular/core';
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../data-plane/data-plane';
@@ -23,6 +23,49 @@ export interface TimelineDeltaInput {
   readonly window: TimelineWindow;
 }
 
+export interface TimelineMessageSummary {
+  readonly id: string;
+  readonly memberId: string;
+  readonly at: number;
+  readonly surface?: string;
+  readonly replyToMemberId: string | null;
+}
+
+export interface TimelineAgentReplyIndex {
+  readonly messagePositions: ReadonlyMap<string, number>;
+  readonly replyPositions: ReadonlyMap<string, ReadonlyMap<string, number>>;
+}
+
+function isAgentTimelineRow(row: TimelineRowView): boolean {
+  return (
+    row.kind === 'stack' ||
+    row.kind === 'fold' ||
+    row.kind === 'task-line' ||
+    (row.kind === 'message' && row.authorRole === 'agent')
+  );
+}
+
+function toMessageSummary(row: Extract<TimelineRowView, { kind: 'message' }>): TimelineMessageSummary {
+  return {
+    id: row.id,
+    memberId: row.memberId,
+    at: row.at,
+    ...(row.surface ? { surface: row.surface } : {}),
+    replyToMemberId: row.replyTo?.authorMemberId ?? null,
+  };
+}
+
+function sameMessageSummary(a: TimelineMessageSummary | undefined, b: TimelineMessageSummary): boolean {
+  return (
+    a !== undefined &&
+    a.id === b.id &&
+    a.memberId === b.memberId &&
+    a.at === b.at &&
+    a.surface === b.surface &&
+    a.replyToMemberId === b.replyToMemberId
+  );
+}
+
 @Injectable()
 export class TimelineStore {
   private readonly plane = inject(DATA_PLANE);
@@ -32,7 +75,12 @@ export class TimelineStore {
   private roomId = inject(ROOM_ID, { optional: true }) ?? '';
 
   private readonly rows = new Map<string, WritableSignal<TimelineRowView>>();
+  private readonly agentRowKeys = new Set<string>();
+  private readonly summaryByKey = new Map<string, TimelineMessageSummary>();
   private readonly _keys = signal<readonly string[]>([]);
+  private readonly _hasAgentMessages = signal(false);
+  private readonly _messageSummaries = signal<readonly TimelineMessageSummary[]>([]);
+  private readonly _replyIndexVersion = signal(0);
   private readonly _window = signal<TimelineWindow>(
     { hasOlder: false, hasNewer: false, newerUnread: 0 },
     { equal: sameWindow }
@@ -52,6 +100,19 @@ export class TimelineStore {
   private viewerId: string | undefined;
 
   readonly keys = this._keys.asReadonly();
+  readonly hasAgentMessages = this._hasAgentMessages.asReadonly();
+  readonly messageSummaries = this._messageSummaries.asReadonly();
+  readonly messageSummaryById = computed<ReadonlyMap<string, TimelineMessageSummary>>(() => {
+    const map = new Map<string, TimelineMessageSummary>();
+    for (const msg of this._messageSummaries()) {
+      map.set(msg.id, msg);
+    }
+    return map;
+  });
+  readonly agentReplyIndex = computed<TimelineAgentReplyIndex>(() => {
+    this._replyIndexVersion();
+    return untracked(() => this.buildAgentReplyIndex());
+  });
   readonly window = this._window.asReadonly();
   readonly atLiveEnd = computed(() => !this._window().hasNewer);
   readonly loadingOlder = this._loadingOlder.asReadonly();
@@ -161,6 +222,9 @@ export class TimelineStore {
 
     let structuralChanged = false;
     let unreadTouched = false;
+    let agentRowsDirty = false;
+    let summariesDirty = false;
+    let replyIndexDirty = false;
     let nextKeys = [...this._keys()];
     const autoExpandedStackIds: string[] = [];
 
@@ -169,16 +233,54 @@ export class TimelineStore {
         case 'patch': {
           const sig = this.rows.get(op.key);
           if (sig) {
+            const fields = op.fields as Record<string, unknown>;
             const merged: Record<string, unknown> = { ...sig() };
-            for (const [k, v] of Object.entries(op.fields as Record<string, unknown>)) {
+            for (const [k, v] of Object.entries(fields)) {
               if (v === undefined) {
                 Reflect.deleteProperty(merged, k);
               } else {
                 merged[k] = v;
               }
             }
-            sig.set(merged as TimelineRowView);
+            const nextRow = merged as TimelineRowView;
+            sig.set(nextRow);
             if (op.key === 'unread-divider') unreadTouched = true;
+            if (nextRow.kind === 'message') {
+              if ('authorRole' in fields) {
+                if (nextRow.authorRole === 'agent') {
+                  this.agentRowKeys.add(op.key);
+                } else {
+                  this.agentRowKeys.delete(op.key);
+                }
+                agentRowsDirty = true;
+              }
+              if (
+                'id' in fields ||
+                'memberId' in fields ||
+                'at' in fields ||
+                'surface' in fields ||
+                'replyTo' in fields
+              ) {
+                const nextSummary = toMessageSummary(nextRow);
+                if (!sameMessageSummary(this.summaryByKey.get(op.key), nextSummary)) {
+                  this.summaryByKey.set(op.key, nextSummary);
+                  summariesDirty = true;
+                }
+              }
+              if (
+                'id' in fields ||
+                'retracted' in fields ||
+                'authorRole' in fields ||
+                'replyTo' in fields ||
+                'memberId' in fields
+              ) {
+                replyIndexDirty = true;
+              }
+            } else if (nextRow.kind === 'stack') {
+              if ('liveCount' in fields || 'authors' in fields || 'anchorId' in fields) {
+                replyIndexDirty = true;
+              }
+            }
           }
           break;
         }
@@ -190,6 +292,18 @@ export class TimelineStore {
               existing.set(row);
             } else {
               this.rows.set(row.key, signal(row));
+            }
+            if (isAgentTimelineRow(row)) {
+              this.agentRowKeys.add(row.key);
+            } else {
+              this.agentRowKeys.delete(row.key);
+            }
+            agentRowsDirty = true;
+            if (row.kind === 'message') {
+              this.summaryByKey.set(row.key, toMessageSummary(row));
+              summariesDirty = true;
+            } else if (this.summaryByKey.delete(row.key)) {
+              summariesDirty = true;
             }
             if (row.kind === 'stack' && row.autoExpanded) {
               autoExpandedStackIds.push(row.stackId);
@@ -215,14 +329,18 @@ export class TimelineStore {
             }
             structuralChanged = true;
             unreadTouched = true;
+            replyIndexDirty = true;
           }
           break;
         }
         case 'remove': {
           if (this.rows.has(op.key)) {
             this.rows.delete(op.key);
+            if (this.agentRowKeys.delete(op.key)) agentRowsDirty = true;
+            if (this.summaryByKey.delete(op.key)) summariesDirty = true;
             nextKeys = nextKeys.filter(k => k !== op.key);
             structuralChanged = true;
+            replyIndexDirty = true;
             if (op.key === 'unread-divider') unreadTouched = true;
           }
           break;
@@ -233,25 +351,39 @@ export class TimelineStore {
             const removed = op.from === 'start' ? nextKeys.slice(0, count) : nextKeys.slice(nextKeys.length - count);
             for (const key of removed) {
               this.rows.delete(key);
+              if (this.agentRowKeys.delete(key)) agentRowsDirty = true;
+              if (this.summaryByKey.delete(key)) summariesDirty = true;
             }
             nextKeys = op.from === 'start' ? nextKeys.slice(count) : nextKeys.slice(0, nextKeys.length - count);
             structuralChanged = true;
             unreadTouched = true;
+            replyIndexDirty = true;
           }
           break;
         }
         case 'reset': {
           this.rows.clear();
+          this.agentRowKeys.clear();
+          this.summaryByKey.clear();
           nextKeys = [];
           for (const row of op.rows) {
             this.rows.set(row.key, signal(row));
             nextKeys.push(row.key);
+            if (isAgentTimelineRow(row)) {
+              this.agentRowKeys.add(row.key);
+            }
+            if (row.kind === 'message') {
+              this.summaryByKey.set(row.key, toMessageSummary(row));
+            }
             if (row.kind === 'stack' && row.autoExpanded) {
               autoExpandedStackIds.push(row.stackId);
             }
           }
           structuralChanged = true;
           unreadTouched = true;
+          agentRowsDirty = true;
+          summariesDirty = true;
+          replyIndexDirty = true;
           break;
         }
       }
@@ -269,12 +401,60 @@ export class TimelineStore {
       this._keys.set(nextKeys);
     }
 
+    if (agentRowsDirty) {
+      this._hasAgentMessages.set(this.agentRowKeys.size > 0);
+    }
+
+    if (summariesDirty) {
+      const summaries: TimelineMessageSummary[] = [];
+      for (let i = 0; i < nextKeys.length; i++) {
+        const s = this.summaryByKey.get(nextKeys[i]);
+        if (s) summaries.push(s);
+      }
+      if (summaries.length > 0 || this._messageSummaries().length > 0) {
+        this._messageSummaries.set(summaries);
+      }
+    }
+
+    if (replyIndexDirty) {
+      this._replyIndexVersion.update(v => v + 1);
+    }
+
     this._window.set(delta.window);
 
     if (unreadTouched) {
       const divider = this.rows.get('unread-divider')?.();
       this._firstUnreadKey.set(divider?.kind === 'unread-divider' ? divider.firstUnreadKey : null);
     }
+  }
+
+  private buildAgentReplyIndex(): TimelineAgentReplyIndex {
+    const keys = this._keys();
+    const messagePositions = new Map<string, number>();
+    const replyPositions = new Map<string, Map<string, number>>();
+    const recordReply = (memberId: string, requestId: string, index: number): void => {
+      let positions = replyPositions.get(memberId);
+      if (!positions) {
+        positions = new Map();
+        replyPositions.set(memberId, positions);
+      }
+      positions.set(requestId, index);
+    };
+    for (let index = 0; index < keys.length; index++) {
+      const row = this.rows.get(keys[index])?.();
+      if (!row) continue;
+      if (row.kind === 'message') {
+        if (!row.retracted) messagePositions.set(row.id, index);
+        if (row.authorRole === 'agent' && !row.retracted && row.replyTo) {
+          recordReply(row.memberId, row.replyTo.id, index);
+        }
+      } else if (row.kind === 'stack' && row.liveCount > 0) {
+        for (const author of row.authors) {
+          recordReply(author.memberId, row.anchorId, index);
+        }
+      }
+    }
+    return { messagePositions, replyPositions };
   }
 
   async loadOlder(): Promise<void> {

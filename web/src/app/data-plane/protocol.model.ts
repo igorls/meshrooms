@@ -267,6 +267,8 @@ export interface ReplyPreviewView {
   readonly attachmentNames: readonly string[];
   readonly retracted: boolean;
   readonly resolved: boolean;
+  /** True when the replied-to message is missing on this device and room history for newcomers is off. */
+  readonly fromBeforeJoin?: boolean;
 }
 
 export interface ReactionChipView {

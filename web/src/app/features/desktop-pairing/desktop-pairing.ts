@@ -93,11 +93,15 @@ export class DesktopPairing {
     });
   }
 
+  protected showWords(): void {
+    void this.service.showWords(this.linker());
+  }
+
   protected confirm(): void {
     void this.service.confirm(this.linker());
   }
 
   protected cancel(): void {
-    this.service.cancel();
+    this.service.cancel(this.linker());
   }
 }

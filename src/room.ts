@@ -32,6 +32,8 @@ export type Message = {
   time: string;
   sample?: boolean;
   replyTo?: string;
+  /** True when `replyTo` names a message this member does not hold (e.g. sent before they joined with history off). */
+  replyToUnavailable?: true;
   /** Optional work thread anchor (`task:<id>`, `decision:<createdBy>:<id>`, `message:<id>`, or unknown). */
   threadId?: string;
   /** Optional visibility surface within a work thread (`'thread'`, `'needs-human'`, `'outcome'`, ...). */

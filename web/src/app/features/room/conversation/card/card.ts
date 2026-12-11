@@ -182,6 +182,7 @@ export class Card {
       }
       const theme = untracked(() => this.themeStore?.resolved() ?? 'light');
       const nonce = makeCardNonce();
+      let misbehaved = false;
       const host = new CardFrameHost({
         window: win,
         nonce,
@@ -200,27 +201,30 @@ export class Card {
         onFailed: delivered => {
           // The shell never answering is the app's trouble and can be tried again. A card that had its document and
           // then failed did something a card does not do, so it stays down and loses the always choice.
-          if (delivered) this.takeDown('misbehaved');
-          else this.failed.set(true);
+          if (delivered) {
+            misbehaved = true;
+            this.takeDown('misbehaved');
+          } else {
+            this.failed.set(true);
+          }
         },
       });
       this.host = host;
-      // A card can move the page's history without a click in some browsers. If the page is moved while cards run,
-      // one of them is taken down (card-live.ts), so with the always choice it cannot do it again on every visit.
-      onCleanup(
-        trackLiveCard(win, {
-          frame: iframe,
-          moved: () => {
-            this.takeDown('moved');
-          },
-        })
-      );
+      // A card can move or add to the page's history without a click in some browsers. If the page is moved while
+      // cards run, one of them is taken down (card-live.ts); if this card misbehaved, any entries it added are rewound.
+      const stopLive = trackLiveCard(win, {
+        frame: iframe,
+        moved: () => {
+          this.takeDown('moved');
+        },
+      });
       iframe.src = ARTIFACT_FRAME_PATH;
       host.attach(iframe.contentWindow);
       onCleanup(() => {
         host.destroy();
         if (this.host === host) this.host = null;
         this.reported.set(null);
+        stopLive(misbehaved);
       });
     });
 
@@ -233,7 +237,7 @@ export class Card {
     // A theme switch restyles a running card without loading it again.
     effect(onCleanup => {
       const theme = this.themeStore?.resolved() ?? 'light';
-      if (!this.themed()) return;
+      if (!this.themed() || this.frameHtml() === null) return;
       // After the app's own theme has landed on the document, so the values read are the new ones.
       onCleanup(
         scheduleTimeout(() => {
@@ -247,6 +251,10 @@ export class Card {
     this.host?.notifyLoad();
   }
 
+  protected onFrameError(): void {
+    this.host?.notifyError();
+  }
+
   protected show(): void {
     if (this.down()) return;
     const result = this.current();
@@ -258,6 +266,8 @@ export class Card {
   }
 
   protected hide(): void {
+    this.host?.destroy();
+    this.host = null;
     this.asked.set('');
     this.dismissed.set(this.attachment().sha256);
   }

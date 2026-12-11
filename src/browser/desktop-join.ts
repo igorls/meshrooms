@@ -6,6 +6,7 @@
  * never a redirect or a localhost probe.
  */
 
+import { isSha256 } from './files';
 import { HOST_PIN, JOIN_KEY } from './join-proof';
 import { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY } from './prefs';
 import { PAIRING_NOT_FOUND } from './protocol';
@@ -75,35 +76,64 @@ export function saveAddTries(tries: AddTries, storage: Pick<Storage, 'setItem'> 
 
 /**
  * The desktop app's installers, from the update manifests this room service publishes (docs/desktop-updates.md): the
- * Windows manifest names the NSIS installer itself, and the macOS one the app archive, with the DMG beside it. Only
- * links on this same origin are taken; a platform whose manifest is missing or odd is left out.
+ * Windows manifest names the NSIS installer itself (`sha256`), and the macOS one the app archive, with the DMG beside it
+ * (`installerSha256`). New macOS manifests without a DMG (`installer: false` or no valid `installerSha256`) offer none,
+ * while older pre-checksum manifests keep offering the sibling DMG. Only links on this same origin (or the shared hosted
+ * release root) are taken, and `checksumsUrl` must live in the manifest version's own `/desktop/releases/<version>/`
+ * folder alongside the installer.
  */
-export type DesktopDownload = { readonly version: string; readonly url: string };
+export type DesktopDownload = {
+  readonly version: string;
+  readonly url: string;
+  readonly sha256?: string;
+  readonly checksumsUrl?: string;
+};
 export type DesktopDownloads = { readonly windows?: DesktopDownload; readonly mac?: DesktopDownload };
 export async function desktopDownloads(origin: string, fetcher: (url: string) => Promise<Pick<Response, 'ok' | 'json'>> = url => fetch(url, { cache: 'no-store' })): Promise<DesktopDownloads> {
-  const read = async (platform: string): Promise<DesktopDownload | undefined> => {
+  // The two hosted names share the same release directory and static update manifests.
+  // Offer files on the origin the browser opened, including when the publisher used the other name.
+  const hosted = ['https://meshrooms.ai', 'https://meshrooms.wormdb.dev'];
+  const cleanUrl = (raw: unknown, allowRelative = false): URL | undefined => {
+    if (typeof raw !== 'string' || !raw) return undefined;
+    try {
+      const asset = allowRelative && raw.startsWith('/') && !raw.startsWith('//') ? new URL(raw, origin) : new URL(raw);
+      if (asset.username || asset.password || asset.search || asset.hash) return undefined;
+      if (asset.origin === origin) return asset;
+      return hosted.includes(origin) && hosted.includes(asset.origin) && asset.pathname.startsWith('/desktop/releases/')
+        ? new URL(asset.pathname, origin)
+        : undefined;
+    } catch { return undefined; }
+  };
+  const read = async (platform: string, ext: string, shaKey: string, replace?: string): Promise<DesktopDownload | undefined> => {
     try {
       const response = await fetcher(`${origin}/desktop/${platform}/latest.json`);
       if (!response.ok) return undefined;
       const manifest: unknown = await response.json();
       if (!manifest || typeof manifest !== 'object') return undefined;
-      const { version, url } = manifest as Record<string, unknown>;
-      if (typeof version !== 'string' || typeof url !== 'string') return undefined;
-      const asset = new URL(url);
-      if (asset.origin === origin) return { version, url };
-      // The two hosted names share the same release directory and static update manifests.
-      // Offer the file on the origin the browser opened, including when the publisher used the other name.
-      const hosted = ['https://meshrooms.ai', 'https://meshrooms.wormdb.dev'];
-      if (!hosted.includes(origin) || !hosted.includes(asset.origin) || !asset.pathname.startsWith('/desktop/releases/')) return undefined;
-      if (asset.username || asset.password || asset.search || asset.hash) return undefined;
-      return { version, url: origin + asset.pathname };
+      const m = manifest as Record<string, unknown>;
+      const asset = cleanUrl(m.url);
+      if (typeof m.version !== 'string' || !m.version || m.installer === false || !asset?.pathname.endsWith(ext)) return undefined;
+      const rawSha = m[shaKey], sha = isSha256(rawSha) ? rawSha : undefined;
+      if (replace && !sha && ('sha256' in m || 'checksumsUrl' in m || 'installerSha256' in m || 'installer' in m)) return undefined;
+      const sums = cleanUrl(m.checksumsUrl, true), dir = `/desktop/releases/${m.version}/`;
+      const validSums = sums
+        && /^(?!\.+$)[A-Za-z0-9._-]+$/.test(m.version)
+        && asset.pathname.startsWith(dir)
+        && !asset.pathname.slice(dir.length).includes('/')
+        && sums.pathname === `${dir}SHA256SUMS.txt`;
+      return {
+        version: m.version,
+        url: replace ? asset.href.slice(0, -ext.length) + replace : asset.href,
+        ...(sha ? { sha256: sha } : {}),
+        ...(validSums ? { checksumsUrl: sums.href } : {}),
+      };
     } catch { return undefined; }
   };
-  const [windows, mac] = await Promise.all([read('windows-x86_64'), read('darwin-aarch64')]);
-  return {
-    ...(windows && windows.url.endsWith('.exe') ? { windows } : {}),
-    ...(mac && mac.url.endsWith('.app.tar.gz') ? { mac: { version: mac.version, url: mac.url.replace(/\.app\.tar\.gz$/, '.dmg') } } : {}),
-  };
+  const [windows, mac] = await Promise.all([
+    read('windows-x86_64', '.exe', 'sha256'),
+    read('darwin-aarch64', '.app.tar.gz', 'installerSha256', '.dmg'),
+  ]);
+  return { ...(windows ? { windows } : {}), ...(mac ? { mac } : {}) };
 }
 
 /** Which installer to offer first: the browser's own system. */

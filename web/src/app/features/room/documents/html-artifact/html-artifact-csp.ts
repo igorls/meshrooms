@@ -50,9 +50,12 @@ export const HTML_ARTIFACT_SANDBOX = 'allow-scripts' as const;
  * form submissions, and `<base>` hijacking.
  *
  * Known browser boundaries documented in `docs/flows/html-artifacts.md`:
- * frame self-navigation (`location.href`), Chromium WebRTC STUN, Firefox static
+ * Chromium/Chrome WebRTC STUN/TURN, link hints (`dns-prefetch`, `preconnect`, and
+ * `prerender` in Chromium), referrer overrides in Firefox/WebKit, Firefox static
  * `srcset` preload beacons, and nested `srcdoc` frames (which inherit CSP and
- * cannot reach the bridge).
+ * cannot reach the bridge). Frame self-navigation is blocked by the host page's
+ * exact-shell `frame-src` policy, server 403 `Sec-Fetch-Dest` checks, and the
+ * bootstrap's `beforeunload`/untrusted-click/`History.prototype` guards.
  */
 export const HTML_ARTIFACT_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none';" as const;
@@ -302,11 +305,22 @@ export function buildArtifactBootstrapScript(options: {
     `window.addEventListener('keydown',function(ev){` +
     `if(ev&&ev.isTrusted&&ev.key==='Escape'&&!ev.defaultPrevented){send({type:'escape'});}` +
     `});` +
+    `try{var hp=window.History&&window.History.prototype;if(hp){` +
+    `var lockH=function(name,kind){try{Object.defineProperty(hp,name,{value:function(){send({type:kind});},writable:false,configurable:false});}catch(_e){}};` +
+    `lockH('pushState','history');lockH('back','unloading');lockH('forward','unloading');lockH('go','unloading');}}catch(_e){}` +
+    `window.addEventListener('hashchange',function(){send({type:'history'});},true);` +
+    `window.addEventListener('beforeunload',function(){send({type:'unloading'});},true);` +
     `window.addEventListener('pagehide',function(){` +
     `send({type:'unloading'});` +
     `},true);` +
     `window.addEventListener('load',function(ev){` +
     `if(ev&&ev.isTrusted){send({type:'loaded'});}` +
+    `},true);` +
+    `window.addEventListener('click',function(ev){` +
+    `if(!ev||ev.isTrusted)return;` +
+    `var t=ev.target;` +
+    `while(t&&t.nodeType===1){var tag=t.tagName;if(tag==='A'||tag==='AREA'){var h=t.getAttribute('href');` +
+    `if(h!==null&&h.charAt(0)!=='#'){ev.preventDefault();send({type:'unloading'});return;}}t=t.parentNode;}` +
     `},true);` +
     `document.addEventListener('click',function(ev){` +
     `if(!ev||ev.defaultPrevented||ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)return;` +

@@ -683,9 +683,7 @@ fn main() {
             // shows: checks of the native windows without a mouse, through the same code. Never in a release.
             #[cfg(debug_assertions)]
             {
-                let result = if let Some(typed) = args.iter().find_map(|arg| arg.strip_prefix("--dev-pair-phrase=")) {
-                    Some(pair::verify_typed(app, typed))
-                } else if args.iter().any(|arg| arg == "--dev-pair-confirm") {
+                let result = if args.iter().any(|arg| arg == "--dev-pair-confirm") {
                     Some(pair::confirm(app))
                 } else if args.iter().any(|arg| arg == "--dev-unpair-confirm") {
                     Some(pair::unpair(app))
@@ -796,7 +794,7 @@ fn main() {
         .manage(Mutex::new(notify::Prefs::default()))
         .invoke_handler(tauri::generate_handler![
             home::home_view, home::home_action, home::home_window,
-            pair::pair_view, pair::pair_check, pair::pair_verify, pair::pair_confirm, pair::pair_reject, pair::pair_cancel, pair::pair_unpair, pair::pair_close, pair::pair_open,
+            pair::pair_view, pair::pair_confirm, pair::pair_reject, pair::pair_cancel, pair::pair_unpair, pair::pair_close, pair::pair_open,
             control::control_view, control::control_check, control::control_verify, control::control_confirm, control::control_reject, control::control_close,
             remote::remote_view, remote::remote_switch, remote::remote_allow, remote::remote_trust, remote::remote_revoke, remote::remote_close,
             join::join_view, join::join_confirm, join::join_cancel, join::join_browse,

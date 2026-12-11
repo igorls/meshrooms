@@ -63,6 +63,8 @@ const UNFOLD_MS = 380;
 const FOLD_MS = 300;
 /** Starts and ends gently (standard ease-in-out), so the growth is visible all the way. */
 const FOLD_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
+/** Grace period after returning to a hidden tab before auto-marking visible messages read and resuming live follow. */
+export const RETURN_READ_SETTLE_MS = 1500;
 
 export interface TranscriptRowEntry {
   readonly key: string;
@@ -96,7 +98,7 @@ function estimateRowHeight(row: TimelineRowView): number {
       if (row.retracted) return 38;
       const lines = Math.max(1, Math.ceil(row.text.length / 64));
       return (
-        (row.surface === 'outcome' ? 92 : row.continuation ? 28 : 48) +
+        (row.surface === 'outcome' ? 92 : row.continuation ? 32 : 62) +
         lines * 20 +
         (row.attachments.length > 0 ? 124 : 0) +
         (row.reactions.length > 0 ? 28 : 0) +
@@ -193,6 +195,7 @@ export class Transcript {
   protected readonly tasks = computed<readonly Task[]>(() => this.boardStore?.tasks() ?? []);
   protected readonly workingAgents = computed(() => {
     const agents = this.members().filter(member => member.role === 'agent');
+    if (agents.length === 0) return [];
     const activities = agentActivities(
       agents,
       this.roomStore.devices(),
@@ -200,31 +203,13 @@ export class Transcript {
       this.presenceStore.activity(),
       this.clock.minute()
     );
-    const rows = this.computedRows().entries.map(entry => entry.row());
-    const messagePositions = new Map<string, number>();
-    const replyPositions = new Map<string, Map<string, number>>();
-    const recordReply = (memberId: string, requestId: string, index: number): void => {
-      let positions = replyPositions.get(memberId);
-      if (!positions) {
-        positions = new Map();
-        replyPositions.set(memberId, positions);
-      }
-      positions.set(requestId, index);
-    };
-    rows.forEach((row, index) => {
-      if (row.kind === 'message') {
-        if (!row.retracted) messagePositions.set(row.id, index);
-        if (row.authorRole === 'agent' && !row.retracted && row.replyTo) {
-          recordReply(row.memberId, row.replyTo.id, index);
-        }
-      } else if (row.kind === 'stack' && row.liveCount > 0) {
-        for (const author of row.authors) {
-          recordReply(author.memberId, row.anchorId, index);
-        }
-      }
+    const activeAgents = agents.filter(agent => {
+      const activity = activities.get(agent.id);
+      return activity?.state === 'working' && activity.quiet === undefined;
     });
-
-    return agents.filter(agent => {
+    if (activeAgents.length === 0) return [];
+    const { messagePositions, replyPositions } = this.timelineStore.agentReplyIndex();
+    return activeAgents.filter(agent => {
       const activity = activities.get(agent.id);
       if (activity?.state !== 'working' || activity.quiet !== undefined) return false;
       return (activity.on.messages ?? []).some(messageId => {
@@ -289,6 +274,12 @@ export class Transcript {
   private readonly folding = new Set<string>();
   private readonly delays = inject(Delays);
   private cancelToggled: (() => void) | undefined;
+  private cancelReturnSettle: (() => void) | undefined;
+  /**
+   * Held while the tab is hidden and briefly after returning so messages that arrived while away stay anchored at the
+   * unread divider instead of auto-scrolling past them or calling markRead on frame 0.
+   */
+  private readonly catchUpHold = signal(false);
 
   /** Marks the row that plays the motion, for as long as the motion lasts (it would replay on scrolling back in). */
   private markToggled(key: string): void {
@@ -348,6 +339,7 @@ export class Transcript {
   }
 
   protected readonly atLiveEnd = this.timelineStore.atLiveEnd;
+  protected readonly followLiveEnd = computed(() => this.atLiveEnd() && this.pageVisible() && !this.catchUpHold());
   protected readonly loadingOlder = this.timelineStore.loadingOlder;
   protected readonly windowState = this.timelineStore.window;
 
@@ -362,6 +354,7 @@ export class Transcript {
     const entries: TranscriptRowEntry[] = [];
     let msgPos = 0;
     let lastMsgId: string | null = null;
+    let unreadDividerCount = 0;
 
     for (const key of keys) {
       const rowSig = this.timelineStore.maybeRow(key);
@@ -372,11 +365,13 @@ export class Transcript {
         msgPos += 1;
         posInSet = msgPos;
         lastMsgId = snapshot.id;
+      } else if (snapshot.kind === 'unread-divider') {
+        unreadDividerCount = snapshot.unreadCount;
       }
       entries.push({ key, row: rowSig, posInSet });
     }
 
-    return { entries, totalMessages: msgPos, lastMessageId: lastMsgId };
+    return { entries, totalMessages: msgPos, lastMessageId: lastMsgId, unreadDividerCount };
   });
 
   protected readonly rowEntries = computed(() => this.computedRows().entries);
@@ -434,7 +429,9 @@ export class Transcript {
   protected readonly pillCount = computed(() => {
     const windowNewer = this.windowState().newerUnread;
     const localNewer = this.detachedNewCount();
-    return windowNewer > 0 ? windowNewer + localNewer : localNewer;
+    const base = windowNewer > 0 ? windowNewer + localNewer : localNewer;
+    if (base > 0) return base;
+    return !this.following() ? this.computedRows().unreadDividerCount : 0;
   });
 
   protected readonly showNewMessagesPill = computed(
@@ -460,11 +457,28 @@ export class Transcript {
     );
 
     const onVisibilityChange = (): void => {
-      this.pageVisible.set(this.doc.visibilityState === 'visible');
+      const visible = this.doc.visibilityState === 'visible';
+      this.pageVisible.set(visible);
+      this.cancelReturnSettle?.();
+      this.cancelReturnSettle = undefined;
+      if (!visible) {
+        this.catchUpHold.set(true);
+        return;
+      }
+      if (this.catchUpHold()) {
+        this.cancelReturnSettle = this.delays.after(RETURN_READ_SETTLE_MS, () => {
+          this.cancelReturnSettle = undefined;
+          if (this.pageVisible()) {
+            this.catchUpHold.set(false);
+          }
+        });
+      }
     };
     this.doc.addEventListener('visibilitychange', onVisibilityChange);
     this.destroyRef.onDestroy(() => {
       this.doc.removeEventListener('visibilitychange', onVisibilityChange);
+      this.cancelReturnSettle?.();
+      this.cancelReturnSettle = undefined;
     });
 
     effect(() => {
@@ -477,6 +491,9 @@ export class Transcript {
         this.detachedNewCount.set(0);
         this.following.set(true);
         this.lastMarkedReadId = null;
+        this.cancelReturnSettle?.();
+        this.cancelReturnSettle = undefined;
+        this.catchUpHold.set(false);
       }
     });
 
@@ -496,6 +513,7 @@ export class Transcript {
     // Mark newest message as read while visible, admitted, live, and following.
     effect(() => {
       const visible = this.pageVisible();
+      const hold = this.catchUpHold();
       const admitted = this.admitted();
       const closed = this.closed();
       const atLiveEnd = this.atLiveEnd();
@@ -503,7 +521,7 @@ export class Transcript {
       const lastId = this.computedRows().lastMessageId;
       const roomId = this.roomId();
 
-      if (!roomId || !visible || !admitted || closed !== null || !atLiveEnd || !following || !lastId) {
+      if (!roomId || !visible || hold || !admitted || closed !== null || !atLiveEnd || !following || !lastId) {
         return;
       }
       if (lastId === this.lastMarkedReadId) return;
@@ -527,6 +545,9 @@ export class Transcript {
   }
 
   async jumpToLatest(): Promise<void> {
+    this.cancelReturnSettle?.();
+    this.cancelReturnSettle = undefined;
+    this.catchUpHold.set(false);
     // The newest page lands as rows appended at the end; follow them at once, not with a smooth scroll that crawls
     // across a long gap.
     this.timeline().beginJumpToEnd();

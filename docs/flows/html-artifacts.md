@@ -123,7 +123,8 @@ Sandboxed artifacts are treated as untrusted room content (`web/src/app/features
 ### What Meshrooms enforces
 
 1. **Explicit Run-on-click gate tied to signed VFS op-DAG attribution:**
-   - Opening an `.html` document does **not** mount or execute the `<iframe>` automatically.
+   - Opening an `.html` document does **not** mount or execute the `<iframe>` automatically. Clicking **Run** on an HTML
+     document from another member runs that member's code inside the sandboxed frame.
    - The gate shows structured author chips for the signed op authors from `RoomVfsApi.attributeRevision()` (walking the
      applied FugueMax op DAG in local application order, never unchecked commit metadata or writer-chosen
      `updatedAt`/`lamport` clocks): the viewer's own chip displays their real display name plus a structurally distinct
@@ -170,11 +171,14 @@ Sandboxed artifacts are treated as untrusted room content (`web/src/app/features
      one-time 256-bit `initNonce` (which protects the reused-iframe path during Refresh/self-edit). The parent verifies
      strict `event.source === iframe.contentWindow`, opaque origin, and constant-time nonce match, then immediately
      removes its `window` message listener and never posts to `iframe.contentWindow`.
-   - Unsolicited frame navigation is detected via capture-phase `pagehide` (`unloading`, sent via a `postMessage`
-     function bound once to `port` before user scripts run, with zero runtime `Function.prototype.call` lookup), any
-     2nd iframe `load` event, and a parent-initiated post-load `ping`/`pong` challenge over the private `MessagePort`
-     (with a fresh responsive retry ping if the parent main thread was blocked around load, so long parent tasks do not
-     trigger false teardowns) — tearing down the `MessagePort`, unmounting the iframe, and showing a stopped notice so
+   - Unsolicited frame navigation and page-history tampering are detected and blocked via capture-phase `pagehide` and
+     `beforeunload` (`unloading`, sent via a `postMessage` function bound once to `port` before user scripts run, with
+     zero runtime `Function.prototype.call` lookup — catching Firefox blocked navigations that fire no `load`), locked
+     `History.prototype.{pushState, back, forward, go}` methods, `hashchange` and untrusted non-fragment link click
+     interception, parent `popstate` monitoring, any 2nd iframe `load` event, and a parent-initiated post-load
+     `ping`/`pong` challenge over the private `MessagePort` (with a fresh responsive retry ping if the parent main
+     thread was blocked around load, so long parent tasks do not trigger false teardowns) — tearing down the
+     `MessagePort`, unmounting the iframe, rewinding any pushed history entries, and showing a stopped notice so
      navigated pages can never use the bridge.
    - Inside the bootstrap, `window.meshrooms.vfs.*` calls are queued and paced (max 24 in-flight, 120 req/s, bounded
      queue depth 1024, 512-char path pre-check, 15 s per-request timeout, and immediate rejection on bridge close) with
@@ -201,11 +205,20 @@ read:
   document's own link hints (`dns-prefetch`, `preconnect`, and in Chromium a full GET through
   `<link rel="prerender">`). No frame policy closes these, so the app never says a running artifact or card cannot
   reach the network. Folder scoping restricts what the artifact could read beforehand.
-- **Frame self-navigation:** The framed document cannot navigate itself to another site: every app page sends a
-  `frame-src` that names the shell's exact address and nothing else, and the servers refuse any other framed request
-  (`web/e2e/specs/room/card-navigation.spec.ts`). Known limits: a request for the shell's address with a query, or
-  with an escaped path, passes the page policy and is sent before the server refuses it; in Firefox a blocked
-  navigation fires no `load`, so it can be repeated.
+- **Frame self-navigation & page history:** The framed document cannot navigate itself to another site or to another
+  path on the app's own origin: every app page sends a `frame-src` that names the shell's exact address and nothing
+  else, and the servers refuse any other framed request carrying `Sec-Fetch-Dest: iframe|frame|embed|object|fencedframe`
+  with HTTP 403 (`web/e2e/specs/room/card-navigation.spec.ts`). Known limit: a request for the shell's address with a
+  query string, or with an escaped path, passes the page policy and reaches the server before being refused with 403.
+  To prevent silent loops on Firefox blocked navigations (which fire no `load`) and page-history tampering
+  (`history.go(-2)` / `pushState` / `location.hash`), the bootstrap locks `History.prototype.{pushState, back, forward,
+  go}`, intercepts `beforeunload`, `hashchange`, and untrusted non-fragment link clicks, and the host tears down the
+  frame on `popstate`.
+- **Script-less alternative (not default in v1):** A document rendered with no scripts, `template`/SMIL/external-`href`
+  stripping via `DOMParser` (with a tag-count cap), and `default-src 'none'; style-src 'nonce-…'; img-src data:;
+  font-src data:` reaches no outside host in Chromium, Chrome, Firefox, or WebKit. v1 keeps interactive scripted
+  artifacts behind the explicit Run gate with an honest disclosure; the script-less path remains the documented
+  alternative.
 - **Referrer overrides in WebKit and Firefox:** Fixed-head `<meta name="referrer" content="no-referrer">` stops default
   origin referrers in Firefox and WebKit, but an artifact's own later `<a referrerpolicy="unsafe-url">` can still
   override it to send the parent app origin in Firefox, and in WebKit either `<meta name="referrer" content="unsafe-url">`

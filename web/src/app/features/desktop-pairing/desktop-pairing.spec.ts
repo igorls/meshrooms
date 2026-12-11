@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { PAIRED_FLAG, SYNC_KEY } from '@domain/browser/desktop-join';
-import { encodeSecret } from '@domain/browser/pairing';
+import { encodeSecret, pairingSas } from '@domain/browser/pairing';
 import { domainError, linkedInClosedRoomError } from '@domain/browser/errors';
 import { BOOT_NAMESPACES } from '../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
@@ -18,7 +18,13 @@ import {
 } from './desktop-pairing';
 
 describe('desktop-pairing & history-pairing', () => {
-  function createPlane(linkSpy: (roomId: string) => Promise<Record<string, unknown>> = vi.fn(async () => ({ memberId: 'm-desk' }))): DataPlane {
+  const APP_KEY = btoa('a'.repeat(65));
+  const OTHER_APP_KEY = btoa('b'.repeat(65));
+
+  function createPlane(linkSpy: (roomId: string, action?: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>> = vi.fn(async (_roomId, _action, payload) => {
+    if (payload?.['preview']) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd'.repeat(64) } };
+    return { memberId: 'm-desk' };
+  })): DataPlane {
     return {
       isLocal: false,
       label: 'browser',
@@ -49,12 +55,16 @@ describe('desktop-pairing & history-pairing', () => {
     document.defaultView?.localStorage.removeItem(SYNC_KEY);
   });
 
-  it('DesktopPairingRun keeps the sync key for this device once a room linked, and counts rooms the app is in already', async () => {
+  it('DesktopPairingRun previews key-bound words, pins the previewed key on the first link, keeps the sync key once linked, and counts rooms the app is in already', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     // The first room links; the second is one the app is in already, so nothing waits there to link.
     const plane = createPlane(
-      vi.fn(async (roomId: string) => {
-        if (roomId === 'room-1') return { admitted: true, linked: { id: 'd'.repeat(64), publicKey: 'app-key' } };
+      vi.fn(async (roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+        if (payload?.['preview']) {
+          if (roomId === 'room-1') return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd'.repeat(64) } };
+          throw Object.assign(new Error('not found'), { code: 'pairing-not-found' });
+        }
+        if (roomId === 'room-1') return { admitted: true, linked: { id: 'd'.repeat(64), publicKey: APP_KEY } };
         throw Object.assign(new Error('not found'), { code: 'pairing-not-found' });
       })
     );
@@ -75,6 +85,18 @@ describe('desktop-pairing & history-pairing', () => {
     const expected = encodeSecret(held.sync);
     expect(new URL(runSvc.run()!.href).searchParams.get('sync')).toBe(expected);
     expect(new URL(runSvc.run()!.href).searchParams.get('v')).toBe('3');
+    // No words before previewing the app's request, and confirm() is a no-op until words are previewed.
+    expect(runSvc.run()?.seen).toBeUndefined();
+    await runSvc.confirm();
+    expect(runSvc.run()?.outcome).toBeUndefined();
+
+    const expectedWords = await pairingSas(held.secret, APP_KEY);
+    const swappedWords = await pairingSas(held.secret, OTHER_APP_KEY);
+    expect(expectedWords).not.toBe(swappedWords);
+
+    await runSvc.showWords();
+    expect(runSvc.run()?.seen?.publicKey).toBe(APP_KEY);
+    expect(runSvc.run()?.seen?.words).toBe(expectedWords);
 
     const confirmPromise = runSvc.confirm();
     await Promise.resolve();
@@ -83,23 +105,24 @@ describe('desktop-pairing & history-pairing', () => {
 
     expect(runSvc.run()?.outcome).toBe('paired');
     expect(runSvc.run()?.rooms.map(r => r.state)).toEqual(['joined', 'missing']);
-    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: expected, app: 'app-key' });
-    expect(prefs.desktopSync()).toEqual({ device, key: expected, app: 'app-key' });
+    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: expected, app: APP_KEY });
+    expect(prefs.desktopSync()).toEqual({ device, key: expected, app: APP_KEY });
     expect(held.secret.every(b => b === 0)).toBe(true);
     expect(held.sync.every(b => b === 0)).toBe(true);
   });
 
-  it('DesktopPairingRun pins the app key from the first checked link, links every other room only for it, and a new pairing replaces the sync key and the pin', async () => {
+  it('DesktopPairingRun pins the previewed app key from room 1 (no TOFU), links every room only for it, and a new pairing replaces the sync key and the pin', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     const sent: Array<{ roomId: string; payload: Record<string, unknown> }> = [];
-    let appKey = 'app-key';
+    let appKey = APP_KEY;
     const plane = createPlane(
-      vi.fn(async (roomId: string, _action: string, payload: Record<string, unknown>) => {
-        sent.push({ roomId, payload });
+      vi.fn(async (roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+        if (payload?.['preview']) return { preview: { label: 'Meshrooms app', publicKey: appKey, deviceId: 'd'.repeat(64) } };
+        sent.push({ roomId, payload: payload ?? {} });
         // The room engine refuses a link whose checked key is not the one expected (phone-pairing.ts verifiedPhoneLink).
         if (roomId === 'room-2') throw Object.assign(new Error('The device this code linked could not be verified.'), { code: 'device-code-unverified' });
         return { admitted: true, linked: { id: 'd'.repeat(64), publicKey: appKey } };
-      }) as unknown as (roomId: string) => Promise<Record<string, unknown>>
+      })
     );
     TestBed.configureTestingModule({
       providers: [
@@ -116,6 +139,7 @@ describe('desktop-pairing & history-pairing', () => {
       sent.length = 0;
       await runSvc.start({ rooms: [{ id: 'room-1', title: 'Alpha' }, { id: 'room-2', title: 'Beta' }, { id: 'room-3', title: 'Gamma' }], name: 'Alice', device });
       const key = encodeSecret((runSvc as unknown as { pairing: { sync: Uint8Array } }).pairing.sync);
+      await runSvc.showWords();
       const confirming = runSvc.confirm();
       await Promise.resolve();
       await passTime(1_000);
@@ -123,24 +147,53 @@ describe('desktop-pairing & history-pairing', () => {
       return key;
     };
     const first = await pair();
-    // The first room's checked link pins the key; every later room of the pairing goes only for it.
-    expect(sent.map(s => [s.roomId, s.payload['expectKey']])).toEqual([['room-1', undefined], ['room-2', 'app-key'], ['room-3', 'app-key']]);
+    // Every room—including the very first—carries expectKey for the exact key whose words were compared (no TOFU).
+    expect(sent.map(s => [s.roomId, s.payload['expectKey']])).toEqual([['room-1', APP_KEY], ['room-2', APP_KEY], ['room-3', APP_KEY]]);
     expect(runSvc.run()?.rooms.map(r => r.state)).toEqual(['joined', 'failed', 'joined']);
-    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: first, app: 'app-key' });
-    expect(prefs.desktopSync()).toEqual({ device, key: first, app: 'app-key' });
-    // Paired again: a new sync key, and the key of whichever app this pairing linked; the old ones are gone.
-    appKey = 'new-app-key';
+    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: first, app: APP_KEY });
+    expect(prefs.desktopSync()).toEqual({ device, key: first, app: APP_KEY });
+    // Paired again: a new sync key, and the key of whichever app this pairing previewed and linked; the old ones are gone.
+    appKey = OTHER_APP_KEY;
     const second = await pair();
     expect(second).not.toBe(first);
-    expect(sent[0]!.payload['expectKey']).toBeUndefined();
-    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: second, app: 'new-app-key' });
+    expect(sent[0]!.payload['expectKey']).toBe(OTHER_APP_KEY);
+    expect(JSON.parse(document.defaultView!.localStorage.getItem(SYNC_KEY)!)).toEqual({ device, key: second, app: OTHER_APP_KEY });
+  });
+
+  it('DesktopPairingRun revokes and expires the pairing if preview reports two devices (409)', async () => {
+    const calls: Array<{ roomId: string; payload: Record<string, unknown> }> = [];
+    const plane = createPlane(
+      vi.fn(async (roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+        calls.push({ roomId, payload: payload ?? {} });
+        if (payload?.['preview']) throw Object.assign(new Error('More than one device'), { status: 409 });
+        return { revoked: 1 };
+      })
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DATA_PLANE, useValue: plane },
+        DesktopPairingCopy,
+        DesktopPairingRun,
+        provideTranslation({ defaultLang: 'en', supportedLangs: ['en'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
+      ],
+    });
+    await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing']);
+    const runSvc = TestBed.inject(DesktopPairingRun);
+    await runSvc.start({ rooms: [{ id: 'room-1', title: 'Alpha' }], name: 'Alice', device: 'a'.repeat(64) });
+    await runSvc.showWords();
+    expect(runSvc.run()?.outcome).toBe('expired');
+    expect(runSvc.run()?.problem).toContain('More than one device');
+    expect(calls.some(c => c.payload['revoke'] === true)).toBe(true);
   });
 
   it('DesktopPairingRun backs off where the room service limits this device, and says so', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     for (const code of ['too-many-link-failures', 'rate-limited']) {
       TestBed.resetTestingModule();
-      const link = vi.fn(async () => Promise.reject(Object.assign(new Error('limited'), { status: 429, code })));
+      const link = vi.fn(async (_roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+        if (payload?.['preview']) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd'.repeat(64) } };
+        return Promise.reject(Object.assign(new Error('limited'), { status: 429, code }));
+      });
       TestBed.configureTestingModule({
         providers: [
           { provide: DATA_PLANE, useValue: createPlane(link) },
@@ -152,6 +205,8 @@ describe('desktop-pairing & history-pairing', () => {
       await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing']);
       const runSvc = TestBed.inject(DesktopPairingRun);
       await runSvc.start({ rooms: [{ id: 'room-1', title: 'Alpha' }], name: 'Alice', device: 'a'.repeat(64) });
+      await runSvc.showWords();
+      link.mockClear();
       const confirming = runSvc.confirm();
       await Promise.resolve();
       await passTime(7_000);
@@ -165,7 +220,10 @@ describe('desktop-pairing & history-pairing', () => {
 
   it('DesktopPairingRun keeps no sync key when no room linked', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
-    const plane = createPlane(vi.fn(async () => Promise.reject(Object.assign(new Error('not found'), { code: 'pairing-not-found' }))));
+    const plane = createPlane(vi.fn(async (_roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+      if (payload?.['preview']) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd'.repeat(64) } };
+      return Promise.reject(Object.assign(new Error('not found'), { code: 'pairing-not-found' }));
+    }));
     TestBed.configureTestingModule({
       providers: [
         { provide: DATA_PLANE, useValue: plane },
@@ -177,6 +235,7 @@ describe('desktop-pairing & history-pairing', () => {
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing']);
     const runSvc = TestBed.inject(DesktopPairingRun);
     await runSvc.start({ rooms: [{ id: 'room-1', title: 'Alpha' }], name: 'Alice', device: 'a'.repeat(64) });
+    await runSvc.showWords();
     const confirmPromise = runSvc.confirm();
     await Promise.resolve();
     await passTime(7_000);
@@ -190,7 +249,8 @@ describe('desktop-pairing & history-pairing', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     let calls = 0;
     const plane = createPlane(
-      vi.fn(async () => {
+      vi.fn(async (_roomId: string, _action?: string, payload?: Record<string, unknown>) => {
+        if (payload?.['preview']) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd'.repeat(64) } };
         calls++;
         if (calls < 2) {
           throw Object.assign(new Error('not found'), { code: 'pairing-not-found' });
@@ -227,6 +287,7 @@ describe('desktop-pairing & history-pairing', () => {
     expect(held).toBeTruthy();
     expect(runSvc.run()?.href).toContain('pair');
 
+    await runSvc.showWords();
     const confirmPromise = runSvc.confirm();
     await Promise.resolve();
     await passTime(3_500);
@@ -242,7 +303,7 @@ describe('desktop-pairing & history-pairing', () => {
     expect(held!.secret.every(b => b === 0)).toBe(true);
   });
 
-  it('DesktopPairing renders [data-desktop-pairing-confirm] and a.browser-pairing-open hooks', async () => {
+  it('DesktopPairing renders a.browser-pairing-open first, then key-bound phrase and [data-desktop-pairing-confirm] after preview', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     const plane = createPlane();
     TestBed.configureTestingModule({
@@ -268,9 +329,17 @@ describe('desktop-pairing & history-pairing', () => {
     startBtn.click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
-      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeTruthy();
+      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-preview]')).toBeTruthy();
     });
     expect(fixture.nativeElement.querySelector('a.browser-pairing-open')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('code.browser-pairing-phrase')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeNull();
+
+    (fixture.nativeElement.querySelector('[data-desktop-pairing-preview]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeTruthy();
+    });
     expect(fixture.nativeElement.querySelector('code.browser-pairing-phrase')).toBeTruthy();
   });
 
@@ -284,8 +353,9 @@ describe('desktop-pairing & history-pairing', () => {
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing', 'pane']);
     // The room open here links the app and checks its key; the other is not open here, so nothing vouches for it.
-    const linker = vi.fn(async (roomId: string) => {
-      if (roomId === 'room-1') return { admitted: true, linked: { id: 'd-app', publicKey: 'k' } };
+    const linker = vi.fn(async (roomId: string, _secret: string, options?: { preview?: true }) => {
+      if (options?.preview) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd-app' } };
+      if (roomId === 'room-1') return { admitted: true, linked: { id: 'd-app', publicKey: APP_KEY } };
       throw linkedInClosedRoomError('linked, not confirmed');
     });
     const trust = signal<RoomTrustView>({ unconfirmed: [], waiting: false, host: 'd-host', certified: ['d-app'] });
@@ -299,6 +369,11 @@ describe('desktop-pairing & history-pairing', () => {
     fixture.componentRef.setInput('openRoom', { id: 'room-1', trust, devices });
     await fixture.whenStable();
     (fixture.nativeElement.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-preview]')).toBeTruthy();
+    });
+    (fixture.nativeElement.querySelector('[data-desktop-pairing-preview]') as HTMLButtonElement).click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
       expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeTruthy();
@@ -333,7 +408,10 @@ describe('desktop-pairing & history-pairing', () => {
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing', 'pane']);
     // The service answers the link with the code itself, for a device nothing here checked.
-    const linker = vi.fn(async () => { throw Object.assign(new Error('linked'), { status: 409, code: 'device-linked-room-closed' }); });
+    const linker = vi.fn(async (_roomId: string, _secret: string, options?: { preview?: true }) => {
+      if (options?.preview) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd-app' } };
+      throw Object.assign(new Error('linked'), { status: 409, code: 'device-linked-room-closed' });
+    });
     const fixture = TestBed.createComponent(DesktopPairing);
     fixture.componentRef.setInput('rooms', [{ id: 'room-2', title: 'Beta' }]);
     fixture.componentRef.setInput('name', 'Alice');
@@ -343,12 +421,17 @@ describe('desktop-pairing & history-pairing', () => {
     (fixture.nativeElement.querySelector('button') as HTMLButtonElement).click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
+      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-preview]')).toBeTruthy();
+    });
+    (fixture.nativeElement.querySelector('[data-desktop-pairing-preview]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
       expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeTruthy();
     });
     (fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]') as HTMLButtonElement).click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
-      expect(linker).toHaveBeenCalled();
+      expect(linker).toHaveBeenCalledTimes(2);
     });
     const states = () => [...fixture.nativeElement.querySelectorAll('.mr-desktop-pairing__state')].map(el => (el as HTMLElement).textContent?.trim());
     await vi.waitFor(async () => {
@@ -510,7 +593,10 @@ describe('desktop-pairing & history-pairing', () => {
       ],
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing', 'pane']);
-    const linker = vi.fn(async () => ({ admitted: false, linked: { id: 'd-app', publicKey: 'k', requestId: 'r1' } }));
+    const linker = vi.fn(async (_roomId: string, _secret: string, options?: { preview?: true }) => {
+      if (options?.preview) return { preview: { label: 'Meshrooms app', publicKey: APP_KEY, deviceId: 'd-app' } };
+      return { admitted: false, linked: { id: 'd-app', publicKey: APP_KEY, requestId: 'r1' } };
+    });
     const trust = signal<RoomTrustView>({ unconfirmed: [], waiting: false, host: 'd-host' });
     const devices = signal<readonly { id: string }[]>([{ id: 'd-host' }]);
     const fixture = TestBed.createComponent(DesktopPairing);
@@ -521,6 +607,11 @@ describe('desktop-pairing & history-pairing', () => {
     fixture.componentRef.setInput('openRoom', { id: 'room-1', trust, devices });
     await fixture.whenStable();
     (fixture.nativeElement.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(fixture.nativeElement.querySelector('[data-desktop-pairing-preview]')).toBeTruthy();
+    });
+    (fixture.nativeElement.querySelector('[data-desktop-pairing-preview]') as HTMLButtonElement).click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
       expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeTruthy();

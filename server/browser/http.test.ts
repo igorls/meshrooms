@@ -305,3 +305,46 @@ test('hosted PWA assets (/manifest.webmanifest, /sw.js, /icons/*) and CSP header
   expect((await handle(new Request(`${origin}/icons/evil.js`))).status).toBe(404);
   expect((await handle(new Request(`${origin}/icons/..`))).status).toBe(404);
 });
+
+test('trailing slash on main app routes redirects (308) to the canonical path with query preserved', async () => {
+  const { dist } = makeDist();
+  const lobby = new BrowserLobby(':memory:', { origin });
+  cleanups.push(() => lobby.close());
+  const handle = browserHandler(lobby, origin, dist, { log: () => {} });
+
+  const room = crypto.randomUUID();
+  for (const [withSlash, canonical] of [
+    ['/rooms/', '/rooms'],
+    ['/devices/', '/devices'],
+    [`/r/${room}/`, `/r/${room}`],
+    ['/rooms/?tab=recent', '/rooms?tab=recent'],
+    [`/r/${room}/?foo=bar`, `/r/${room}?foo=bar`],
+  ] as const) {
+    const res = await handle(new Request(`${origin}${withSlash}`));
+    expect(res.status).toBe(308);
+    expect(res.headers.get('location')).toBe(canonical);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
+    expect(await res.text()).toBe('');
+  }
+
+  // HEAD also receives 308 with Location and empty body.
+  const head = await handle(new Request(`${origin}/rooms/`, { method: 'HEAD' }));
+  expect(head.status).toBe(308);
+  expect(head.headers.get('location')).toBe('/rooms');
+  expect(await head.text()).toBe('');
+
+  // Non-app or malformed trailing-slash paths still return JSON 404, and host/method guards still apply.
+  for (const bad of ['/rooms//', '/devices//', '/r/not-a-uuid/', '/unknown/']) {
+    const res = await handle(new Request(`${origin}${bad}`));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ code: 'not-found' });
+  }
+  const wrongHost = await handle(new Request(`${origin}/rooms/`, { headers: { Host: 'wrong.example' } }));
+  expect(wrongHost.status).toBe(403);
+  expect(await wrongHost.json()).toMatchObject({ code: 'unexpected-host' });
+  const badMethod = await handle(new Request(`${origin}/rooms/`, { method: 'POST' }));
+  expect(badMethod.status).toBe(405);
+  expect(await badMethod.json()).toMatchObject({ code: 'method-not-allowed' });
+});

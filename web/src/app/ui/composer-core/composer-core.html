@@ -1,4 +1,4 @@
-<form class="mr-composer-core__form" (submit)="onSubmit($event)">
+<form class="mr-composer-core__form" [class.is-filled]="isFilled()" (submit)="onSubmit($event)">
   @let m = mention();
   @let tm = taskMention();
   @if (m.open()) {

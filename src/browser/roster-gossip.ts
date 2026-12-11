@@ -11,12 +11,16 @@
  */
 import type { BrowserPeers } from './peers';
 import { hashRosterBody, type SignedRoster } from './relay-crypto';
-import { HandoffBackfillTracker, catchUpToRoster, judgeIncomingRoster, judgePastHistory, planDelegatedHaveGrant, proveClaim, resumeRosterAnchor, ROSTER_NOTICES, samePin, hostArrival, keptOnHostArrival, verifiedPriorHosts, type VerifiedHostChain } from './roster-check';
+import { HandoffBackfillTracker, activeRosterTransfers, catchUpToRoster, extractRosterTransfers, judgeIncomingRoster, judgePastHistory, planDelegatedHaveGrant, proveClaim, resumeRosterAnchor, ROSTER_NOTICES, samePin, hostArrival, keptOnHostArrival, verifiedPriorHosts, type TimedRosterTransfer, type VerifiedHostChain } from './roster-check';
+import {
+  PEER_ROSTER_CHAIN_BIND_WAIT_MS, PEER_ROSTER_CHAIN_MAX_ANSWERS, PeerRosterChainClient, PeerRosterChainLimiter,
+  buildPeerRosterChain, isRosterChainWant,
+} from './roster-peer-chain';
 import { HOST_LINK_MS } from './host-link';
 import { typedHostFingerprint, typedMatchesPin } from './host-fingerprint';
 import { rosterKnown, rosterUsable } from './roster-crypto';
 import { read } from './storage';
-import { judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
+import { isRosterClaim, judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
 import { newJoinKey } from './join-proof';
 import { deviceHasWorkspace, shareDone } from './roster-workspace';
 import { answerFields } from './answer-fields';
@@ -88,7 +92,7 @@ async function loadHold(p: BrowserPeers, roster: SignedRoster): Promise<void> {
   if (!kept) return;
   const { version, devices } = roster.body, listed = (id: unknown) => devices.some(d => d.id === id);
   const behind = kept.behind;
-  if (behind && listed(behind.from) && behind.claim?.v > version && await proveClaim(p['roomId'], roster, behind.claim, p['claimProofs'])) {
+  if (behind && listed(behind.from) && isRosterClaim(behind.claim) && behind.claim.v > version && await proveClaim(p['roomId'], roster, behind.claim, p['claimProofs'])) {
     p['rosterBehind'] = { claim: behind.claim, from: behind.from, at: 0, ...(typeof behind.failed === 'string' ? { failed: behind.failed } : {}) };
   }
   if (kept.fork?.version === version && listed(kept.fork.from)) p['rosterFork'] = { version, from: kept.fork.from };
@@ -109,10 +113,11 @@ async function unprovenCatchUp(p: BrowserPeers, from: string, claim: RosterClaim
 }
 
 /**
- * Catches up to the roster a device claimed (rosterBehind), from the room service only (catchUpToRoster with the claim
- * as target): the chain must verify step by step from this device's anchor and reach a roster with the claimed version
- * and hash. Steps are never taken from the device that made the claim. If the service does not supply them, the device
- * stays behind and held, says so, and asks again ROSTER_CATCH_UP_RETRY_MS later.
+ * Catches up to the roster a device claimed (rosterBehind): asks the room service first, and if the service withholds
+ * the chain or is behind, asks the peer that made the claim over its authenticated peer channel (#423). Either way, the
+ * chain must verify step by step from this device's anchor and reach a roster with the claimed version and hash (same
+ * host signatures, prev hashes, admission/removal rules, and clock bounds). If neither supplies a valid chain, the
+ * device stays behind and held, says so, and tries again ROSTER_CATCH_UP_RETRY_MS later.
  */
 export async function catchUpToClaim(p: BrowserPeers): Promise<void> {
   const behind = p['rosterBehind'], anchor = p['rosterAnchor'];
@@ -124,7 +129,12 @@ export async function catchUpToClaim(p: BrowserPeers): Promise<void> {
     caught = await catchUpToRoster({
       roomId: p['roomId'], anchor, anchorHost: p['pinnedHost'] ?? anchor.body.host, target: behind.claim, entryChecks: p['rosterEntryChecks'],
       fetch: async since => answerFields('roster-chain', { since }, await p['api'].command('roster-chain', p['roomId'], { since })),
+      now: p['now'](),
     });
+    if (!caught.reached && !p['stopped'] && p['rosterBehind'] === behind && p['rosterAnchor'] === anchor) {
+      const peerCaught = await catchUpFromClaimingPeer(p, behind.from, anchor, behind.claim);
+      if (peerCaught?.reached && peerCaught.host) caught = peerCaught;
+    }
   } catch (error) {
     caught = { reason: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -142,6 +152,124 @@ export async function catchUpToClaim(p: BrowserPeers): Promise<void> {
   p['holdChanged']();
   await saveHold(p);
 }
+
+const peerChainClients = new WeakMap<BrowserPeers, PeerRosterChainClient>();
+const peerChainLimiters = new WeakMap<BrowserPeers, PeerRosterChainLimiter>();
+
+function peerChainClientFor(p: BrowserPeers): PeerRosterChainClient {
+  let client = peerChainClients.get(p);
+  if (!client) {
+    client = new PeerRosterChainClient(p['roomId']);
+    peerChainClients.set(p, client);
+  }
+  return client;
+}
+
+function peerChainLimiterFor(p: BrowserPeers): PeerRosterChainLimiter {
+  let limiter = peerChainLimiters.get(p);
+  if (!limiter) {
+    limiter = new PeerRosterChainLimiter(() => p['now']());
+    peerChainLimiters.set(p, limiter);
+  }
+  return limiter;
+}
+
+async function waitForPeerRawSend(p: BrowserPeers, peerId: string): Promise<((text: string) => void) | undefined> {
+  const getSend = () => {
+    const peer = p['peers'].get(peerId);
+    if (!peer || !peer.bound || peer.channel?.readyState !== 'open') return undefined;
+    return peer.rawSend;
+  };
+  const immediate = getSend();
+  if (immediate) return immediate;
+  const peer = p['peers'].get(peerId);
+  if (!peer || peer.bound || !peer.hello) return undefined;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { cleanup(); resolve(getSend()); }, PEER_ROSTER_CHAIN_BIND_WAIT_MS);
+    const onBound = () => { cleanup(); resolve(getSend()); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (peer.onBound) peer.onBound = peer.onBound.filter(fn => fn !== onBound);
+    };
+    (peer.onBound ??= []).push(onBound);
+  });
+}
+
+async function catchUpFromClaimingPeer(
+  p: BrowserPeers,
+  peerId: string,
+  anchor: SignedRoster,
+  claim: RosterClaim,
+): Promise<{ reached?: SignedRoster; host?: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string } | undefined> {
+  const sendRaw = await waitForPeerRawSend(p, peerId);
+  if (!sendRaw || p['stopped'] || p['rosterAnchor'] !== anchor) return undefined;
+  const client = peerChainClientFor(p);
+  return catchUpToRoster({
+    roomId: p['roomId'],
+    anchor,
+    anchorHost: p['pinnedHost'] ?? anchor.body.host,
+    target: claim,
+    entryChecks: p['rosterEntryChecks'],
+    maxAnswers: PEER_ROSTER_CHAIN_MAX_ANSWERS,
+    now: p['now'](),
+    fetch: since => {
+      const peer = p['peers'].get(peerId);
+      if (!peer || !peer.bound || peer.channel?.readyState !== 'open' || !peer.rawSend) {
+        return Promise.reject(new Error('peer channel closed'));
+      }
+      return client.request(peerId, since, peer.rawSend);
+    },
+  }).catch(() => undefined);
+}
+
+/** Answers an inbound `roster-chain-want` from a trusted peer when this device is NOT itself held (#423). */
+export async function handlePeerRosterChainWant(
+  p: BrowserPeers,
+  peerId: string,
+  packet: unknown,
+  channel: RTCDataChannel,
+): Promise<void> {
+  if (p['stopped'] || p['rosterHeld']() || !p['verifiedRoster'] || !p['trust'].has(peerId)) return;
+  if (!isRosterChainWant(packet, p['roomId'])) return;
+  if (!peerChainLimiterFor(p).take(peerId)) return;
+  const { steps, complete } = await buildPeerRosterChain(
+    [...p['rosterHistoryCache'], ...p['unpublished']],
+    p['roomId'],
+    packet.since,
+  );
+  if (p['stopped'] || p['rosterHeld']() || channel.readyState !== 'open') return;
+  try {
+    channel.send(JSON.stringify({
+      kind: 'roster-chain-steps',
+      roomId: p['roomId'],
+      id: packet.id,
+      since: packet.since,
+      steps,
+      complete,
+    }));
+  } catch { /* Channel closed or held meanwhile. */ }
+}
+
+/** Delivers an inbound `roster-chain-steps` answer to the waiting `catchUpFromClaimingPeer` request (#423). */
+export function handlePeerRosterChainSteps(p: BrowserPeers, peerId: string, packet: unknown): boolean {
+  return peerChainClients.get(p)?.receive(peerId, packet) ?? false;
+}
+
+/** Cancels in-flight peer roster chain requests when a peer disconnects or the room stops. */
+export function cancelPeerRosterChain(p: BrowserPeers, peerId?: string): void {
+  const client = peerChainClients.get(p);
+  if (!client) return;
+  if (peerId !== undefined) client.cancelPeer(peerId);
+  else client.cancelAll();
+}
+
+/** Refreshes the cached transfer statements from `rosterHistoryCache` + `unpublished` (#412). */
+export async function refreshRosterTransfers(p: BrowserPeers, roster: SignedRoster): Promise<void> {
+  const extracted = await extractRosterTransfers(roster, [...p['rosterHistoryCache'], ...p['unpublished']]);
+  if (!p['stopped'] && p['rosterAnchor'] === roster) p['rosterTransfersCache'] = extracted;
+}
+
+export { activeRosterTransfers, type TimedRosterTransfer };
 
 /**
  * What a newly adopted roster settles of the gossip: a claim it reaches (or passes) is no longer behind, one it reaches
@@ -355,6 +483,7 @@ export async function adoptRoster(
       await p['put']([[p['rosterHistoryKey'], p['rosterHistoryCache']], [p['anchorHostKey'], host], [p['rosterHighKey'], p['highestRosterVersion']]]).catch(() => {});
     }
   }
+  await refreshRosterTransfers(p, adopted);
   p['syncHistoryViaRelay']();
   p['syncVfsViaRelay']();
   const currentRevoked = adopted.body.removed.filter(r => r.revoked).map(r => r.id);
@@ -436,6 +565,7 @@ export async function seedRosterAnchor(p: BrowserPeers, unreadable = false, pinU
   p['pinnedHost'] = resumed.host;
   p['vfsInitialRosterObserved'] = true;
   for (const r of latest.body.removed) if (r.revoked) p['vfsKnownRevokedIds'].add(r.id);
+  await refreshRosterTransfers(p, latest);
   await loadHold(p, latest);
 }
 

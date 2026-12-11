@@ -503,7 +503,10 @@ export type WakeResult = {
 export function evaluateWake(room: RoomView & { boardRevision?: number }, agentId: string, after: string | undefined, boardAfter: number | undefined): WakeResult {
   const index = after ? messageCursorIndex(room.messages, after) : -1;
   if (after && index < 0) throw new Error('The supplied cursor is not in this room. Read the room to establish a cursor.');
-  const unseen = room.messages.slice(index + 1);
+  const knownIds = new Set(room.messages.map(m => m.id));
+  const unseen = room.messages
+    .slice(index + 1)
+    .map(m => (m.replyTo && !knownIds.has(m.replyTo) ? { ...m, replyToUnavailable: true as const } : m));
   const addressed = unseen.filter(m => wakes(room, m, agentId)).map(m => m.id);
   const tasks = boardAfter === undefined ? [] : (room.tasks || []).filter(t => (t.assignedRevision ?? 0) > boardAfter && assignmentWakes(room, t, agentId));
   const boardCursor = room.boardRevision ?? boardAfter;

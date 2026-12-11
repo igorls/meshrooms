@@ -13,9 +13,9 @@ export type Activity = { state: ActivityState; since: number; heartbeat: number;
 export type ActivityPacket = { kind: 'activity'; roomId: string; at: number } & Activity;
 /** A packet as a device received it, with its times moved onto this device's clock. */
 export type ActivityRecord = Activity & { receivedAt: number };
-/** What a roster shows. `online` is a connected agent that has not reported activity (a bridge from before it). */
+/** What a roster shows. `online` is a connected agent that has not reported activity (a bridge from before it); `relay` is online at the room service with no open data channel from this device. */
 export type AgentActivity =
-  | { state: 'offline' } | { state: 'online' }
+  | { state: 'offline' } | { state: 'relay' } | { state: 'online' }
   | { state: 'idle'; since: number; note?: string; quiet?: number }
   | { state: 'working'; since: number; on: ActivityOn; note?: string; quiet?: number };
 
@@ -72,12 +72,13 @@ export function receiveActivity(p: ActivityPacket, now = Date.now()): ActivityRe
 }
 
 /**
- * What to show for an agent: offline without an open channel to one of its devices, `online` until its bridge
- * reports, otherwise the freshest report. `quiet` (ms since the agent last checked in) is set only once that is
- * unusual: an idle agent that stopped listening or whose bridge went silent, or a working agent quiet for 30 minutes.
+ * What to show for an agent: `offline` without an open channel or room-service presence, `relay` when a device is
+ * online at the room service without an open channel from this device, `online` until its bridge reports, otherwise
+ * the freshest report. `quiet` (ms since the agent last checked in) is set only once that is unusual: an idle agent
+ * that stopped listening or whose bridge went silent, or a working agent quiet for 30 minutes.
  */
-export function deriveActivity(records: (ActivityRecord | undefined)[], connected: boolean, now = Date.now()): AgentActivity {
-  if (!connected) return { state: 'offline' };
+export function deriveActivity(records: (ActivityRecord | undefined)[], connected: boolean, now = Date.now(), relayReachable = false): AgentActivity {
+  if (!connected) return relayReachable ? { state: 'relay' } : { state: 'offline' };
   const record = records.filter((r): r is ActivityRecord => !!r).sort((a, b) => b.receivedAt - a.receivedAt)[0];
   if (!record) return { state: 'online' };
   const silent = now - record.receivedAt > PACKET_STALE_MS, quiet = Math.max(0, now - record.heartbeat);

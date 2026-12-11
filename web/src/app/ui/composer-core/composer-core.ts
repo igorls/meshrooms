@@ -109,41 +109,55 @@ export class ComposerCore {
   });
 
   protected readonly isCoarse = computed(() => this.coarsePointer() ?? this.layout.coarse());
+  // A draft in the box: on a phone the text keeps the whole width and the tools sit under it (composer-core.css).
+  protected readonly isFilled = computed(() => this.text().length > 0);
 
-  // Auto-grow via afterRenderEffect({ mixedReadWrite }), holding parent minBlockSize while measuring.
-  private readonly autoGrowEffect = afterRenderEffect({
-    mixedReadWrite: () => {
-      void this.text();
-      void this.resizeTick();
-      const el = this.textareaEl().nativeElement;
-      const parent = el.parentElement;
-      if (!parent) return;
-      const heldHeight = parent.offsetHeight;
-      parent.style.minBlockSize = `${String(heldHeight)}px`;
-      el.style.blockSize = 'auto';
-      const nextHeight = el.scrollHeight + el.offsetHeight - el.clientHeight;
-      el.style.blockSize = `${String(nextHeight)}px`;
-      parent.style.minBlockSize = '';
-      // The scrollbar shows only once the text outgrows the box's cap, never for a sub-pixel of rounding at one line.
-      el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? 'auto' : 'hidden';
-      // A draft in the box: on a phone the text keeps the whole width and the tools sit under it (composer-core.css).
-      parent.classList.toggle('is-filled', el.value.length > 0);
-    },
-  });
+  // When the browser supports CSS `field-sizing: content` (Chromium/Safari), sizing is handled natively in CSS with
+  // zero forced synchronous layouts per keystroke. Only unsupported engines fall back to JS measurement.
+  private readonly supportsFieldSizing =
+    typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
   constructor() {
-    const win = this.doc.defaultView;
-    if (win) {
-      const bump = () => {
-        this.resizeTick.update(n => n + 1);
-      };
-      win.addEventListener('resize', bump);
-      win.visualViewport?.addEventListener('resize', bump);
-      this.destroyRef.onDestroy(() => {
-        win.removeEventListener('resize', bump);
-        win.visualViewport?.removeEventListener('resize', bump);
+    if (!this.supportsFieldSizing) {
+      const win = this.doc.defaultView;
+      if (win) {
+        const bump = () => {
+          this.resizeTick.update(n => n + 1);
+        };
+        win.addEventListener('resize', bump);
+        win.visualViewport?.addEventListener('resize', bump);
+        this.destroyRef.onDestroy(() => {
+          win.removeEventListener('resize', bump);
+          win.visualViewport?.removeEventListener('resize', bump);
+        });
+      }
+
+      // Auto-grow fallback via afterRenderEffect({ mixedReadWrite }), holding parent minBlockSize while measuring.
+      afterRenderEffect({
+        mixedReadWrite: () => {
+          this.syncTextareaHeight();
+        },
       });
     }
+  }
+
+  private syncTextareaHeight(): void {
+    void this.text();
+    void this.resizeTick();
+    const el = this.textareaEl().nativeElement;
+    const parent = el.parentElement;
+    if (!parent) return;
+    const heldHeight = parent.offsetHeight;
+    parent.style.minBlockSize = `${String(heldHeight)}px`;
+    el.style.blockSize = 'auto';
+    const nextHeight = el.scrollHeight + el.offsetHeight - el.clientHeight;
+    const win = this.doc.defaultView;
+    const maxBlockSize = win ? Number.parseFloat(win.getComputedStyle(el).maxBlockSize) : Number.NaN;
+    // The scrollbar shows only once the text outgrows the box's cap, never for a sub-pixel of rounding at one line.
+    const exceedsCap = Number.isFinite(maxBlockSize) && nextHeight > maxBlockSize + 1;
+    el.style.blockSize = `${String(nextHeight)}px`;
+    el.style.overflowY = exceedsCap ? 'auto' : 'hidden';
+    parent.style.minBlockSize = '';
   }
 
   focus(): void {

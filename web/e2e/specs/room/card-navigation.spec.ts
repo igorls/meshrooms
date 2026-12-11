@@ -39,6 +39,8 @@ let pageOrigin = '';
 let served: { policy: string | null; srcdoc: string } = { policy: null, srcdoc: '' };
 /** Requests the page's own server received for anything but the page, its script and the shell. */
 const sameOrigin: string[] = [];
+/** Refused `/artifact-frame?...` requests (with a query string) seen by the page server. */
+const refusedShellQueries: string[] = [];
 
 const listen = (server: Server) =>
   new Promise<number>(resolve => {
@@ -61,10 +63,55 @@ test.beforeAll(async () => {
   });
 
   pageServer = createServer((req, res) => {
-    const path = (req.url ?? '/').split('?')[0];
+    const rawUrl = req.url ?? '/';
+    const path = rawUrl.split('?')[0];
     if (path === ARTIFACT_FRAME_PATH) {
+      if (rawUrl.includes('?')) {
+        refusedShellQueries.push(`${req.method ?? ''} ${rawUrl}`);
+        res.writeHead(403, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+          'X-Frame-Options': 'DENY',
+        });
+        res.end(JSON.stringify({ error: 'This address does not load in a frame.' }));
+        return;
+      }
       res.writeHead(200, ARTIFACT_FRAME_HEADERS);
       res.end(ARTIFACT_FRAME_HTML);
+      return;
+    }
+    if (path === '/start') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('<!DOCTYPE html><title>start</title><a id="go" href="/guarded">room</a>');
+      return;
+    }
+    if (path === '/guarded.js') {
+      const policy: Record<string, string> = served.policy ? { 'Content-Security-Policy': served.policy } : {};
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', ...policy });
+      res.end(
+        `(function(){var SRC=${JSON.stringify(served.srcdoc)};var f=document.createElement('iframe');` +
+          `f.setAttribute('sandbox','allow-scripts');f.setAttribute('referrerpolicy','no-referrer');` +
+          `var beforeLen=history.length,beforeHref=location.href,delivered=false,loads=0,port=null;` +
+          `window.__takenDown=false;window.__probes=[];` +
+          `function takeDown(){if(window.__takenDown)return;window.__takenDown=true;` +
+          `if(port){port.onmessage=null;try{port.close();}catch(_){}}` +
+          `f.remove();var delta=history.length-beforeLen;` +
+          `if(delta>0&&location.href===beforeHref){try{history.go(-delta);}catch(_){}}}` +
+          `f.addEventListener('load',function(){if(delivered&&++loads>=2)takeDown();});` +
+          `f.addEventListener('error',function(){if(delivered)takeDown();});` +
+          `window.addEventListener('message',function(e){if(e.source!==f.contentWindow)return;var d=e.data;if(!d)return;` +
+          `if(d.type==='host-ready'&&e.ports[0]){delivered=true;e.ports[0].postMessage({type:'render',srcdoc:SRC});return;}` +
+          `if(d.channel==='mr-card-v1'&&d.type==='init'&&e.ports[0]&&!port){port=e.ports[0];` +
+          `port.onmessage=function(ev){var m=ev.data;if(m&&(m.type==='nav'||m.type==='history'))takeDown();};return;}` +
+          `if(d.probe)window.__probes.push(d.probe);});` +
+          `document.body.appendChild(f);f.src=${JSON.stringify(ARTIFACT_FRAME_PATH)};})();`
+      );
+      return;
+    }
+    if (path === '/guarded') {
+      const policy: Record<string, string> = served.policy ? { 'Content-Security-Policy': served.policy } : {};
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...policy });
+      res.end('<!DOCTYPE html><html><head><meta charset="utf-8"><title>guarded</title></head><body><script src="/guarded.js"></script></body></html>');
       return;
     }
     if (path === '/hint-prefetch') {
@@ -232,4 +279,66 @@ test('@cross the check can see a way out: with no page policy, a card that navig
   const html = ways(outside.origin)[0].html;
   await run(page, null, html);
   expect(outside.requests).toContain('GET /location');
+});
+
+test.describe('Card history and blocked-navigation takedown (#436) @documents @cross', () => {
+  test('a card pushing history via pushState or location.hash is taken down and Back leaves the room in one step', async ({ page }) => {
+    for (const payload of [
+      `for (var i = 0; i < 25; i++) { try { history.pushState({ i: i }, ''); } catch (e) {} }`,
+      `for (var i = 0; i < 25; i++) { location.hash = '#h' + i; }`,
+    ]) {
+      served = {
+        policy: POLICIES.hosted.replace('FRAME', pageOrigin + ARTIFACT_FRAME_PATH),
+        srcdoc: buildCardDocument({
+          html: `<script>${REPORT} report('ran'); setTimeout(function(){ ${payload} }, 80);</script>`,
+          nonce: NONCE,
+          frame: 'card',
+          themed: true,
+          theme: 'light',
+        }),
+      };
+      await page.goto(pageOrigin + '/start');
+      await page.click('#go');
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __takenDown: boolean }).__takenDown)).toBe(true);
+      // Let any history.go(-delta) rewind settle, then a single Back must leave /guarded directly to /start.
+      await page.waitForTimeout(200);
+      await page.goBack();
+      await expect.poll(() => new URL(page.url()).pathname).toBe('/start');
+    }
+  });
+
+  test('a card navigating to a policy-blocked address is taken down even when no second load fires (Firefox)', async ({ page }) => {
+    outside.requests.length = 0;
+    served = {
+      policy: POLICIES.hosted.replace('FRAME', pageOrigin + ARTIFACT_FRAME_PATH),
+      srcdoc: buildCardDocument({
+        html: `<script>${REPORT} report('ran'); setTimeout(function(){ location.href = '${outside.origin}/blocked'; }, 80);</script>`,
+        nonce: NONCE,
+        frame: 'card',
+        themed: true,
+        theme: 'light',
+      }),
+    };
+    await page.goto(pageOrigin + '/guarded');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __takenDown: boolean }).__takenDown)).toBe(true);
+    expect(outside.requests).toEqual([]);
+  });
+
+  test('a card looping /artifact-frame?… is taken down immediately instead of repeating 403 requests', async ({ page }) => {
+    refusedShellQueries.length = 0;
+    served = {
+      policy: POLICIES.hosted.replace('FRAME', pageOrigin + ARTIFACT_FRAME_PATH),
+      srcdoc: buildCardDocument({
+        html: `<script>${REPORT} report('ran'); var n = 0; setInterval(function(){ location.href = '/artifact-frame?leak=' + (++n); }, 15);</script>`,
+        nonce: NONCE,
+        frame: 'card',
+        themed: true,
+        theme: 'light',
+      }),
+    };
+    await page.goto(pageOrigin + '/guarded');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __takenDown: boolean }).__takenDown)).toBe(true);
+    await page.waitForTimeout(400);
+    expect(refusedShellQueries.length).toBeLessThanOrEqual(1);
+  });
 });

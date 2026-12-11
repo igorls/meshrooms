@@ -609,7 +609,7 @@ export class NotificationWatch {
         next.set(key, entry);
         if (!kind) continue;
         troubled++;
-        if (entry.told || (kind === 'offline' && now - entry.since < REACH_GRACE_MS)) continue;
+        if (entry.told || ((kind === 'offline' || kind === 'relay-only') && now - entry.since < REACH_GRACE_MS)) continue;
         entry.told = true;
         this.notifier.add({ kind: 'reach', roomId: room.roomId, room: title ?? null, agent: member.name, why: kind });
       }

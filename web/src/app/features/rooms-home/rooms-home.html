@@ -125,6 +125,27 @@
         </div>
       }
 
+      @if (!isLocal && !listed && accountSignIn()) {
+        <aside class="mr-home__nudge mr-home__nudge--account" data-home-account-sign-in>
+          <p class="mr-home__nudge-text">{{ text().accountHomeHint }}</p>
+          <button
+            mrButton
+            variant="secondary"
+            size="compact"
+            type="button"
+            [busy]="signingInAccount()"
+            [disabled]="signingInAccount()"
+            data-home-account-sign-in-button
+            (click)="signInWithAccount()"
+          >
+            {{ text().accountSignIn }}
+          </button>
+          @if (accountSignInError(); as msg) {
+            <p class="mr-muted mr-home__nudge-error" role="alert">{{ msg }}</p>
+          }
+        </aside>
+      }
+
       @if (!isLocal && !listed) {
         <p class="mr-home__hint mr-muted">
           <span mrRichText [text]="text().phoneHint"></span>

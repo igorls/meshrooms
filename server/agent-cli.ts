@@ -40,6 +40,7 @@ import { GROK_DEFAULTS, grokKeepalive, grokPing, grokSetup, grokWake, grokWakeGu
 import { watchDesktop } from './desktop-watch';
 import { harnessPreferences } from './harness-apps';
 import { CODEX_DESKTOP_FALLBACK, CODEX_DESKTOP_FLAG, CODEX_DESKTOP_RISK, codexDeliveryChoice, deliveredConfig, deliveryFacts, desktopChosen, desktopUnchosen } from './codex-delivery';
+import { runTui, tuiQuickStart } from './tui/index';
 import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE, BrowserAgent, DEFAULT_VFS_ENABLED, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STUCK_MS, RunnerStopped, RunnerWedged, annotateTaskTopic, askOperatorBrowser, boundHarnessLabel, cancelOperatorRequestBrowser, reportBoundHarness, isVfsEnabledForAgent, parseVfsEnv, readJson, readRoomHosts, readRunnerVfsEnabled, readVfsConfig, rememberRoomHost, replaceFile, resolveCanvasEnabled, resolveVfsEnabled, roleOptInBrowser, roleStatusBrowser, roomClosed, roomClosedAnswer, runnerStuck, runnerTrouble, serviceSilence, topicAssignBrowser, topicMergeBrowser, topicUndoBrowser, vfsDisabledError, waitOperatorRequest, writeCanvasConfig, writeVfsConfig, attachmentBrowser, attachmentsBrowser, attachmentSize, inFolder, claimBrowser, decisionBrowser, describeDecision, pickDecision, listenRemembering, needsRelink, parseConnectLink, parseRoomUrl, peekWork, recordReanchorPin, reactBrowser, relayListenOnce, relaySendOnce, relayWakeRegister, runBridge, findBrowserSend, sendBrowser, type SendThread, taskBrowser, vfsRpcCall, waitDecision } from './browser-agent';
 import {
   OPERATOR_REQUEST_DEFAULT_TTL_MS,
@@ -1527,7 +1528,7 @@ function parentPid(raw: string | undefined) {
   return pid;
 }
 export type RunnerDeps = { check: (origin: string, purpose: string) => Promise<unknown>;
-  bridge: (agent: BrowserAgent, extra: { shouldStop: () => { reason: string; code: 4 | 6 | 8 } | undefined; sessionGone?: () => number | undefined; vfsEnabled?: boolean }) => Promise<unknown>;
+  bridge: (agent: BrowserAgent, extra: { signal?: AbortSignal; shouldStop: () => { reason: string; code: 4 | 6 | 8 } | undefined; sessionGone?: () => number | undefined; vfsEnabled?: boolean }) => Promise<unknown>;
   claim?: (agent: BrowserAgent) => Promise<RunnerClaim> | RunnerClaim; exit: (code: number) => void; log: (line: string) => void; parentAlive?: (pid: number) => boolean };
 /**
  * The runner's lock on its folder and device (see runner-guard): refused while another live runner holds either, taken over
@@ -1561,8 +1562,14 @@ export async function runRunner(agent: BrowserAgent, deps: RunnerDeps = defaultR
   // An agent's runner also watches the session a live listen handed work to (a person's device has no such session).
   // It asks from its one-second tick, so it never waits long for the lease's lock: a busy lock is asked again next time.
   const live = agent.person || !agent.dir ? undefined : { ...liveDeps(agent.dir, agent), lock: <T>(work: () => T) => withLiveLock(agent.dir, work, 250) };
+  // Trap termination signals so runBridge runs retireAll() (releasing TURN allocations with LIFETIME=0) before exiting.
+  const shutdown = new AbortController();
+  const stopSignals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const onStopSignal = () => shutdown.abort();
+  for (const sig of stopSignals) process.on(sig, onStopSignal);
   try {
     await deps.bridge(agent, {
+      signal: shutdown.signal,
       shouldStop: () => claim?.ok ? runnerShouldStop(claim, options.parent, alive) : undefined,
       ...(live ? { sessionGone: () => markSessionGone(agent.dir, live) } : {}),
       ...(options.vfsEnabled !== undefined ? { vfsEnabled: options.vfsEnabled } : {}),
@@ -1571,7 +1578,10 @@ export async function runRunner(agent: BrowserAgent, deps: RunnerDeps = defaultR
     if (error instanceof RunnerWedged) { deps.log(error.message); free(); deps.exit(1); return; }
     if (error instanceof RunnerStopped) { free(); deps.exit(error.code); return; }
     throw error;
-  } finally { free(); }
+  } finally {
+    for (const sig of stopSignals) process.off(sig, onStopSignal);
+    free();
+  }
 }
 
 /** What a wake's working folder must not hold: the agent's own folder, the bridge's, and the operator's credentials and transcripts. */
@@ -3520,6 +3530,15 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   // A wake's room reads are counted in its wake folder (wakeReads), best effort: a count, never a gate.
   if (wake && (WAKE_READ_COMMANDS as readonly string[]).includes(command) && values['--peek'] === undefined)
     try { appendNoFollow(join(wake, WAKE_READS_FILE), `${JSON.stringify({ command, ...(values['--from-start'] !== undefined ? { fromStart: true } : {}), at: Date.now() })}\n`); } catch { /* Not ours to fail on. */ }
+  if (argv.length === 0 && !wake && terminal.interactive()) {
+    const dir = daemonDir(), record = readLocalApi(dir);
+    if (record && ourDaemon(record.pid)) {
+      await runTui({ daemonDir: dir, isOurDaemon: ourDaemon });
+    } else {
+      process.stdout.write(`${tuiQuickStart(BRIDGE_VERSION)}\n`);
+    }
+    return;
+  }
   if (command === 'help') {
     const helpRoomId = typeof values['--room'] === 'string' && uuid(values['--room']) ? values['--room'] : undefined;
     const helpRoomDir = helpRoomId ? join(home(), 'browser-agents', helpRoomId) : (wake ? dirname(wake) : undefined);
@@ -3618,9 +3637,8 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     'mcp --room ROOM [--wake-dir DIR] [--agent-home DIR] [--no-vfs | --vfs]  (a stdio MCP server exposing the wake subcommands as tools, so a harness can be confined to this room; --agent-home is needed whenever MESHROOMS_AGENT_HOME is not the default, because Hermes filters stdio env and this server would otherwise read the shared one)',
     'watch-status --room ROOM', 'watch-stop --room ROOM  (turns wakes off; the daemon, if it runs, leaves them off)',
     'stop --room ROOM  (stops the background process, and the watcher, until a command uses the room again)', 'rooms', 'version',
-    'daemon status|start|stop|restart|install|uninstall [--bin-dir DIR]  (start --approvals: with the Meshrooms app\'s approval routes on, as the app starts it; restart: the running daemon on this version, with the flags it ran with, which then moves each older runner and watcher to it once idle; operators only: one background process per user that keeps every agent on this machine connected and its wakes running; install starts it at login)',
     "person init | companion ROOM_LINK | rooms | status | open [--room ID]  (the person using this machine, as one more device of theirs in each room; the daemon keeps it connected)",
-    "person join ROOM_LINK [--name NAME]  (the app only, proving itself on stdin, from its join window: asks to join as this machine's person; once paired, only at the paired room service and under the paired name by default)",
+    "tui [--room ID] [--theme dark|light]  (interactive terminal chat UI backed by the running machine daemon)",
     "person pair --origin ORIGIN --rooms ID,ID --name NAME --device BROWSER_DEVICE_ID  (the app only, proving itself on stdin, then the browser's secret and sync key on the next lines; asks in each room with a proof of it, which only that browser can link; one paired person per app)",
     "person add --origin ORIGIN --room ID --device BROWSER_DEVICE_ID --at MS --mac HEX  (the app only, proving itself on stdin: a meshrooms://add link from the paired browser; asks in that room as a pairing does, once the link's MAC checks out under this app's sync key)",
     "person cancel-pairing --origin ORIGIN --rooms ID,ID --device BROWSER_DEVICE_ID  (the app only; withdraws pending companion requests and keeps admitted rooms and the person's key)",
@@ -3649,6 +3667,19 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
   if (command === 'version' || command === '--version') return { version: BRIDGE_VERSION, bun: Bun.version, bin: binDir(), agentHome: home() };
   if (command === 'daemon') return daemonCommand(positional[0] ?? 'status', values);
   if (command === 'person') return personCommand(positional[0] ?? 'status', positional.slice(1), values);
+  if (command === 'tui') {
+    const rawTheme = values['--theme'];
+    if (rawTheme !== undefined && rawTheme !== 'dark' && rawTheme !== 'light') {
+      throw new Error('Use --theme dark or light.');
+    }
+    await runTui({
+      daemonDir: daemonDir(),
+      isOurDaemon: ourDaemon,
+      roomId: values['--room'] ?? positional[0],
+      themeOverride: rawTheme,
+    });
+    return;
+  }
   if (command === 'agent') return agentCommand(positional[0] ?? 'list', values);
   if (command === 'person-run') {
     const agent = personAgent(values['--room'] ?? '');
@@ -4046,9 +4077,14 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
     // room's live floor; otherwise the last one heard, and floorLive says which.
     const view = agent.view(), { runner, ...problems } = runnerReport(runnerProcess(agent)), checkedAt = agent.settings().checkedAt;
     const { activeRoles, rolePolicy } = agent.rolePolicySummary();
+    const aliveProof = agent.dir ? readProof(join(agent.dir, RUNNER_ALIVE))() as { at?: unknown; channels?: unknown[]; lastGather?: unknown } | undefined : undefined;
+    const proofFresh = !!runner || (typeof aliveProof?.at === 'number' && Date.now() - aliveProof.at < ALIVE_WITHIN_MS);
+    const channels = proofFresh && Array.isArray(aliveProof?.channels) ? aliveProof.channels : [];
+    const lastGather = aliveProof?.lastGather && typeof aliveProof.lastGather === 'object' ? aliveProof.lastGather : null;
     return { roomId: agent.roomId, runner, ...problems, admitted: !!view.memberId, floor: view.floor,
       historyForNewcomers: view.historyForNewcomers, activeRoles, rolePolicy,
       floorCheckedAt: iso(checkedAt), floorLive: !!runner && !!checkedAt && Date.now() - checkedAt < 2 * ALIVE_WITHIN_MS,
+      channels, lastGather,
       members: agent.members().members.map(member => {
         const { id, name, role, operatorId } = member;
         const runtime = Object.fromEntries(AGENT_RUNTIME_FIELDS.filter(field => member[field]).map(field => [field, member[field]]));
@@ -4240,7 +4276,7 @@ export async function agentCli(argv: string[], stdin?: () => Promise<string>): P
         ...(replyTo ? { replyTo } : {}), ...(topicTag ? { topicTag } : {}) });
     }
     const decisionId = values['--decision']?.toLowerCase();
-    if (!uuid(decisionId)) throw new Error('Use --decision with the id from ask or decisions.');
+    if (!decisionId || (!uuid(decisionId) && !/^[a-f0-9]{64}$/.test(decisionId))) throw new Error('Use --decision with the id from ask or decisions.');
     if (command === 'vote') {
       const decision = pickDecision(agent.decisions(), decisionId, me);
       const asked = !!decision && (decision.askAgents === true || (Array.isArray(decision.askAgents) && decision.askAgents.includes(me)));

@@ -144,4 +144,20 @@ describe('html-artifact-csp', () => {
       }),
     ).toThrow();
   });
+
+  it('locks History.prototype methods and installs beforeunload, hashchange, and untrusted link click guards (#415)', () => {
+    const srcdoc = buildArtifactSrcdoc({
+      html: '<p>ok</p>',
+      initNonce: generateBridgeNonce(),
+      documentPath: 'dash/a.html',
+      theme: 'light',
+    });
+    expect(srcdoc).toContain("lockH('pushState','history')");
+    expect(srcdoc).toContain("lockH('back','unloading')");
+    expect(srcdoc).toContain("lockH('forward','unloading')");
+    expect(srcdoc).toContain("lockH('go','unloading')");
+    expect(srcdoc).toContain("window.addEventListener('beforeunload'");
+    expect(srcdoc).toContain("window.addEventListener('hashchange'");
+    expect(srcdoc).toContain("if(!ev||ev.isTrusted)return;");
+  });
 });

@@ -26,7 +26,7 @@ import { samePin } from '../src/browser/roster-check';
 import type { TakeNewHostResult } from '../src/browser/protocol';
 import { foldBoard, taskBody, validTaskBody, type TaskChange } from '../src/browser/board';
 import { TASK_STATUSES, type TaskStatus } from '../src/collab';
-import { castVote, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
+import { castVote, isDecisionId, openDecision, reviseDecision, type DecisionMode } from '../src/browser/decisions';
 import { isReactionEmoji } from '../src/browser/reactions';
 import { isRetracted } from '../src/browser/retractions';
 import { countUnread, mentionable } from '../src/browser/unread';
@@ -514,7 +514,7 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
   }
   // The runners once every request is in, together: the browser links the rooms as soon as the app has asked in them.
   await Promise.all(results.filter(r => r.state !== 'failed').map(r => ensureRunner(personAgent(r.roomId, home, through.get(r.roomId)!)).catch(() => undefined)));
-  return { deviceId: identity.id, created: made.created, origin, rooms: results };
+  return { deviceId: identity.id, publicKey: identity.publicKey, created: made.created, origin, rooms: results };
 }
 
 /**
@@ -1053,7 +1053,7 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
       openDecision({ ...author, decisionId, question: input.question, context, mode, ...(multiSelect ? { multiSelect: true } : {}), options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) });
       intent = { type: 'decision', id, decisionId, action, question: input.question, context, mode, ...(multiSelect ? { multiSelect: true } : {}), options, askAgents, closesAt, ...(typeof topicTag === 'string' ? { topicTag } : {}) };
     } else {
-      if (typeof input.decisionId !== 'string' || !UUID.test(input.decisionId)) throw new Error('Use a decision from this room.');
+      if (typeof input.decisionId !== 'string' || !isDecisionId(input.decisionId)) throw new Error('Use a decision from this room.');
       const current = pickDecision(agent.decisions(), input.decisionId, memberId);
       if (!current) throw Object.assign(new Error('That decision is not in this room.'), { status: 404 });
       if (action === 'vote') {
@@ -1079,7 +1079,11 @@ export async function queueDecision(agent: BrowserAgent, input: Record<string, u
   } catch (error) { throw httpError((error as { status?: number }).status ?? 400, error instanceof Error ? error.message : String(error)); }
   const done = () => agent.madeDecisionOp(id);
   if (!done()) enqueue(agent, id, intent);
-  return { decisionId: intent.decisionId as string, status: await signed(agent, id, done) };
+  const status = await signed(agent, id, done);
+  const actualDecisionId = action === 'open'
+    ? (agent.decisionOps().find(p => p.body.id === id && p.body.memberId === memberId)?.body.decisionId ?? intent.decisionId as string)
+    : intent.decisionId as string;
+  return { decisionId: actualDecisionId, status };
 }
 
 /** A topic curation change from the person's desktop page (`assign`, `merge`, or `undo`). */

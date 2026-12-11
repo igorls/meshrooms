@@ -1,16 +1,22 @@
 :host {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
 }
 
 .mr-op-req {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
   gap: var(--space-5);
   padding: var(--space-6);
   color: var(--color-text);
 }
 
 .mr-op-req__header {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -66,6 +72,7 @@
 }
 
 .mr-op-req__caution {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
@@ -88,6 +95,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: var(--space-1);
 }
 
 .mr-op-req__title-row {
@@ -174,6 +186,13 @@
   overflow-wrap: anywhere;
 }
 
+.mr-op-req__dock {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
 .mr-op-req__reply {
   display: flex;
   flex-direction: column;
@@ -188,6 +207,8 @@
 
 .mr-op-req__reply-input {
   inline-size: 100%;
+  min-block-size: 4.5rem;
+  max-block-size: min(12rem, 25dvh);
   padding: var(--space-3);
   border-radius: var(--radius-control);
   background: var(--color-surface);
@@ -195,6 +216,7 @@
   font: inherit;
   font-size: var(--text-ui);
   resize: vertical;
+  overflow-y: auto;
 }
 
 .mr-op-req__error {

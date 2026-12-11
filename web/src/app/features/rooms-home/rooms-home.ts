@@ -1,4 +1,4 @@
-import { NgTemplateOutlet } from '@angular/common';
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import { ElementRef, Component, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
@@ -12,6 +12,7 @@ import { Frames } from '../../platform/frames';
 import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { PwaService } from '../../platform/pwa.service';
+import { AccountSignInStore } from '../../state/prefs/account-sign-in-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomTones } from '../../state/prefs/room-tones';
 import { RoomsStore } from '../../state/rooms/rooms-store';
@@ -60,6 +61,7 @@ function parseIncomingPhone(raw: string | null | undefined): PhoneLink | 'invali
   styleUrl: './rooms-home.css',
 })
 export class RoomsHome {
+  private readonly doc = inject(DOCUMENT);
   private readonly plane = inject(DATA_PLANE);
   private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
   private readonly i18n = inject(TranslationService);
@@ -67,6 +69,7 @@ export class RoomsHome {
   private readonly loadFailure = inject(LoadFailure);
   private readonly copy = inject(Copy);
   private readonly errorCopy = inject(ErrorCopy);
+  private readonly pendingAccount = inject(AccountSignInStore);
   protected readonly rooms = inject(RoomsStore);
   protected readonly prefs = inject(PrefsStore);
   protected readonly pwa = inject(PwaService);
@@ -123,6 +126,8 @@ export class RoomsHome {
   protected readonly accountSignIn = computed(
     () => !this.isLocal && this.rooms.health()?.accountSignIn === true && Boolean(this.plane.account)
   );
+  protected readonly signingInAccount = signal(false);
+  protected readonly accountSignInError = signal('');
   /** The desktop app's row under the rooms, until the person closes it on this browser. */
   protected readonly nudgeDismissed = signal(this.prefs.readLocalPref(NUDGE_DISMISSED_PREF) === true);
   protected readonly typedPhone = signal<PhoneLink | undefined>(undefined);
@@ -266,6 +271,23 @@ export class RoomsHome {
 
   protected dismissInstall(): void {
     this.pwa.dismissInstall();
+  }
+
+  /** Starts BentoKit Account sign-in directly from the fresh-device home screen. */
+  protected async signInWithAccount(): Promise<void> {
+    const account = this.plane.account;
+    if (!account || this.signingInAccount()) return;
+    this.signingInAccount.set(true);
+    this.accountSignInError.set('');
+    try {
+      const url = await account.login();
+      const state = new URL(url).searchParams.get('state');
+      if (state) this.pendingAccount.remember(state);
+      this.doc.defaultView?.location.assign(url);
+    } catch (err) {
+      this.accountSignInError.set(this.errorCopy.messageFor(err));
+      this.signingInAccount.set(false);
+    }
   }
 
   /** Settings, for a phone, which has no rail to open them from. */

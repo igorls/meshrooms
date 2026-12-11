@@ -31,6 +31,23 @@ const POLL_INTERVAL_MS = 2_500;
  */
 export const REQUEST_WAIT_MS = 10 * 60_000;
 
+type PhoneStatusReply = {
+  memberId?: string;
+  title?: unknown;
+  request?: { state: string; linkedMemberId?: string; expiresAt?: unknown };
+  roster?: { body?: { devices?: readonly { id: string }[] } };
+  delegations?: readonly { body?: { entry?: { id: string } } }[];
+};
+
+function isUnconfirmedOnRoster(status: PhoneStatusReply, deviceId: string | undefined): boolean {
+  if (!deviceId) return false;
+  const devices = status.roster?.body?.devices;
+  if (!devices) return false;
+  if (devices.some(d => d.id === deviceId)) return false;
+  if (status.delegations?.some(d => d.body?.entry?.id === deviceId)) return false;
+  return true;
+}
+
 @Component({
   selector: 'mr-phone-landing',
   imports: [RouterLink, Button, Countdown, Notice, RichText, Spinner, WordGrid],
@@ -53,7 +70,18 @@ export class PhoneLanding {
    * Linked, never "connected": this page follows no room's roster, so it cannot tell when the host lists the phone. It
    * says what that takes, naming the host's action as the members list does; the room itself shows when it is listed.
    */
-  protected readonly connectedBody = computed(() => this.phoneCopy.format(this.t().landing.doneConnectedBody, { action: this.confirmLabel() }));
+  protected readonly connectedBody = computed(() => {
+    const l = this.t().landing;
+    if (this.alreadyConnected()) {
+      return this.phoneCopy.format(l.doneAlreadyConnectedBody, { fingerprint: this.deviceKey() });
+    }
+    return this.phoneCopy.format(l.doneConnectedBody, { action: this.confirmLabel() });
+  });
+  protected readonly doneHeading = computed(() => {
+    const l = this.t().landing;
+    if (!this.firstJoinedRoom()) return l.doneNotConnectedHeading;
+    return this.alreadyConnected() ? l.doneAlreadyConnectedHeading : l.doneConnectedHeading;
+  });
 
   readonly link = input.required<PhoneLink | 'invalid'>();
   readonly viaCode = input<boolean>(false);
@@ -64,12 +92,15 @@ export class PhoneLanding {
   protected readonly rooms = signal<readonly PhoneLandingRoom[]>([]);
   protected readonly phrase = signal('');
   protected readonly deviceKey = signal('');
+  protected readonly alreadyConnected = signal(false);
   protected readonly problem = signal<string | null>(null);
   protected readonly deadline = signal<number>(Date.now() + PHONE_TTL_MS);
   /** When this phone asked the rooms (Connect): the start of its requests' own lifetime. */
   private readonly askedAt = signal<number>(Date.now());
 
   private secret: Uint8Array | undefined;
+  private selfDeviceId: string | undefined;
+  private readonly publishedKeyRooms = new Set<string>();
   private changedAt = Date.now();
   private lastPollAt = 0;
   private stopped = false;
@@ -207,6 +238,7 @@ export class PhoneLanding {
         throw new Error(this.t().landing.roomState.failed);
       }
       const me = await control.getSelf();
+      this.selfDeviceId = me.id;
       this.deviceKey.set(deviceFingerprint(me.id));
       this.phrase.set(await pairingSas(held, me.publicKey));
 
@@ -216,11 +248,16 @@ export class PhoneLanding {
         const status = await this.status(roomId).catch(() => undefined);
         if (status?.memberId) {
           already.add(roomId);
-          // Open is offered once the room is kept here; if keeping it failed, the room is checked again (and kept then).
-          this.updateRoom(roomId, { state: await this.listed(roomId, status) ? 'joined' : 'host' });
+          this.ensureEncKeyPublished(roomId);
+          // Open is offered once the room is kept here AND the phone is not waiting for host confirmation on the roster.
+          const unconfirmed = isUnconfirmedOnRoster(status, me.id);
+          this.updateRoom(roomId, { state: !unconfirmed && await this.listed(roomId, status) ? 'joined' : 'host' });
         }
       }
       if (this.stopped) return;
+      if (already.size === link.rooms.length && this.rooms().every(r => r.state === 'joined')) {
+        this.alreadyConnected.set(true);
+      }
 
       const ua = this.doc.defaultView?.navigator.userAgent ?? '';
       const touch = this.doc.defaultView?.navigator.maxTouchPoints ?? 0;
@@ -291,6 +328,14 @@ export class PhoneLanding {
         const status = await this.status(room.id);
         if (this.halted()) return;
         const next = phoneRoomFrom(status, room.state);
+        if (status.memberId) this.ensureEncKeyPublished(room.id);
+        if (next.state === 'joined' && isUnconfirmedOnRoster(status, this.selfDeviceId)) {
+          if (room.state !== 'host') {
+            this.changedAt = Date.now();
+            this.updateRoom(room.id, { state: 'host' });
+          }
+          continue;
+        }
         // Admitted: Open is offered only once the room is kept here, so a reload from then on still offers it. If keeping
         // it failed, the room stays as it was, and the next check tries again.
         if (next.state === 'joined' && !await this.listed(room.id, status)) continue;
@@ -319,8 +364,20 @@ export class PhoneLanding {
     }
   }
 
-  private async status(roomId: string): Promise<{ memberId?: string; title?: unknown; request?: { state: string; linkedMemberId?: string; expiresAt?: unknown } }> {
+  private async status(roomId: string): Promise<PhoneStatusReply> {
     return this.plane.command(roomId, 'status', { session: crypto.randomUUID() });
+  }
+
+  /**
+   * Publishes this phone's encryption key and capability as soon as the room service admits it, so the host's
+   * "Confirm their device" or the PC's delegation cert can immediately list this phone on the signed roster.
+   */
+  private ensureEncKeyPublished(roomId: string): void {
+    if (this.publishedKeyRooms.has(roomId)) return;
+    this.publishedKeyRooms.add(roomId);
+    void this.plane.command(roomId, 'profile', { publishEncKey: true }).catch(() => {
+      this.publishedKeyRooms.delete(roomId);
+    });
   }
 
   /**

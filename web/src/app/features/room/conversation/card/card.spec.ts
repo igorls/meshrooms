@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import type { AttachmentRef } from '@domain/browser/files';
 import { delay } from '../../../../platform/timers';
+import { HTML_ARTIFACT_BRIDGE_CHANNEL } from '../../documents/html-artifact/html-artifact-csp';
 import { Card, type CardLabels } from './card';
+import { trackLiveCard } from './card-live';
 import type { CardFetch } from './card-source';
 
 const REF: AttachmentRef = { id: 'a1', name: 'status.html', type: 'text/plain', size: 20, sha256: 'e'.repeat(64) };
@@ -269,5 +271,87 @@ describe('Card', () => {
     plain.button('Show')?.click();
     await settle(plain.fixture);
     expect(plain.el.querySelector('iframe')?.style.height).toBe('240px');
+  });
+
+  it('takes a running card down when its frame fires error after delivery (#436)', async () => {
+    const t = make({ url: 'blob:app/1', always: true });
+    const choices: boolean[] = [];
+    const stops: string[] = [];
+    t.fixture.componentInstance.chooseAlways.subscribe(on => choices.push(on));
+    t.fixture.componentInstance.stop.subscribe(why => stops.push(why));
+    await settle(t.fixture);
+    const frame = t.el.querySelector('iframe') as HTMLIFrameElement;
+    expect(frame).not.toBeNull();
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { channel: HTML_ARTIFACT_BRIDGE_CHANNEL, type: 'host-ready' },
+        source: frame.contentWindow,
+        origin: 'null',
+        ports: [new MessageChannel().port2],
+      })
+    );
+    frame.dispatchEvent(new Event('error'));
+    await settle(t.fixture);
+    expect(t.el.querySelector('iframe')).toBeNull();
+    expect(stops).toEqual(['misbehaved']);
+    expect(choices).toEqual([false]);
+    expect(t.el.textContent).toContain('Could not be shown.');
+  });
+
+  it('rewinds history entries added by a misbehaving card without tripping sibling cards (#436)', () => {
+    const goCalls: number[] = [];
+    let historyLength = 2;
+    let href = 'https://app.example/room';
+    const listeners = new Map<string, Set<() => void>>();
+    const fakeWin = {
+      location: { get href() { return href; } },
+      history: {
+        get length() { return historyLength; },
+        go: (delta: number) => {
+          goCalls.push(delta);
+          for (const fn of listeners.get('popstate') ?? []) fn();
+        },
+      },
+      document: { activeElement: null },
+      addEventListener: (type: string, fn: () => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const frameA = document.createElement('iframe');
+    const frameB = document.createElement('iframe');
+    document.body.append(frameA, frameB);
+    let movedA = 0;
+    let movedB = 0;
+    const stopA = trackLiveCard(fakeWin, { frame: frameA, moved: () => movedA++ });
+    const stopB = trackLiveCard(fakeWin, { frame: frameB, moved: () => movedB++ });
+
+    // Card A pushes 5 entries and misbehaves: its iframe is detached, history rewinds by -5, and Card B is untouched.
+    historyLength = 7;
+    stopA(true);
+    expect(frameA.isConnected).toBe(false);
+    expect(goCalls).toEqual([-5]);
+    expect(movedA).toBe(0);
+    expect(movedB).toBe(0);
+
+    // Normal Hide (rewind=false) does not call history.go even if historyLength differs.
+    stopB(false);
+    expect(goCalls).toEqual([-5]);
+    frameB.remove();
+
+    // If the page URL changed, rewind is skipped so app navigation is never undone.
+    const frameC = document.createElement('iframe');
+    document.body.append(frameC);
+    const stopC = trackLiveCard(fakeWin, { frame: frameC, moved: () => undefined });
+    historyLength = 10;
+    href = 'https://app.example/other';
+    stopC(true);
+    expect(goCalls).toEqual([-5]);
+    frameC.remove();
   });
 });

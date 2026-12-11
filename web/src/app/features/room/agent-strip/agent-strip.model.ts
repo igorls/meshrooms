@@ -1,7 +1,7 @@
 import type { AgentMarkId } from '../../../ui/agent-mark/agent-marks';
 import type { MemberView } from '../../../ui/avatar/avatar';
 
-export type AgentActivityKind = 'working' | 'idle' | 'online' | 'quiet' | 'stale' | 'offline';
+export type AgentActivityKind = 'working' | 'idle' | 'online' | 'relay' | 'quiet' | 'stale' | 'offline';
 
 export interface AgentCardView {
   readonly id: string;

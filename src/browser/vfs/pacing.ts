@@ -712,3 +712,132 @@ export class VfsSyncTracker {
     this.peers.delete(peerId);
   }
 }
+
+// ---------------------------------------------------------------------------
+// VfsKeyTurnPacer — Per-Room Document Key-Turn Rate Limiter (#422)
+// ---------------------------------------------------------------------------
+
+/** Minimum interval between consecutive automatic document key turns (30 s). */
+export const VFS_KEY_TURN_MIN_INTERVAL_MS = 30_000;
+/** Rolling window for automatic document key turns (10 min). */
+export const VFS_KEY_TURN_WINDOW_MS = 10 * 60_000;
+/** Maximum automatic document key turns per rolling window (6 per 10 min). */
+export const VFS_KEY_TURN_MAX_PER_WINDOW = 6;
+
+export type VfsKeyTurnPacerOptions = {
+  /** Minimum interval in ms between consecutive turns (default `30_000`). */
+  minIntervalMs?: number;
+  /** Maximum turns allowed inside `windowMs` (default `6`). */
+  maxTurnsPerWindow?: number;
+  /** Rolling window length in ms (default `600_000`). */
+  windowMs?: number;
+  /** Clock function (injectable for deterministic tests). */
+  now?: () => number;
+};
+
+export type VfsKeyTurnPacerStats = {
+  turnsInWindow: number;
+  maxTurnsPerWindow: number;
+  nextTurnInMs: number;
+};
+
+/**
+ * Rate-limits host-side automatic document key turns per room so bursts or churn loops of device
+ * removals fold into the next scheduled turn rather than triggering a key turn per removal.
+ *
+ * The first turn when no recent turn has occurred runs immediately (`nextTurnInMs === 0`).
+ * Subsequent turns wait for both `minIntervalMs` since the last turn and the rolling
+ * `maxTurnsPerWindow` / `windowMs` ceiling.
+ */
+export class VfsKeyTurnPacer {
+  readonly minIntervalMs: number;
+  readonly maxTurnsPerWindow: number;
+  readonly windowMs: number;
+
+  private readonly nowFn: () => number;
+  private turns: number[] = [];
+
+  constructor(opts: VfsKeyTurnPacerOptions = {}) {
+    this.minIntervalMs = opts.minIntervalMs ?? VFS_KEY_TURN_MIN_INTERVAL_MS;
+    this.maxTurnsPerWindow = opts.maxTurnsPerWindow ?? VFS_KEY_TURN_MAX_PER_WINDOW;
+    this.windowMs = opts.windowMs ?? VFS_KEY_TURN_WINDOW_MS;
+    this.nowFn = opts.now ?? (() => Date.now());
+
+    if (!Number.isSafeInteger(this.minIntervalMs) || this.minIntervalMs < 0) {
+      throw new VfsError('VFS_LIMIT_EXCEEDED', 'VfsKeyTurnPacer minIntervalMs must be a non-negative integer.');
+    }
+    if (!Number.isSafeInteger(this.maxTurnsPerWindow) || this.maxTurnsPerWindow < 1) {
+      throw new VfsError('VFS_LIMIT_EXCEEDED', 'VfsKeyTurnPacer maxTurnsPerWindow must be a positive integer.');
+    }
+    if (!Number.isSafeInteger(this.windowMs) || this.windowMs < 1) {
+      throw new VfsError('VFS_LIMIT_EXCEEDED', 'VfsKeyTurnPacer windowMs must be a positive integer.');
+    }
+  }
+
+  private prune(t: number): void {
+    const retention = Math.max(this.windowMs, this.minIntervalMs);
+    const cutoff = t - retention;
+    let keepFrom = 0;
+    while (keepFrom < this.turns.length && this.turns[keepFrom]! <= cutoff) {
+      keepFrom++;
+    }
+    if (keepFrom > 0) this.turns.splice(0, keepFrom);
+  }
+
+  private turnsInRollingWindow(t: number): number[] {
+    const cutoff = t - this.windowMs;
+    return this.turns.filter(at => at > cutoff);
+  }
+
+  /** Seeds the pacer with persisted turn timestamps (e.g. keyring epochs >= 2) across reloads/restarts. */
+  seed(turnTimes: readonly number[], now?: number): void {
+    const t = now ?? this.nowFn();
+    const valid = turnTimes.filter(at => typeof at === 'number' && Number.isFinite(at) && at <= t);
+    this.turns = [...this.turns, ...valid].sort((a, b) => a - b);
+    this.prune(t);
+  }
+
+  /** Returns `true` when a key turn may execute immediately at `now`. */
+  canTurn(now?: number): boolean {
+    return this.nextTurnInMs(now) === 0;
+  }
+
+  /** Milliseconds until the next key turn may execute (`0` if allowed immediately). */
+  nextTurnInMs(now?: number): number {
+    const t = now ?? this.nowFn();
+    this.prune(t);
+    let waitMs = 0;
+    const last = this.turns[this.turns.length - 1];
+    if (last !== undefined && this.minIntervalMs > 0) {
+      const intervalWait = last + this.minIntervalMs - t;
+      if (intervalWait > waitMs) waitMs = intervalWait;
+    }
+    const inWindow = this.turnsInRollingWindow(t);
+    if (inWindow.length >= this.maxTurnsPerWindow) {
+      const oldestInWindow = inWindow[inWindow.length - this.maxTurnsPerWindow]!;
+      const windowWait = oldestInWindow + this.windowMs - t;
+      if (windowWait > waitMs) waitMs = windowWait;
+    }
+    return Math.max(0, waitMs);
+  }
+
+  /** Records a completed key turn at `now`. Call only after the turn's write succeeds. */
+  recordTurn(now?: number): void {
+    const t = now ?? this.nowFn();
+    this.prune(t);
+    this.turns.push(t);
+    if (this.turns.length >= 2 && this.turns[this.turns.length - 1]! < this.turns[this.turns.length - 2]!) {
+      this.turns.sort((a, b) => a - b);
+    }
+  }
+
+  stats(now?: number): VfsKeyTurnPacerStats {
+    const t = now ?? this.nowFn();
+    this.prune(t);
+    return {
+      turnsInWindow: this.turnsInRollingWindow(t).length,
+      maxTurnsPerWindow: this.maxTurnsPerWindow,
+      nextTurnInMs: this.nextTurnInMs(t),
+    };
+  }
+}

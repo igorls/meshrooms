@@ -1,72 +1,158 @@
 @let c = common();
-<header class="mr-dialog-header">
-  <h2 class="mr-dialog-title" id="mr-settings-title">{{ c.shell.preferences }}</h2>
-  <button mrButton variant="close" type="button" [attr.aria-label]="c.actions.close" (click)="close()">
-    <svg mrIcon name="close" [size]="18" />
-  </button>
-</header>
-<div class="mr-settings__pages">
-  <mr-tab-switch [options]="pages()" [(value)]="page" [ariaLabel]="text().settingsPages.label" />
-</div>
-@if (page() === 'notifications') {
-  <div class="mr-dialog-body" role="tabpanel" data-settings-page="notifications" [attr.aria-label]="text().settingsPages.notifications">
-    <mr-notifications-page />
-  </div>
-} @else {
-<div class="mr-dialog-body mr-settings" role="tabpanel" data-settings-page="general" [attr.aria-label]="text().settingsPages.general">
-  <section class="mr-settings__look">
-    <div class="mr-stack-tight">
-      <span class="mr-eyebrow">{{ c.locale.label }}</span>
-      <mr-locale-picker size="regular" />
-    </div>
-    <div class="mr-stack-tight">
-      <span class="mr-eyebrow">{{ c.theme.label }}</span>
-      <mr-theme-picker size="regular" />
-    </div>
-  </section>
+@let current = activePage();
 
-  @if (!isLocal) {
-    <!-- Not a labelled region: Firefox crashed closing a dialog that held one once its accessibility tree was in use. -->
-    <section class="mr-settings__group mr-settings__desktop">
-      <h3 class="mr-settings__heading">{{ text().desktopAppHeading }}</h3>
-      @if (prefs.paired()) {
-        <p class="mr-muted">{{ text().desktopAppPaired }}</p>
-      } @else {
-        <p class="mr-muted">{{ text().desktopAppHint }}</p>
-      }
-      <div class="mr-settings__actions">
-        <button mrButton variant="secondary" type="button" data-settings-desktop-app (click)="openDesktopApp()">
-          {{ text().desktopAppButton }}
+<div class="mr-settings-shell">
+  <aside class="mr-settings-rail">
+    <div class="mr-settings-rail__header">
+      <h2 class="mr-settings-rail__title" id="mr-settings-title">{{ c.shell.preferences }}</h2>
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        class="mr-settings-rail__close"
+        [attr.aria-label]="c.actions.close"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+
+    <nav class="mr-settings-nav" role="tablist" [attr.aria-label]="text().settingsPages.label">
+      @for (item of navItems(); track item.value) {
+        <button
+          type="button"
+          role="tab"
+          class="mr-settings-nav__item mr-focus-ring"
+          [class.is-active]="current === item.value"
+          [class.mr-settings__desktop]="item.desktopOnly"
+          [attr.aria-selected]="current === item.value"
+          [attr.data-settings-tab]="item.value"
+          (click)="selectPage(item.value)"
+        >
+          <svg mrIcon [name]="item.icon" [size]="16" />
+          <span>{{ item.label }}</span>
         </button>
-      </div>
-    </section>
-  }
-
-  @if (showInstallApp()) {
-    <section class="mr-settings__group" data-settings-install>
-      <h3 class="mr-settings__heading">{{ text().installAppHeading }}</h3>
-      @if (pwa.canPromptInstall()) {
-        <p class="mr-muted">{{ text().installAppHint }}</p>
-        <div class="mr-settings__actions">
-          <button mrButton variant="secondary" type="button" data-settings-install-app (click)="installApp()">
-            <svg mrIcon name="download" [size]="16" />
-            <span>{{ text().installAppButton }}</span>
-          </button>
-        </div>
-      } @else if (pwa.isIosInstallHint()) {
-        <p class="mr-muted mr-settings__ios-hint" data-settings-ios-hint>
-          <svg mrIcon name="share" [size]="16" />
-          <span>{{ text().installIosHint }}</span>
-        </p>
       }
-    </section>
-  }
+    </nav>
+  </aside>
 
-  @if (accountSignIn()) {
-    <section class="mr-settings__group">
-      <h3 class="mr-settings__heading">{{ text().accountHeading }}</h3>
-      <mr-account-section (accessChanged)="refreshAccess()" />
-    </section>
-  }
+  <div class="mr-settings-pane">
+    <header class="mr-settings-pane__header">
+      <h3 class="mr-settings-pane__title">{{ activeHeading() }}</h3>
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        class="mr-settings-pane__close"
+        [attr.aria-label]="c.actions.close"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </header>
+
+    <div
+      class="mr-settings-pane__body"
+      role="tabpanel"
+      [attr.data-settings-page]="current"
+      [attr.aria-label]="activeHeading()"
+    >
+      @switch (current) {
+        @case ('general') {
+          <div class="mr-settings-list">
+            <div class="mr-settings-row">
+              <div class="mr-settings-row__meta">
+                <div class="mr-settings-row__title">{{ c.locale.label }}</div>
+                <p class="mr-settings-row__desc mr-muted">{{ text().generalLanguageHint }}</p>
+              </div>
+              <div class="mr-settings-row__control">
+                <mr-locale-picker size="regular" />
+              </div>
+            </div>
+
+            <div class="mr-settings-row">
+              <div class="mr-settings-row__meta">
+                <div class="mr-settings-row__title">{{ c.theme.label }}</div>
+                <p class="mr-settings-row__desc mr-muted">{{ text().generalAppearanceRowHint }}</p>
+              </div>
+              <div class="mr-settings-row__control">
+                <mr-theme-picker size="regular" />
+              </div>
+            </div>
+
+            @if (showInstallApp()) {
+              <div class="mr-settings-row" data-settings-install>
+                <div class="mr-settings-row__meta">
+                  <div class="mr-settings-row__title">{{ text().installAppHeading }}</div>
+                  @if (pwa.canPromptInstall()) {
+                    <p class="mr-settings-row__desc mr-muted">{{ text().installAppHint }}</p>
+                  } @else if (pwa.isIosInstallHint()) {
+                    <p class="mr-settings-row__desc mr-muted mr-settings__ios-hint" data-settings-ios-hint>
+                      <svg mrIcon name="share" [size]="15" />
+                      <span>{{ text().installIosHint }}</span>
+                    </p>
+                  }
+                </div>
+                @if (pwa.canPromptInstall()) {
+                  <div class="mr-settings-row__control">
+                    <button
+                      mrButton
+                      variant="secondary"
+                      size="compact"
+                      type="button"
+                      data-settings-install-app
+                      (click)="installApp()"
+                    >
+                      <svg mrIcon name="download" [size]="14" />
+                      <span>{{ text().installAppButton }}</span>
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+
+        @case ('account') {
+          @if (accountSignIn()) {
+            <mr-account-section (accessChanged)="refreshAccess()" (roomsSynced)="onRoomsSynced($event)" />
+          }
+        }
+
+        @case ('notifications') {
+          <mr-notifications-page />
+        }
+
+        @case ('desktop') {
+          @if (!isLocal) {
+            <!-- Not a labelled region: Firefox crashed closing a dialog that held one once its accessibility tree was in use. -->
+            <div class="mr-settings-list mr-settings__desktop">
+              <div class="mr-settings-row">
+                <div class="mr-settings-row__meta">
+                  <div class="mr-settings-row__title">{{ text().desktopAppHeading }}</div>
+                  @if (prefs.paired()) {
+                    <p class="mr-settings-row__desc mr-muted">{{ text().desktopAppPaired }}</p>
+                  } @else {
+                    <p class="mr-settings-row__desc mr-muted">{{ text().desktopAppHint }}</p>
+                  }
+                </div>
+                <div class="mr-settings-row__control">
+                  <button
+                    mrButton
+                    variant="secondary"
+                    size="compact"
+                    type="button"
+                    data-settings-desktop-app
+                    (click)="openDesktopApp()"
+                  >
+                    {{ text().desktopAppButton }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          }
+        }
+      }
+    </div>
+  </div>
 </div>
-}

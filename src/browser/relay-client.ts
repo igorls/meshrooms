@@ -32,6 +32,8 @@ export type RelayReceivedMeta = {
 export type RelayClientOptions = {
   /** Base HTTP(S) origin of the Meshrooms room service, e.g. `https://meshrooms.ai`. */
   origin: string;
+  /** Dev-only proxy origin used for actual WSS/HTTPS requests while keeping `origin` for signatures. */
+  transportOrigin?: string;
   /** Optional explicit WSS relay endpoint URL; defaults to `${origin.replace(/^http/, 'ws')}/api/relay/v1`. */
   relayUrl?: string;
   roomId: string;
@@ -333,8 +335,16 @@ export class RelayClient {
     const pinned = pinRelayUrl(options.origin, options.relayUrl);
     this.origin = options.origin.replace(/\/+$/, '');
     this.relayOrigin = pinned.relayOrigin;
-    this.relayUrl = pinned.wsUrl;
-    this.httpRelayBase = pinned.httpBase;
+    if (options.transportOrigin) {
+      const transport = new URL(options.transportOrigin);
+      const wsProto = transport.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsParsed = new URL(pinned.wsUrl);
+      this.relayUrl = `${wsProto}//${transport.host}${wsParsed.pathname}${wsParsed.search}`;
+      this.httpRelayBase = `${transport.origin}${wsParsed.pathname}`;
+    } else {
+      this.relayUrl = pinned.wsUrl;
+      this.httpRelayBase = pinned.httpBase;
+    }
     this.roomId = options.roomId;
     this.deviceId = options.deviceId;
     this.publicKey = options.publicKey;

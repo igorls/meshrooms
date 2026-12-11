@@ -69,6 +69,18 @@
                 <svg mrIcon name="check" [size]="16"></svg>
                 <span>{{ text().requests.admit }}</span>
               </button>
+            } @else {
+              <button
+                mrButton
+                variant="primary"
+                size="compact"
+                type="button"
+                class="mr-room-requests__admit"
+                [disabled]="busy()"
+                (click)="enterDeviceCode.emit()"
+              >
+                <span>{{ text().requests.enterDeviceCode }}</span>
+              </button>
             }
           </div>
         </li>

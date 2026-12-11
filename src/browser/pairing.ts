@@ -14,11 +14,13 @@
  *   request's own key, the room, and the LINKING device's id. A copied proof is worth nothing to another device or in
  *   another room, nobody makes a valid one without N, and only the browser device the link named can link it. The room
  *   service never shows a proof to anyone, the requester included.
- * - Both show the phrase: four words of pair-words.json (256 words), word i being byte i of sha256("phrase:" ++ N),
- *   where "phrase:" is ASCII bytes followed by N's raw bytes. The person types it in the app's own window. The phrase
- *   proves the person at the app sees the same pairing as some browser showing it; it does not prove who that browser
- *   is (the name and origin in the link are its claims).
+ * - Both compare four key-bound words (`pairingSas`): four words of pair-words.json (256 words), word i being byte i of
+ *   sha256("meshrooms-sas-v1:" ++ N ++ the app's raw public key). The app computes them from its own key once it sends
+ *   its requests; the browser previews the app's waiting request (`link {pairing: N, preview: true, desktop: true}`) and
+ *   computes them from the request's key, then links and pins only that key (`expectKey`). A swapped key produces
+ *   different words, closing the trust-on-first-use gap of the earlier N-only phrase (`pairingPhrase`).
  */
+import { PAIRING_NOT_FOUND, deviceId, type PairingPreview } from './protocol';
 /** The word list (pair-word-list.ts), loaded when a phrase is first shown. */
 const pairWords = () => import('./pair-word-list').then(m => m.PAIR_WORDS);
 export const PAIRING_VERSION = '3';
@@ -137,6 +139,51 @@ export async function pairingSas(secret: Uint8Array, publicKey: string) {
   const key = Uint8Array.from(atob(publicKey), c => c.charCodeAt(0));
   const digest = await sha256(new Uint8Array([...new TextEncoder().encode('meshrooms-sas-v1:'), ...secret, ...key])), words = await pairWords();
   return [0, 1, 2, 3].map(i => words[digest[i]]).join(' ');
+}
+
+/**
+ * What the browser learns of the desktop app that answered a pairing link: its label, its key's id (hashed on this
+ * device from `publicKey`, never read from the room service's `deviceId`), its public key, and the key-bound words
+ * (`pairingSas`) computed from the pairing secret and that key.
+ */
+export type DesktopSeen = { label: string; deviceId: string; publicKey: string; words: string };
+export type DesktopPreviewLinker = (
+  roomId: string,
+  secret: string,
+  options: { preview: true; desktop: true },
+) => Promise<Record<string, unknown>>;
+
+/**
+ * The browser asks the room service which desktop app request answers the pairing secret (`link {pairing: N, preview:
+ * true, desktop: true}`), without linking it, and computes the key-bound comparison words (`pairingSas`) from the
+ * secret and the request's key. Someone who stole the pairing link and asked from another key gets different words than
+ * the real desktop app shows. `undefined`: no room has the app's request yet. A miss counts against the room's wrong-code
+ * budget, so at most `tries` rooms are checked.
+ */
+export async function previewDesktop(input: {
+  rooms: string[];
+  secret: Uint8Array;
+  link: DesktopPreviewLinker;
+  tries?: number;
+}): Promise<DesktopSeen | undefined> {
+  const text = encodeSecret(input.secret);
+  for (const id of input.rooms.slice(0, input.tries ?? 4)) {
+    try {
+      const answer = (await input.link(id, text, { preview: true, desktop: true })).preview as Partial<PairingPreview> | undefined;
+      if (!answer || typeof answer.publicKey !== 'string') continue;
+      const keyId = await deviceId(answer.publicKey).catch(() => undefined);
+      if (!keyId) continue;
+      return {
+        label: typeof answer.label === 'string' ? answer.label : APP_DEVICE_LABEL,
+        deviceId: keyId,
+        publicKey: answer.publicKey,
+        words: await pairingSas(input.secret, answer.publicKey),
+      };
+    } catch (error) {
+      if ((error as { code?: string }).code !== PAIRING_NOT_FOUND) throw error;
+    }
+  }
+  return undefined;
 }
 
 /**

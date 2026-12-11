@@ -23,15 +23,7 @@
       <p class="mr-desktop-pairing__intro mr-muted">{{ waitingText() ? d.pairedPendingBody : d.pairedBody }}</p>
     } @else if (current.outcome === 'expired') {
       <p mrNotice tone="error" live="alert">{{ d.expiredNotice }}</p>
-    } @else {
-      <p class="mr-desktop-pairing__prompt">{{ d.phrasePrompt }}</p>
-      <code
-        mrCode
-        kind="phrase"
-        class="browser-pairing-phrase"
-        [attr.aria-label]="d.phraseWordsLabel"
-      >{{ current.phrase }}</code>
-
+    } @else if (!current.seen) {
       <p class="mr-desktop-pairing__prompt mr-muted">
         <span mrRichText [text]="d.openAppPrompt">
           <ng-template mrRichSlot="open">
@@ -48,7 +40,31 @@
         </span>
       </p>
 
-      <p class="mr-desktop-pairing__hint mr-muted">{{ d.confirmHint }}</p>
+      <p class="mr-desktop-pairing__hint mr-muted">{{ d.previewHint }}</p>
+      <div class="mr-desktop-pairing__actions">
+        <button
+          type="button"
+          mrButton
+          variant="primary"
+          data-desktop-pairing-preview
+          [busy]="current.looking"
+          [disabled]="current.looking"
+          (click)="showWords()"
+        >
+          {{ current.looking ? d.lookingButton : d.showWordsButton }}
+        </button>
+      </div>
+    } @else {
+      <p class="mr-desktop-pairing__prompt">{{ d.confirmQuestion }}</p>
+      <code
+        mrCode
+        kind="phrase"
+        class="browser-pairing-phrase"
+        [attr.aria-label]="d.phraseWordsLabel"
+      >{{ current.seen.words }}</code>
+      <p class="mr-desktop-pairing__hint mr-muted">{{ d.confirmExplanation }}</p>
+      <p class="mr-desktop-pairing__hint mr-muted">{{ d.mismatchWarn }}</p>
+
       @if (waiting()) {
         <div class="mr-desktop-pairing__actions">
           <button

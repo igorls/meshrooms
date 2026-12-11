@@ -17,3 +17,6 @@ button.danger { background: var(--danger); border-color: var(--danger); color: #
 [hidden] { display: none !important; }
 .steps { text-align: left; margin: 1rem 0 0; padding-left: 1.25rem; display: grid; gap: .3rem; font-size: 14px; color: var(--muted); }
 .steps strong { color: var(--text); font-weight: 600; }
+.compare { margin-top: 1.25rem; padding: 1rem; border: 1px solid var(--muted); border-radius: 8px; text-align: center; }
+.compare-label { margin: 0 0 .5rem; font-weight: 600; font-size: 14px; }
+.words { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 18px; font-weight: 600; letter-spacing: .02em; padding: .5rem .75rem; -webkit-user-select: text; user-select: text; }

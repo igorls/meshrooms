@@ -141,11 +141,15 @@ export class PersonRow {
       this.removePicture.emit(this.member());
       this.restoreMenuFocus();
     } else if (actionId === 'confirm-device') {
-      this.confirmingDevices.set(this.awaitingDevices());
-      this.confirming.set('device');
+      this.openConfirmDevices();
     } else if (actionId === 'share-workspace') {
       this.confirming.set('share');
     }
+  }
+
+  protected openConfirmDevices(): void {
+    this.confirmingDevices.set(this.awaitingDevices());
+    this.confirming.set('device');
   }
 
   protected onConfirmShare(): void {

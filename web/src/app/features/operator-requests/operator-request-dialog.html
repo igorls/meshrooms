@@ -60,6 +60,26 @@
         </div>
       }
 
+      @if (!isPending()) {
+        <div
+          class="mr-op-req__settled"
+          [class.is-answered]="effectiveStatus() === 'answered'"
+          [class.is-muted]="effectiveStatus() !== 'answered'"
+          role="status"
+          data-operator-settled
+        >
+          <p class="mr-op-req__settled-title">{{ resolvedHeading() }}</p>
+          @if (chosenOptionText(); as chosen) {
+            <p class="mr-op-req__settled-detail">{{ chosen }}</p>
+          }
+          @if (req.resolution?.note; as resNote) {
+            <p class="mr-op-req__settled-note" dir="auto">{{ resNote }}</p>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="mr-op-req__dock">
       @if (isPending()) {
         @if (req.allowReply) {
           <div class="mr-op-req__reply">
@@ -81,45 +101,29 @@
         @if (submitError(); as err) {
           <p class="mr-op-req__error" role="alert">{{ err }}</p>
         }
-      } @else {
-        <div
-          class="mr-op-req__settled"
-          [class.is-answered]="effectiveStatus() === 'answered'"
-          [class.is-muted]="effectiveStatus() !== 'answered'"
-          role="status"
-          data-operator-settled
-        >
-          <p class="mr-op-req__settled-title">{{ resolvedHeading() }}</p>
-          @if (chosenOptionText(); as chosen) {
-            <p class="mr-op-req__settled-detail">{{ chosen }}</p>
-          }
-          @if (req.resolution?.note; as resNote) {
-            <p class="mr-op-req__settled-note" dir="auto">{{ resNote }}</p>
-          }
-        </div>
       }
-    </div>
 
-    <footer class="mr-op-req__footer">
-      @if (isPending()) {
-        @for (opt of req.options; track opt.id) {
-          <button
-            mrButton
-            [variant]="buttonVariant(opt.tone)"
-            type="button"
-            [disabled]="submitting()"
-            [busy]="submittingOptionId() === opt.id"
-            [attr.data-operator-option]="opt.id"
-            (click)="choose(opt)"
-          >
-            {{ opt.label }}
+      <footer class="mr-op-req__footer">
+        @if (isPending()) {
+          @for (opt of req.options; track opt.id) {
+            <button
+              mrButton
+              [variant]="buttonVariant(opt.tone)"
+              type="button"
+              [disabled]="submitting()"
+              [busy]="submittingOptionId() === opt.id"
+              [attr.data-operator-option]="opt.id"
+              (click)="choose(opt)"
+            >
+              {{ opt.label }}
+            </button>
+          }
+        } @else {
+          <button mrButton variant="secondary" type="button" (click)="close()">
+            {{ common().actions.close }}
           </button>
         }
-      } @else {
-        <button mrButton variant="secondary" type="button" (click)="close()">
-          {{ common().actions.close }}
-        </button>
-      }
-    </footer>
+      </footer>
+    </div>
   </div>
 }

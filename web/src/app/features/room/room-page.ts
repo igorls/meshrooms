@@ -59,7 +59,7 @@ import { DesktopRoomAdd } from '../desktop-pairing/desktop-pairing';
 import { openDesktopPairingDialog, type DesktopPairingDialogData } from '../desktop-pairing/desktop-pairing-dialog';
 import { Lobby } from '../lobby/lobby';
 import { RoomsShell, type RailAgent } from '../shell/shell';
-import { AgentStrip, type AgentMessageSummary } from './agent-strip/agent-strip';
+import { AgentStrip } from './agent-strip/agent-strip';
 import { ResizeHandle } from '../../ui/resize-handle/resize-handle';
 import { TaskBoard } from './board/board';
 import { CanvasPanel } from './canvas/canvas';
@@ -452,34 +452,9 @@ export class RoomPage implements LeaveRoomCheck {
     return needsYou || this.topicStore.awayVisible();
   });
 
-  protected readonly hasAgentMessages = computed(() =>
-    this.timelineStore.keys().some(k => {
-      const row = this.timelineStore.maybeRow(k)?.();
-      return (
-        row?.kind === 'stack' ||
-        row?.kind === 'fold' ||
-        row?.kind === 'task-line' ||
-        (row?.kind === 'message' && row.authorRole === 'agent')
-      );
-    })
-  );
+  protected readonly hasAgentMessages = this.timelineStore.hasAgentMessages;
 
-  protected readonly messageSummaries = computed<readonly (AgentMessageSummary & { readonly at: number })[]>(() => {
-    const out: (AgentMessageSummary & { readonly at: number })[] = [];
-    for (const k of this.timelineStore.keys()) {
-      const row = this.timelineStore.maybeRow(k)?.();
-      if (row?.kind === 'message') {
-        out.push({
-          id: row.id,
-          memberId: row.memberId,
-          at: row.at,
-          ...(row.surface ? { surface: row.surface } : {}),
-          replyToMemberId: row.replyTo?.authorMemberId ?? null,
-        });
-      }
-    }
-    return out;
-  });
+  protected readonly messageSummaries = this.timelineStore.messageSummaries;
 
   /** When each member last wrote, among the messages loaded. */
   protected readonly lastWrote = computed<Readonly<Record<string, number>>>(() => {
@@ -502,8 +477,7 @@ export class RoomPage implements LeaveRoomCheck {
 
   protected readonly replyAuthorsByMember = computed<Readonly<Record<string, readonly ReplyAuthorLink[]>>>(() => {
     const activity = this.presenceStore.activity();
-    const msgById = new Map<string, AgentMessageSummary>();
-    for (const msg of this.messageSummaries()) msgById.set(msg.id, msg);
+    const msgById = this.timelineStore.messageSummaryById();
     const names = new Map(this.roomStore.members().map(m => [m.id, m.name]));
     const out: Record<string, ReplyAuthorLink[]> = {};
 
@@ -976,6 +950,10 @@ export class RoomPage implements LeaveRoomCheck {
 
   protected openRoles(): void {
     this.sidePanel.openDetails(this.roomStore.isHost() ? 'rules' : 'members');
+  }
+
+  protected onEnterDeviceCode(): void {
+    this.sidePanel.openDetails('you');
   }
 
   protected openThread(threadId: string): void {

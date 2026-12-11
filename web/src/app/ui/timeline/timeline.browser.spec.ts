@@ -11,6 +11,7 @@ interface TestRow {
   readonly text: string;
   readonly estimate: number;
   readonly receipt?: string;
+  readonly reactions?: boolean;
 }
 
 const renderCounts = new Map<string, number>();
@@ -40,9 +41,13 @@ async function settleLayout(durationMs = 80): Promise<void> {
       @if (row().receipt) {
         <span class="test-row__receipt">{{ row().receipt }}</span>
       }
+      @if (row().reactions) {
+        <div class="test-row__reactions">👍 1</div>
+      }
       <span class="test-row__probe">{{ countRender() }}</span>
     </article>
   `,
+  styles: '.test-row__reactions { block-size: 34px; }',
 })
 class TestCountedRow {
   readonly rowSignal = input.required<Signal<TestRow>>();
@@ -381,5 +386,54 @@ describe('mr-timeline (M2 virtualized transcript)', () => {
       snapshots.size('room-a', 440, 'msg-149') ??
       snapshots.size('room-a', 360, 'msg-149');
     expect(measured).toBeGreaterThan(0);
+  });
+
+  it('repositions subsequent rows without overlap or gap when a mounted row grows (e.g. reaction chip appears)', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    const host = fixture.componentInstance;
+    host.seed(30);
+    await fixture.whenStable();
+    await settleLayout();
+
+    // Case A: row grows while rows below are already mounted (without calling fixture.whenStable)
+    host.patchRow('msg-27', { reactions: true });
+    await settleLayout(200);
+
+    const scroller = fixture.nativeElement.querySelector('section[role="log"]') as HTMLElement;
+    const neonA = scroller.querySelector<HTMLElement>('[data-key="msg-27"]')!;
+    const igorA = scroller.querySelector<HTMLElement>('[data-key="msg-28"]')!;
+    const thirdA = scroller.querySelector<HTMLElement>('[data-key="msg-29"]')!;
+    expect(Math.abs(igorA.getBoundingClientRect().top - neonA.getBoundingClientRect().bottom), 'Case A: igor below neon').toBeLessThan(2);
+    expect(Math.abs(thirdA.getBoundingClientRect().top - igorA.getBoundingClientRect().bottom), 'Case A: third below igor').toBeLessThan(2);
+
+    // Case B: row grows AND a new row is appended below (without calling fixture.whenStable)
+    host.patchRow('msg-28', { reactions: true });
+    host.appendRow('msg-30', 'Third appended');
+    await settleLayout(450);
+
+    const neonB = scroller.querySelector<HTMLElement>('[data-key="msg-28"]')!;
+    const igorB = scroller.querySelector<HTMLElement>('[data-key="msg-29"]')!;
+    const thirdB = scroller.querySelector<HTMLElement>('[data-key="msg-30"]')!;
+    expect(Math.abs(igorB.getBoundingClientRect().top - neonB.getBoundingClientRect().bottom), 'Case B: igor below neon').toBeLessThan(2);
+    expect(Math.abs(thirdB.getBoundingClientRect().top - igorB.getBoundingClientRect().bottom), 'Case B: third below igor').toBeLessThan(2);
+
+    // Case C: append triggers smooth scroll, then row above grows mid-scroll
+    host.appendRow('msg-31', 'Mid-scroll append');
+    await nextFrame();
+    host.patchRow('msg-29', { reactions: true });
+    await settleLayout(450);
+
+    const neonC = scroller.querySelector<HTMLElement>('[data-key="msg-29"]')!;
+    const igorC = scroller.querySelector<HTMLElement>('[data-key="msg-30"]')!;
+    const thirdC = scroller.querySelector<HTMLElement>('[data-key="msg-31"]')!;
+    expect(Math.abs(igorC.getBoundingClientRect().top - neonC.getBoundingClientRect().bottom), 'Case C: igor below neon').toBeLessThan(2);
+    expect(Math.abs(thirdC.getBoundingClientRect().top - igorC.getBoundingClientRect().bottom), 'Case C: third below igor').toBeLessThan(2);
+
+    // Case D: pure DOM growth inside a mounted row (no signal change on host)
+    const extra = document.createElement('div');
+    extra.style.blockSize = '34px';
+    igorC.appendChild(extra);
+    await settleLayout(200);
+    expect(Math.abs(thirdC.getBoundingClientRect().top - igorC.getBoundingClientRect().bottom), 'Case D: third below grown igor').toBeLessThan(2);
   });
 });

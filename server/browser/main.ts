@@ -9,7 +9,7 @@ import { acquireInstance } from '../instance';
 import { WakeConnector } from './wake-connector';
 import { RELAY_STATE_MAX_BODY_BYTES, RelayService } from './relay';
 import { ControlService } from './control';
-import { AccountService } from './account';
+import { ACCOUNT_VAULT_COMMAND_MAX_BYTES, AccountService } from './account';
 import { BillingService, REFRESH_INTERVAL_MS } from './billing';
 import { serviceWebsocket, SocketBudget, type ServiceSocketData } from './sockets';
 
@@ -26,6 +26,7 @@ const lobby = new BrowserLobby(admissionPath(config.dataDir), {
   relayUrl: config.relayUrl,
   relayEnabled: config.relayEnabled,
   maxRooms: config.maxRooms,
+  maxHostedRooms: config.maxHostedRooms,
   agentsPerOperator: config.agentsPerOperator,
   invites: config.invites,
   idleDays: config.idleDays,
@@ -60,10 +61,17 @@ const logEvent = (event: Record<string, string | number | undefined>) => console
 // admission database too. Their limits are enforced only with MESHROOMS_BILLING_ENFORCE=1.
 const billing = config.billing && config.account ? new BillingService(admissionPath(config.dataDir), config.billing, config.account, { log: logEvent }) : undefined;
 // Sign-in keeps its links in the admission database, so its backups carry them.
-const account = config.account ? new AccountService(admissionPath(config.dataDir), config.account, { log: logEvent, billing }) : undefined;
+const account = config.account
+  ? new AccountService(admissionPath(config.dataDir), config.account, {
+      log: logEvent,
+      billing,
+      admitRooms: (device, memberships) => lobby.admitAccountRooms(device, memberships),
+    })
+  : undefined;
 if (billing) lobby.useBilling(billing);
 const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve(process.env.MESHROOMS_BROWSER_DIST_DIR || 'dist'), {
   trustLoopbackProxy: config.trustLoopbackProxy,
+  trustedProxies: config.trustedProxies,
   apiLimit: config.apiLimit,
   revision: config.revision,
   backupFresh: config.backupMaxAgeHours ? backupFreshness(config.dataDir, config.backupMaxAgeHours) : undefined,
@@ -87,7 +95,7 @@ const refreshStatements = () => {
 refreshStatements();
 const refreshing = billing ? setInterval(refreshStatements, REFRESH_INTERVAL_MS) : undefined;
 const serve = {
-  hostname: '127.0.0.1',
+  hostname: config.host,
   port: config.port,
   fetch: (request: Request, srv: Bun.Server<ServiceSocketData>) => handle(
     request,
@@ -95,11 +103,12 @@ const serve = {
     (req, data) => srv.upgrade(req, { data }),
   ),
 };
-// Disabled, the listener keeps its original 24 KB body cap and has no WebSocket handler; the relay's larger caps apply only when it is on.
+// Disabled, the listener keeps its original 24 KB body cap (or 96 KB when Account Vault is on) and has no WebSocket handler; the relay's larger caps apply only when it is on.
+const nonRelayMaxBody = account ? Math.max(24_000, ACCOUNT_VAULT_COMMAND_MAX_BYTES) : 24_000;
 const server = relay
   ? Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: RELAY_STATE_MAX_BODY_BYTES, websocket: serviceWebsocket(relay, control, sockets) })
-  : Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: 24_000, websocket: { message() {} } });
-console.log(`Browser rooms: ${config.origin}/rooms (listening on loopback port ${server.port}; relay ${config.relayEnabled ? `${config.relayUrl}, up to ${config.maxSockets} sockets` : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
+  : Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: nonRelayMaxBody, websocket: { message() {} } });
+console.log(`Browser rooms: ${config.origin}/rooms (listening on ${config.host}:${server.port}; revision ${config.revision}; relay ${config.relayEnabled ? `${config.relayUrl}, up to ${config.maxSockets} sockets` : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     clearInterval(sweeping);

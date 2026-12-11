@@ -53,6 +53,7 @@
 ./server/bridge-update.test.ts
 ./server/company.test.ts
 ./server/browser
+./server/tui
 ./src/markdown.test.ts
 ./src/browser
 ./scripts

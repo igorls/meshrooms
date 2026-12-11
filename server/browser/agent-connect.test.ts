@@ -5,7 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentCli, connectConflict, readConnectLink, parseConnectLink } from '../agent-cli';
-import { deviceId } from '../../src/browser/protocol';
+import { PUBLIC_ROOM_SERVICES, deviceId } from '../../src/browser/protocol';
+import { browserHandler } from './http';
+import { BrowserLobby } from './lobby';
+import { client } from './test-client';
 
 const opus = crypto.randomUUID();
 const admitted = { memberId: opus, members: [{ id: opus, name: 'Opus' }] };
@@ -279,4 +282,93 @@ test('a room service that lies cannot make a connect with a whole link go on as 
     expect(redeems).toHaveLength(1);
     expect(await verifyJoinProof(secret, room, redeems[0]!.publicKey, redeems[0]!.proof)).toBe(true);
   } finally { server.stop(true); }
+}));
+
+test('#469: parseConnectLink accepts non-canonical self-hosted HTTPS origins outside PUBLIC_ROOM_SERVICES and rejects non-loopback HTTP', () => {
+  const room = crypto.randomUUID();
+  const selfHostedWithPort = 'https://rooms.selfhosted.example:8443';
+  const selfHostedNormalized = 'https://rooms.corp.example';
+  expect(PUBLIC_ROOM_SERVICES).not.toContain(selfHostedWithPort);
+  expect(PUBLIC_ROOM_SERVICES).not.toContain(selfHostedNormalized);
+
+  expect(parseConnectLink(`${selfHostedWithPort}/agent/${room}#${token}&k=${secret}`)).toEqual({
+    origin: selfHostedWithPort,
+    roomId: room,
+    token,
+    joinKey: secret,
+  });
+  expect(parseConnectLink(`https://ROOMS.CORP.EXAMPLE:443/agent/${room}#${token}&k=${secret}`)).toEqual({
+    origin: selfHostedNormalized,
+    roomId: room,
+    token,
+    joinKey: secret,
+  });
+  expect(() => parseConnectLink(`http://rooms.selfhosted.example/agent/${room}#${token}&k=${secret}`)).toThrow('Use the HTTPS connect link.');
+});
+
+test('#469: connect and subsequent commands use the self-hosted HTTPS origin from the link rather than PUBLIC_ROOM_SERVICES', () => inFreshHome(async folder => {
+  const selfHostedOrigin = 'https://rooms.selfhosted.example:8443';
+  expect(PUBLIC_ROOM_SERVICES).not.toContain(selfHostedOrigin);
+
+  const lobby = new BrowserLobby(':memory:', { origin: selfHostedOrigin });
+  const handler = browserHandler(lobby, selfHostedOrigin, '.', { trustLoopbackProxy: true, log: () => {} });
+  const host = await client(lobby, undefined, selfHostedOrigin);
+  const room = crypto.randomUUID();
+  await host.send('create', room, { title: 'Self-hosted room', name: 'Host', label: 'Browser' });
+  const invite = await host.send('agent-invite', room, { name: 'Self-hosted agent' }) as { token: string };
+
+  const seenRequests: Array<{ url: string; originHeader: string | null; action?: string; signedOrigin?: string }> = [];
+  const originalFetch = globalThis.fetch;
+  const beforeDaemonDir = process.env.MESHROOMS_DAEMON_DIR;
+  const beforeArgv1 = process.argv[1];
+  process.env.MESHROOMS_DAEMON_DIR = join(folder, 'daemon');
+  process.argv[1] = join(import.meta.dir, '..', 'agent-cli.ts');
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(req.url);
+    expect(url.origin).toBe(selfHostedOrigin);
+    const headers = new Headers(req.headers);
+    headers.set('host', url.host);
+    headers.set('x-real-ip', '198.51.100.42');
+    const bodyText = req.method === 'POST' ? await req.text() : undefined;
+    let action: string | undefined;
+    let signedOrigin: string | undefined;
+    if (bodyText) {
+      const parsed = JSON.parse(bodyText) as { command?: { action?: string; origin?: string } };
+      action = parsed.command?.action;
+      signedOrigin = parsed.command?.origin;
+    }
+    seenRequests.push({ url: req.url, originHeader: headers.get('origin'), ...(action ? { action } : {}), ...(signedOrigin ? { signedOrigin } : {}) });
+    const forwarded = new Request(req.url, { method: req.method, headers, ...(bodyText !== undefined ? { body: bodyText } : {}) });
+    return handler(forwarded, '127.0.0.1');
+  }) as typeof fetch;
+
+  try {
+    const link = `${selfHostedOrigin}/agent/${room}#${invite.token}&k=${secret}`;
+    const connected = await agentCli(['connect', link]) as { state: string; roomId: string; agentName?: string };
+    expect(connected).toMatchObject({ state: 'connected', roomId: room, agentName: 'Self-hosted agent' });
+
+    const saved = JSON.parse(readFileSync(join(folder, 'browser-agents', room, 'room.json'), 'utf8')) as { origin: string; roomId: string };
+    expect(saved.origin).toBe(selfHostedOrigin);
+    expect(saved.roomId).toBe(room);
+
+    // Subsequent commands read the persisted self-hosted origin from room.json and never fall back to PUBLIC_ROOM_SERVICES.
+    await agentCli(['profile', '--room', room, '--reasoning-effort', 'medium']);
+
+    const actions = seenRequests.filter(r => r.action).map(r => r.action);
+    expect(actions).toEqual(['status', 'agent-redeem', 'status', 'profile']);
+    expect(seenRequests[0]?.url).toBe(`${selfHostedOrigin}/api/lobby/health`);
+    for (const req of seenRequests.filter(r => r.action)) {
+      expect(req.url).toBe(`${selfHostedOrigin}/api/lobby`);
+      expect(req.originHeader).toBe(selfHostedOrigin);
+      expect(req.signedOrigin).toBe(selfHostedOrigin);
+    }
+  } finally {
+    await agentCli(['stop', '--room', room]).catch(() => {});
+    process.argv[1] = beforeArgv1;
+    globalThis.fetch = originalFetch;
+    if (beforeDaemonDir === undefined) delete process.env.MESHROOMS_DAEMON_DIR;
+    else process.env.MESHROOMS_DAEMON_DIR = beforeDaemonDir;
+    lobby.close();
+  }
 }));

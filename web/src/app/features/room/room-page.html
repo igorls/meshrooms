@@ -136,6 +136,7 @@
         [attestedRequests]="roomStore.trust().attestedRequests ?? []"
         [busy]="effectiveBusy()"
         (decide)="decideJoin($event)"
+        (enterDeviceCode)="onEnterDeviceCode()"
       />
     }
 

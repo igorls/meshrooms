@@ -4,6 +4,8 @@ import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { BrowserLobby, LobbyError } from './lobby';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
+import { SERVER_VERSION } from './revision';
+import { LOOPBACK_PROXIES, resolveClientAddress, type TrustedProxyRule } from './trusted-proxy';
 import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../../src/browser/artifact-frame';
 import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, type SignedCommand } from '../../src/browser/protocol';
 import { RELAY_SEND_MAX_BODY_BYTES, RELAY_STATE_MAX_BODY_BYTES, type RelayService } from './relay';
@@ -73,7 +75,7 @@ const LOBBY_ERROR_CODES: readonly [RegExp, string][] = [
   [/^Roster host must be/, 'invalid-roster'],
   [/^That request ID was already used\./, 'duplicate-request'],
   [/^The room service is full/, 'service-full'],
-  [/^(?:You|This device) already hosts? eight rooms\./, 'hosted-room-limit'],
+  [/^(?:You|This device) already hosts? (?:eight|\d+) rooms\./, 'hosted-room-limit'],
   [/^This room already exists\./, 'room-exists'],
   [/^This request is no longer waiting\./, 'request-not-pending'],
   [/^This room has reached its device limit\./, 'room-device-limit'],
@@ -176,7 +178,7 @@ function lobbyErrorCode(status: number, message: string): string {
 }
 
 /** `log` receives one JSON line per lobby command (status polls answered 200 or 410 excepted) and per 5xx. */
-export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: number; createLimit?: number; rateKeys?: number; revision?: string; backupFresh?: () => boolean; now?: () => number; log?: (line: string) => void; relay?: RelayService;
+export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; trustedProxies?: readonly TrustedProxyRule[]; apiLimit?: number; createLimit?: number; rateKeys?: number; revision?: string; backupFresh?: () => boolean; now?: () => number; log?: (line: string) => void; relay?: RelayService;
   /** Directory of hashed assets retained from previous releases for deploy-skew fallback (`MESHROOMS_ASSET_FALLBACK_DIR`). */
   assetFallbackDir?: string;
   /** Remote control's endpoint (`/api/control/v1`, control.ts); without it the path answers 404. */
@@ -193,6 +195,11 @@ export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; apiLimit?: numb
  */
 export function browserHandler(lobby: BrowserLobby, origins: string | string[], distDir: string, options: BrowserHttpOptions = {}) {
   const served = new Map((Array.isArray(origins) ? origins : [origins]).map(origin => [new URL(origin).host, origin] as const));
+  const trustedProxies: TrustedProxyRule[] = [
+    ...(options.trustLoopbackProxy ? LOOPBACK_PROXIES : []),
+    ...(options.trustedProxies ?? []),
+  ];
+  const revision = options.revision || `v${SERVER_VERSION}`;
   const root = resolve(distDir);
   const rawFallback = options.assetFallbackDir ?? process.env.MESHROOMS_ASSET_FALLBACK_DIR;
   const assetFallbackRoot = rawFallback?.trim() ? resolve(rawFallback.trim()) : undefined;
@@ -306,7 +313,7 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
           code: UPGRADE_REQUIRED,
           minProtocolVersion,
           protocolVersion: PROTOCOL_VERSION,
-          revision: options.revision || 'development',
+          revision,
         }, 426);
       }
     }
@@ -359,15 +366,11 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     if (isRefusedFramedRequest(request, url)) return jsonError('This address does not load in a frame.', 403, 'framed-request');
     const requestOrigin = request.headers.get('origin');
     if (requestOrigin !== null && requestOrigin !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
-    // Nginx must overwrite this header. Direct clients can never choose their quota key.
-    let address = remoteAddress;
-    if (options.trustLoopbackProxy && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) {
-      const forwarded = request.headers.get('x-real-ip');
-      if (forwarded && isIP(forwarded)) address = forwarded;
-    }
+    // Trusted proxies must overwrite X-Real-IP or append to X-Forwarded-For. Direct clients can never choose their quota key.
+    const address = resolveClientAddress(remoteAddress, request.headers, trustedProxies);
     // Health answers before quotas, so a probe is never told to slow down. It stays cheap: one small read.
     if (url.pathname === '/api/lobby/health' && request.method === 'GET') {
-      const body = { revision: options.revision || 'development', inviteRequired: lobby.inviteRequired, minAgentVersion: MIN_AGENT_VERSION,
+      const body = { revision, inviteRequired: lobby.inviteRequired, minAgentVersion: MIN_AGENT_VERSION,
         currentAgentVersion: CURRENT_AGENT_VERSION, protocolVersion: PROTOCOL_VERSION, minProtocolVersion: lobby.minProtocolVersion ?? MIN_PROTOCOL_VERSION,
         ...(options.relay && { relayEnabled: true }),
         ...(options.control && { controlEnabled: true }),
@@ -493,6 +496,14 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (!await file.exists()) return jsonError('Build the browser application first.', 404, 'ui-not-built');
         return new Response(request.method === 'HEAD' ? null : file, {
           headers: { ...headers, 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' },
+        });
+      }
+      // Redirect trailing slashes on main app routes to their canonical paths so typed/pasted URLs never look like a proxy 404.
+      const trailingSlashRoute = url.pathname === '/rooms/' || url.pathname === '/devices/' || /^\/r\/[a-f0-9-]{36}\/$/.test(url.pathname);
+      if (trailingSlashRoute) {
+        return new Response(null, {
+          status: 308,
+          headers: { ...headers, Location: `${url.pathname.slice(0, -1)}${url.search}` },
         });
       }
       const route = url.pathname === '/rooms' || url.pathname === '/devices' || /^\/r\/[a-f0-9-]{36}$/.test(url.pathname);

@@ -3,6 +3,7 @@ import type { BrowserMember } from '@domain/browser/protocol';
 import type { ReactionEmoji } from '@domain/browser/reactions';
 import { shortThreadLabel } from '@domain/browser/work-threads';
 import type { Task } from '@domain/collab';
+import { repoRef, type Block, type Inline } from '@domain/markdown';
 import type { Participant } from '@domain/room';
 import type {
   FilesDelta,
@@ -40,10 +41,55 @@ const LINK_RE = /https?:\/\/[^\s<>()"'`]+/g;
 const MAX_EVIDENCE = 5;
 
 /** The links an outcome's text carries, as evidence chips: forge pull requests, issues and commits named as such. */
-export type FoundEvidence = Omit<OutcomeEvidence, 'label'> & { readonly ref: string };
+export type FoundEvidence = Omit<OutcomeEvidence, 'label'> & {
+  readonly ref: string;
+  readonly repoLabel?: string;
+};
 
-export function outcomeEvidence(text: string): readonly FoundEvidence[] {
+function collectInlineCommitShas(inlines: readonly Inline[], out: Set<string>): void {
+  for (const node of inlines) {
+    if (node.type === 'link') {
+      const ref = repoRef(node.href);
+      if (ref?.kind === 'commit') {
+        const at = ref.label.lastIndexOf('@');
+        if (at >= 0) out.add(ref.label.slice(at + 1).toLowerCase());
+      }
+      collectInlineCommitShas(node.children, out);
+    } else if (node.type === 'strong' || node.type === 'em') {
+      collectInlineCommitShas(node.children, out);
+    }
+  }
+}
+
+/** 7-character lowercase commit SHAs already rendered as rich `repo@sha` chips in `blocks`. */
+export function shownCommitShas(blocks: readonly Block[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  const walk = (list: readonly Block[]): void => {
+    for (const block of list) {
+      if (block.type === 'paragraph' || block.type === 'heading') {
+        collectInlineCommitShas(block.children, out);
+      } else if (block.type === 'list') {
+        for (const item of block.items) walk(item);
+      } else if (block.type === 'quote') {
+        walk(block.children);
+      } else if (block.type === 'table') {
+        for (const cell of block.header) collectInlineCommitShas(cell, out);
+        for (const row of block.rows) {
+          for (const cell of row) collectInlineCommitShas(cell, out);
+        }
+      }
+    }
+  };
+  walk(blocks);
+  return out;
+}
+
+export function outcomeEvidence(
+  text: string,
+  excludeCommitShas?: ReadonlySet<string>
+): readonly FoundEvidence[] {
   const seen = new Set<string>();
+  const seenCommits = new Map<string, number>();
   const out: FoundEvidence[] = [];
   for (const raw of text.match(LINK_RE) ?? []) {
     const href = raw.replace(/[.,;:!?]+$/, '');
@@ -54,10 +100,27 @@ export function outcomeEvidence(text: string): readonly FoundEvidence[] {
     const pr = /\/(?:pull|merge_requests)\/(\d+)/.exec(url.pathname);
     const issue = /\/issues\/(\d+)/.exec(url.pathname);
     const commit = /\/commits?\/([0-9a-f]{7,40})/i.exec(url.pathname);
-    if (pr) out.push({ href, kind: 'pr', ref: pr[1] });
-    else if (issue) out.push({ href, kind: 'issue', ref: issue[1] });
-    else if (commit) out.push({ href, kind: 'commit', ref: commit[1].slice(0, 7) });
-    else out.push({ href, kind: 'link', ref: url.host });
+    if (pr) {
+      out.push({ href, kind: 'pr', ref: pr[1] });
+    } else if (issue) {
+      out.push({ href, kind: 'issue', ref: issue[1] });
+    } else if (commit) {
+      const sha = commit[1].slice(0, 7).toLowerCase();
+      if (excludeCommitShas?.has(sha)) continue;
+      const forge = repoRef(href);
+      const repoLabel = forge?.kind === 'commit' ? forge.label : undefined;
+      const existingIdx = seenCommits.get(sha);
+      if (existingIdx !== undefined) {
+        if (repoLabel && !out[existingIdx]?.repoLabel) {
+          out[existingIdx] = { href, kind: 'commit', ref: sha, repoLabel };
+        }
+        continue;
+      }
+      seenCommits.set(sha, out.length);
+      out.push(repoLabel ? { href, kind: 'commit', ref: sha, repoLabel } : { href, kind: 'commit', ref: sha });
+    } else {
+      out.push({ href, kind: 'link', ref: url.host });
+    }
     if (out.length === MAX_EVIDENCE) break;
   }
   return out;
@@ -162,13 +225,14 @@ export class OutcomeCard {
 
   protected readonly evidence = computed<readonly OutcomeEvidence[]>(() => {
     const rows = this.text().rows;
-    return outcomeEvidence(this.row().text).map(e => ({
+    const shownShas = shownCommitShas(this.shownBlocks());
+    return outcomeEvidence(this.row().text, shownShas).map(e => ({
       href: e.href,
       kind: e.kind,
       label:
         e.kind === 'pr' ? this.copy.format(rows.outcomeEvidencePr, { n: e.ref })
         : e.kind === 'issue' ? this.copy.format(rows.outcomeEvidenceIssue, { n: e.ref })
-        : e.kind === 'commit' ? this.copy.format(rows.outcomeEvidenceCommit, { sha: e.ref })
+        : e.kind === 'commit' ? (e.repoLabel ?? this.copy.format(rows.outcomeEvidenceCommit, { sha: e.ref }))
         : this.copy.format(rows.outcomeEvidenceLink, { host: e.ref }),
     }));
   });

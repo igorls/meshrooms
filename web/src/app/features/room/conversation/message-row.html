@@ -121,7 +121,7 @@
         </button>
       }
 
-      @if (!row().retracted && row().isCanonical && admitted() && reactionButtons().length === 0) {
+      @if (showHeaderPicker() && !row().retracted && row().isCanonical && admitted() && reactionButtons().length === 0) {
         <mr-reaction-picker
           placement="header"
           [open]="pickerOpen()"
@@ -215,7 +215,7 @@
           <span dir="auto">{{ rp.quote }}</span>
         </button>
       } @else {
-        <span class="mr-muted">{{ text().rows.replyingToEarlier }}</span>
+        <span class="mr-muted">{{ rt.fromBeforeJoin ? text().rows.replyingToBeforeJoin : text().rows.replyingToEarlier }}</span>
       }
     </p>
   }

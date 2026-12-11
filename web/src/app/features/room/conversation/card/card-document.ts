@@ -221,6 +221,16 @@ export function buildCardBootstrapScript(options: { readonly nonce: string; read
     `queue();}` +
     `function start(){if(typeof ResizeObserver==='function'){var ro=new ResizeObserver(queue);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}` +
     `window.addEventListener('load',queue);window.addEventListener('resize',queue);queue();send({type:'ready'});}` +
+    // Stop a card from adding entries to, or moving, the page's history without a reader gesture (#436), and report
+    // frame navigations immediately (including in Firefox, which fires no `load` on a blocked navigation).
+    `try{var hp=window.History&&window.History.prototype;if(hp){` +
+    `var lock=function(name,kind){try{Object.defineProperty(hp,name,{value:function(){send({type:kind});},writable:false,configurable:false});}catch(_e){}};` +
+    `lock('pushState','history');lock('back','nav');lock('forward','nav');lock('go','nav');}}catch(_e){}` +
+    `window.addEventListener('hashchange',function(){send({type:'history'});});` +
+    `window.addEventListener('beforeunload',function(){send({type:'nav'});});` +
+    `window.addEventListener('click',function(ev){if(ev.isTrusted)return;var t=ev.target;` +
+    `while(t&&t.nodeType===1){var tag=t.tagName;if(tag==='A'||tag==='AREA'){var href=t.getAttribute('href');` +
+    `if(href!==null){ev.preventDefault();send({type:href.charAt(0)==='#'?'history':'nav'});return;}}t=t.parentNode;}},true);` +
     `if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',start,{once:true});}else{start();}` +
     `try{window.parent.postMessage({channel:C.channel,type:'init',nonce:C.nonce},'*',[ch.port2]);}catch(_e){}` +
     `if(document.currentScript&&document.currentScript.parentNode){document.currentScript.parentNode.removeChild(document.currentScript);}` +

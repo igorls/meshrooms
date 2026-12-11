@@ -128,7 +128,7 @@ export class AgentRow {
 
   protected readonly dotClass = computed(() => {
     const a = this.activity();
-    const quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
+    const quiet = a.state !== 'offline' && a.state !== 'online' && a.state !== 'relay' && a.quiet !== undefined;
     return `mr-agent-row__dot is-${a.state}${quiet ? ' is-quiet' : ''}`;
   });
 
@@ -136,6 +136,7 @@ export class AgentRow {
     const a = this.activity();
     const states = this.t().roomDetails.members.states;
     if (a.state === 'offline') return { text: states.offline, quietTitle: null, isWorking: false };
+    if (a.state === 'relay') return { text: states.relay, quietTitle: null, isWorking: false };
     if (a.state === 'online') return { text: states.online, quietTitle: null, isWorking: false };
     if (a.quiet !== undefined) {
       return {
@@ -187,7 +188,7 @@ export class AgentRow {
 
   protected readonly activeNote = computed(() => {
     const a = this.activity();
-    return a.state !== 'offline' && a.state !== 'online' ? (a.note ?? null) : null;
+    return a.state !== 'offline' && a.state !== 'online' && a.state !== 'relay' ? (a.note ?? null) : null;
   });
 
   protected readonly wakesText = computed(() => {
@@ -276,8 +277,7 @@ export class AgentRow {
     if (actionId === 'rename') {
       this.renaming.set(true);
     } else if (actionId === 'confirm-device') {
-      this.confirmingRemove.set(false);
-      this.confirmingDevices.set(this.awaitingDevices());
+      this.openConfirmDevices();
     } else if (actionId === 'set-avatar') {
       this.restoreMenuFocus();
       this.setPicture.emit(this.member());
@@ -331,6 +331,11 @@ export class AgentRow {
       fingerprints: this.confirmingDevices().map(d => deviceFingerprint(d.id)).join(', '),
     })
   );
+
+  protected openConfirmDevices(): void {
+    this.confirmingRemove.set(false);
+    this.confirmingDevices.set(this.awaitingDevices());
+  }
 
   protected onConfirmDevices(): void {
     const devices = this.confirmingDevices();

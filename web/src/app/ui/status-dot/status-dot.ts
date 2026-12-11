@@ -1,6 +1,6 @@
 import { Directive, computed, input } from '@angular/core';
 
-export type StatusDotState = 'online' | 'idle' | 'working' | 'offline';
+export type StatusDotState = 'online' | 'idle' | 'working' | 'relay' | 'offline';
 
 @Directive({
   selector: 'span[mrStatusDot]',

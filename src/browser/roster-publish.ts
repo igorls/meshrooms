@@ -9,12 +9,13 @@ import { domainError } from './errors';
 import { deviceId as deriveDeviceId, type RoomStatus } from './protocol';
 import {
   DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_TIME, canonicalJson, hashRosterBody, removedMemberOf, signRoster, verifyEncBinding,
-  type DeviceCapability, type RemovedRosterEntry, type RosterBody, type RosterEntry, type SignFn, type SignedRoster,
+  type DeviceCapability, type MemberAdk, type RemovedRosterEntry, type RosterBody, type RosterEntry, type SignFn, type SignedRoster,
 } from './relay-crypto';
-import { rosterKnown, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyRoster } from './roster-crypto';
+import { isValidMemberAdkShape, rosterKnown, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from './roster-crypto';
 import { bindingHolds, isMemberBinding, MAX_LOCAL_ROSTER_HISTORY, ROSTER_MAX_AHEAD_MS, type LocalRemoval, type MemberBinding, type TrustedDevices } from './roster-trust';
 import { freshAdmissionTime, hostClockWarning, nextMemberJoins, rosterSignedAt, stampAdmissions } from './roster-stamp';
-import { DEVICE_SHARE, shareMembers, withWorkspace } from './roster-workspace';
+import { DEVICE_SHARE, shareMembers, withWorkspace, deviceHasWorkspace } from './roster-workspace';
+import { pruneRemovedEntries, type MemberCertLimiter } from './roster-bounds';
 import { memberJoinedAt } from './history-sync';
 import { identity, isPlainObject, sign, signDeviceEncKey } from './storage';
 import { JOIN_KEY } from './join-proof';
@@ -24,7 +25,7 @@ import { answerFields } from './answer-fields';
  * What the host compared its last roster against, so an unchanged room is not compared again on every status:
  * `sameDevices` says nothing there called for a roster, under `onlyMembership` as it was then.
  */
-export type RosterCheck = { rosterSig: string; devicesSig: string; removedSig: string; sameDevices: boolean; onlyMembership: boolean };
+export type RosterCheck = { rosterSig: string; devicesSig: string; removedSig: string; vouchesSig: string; trustSig: string; sameDevices: boolean; onlyMembership: boolean };
 
 /** A device's place in the room, as a roster gives it: who it is and as whom. What a membership change changes. */
 const placeOf = (e: RosterEntry) => `${e.id}|${e.sign}|${e.memberId}|${e.role}|${e.operatorId ?? ''}`;
@@ -166,6 +167,20 @@ export async function nextHostRoster(input: {
   history?: boolean;
   /** Members the host chose to share the workspace with (roster-workspace.ts), at admission or later. */
   share?: ReadonlySet<string>;
+  /** Maximum removal entries to retain in `RosterBody.removed` (default `MAX_ROSTER_REMOVED`). */
+  maxRemoved?: number;
+  /** Whether this host's keyring already completed a key turn for the removal entry. */
+  isRemovedTurned?: (entry: RemovedRosterEntry) => boolean;
+  /** Whether every current workspace holder has installed the key turn for the removal entry. */
+  allHoldersInstalledRemoval?: (entry: RemovedRosterEntry) => boolean;
+  /** Whether this host holds an active VFS or canvas revocation cutoff for `deviceId`. */
+  hasRemovalCutoff?: (deviceId: string) => boolean;
+  /** Whether this host's keyring already turned for a prior removal of `deviceId` (stops pruned formerDevices from re-entering). */
+  wasDeviceTurned?: (deviceId: string) => boolean;
+  /** Device ids pruned from `removed` by this host, so `status.formerDevices` never re-adds them. */
+  prunedRemoved?: Set<string>;
+  /** Signing function for the next roster (defaults to this browser device's `storage.sign`). */
+  signFn?: SignFn;
 }): Promise<{ roster?: SignedRoster; check?: RosterCheck }> {
   const { roomId, deviceId, now, status } = input;
   const currentRoster = input.current;
@@ -173,9 +188,11 @@ export async function nextHostRoster(input: {
   const devicesSig = (status.devices || []).map(d => {
     const m = status.members?.find(member => member.id === d.memberId);
     return `${d.id}|${d.publicKey}|${d.enc ?? ''}|${d.encVersion ?? ''}|${d.encSig ?? ''}|${d.memberId}|${d.wakeable ? 1 : 0}|${m?.role ?? ''}|${m?.operatorId ?? ''}|${d.cap ? `${d.cap.level}:${d.cap.at}:${d.cap.sig}` : ''}`;
-  }).join('\n');
+  }).join('\n') + (status.memberAdks?.length ? `\n#adks\n${status.memberAdks.map(a => `${a.memberId}|${a.adk}|${a.by}|${a.sig}`).join('\n')}` : '');
   const localRemovals = input.localRemovals ?? [];
   const removedSig = [...(status.formerDevices || []).map(f => `${f.id}|${f.retiredAt ?? ''}|${f.revoked ? 1 : 0}`), ...localRemovals.map(r => `local|${r.id}|${r.at}`)].join('\n');
+  const vouchesSig = input.vouches().map(v => `${v.at}|${v.device?.id ?? ''}|${v.device?.publicKey ?? ''}|${v.decided ? 1 : 0}|${v.bound ? 1 : 0}|${v.workspace ? 1 : 0}`).join('\n');
+  const trustSig = input.trust().entries.map(e => `${e.id}|${e.sign}|${e.memberId}|${e.role}|${e.operatorId ?? ''}`).join('\n');
   // A roster signed ahead of this clock (a host clock that ran ahead) is replaced too, so its `at` comes back.
   const stale = !currentRoster || now - currentRoster.body.at >= input.refreshMs || currentRoster.body.at - now > ROSTER_MAX_AHEAD_MS;
   const onlyMembership = !!input.onlyMembership;
@@ -188,7 +205,8 @@ export async function nextHostRoster(input: {
     // asked for by device, once the roster lists the device (until then its listing brings the next roster anyway).
     && ![...shareMembers(share, currentRoster.body.devices)].some(id => currentRoster.body.memberJoins?.some(j => j.id === id && !j.left && !j.workspace));
   if (currentRoster && currentRoster.body.host === deviceId && historySame && last && last.rosterSig === currentRoster.signature
-    && last.devicesSig === devicesSig && last.removedSig === removedSig && last.onlyMembership === onlyMembership && last.sameDevices && !stale) return {};
+    && last.devicesSig === devicesSig && last.removedSig === removedSig && last.vouchesSig === vouchesSig && last.trustSig === trustSig
+    && last.onlyMembership === onlyMembership && last.sameDevices && !stale) return {};
   const entries: RosterEntry[] = [];
   for (const dev of status.devices || []) {
     // A device this host trusts keeps the encryption key it trusts it with, unless the device signed a binding under a
@@ -281,8 +299,15 @@ export async function nextHostRoster(input: {
   for (const former of status.formerDevices || []) {
     // Only for a device this host trusts or admitted, or one a roster named removed: a removal the service reports for an id it
     // made up would otherwise be a change the service alone calls for. The first roster takes what the service reports.
-    const knownHere = !currentRoster || removedMap.has(former.id) || currentRoster.body.devices.some(d => d.id === former.id) || input.trust().has(former.id)
-      || !!input.trustedBefore?.has(former.id) || input.vouches().some(v => v.device?.id === former.id);
+    const listedInCurrent = !!currentRoster && rosterKnown(currentRoster.body).some(d => d.id === former.id);
+    const activeTrust = input.trust().has(former.id);
+    const vouched = input.vouches().some(v => v.device?.id === former.id);
+    // A device whose removal was already turned and pruned from `removed` is not re-added from `formerDevices` unless
+    // it was listed again since (listedInCurrent / activeTrust / vouched).
+    const alreadyPruned = !removedMap.has(former.id) && !listedInCurrent && !activeTrust && !vouched
+      && (!!input.prunedRemoved?.has(former.id) || !!input.wasDeviceTurned?.(former.id));
+    const knownHere = !alreadyPruned && (!currentRoster || removedMap.has(former.id) || listedInCurrent || activeTrust
+      || !!input.trustedBefore?.has(former.id) || vouched);
     if (!activeIds.has(former.id) && knownHere) {
       // The time of a removal is this host's own, from the first roster it records it in, and kept after: never the
       // service's `retiredAt`, which a service could backdate to before an admission and so undo the removal. A removal
@@ -308,7 +333,45 @@ export async function nextHostRoster(input: {
       : removedMemberOf((currentRoster ? rosterKnown(currentRoster.body) : []).find(d => d.id === asked.id) ?? input.trust().get(asked.id));
     removedMap.set(asked.id, { id: asked.id, at: kept?.at ?? Math.min(asked.at, now), revoked: true, ...(!kept || kept.cut ? { cut: true as const } : {}), ...member });
   }
-  const removed = [...removedMap.values()].sort((a, b) => a.id.localeCompare(b.id));
+  // Bound the signed `removed` list: keep unturned removals, active local removals, and entries still listed by the
+  // service or awaiting holder installs first; evict oldest settled entries once over MAX_ROSTER_REMOVED (#422).
+  const pinnedRemovedIds = new Set<string>();
+  for (const asked of localRemovals) pinnedRemovedIds.add(asked.id);
+  for (const dev of status.devices || []) {
+    if (!activeIds.has(dev.id)) pinnedRemovedIds.add(dev.id);
+  }
+  const { kept: removed, pruned: prunedEntries } = pruneRemovedEntries([...removedMap.values()], {
+    ...(input.maxRemoved !== undefined ? { maxRemoved: input.maxRemoved } : {}),
+    ...(input.isRemovedTurned ? { isTurned: input.isRemovedTurned } : {}),
+    ...(input.allHoldersInstalledRemoval ? { allHoldersInstalled: input.allHoldersInstalledRemoval } : {}),
+    ...(input.hasRemovalCutoff ? { hasCutoff: input.hasRemovalCutoff } : {}),
+    pinnedIds: pinnedRemovedIds,
+  });
+  if (input.prunedRemoved && prunedEntries.length > 0) {
+    if (input.prunedRemoved.size > 4096) input.prunedRemoved.clear();
+    for (const p of prunedEntries) input.prunedRemoved.add(p.id);
+  }
+
+  // Collect verified member ADKs: carry forward existing ADKs only while their signing device (`by`) is still an
+  // active human device of that member (so every roster stays independently verifiable by newcomers), and fold newly
+  // signed ADKs from `status.memberAdks` verified against a listed human device of that member.
+  const activeHumanDevices = new Map(split.devices.filter(d => d.role === 'human').map(d => [d.id, d]));
+  const adkMap = new Map<string, MemberAdk>();
+  for (const prev of currentRoster?.body.memberAdks ?? []) {
+    const byDev = activeHumanDevices.get(prev.by);
+    if (byDev && byDev.memberId === prev.memberId) adkMap.set(prev.memberId, prev);
+  }
+  for (const candidate of status.memberAdks ?? []) {
+    if (!isValidMemberAdkShape(candidate)) continue;
+    const byDev = activeHumanDevices.get(candidate.by);
+    if (!byDev || byDev.memberId !== candidate.memberId) continue;
+    const prev = adkMap.get(candidate.memberId);
+    if (prev && prev.adk === candidate.adk && prev.by === candidate.by && prev.sig === candidate.sig) continue;
+    if (await verifyMemberAdk(byDev.sign, roomId, candidate)) {
+      adkMap.set(candidate.memberId, { memberId: candidate.memberId, adk: candidate.adk, by: candidate.by, sig: candidate.sig });
+    }
+  }
+  const memberAdks = [...adkMap.values()].sort((a, b) => a.memberId.localeCompare(b.memberId));
 
   let sameDevices = false;
   let check: RosterCheck | undefined;
@@ -317,6 +380,8 @@ export async function nextHostRoster(input: {
       && last.rosterSig === currentRoster.signature
       && last.devicesSig === devicesSig
       && last.removedSig === removedSig
+      && last.vouchesSig === vouchesSig
+      && last.trustSig === trustSig
       && last.onlyMembership === onlyMembership) {
       sameDevices = last.sameDevices;
     } else {
@@ -327,10 +392,11 @@ export async function nextHostRoster(input: {
       const sameMembership = currentRoster.body.devices.map(placeOf).join('\n') === split.devices.map(placeOf).join('\n')
         && (currentRoster.body.waiting ?? []).map(placeOf).join('\n') === split.waiting.map(placeOf).join('\n')
         && canonicalJson(currentRoster.body.removed) === canonicalJson(removed)
-        && canonicalJson(currentRoster.body.memberJoins ?? null) === canonicalJson(recorded?.memberJoins ?? null);
+        && canonicalJson(currentRoster.body.memberJoins ?? null) === canonicalJson(recorded?.memberJoins ?? null)
+        && canonicalJson(currentRoster.body.memberAdks ?? null) === canonicalJson(memberAdks.length ? memberAdks : null);
       sameDevices = sameMembership && (onlyMembership || (canonicalJson(currentRoster.body.devices.map(signedOf)) === canonicalJson(split.devices.map(signedOf))
         && canonicalJson((currentRoster.body.waiting ?? []).map(signedOf)) === canonicalJson(split.waiting.map(signedOf))));
-      check = { rosterSig: currentRoster.signature, devicesSig, removedSig, sameDevices, onlyMembership };
+      check = { rosterSig: currentRoster.signature, devicesSig, removedSig, vouchesSig, trustSig, sameDevices, onlyMembership };
     }
   }
   if (sameDevices && historySame && !stale) return check ? { check } : {};
@@ -348,8 +414,9 @@ export async function nextHostRoster(input: {
     ...(recorded ? { memberJoins: recorded.memberJoins } : {}),
     ...(split.waiting.length ? { waiting: split.waiting } : {}),
     ...(wantHistory ? { historyForNewcomers: true as const } : {}),
+    ...(memberAdks.length ? { memberAdks } : {}),
   };
-  const roster = await signRoster(body, sign);
+  const roster = await signRoster(body, input.signFn ?? sign);
   return { roster, ...(check ? { check } : {}) };
 }
 
@@ -367,8 +434,9 @@ export async function hostTransferRoster(roomId: string, current: SignedRoster, 
     ...(current.body.memberJoins ? { memberJoins: current.body.memberJoins } : {}),
     ...(current.body.waiting?.length ? { waiting: current.body.waiting } : {}),
     ...(current.body.historyForNewcomers ? { historyForNewcomers: true as const } : {}),
+    ...(current.body.memberAdks?.length ? { memberAdks: current.body.memberAdks } : {}),
   };
-  return signRoster(body, sign);
+  return signRoster(body, sign, { transfer: true });
 }
 
 /** How long a device keeps certifying an admission the host's roster has not taken up yet. */
@@ -405,6 +473,8 @@ export async function certifyAdmitted(input: {
    * once. A removal recorded after the admission stays.
    */
   endRemovalsBefore?: (admitted: ReadonlyArray<{ id: string; at: number }>) => Promise<void>;
+  /** Optional per-member limiter on distinct device certifications over time for non-host certifiers (#422). */
+  certLimiter?: MemberCertLimiter;
 }): Promise<void> {
   const { roomId, roster, status, now, certified } = input;
   const self = roster.body.devices.find(d => d.id === input.deviceId);
@@ -471,6 +541,8 @@ export async function certifyAdmitted(input: {
     const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
     const done = `${dev.id}|${roster.body.version}|${dev.encSig}`;
     if (certified.has(done)) continue;
+    // Per-member certification rate limit for non-host members (#422): keeps the vouch for retry after the window.
+    if (!host && input.certLimiter && !input.certLimiter.allow(self.memberId, dev.id, now)) continue;
     const bound = await verifyEncBinding(dev.publicKey, { room: roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig)
       || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
     if (!bound) continue;
@@ -483,6 +555,7 @@ export async function certifyAdmitted(input: {
     if (!input.live()) return;
     try {
       await input.deliver({ ...entry, cert });
+      if (!host && input.certLimiter) input.certLimiter.record(self.memberId, dev.id, now);
       certified.add(done);
       if (certified.size > 512) certified.clear();
     } catch (error) {
@@ -633,6 +706,7 @@ export async function publishHostRoster(p: BrowserPeers, status: RoomStatus, now
       // History for newcomers and workspace shares as this device, the host, was asked to set them, stamped with the
       // roster they follow (BrowserPeers.historyWanted, workspaceShares; roster-gossip.ts carryAsked carries them on).
       ...wanted(p, current),
+      ...removalPruningHooks(p, current),
     });
     if (next.check) p['lastRosterCheck'] = next.check;
     if (next.roster) {
@@ -654,6 +728,33 @@ function wanted(p: BrowserPeers, current: SignedRoster | undefined): { history?:
   return {
     ...(history && history.version === version ? { history: history.on } : {}),
     ...(shares && shares.version === version ? { share: shares.ids } : {}),
+  };
+}
+
+/** Keyring-aware hooks for bounding `RosterBody.removed` without dropping unturned or un-installed removals (#422). */
+function removalPruningHooks(p: BrowserPeers, current: SignedRoster | undefined) {
+  const engine = p['vfsEngine'];
+  const prunedRemoved = p['prunedRemovedIds'];
+  if (!engine || engine.keyring.activeEpoch < 1) return { prunedRemoved };
+  const kr = engine.keyring;
+  const activeHolders = current
+    ? current.body.devices.filter(d => d.id !== p['deviceId'] && deviceHasWorkspace(current, d.id))
+    : [];
+  return {
+    prunedRemoved,
+    isRemovedTurned: (entry: RemovedRosterEntry) =>
+      kr.hasTurnedForRemoval(entry.id, entry.at) && (!entry.revoked || kr.hasRotatedRevoked(entry.id)),
+    wasDeviceTurned: (id: string) => kr.hasRotatedRevoked(id) || kr.hasRotatedRetired(id),
+    hasRemovalCutoff: (id: string) => !!kr.getRevocationCutoff(id) || engine.getCanvasRevocationCutoffs(id).length > 0,
+    allHoldersInstalledRemoval: (entry: RemovedRosterEntry) => {
+      if (activeHolders.length === 0) return true;
+      const cutoffs = engine.getRevocationCutoffs(entry.id).filter(c => !c.unheld);
+      const targetEpoch = cutoffs.length > 0 ? cutoffs[cutoffs.length - 1]!.epoch : kr.activeEpoch;
+      return activeHolders.every(d => {
+        const g = kr.getGrantedDevice(d.id);
+        return !!g && g.epoch >= targetEpoch && g.encVersion === (d.encVersion ?? 1);
+      });
+    },
   };
 }
 

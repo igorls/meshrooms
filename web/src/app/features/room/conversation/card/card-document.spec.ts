@@ -95,4 +95,15 @@ describe('card document', () => {
     expect(handler).toContain('later(');
     expect(handler).not.toMatch(/document|style|setProperty|queue\(/);
   });
+
+  it('locks down History navigation methods and watches hashchange, beforeunload, and script clicks (#436)', () => {
+    const script = buildCardBootstrapScript({ nonce: 'a'.repeat(48), themed: true });
+    expect(script).toContain("lock('pushState','history')");
+    expect(script).toContain("lock('back','nav')");
+    expect(script).toContain("lock('forward','nav')");
+    expect(script).toContain("lock('go','nav')");
+    expect(script).toContain("addEventListener('hashchange'");
+    expect(script).toContain("addEventListener('beforeunload'");
+    expect(script).toContain("addEventListener('click'");
+  });
 });

@@ -202,7 +202,8 @@ describe('HtmlArtifactFrame', () => {
     expect(el.querySelector('[data-artifact-author-self]')?.textContent).toContain('Alice');
     expect(el.querySelector('[data-artifact-self-badge]')?.textContent).toContain('Você');
     expect(el.textContent).not.toContain('navegação do quadro');
-    expect(el.textContent).toContain('navegação do próprio artefato');
+    expect(el.textContent).toContain('roda o código deste documento');
+    expect(el.textContent).toContain('enviar dados para fora do navegador');
 
     fixture.destroy();
     TestBed.resetTestingModule();
@@ -477,5 +478,34 @@ describe('HtmlArtifactFrame', () => {
     fixture.detectChanges();
     await settle();
     expect(el.querySelector('[data-artifact-host-unavailable]')?.textContent).toContain('ambiente isolado não respondeu');
+  });
+
+  it('discloses honestly that running executes document code and can send data out, and tears down on parent popstate (#415)', async () => {
+    await mount({
+      html: '<p>artifact</p>',
+      documentPath: 'dashboards/sales/overview.html',
+      revision: 'rev-1',
+      selfMemberId: ALICE,
+      attribution: { rev: 'rev-1', complete: true, authorMemberIds: [MALLORY], hasCommitForRev: true },
+    });
+
+    const disclosure = el.querySelector('.mr-art__gate-disclosure')?.textContent ?? '';
+    expect(disclosure).toContain('runs this document’s code');
+    expect(disclosure).toContain('send data out of the browser');
+    expect(disclosure).toContain('WebRTC');
+    expect(disclosure).toContain('link hints');
+    expect(disclosure.toLowerCase()).not.toContain('cannot reach the network');
+
+    el.querySelector<HTMLButtonElement>('[data-artifact-run]')!.click();
+    fixture.detectChanges();
+    await settle();
+    expect(el.querySelector('[data-artifact-iframe]')).toBeTruthy();
+
+    // A parent popstate while running tears the frame down immediately as navigated-away.
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    fixture.detectChanges();
+    await settle();
+    expect(el.querySelector('[data-artifact-iframe]')).toBeNull();
+    expect(el.querySelector('[data-artifact-navigated]')).toBeTruthy();
   });
 });

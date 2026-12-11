@@ -21,9 +21,9 @@ export interface SizeReport {
 }
 
 export const BUDGETS_GZIP = {
-  initialJsCutover: 230 * 1024,
+  initialJsCutover: 150 * 1024,
   initialCss: 30 * 1024,
-  lazyChunk: 40 * 1024,
+  lazyChunk: 64 * 1024,
   workerChunk: 90 * 1024,
 };
 

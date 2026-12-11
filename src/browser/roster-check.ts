@@ -4,8 +4,9 @@
  * and the rosters it missed while away. Kept apart from roster-trust.ts so that the room page loads them on first use,
  * out of its first page load.
  */
-import { canonicalize, canonicalJson, hashRosterBody, type DeviceCapability, type RosterEntry, type SignedRoster } from './relay-crypto';
-import { rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead } from './roster-crypto';
+import { canonicalize, canonicalJson, hashRosterBody, MAX_CLAIM_TRANSFERS, type DeviceCapability, type RosterEntry, type RosterTransfer, type SignedRoster } from './relay-crypto';
+import type { MemberCertLimiter } from './roster-bounds';
+import { rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead, verifyRosterTransfer } from './roster-crypto';
 
 /** A device signs its own capability statement, and checks the one the room service relays for it, on first use too. */
 export { rosterSignedAt, signDeviceCapability, verifyDeviceCapability } from './roster-crypto';
@@ -27,21 +28,92 @@ export { messageAudience, rosterServeRule } from './history-roster';
 
 /**
  * Whether a device's claim to hold another roster is the host's word: its head (`s`) verifies under the host of
- * `roster`, the roster this device holds. Only a proven claim holds anything (behind, fork); one that does not verify
- * (no head, a wrong one, or one from a host this device does not know yet because a handoff happened in between) holds
- * nothing. Each distinct claim is checked once per host key (`cache`).
+ * `roster`, the roster this device holds, or under a chain of host-transfer statements (`claim.t`) starting from that
+ * host key for transfer versions strictly between `roster.body.version` and `claim.v`. Only a proven claim holds
+ * anything (behind, fork); one that does not verify holds nothing. Each distinct claim is checked once per anchor
+ * version, host key, and transfer list (`cache`).
  */
 export async function proveClaim(roomId: string, roster: SignedRoster, claim: RosterClaim, cache: Map<string, boolean>): Promise<boolean> {
   const hostKey = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
   if (!hostKey || claim.s.length !== 88) return false;
-  const key = `${roomId}|${hostKey}|${claim.v}|${claim.h}|${claim.s}`;
+  const tKey = claim.t?.length ? `|${claim.t.map(tr => `${tr.v}:${tr.h}:${tr.k}:${tr.s}`).join(',')}` : '';
+  const key = `${roomId}|${roster.body.version}|${hostKey}|${claim.v}|${claim.h}|${claim.s}${tKey}`;
   let proven = cache.get(key);
   if (proven === undefined) {
     proven = await verifyRosterHead(hostKey, roomId, claim);
+    if (!proven && claim.t?.length && claim.v > roster.body.version) {
+      const applicable = claim.t.filter(tr => tr.v > roster.body.version && tr.v < claim.v);
+      if (applicable.length > 0) {
+        let currentKey = hostKey;
+        let chainOk = true;
+        for (const tr of applicable) {
+          if (!await verifyRosterTransfer(currentKey, roomId, tr)) { chainOk = false; break; }
+          currentKey = tr.k;
+        }
+        if (chainOk) proven = await verifyRosterHead(currentKey, roomId, claim);
+      }
+    }
     if (cache.size >= 256) cache.clear();
     cache.set(key, proven);
   }
   return proven;
+}
+
+/** A verified host-transfer statement from local history with the transfer roster's timestamp `at`. */
+export type TimedRosterTransfer = { at: number; tr: RosterTransfer };
+
+/**
+ * Extracts all host-transfer statements from `history` (plus `roster`) up to `roster.body.version`, sorted by ascending
+ * version and capped at `MAX_CLAIM_TRANSFERS` newest transfers. Used by `recentRosterTransfers` and cached on adoption
+ * so relay envelopes can filter by `ROSTER_STALE_MS` synchronously.
+ */
+export async function extractRosterTransfers(
+  roster: SignedRoster,
+  history: readonly SignedRoster[],
+): Promise<TimedRosterTransfer[]> {
+  const byVersion = new Map<number, SignedRoster>();
+  for (const r of history) {
+    if (r.body.room === roster.body.room && r.body.version <= roster.body.version && typeof r.transfer === 'string' && r.transfer.length === 88) {
+      byVersion.set(r.body.version, r);
+    }
+  }
+  if (typeof roster.transfer === 'string' && roster.transfer.length === 88) {
+    byVersion.set(roster.body.version, roster);
+  }
+  if (!byVersion.size) return [];
+  const sorted = [...byVersion.values()].sort((a, b) => a.body.version - b.body.version).slice(-MAX_CLAIM_TRANSFERS);
+  const out: TimedRosterTransfer[] = [];
+  for (const r of sorted) {
+    const newHost = r.body.devices.find(d => d.id === r.body.host);
+    if (!newHost || typeof r.transfer !== 'string' || r.transfer.length !== 88) continue;
+    const h = await hashRosterBody(r.body);
+    out.push({ at: r.body.at, tr: { v: r.body.version, h, k: newHost.sign, s: r.transfer } });
+  }
+  return out;
+}
+
+/** Filters pre-extracted transfer statements to those within `windowMs` (default `ROSTER_STALE_MS`) of `now`. */
+export function activeRosterTransfers(
+  transfers: readonly TimedRosterTransfer[],
+  now: number,
+  windowMs = ROSTER_STALE_MS,
+): RosterTransfer[] | undefined {
+  if (!transfers.length) return undefined;
+  const active = transfers.filter(item => now - item.at <= windowMs).slice(-MAX_CLAIM_TRANSFERS).map(item => item.tr);
+  return active.length ? active : undefined;
+}
+
+/**
+ * Compact host-transfer statements from `history` within `windowMs` (default `ROSTER_STALE_MS`) of `now`, up to
+ * `roster.body.version`. Returns `undefined` when there are none so claims and envelopes add zero bytes.
+ */
+export async function recentRosterTransfers(
+  roster: SignedRoster,
+  history: readonly SignedRoster[],
+  now: number,
+  windowMs = ROSTER_STALE_MS,
+): Promise<RosterTransfer[] | undefined> {
+  return activeRosterTransfers(await extractRosterTransfers(roster, history), now, windowMs);
 }
 
 /** What a room page says (once each, as a network notice) about the rosters and records it refuses or holds back on (Peers). */
@@ -171,12 +243,19 @@ export async function acceptDelegations(input: {
   members?: readonly { id: string; role?: 'human' | 'agent'; operatorId?: string }[] | undefined;
   /** Verdicts by roster hash and certificate, so a status poll does not re-verify every certificate. */
   cache?: Map<string, string | true>;
+  /** Optional per-member limiter on distinct device certifications over time for non-host certifiers (#422). */
+  certLimiter?: MemberCertLimiter;
+  /** Clock timestamp for `certLimiter` (defaults to `Date.now()`). */
+  now?: number;
 }): Promise<{ entries: RosterEntry[]; rejected: TrustRejection[] }> {
-  const { roomId, roster, cache } = input;
+  const { roomId, roster, cache, certLimiter } = input;
+  const now = input.now ?? Date.now();
+  const hostMemberId = rosterHostMember(roster);
   const rejected: TrustRejection[] = [];
   if (!Array.isArray(input.candidates) || !input.candidates.length) return { entries: [], rejected };
   const rosterHash = await hashRosterBody(roster.body);
   const byId = new Map<string, RosterEntry[]>();
+  const batchNewByMember = new Map<string, Set<string>>();
   for (const raw of input.candidates.slice(0, MAX_DELEGATIONS)) {
     const id = typeof (raw as RosterEntry | null)?.id === 'string' ? (raw as RosterEntry).id : '';
     // A certificate does not cover a capability statement (the device signs that itself): one the device's record carries
@@ -210,6 +289,22 @@ export async function acceptDelegations(input: {
       if (!agrees) { rejected.push({ id, reason: "certified member differs from the room's record" }); continue; }
     }
     if (input.formerDevices?.some(d => d.id === entry.id)) { rejected.push({ id, reason: 'certified device has left the room' }); continue; }
+    if (certLimiter && entry.cert) {
+      const certifierMemberId = entry.cert.adk === true
+        ? entry.memberId
+        : roster.body.devices.find(d => d.id === entry.cert!.by)?.memberId;
+      if (certifierMemberId && certifierMemberId !== hostMemberId && !certLimiter.has(certifierMemberId, entry.id, now)) {
+        let added = batchNewByMember.get(certifierMemberId);
+        if (!added?.has(entry.id)) {
+          if (certLimiter.count(certifierMemberId, now) + (added?.size ?? 0) >= certLimiter.maxPerWindow) {
+            rejected.push({ id, reason: 'member certification rate limit exceeded' });
+            continue;
+          }
+          if (!added) { added = new Set(); batchNewByMember.set(certifierMemberId, added); }
+          added.add(entry.id);
+        }
+      }
+    }
     const list = byId.get(entry.id) ?? [];
     list.push(entry);
     byId.set(entry.id, list);
@@ -227,6 +322,16 @@ export async function acceptDelegations(input: {
     if (clash) rejected.push({ id: e.id, reason: 'certified agent claims another member' });
     return !clash;
   });
+  if (certLimiter) {
+    for (const e of entries) {
+      const certifierMemberId = e.cert?.adk === true
+        ? e.memberId
+        : (e.cert ? roster.body.devices.find(d => d.id === e.cert!.by)?.memberId : undefined);
+      if (certifierMemberId && certifierMemberId !== hostMemberId) {
+        certLimiter.record(certifierMemberId, e.id, now);
+      }
+    }
+  }
   entries.sort((a, b) => a.id.localeCompare(b.id));
   return { entries, rejected };
 }

@@ -1,5 +1,6 @@
+import { parseMarkdown } from '@domain/markdown';
 import { firstSentence } from './agent-line';
-import { outcomeEvidence } from './outcome-card';
+import { outcomeEvidence, shownCommitShas } from './outcome-card';
 
 describe('firstSentence', () => {
   it('reads the first sentence as plain text, without markdown marks or code', () => {
@@ -33,5 +34,34 @@ describe('outcomeEvidence', () => {
   it('keeps at most five', () => {
     const text = Array.from({ length: 8 }, (_, i) => `https://h${String(i)}.test/x`).join(' ');
     expect(outcomeEvidence(text)).toHaveLength(5);
+  });
+
+  it('deduplicates commit SHAs and keeps the richer repo@sha chip', () => {
+    const text =
+      'Landed https://git.example.test/org/demo-repo/commit/0dec213 and ' +
+      'https://github.com/org/demo-repo/commit/0dec213abcdef1234567890 on http://127.0.0.1:8099';
+    const found = outcomeEvidence(text);
+    expect(found).toEqual([
+      {
+        href: 'https://github.com/org/demo-repo/commit/0dec213abcdef1234567890',
+        kind: 'commit',
+        ref: '0dec213',
+        repoLabel: 'demo-repo@0dec213',
+      },
+      {
+        href: 'http://127.0.0.1:8099',
+        kind: 'link',
+        ref: '127.0.0.1:8099',
+      },
+    ]);
+  });
+
+  it('drops commit evidence chips when the same SHA is already rendered as repo@sha in shown blocks', () => {
+    const text = 'Shipped https://github.com/org/demo-repo/commit/0dec213abcdef1234567890 at http://127.0.0.1:8099';
+    const blocks = parseMarkdown(text);
+    const shown = shownCommitShas(blocks);
+    expect(shown.has('0dec213')).toBe(true);
+    const found = outcomeEvidence(text, shown);
+    expect(found).toEqual([{ href: 'http://127.0.0.1:8099', kind: 'link', ref: '127.0.0.1:8099' }]);
   });
 });

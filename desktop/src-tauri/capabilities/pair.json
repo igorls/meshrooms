@@ -5,8 +5,6 @@
   "windows": ["pair"],
   "permissions": [
     "allow-pair-view",
-    "allow-pair-check",
-    "allow-pair-verify",
     "allow-pair-confirm",
     "allow-pair-reject",
     "allow-pair-cancel",

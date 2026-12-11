@@ -1,7 +1,8 @@
 import { InjectionToken, type Provider, inject } from '@angular/core';
 import type { RecentRoom } from '@domain/browser/background';
+export type { RecentRoom };
 import type { AuditRoomInput } from '@domain/browser/audit-trail';
-import { BrowserSource, type AccountSource, type RoomSource } from '@domain/browser/source';
+import type { AccountSource, RoomSource } from '@domain/browser/source';
 import type { PeerPath } from '@domain/browser/peers';
 import type { TakeNewHostResult } from '@domain/browser/protocol';
 import { ENTRY_CONTEXT, type EntryContext } from '../boot/entry-context';
@@ -29,7 +30,6 @@ import type {
   StartResult,
   TimelineView,
 } from './protocol.model';
-import { InThreadDataPlane } from './in-thread-data-plane';
 
 export interface Avatars {
   /** A URL now, or 'pending' while it loads; an `avatars` event follows. Release when the row unmounts. */
@@ -100,20 +100,39 @@ export interface DataPlane {
 export const DATA_PLANE = new InjectionToken<DataPlane>('DATA_PLANE');
 
 /**
- * Makes the room source of the page the desktop app serves (LocalSource). main.ts loads it before the app starts, and
- * only on that page: the hosted site never uses the local API, so its client stays out of the first download.
+ * Makes the room source for the current page (`LocalSource` on the desktop-served page, `BrowserSource` on the hosted
+ * site). `main.ts` loads only the source needed for `entry.isLocal` before bootstrapping so neither client lands in
+ * `main.js`.
  */
-export const LOCAL_SOURCE = new InjectionToken<(accessTicket: string | null) => RoomSource>('LOCAL_SOURCE');
+export const ROOM_SOURCE = new InjectionToken<(accessTicket: string | null) => RoomSource>('ROOM_SOURCE');
+
+/** Alias for `ROOM_SOURCE` kept for backwards compatibility with callers providing a local source factory. */
+export const LOCAL_SOURCE = ROOM_SOURCE;
+
+/**
+ * Constructs the `DataPlane` around a `RoomSource` (loaded dynamically by `main.ts` so `InThreadDataPlane` and its
+ * browser runtime dependencies stay out of `main.js`).
+ */
+export const DATA_PLANE_FACTORY = new InjectionToken<(source: RoomSource) => DataPlane>('DATA_PLANE_FACTORY');
 
 export function provideDataPlane(): Provider {
   return {
     provide: DATA_PLANE,
     useFactory: (): DataPlane => {
       const entry = inject(ENTRY_CONTEXT, { optional: true });
-      if (!entry?.isLocal) return new InThreadDataPlane(new BrowserSource());
-      const local = inject(LOCAL_SOURCE, { optional: true });
-      if (!local) throw new Error('The local page started without its room source.');
-      return new InThreadDataPlane(local(entry.accessTicket));
+      const sourceFactory = inject(ROOM_SOURCE, { optional: true });
+      if (!sourceFactory) {
+        throw new Error(
+          entry?.isLocal
+            ? 'The local page started without its room source.'
+            : 'The page started without its room source.'
+        );
+      }
+      const createPlane = inject(DATA_PLANE_FACTORY, { optional: true });
+      if (!createPlane) {
+        throw new Error('The page started without its data plane factory.');
+      }
+      return createPlane(sourceFactory(entry?.accessTicket ?? null));
     },
   };
 }

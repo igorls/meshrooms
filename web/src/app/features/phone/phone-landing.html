@@ -43,7 +43,7 @@
     </div>
   } @else if (stage() === 'done') {
     <h1 id="phone-landing-title" class="mr-phone-landing__title">
-      {{ firstJoinedRoom() ? l.doneConnectedHeading : l.doneNotConnectedHeading }}
+      {{ doneHeading() }}
     </h1>
     <p class="mr-muted">
       {{ firstJoinedRoom() ? connectedBody() : l.doneNotConnectedBody }}

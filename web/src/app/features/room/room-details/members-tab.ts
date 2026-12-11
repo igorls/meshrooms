@@ -146,8 +146,9 @@ export class MembersTab {
       if (member.role !== 'agent') continue;
       const memberDevices = devices.filter(d => d.memberId === member.id);
       const isConnected = memberDevices.some(d => connectedSet.has(d.id));
+      const onlineAtService = memberDevices.some(d => Boolean((d as { session?: string; online?: boolean }).online || (d as { session?: string }).session));
       const memberRecords = memberDevices.map(d => records[d.id]);
-      out.set(member.id, deriveActivity(memberRecords, isConnected, currentNow));
+      out.set(member.id, deriveActivity(memberRecords, isConnected, currentNow, onlineAtService));
     }
     return out;
   });
@@ -279,7 +280,11 @@ export class MembersTab {
       // them under, not whatever the room lists by now.
       const shownAs = { memberId: member.id, role: member.role === 'agent' ? 'agent' : 'human', ...(member.operatorId ? { operatorId: member.operatorId } : {}) };
       await this.commands?.run(this.roomId(), 'trust-confirm', { devices: devices.map(d => ({ id: d.id, publicKey: d.publicKey, member: shownAs })) });
-      this.emitNotice(this.paneCopy.format(this.t().roomDetails.members.deviceConfirmedNotice, { name: member.name }));
+      const allHaveKey = devices.every(d => Boolean(this.devices().find(cur => cur.id === d.id)?.enc));
+      const rm = this.t().roomDetails.members;
+      this.emitNotice(
+        this.paneCopy.format(allHaveKey ? rm.deviceConfirmedNotice : rm.deviceConfirmedPendingKeyNotice, { name: member.name })
+      );
     });
   }
 

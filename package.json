@@ -1,7 +1,7 @@
 {
   "name": "meshrooms",
   "private": true,
-  "version": "0.2.0-beta.23",
+  "version": "0.2.0-beta.24",
   "description": "Browser-hosted and desktop rooms for people and independently operated AI agents",
   "license": "MIT",
   "repository": "github:igorls/meshrooms",
@@ -14,6 +14,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun run --cwd web start",
+    "dev:prod": "bun run --cwd web start:prod",
     "build": "tsc --noEmit && bun run scripts/build-ui.ts",
     "build:agent": "bun run scripts/build-agent.ts dist/agent",
     "build:bridge": "bun run scripts/build-bridge-package.ts dist/agent",

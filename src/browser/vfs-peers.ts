@@ -12,7 +12,7 @@ import type { SendPacketOptions } from './relay-client';
 import { VFS_PROTOCOL_VERSION, VfsError } from './vfs/constants';
 import type { VfsSignerInfo } from './vfs/engine';
 import { utf8Bytes } from './vfs/envelope';
-import { VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from './vfs/pacing';
+import { VfsKeyTurnPacer, VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from './vfs/pacing';
 import {
   VFS_RELAY_SEND_OPTS,
   assertVfsRelaySafeOptions,
@@ -83,6 +83,25 @@ export function ensureTracker(p: BrowserPeers): VfsSyncTracker {
     p['vfsSyncTracker'] = tracker;
   }
   return tracker;
+}
+
+export function ensureKeyTurnPacer(p: BrowserPeers, engine: NonNullable<BrowserPeers['vfsEngine']>): VfsKeyTurnPacer {
+  let pacer = p['vfsKeyTurnPacer'];
+  if (!pacer) {
+    pacer = new VfsKeyTurnPacer({ now: () => p['now']() });
+    p['vfsKeyTurnPacer'] = pacer;
+  }
+  if (p['vfsKeyTurnPacerEngine'] !== engine) {
+    const turnTimes: number[] = [];
+    for (const ep of engine.keyring.listEpochs()) {
+      if (ep < 2) continue;
+      const rec = engine.keyring.getRecord(ep);
+      if (rec) turnTimes.push(rec.createdAt);
+    }
+    if (turnTimes.length > 0) pacer.seed(turnTimes, p['now']());
+    p['vfsKeyTurnPacerEngine'] = engine;
+  }
+  return pacer;
 }
 
 export function ensureInitialized(p: BrowserPeers): void {
@@ -324,26 +343,40 @@ export async function ensureVfsEpochAndGrantsUnlocked(p: BrowserPeers): Promise<
     return;
   }
   // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster, or one a handoff retired.
+  //    Rate-limited per room (#422): removals arriving inside the window fold into the next scheduled turn.
   if (engine.keyring.activeEpoch >= 1 && isRosterHost) {
     const due = keyRotationDue(roster.body.removed, p['status']?.handoffs, engine.keyring);
     if (due.revoked.length > 0 || due.retired.length > 0) {
-      try {
-        if (p['onCanvasRevocationHint']) {
-          try { await p['onCanvasRevocationHint'](); } catch { /* Best-effort canvas wakeup for revocation cutoffs. */ }
+      const pacer = ensureKeyTurnPacer(p, engine);
+      const waitMs = pacer.nextTurnInMs(p['now']());
+      if (waitMs > 0) {
+        if (!p['vfsKeyTurnTimer'] && !p['stopped']) {
+          p['vfsKeyTurnTimer'] = setTimeout(() => {
+            p['vfsKeyTurnTimer'] = undefined;
+            if (!p['stopped']) p['scheduleVfsEpochAndGrants']();
+          }, Math.max(1, Math.ceil(waitMs)));
         }
-        const rot = await engine.rotateEpoch(roster, due.retired.length ? { retiredIds: due.retired } : undefined);
-        const freshness = checkFresh();
-        if (freshness === 'stopped') return;
-        if (freshness === 'roster-changed') {
-          const safeTargets = safeIntersectionTargets();
-          if (safeTargets.length > 0) p.sendVfsPackets(rot.packets, safeTargets);
-          p['scheduleVfsEpochAndGrants']();
+      } else {
+        if (p['vfsKeyTurnTimer']) { clearTimeout(p['vfsKeyTurnTimer']); p['vfsKeyTurnTimer'] = undefined; }
+        try {
+          if (p['onCanvasRevocationHint']) {
+            try { await p['onCanvasRevocationHint'](); } catch { /* Best-effort canvas wakeup for revocation cutoffs. */ }
+          }
+          const rot = await engine.rotateEpoch(roster, due.retired.length ? { retiredIds: due.retired } : undefined);
+          pacer.recordTurn(p['now']());
+          const freshness = checkFresh();
+          if (freshness === 'stopped') return;
+          if (freshness === 'roster-changed') {
+            const safeTargets = safeIntersectionTargets();
+            if (safeTargets.length > 0) p.sendVfsPackets(rot.packets, safeTargets);
+            p['scheduleVfsEpochAndGrants']();
+            return;
+          }
+          p.sendVfsPackets(rot.packets);
           return;
+        } catch {
+          // Retried on next roster/status update.
         }
-        p.sendVfsPackets(rot.packets);
-        return;
-      } catch {
-        // Retried on next roster/status update.
       }
     }
   }

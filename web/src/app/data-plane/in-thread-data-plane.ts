@@ -1246,6 +1246,13 @@ export class InThreadDataPlane implements DataPlane {
     if (this.visible === nextVisible) return;
     this.visible = nextVisible;
     if (!nextVisible) {
+      // Anchor each open room's unread divider to the latest position read while visible so messages arriving while
+      // the tab is hidden or minimized appear below a fresh unread divider when the reader returns.
+      for (const room of this.rooms.values()) {
+        if (room.readPosition && room.readPosition.id !== room.openingReadPosition?.id) {
+          room.openingReadPosition = room.readPosition;
+        }
+      }
       for (const unsub of this.liveSubs.values()) unsub();
       this.liveSubs.clear();
       for (const port of this.liveChannels.values()) {

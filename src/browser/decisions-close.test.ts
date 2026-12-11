@@ -3,7 +3,7 @@
 // device keeps decision operations apart by signing device and id, so a vote id is not unique in the log: the fold
 // must never take one member's vote, or a vote on another decision, for the one a close pinned.
 import { describe, expect, test } from 'bun:test';
-import { castVote, compactDecisions, decisionWakes, foldDecisions, openDecision, reviseDecision, tallyVotes, type Counted, type DecisionBody, type RoomMembers, type VoteBody } from './decisions';
+import { castVote, compactDecisions, decisionOpHash, decisionWakes, foldDecisions, openDecision, reviseDecision, tallyVotes, type Counted, type DecisionBody, type RoomMembers, type VoteBody } from './decisions';
 
 const roomId = crypto.randomUUID();
 const [A, B, E, F] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
@@ -46,8 +46,13 @@ describe('a pinned vote is found by its decision, member and id', () => {
   });
 
   test('the same vote id on a decision with the same id by another creator stays apart', () => {
-    const { vB, log } = closedByA();
-    const twin = at(openDecision({ ...author(B), question: 'Twin?', options: ['a', 'b'], decisionId: log[0]!.decisionId }), 800);
+    const sharedId = crypto.randomUUID();
+    const opened = at(openDecision({ ...author(A), decisionId: sharedId, question: 'Ship v2?', options: ['Yes', 'No'] }), 500);
+    const d0 = fold([opened]);
+    const vA = at(castVote(author(A), d0, 'o1'), 600), vB = at(castVote(author(B), d0, 'o1'), 610), vE = at(castVote(author(E), d0, 'o1'), 615);
+    const close = at(reviseDecision(author(A), fold([opened, vA, vB, vE]), { close: true }), 700);
+    const log: Op[] = [opened, vA, vB, vE, close];
+    const twin = at(openDecision({ ...author(B), question: 'Twin?', options: ['a', 'b'], decisionId: sharedId }), 800);
     const reuse = at({ ...castVote(author(B, B2), fold([twin]), 'o1', '', 9), id: vB.id }, 810);
     for (const ops of orders([...log.slice(1), twin, reuse]).filter((_, i) => i % 7 === 0).map(o => [log[0]!, ...o])) {
       expect(ship(ops)).toMatchObject({ state: 'closed', verified: true, uncounted: 0 });
@@ -77,7 +82,7 @@ describe('a pinned vote is found by its decision, member and id', () => {
   test('one vote id signed by two devices of one member: the same vote on every device, as pin and as latest vote', () => {
     const { opened, d0, vA, vE } = closedByA();
     const yes = at(castVote(author(B), d0, 'o1'), 610), no = at({ ...yes, deviceId: B2, optionId: 'o2' }, 610);
-    const kept = (yes.deviceId < no.deviceId ? yes : no);
+    const kept = (decisionOpHash(yes) < decisionOpHash(no) ? yes : no);
     const close = at(reviseDecision(author(A), fold([opened, vA, vE, kept]), { close: true }), 700);
     const expected = JSON.stringify(fold([opened, vA, vE, yes, no, close]));
     for (const ops of orders([vA, vE, yes, no, close]).map(o => [opened, ...o])) expect(JSON.stringify(fold(ops))).toBe(expected);
@@ -110,7 +115,8 @@ describe('the close rule (as on main)', () => {
     const again = at(reviseDecision(author(A), fold([opened, vA, vB, vE, late]), { close: true }), 950);
     const ops: Op[] = [opened, vA, vB, vE, close, mine, reuse, planted, late, again];
     const expected = JSON.stringify(foldDecisions(ops, members));
-    expect(ship(ops)).toMatchObject({ state: 'closed', verified: true });
+    // Two competing sibling closes (`close` and `again`) contest the decision (reopening it) identically in every order.
+    expect(ship(ops)).toMatchObject({ state: 'open', contested: true, verified: true });
     let seed = 23;
     for (let i = 0; i < 25; i++) {
       const shuffled = [...ops].sort(() => ((seed = (seed * 16807) % 2147483647) % 3) - 1);

@@ -323,7 +323,7 @@ test('OPS-11: Coturn example config widens relay capacity to 500 ports and stays
   expect(maxPort - minPort + 1).toBe(500);
   expect(totalQuota).toBe(500);
   expect(totalQuota).toBeLessThanOrEqual(maxPort - minPort + 1);
-  expect(userQuota).toBe(16);
+  expect(userQuota).toBe(64);
   expect(maxBps).toBe(1_000_000);
   expect(conf).toMatch(/^no-loopback-peers$/m);
   expect(conf).toMatch(/^denied-peer-ip=SERVER_PUBLIC_IPV4$/m);

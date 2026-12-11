@@ -3,7 +3,34 @@ import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_ROOM_ID, base64, browserProtocol, deviceId, encode, type AccountAction, type Command } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, base64, browserProtocol, deviceId, encode, type AccountAction, type Command, type RoomStatus } from '../../src/browser/protocol';
+import {
+  VAULT_MIN_PBKDF2_ITERATIONS,
+  generateAccountDelegationKey,
+  generateVaultMasterKey,
+  sealVault,
+  unsealVault,
+  unwrapVmkWithPassphrase,
+  withAdkSigner,
+  wrapVmkWithPassphrase,
+  zeroizeAdkPrivateJwk,
+  zeroizeBytes,
+  type EncryptedVaultBlob,
+  type PassphraseVaultSlot,
+} from '../../src/browser/account-vault';
+import {
+  DEVICE_CAPABILITY_LEVEL,
+  hashRosterBody,
+  signEncBinding,
+  signRoster,
+  type RosterBody,
+  type RosterEntry,
+  type SignedRoster,
+} from '../../src/browser/relay-crypto';
+import { acceptDelegations } from '../../src/browser/roster-check';
+import { signAdkDelegatedEntry, signDeviceCapability, signMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
+import { nextHostRoster } from '../../src/browser/roster-publish';
+import { TrustedDevices } from '../../src/browser/roster-trust';
 import { testDirectory } from '../test-directory';
 import { ACCOUNT_PURGED, AccountService, LOGIN_TTL_MS, accountConfig } from './account';
 import { browserHandler } from './http';
@@ -112,7 +139,7 @@ test('a sign-in links the account to the device and keeps only its id', async ()
   const url = new URL(started.body.url as string);
   expect(`${url.origin}${url.pathname}`).toBe(`${issuer}/auth`);
   expect(Object.fromEntries([...url.searchParams].filter(([key]) => !['state', 'nonce', 'code_challenge'].includes(key)))).toEqual({
-    client_id: 'meshrooms', redirect_uri: `${origin}/api/account/callback`, response_type: 'code', scope: 'openid email profile', code_challenge_method: 'S256',
+    client_id: 'meshrooms', redirect_uri: `${origin}/api/account/callback`, response_type: 'code', scope: 'openid email profile', prompt: 'login', code_challenge_method: 'S256',
   });
   expect((await leo.send('account-status')).body).toEqual({ linked: false });
 
@@ -374,4 +401,476 @@ test('a database from the first release gains the address column, and its open s
   const db = new Database(path);
   cleanups.push(() => db.close());
   expect(db.query('SELECT state, address FROM account_logins').all()).toEqual([{ state: 's', address: '' }]);
+});
+
+test('account vault CRUD enforces auth, optimistic concurrency, 64 KB cap, and purge cleanup', async () => {
+  const svc = service();
+  const alice = await device(svc);
+
+  // Unlinked device is refused
+  expect(await alice.send('account-vault-get')).toMatchObject({ status: 403, body: { code: 'account-not-linked' } });
+  expect(await alice.send('account-vault-put', { expectedVersion: 0, ciphertext: 'x', iv: '123456789012', adkPublicKey: 'A'.repeat(88), slots: [] }))
+    .toMatchObject({ status: 403, body: { code: 'account-not-linked' } });
+
+  await signIn(svc, alice, 'acc_vault_alice');
+  expect(await alice.send('account-status')).toMatchObject({ status: 200, body: { linked: true } });
+  expect(await alice.send('account-vault-get')).toMatchObject({ status: 200, body: { vault: null } });
+
+  const { adkPublicKey, adkPrivateJwk } = await generateAccountDelegationKey();
+  const vmk = generateVaultMasterKey();
+  const slot = await wrapVmkWithPassphrase(vmk, 'strong-recovery-passphrase', { iterations: VAULT_MIN_PBKDF2_ITERATIONS });
+  const blob1 = await sealVault({ v: 1, adkPublicKey, adkPrivateJwk, rooms: [{ id: '11111111-1111-4111-8111-111111111111', title: 'Alpha' }] }, vmk, [slot], 1);
+
+  // Version mismatch on initial create (expectedVersion 1 instead of 0)
+  expect(await alice.send('account-vault-put', {
+    expectedVersion: 1, ciphertext: blob1.ciphertext, iv: blob1.iv, adkPublicKey: blob1.adkPublicKey, slots: blob1.slots,
+  })).toMatchObject({ status: 409, body: { code: 'vault-version-conflict' } });
+
+  // Create vault v1
+  const put1 = await alice.send('account-vault-put', {
+    expectedVersion: 0, ciphertext: blob1.ciphertext, iv: blob1.iv, adkPublicKey: blob1.adkPublicKey, slots: blob1.slots,
+  });
+  expect(put1.status).toBe(200);
+  expect(put1.body.version).toBe(1);
+  expect(await alice.send('account-status')).toMatchObject({ status: 200, body: { linked: true, hasVault: true, vaultVersion: 1 } });
+
+  // Fetch and decrypt vault
+  const got1 = await alice.send('account-vault-get');
+  expect(got1.status).toBe(200);
+  const fetched = got1.body.vault as EncryptedVaultBlob;
+  expect(fetched.version).toBe(1);
+  const vmk2 = await unwrapVmkWithPassphrase(fetched.slots[0] as typeof slot, 'strong-recovery-passphrase');
+  const opened = await unsealVault(fetched, vmk2);
+  expect(opened.rooms).toEqual([{ id: '11111111-1111-4111-8111-111111111111', title: 'Alpha' }]);
+
+  // Stale expectedVersion 0 conflicts with current v1
+  expect(await alice.send('account-vault-put', {
+    expectedVersion: 0, ciphertext: blob1.ciphertext, iv: blob1.iv, adkPublicKey: blob1.adkPublicKey, slots: blob1.slots,
+  })).toMatchObject({ status: 409, body: { code: 'vault-version-conflict' } });
+
+  // Oversized ciphertext (> 64 KB) is refused with 413
+  expect(await alice.send('account-vault-put', {
+    expectedVersion: 1, ciphertext: 'A'.repeat(70_000), iv: blob1.iv, adkPublicKey: blob1.adkPublicKey, slots: blob1.slots,
+  })).toMatchObject({ status: 413, body: { code: 'vault-too-large' } });
+
+  // Valid update to v2
+  const blob2 = await sealVault({ v: 1, adkPublicKey, adkPrivateJwk, rooms: [{ id: '11111111-1111-4111-8111-111111111111', title: 'Alpha' }, { id: '22222222-2222-4222-8222-222222222222', title: 'Beta' }] }, vmk, [slot], 2);
+  expect(await alice.send('account-vault-put', {
+    expectedVersion: 1, ciphertext: blob2.ciphertext, iv: blob2.iv, adkPublicKey: blob2.adkPublicKey, slots: blob2.slots,
+  })).toMatchObject({ status: 200, body: { version: 2 } });
+
+  // Account purge deletes the vault too
+  expect((await pushEvent(svc, await purged('acc_vault_alice'))).status).toBe(202);
+  await signIn(svc, alice, 'acc_vault_alice');
+  expect(await alice.send('account-vault-get')).toMatchObject({ status: 200, body: { vault: null } });
+});
+
+test('account-rooms-admit admits a second device signed into the same BentoKit Account', async () => {
+  const dir = testDirectory('browser-account-admit');
+  cleanups.push(dir.cleanup);
+  const path = join(dir.path, 'admission.sqlite');
+  const dist = join(dir.path, 'dist');
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, 'index.html'), '<!doctype html>');
+  const now = () => Date.now();
+  const lobby = new BrowserLobby(path, { origin, relayEnabled: true, now });
+  cleanups.push(() => lobby.close());
+  const account = new AccountService(path, { issuer, clientId: 'meshrooms' }, {
+    now,
+    admitRooms: (dev, memberships) => lobby.admitAccountRooms(dev, memberships),
+  });
+  cleanups.push(() => account.close());
+  const db = new Database(path);
+  cleanups.push(() => db.close());
+  const handle = browserHandler(lobby, origin, dist, { account, log: () => {}, now });
+  const call = (p: string, init: RequestInit = {}, address = '127.0.0.1') => handle(new Request(`${origin}${p}`, init), address);
+  const svc: Service = { lobby, account, db, clock: { at: Date.now() }, now, events: [], handle, call };
+
+  const laptop = await device(svc);
+  const phone = await device(svc);
+
+  // Laptop creates a room and links its BentoKit Account
+  const roomId = crypto.randomUUID();
+  const createCmd = await laptop.signed('account-status', { title: 'Synced Room', name: 'Alice', label: 'Laptop' }, {
+    action: 'create',
+    roomId,
+  });
+  await lobby.execute(createCmd);
+  expect(lobby.isAdmittedDevice(roomId, laptop.id)).toBe(true);
+  expect(lobby.isAdmittedDevice(roomId, phone.id)).toBe(false);
+
+  await signIn(svc, laptop, 'acc_sync_user');
+  // Phone signs in with the same BentoKit Account and requests room admission
+  await signIn(svc, phone, 'acc_sync_user');
+  const admitted = await phone.send('account-rooms-admit', { label: 'iPhone' });
+  expect(admitted.status).toBe(200);
+  const list = admitted.body.admitted as { roomId: string; memberId: string; title: string }[];
+  expect(list.length).toBe(1);
+  expect(list[0]).toMatchObject({ roomId, title: 'Synced Room' });
+  expect(lobby.isAdmittedDevice(roomId, phone.id)).toBe(true);
+});
+
+test('full server round-trip: laptop registers ADK in roster, phone admits via account and self-certifies via ADK', async () => {
+  const dir = testDirectory('browser-account-adk-e2e');
+  cleanups.push(dir.cleanup);
+  const path = join(dir.path, 'admission.sqlite');
+  const dist = join(dir.path, 'dist');
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, 'index.html'), '<!doctype html>');
+  const now = () => Date.now();
+  const lobby = new BrowserLobby(path, { origin, relayEnabled: true, now });
+  cleanups.push(() => lobby.close());
+  const account = new AccountService(path, { issuer, clientId: 'meshrooms' }, {
+    now,
+    admitRooms: (dev, memberships) => lobby.admitAccountRooms(dev, memberships),
+  });
+  cleanups.push(() => account.close());
+  const db = new Database(path);
+  cleanups.push(() => db.close());
+  const handle = browserHandler(lobby, origin, dist, { account, log: () => {}, now });
+  const call = (p: string, init: RequestInit = {}, address = '127.0.0.1') => handle(new Request(`${origin}${p}`, init), address);
+  const svc: Service = { lobby, account, db, clock: { at: Date.now() }, now, events: [], handle, call };
+
+  const makeFullDevice = async () => {
+    const signKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const encKeys = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const publicKey = base64(await crypto.subtle.exportKey('raw', signKeys.publicKey));
+    const encPublicKey = base64(await crypto.subtle.exportKey('raw', encKeys.publicKey));
+    const id = await deviceId(publicKey);
+    const signFn = async (value: unknown) => base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signKeys.privateKey, encode(value)));
+    const signed = async (action: AccountAction, payload: Record<string, unknown> = {}, overrides: Partial<Command> = {}) => {
+      const command: Command = { protocol: browserProtocol, origin, action, roomId: ACCOUNT_ROOM_ID, payload, id: crypto.randomUUID(), at: svc.now(), ...overrides };
+      return { command, publicKey, signature: await signFn(command) };
+    };
+    const send = async (action: AccountAction, payload: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+      const response = await svc.call('/api/account', { method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(await signed(action, payload)) }, '127.0.0.1');
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const encForRoom = async (rId: string) => {
+      const encSig = await signEncBinding(signFn, { room: rId, deviceId: id, enc: encPublicKey, encVersion: 1 });
+      const cap = await signDeviceCapability(signFn, { room: rId, deviceId: id, enc: encPublicKey, encVersion: 1, level: DEVICE_CAPABILITY_LEVEL, at: svc.now() });
+      return { enc: encPublicKey, encVersion: 1, encSig, cap };
+    };
+    return { id, publicKey, signFn, signed, send, encForRoom };
+  };
+
+  const laptop = await makeFullDevice();
+  const phone = await makeFullDevice();
+  const roomId = crypto.randomUUID();
+  const laptopEnc = await laptop.encForRoom(roomId);
+
+  // 1. Laptop creates room and signs in with BentoKit Account
+  await lobby.execute(await laptop.signed('account-status', { title: 'Vault Room', name: 'Alice', label: 'Laptop', ...laptopEnc }, { action: 'create', roomId }));
+  const status1 = await lobby.execute(await laptop.signed('account-status', { session: crypto.randomUUID() }, { action: 'status', roomId })) as { memberId: string };
+  const memberId = status1.memberId;
+
+  // 2. Laptop generates ADK, registers it via `profile`, and publishes signed roster containing `memberAdks`
+  const { adkPublicKey, adkPrivateJwk } = await generateAccountDelegationKey();
+  const memberAdk = await signMemberAdk(laptop.signFn, roomId, memberId, adkPublicKey, laptop.id);
+  await lobby.execute(await laptop.signed('account-status', { adk: adkPublicKey, adkSig: memberAdk.sig }, { action: 'profile', roomId }));
+
+  const body: RosterBody = {
+    v: 1,
+    room: roomId,
+    version: 1,
+    prev: '',
+    at: svc.now(),
+    host: laptop.id,
+    devices: [{
+      id: laptop.id,
+      sign: laptop.publicKey,
+      enc: laptopEnc.enc,
+      encVersion: 1,
+      encSig: laptopEnc.encSig,
+      memberId,
+      role: 'human',
+      cap: laptopEnc.cap,
+    }],
+    removed: [],
+    memberAdks: [memberAdk],
+  };
+  const roster = await signRoster(body, laptop.signFn);
+  await lobby.execute(await laptop.signed('account-status', { roster }, { action: 'roster-publish', roomId }));
+
+  await signIn(svc, laptop, 'acc_adk_e2e');
+
+  // 3. Phone signs in with same BentoKit Account, gets admitted to room, and self-certifies using ADK from vault
+  await signIn(svc, phone, 'acc_adk_e2e');
+  const phoneEnc = await phone.encForRoom(roomId);
+  const admitRes = await phone.send('account-rooms-admit', { label: 'Phone', ...phoneEnc });
+  expect(admitRes.status).toBe(200);
+  const admittedRooms = admitRes.body.admitted as { roomId: string; memberId: string; roster: SignedRoster }[];
+  expect(admittedRooms.length).toBe(1);
+  const serverRoster = admittedRooms[0]!.roster;
+  const rosterHash = await hashRosterBody(serverRoster.body);
+
+  const phoneEntryBase: Omit<RosterEntry, 'cert'> = {
+    id: phone.id,
+    sign: phone.publicKey,
+    enc: phoneEnc.enc,
+    encVersion: 1,
+    encSig: phoneEnc.encSig,
+    memberId,
+    role: 'human',
+  };
+  const cert = await withAdkSigner(adkPrivateJwk, adkSign =>
+    signAdkDelegatedEntry(adkSign, roomId, phoneEntryBase, adkPublicKey, { version: serverRoster.body.version, hash: rosterHash }),
+  );
+  const delegatedEntry: RosterEntry = { ...phoneEntryBase, cert };
+  await lobby.execute(await phone.signed('account-status', { entry: delegatedEntry }, { action: 'roster-delegate', roomId }));
+
+  // 4. Status returns the ADK delegation, and peers accept it against the verified roster
+  const statusAfter = await lobby.execute(await laptop.signed('account-status', { session: crypto.randomUUID() }, { action: 'status', roomId })) as {
+    roster: SignedRoster; delegations?: RosterEntry[]; devices: { id: string; publicKey: string; memberId: string; cap?: unknown }[]; members: { id: string; role?: 'human' | 'agent' }[];
+  };
+  expect(statusAfter.delegations?.length).toBe(1);
+  const accepted = await acceptDelegations({
+    roomId,
+    roster: statusAfter.roster,
+    candidates: statusAfter.delegations,
+    devices: statusAfter.devices,
+    members: statusAfter.members,
+  });
+  expect(accepted.rejected).toEqual([]);
+  expect(accepted.entries.map(e => e.id)).toEqual([phone.id]);
+
+  // 5. Laptop creates a second room AFTER vault setup; phone calling account-rooms-admit without roomIds
+  // discovers and is admitted to BOTH rooms (including the room created after initial vault sealing).
+  const room2Id = crypto.randomUUID();
+  const laptopEnc2 = await laptop.encForRoom(room2Id);
+  await lobby.execute(await laptop.signed('account-status', { title: 'Post-Vault Room', name: 'Alice', label: 'Laptop', ...laptopEnc2 }, { action: 'create', roomId: room2Id }));
+  const admitAllRes = await phone.send('account-rooms-admit', { label: 'Phone' });
+  expect(admitAllRes.status).toBe(200);
+  const allAdmittedIds = (admitAllRes.body.admitted as { roomId: string }[]).map(r => r.roomId).sort();
+  expect(allAdmittedIds).toEqual([roomId, room2Id].sort());
+});
+
+test('two-device E2E: Device A creates Room 1 -> enables Account Sync -> creates Room 2 (auto-ADK) -> goes offline -> Device B unlocks vault and self-certifies in BOTH rooms', async () => {
+  const dir = testDirectory('browser-account-two-device-e2e');
+  cleanups.push(dir.cleanup);
+  const path = join(dir.path, 'admission.sqlite');
+  const dist = join(dir.path, 'dist');
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, 'index.html'), '<!doctype html>');
+  let clockAt = Date.now();
+  const now = () => clockAt;
+  const lobby = new BrowserLobby(path, { origin, relayEnabled: true, now });
+  cleanups.push(() => lobby.close());
+  const account = new AccountService(path, { issuer, clientId: 'meshrooms' }, {
+    now,
+    admitRooms: (dev, memberships) => lobby.admitAccountRooms(dev, memberships),
+  });
+  cleanups.push(() => account.close());
+  const db = new Database(path);
+  cleanups.push(() => db.close());
+  const handle = browserHandler(lobby, origin, dist, { account, log: () => {}, now });
+  const call = (p: string, init: RequestInit = {}, address = '127.0.0.1') => handle(new Request(`${origin}${p}`, init), address);
+  const svc: Service = { lobby, account, db, clock: { at: clockAt }, now, events: [], handle, call };
+
+  const makeDevice = async () => {
+    const signKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const encKeys = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const publicKey = base64(await crypto.subtle.exportKey('raw', signKeys.publicKey));
+    const encPublicKey = base64(await crypto.subtle.exportKey('raw', encKeys.publicKey));
+    const id = await deviceId(publicKey);
+    const signFn = async (value: unknown) =>
+      base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signKeys.privateKey, encode(value)));
+    const signed = async (action: AccountAction, payload: Record<string, unknown> = {}, overrides: Partial<Command> = {}) => {
+      const command: Command = { protocol: browserProtocol, origin, action, roomId: ACCOUNT_ROOM_ID, payload, id: crypto.randomUUID(), at: now(), ...overrides };
+      return { command, publicKey, signature: await signFn(command) };
+    };
+    const roomCmd = (action: Command['action'], payload: Record<string, unknown>, roomId: string) =>
+      signed('account-status', payload, { action, roomId });
+    const sendAccount = async (action: AccountAction, payload: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+      const response = await svc.call('/api/account', {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(await signed(action, payload)),
+      }, '127.0.0.1');
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const encForRoom = async (roomId: string) => {
+      const encSig = await signEncBinding(signFn, { room: roomId, deviceId: id, enc: encPublicKey, encVersion: 1 });
+      const cap = await signDeviceCapability(signFn, {
+        room: roomId,
+        deviceId: id,
+        enc: encPublicKey,
+        encVersion: 1,
+        level: DEVICE_CAPABILITY_LEVEL,
+        at: now(),
+      });
+      return { enc: encPublicKey, encVersion: 1, encSig, cap };
+    };
+    const publishHostRoster = async (roomId: string, current?: SignedRoster) => {
+      const status = await lobby.execute(await roomCmd('status', { session: crypto.randomUUID() }, roomId)) as RoomStatus;
+      const ownCap = (await encForRoom(roomId)).cap;
+      const next = await nextHostRoster({
+        roomId,
+        deviceId: id,
+        now: now(),
+        status,
+        current,
+        refreshMs: 60_000,
+        lastCheck: undefined,
+        trust: () => new TrustedDevices(current),
+        vouches: () => [],
+        vouchHolds: () => true,
+        savePinnedVouches: async () => {},
+        encBindingCache: new Map(),
+        stats: { encVerify: 0, canonicalCompare: 0 },
+        ownCapability: async () => ownCap,
+        signFn,
+      });
+      expect(next.roster).toBeDefined();
+      await lobby.execute(await roomCmd('roster-publish', { roster: next.roster! }, roomId));
+      return next.roster!;
+    };
+    return {
+      id,
+      publicKey,
+      signFn,
+      signed,
+      roomCmd,
+      send: sendAccount,
+      encForRoom,
+      publishHostRoster,
+    };
+  };
+
+  const deviceA = await makeDevice();
+  const deviceB = await makeDevice();
+
+  // 1. Device A creates Room 1 (before Account Sync) and publishes Room 1 roster v1 (without ADK).
+  const room1Id = crypto.randomUUID();
+  const encA1 = await deviceA.encForRoom(room1Id);
+  await lobby.execute(await deviceA.roomCmd('create', { title: 'Room One', name: 'Alice', label: 'Laptop A', ...encA1 }, room1Id));
+  const room1RosterV1 = await deviceA.publishHostRoster(room1Id);
+  expect(room1RosterV1.body.version).toBe(1);
+  expect(room1RosterV1.body.memberAdks).toBeUndefined();
+
+  // 2. Device A signs in with BentoKit and enables Account Sync (passphrase-wrapped encrypted vault).
+  await signIn(svc, deviceA, 'acc_two_device_alice');
+  const passphrase = 'correct-horse-battery-staple';
+  const { adkPublicKey, adkPrivateJwk } = await generateAccountDelegationKey();
+  const vmk = generateVaultMasterKey();
+  const passSlot = await wrapVmkWithPassphrase(vmk, passphrase, { iterations: VAULT_MIN_PBKDF2_ITERATIONS });
+  const sealedBlob = await sealVault(
+    {
+      v: 1,
+      adkPublicKey,
+      adkPrivateJwk,
+      rooms: [{ id: room1Id, title: 'Room One' }],
+    },
+    vmk,
+    [passSlot],
+    1,
+  );
+  zeroizeAdkPrivateJwk(adkPrivateJwk);
+  zeroizeBytes(vmk);
+
+  const putRes = await deviceA.send('account-vault-put', {
+    expectedVersion: 0,
+    ciphertext: sealedBlob.ciphertext,
+    iv: sealedBlob.iv,
+    slots: sealedBlob.slots,
+    adkPublicKey: sealedBlob.adkPublicKey,
+  });
+  expect(putRes.status).toBe(200);
+  expect(putRes.body.version).toBe(1);
+
+  // Device A caches the non-secret adkPublicKey locally and registers it in Room 1 -> publishes Room 1 roster v2.
+  const cachedAdkOnDeviceA = sealedBlob.adkPublicKey;
+  const st1 = await lobby.execute(await deviceA.roomCmd('status', { session: crypto.randomUUID() }, room1Id)) as RoomStatus;
+  const adk1 = await signMemberAdk(deviceA.signFn, room1Id, st1.memberId!, cachedAdkOnDeviceA, deviceA.id);
+  await lobby.execute(await deviceA.roomCmd('profile', { adk: cachedAdkOnDeviceA, adkSig: adk1.sig }, room1Id));
+  clockAt += 1000;
+  const room1RosterV2 = await deviceA.publishHostRoster(room1Id, room1RosterV1);
+  expect(room1RosterV2.body.version).toBe(2);
+  expect(room1RosterV2.body.memberAdks).toEqual([adk1]);
+
+  // 3. Device A creates Room 2 AFTER enabling Account Sync: auto-registers ADK via cachedAdkOnDeviceA and publishes Room 2 roster v1.
+  const room2Id = crypto.randomUUID();
+  const encA2 = await deviceA.encForRoom(room2Id);
+  await lobby.execute(await deviceA.roomCmd('create', { title: 'Room Two', name: 'Alice', label: 'Laptop A', ...encA2 }, room2Id));
+  const st2 = await lobby.execute(await deviceA.roomCmd('status', { session: crypto.randomUUID() }, room2Id)) as RoomStatus;
+  const adk2 = await signMemberAdk(deviceA.signFn, room2Id, st2.memberId!, cachedAdkOnDeviceA, deviceA.id);
+  await lobby.execute(await deviceA.roomCmd('profile', { adk: cachedAdkOnDeviceA, adkSig: adk2.sig }, room2Id));
+  clockAt += 1000;
+  const room2RosterV1 = await deviceA.publishHostRoster(room2Id);
+  expect(room2RosterV1.body.version).toBe(1);
+  expect(room2RosterV1.body.memberAdks).toEqual([adk2]);
+
+  // 4. Device A goes completely offline (no further calls from deviceA below this line).
+  clockAt += 5000;
+
+  // 5. Device B signs in with BentoKit on a fresh browser/phone, fetches vault, and unlocks with recovery passphrase.
+  await signIn(svc, deviceB, 'acc_two_device_alice');
+  const getRes = await deviceB.send('account-vault-get');
+  expect(getRes.status).toBe(200);
+  const fetchedVault = getRes.body.vault as EncryptedVaultBlob;
+  expect(fetchedVault.adkPublicKey).toBe(adkPublicKey);
+
+  const fetchedPassSlot = fetchedVault.slots.find((s): s is PassphraseVaultSlot => s.kind === 'passphrase')!;
+  await expect(unwrapVmkWithPassphrase(fetchedPassSlot, 'wrong-passphrase')).rejects.toThrow();
+
+  const unlockedVmk = await unwrapVmkWithPassphrase(fetchedPassSlot, passphrase);
+  const payload = await unsealVault(fetchedVault, unlockedVmk);
+  zeroizeBytes(unlockedVmk);
+
+  // 6. Device B admits to ALL account rooms (discovers BOTH Room 1 and Room 2) and self-certifies via ADK in both!
+  const admitRes = await deviceB.send('account-rooms-admit', { label: 'Phone B' });
+  expect(admitRes.status).toBe(200);
+  const admitted = admitRes.body.admitted as { roomId: string; memberId: string; title: string; roster: SignedRoster }[];
+  expect(admitted.map(r => r.roomId).sort()).toEqual([room1Id, room2Id].sort());
+
+  try {
+    for (const item of admitted) {
+      expect(lobby.isAdmittedDevice(item.roomId, deviceB.id)).toBe(true);
+      expect(item.roster).toBeTruthy();
+      expect(await verifyRoster(item.roster, { roomId: item.roomId })).toMatchObject({ ok: true });
+
+      const encB = await deviceB.encForRoom(item.roomId);
+      await lobby.execute(await deviceB.roomCmd('profile', { ...encB }, item.roomId));
+
+      const rosterHash = await hashRosterBody(item.roster.body);
+      const baseEntry: Omit<RosterEntry, 'cert'> = {
+        id: deviceB.id,
+        sign: deviceB.publicKey,
+        enc: encB.enc,
+        encVersion: encB.encVersion,
+        encSig: encB.encSig,
+        memberId: item.memberId,
+        role: 'human',
+      };
+      const cert = await withAdkSigner(payload.adkPrivateJwk, adkSign =>
+        signAdkDelegatedEntry(adkSign, item.roomId, baseEntry, payload.adkPublicKey, {
+          version: item.roster.body.version,
+          hash: rosterHash,
+        }),
+      );
+      await lobby.execute(await deviceB.roomCmd('roster-delegate', { entry: { ...baseEntry, cert } }, item.roomId));
+    }
+  } finally {
+    zeroizeAdkPrivateJwk(payload.adkPrivateJwk);
+  }
+
+  // 7. Verify BOTH Room 1 and Room 2 independently trust Device B via ADK delegation with Device A offline.
+  for (const rId of [room1Id, room2Id]) {
+    const statusB = await lobby.execute(await deviceB.roomCmd('status', { session: crypto.randomUUID() }, rId)) as RoomStatus;
+    expect(statusB.roster).toBeDefined();
+    expect(await verifyRoster(statusB.roster!, { roomId: rId })).toMatchObject({ ok: true });
+    expect(statusB.delegations?.length).toBe(1);
+    const accepted = await acceptDelegations({
+      roomId: rId,
+      roster: statusB.roster!,
+      candidates: statusB.delegations,
+      devices: statusB.devices,
+      members: statusB.members,
+    });
+    expect(accepted.rejected).toEqual([]);
+    expect(accepted.entries.map(e => e.id)).toEqual([deviceB.id]);
+    const trust = new TrustedDevices(statusB.roster!, accepted.entries);
+    expect(trust.has(deviceB.id)).toBe(true);
+    expect(trust.isDelegated(deviceB.id)).toBe(true);
+  }
 });

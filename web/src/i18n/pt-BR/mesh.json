@@ -25,6 +25,11 @@
         "many": "{n} online",
         "other": "{n} online"
       },
+      "relay": {
+        "one": "{n} via relay",
+        "many": "{n} via relay",
+        "other": "{n} via relay"
+      },
       "quiet": {
         "one": "{n} sem escutar",
         "many": "{n} sem escutar",
@@ -57,6 +62,11 @@
         "many": "online",
         "other": "online"
       },
+      "relay": {
+        "one": "acessível via relay",
+        "many": "acessíveis via relay",
+        "other": "acessíveis via relay"
+      },
       "quiet": {
         "one": "sem escutar",
         "many": "sem escutar",
@@ -75,6 +85,7 @@
     },
     "activity": {
       "offline": "Offline",
+      "relay": "Acessível via relay",
       "online": "Online",
       "idle": "Ocioso",
       "notListening": "Sem escutar",
@@ -213,6 +224,7 @@
     "durationHours": "{n} h",
     "durationDays": "{n} d",
     "activityOffline": "Offline",
+    "activityRelay": "Acessível via relay",
     "activityOnline": "Online",
     "activityIdle": "Ocioso · {duration}",
     "activityNotListening": "Sem escutar",

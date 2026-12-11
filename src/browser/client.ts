@@ -13,6 +13,8 @@ export const MAX_PENDING_COMMANDS = 128;
 /** Stale pending retry entries older than this (well past the lobby receipt window) are pruned. */
 export const PENDING_COMMAND_TTL_MS = 5 * 60_000;
 
+const serviceOrigin = (): string => (globalThis as { __MR_DEV_ORIGIN__?: string }).__MR_DEV_ORIGIN__ || location.origin;
+
 function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   if (!signal) return timeout;
@@ -48,7 +50,7 @@ export class BrowserApi {
     const at = this.now();
     this.prunePending(at);
     const previous = action === 'status' ? undefined : this.pending.get(key);
-    const command: Command = { protocol: browserProtocol, origin: location.origin, id: previous?.command.id || crypto.randomUUID(), at, action, roomId, payload };
+    const command: Command = { protocol: browserProtocol, origin: serviceOrigin(), id: previous?.command.id || crypto.randomUUID(), at, action, roomId, payload };
     const envelope: SignedCommand = { command, publicKey: i.publicKey, signature: await sign(command) };
     if (action !== 'status') {
       this.pending.delete(key);
@@ -94,7 +96,7 @@ export class BrowserApi {
   /** A BentoKit Account command (docs/flows/bentokit-account.md), signed by this device like a room command. */
   async account(action: AccountAction, payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     const i = await identity();
-    const command: Command = { protocol: browserProtocol, origin: location.origin, id: crypto.randomUUID(), at: this.now(), action, roomId: ACCOUNT_ROOM_ID, payload };
+    const command: Command = { protocol: browserProtocol, origin: serviceOrigin(), id: crypto.randomUUID(), at: this.now(), action, roomId: ACCOUNT_ROOM_ID, payload };
     const envelope: SignedCommand = { command, publicKey: i.publicKey, signature: await sign(command) };
     let response: Response;
     try {

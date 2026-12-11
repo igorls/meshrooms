@@ -99,10 +99,12 @@ function fitText(text: string, max: number) {
 }
 
 /** One room message as the file shows it: who, when, what it replies to, and its text. */
-function shown(m: Message, roles: Map<string, string>) {
+function shown(m: Message, roles: Map<string, string>, knownIds: ReadonlySet<string>) {
   const cut = m.text.length > TEXT_CHARS;
+  const replyUnavailable = Boolean(m.replyTo && (m.replyToUnavailable || !knownIds.has(m.replyTo)));
   return { id: m.id, author: m.author, role: roles.get(m.authorId) ?? m.role, time: m.time,
-    ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.threadId ? { thread: m.threadId } : {}),
+    ...(m.replyTo ? { replyTo: m.replyTo, ...(replyUnavailable ? { replyToUnavailable: true as const } : {}) } : {}),
+    ...(m.threadId ? { thread: m.threadId } : {}),
     text: cut ? m.text.slice(0, TEXT_CHARS) : m.text, ...(cut ? { truncated: true } : {}),
     // With files, also the form that names this message alone when another has its id: what `attachment --message` takes then.
     ...(m.attachments?.length ? { ...(m.messageKey ? { messageKey: m.messageKey } : {}), attachments: m.attachments.map(a => ({ id: a.id, name: a.name })) } : {}),
@@ -129,6 +131,7 @@ export function wakeContextText(input: WakeContextInput): string | undefined {
   // Applied to each serialised item: the delimiter is letters, digits and underscores, so no JSON escape holds part of it.
   const serialise = (value: unknown) => JSON.stringify(value).split(delimiter).join('[delimiter removed]');
   const roles = new Map(input.participants.map(p => [p.id, p.role]));
+  const knownIds = new Set(input.messages.map(m => m.id));
   const name = (id: string | undefined) => id === undefined ? undefined : input.participants.find(p => p.id === id)?.name ?? 'Former member';
 
   const explicitKeys = new Set<string>(), bareIds = new Set<string>();
@@ -206,7 +209,7 @@ export function wakeContextText(input: WakeContextInput): string | undefined {
   };
   const clip = (s: string) => s.length > TEXT_CHARS ? s.slice(0, TEXT_CHARS) : s;
   const items: Item[] = [
-    ...triggers.map((i, order) => item('messages', order, shown(room[i], roles), 'text')),
+    ...triggers.map((i, order) => item('messages', order, shown(room[i], roles, knownIds), 'text')),
     ...tasks.map((t, order) => item('tasks', order, { id: t.id, title: clip(t.title), status: t.status, ...(t.notes ? { notes: clip(t.notes) } : {}),
       ...(t.issue ? { issue: t.issue } : {}), ...(t.assigneeId ? { assignee: name(t.assigneeId) } : {}), ...(t.assignedBy ? { assignedBy: name(t.assignedBy) } : {}) },
     t.notes ? 'notes' : undefined)),
@@ -240,7 +243,7 @@ export function wakeContextText(input: WakeContextInput): string | undefined {
   // Then the window, nearest first, each message whole or not at all.
   const conversation: { i: number; json: string }[] = [];
   for (const { i } of window) {
-    const json = serialise(shown(room[i], roles)), size = bytesOf(json) + 2;
+    const json = serialise(shown(room[i], roles, knownIds)), size = bytesOf(json) + 2;
     if (size <= budget) { conversation.push({ i, json }); budget -= size; } else omitted.conversation = (omitted.conversation ?? 0) + 1;
   }
 

@@ -350,3 +350,39 @@ test('a phone or a trusted device from before the bind key is refused cleanly (4
     expect((await phone.status(room)).request?.state).toBe('pending');
   } finally { lobby.close(); }
 });
+
+test('desktop pairing preview shows the desktop app request only, links nothing, and a swapped app key changes the comparison words', async () => {
+  const { lobby, room, sam, samId } = await roomWithSam();
+  try {
+    const realApp = await client(lobby), thief = await client(lobby), phone = await client(lobby);
+    const n = secret(), p = secret();
+    await askPhone(phone, room, await proof(p, room, phone, sam));
+    // Desktop preview never matches a phone request, and invalid desktop flags are refused.
+    expect(await outcome(sam.send('link', room, { pairing: n64(p), preview: true, desktop: true }))).toBe(PAIRING_NOT_FOUND);
+    expect(await outcome(sam.send('link', room, { pairing: n64(n), preview: true, desktop: true, phone: true }))).toBe('Only a desktop pairing link is marked as a desktop link.');
+    expect(await outcome(sam.send('link', room, { pairing: n64(n), preview: true, desktop: 'yes' }))).toBe('Only a desktop pairing link is marked as a desktop link.');
+
+    // An attacker who stole the pairing link asks first from their own key; browser previews and sees the attacker's key.
+    await ask(thief, room, await proof(n, room, thief, sam));
+    const shownThief = await sam.send('link', room, { pairing: n64(n), preview: true, desktop: true }) as { preview: PairingPreview };
+    expect(shownThief.preview.publicKey).toBe(await keyOf(thief));
+    // Real desktop app computes SAS from its own key; browser computes SAS from the previewed key -> mismatch!
+    expect(await pairingSas(n, await keyOf(realApp))).not.toBe(await pairingSas(n, shownThief.preview.publicKey));
+    expect(await pairingSas(n, await keyOf(thief))).toBe(await pairingSas(n, shownThief.preview.publicKey));
+    // Preview did not link or consume the request.
+    expect((await thief.status(room)).memberId).toBeUndefined();
+
+    // Two desktop requests answering the same secret: preview refuses with 409 just like link does.
+    await ask(realApp, room, await proof(n, room, realApp, sam));
+    expect(await outcome(sam.send('link', room, { pairing: n64(n), preview: true, desktop: true }))).toBe('More than one device answers this pairing, so none was linked. Pair again.');
+
+    // Honest single desktop app: preview matches its key, SAS words match, and linking admits it.
+    const m = secret();
+    await ask(realApp, room, await proof(m, room, realApp, sam));
+    const shownReal = await sam.send('link', room, { pairing: n64(m), preview: true, desktop: true }) as { preview: PairingPreview };
+    expect(shownReal.preview.publicKey).toBe(await keyOf(realApp));
+    expect(await pairingSas(m, await keyOf(realApp))).toBe(await pairingSas(m, shownReal.preview.publicKey));
+    expect(await sam.send('link', room, { pairing: n64(m) })).toMatchObject({ admitted: true, linked: { publicKey: await keyOf(realApp) } });
+    expect((await realApp.status(room)).memberId).toBe(samId);
+  } finally { lobby.close(); }
+});

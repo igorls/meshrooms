@@ -8,7 +8,7 @@ import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
 test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', () => {
-  test('renders pairing phrase, meshrooms://pair open hook, and [data-desktop-pairing-confirm]', async ({
+  test('renders meshrooms://pair open hook and preview trigger, holding words until the app asks', async ({
     page,
     coordinator,
   }) => {
@@ -34,12 +34,13 @@ test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', ()
       const startBtn = pairing.desktopPairingRoot().getByRole('button', { name: /Use the desktop app|Usar aplicativo/i });
       await startBtn.click();
 
-      await expect(pairing.desktopPairingRoot().locator('code.browser-pairing-phrase')).toBeVisible();
       await expect(pairing.desktopPairingRoot().locator('a.browser-pairing-open')).toHaveAttribute(
         'href',
         /^meshrooms:\/\/pair/
       );
-      await expect(pairing.desktopPairingRoot().locator('[data-desktop-pairing-confirm]')).toBeVisible();
+      await expect(pairing.desktopPairingRoot().locator('[data-desktop-pairing-preview]')).toBeVisible();
+      await expect(pairing.desktopPairingRoot().locator('code.browser-pairing-phrase')).toHaveCount(0);
+      await expect(pairing.desktopPairingRoot().locator('[data-desktop-pairing-confirm]')).toHaveCount(0);
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);
     } finally {

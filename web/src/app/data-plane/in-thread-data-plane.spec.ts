@@ -1237,4 +1237,43 @@ describe('statusPartsOf trust', () => {
     const eqNote = rows.find(r => r.kind === 'history-note' && r.noteKind === 'equivocation');
     expect(eqNote).toBeDefined();
   });
+
+  it('re-anchors unread-divider to last read position when tab hides and new messages arrive before return', async () => {
+    const drv = makeFakeRoomSource({ isLocal: false });
+    const plane = new InThreadDataPlane(drv.source);
+    const events: DataEvent[] = [];
+    plane.events(batch => events.push(...batch));
+
+    await plane.start({ ...ENTRY_FIXTURE, isLocal: false });
+    await plane.open('room-1', { ...DEFAULT_TIMELINE_VIEW, viewerId: 'm-self' });
+    drv.getEvents()?.status(makeRoomStatus());
+
+    const base = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const m1 = makeSavedMessage({ id: 'msg-read-1', deviceId: 'dev-other', memberId: 'm-agent', text: 'First', at: base, seq: 1 });
+    drv.getEvents()?.messages([m1], []);
+    await plane.session('room-1', { kind: 'markRead', messageId: 'msg-read-1' });
+
+    // User switches away / minimizes the tab; two messages arrive while hidden.
+    events.length = 0;
+    plane.setVisibility('hidden');
+    const m2 = makeSavedMessage({ id: 'msg-away-1', deviceId: 'dev-other', memberId: 'm-agent', text: 'While minimized 1', at: base + 1000, seq: 2 });
+    const m3 = makeSavedMessage({ id: 'msg-away-2', deviceId: 'dev-other', memberId: 'm-agent', text: 'While minimized 2', at: base + 2000, seq: 3 });
+    drv.getEvents()?.messages([m1, m2, m3], [], m3);
+
+    // Withheld while hidden.
+    expect(events.some(e => e.t === 'timeline.delta')).toBe(false);
+
+    // Returning to the tab flushes a reset delta containing an unread-divider before msg-away-1.
+    plane.setVisibility('visible');
+    const delta = events.find((e): e is Extract<DataEvent, { readonly t: 'timeline.delta' }> => e.t === 'timeline.delta');
+    expect(delta).toBeDefined();
+    const rows = delta!.ops.flatMap(op => (op.op === 'reset' || op.op === 'insert' ? op.rows : []));
+    const dividerIdx = rows.findIndex(r => r.kind === 'unread-divider');
+    const away1Idx = rows.findIndex(r => r.kind === 'message' && r.id === 'msg-away-1');
+    expect(dividerIdx).toBeGreaterThan(-1);
+    expect(away1Idx).toBe(dividerIdx + 1);
+    const divider = rows[dividerIdx] as Extract<TimelineRowView, { readonly kind: 'unread-divider' }>;
+    expect(divider.unreadCount).toBe(2);
+    expect(divider.firstUnreadKey).toBe('dev-other:msg-away-1');
+  });
 });

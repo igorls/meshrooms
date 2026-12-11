@@ -418,7 +418,8 @@ const AGENT_SORT_ORDER: Record<AgentActivity['state'], number> = {
   working: 0,
   idle: 1,
   online: 2,
-  offline: 3,
+  relay: 3,
+  offline: 4,
 };
 
 /** Splits room members into ordered `people` (Host -> You -> alpha) and `agents` (Working -> Idle -> Online -> Offline -> alpha). */

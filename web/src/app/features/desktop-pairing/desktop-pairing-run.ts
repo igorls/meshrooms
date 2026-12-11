@@ -9,7 +9,7 @@ import {
   newSecret,
   pairBindKey,
   pairLink,
-  pairingPhrase,
+  previewDesktop,
 } from '@domain/browser/pairing';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { Clock } from '../../platform/clock';
@@ -39,11 +39,12 @@ interface ActiveSecret {
    */
   readonly binds: Map<string, string>;
   /**
-   * The app's public key, pinned from the first link of this pairing whose proof this device checked (the room engine
-   * refuses any other): every later room of the pairing is linked only for this key (`expectKey`), and it is kept with
-   * the sync key (desktop-join.ts), so Add to desktop app links only it too.
+   * The app's public key, pinned from the preview whose key-bound words (`pairingSas`) the person compared: every room
+   * of the pairing (including the very first) is linked only for this key (`expectKey`), and it is kept with the sync
+   * key (desktop-join.ts), so Add to desktop app links only it too.
    */
   app?: string;
+  readonly rooms: readonly string[];
   stopped: boolean;
 }
 
@@ -121,38 +122,85 @@ export class DesktopPairingRun {
       sync,
     });
     const until = Date.now() + PAIRING_TTL_MS;
-    const active: ActiveSecret = { secret, sync, until, device: input.device ?? '', binds: new Map(), stopped: false };
+    const roomIds = list.map(r => r.id);
+    const active: ActiveSecret = { secret, sync, until, device: input.device ?? '', binds: new Map(), rooms: roomIds, stopped: false };
     this.pairing = active;
-    const [phrase] = await Promise.all([pairingPhrase(secret),
-      ...list.map(async r => { active.binds.set(r.id, await pairBindKey(sync, r.id)); })]);
+    await Promise.all(list.map(async r => { active.binds.set(r.id, await pairBindKey(sync, r.id)); }));
     if (active.stopped || this.pairing !== active) return;
 
     this._run.set({
-      phrase,
+      looking: false,
       href,
       linking: false,
       rooms: list.map(r => ({ id: r.id, title: r.title, state: 'waiting' })),
     });
   }
 
+  /**
+   * Previews the app's waiting request and computes the key-bound comparison words (`pairingSas`) from the pairing
+   * secret and the request's public key. Pins `held.app` to that exact key so only it can be linked and saved.
+   */
+  async showWords(customLinker?: DesktopLinker): Promise<void> {
+    const held = this.pairing;
+    const current = this._run();
+    if (!held || !current || held.stopped || current.looking || current.linking || current.outcome) return;
+
+    const previewLink = (roomId: string, secret: string, options: { preview: true; desktop: true }) =>
+      customLinker
+        ? customLinker(roomId, secret, options)
+        : this.plane.command(roomId, 'link', { pairing: secret, preview: true, desktop: true });
+
+    this._run.update(r => (r ? { ...r, looking: true, problem: undefined } : null));
+    const d = this.copy.text().desktop;
+    try {
+      const seen = await previewDesktop({
+        rooms: current.rooms.map(r => r.id),
+        secret: held.secret,
+        link: previewLink,
+      });
+      if (this.currentPairing() !== held) return;
+      if (!seen) {
+        this._run.update(r => (r ? { ...r, looking: false, problem: d.notAskedError } : null));
+        return;
+      }
+      // Pin the key whose words are shown to the person: confirm() refuses to link any other key.
+      held.app = seen.publicKey;
+      this._run.update(r => (r ? { ...r, looking: false, seen, problem: undefined } : null));
+    } catch (err) {
+      if (this.currentPairing() !== held) return;
+      if ((err as { status?: number }).status === 409) {
+        this.revokePending(held, customLinker);
+        this.forget();
+        this._run.update(r => (r ? { ...r, looking: false, outcome: 'expired', problem: d.twoDevicesError } : null));
+        return;
+      }
+      const miss = desktopLinkMiss(err);
+      const problem = miss === 'limited' ? d.rateLimitedError : this.errorCopy.messageFor(err);
+      this._run.update(r => (r ? { ...r, looking: false, problem } : null));
+    }
+  }
+
   async confirm(customLinker?: DesktopLinker): Promise<void> {
     const held = this.pairing;
     const current = this._run();
-    if (!held || !current || held.stopped || current.linking) return;
+    if (!held || !current || held.stopped || current.linking || !current.seen || !held.app || held.app !== current.seen.publicKey) return;
 
+    const expectKey = held.app;
     const secretText = encodeSecret(held.secret);
     const linkRoom: DesktopLinker =
       customLinker ??
-      // With the key the app's proof binds its key with (pairBindKey): stays on this device, never sent.
+      // With the key the app's proof binds its key with (pairBindKey) and the key whose words were compared (expectKey):
+      // both stay on this device, never sent to the room service.
       ((roomId, secret) => {
         const bindKey = held.binds.get(roomId);
-        return this.plane.command(roomId, 'link', { pairing: secret, ...(bindKey ? { bindKey } : {}), ...(held.app ? { expectKey: held.app } : {}) });
+        return this.plane.command(roomId, 'link', { pairing: secret, ...(bindKey ? { bindKey } : {}), expectKey });
       });
 
     this._run.update(r => (r ? { ...r, linking: true, problem: undefined } : null));
     const rows: DesktopRoomRow[] = [...current.rooms];
     let outcome: DesktopPairingRunState['outcome'] = current.outcome;
     let problem: string | undefined;
+    let checkedKey = false;
 
     for (let attempt = 0; attempt < TRIES; attempt++) {
       if (this.currentPairing() !== held) break;
@@ -164,13 +212,12 @@ export class DesktopPairingRun {
         const row = rows.at(i);
         if (!row || row.state === 'joined' || row.state === 'host') continue;
         try {
-          const result = await linkRoom(row.id, secretText);
+          const result = await linkRoom(row.id, secretText, { ...(held.binds.get(row.id) ? { bindKey: held.binds.get(row.id) } : {}), expectKey });
           if (this.currentPairing() !== held) break;
           const linked = result['linked'] as { id?: unknown; publicKey?: unknown } | undefined;
           const device = linked?.id;
-          // The first link of the pairing: the room engine checked the app's proof for exactly this key (and refuses any
-          // other once one is pinned), so this is the key the rest of the pairing, and Add to desktop app, link.
-          if (!held.app && typeof linked?.publicKey === 'string' && linked.publicKey) held.app = linked.publicKey;
+          // Only a link whose checked key matches the previewed key we compared words for pins the sync key.
+          if (linked?.publicKey === expectKey) checkedKey = true;
           rows[i] = {
             ...row,
             // In (whether listed yet is the room's to say), or waiting for the host to admit its request.
@@ -224,8 +271,8 @@ export class DesktopPairingRun {
     // Pairing again from a paired browser lists rooms the app is in already: nothing asks there, so they stay missing.
     // Once a room linked, the app holds this pairing; the rows say which rooms it did not ask in.
     const done = rows.every(r => r.state === 'joined' || r.state === 'host' || r.state === 'missing');
-    // A room linked, so the app ran this pairing and holds its sync key: this browser keeps it too, for Add to desktop app.
-    if (linked && outcome !== 'expired') {
+    // A room linked with a checked key matching the previewed app key, so this browser keeps the sync key + pinned app key.
+    if (linked && checkedKey && outcome !== 'expired') {
       this.keepSyncKey(held);
     }
     if (outcome === 'expired' || (done && linked)) {
@@ -249,9 +296,22 @@ export class DesktopPairingRun {
     );
   }
 
-  cancel(): void {
+  cancel(customLinker?: DesktopLinker): void {
+    if (this.pairing && !this.pairing.stopped) {
+      this.revokePending(this.pairing, customLinker);
+    }
     this.forget();
     this._run.set(null);
+  }
+
+  private revokePending(held: ActiveSecret, customLinker?: DesktopLinker): void {
+    const secretText = encodeSecret(held.secret);
+    for (const roomId of held.rooms) {
+      const req = customLinker
+        ? customLinker(roomId, secretText, { revoke: true })
+        : this.plane.command(roomId, 'link', { pairing: secretText, revoke: true });
+      void Promise.resolve(req).catch(() => {});
+    }
   }
 
   forget(): void {

@@ -70,6 +70,15 @@ export class CardFrameHost {
     if (++this.loads >= 2) this.fail();
   }
 
+  /**
+   * Tells the host the frame fired `error`. Firefox fires `error` instead of a second `load` when the page policy
+   * blocks a navigation (#436), so an error after delivery takes the card down too.
+   */
+  notifyError(): void {
+    if (this.stopped || !this.delivered) return;
+    this.fail();
+  }
+
   /** Sends the room theme to the card. Kept until the card's port arrives if it has not yet. */
   setTheme(theme: ArtifactTheme, vars: CardUiVars): void {
     if (this.stopped) return;
@@ -160,9 +169,9 @@ export class CardFrameHost {
     const data: unknown = event.data;
     const kind = readPortMessage(data);
     this.readMs += performance.now() - before;
-    // Only the card's own script holds the port, and it sends two shapes. Anything else means the port was reached
-    // by the card's code: it is closed at the first such message, before a second one can be sent.
-    if (kind === null || this.readMs > CARD_PORT_MAX_READ_MS_PER_SECOND) {
+    // Only the card's own script holds the port, and it sends four shapes: ready, height, nav, history. Anything else
+    // means the port was reached by the card's code; nav/history mean the card tried to navigate or push history (#436).
+    if (kind === null || kind === 'nav' || kind === 'history' || this.readMs > CARD_PORT_MAX_READ_MS_PER_SECOND) {
       this.fail();
       return;
     }
@@ -171,8 +180,8 @@ export class CardFrameHost {
   };
 }
 
-/** `'ready'`, a height in pixels, or null for anything that is not exactly one of the two messages a card sends. */
-function readPortMessage(data: unknown): 'ready' | number | null {
+/** `'ready'`, `'nav'`, `'history'`, a height in pixels, or null for anything else. */
+function readPortMessage(data: unknown): 'ready' | 'nav' | 'history' | number | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const message = data as Record<string, unknown>;
   const type = message['type'];
@@ -182,7 +191,7 @@ function readPortMessage(data: unknown): 'ready' | number | null {
     if (key === 'px') hasPx = true;
     else if (key !== 'type') return null;
   }
-  if (type === 'ready') return hasPx ? null : 'ready';
+  if (type === 'ready' || type === 'nav' || type === 'history') return hasPx ? null : type;
   const px = message['px'];
   return type === 'height' && typeof px === 'number' && Number.isFinite(px) ? px : null;
 }

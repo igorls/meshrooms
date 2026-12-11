@@ -287,6 +287,15 @@ export class BackgroundRoom {
       });
     }
   }
+  /** The live peers engine for this background room, while it is running. */
+  peers(): BrowserPeers | undefined { return this.stopping ? undefined : this.engine; }
+  /** Wake the background poll loop immediately (e.g. after vouching a linked phone). */
+  refresh(): void {
+    const wake = this.wake;
+    this.wake = undefined;
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    wake?.();
+  }
   /** Stop, and resolve once every write finished and the connection lock is released. */
   async stop() { this.halt(); await this.done; }
 }
@@ -331,6 +340,14 @@ export class BackgroundRooms {
     if (this.disposed) return;
     this.foreground = roomId;
     this.poke();
+  }
+  /** Live peers engine for a room held in the background by this tab. */
+  peersFor(roomId: string): BrowserPeers | undefined {
+    return this.disposed ? undefined : this.rooms.get(roomId)?.peers();
+  }
+  /** Wake a background room's poll loop immediately (e.g. after linking a companion device). */
+  refreshRoom(roomId: string): void {
+    if (!this.disposed) this.rooms.get(roomId)?.refresh();
   }
   /** Reconcile now, or once more after the pass that is running, which may have looked before this news. */
   private poke() { if (this.busy) this.again = true; else this.wake?.(); }

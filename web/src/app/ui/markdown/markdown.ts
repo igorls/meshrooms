@@ -37,6 +37,92 @@ interface TaskRenderContext {
   readonly statusLabels: MarkdownTaskStatusLabels;
 }
 
+const TASK_PREFIX_RE = /task:/i;
+const EMPTY_PARTICIPANTS: readonly Pick<Participant, 'id' | 'name' | 'role'>[] = [];
+
+const taskContextCache = new WeakMap<
+  readonly MarkdownTaskRef[],
+  WeakMap<MarkdownTaskStatusLabels, TaskRenderContext>
+>();
+
+interface BlockHints {
+  hasMention: boolean;
+  hasTaskRef: boolean;
+}
+
+function scanInlinesForHints(nodes: readonly Inline[], out: BlockHints): void {
+  for (const node of nodes) {
+    if (out.hasMention && out.hasTaskRef) return;
+    switch (node.type) {
+      case 'text':
+        if (!out.hasMention && node.text.includes('@')) out.hasMention = true;
+        if (!out.hasTaskRef && TASK_PREFIX_RE.test(node.text)) out.hasTaskRef = true;
+        break;
+      case 'strong':
+      case 'em':
+      case 'link':
+        scanInlinesForHints(node.children, out);
+        break;
+      case 'code':
+      case 'br':
+        break;
+    }
+  }
+}
+
+function scanBlocksForHints(blocks: readonly Block[], out: BlockHints): void {
+  for (const block of blocks) {
+    if (out.hasMention && out.hasTaskRef) return;
+    switch (block.type) {
+      case 'paragraph':
+      case 'heading':
+        scanInlinesForHints(block.children, out);
+        break;
+      case 'quote':
+        scanBlocksForHints(block.children, out);
+        break;
+      case 'list':
+        for (const item of block.items) {
+          scanBlocksForHints(item, out);
+          if (out.hasMention && out.hasTaskRef) return;
+        }
+        break;
+      case 'table':
+        for (const cell of block.header) {
+          scanInlinesForHints(cell, out);
+          if (out.hasMention && out.hasTaskRef) return;
+        }
+        for (const row of block.rows) {
+          for (const cell of row) {
+            scanInlinesForHints(cell, out);
+            if (out.hasMention && out.hasTaskRef) return;
+          }
+        }
+        break;
+      case 'code':
+      case 'rule':
+        break;
+    }
+  }
+}
+
+function getCachedTaskContext(
+  tasks: readonly MarkdownTaskRef[],
+  statusLabels: MarkdownTaskStatusLabels
+): TaskRenderContext | null {
+  if (tasks.length === 0) return null;
+  let byLabels = taskContextCache.get(tasks);
+  if (!byLabels) {
+    byLabels = new WeakMap();
+    taskContextCache.set(tasks, byLabels);
+  }
+  const cached = byLabels.get(statusLabels);
+  if (cached) return cached;
+  const built = buildTaskContext(tasks, statusLabels);
+  if (built) byLabels.set(statusLabels, built);
+  return built;
+}
+
 function buildTaskContext(
   tasks: readonly MarkdownTaskRef[],
   statusLabels: MarkdownTaskStatusLabels
@@ -552,15 +638,23 @@ export class Markdown {
 
   readonly openTask = output<string>();
 
+  private readonly blockHints = computed<BlockHints>(() => {
+    const hints: BlockHints = { hasMention: false, hasTaskRef: false };
+    scanBlocksForHints(this.blocks(), hints);
+    return hints;
+  });
+
   protected readonly renderedBlocks = computed<readonly RenderBlock[]>(() => {
-    const people = this.participants();
-    const viewer = this.viewerId();
+    const blocks = this.blocks();
+    const { hasMention, hasTaskRef } = this.blockHints();
+    const people = hasMention ? this.participants() : EMPTY_PARTICIPANTS;
+    const viewer = hasMention ? this.viewerId() : undefined;
     const viewerLower = viewer
       ? people.find(p => p.id === viewer)?.name.toLowerCase()
       : undefined;
-    const taskCtx = buildTaskContext(this.tasks(), this.taskStatusLabels());
+    const taskCtx = hasTaskRef ? getCachedTaskContext(this.tasks(), this.taskStatusLabels()) : null;
     const highlight = buildHighlightPattern(this.highlightQuery());
-    return toRenderBlocks(this.blocks(), people, viewerLower, taskCtx, highlight);
+    return toRenderBlocks(blocks, people, viewerLower, taskCtx, highlight);
   });
 
   /**

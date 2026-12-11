@@ -145,6 +145,102 @@ test('the hosted room names offer both shared installers on the origin the teste
   }
 });
 
+test('installer checksums and SHA256SUMS.txt links are kept only when well-formed and on the room service\'s release root', async () => {
+  const winSha = '0123456789abcdef'.repeat(4), tarSha = 'a'.repeat(64), dmgSha = 'b'.repeat(64);
+  for (const [origin, published] of [
+    ['https://rooms.example', 'https://rooms.example'],
+    ['https://meshrooms.ai', 'https://meshrooms.wormdb.dev'],
+  ] as const) {
+    const root = `${published}/desktop/releases/0.1.0-alpha.12`;
+    const found = await desktopDownloads(origin, async url => ({
+      ok: true,
+      json: async () => url.endsWith('/windows-x86_64/latest.json')
+        ? { version: '0.1.0-alpha.12', url: `${root}/Meshrooms_0.1.0-alpha.12_x64-setup.exe`, sha256: winSha, checksumsUrl: `${root}/SHA256SUMS.txt` }
+        : { version: '0.1.0-alpha.12', url: `${root}/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, sha256: tarSha, installerSha256: dmgSha, checksumsUrl: '/desktop/releases/0.1.0-alpha.12/SHA256SUMS.txt' },
+    }));
+    expect(found).toEqual({
+      windows: {
+        version: '0.1.0-alpha.12',
+        url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_x64-setup.exe`,
+        sha256: winSha,
+        checksumsUrl: `${origin}/desktop/releases/0.1.0-alpha.12/SHA256SUMS.txt`,
+      },
+      mac: {
+        version: '0.1.0-alpha.12',
+        url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.dmg`,
+        sha256: dmgSha,
+        checksumsUrl: `${origin}/desktop/releases/0.1.0-alpha.12/SHA256SUMS.txt`,
+      },
+    });
+  }
+
+  // Archive-only new macOS manifests (installer: false, or checksum metadata without installerSha256) offer no DMG,
+  // while pre-checksum old manifests keep offering the sibling DMG.
+  const origin = 'https://rooms.example';
+  for (const archiveOnly of [
+    { version: '0.1.0-alpha.12', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, sha256: tarSha, installer: false, checksumsUrl: `${origin}/desktop/releases/0.1.0-alpha.12/SHA256SUMS.txt` },
+    { version: '0.1.0-alpha.12', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, sha256: tarSha, checksumsUrl: `${origin}/desktop/releases/0.1.0-alpha.12/SHA256SUMS.txt` },
+    { version: '0.1.0-alpha.12', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, sha256: tarSha },
+    { version: '0.1.0-alpha.12', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, sha256: tarSha, installerSha256: 'bad' },
+  ]) {
+    const res = await desktopDownloads(origin, async url => ({
+      ok: url.endsWith('/darwin-aarch64/latest.json'),
+      json: async () => archiveOnly,
+    }));
+    expect(res).toEqual({});
+  }
+  const legacyMac = await desktopDownloads(origin, async url => ({
+    ok: url.endsWith('/darwin-aarch64/latest.json'),
+    json: async () => ({ version: '0.1.0-alpha.12', pub_date: '2026-12-01T00:00:00.000Z', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, signature: 'c2ln' }),
+  }));
+  expect(legacyMac).toEqual({
+    mac: { version: '0.1.0-alpha.12', url: `${origin}/desktop/releases/0.1.0-alpha.12/Meshrooms_0.1.0-alpha.12_aarch64.dmg` },
+  });
+
+  // Malformed hashes and off-origin, non-release, or wrong-version checksum URLs are dropped without hiding a valid same-origin installer.
+  for (const badSha of ['', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64), 123, null]) {
+    const res = await desktopDownloads(origin, async url => ({
+      ok: url.endsWith('/windows-x86_64/latest.json'),
+      json: async () => ({ version: '1.0.0', url: `${origin}/desktop/releases/1.0.0/Meshrooms_1.0.0_x64-setup.exe`, sha256: badSha }),
+    }));
+    expect(res).toEqual({ windows: { version: '1.0.0', url: `${origin}/desktop/releases/1.0.0/Meshrooms_1.0.0_x64-setup.exe` } });
+  }
+  for (const badSums of [
+    'https://elsewhere.example/desktop/releases/1.0.0/SHA256SUMS.txt',
+    '//elsewhere.example/desktop/releases/1.0.0/SHA256SUMS.txt',
+    'https://meshrooms.wormdb.dev/desktop/releases/1.0.0/SHA256SUMS.txt', // rooms.example is not a hosted alias
+    `${origin}/desktop/releases/0.9.9/SHA256SUMS.txt`, // checksum link version differs from manifest version
+    '/desktop/releases/1.0.1/SHA256SUMS.txt', // relative checksum link version differs from manifest version
+    `${origin}/api/rooms/1/SHA256SUMS.txt`,
+    `${origin}/desktop/releases/../SHA256SUMS.txt`,
+    `${origin}/desktop/releases/./SHA256SUMS.txt`,
+    `${origin}/desktop/releases/1.0.0/other.txt`,
+    `${origin}/desktop/releases/1.0.0/SHA256SUMS.txt?x=1`,
+    `${origin}/desktop/releases/1.0.0/SHA256SUMS.txt#top`,
+    'javascript:alert(1)',
+    42,
+  ]) {
+    const res = await desktopDownloads(origin, async url => ({
+      ok: url.endsWith('/windows-x86_64/latest.json'),
+      json: async () => ({ version: '1.0.0', url: `${origin}/desktop/releases/1.0.0/Meshrooms_1.0.0_x64-setup.exe`, sha256: winSha, checksumsUrl: badSums }),
+    }));
+    expect(res).toEqual({ windows: { version: '1.0.0', url: `${origin}/desktop/releases/1.0.0/Meshrooms_1.0.0_x64-setup.exe`, sha256: winSha } });
+  }
+  // When the installer URL's release directory doesn't match manifest.version, checksumsUrl is also dropped.
+  const mismatchedAssetDir = await desktopDownloads(origin, async url => ({
+    ok: url.endsWith('/windows-x86_64/latest.json'),
+    json: async () => ({
+      version: '1.0.0',
+      url: `${origin}/desktop/releases/1.0.1/Meshrooms_1.0.1_x64-setup.exe`,
+      sha256: winSha,
+      checksumsUrl: `${origin}/desktop/releases/1.0.0/SHA256SUMS.txt`,
+    }),
+  }));
+  expect(mismatchedAssetDir).toEqual({
+    windows: { version: '1.0.0', url: `${origin}/desktop/releases/1.0.1/Meshrooms_1.0.1_x64-setup.exe`, sha256: winSha },
+  });
+});
+
 test("the installer offered first is the browser's own system", () => {
   expect(desktopPlatform({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe('windows');
   expect(desktopPlatform({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' })).toBe('mac');

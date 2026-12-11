@@ -37,8 +37,8 @@ import {
 import { PEER_HELLO_TIMEOUT_MS, PeerHello, peerHelloKey } from './peer-hello';
 import { QuotaDrops, ReceiveQuota, VFS_SERVE_BURST_UNITS, VFS_SERVE_UNITS_PER_MINUTE, VfsServeCostLimiter, type QuotaKind } from './quota';
 import {
-  bindingHolds, createdRoomKey, isLocalRemoval, MAX_LOCAL_ROSTER_HISTORY, NO_ROSTER_CLAIM, UNPUBLISHED_NOTICE_AFTER, packetSender, ROSTER_STALE_MS, rosterMemberView, trimRosterHistoryPreservingHandoffs, TrustedDevices,
-  exclusionsOf, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
+  bindingHolds, createdRoomKey, isLocalRemoval, MAX_CLAIM_TRANSFERS, MAX_LOCAL_ROSTER_HISTORY, NO_ROSTER_CLAIM, UNPUBLISHED_NOTICE_AFTER, packetSender, ROSTER_STALE_MS, rosterMemberView, trimRosterHistoryPreservingHandoffs, TrustedDevices,
+  exclusionsOf, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim, type RosterTransfer,
 } from './roster-trust';
 import { HOST_PIN, JOIN_KEY, newJoinKey, roomLinkFragment, verifyJoinProof } from './join-proof';
 import {
@@ -56,7 +56,8 @@ import {
   isVfsRecordPacket,
 } from './vfs/key-shapes';
 import type { VfsHavePacket, VfsOpsPacket, VfsPacket } from './vfs/wire';
-import type { VfsRelayBudget, VfsSyncTracker } from './vfs/pacing';
+import type { VfsKeyTurnPacer, VfsRelayBudget, VfsSyncTracker } from './vfs/pacing';
+import { MemberCertLimiter } from './roster-bounds';
 import type { VfsRoomEngine, VfsSignerLookup } from './vfs/engine';
 import { loadReadPosition, mentionable, mentionsMember } from './unread';
 import { validateThreadFields, type SendThreadOptions } from './work-threads';
@@ -74,6 +75,10 @@ import type {
   OperatorRequestStore,
   OperatorResponsePacket,
 } from './operator-requests';
+
+import type { TimedRosterTransfer } from './roster-check';
+const PEER_ROSTER_CHAIN_MAX_PACKET_CHARS = 128 * 1024;
+const PEER_ROSTER_CHAIN_MAX_WANT_CHARS = 512;
 
 type OperatorRequestsMod = typeof import('./operator-requests');
 type RosterCheckMod = typeof import('./roster-check');
@@ -154,6 +159,10 @@ type Peer = {
    * primary channel meanwhile, read only for the connection's health.
    */
   hello?: PeerHello; bound?: boolean; bindPrimary?: () => void; bindFiles?: () => void; helloChannel?: RTCDataChannel;
+  /** Ungated send on the primary channel, used ONLY by `roster-gossip.ts` to send `roster-chain-want` while held (#423). */
+  rawSend?: (text: string) => void;
+  /** One-shot listeners woken when `peer.bound` flips true (used by `catchUpFromClaimingPeer`). */
+  onBound?: (() => void)[];
 };
 
 /** Optional Canvas protocol seam attached lazily by Canvas-capable rooms (`01` §6.2, `02` §4.3). */
@@ -526,6 +535,8 @@ export class BrowserPeers {
   private rosterCatchUp?: { version: number; at: number; running?: boolean };
   /** The body hash of each roster this device verified, so that what it signs names one roster's version and hash together. */
   private readonly rosterHashes = new WeakMap<SignedRoster, string>();
+  /** Host-transfer statements from local history (roster-gossip.ts refreshRosterTransfers), filtered by ROSTER_STALE_MS when building claims/envelopes (#412). */
+  private rosterTransfersCache: TimedRosterTransfer[] = [];
   /**
    * A device the roster lists holds a newer roster than this one (its signed hello or relay envelope says so: roster
    * gossip, roster-trust.ts judgeClaim). This device catches up to it from the room service (catchUpToClaim) and holds
@@ -544,6 +555,10 @@ export class BrowserPeers {
   private readonly heardClaims = new Map<string, RosterClaim>();
   /** Every device this device trusted under a roster it held: a removal the room service reports counts only for one (roster-publish.ts). */
   private readonly trustedBefore = new Set<string>();
+  /** Device ids pruned from `removed` by this host, so `formerDevices` never re-adds them (#422). */
+  private readonly prunedRemovedIds = new Set<string>();
+  /** Per-member rate limiter on distinct device certifications over time for non-host certifiers (#422). */
+  private readonly memberCertLimiter = new MemberCertLimiter();
   /**
    * The room service's roster does not list this device, and it holds none yet (roster-check.ts judgeIncomingRoster): it
    * trusts no device the service lists until the host's roster lists it.
@@ -907,6 +922,10 @@ export class BrowserPeers {
   private vfsRelayBudget?: VfsRelayBudget;
   /** Per-peer VFS anti-entropy state machine (frontier matching, pagination cursors, round timeouts). */
   private vfsSyncTracker?: VfsSyncTracker;
+  /** Per-room key-turn rate limiter so removal bursts fold into the next scheduled turn (#422). */
+  private vfsKeyTurnPacer?: VfsKeyTurnPacer;
+  private vfsKeyTurnPacerEngine?: VfsRoomEngine;
+  private vfsKeyTurnTimer?: ReturnType<typeof setTimeout>;
   /** Cost-based per-peer token bucket protecting out-of-transaction `vfs-have` serving against probe floods (B1). */
   private vfsServeLimiter: VfsServeCostLimiter;
   /** Peers currently being served a `vfs-have` outside `this.transaction` (prevents duplicate concurrent scans). */
@@ -951,6 +970,7 @@ export class BrowserPeers {
       vfs?: VfsRoomEngine;
       vfsRelayBudget?: VfsRelayBudget;
       vfsSyncTracker?: VfsSyncTracker;
+      vfsKeyTurnPacer?: VfsKeyTurnPacer;
       lite?: boolean;
       bufferFlushMs?: number;
       onPageHide?: (listener: () => void) => () => void;
@@ -996,6 +1016,9 @@ export class BrowserPeers {
     }
     if (relayOptions?.vfsSyncTracker) {
       this.vfsSyncTracker = relayOptions.vfsSyncTracker;
+    }
+    if (relayOptions?.vfsKeyTurnPacer) {
+      this.vfsKeyTurnPacer = relayOptions.vfsKeyTurnPacer;
     }
     if (this.vfsEngine) {
       void this.vfsPeers().then(m => m.ensureInitialized(this)).catch(() => {});
@@ -1517,15 +1540,28 @@ export class BrowserPeers {
     if (!hash) { hash = await hashRosterBody(roster.body); this.rosterHashes.set(roster, hash); }
     return hash;
   }
+  /** Recent transfer statements within ROSTER_STALE_MS of now, or undefined when none (#412). */
+  private activeTransfers(): RosterTransfer[] | undefined {
+    if (!this.rosterTransfersCache.length) return undefined;
+    const now = this.now();
+    const out = this.rosterTransfersCache.filter(item => now - item.at <= ROSTER_STALE_MS).slice(-MAX_CLAIM_TRANSFERS).map(item => item.tr);
+    return out.length ? out : undefined;
+  }
   /** The roster this device holds, for its peer hellos (peer-hello.ts). */
   private async rosterClaim(): Promise<RosterClaim> {
     const roster = this.rosterAnchor;
-    return roster ? { v: roster.body.version, h: await this.rosterHashOf(roster), s: roster.head ?? '' } : NO_ROSTER_CLAIM;
+    if (!roster) return NO_ROSTER_CLAIM;
+    const transfers = this.activeTransfers();
+    return { v: roster.body.version, h: await this.rosterHashOf(roster), s: roster.head ?? '', ...(transfers ? { t: transfers } : {}) };
   }
-  /** The version, body hash and head of `roster`, for the relay envelopes this device signs (all from the same roster). */
-  private rosterStamp(roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string } {
+  /** The version, body hash, head and recent transfer statements of `roster`, for the relay envelopes this device signs. */
+  private rosterStamp(roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string; rosterTransfers?: RosterTransfer[] } {
     const hash = this.rosterHashes.get(roster);
-    return { rosterVersion: roster.body.version, ...(hash ? { rosterHash: hash, rosterHead: roster.head } : {}) };
+    const transfers = roster === this.rosterAnchor ? this.activeTransfers() : undefined;
+    return {
+      rosterVersion: roster.body.version,
+      ...(hash ? { rosterHash: hash, rosterHead: roster.head, ...(transfers && roster.head ? { rosterTransfers: transfers } : {}) } : {}),
+    };
   }
   /**
    * What a device's signed claim (`claim`, from its hello or a relay envelope) says about this device's roster. Only a
@@ -3067,19 +3103,45 @@ export class BrowserPeers {
     this.sendHistoryHaveTo(id, this.historyCursors.get(id), peer, true, 0);
   }
   private notifyDecisions() { if (!this.stopped) this.decisionsChanged(this.decisionOps.map(op => op.body)); }
-  /** Keeps decision operations we have not seen; a full log refuses new ones rather than dropping live state. */
-  private async addDecisionOps(incoming: DecisionPacket[]) {
+  /** Keeps decision operations deterministically (lower body hash on equivocation, arrival-independent per-member cap). */
+  private async addDecisionOps(incoming: DecisionPacket[], fromPeerId?: string) {
     await this.ensureDecisionOpsLoaded();
     if (!incoming.length) return;
     const m = await this.loadDecisionsMod();
-    const known = new Set(this.decisionOps.map(op => m.decisionOpKey(op.body)));
-    const fresh = incoming.filter(op => !known.has(m.decisionOpKey(op.body)) && (known.add(m.decisionOpKey(op.body)), true));
-    if (!fresh.length) return;
-    let next = [...this.decisionOps, ...fresh];
+    const { admitted, next: selected } = m.selectDecisionOps(this.decisionOps, incoming);
+    if (!admitted.length) return;
+    let next = selected;
     // Compaction keeps the same decisions with fewer votes; only a busy log needs it.
     if (next.length > m.COMPACT_DECISIONS_AT) next = m.compactDecisions(next);
     if (next.length > m.MAX_DECISION_OPS) throw domainError('decisions-full', 'This room’s decisions log is full in this preview.');
     await this.put([[this.decisionKey, next]]); this.decisionOps = next; this.notifyDecisions();
+    if (fromPeerId) {
+      const missing = m.missingPinnedVoteHashes(next.map(p => p.body), this.decisionRoomMembers());
+      if (missing.length) this.requestDecisionPins(fromPeerId, missing.slice(0, m.MAX_PIN_REQUEST_HASHES));
+    }
+  }
+  private decisionRoomMembers() {
+    if (!this.status) return { ownerId: undefined, members: [] };
+    const view = rosterMemberView(this.status, this.trust, this.deviceId);
+    return { ownerId: view.ownerId, members: view.members ?? [] };
+  }
+  private requestDecisionPins(peerId: string, hashes: string[]) {
+    const peer = this.peers.get(peerId);
+    if (!peer?.queue || !hashes.length) return;
+    peer.queue.push([JSON.stringify({ kind: 'decision-pins', roomId: this.roomId, hashes })]);
+  }
+  private async serveDecisionPins(peerId: string, packet: unknown) {
+    await this.ensureDecisionOpsLoaded();
+    const [dm, mod] = await Promise.all([this.loadDecisionsMod(), this.boundary()]);
+    if (!dm.validDecisionPinRequest(packet, this.roomId)) return;
+    const peer = this.peers.get(peerId);
+    if (!peer?.queue) return;
+    const chunks = mod.engineStateChunks(this as never, peerId) as { kind?: string; ops?: DecisionPacket[] }[];
+    const served = chunks.flatMap(c => c.kind === 'decisions' && Array.isArray(c.ops) ? c.ops : []);
+    const matching = dm.resolveDecisionPins(served, packet.hashes);
+    if (matching.length) {
+      peer.queue.push(dm.decisionChunks(this.roomId, matching).map(c => JSON.stringify(c)));
+    }
   }
   private async publishDecision(unstamped: DecisionBody | VoteBody) {
     await this.ensureDecisionOpsLoaded();
@@ -3126,9 +3188,9 @@ export class BrowserPeers {
     await this.ensureDecisionOpsLoaded();
     const [dm, mod] = await Promise.all([this.loadDecisionsMod(), this.boundary()]);
     const back = mod.engineHeldBack(this as never);
-    const held = new Set([...this.decisionOps, ...back].map(op => dm.decisionOpKey(op.body)));
+    const heldHashes = new Set([...this.decisionOps, ...back].map(op => dm.decisionOpHash(op.body)));
     const candidates = (sync.ops as DecisionPacket[]).filter(op => (dm.validDecisionBody(op?.body, this.roomId) || dm.validVoteBody(op?.body, this.roomId))
-      && typeof op.signature === 'string' && !held.has(dm.decisionOpKey(op.body)));
+      && typeof op.signature === 'string' && !heldHashes.has(dm.decisionOpHash(op.body)));
     const authentic = async ({ body: b, signature }: DecisionPacket) => {
       const author = this.signerFor(b.deviceId, b.at, fromRelay);
       return !!author && b.memberId === author.memberId && await verify(author.publicKey, b, signature);
@@ -3140,7 +3202,7 @@ export class BrowserPeers {
     const admitted = new Set(dm.admissible([...this.decisionOps, ...back].map(op => op.body), [...decisions, ...votes].map(op => op.body)));
     const accepted = decisions.filter(op => admitted.has(op.body));
     for (const op of votes) if (admitted.has(op.body) && await authentic(op)) accepted.push(op);
-    await this.addDecisionOps(mod.engineReceiveDecisions(this as never, from, accepted.map(({ body, signature }) => ({ body, signature }))));
+    await this.addDecisionOps(mod.engineReceiveDecisions(this as never, from, accepted.map(({ body, signature }) => ({ body, signature }))), from);
   }
 
   // ---------------------------------------------------------------------------
@@ -3836,6 +3898,7 @@ export class BrowserPeers {
       if (isVfsPacketKind(packetKind)) return this.acceptVfsPacket(id, device.memberId, packet, fromRelay, peer);
       if ((packet as unknown as { kind?: unknown })?.kind === 'board') { await this.acceptBoard(packet as never, fromRelay, id); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'decisions') { await this.acceptDecisions(packet as never, fromRelay, id); return true; }
+      if ((packet as unknown as { kind?: unknown })?.kind === 'decision-pins') { await this.serveDecisionPins(id, packet); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'reactions') { await this.acceptReactions(packet as never, fromRelay); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'retractions') { await this.acceptRetractions(packet as never, fromRelay); return true; }
       if ((packet as unknown as { kind?: unknown })?.kind === 'topic-curation') { await this.acceptCuration(packet as never, fromRelay, id); return true; }
@@ -3963,9 +4026,9 @@ export class BrowserPeers {
         const [dm, mod] = await Promise.all([this.loadDecisionsMod(), this.boundary()]);
         const back = mod.engineHeldBack(this as never);
         if ((dm.validDecisionBody(b, this.roomId) || dm.validVoteBody(b, this.roomId)) && b.memberId === device.memberId
-          && ![...this.decisionOps, ...back].some(op => dm.decisionOpKey(op.body) === dm.decisionOpKey(b)) && this.allowed(device.memberId, 'decision', id)) {
+          && ![...this.decisionOps, ...back].some(op => dm.decisionOpHash(op.body) === dm.decisionOpHash(b)) && this.allowed(device.memberId, 'decision', id)) {
           if (dm.admissible([...this.decisionOps, ...back].map(op => op.body), [b]).length)
-            await this.addDecisionOps(mod.engineReceiveDecisions(this as never, id, [{ body: b, signature: packet.signature }]));
+            await this.addDecisionOps(mod.engineReceiveDecisions(this as never, id, [{ body: b, signature: packet.signature }]), id);
           // A change to a decision this device was not handed yet (one from before it joined, touched now; a vote on it is
           // refused above): its author holds the whole decision, and serves it now that it is visible here
           // (state-boundary.ts). Asked for as state dropped over quota is, once the peer's changes go quiet (QuotaDrops).
@@ -4009,9 +4072,25 @@ export class BrowserPeers {
     return this.transaction(() => this.put([[this.relaySeenKey, this.relaySeen.export()]]));
   }
   private handleDataMessage(peer: Peer, id: string, channel: RTCDataChannel, raw: unknown) {
-    if (typeof raw !== 'string' || raw.length > MAX_DATA_PACKET_CHARS || this.rosterHeld()) return;
+    if (typeof raw !== 'string') return;
+    // While held behind a peer's proven roster claim, ONLY `roster-chain-steps` from that peer crosses the hold gate (#423).
+    if (this.rosterBehind?.from === id && raw.length <= PEER_ROSTER_CHAIN_MAX_PACKET_CHARS && raw.includes('"roster-chain-steps"')) {
+      let maybeSteps: { kind?: unknown } | undefined;
+      try { maybeSteps = JSON.parse(raw); } catch { return; }
+      if (maybeSteps?.kind === 'roster-chain-steps') {
+        void this.rosterGossip().then(mod => mod.handlePeerRosterChainSteps(this, id, maybeSteps)).catch(() => {});
+        return;
+      }
+    }
+    if (raw.length > MAX_DATA_PACKET_CHARS || this.rosterHeld()) return;
     let packet: Packet;
     try { packet = JSON.parse(raw); } catch { return; }
+    if ((packet as { kind?: unknown })?.kind === 'roster-chain-want') {
+      if (raw.length <= PEER_ROSTER_CHAIN_MAX_WANT_CHARS) {
+        void this.rosterGossip().then(mod => mod.handlePeerRosterChainWant(this, id, packet, channel)).catch(() => {});
+      }
+      return;
+    }
     this.handleIncomingPacket(id, packet, false, peer, channel);
   }
   /**
@@ -4043,7 +4122,9 @@ export class BrowserPeers {
       return;
     }
     // The roster the sender holds, under its signature (roster gossip): checked once the envelope verified.
-    if (typeof envelope.rh === 'string') await this.noteClaim(envelope.from, { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '' });
+    if (typeof envelope.rh === 'string') {
+      await this.noteClaim(envelope.from, { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '', ...(envelope.rt ? { t: envelope.rt } : {}) });
+    }
     // Held: nothing new is taken, and the envelope stays in the relay inbox (not acknowledged) for after the hold.
     if (this.rosterHeld()) return;
     if (!decrypted.packet || typeof decrypted.packet !== 'object') return;
@@ -4092,6 +4173,7 @@ export class BrowserPeers {
   }
   /** The primary channel once both devices' hellos checked out: from here on it carries everything. */
   private channelVerified(peer: Peer, id: string, channel: RTCDataChannel) {
+    peer.rawSend = channel.send.bind(channel);
     peer.channel = this.gated(channel);
     const queue = peer.queue = new SendQueue(channel);
     channel.bufferedAmountLowThreshold = PACE_LOW_WATER;
@@ -4207,6 +4289,8 @@ export class BrowserPeers {
   }
   private dropPeer(id: string, peer: Peer) {
     peer.hello?.close();
+    if (peer.onBound) { const fns = peer.onBound; peer.onBound = undefined; for (const fn of fns) fn(); }
+    if (this.rosterGossipModPromise) void this.rosterGossipModPromise.then(mod => mod.cancelPeerRosterChain(this, id)).catch(() => {});
     this.retireUfrag(id, peer.session, peer.remoteUfrag);
     peer.canvasCapable = false;
     peer.canvasLiveCapable = false;
@@ -4284,6 +4368,7 @@ export class BrowserPeers {
         peer.bound = true;
         peer.bindFiles?.();
         peer.bindPrimary?.();
+        if (peer.onBound) { const fns = peer.onBound; peer.onBound = undefined; for (const fn of fns) fn(); }
       },
       failed: reason => {
         if (this.stopped || this.peers.get(id) !== peer) return;
@@ -4648,6 +4733,7 @@ export class BrowserPeers {
       const { ROSTER_NOTICES, acceptDelegations } = await this.rosterCheck();
       const { entries, rejected } = await acceptDelegations({
         roomId: this.roomId, roster, candidates: status.delegations, devices: status.devices, formerDevices: status.formerDevices, members: status.members, cache: this.delegationVerdicts,
+        certLimiter: this.memberCertLimiter, now: this.now(),
       });
       delegated = entries;
       for (const r of rejected) {
@@ -4715,10 +4801,15 @@ export class BrowserPeers {
     // Only the host by this device's verified roster, whatever the room service says about who hosts the room: with no
     // roster, or as anyone else, nothing is recorded (the runner's trust-confirm refuses alike, server/local-api.ts).
     confirmingHost(!!roster && this.hostsRoom());
+    let vouched = false;
     for (const shown of devices) {
       const dev = await confirmable(shown, roster, this.status, this.trust);
-      if (dev) await this.vouch({ device: dev, member: shown.member });
+      if (dev) {
+        await this.vouch({ device: dev, member: shown.member });
+        vouched = true;
+      }
     }
+    if (vouched && this.status) await this.publishRosterNow();
   }
   /**
    * The link secret for an agent connect link this device makes now (join-proof.ts): the link carries it as `k=`, and
@@ -4802,6 +4893,7 @@ export class BrowserPeers {
     const vouches = withAdmission(this.vouches, admission, { host, asHost: host && !!this.verifiedRoster, bound, at, memberId: this.ownMember() });
     if (!vouches || this.stopped || this.admissionsPaused() || this.recordsHeld()) return;
     this.vouches = vouches;
+    this.lastRosterCheck = undefined;
     await this.saveVouches();
     if (this.status) void this.maybeCertify(this.status);
   }
@@ -4858,6 +4950,7 @@ export class BrowserPeers {
         certified: this.certified,
         signFn: this.signFn,
         deliver: entry => this.api.command('roster-delegate', this.roomId, { entry }),
+        certLimiter: this.memberCertLimiter,
         endRemovalsBefore: async admitted => {
           const superseded = (r: LocalRemoval) => admitted.some(a => a.id === r.id && a.at > r.at);
           if (!this.localRemovals.some(superseded)) return;
@@ -4996,12 +5089,13 @@ export class BrowserPeers {
     try {
       const publicKey = this.selfPublicKey ?? (await identity()).publicKey;
       if (this.stopped || this.relayClient) return;
-      const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
-        ? location.origin
-        : status.relayUrl.replace(/^ws/, 'http').replace(/\/api\/relay\/v1.*$/, '');
+      const devOrigin = (globalThis as { __MR_DEV_ORIGIN__?: string }).__MR_DEV_ORIGIN__;
+      const browserOrigin = typeof location !== 'undefined' && location.origin && location.origin !== 'null' ? location.origin : undefined;
+      const origin = devOrigin || browserOrigin || status.relayUrl.replace(/^ws/, 'http').replace(/\/api\/relay\/v1.*$/, '');
       const pinned = pinRelayUrl(origin, status.relayUrl);
       const opts: RelayClientOptions = {
         origin,
+        ...(devOrigin && browserOrigin ? { transportOrigin: browserOrigin } : {}),
         relayUrl: pinned.wsUrl,
         roomId: this.roomId,
         deviceId: this.deviceId,
@@ -5094,6 +5188,7 @@ export class BrowserPeers {
   }
   stop() {
     this.stopped = true;
+    if (this.rosterGossipModPromise) void this.rosterGossipModPromise.then(mod => mod.cancelPeerRosterChain(this)).catch(() => {});
     if (this.bufferTimer) { clearTimeout(this.bufferTimer); this.bufferTimer = undefined; }
     if (this.liteWssProbeTimer) { clearTimeout(this.liteWssProbeTimer); this.liteWssProbeTimer = undefined; }
     if (this.idleWebRtcDropTimer) { clearTimeout(this.idleWebRtcDropTimer); this.idleWebRtcDropTimer = undefined; }
@@ -5107,6 +5202,7 @@ export class BrowserPeers {
     this.files.keep(() => false);
     if (this.receiptTimer) { clearTimeout(this.receiptTimer); this.receiptTimer = undefined; void this.transaction(() => this.writeReceipts()).catch(() => {}); }
     if (this.vfsRelayTimer) { clearTimeout(this.vfsRelayTimer); this.vfsRelayTimer = undefined; }
+    if (this.vfsKeyTurnTimer) { clearTimeout(this.vfsKeyTurnTimer); this.vfsKeyTurnTimer = undefined; }
     this.vfsRelayControlQueue.length = 0;
     this.vfsRelayQueue.length = 0;
     this.vfsKeyProbeBackoff.clear();

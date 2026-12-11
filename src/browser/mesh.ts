@@ -14,7 +14,7 @@ export type MeshPath = 'direct' | 'turn' | 'relay' | 'none';
 export type MeshNode = {
   id: string; name: string; role: 'human' | 'agent'; operatorId?: string;
   /** The dot's colour: what the strip shows for an agent; people have none. */
-  state?: 'working' | 'idle' | 'online' | 'offline';
+  state?: 'working' | 'idle' | 'online' | 'relay' | 'offline';
   /** Idle but not listening, or busy with no check-in: the strip's faded dot, and no breathing. */
   quiet?: boolean;
   /** "Agent · Claude Code · claude-opus-5-5 · operated by Igor", "Person · host". */
@@ -204,7 +204,7 @@ export function buildMeshNodes(input: {
       };
     }
     const a = input.activities.get(member.id) ?? { state: 'offline' as const };
-    const quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
+    const quiet = a.state !== 'offline' && a.state !== 'online' && a.state !== 'relay' && a.quiet !== undefined;
     return {
       id: member.id,
       name: member.name,

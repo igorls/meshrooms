@@ -1,0 +1,49 @@
+# Minimal Docker Compose setup for the Meshrooms browser room service.
+#
+# Quick start (local HTTP):
+#   docker compose up --build -d
+#   open http://127.0.0.1:4320/rooms
+#
+# Production / LAN HTTPS behind a reverse proxy (Nginx, Caddy, Traefik, HAProxy):
+#   1. Copy deploy/docker.env.example to .env and set MESHROOMS_BROWSER_ORIGIN and
+#      MESHROOMS_TRUSTED_PROXIES to your reverse proxy's IP or CIDR.
+#   2. Build with the current git revision (optional; falls back to v<version> otherwise):
+#        MESHROOMS_REVISION="$(git rev-parse --short=12 HEAD)" docker compose up --build -d
+#   3. Mint invite codes (when MESHROOMS_INVITES=required, the default for HTTPS):
+#        docker compose exec meshrooms bun run server/browser/invites.ts mint --uses 1 --days 14 --note "team"
+#   4. Back up the admission database:
+#        docker compose exec meshrooms bun run deploy/backup/backup-admission.ts backup --db /data/admission.sqlite --out /data/backups
+
+services:
+  meshrooms:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MESHROOMS_LOCALES: ${MESHROOMS_LOCALES:-en,pt-BR}
+        MESHROOMS_REVISION: ${MESHROOMS_REVISION:-}
+    restart: unless-stopped
+    env_file:
+      - path: ${MESHROOMS_ENV_FILE:-.env}
+        required: false
+    environment:
+      MESHROOMS_BROWSER_HOST: ${MESHROOMS_BROWSER_HOST:-0.0.0.0}
+      MESHROOMS_BROWSER_PORT: ${MESHROOMS_BROWSER_PORT:-4320}
+      MESHROOMS_BROWSER_DATA: /data
+    ports:
+      # Bound to loopback on the host by default so a host reverse proxy reaches it without
+      # exposing plaintext HTTP directly. If your proxy runs in another container, attach both
+      # services to a shared Docker network and omit this port mapping.
+      - "127.0.0.1:${MESHROOMS_BROWSER_PORT:-4320}:${MESHROOMS_BROWSER_PORT:-4320}"
+    volumes:
+      - meshrooms-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  meshrooms-data:

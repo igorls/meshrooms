@@ -81,6 +81,50 @@
   line-height: 1.5;
 }
 
+.mr-desktop-app__check {
+  margin-block-start: var(--space-2);
+}
+
+.mr-desktop-app__check-body {
+  display: grid;
+  gap: var(--space-4);
+  padding-inline: var(--space-5);
+  padding-block-end: var(--space-5);
+  line-height: 1.5;
+}
+
+.mr-desktop-app__check-installer {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* A second installer starts below a rule, so each keeps its version, checksum and command together. */
+.mr-desktop-app__check-installer + .mr-desktop-app__check-installer {
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-desktop-app__check-heading {
+  font-size: var(--text-label);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.mr-desktop-app__check-item {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-desktop-app__check-label {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+/* The whole checksum shows, wrapped, so it can be read against another tool's output. */
+.mr-desktop-app__hash {
+  color: var(--color-text);
+}
+
 .mr-desktop-app__actions {
   display: flex;
   gap: var(--space-2);

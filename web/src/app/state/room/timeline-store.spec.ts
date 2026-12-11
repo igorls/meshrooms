@@ -285,4 +285,117 @@ describe('TimelineStore', () => {
     expect('topicTag' in after).toBe(false);
     expect('topicCurated' in after).toBe(false);
   });
+
+  it('derives hasAgentMessages, messageSummaries, and agentReplyIndex without recomputing on receipt/reaction patches', () => {
+    const { store } = createStoreTestHarness();
+    let hasAgentRuns = 0;
+    let summariesRuns = 0;
+    let summaryByIdRuns = 0;
+    let replyIndexRuns = 0;
+
+    const trackHasAgent = computed(() => {
+      hasAgentRuns++;
+      return store.hasAgentMessages();
+    });
+    const trackSummaries = computed(() => {
+      summariesRuns++;
+      return store.messageSummaries();
+    });
+    const trackSummaryById = computed(() => {
+      summaryByIdRuns++;
+      return store.messageSummaryById();
+    });
+    const trackReplyIndex = computed(() => {
+      replyIndexRuns++;
+      return store.agentReplyIndex();
+    });
+
+    const humanMsg = msgRow('k1', 'Hello', 0) as MessageRowView;
+    const agentReply: MessageRowView = {
+      ...(msgRow('k2', 'On it', 0) as MessageRowView),
+      memberId: 'm-a1',
+      authorName: 'Scout',
+      authorRole: 'agent',
+      replyTo: {
+        id: 'k1',
+        key: 'k1',
+        authorMemberId: 'm-1',
+        authorName: 'Alex',
+        authorKnown: true,
+        text: 'Hello',
+        attachmentNames: [],
+        retracted: false,
+        resolved: true,
+      },
+    };
+
+    store.apply({
+      rev: 1,
+      ops: [{ op: 'reset', rows: [humanMsg, agentReply] }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+
+    expect(trackHasAgent()).toBe(true);
+    expect(trackSummaries()).toEqual([
+      { id: 'k1', memberId: 'm-1', at: 1_700_000_000_000, replyToMemberId: null },
+      { id: 'k2', memberId: 'm-a1', at: 1_700_000_000_000, replyToMemberId: 'm-1' },
+    ]);
+    expect(trackSummaryById().get('k2')?.replyToMemberId).toBe('m-1');
+    expect(trackReplyIndex().messagePositions.get('k1')).toBe(0);
+    expect(trackReplyIndex().replyPositions.get('m-a1')?.get('k1')).toBe(1);
+
+    const beforeAgent = hasAgentRuns;
+    const beforeSummaries = summariesRuns;
+    const beforeSummaryById = summaryByIdRuns;
+    const beforeReplyIndex = replyIndexRuns;
+
+    // Receipt and reaction patches must NOT invalidate any of the derived signals.
+    store.apply({
+      rev: 2,
+      ops: [
+        { op: 'patch', key: 'k1', fields: { receipts: { show: true, delivered: 1, total: 1, isLocal: false } } },
+        { op: 'patch', key: 'k2', fields: { reactions: [{ emoji: '👍', memberIds: ['m-1'], reacted: true }] } },
+      ],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+
+    expect(trackHasAgent()).toBe(true);
+    expect(trackSummaries()).toHaveLength(2);
+    expect(trackSummaryById().size).toBe(2);
+    expect(trackReplyIndex().replyPositions.get('m-a1')?.get('k1')).toBe(1);
+    expect(hasAgentRuns).toBe(beforeAgent);
+    expect(summariesRuns).toBe(beforeSummaries);
+    expect(summaryByIdRuns).toBe(beforeSummaryById);
+    expect(replyIndexRuns).toBe(beforeReplyIndex);
+
+    // Retracting agent reply updates agentReplyIndex without invalidating messageSummaries.
+    store.apply({
+      rev: 3,
+      ops: [{ op: 'patch', key: 'k2', fields: { retracted: true } }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+    expect(trackSummaries()).toHaveLength(2);
+    expect(summariesRuns).toBe(beforeSummaries);
+    expect(trackReplyIndex().replyPositions.get('m-a1')?.get('k1')).toBeUndefined();
+    expect(replyIndexRuns).toBe(beforeReplyIndex + 1);
+
+    // Removing the agent row updates hasAgentMessages to false and trims messageSummaries.
+    store.apply({
+      rev: 4,
+      ops: [{ op: 'remove', key: 'k2' }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+    expect(trackHasAgent()).toBe(false);
+    expect(trackSummaries().map(s => s.id)).toEqual(['k1']);
+    expect(trackSummaryById().has('k2')).toBe(false);
+
+    // Inserting a stack row restores hasAgentMessages and records stack reply position.
+    store.apply({
+      rev: 5,
+      ops: [{ op: 'insert', after: 'k1', rows: [stackRow('stack:1', ['k3'], false)] }],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+    });
+    expect(trackHasAgent()).toBe(true);
+    expect(trackReplyIndex().replyPositions.get('m-a1')?.get('m-anchor')).toBe(1);
+  });
 });

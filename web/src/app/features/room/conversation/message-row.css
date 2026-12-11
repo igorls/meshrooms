@@ -5,14 +5,16 @@
   column-gap: var(--space-5);
   align-items: start;
   max-inline-size: var(--measure-column);
+  margin-block: var(--space-2) var(--space-1);
   margin-inline: auto;
-  padding-block: var(--space-3) var(--space-1);
+  padding-block: var(--space-3);
   padding-inline: var(--space-3);
   border-radius: var(--radius-control);
   transition: background-color var(--dur-feedback) var(--ease-out);
 }
 
 :host(.mr-message--continuation) {
+  margin-block: 0 var(--space-1);
   padding-block: var(--space-1);
 }
 
@@ -329,7 +331,7 @@
     grid-template-columns: 28px minmax(0, 1fr);
     column-gap: var(--space-3);
     align-items: center;
-    padding-block: var(--space-3) var(--space-2);
+    padding-block: var(--space-3);
     padding-inline: var(--space-2);
   }
 

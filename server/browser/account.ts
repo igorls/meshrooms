@@ -1,9 +1,15 @@
 import { Database } from 'bun:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import { ACCOUNT_ROOM_ID, browserProtocol, deviceId, verify, type AccountAction, type SignedCommand } from '../../src/browser/protocol';
+import { isValidVaultSlot, VAULT_MAX_BYTES, VAULT_MAX_SLOTS, type VaultSlot } from '../../src/browser/account-vault';
+import type { SignedRoster } from '../../src/browser/relay-crypto';
 import { admitBetaDevice, betaDevices, betaPerson, BETA_DEVICES_PER_PERSON } from './invites';
 import { decodeJwt, FETCH_TIMEOUT_MS, getJson, readText, SigningKeys, type Jwt } from './jwt';
-import { hasBillingTables, releaseAccount } from './store';
+import {
+  clearAccountDevices, deleteAccountVault, ensureAccountVaultTables, getAccountVault, hasBillingTables,
+  listAccountDevices, listAccountHumanRoomMemberships, putAccountVault, recordAccountDevice, releaseAccount,
+  removeAccountDevice,
+} from './store';
 
 /**
  * Signing in with the BentoKit Account (docs/flows/bentokit-account.md). A device links the account to the person it
@@ -23,18 +29,35 @@ export const LOGIN_TTL_MS = 10 * 60_000;
 export const LOGINS_PER_DEVICE = 3, LOGINS_PER_ADDRESS = 20, MAX_LOGINS = 10_000;
 /** How long an event's `jti` is remembered, so a replayed event changes nothing; and the clock skew allowed on `iat`. */
 export const EVENT_MEMORY_MS = 30 * 86_400_000, EVENT_SKEW_MS = 5 * 60_000;
-/** The largest event body taken (a single JWT), and the largest signed command. */
-export const EVENT_MAX_BYTES = 16_384, COMMAND_MAX_BYTES = 8_192;
+/** The largest event body taken (a single JWT), largest standard signed command, and largest vault-put command. */
+export const EVENT_MAX_BYTES = 16_384, COMMAND_MAX_BYTES = 8_192, ACCOUNT_VAULT_COMMAND_MAX_BYTES = 96 * 1024;
 export { FORCED_KEYS_MIN_MS } from './jwt';
 const CACHE_MS = 3_600_000;
-const ACTIONS = new Set<AccountAction>(['account-login', 'account-complete', 'account-status', 'account-unlink', 'account-keep-room']);
+const ACTIONS = new Set<AccountAction>([
+  'account-login', 'account-complete', 'account-status', 'account-unlink', 'account-keep-room',
+  'account-vault-get', 'account-vault-put', 'account-rooms-admit',
+]);
+
+export type AccountAdmitRoomResult = {
+  roomId: string;
+  memberId: string;
+  title: string;
+  alreadyInRoom?: boolean;
+  roster?: SignedRoster | null;
+};
+
+export type AccountRoomAdmitter = (
+  device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown },
+  memberships: readonly { roomId: string; memberId: string }[],
+) => Promise<AccountAdmitRoomResult[]>;
 
 export type AccountConfig = { issuer: string; clientId: string };
 /** What the HTTP layer sends back: JSON, or a redirect for a browser's navigation. */
 export type AccountAnswer = { status: number; body: Record<string, unknown> } | { status: 303; location: string };
 export type AccountOptions = { now?: () => number; fetch?: typeof fetch; log?: (event: Record<string, string | number | undefined>) => void;
   /** Tests lower these (LOGINS_PER_ADDRESS, MAX_LOGINS). */ loginsPerAddress?: number; maxLogins?: number;
-  /** Paid plans (billing.ts): its notices come to the same receiver, and links and deletions reach its rooms. */ billing?: AccountBilling };
+  /** Paid plans (billing.ts): its notices come to the same receiver, and links and deletions reach its rooms. */ billing?: AccountBilling;
+  /** Admits an account-linked device into rooms where the account holds human membership (`account-rooms-admit`). */ admitRooms?: AccountRoomAdmitter };
 
 /**
  * What billing (billing.ts) hooks into sign-in. The database calls run inside sign-in's own transactions on the
@@ -95,6 +118,7 @@ export class AccountService {
   private readonly loginsPerAddress: number;
   private readonly maxLogins: number;
   private readonly billing?: AccountBilling;
+  private readonly admitRooms?: AccountRoomAdmitter;
 
   /** `path`: the admission database, where the links live next to beta admission (and its backups). */
   constructor(path: string, readonly config: AccountConfig, options: AccountOptions = {}) {
@@ -104,6 +128,7 @@ export class AccountService {
     this.loginsPerAddress = options.loginsPerAddress ?? LOGINS_PER_ADDRESS;
     this.maxLogins = options.maxLogins ?? MAX_LOGINS;
     this.billing = options.billing;
+    this.admitRooms = options.admitRooms;
     this.keys = new SigningKeys(async () => (await this.endpoints()).jwks_uri, { fetch: this.fetch, now: this.now });
     this.db = new Database(path, { create: true });
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
@@ -118,6 +143,7 @@ export class AccountService {
     const columns = this.db.query('PRAGMA table_info(account_logins)').all() as { name: string }[];
     if (!columns.some(column => column.name === 'address')) this.db.exec("ALTER TABLE account_logins ADD COLUMN address TEXT NOT NULL DEFAULT ''");
     this.db.exec('CREATE INDEX IF NOT EXISTS account_logins_address ON account_logins(address)');
+    ensureAccountVaultTables(this.db);
   }
 
   close() { this.db.close(); }
@@ -152,7 +178,7 @@ export class AccountService {
 
   private async command(request: Request, origin: string, address: string): Promise<Record<string, unknown>> {
     if (request.headers.get('origin') !== origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') fail(403, 'Use the room application to sign in.', 'forbidden-request');
-    const text = await readText(request, COMMAND_MAX_BYTES);
+    const text = await readText(request, ACCOUNT_VAULT_COMMAND_MAX_BYTES);
     if (text === undefined) fail(413, 'Request too large.', 'request-too-large');
     let input: SignedCommand | undefined;
     try { input = JSON.parse(text!) as SignedCommand; } catch { fail(400, 'Invalid request.', 'invalid-json'); }
@@ -160,6 +186,7 @@ export class AccountService {
     if (!c || c.protocol !== browserProtocol || c.origin !== origin || c.roomId !== ACCOUNT_ROOM_ID || !ACTIONS.has(c.action as AccountAction)
       || typeof c.id !== 'string' || !/^[a-f0-9-]{36}$/.test(c.id) || !Number.isSafeInteger(c.at) || Math.abs(this.now() - c.at) > 60_000
       || !c.payload || typeof c.payload !== 'object' || Array.isArray(c.payload)) fail(400, 'This request has expired or is invalid. Try again.', 'invalid-request');
+    if (c!.action !== 'account-vault-put' && Buffer.byteLength(text!, 'utf8') > COMMAND_MAX_BYTES) fail(413, 'Request too large.', 'request-too-large');
     if (typeof input!.publicKey !== 'string' || typeof input!.signature !== 'string' || !await verify(input!.publicKey, c, input!.signature)) fail(401, 'This device could not be authenticated.', 'auth-failed');
     const device = await deviceId(input!.publicKey);
     const action = c!.action as AccountAction;
@@ -170,7 +197,10 @@ export class AccountService {
         : action === 'account-complete' ? await this.complete(device, c!.payload)
         : action === 'account-unlink' ? this.unlink(device)
         : action === 'account-keep-room' ? this.keepRoom(device, c!.payload)
-        : { linked: this.linkedAccount(device) !== undefined };
+        : action === 'account-vault-get' ? this.vaultGet(device)
+        : action === 'account-vault-put' ? this.vaultPut(device, c!.payload)
+        : action === 'account-rooms-admit' ? await this.roomsAdmit(device, input!.publicKey, c!.payload)
+        : this.status(device);
       status = 200;
       return answer;
     } catch (error) {
@@ -201,6 +231,7 @@ export class AccountService {
     const target = new URL(discovery.authorization_endpoint);
     target.search = new URLSearchParams({
       client_id: this.config.clientId, redirect_uri: `${origin}/api/account/callback`, response_type: 'code', scope: 'openid email profile',
+      prompt: 'login',
       state, nonce, code_challenge: b64url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
     }).toString();
     return { url: target.toString() };
@@ -254,7 +285,10 @@ export class AccountService {
       const person = this.personOf(device), at = this.now();
       const linked = (this.db.query('SELECT person FROM account_links WHERE account=?').get(account) as { person: string } | null)?.person;
       const mine = (this.db.query('SELECT account FROM account_links WHERE person=?').get(person) as { account: string } | null)?.account;
-      if (linked === person) return false;
+      if (linked === person) {
+        recordAccountDevice(this.db, account, device, at);
+        return false;
+      }
       if (mine !== undefined) fail(409, 'This browser is already signed in with another BentoKit Account. Sign out first.', 'account-other-linked');
       if (linked !== undefined && betaDevices(this.db, linked).length > 0) {
         // The account's person can create rooms: this device joins them, if it is nobody else's yet.
@@ -263,11 +297,16 @@ export class AccountService {
         if (!admitBetaDevice(this.db, device, linked, at)) fail(429, `This account already has ${BETA_DEVICES_PER_PERSON} devices that can create rooms.`, 'account-device-limit');
         // Rooms this device made while it was a person of its own go with it.
         this.billing?.adopt(this.db, person, account, at);
+        recordAccountDevice(this.db, account, device, at);
         return true;
       }
-      // The account's earlier link was a device that never got room creation: it moves here.
-      if (linked !== undefined) this.db.query('DELETE FROM account_links WHERE account=?').run(account);
+      // The account's earlier link was a device that never got room creation: it moves here, while keeping its device record for room sync.
+      if (linked !== undefined) {
+        recordAccountDevice(this.db, account, linked, at);
+        this.db.query('DELETE FROM account_links WHERE account=?').run(account);
+      }
       this.db.query('INSERT INTO account_links (person, account, linked_at) VALUES (?,?,?)').run(person, account, at);
+      recordAccountDevice(this.db, account, device, at);
       this.billing?.adopt(this.db, person, account, at);
       return false;
     }).immediate();
@@ -282,8 +321,118 @@ export class AccountService {
     return this.db.transaction(() => this.billing!.keepRoom(this.db, account, roomId as string, this.now())).immediate();
   }
 
+  /** Status of this device's account link and whether an encrypted vault is stored for it. */
+  private status(device: string): Record<string, unknown> {
+    const account = this.linkedAccount(device);
+    if (!account) return { linked: false };
+    const vault = getAccountVault(this.db, account);
+    return vault ? { linked: true, hasVault: true, vaultVersion: vault.version } : { linked: true };
+  }
+
+  /** Returns the opaque client-encrypted vault blob for this device's linked account, or null if none exists yet. */
+  private vaultGet(device: string): Record<string, unknown> {
+    const account = this.linkedAccount(device) ?? fail(403, 'Sign in with a BentoKit Account first.', 'account-not-linked');
+    const row = getAccountVault(this.db, account);
+    if (!row) return { vault: null };
+    let slots: VaultSlot[] = [];
+    try { slots = JSON.parse(row.slotsJson) as VaultSlot[]; } catch { slots = []; }
+    return {
+      vault: {
+        version: row.version,
+        ciphertext: row.ciphertext,
+        iv: row.iv,
+        slots,
+        adkPublicKey: row.adkPublicKey,
+        updatedAt: row.updatedAt,
+      },
+    };
+  }
+
+  /** Stores or updates the opaque client-encrypted vault blob with optimistic concurrency (`expectedVersion`). */
+  private vaultPut(device: string, payload: Record<string, unknown>): Record<string, unknown> {
+    const account = this.linkedAccount(device) ?? fail(403, 'Sign in with a BentoKit Account first.', 'account-not-linked');
+    const expectedVersion = payload.expectedVersion;
+    const ciphertext = payload.ciphertext;
+    const iv = payload.iv;
+    const adkPublicKey = payload.adkPublicKey;
+    const slots = payload.slots;
+    if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+      fail(400, 'Invalid vault version.', 'invalid-request');
+    }
+    if (typeof ciphertext !== 'string' || !ciphertext || typeof iv !== 'string' || iv.length < 12 || iv.length > 32) {
+      fail(400, 'Invalid vault ciphertext or IV.', 'invalid-request');
+    }
+    if (typeof adkPublicKey !== 'string' || adkPublicKey.length !== 88) {
+      fail(400, 'Invalid account delegation public key.', 'invalid-request');
+    }
+    if (!Array.isArray(slots) || slots.length === 0 || slots.length > VAULT_MAX_SLOTS || !slots.every(isValidVaultSlot)) {
+      fail(400, 'Invalid vault unlock slots.', 'invalid-request');
+    }
+    const slotsJson = JSON.stringify(slots);
+    const totalBytes = Buffer.byteLength(ciphertext as string, 'utf8') + Buffer.byteLength(slotsJson, 'utf8');
+    if (totalBytes > VAULT_MAX_BYTES) {
+      fail(413, 'Encrypted vault exceeds the 64 KB size limit.', 'vault-too-large');
+    }
+    const at = this.now();
+    const result = this.db.transaction(() => {
+      recordAccountDevice(this.db, account, device, at);
+      return putAccountVault(this.db, {
+        accountId: account,
+        expectedVersion: expectedVersion as number,
+        ciphertext: ciphertext as string,
+        iv: iv as string,
+        slotsJson,
+        adkPublicKey: adkPublicKey as string,
+        updatedAt: at,
+      });
+    }).immediate();
+    if (!result.ok) {
+      return fail(409, `Vault was updated elsewhere (current version ${result.currentVersion}). Refresh and retry.`, 'vault-version-conflict');
+    }
+    return { version: result.version, updatedAt: at };
+  }
+
+  /**
+   * Admits this account-linked device to rooms where the account already holds active human membership.
+   * Server admission alone grants no E2EE trust: the device must still unlock its vault and self-certify via ADK.
+   */
+  private async roomsAdmit(device: string, publicKey: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const account = this.linkedAccount(device) ?? fail(403, 'Sign in with a BentoKit Account first.', 'account-not-linked');
+    if (!this.admitRooms) return { admitted: [] };
+    let roomIds: string[] | undefined;
+    if (payload.roomIds !== undefined) {
+      if (!Array.isArray(payload.roomIds) || payload.roomIds.length > 256 || !payload.roomIds.every(r => typeof r === 'string' && /^[a-f0-9-]{36}$/.test(r))) {
+        fail(400, 'Invalid room list.', 'invalid-request');
+      }
+      roomIds = payload.roomIds as string[];
+    }
+    const person = this.personOf(device);
+    const knownDevices = new Set<string>([
+      device,
+      ...listAccountDevices(this.db, account),
+      ...betaDevices(this.db, person),
+    ]);
+    const memberships = listAccountHumanRoomMemberships(this.db, [...knownDevices], roomIds);
+    if (!memberships.length) return { admitted: [] };
+    const admitted = await this.admitRooms(
+      {
+        id: device,
+        publicKey,
+        ...(typeof payload.label === 'string' ? { label: payload.label } : {}),
+        ...(typeof payload.enc === 'string' ? { enc: payload.enc } : {}),
+        ...(typeof payload.encVersion === 'number' ? { encVersion: payload.encVersion } : {}),
+        ...(typeof payload.encSig === 'string' ? { encSig: payload.encSig } : {}),
+        ...(payload.cap !== undefined ? { cap: payload.cap } : {}),
+      },
+      memberships,
+    );
+    return { admitted };
+  }
+
   /** Forgets the link of this device's person. The identity service session, if any, is the person's own to end. */
   private unlink(device: string) {
+    const account = this.linkedAccount(device);
+    if (account) removeAccountDevice(this.db, account, device);
     this.db.query('DELETE FROM account_links WHERE person=?').run(this.personOf(device));
     return { linked: false };
   }
@@ -357,6 +506,8 @@ export class AccountService {
       // An account never linked here is accepted too.
       if (purged) {
         this.db.query('DELETE FROM account_links WHERE account=?').run(subject!.sub as string);
+        deleteAccountVault(this.db, subject!.sub as string);
+        clearAccountDevices(this.db, subject!.sub as string);
         if (hasBillingTables(this.db)) releaseAccount(this.db, subject!.sub as string, at);
       }
       return true;

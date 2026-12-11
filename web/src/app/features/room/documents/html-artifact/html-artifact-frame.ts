@@ -193,6 +193,9 @@ export class HtmlArtifactFrame {
 
   private bridge: HtmlArtifactBridge | null = null;
   private mountedIframe: HTMLIFrameElement | null = null;
+  private historyBaselineHref: string | null = null;
+  private historyBaselineLength = 0;
+  private popstateCleanup: (() => void) | null = null;
   private lastSrcdoc = '';
   private approvedPath: string | null = null;
   private approvedRevision: string | null = null;
@@ -720,9 +723,26 @@ export class HtmlArtifactFrame {
     return `${path}\0${rev ?? ''}\0${sinceRev ?? ''}`;
   }
 
-  private haltWithReason(reason: StopReason, clearErrors = false): void {
+  private haltWithReason(reason: StopReason, clearErrors = false, rewindHistory = false): void {
+    const iframeToDetach = rewindHistory ? this.mountedIframe : null;
+    const hostWindow = this.doc.defaultView;
+    const baseHref = this.historyBaselineHref;
+    const baseLen = this.historyBaselineLength;
     this.teardownBridge();
     this.mountedIframe = null;
+    if (rewindHistory && iframeToDetach && iframeToDetach.isConnected) {
+      iframeToDetach.remove();
+    }
+    if (rewindHistory && hostWindow && baseHref !== null) {
+      const delta = hostWindow.history.length - baseLen;
+      if (delta > 0 && hostWindow.location.href === baseHref) {
+        try {
+          hostWindow.history.go(-delta);
+        } catch {
+          // Ignore history rewind errors in synthetic environments.
+        }
+      }
+    }
     this.running.set(false);
     this.verifyingRevision.set(false);
     this.stopReason.set(reason);
@@ -788,7 +808,7 @@ export class HtmlArtifactFrame {
       },
       onNavigatedAway: () => {
         this.bridge = null;
-        this.haltWithReason('navigated-away');
+        this.haltWithReason('navigated-away', false, true);
       },
       onAbuseStopped: () => {
         this.bridge = null;
@@ -801,6 +821,15 @@ export class HtmlArtifactFrame {
     });
     this.bridge = bridge;
     this.mountedIframe = iframe;
+    this.historyBaselineHref = hostWindow.location.href;
+    this.historyBaselineLength = hostWindow.history.length;
+    const onPopState = (): void => {
+      this.haltWithReason('navigated-away');
+    };
+    hostWindow.addEventListener('popstate', onPopState);
+    this.popstateCleanup = () => {
+      hostWindow.removeEventListener('popstate', onPopState);
+    };
     // Load the dedicated `/artifact-frame` host shell (independent strict HTTP CSP, opaque `null` origin),
     // then attach its contentWindow for host-ready / init source verification (bridge never posts to contentWindow).
     iframe.src = ARTIFACT_FRAME_PATH;
@@ -808,6 +837,12 @@ export class HtmlArtifactFrame {
   }
 
   private teardownBridge(): void {
+    if (this.popstateCleanup) {
+      this.popstateCleanup();
+      this.popstateCleanup = null;
+    }
+    this.historyBaselineHref = null;
+    this.historyBaselineLength = 0;
     if (this.bridge) {
       this.bridge.destroy();
       this.bridge = null;

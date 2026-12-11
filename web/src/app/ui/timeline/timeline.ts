@@ -113,6 +113,8 @@ export class Timeline<Row = unknown> {
   private lastNearTopSignature = '';
   private lastEmittedRange = '';
   private lastObservedWidth = 0;
+  private lastTotalSize = -1;
+  private measuring = false;
   private flushPending = false;
   private destroyed = false;
   private readonly observedEls = new WeakSet<HTMLElement>();
@@ -146,6 +148,15 @@ export class Timeline<Row = unknown> {
       scrollEndThreshold: SCROLL_END_THRESHOLD_PX,
       overscan: OVERSCAN_ROWS,
       useApplicationRefTick: false,
+      onChange: (instance, sync) => {
+        if (this.destroyed || this.measuring) return;
+        const totalSize = instance.getTotalSize();
+        if (sync || totalSize !== this.lastTotalSize) {
+          this.lastTotalSize = totalSize;
+          this.syncRowPositions();
+          this.scheduleFlush();
+        }
+      },
       initialMeasurementsCache: saved?.items,
       initialOffset: saved && !saved.atEnd && saved.offset !== null ? saved.offset : undefined,
       rangeExtractor: range => {
@@ -170,7 +181,8 @@ export class Timeline<Row = unknown> {
     mixedReadWrite: () => {
       const roomKey = this.snapshotKey();
       const bucket = this.widthBucket();
-      const measurements = untracked(() => this.v.measurementsCache());
+      const core = untracked(() => this.v());
+      const measurements = measurementsOf(core);
       const reads: Array<{ el: HTMLElement; key: string; idx: number; h: number }> = [];
 
       // Pass 1 (read-only): read all mounted row heights in one layout before any virtualizer/scrollTop writes.
@@ -185,33 +197,33 @@ export class Timeline<Row = unknown> {
 
       // Pass 2 (write): update changed sizes first so measureElement sees delta === 0 when registering ResizeObserver.
       let changed = false;
-      for (const { el, key, idx, h } of reads) {
-        if (key && idx >= 0 && h > 0) {
-          const currentSize = measurements.at(idx)?.size;
-          if (currentSize === undefined || Math.abs(h - currentSize) > 0.5) {
-            this.v.resizeItem(idx, h);
-            changed = true;
+      this.measuring = true;
+      try {
+        for (const { el, key, idx, h } of reads) {
+          if (key && idx >= 0 && h > 0) {
+            const currentSize = measurements.at(idx)?.size;
+            if (currentSize === undefined || Math.abs(h - currentSize) > 0.5) {
+              this.v.resizeItem(idx, h);
+              changed = true;
+            }
+            this.snapshots.recordSize(roomKey, bucket, key, h);
           }
-          this.snapshots.recordSize(roomKey, bucket, key, h);
+          if (!this.observedEls.has(el) && el.isConnected) {
+            this.observedEls.add(el);
+            this.v.measureElement(el);
+          }
         }
-        if (!this.observedEls.has(el)) {
-          this.observedEls.add(el);
-          this.v.measureElement(el);
-        }
+      } finally {
+        this.measuring = false;
       }
-      // Before paint: put a held row back where the reader saw it, whatever the resize did to the scroll position.
-      if (changed) this.applyHold();
+      if (changed) {
+        this.lastTotalSize = core.getTotalSize();
+        this.syncRowPositions();
+        // Before paint: put a held row back where the reader saw it, whatever the resize did to the scroll position.
+        this.applyHold();
+        this.scheduleFlush();
+      }
       this.applyWidthHold();
-      // useApplicationRefTick is false; flush updated item.start positions once when a row height changes.
-      if (changed && !this.flushPending) {
-        this.flushPending = true;
-        queueMicrotask(() => {
-          this.flushPending = false;
-          if (!this.destroyed) {
-            this.cdr.markForCheck();
-          }
-        });
-      }
     },
   });
 
@@ -267,6 +279,7 @@ export class Timeline<Row = unknown> {
       if (this.activeSnapshotKey !== null && this.activeSnapshotKey !== nextKey) {
         this.saveSnapshotFor(this.activeSnapshotKey);
         this.lastNearTopSignature = '';
+        this.lastTotalSize = -1;
         this.hadRows = false;
         this.unplace();
         this.focusedIndex.set(null);
@@ -415,13 +428,27 @@ export class Timeline<Row = unknown> {
     // Every row's start, not only those in the range: the range may still be the one for the old scroll position.
     const core = untracked(() => this.v());
     const measurements = measurementsOf(core);
-    for (const ref of this.rowEls()) {
+    for (const ref of untracked(() => this.rowEls())) {
       const el = ref.nativeElement;
       const start = measurements.at(Number(el.dataset['index']))?.start;
       if (start !== undefined) el.style.transform = `translateY(${String(start)}px)`;
     }
-    const inner = this.scroller().nativeElement.querySelector<HTMLElement>(':scope > .mr-timeline__inner');
+    const inner = untracked(() => this.scroller()).nativeElement.querySelector<HTMLElement>(
+      ':scope > .mr-timeline__inner'
+    );
     if (inner) inner.style.height = `${String(core.getTotalSize())}px`;
+  }
+
+  /** useApplicationRefTick is false; flush updated item.start bindings once when row heights change. */
+  private scheduleFlush(): void {
+    if (this.flushPending || this.destroyed) return;
+    this.flushPending = true;
+    queueMicrotask(() => {
+      this.flushPending = false;
+      if (!this.destroyed) {
+        this.cdr.markForCheck();
+      }
+    });
   }
 
   private applyHold(): void {

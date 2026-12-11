@@ -18,7 +18,7 @@ export const REACH_GRACE_MS = 30_000;
 const dismissKey = (roomId: string, agentId: string) => `reach-notice-dismissed:${roomId}:${agentId}`;
 
 /** What this page last saw of an agent, and since when. `present` is listening or working, with a recent check-in. */
-type Seen = { readonly state: 'offline' | 'online' | 'quiet' | 'present'; readonly since: number };
+type Seen = { readonly state: 'offline' | 'relay' | 'online' | 'quiet' | 'present'; readonly since: number };
 
 interface Unreachable {
   readonly agent: BrowserMember;
@@ -95,7 +95,7 @@ export class ReachNotice {
         for (const agent of connected ? mine : []) {
           const a = activities.get(agent.id);
           if (!a) continue;
-          const state = a.state === 'offline' || a.state === 'online' ? a.state : a.quiet === undefined ? 'present' : 'quiet';
+          const state = a.state === 'offline' || a.state === 'online' || a.state === 'relay' ? a.state : a.quiet === undefined ? 'present' : 'quiet';
           const prev = before.get(agent.id);
           next.set(agent.id, prev?.state === state ? prev : { state, since: Date.now() });
           changed ||= prev?.state !== state;
@@ -137,10 +137,11 @@ export class ReachNotice {
       if (!trouble) return [];
       const wrote = Object.hasOwn(lastWrote, agent.id) ? lastWrote[agent.id] : 0;
       // The last sign of it: a message, or the check-in its activity still reports.
-      const lastSign = trouble.kind === 'offline' ? wrote : Math.max(wrote, now - trouble.quiet);
-      if (trouble.kind === 'offline') {
+      const lastSign = trouble.kind === 'offline' || trouble.kind === 'relay-only' ? wrote : Math.max(wrote, now - trouble.quiet);
+      if (trouble.kind === 'offline' || trouble.kind === 'relay-only') {
         const s = seen.get(agent.id);
-        if (s?.state !== 'offline' || tick - s.since < REACH_GRACE_MS) return [];
+        const expected = trouble.kind === 'offline' ? 'offline' : 'relay';
+        if (s?.state !== expected || tick - s.since < REACH_GRACE_MS) return [];
       }
       // Dismissed after that last sign: the same absence, already told.
       if (Object.hasOwn(dismissed, agent.id) && lastSign <= dismissed[agent.id]) return [];
@@ -158,6 +159,7 @@ export class ReachNotice {
     if (list.length !== 1) return t.reachSeveral;
     const trouble = list[0].trouble;
     if (trouble.kind === 'offline') return t.reachOffline;
+    if (trouble.kind === 'relay-only') return t.reachRelayOnly;
     return this.copy.format(trouble.kind === 'not-listening' ? t.reachNotListening : t.reachNoCheckIn, {
       duration: this.ago(trouble.quiet),
     });

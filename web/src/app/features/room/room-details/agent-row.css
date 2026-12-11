@@ -31,6 +31,7 @@
 }
 
 .mr-agent-row__dot.is-idle,
+.mr-agent-row__dot.is-relay,
 .mr-agent-row__dot.is-online {
   background: var(--color-online);
 }
@@ -145,4 +146,12 @@
 
 .mr-agent-row__link:hover {
   text-decoration: underline;
+}
+
+.mr-agent-row__note--action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  white-space: normal;
 }

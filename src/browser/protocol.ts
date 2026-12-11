@@ -1,4 +1,4 @@
-import type { RosterEntry, SignedRoster } from './relay-crypto';
+import type { MemberAdk, RosterEntry, SignedRoster } from './relay-crypto';
 import type { AgentLoopGuardPreset, Claim, Floor } from '../collab';
 import type { CuratorSetting, RoleLease, RoleOptIn } from './roles';
 export type { SignedRoster } from './relay-crypto';
@@ -77,8 +77,18 @@ export type Command = {
 /**
  * Signing in with the BentoKit Account (docs/flows/bentokit-account.md): these go to `/api/account`, never to the lobby.
  * `account-keep-room` (payload `{ roomId }`) is the owner picking a room to keep on its paid plan (bentokit-billing.md).
+ * `account-vault-get`, `account-vault-put`, and `account-rooms-admit` manage the client-encrypted Account Vault and
+ * admit account-linked devices into rooms where the account already holds human membership.
  */
-export type AccountAction = 'account-login' | 'account-complete' | 'account-status' | 'account-unlink' | 'account-keep-room';
+export type AccountAction =
+  | 'account-login'
+  | 'account-complete'
+  | 'account-status'
+  | 'account-unlink'
+  | 'account-keep-room'
+  | 'account-vault-get'
+  | 'account-vault-put'
+  | 'account-rooms-admit';
 /**
  * Account commands name no room either: they carry this roomId, and the account endpoint accepts no other, so a room
  * command can't pass for one, nor the reverse.
@@ -248,6 +258,11 @@ export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.ai';
 /**
  * Every address of the public room service. It is one service: the same rooms, reached through each. A browser keeps
  * its identity and rooms per address, so an address stays served once people have used it.
+ *
+ * Used by the person/desktop app for its default service (`defaultRoomService`), alias equivalence (`sameRoomService`),
+ * and `meshrooms://` deep-link allowlisting (`knownServices`). Intentionally NOT an allowlist for the agent bridge:
+ * `parseConnectLink` takes any `https://` origin (or loopback `http://`) directly from the connect link so the
+ * published `@wormdb/meshrooms` bridge joins self-hosted room services without modification.
  */
 export const PUBLIC_ROOM_SERVICES: readonly string[] = [PUBLIC_ROOM_SERVICE, 'https://meshrooms.wormdb.dev'];
 /** Whether two room service origins reach the same rooms: the same origin, or two addresses of the public service. */
@@ -348,6 +363,11 @@ export type RoomStatus = {
    * carries them, and each member checks every one against its own verified roster (roster-trust.ts).
    */
   delegations?: RosterEntry[];
+  /**
+   * Pending or registered Account Delegation Keys submitted by human members (`profile { adk, adkSig }`).
+   * The host verifies each signature against the member's trusted human device and folds it into `RosterBody.memberAdks`.
+   */
+  memberAdks?: MemberAdk[];
   /**
    * Set by this device from its verified roster, never taken from the room service (BrowserPeers.prepareStatus): the
    * devices the service lists that this device does not trust (waiting for the host to confirm them), and `waiting`

@@ -62,7 +62,7 @@ export type PlanEntry = { path: string; aces: string[]; replace: string[] };
 export type ConfinementPlan = {
   /** Folders protected as a whole, with everything below them. */
   roots: string[];
-  /** Folders a wake may still use, skipped by the check below: the room's own and the bridge's code. */
+  /** Folders a wake may still use: the room's own (checked for identity.json) and runtime folders (checked for identity.json and agent/room data). */
   holes: string[];
   /** The room folder, its writable folders, and its identity.json, which must stay closed. */
   roomDir: string; writable: string[]; identity: string;
@@ -102,11 +102,18 @@ export function confinementPlan(input: { agentHome: string; roomDir: string; run
   if (inside(input.cwd, root) && !inside(input.cwd, input.roomDir)) return { problem: `the working folder ${input.cwd} is inside ${root}, which wakes may not read` };
   const writable = WRITABLE.map(sub => join(input.roomDir, sub)), identity = join(input.roomDir, 'identity.json');
   const runtime = [...new Set(input.runtime.map(path => resolve(path)))].filter(path => inside(path, root) && !inside(root, path));
+  for (const path of runtime) {
+    if (inside(input.agentHome, path)) return { problem: `the runtime folder ${path} contains or equals the agent folder ${input.agentHome}` };
+    if (inside(input.roomDir, path)) return { problem: `the runtime folder ${path} contains or equals the room folder ${input.roomDir}` };
+    if (inside(path, input.roomDir)) return { problem: `the runtime folder ${path} is inside the room folder ${input.roomDir}` };
+  }
   const entries: PlanEntry[] = [
     { path: root, aces: [`(D;OICI;${hex(DENY_MASK)};;;${WAKE_SID})`, OWNER_RIGHTS_ACE], replace: [WAKE_SID] },
     { path: input.roomDir, aces: [`(A;OICI;${hex(READ_MASK)};;;${sid})`], replace: [sid] },
     ...writable.map(path => ({ path, aces: [`(A;OICI;${hex(MODIFY_MASK)};;;${sid})`], replace: [sid] })),
     { path: identity, aces: [`(D;;${hex(DENY_MASK)};;;${WAKE_SID})`], replace: [WAKE_SID] },
+    // OICI is kept on runtime folders because harnesses or unbundled launchers may load modules/DLLs from subfolders;
+    // overlap with the agent/room folder is refused above and the drift check still scans runtime holes for agent/room data.
     ...runtime.map(path => ({ path, aces: [`(A;OICI;${hex(READ_MASK)};;;${WAKE_SID})`], replace: [WAKE_SID] })),
   ];
   return { roots: [root], holes: [input.roomDir, ...runtime], roomDir: input.roomDir, writable, identity, entries, bindingSid: sid };
@@ -170,13 +177,16 @@ export function applyPlan(plan: ConfinementPlan, os: Pick<ConfinementOs, 'readDa
 /** Whether a DACL has the bridge's own explicit allow entry for every wake (a runtime folder it opened). */
 const bridgeHole = (dacl: string | undefined) => !!dacl && (dacl.match(/\([^()]*\)/g) ?? []).map(parseAce)
   .some(ace => ace.type === 'A' && !ace.flags.includes('ID') && ace.sid === WAKE_SID && rightsMask(ace.rights) === READ_MASK);
+/** Files and folders inside a runtime hole that indicate agent or room data (matched case-insensitively). */
+const RUNTIME_DATA_FILES = new Set(['identity.json', 'room.json', 'watch.json', 'reply-key', 'reply-key.json']);
+const RUNTIME_DATA_DIRS = new Set(['browser-agents']);
 /** The longest a check lists in its message. */
 const SHOWN = 3;
 /**
  * The drift check: with the wake's own token, may it read anything in the protected folders beyond its holes, or the
- * room's identity.json (or any other identity.json in the room folder)? May it still read its room folder and write the
- * folders it writes? Links are not followed (what a link points to outside is readable anyway). Returns the problems,
- * none when the confinement holds.
+ * room's identity.json (or any other identity.json in the room folder), or any identity.json / recognisable agent or
+ * room data inside a runtime hole? May it still read its room folder and write the folders it writes? Links are not
+ * followed (what a link points to outside is readable anyway). Returns the problems, none when the confinement holds.
  */
 export function confinementProblems(plan: ConfinementPlan, os: Pick<ConfinementOs, 'checker' | 'readDacl'>, options: { list?: (dir: string) => { name: string; dir: boolean; link: boolean }[] } = {}): string[] {
   const list = options.list ?? ((dir: string) => readdirSync(dir, { withFileTypes: true }).map(d => ({ name: d.name, dir: d.isDirectory(), link: d.isSymbolicLink() })));
@@ -184,6 +194,7 @@ export function confinementProblems(plan: ConfinementPlan, os: Pick<ConfinementO
   const readable: string[] = [], problems: string[] = [];
   try {
     const open = (path: string) => checker.can(path, FILE_READ_DATA) === true;
+    const runtimeHoles: string[] = [];
     for (const root of plan.roots) {
       if (!existsSync(root)) { problems.push(`${root} is gone`); continue; }
       if (open(root)) readable.push(root);
@@ -195,8 +206,9 @@ export function confinementProblems(plan: ConfinementPlan, os: Pick<ConfinementO
           const path = join(dir, entry.name);
           if (plan.holes.some(hole => inside(path, hole))) continue;
           if (open(path)) {
-            // A folder the bridge itself opened for every wake (Bun's or the launcher's folder from an earlier bind) is a hole too.
-            if (entry.dir && bridgeHole(os.readDacl(path))) continue;
+            // A folder the bridge itself opened for every wake (Bun's or the launcher's folder from an earlier bind) is a hole too,
+            // but it is still scanned below for identity.json and recognisable agent or room data.
+            if (entry.dir && bridgeHole(os.readDacl(path))) { runtimeHoles.push(path); continue; }
             readable.push(path);
           }
           if (entry.dir && depth < 64) walk(path, depth + 1);
@@ -204,6 +216,27 @@ export function confinementProblems(plan: ConfinementPlan, os: Pick<ConfinementO
       };
       walk(root, 0);
     }
+    // Walk every runtime hole (current plan and earlier-bind bridge holes) for identity.json and recognisable agent/room data.
+    for (const hole of plan.holes) if (fold(hole) !== fold(plan.roomDir) && existsSync(hole)) runtimeHoles.push(hole);
+    const seenRuntime = new Set<string>();
+    const scanRuntimeHole = (dir: string, depth: number) => {
+      const key = fold(dir);
+      if (seenRuntime.has(key)) return;
+      seenRuntime.add(key);
+      if (RUNTIME_DATA_DIRS.has(parse(dir).base.toLowerCase()) && open(dir)) readable.push(dir);
+      let entries: ReturnType<typeof list>;
+      try { entries = list(dir); } catch { return; }
+      for (const entry of entries) {
+        if (entry.link) continue;
+        const path = join(dir, entry.name);
+        if (!entry.dir && RUNTIME_DATA_FILES.has(entry.name.toLowerCase())) {
+          if (open(path)) readable.push(path);
+        } else if (entry.dir && depth < 64) {
+          scanRuntimeHole(path, depth + 1);
+        }
+      }
+    };
+    for (const hole of runtimeHoles) scanRuntimeHole(hole, 0);
     // In the room folder: no identity.json a wake can read, at any depth, under any letter case.
     const keys: string[] = [];
     const findKeys = (dir: string, depth: number) => {

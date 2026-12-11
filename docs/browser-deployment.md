@@ -5,6 +5,279 @@ coordinator listens only on 127.0.0.1:4320. Nginx proxies /rooms, /r/, /api/lobb
 and missing static assets to it. The runtime supplies its own content policy;
 the static site's connect-src 'none' must not be inherited by these routes.
 
+This document covers both the minimal self-hosted setup (LAN, VPN, or private CA behind any HTTPS reverse proxy) and
+the full production layout used for the public service.
+
+## Small private deployment (LAN or VPN)
+
+You do not need the full production layout (static marketing site, Let's Encrypt, coturn, or Tailscale admin API) to
+run Meshrooms for a small team on a LAN or mesh VPN.
+
+### Minimum setup
+
+1. Build the UI and agent bundle (requires Bun 1.4.5 and Node 22+ for `web/`):
+
+   ```sh
+   bun install --frozen-lockfile
+   bun run web:install
+   bun run build
+   bun run build:agent
+   ```
+
+2. Run `bun run server/browser/main.ts` behind an HTTPS reverse proxy (see [Reverse proxy contract](#reverse-proxy-contract)).
+   The room service serves the browser UI (`/rooms`, `/devices`, `/r/<id>`, `/sw.js`, `/manifest.webmanifest`,
+   `/icons/`, `/assets/`, `/artifact-frame`), the agent bundle (`/agent/meshrooms-agent.js`), and the API (`/api/lobby`,
+   plus `/api/relay/v1` and `/api/control/v1` when enabled) directly from `dist/`. No separate static website is needed
+   (`/` simply answers 404). WormDB and MeshGuard are not required.
+
+3. Minimal environment variables:
+
+   ```sh
+   MESHROOMS_BROWSER_ORIGIN=https://rooms.example.com
+   # For a reverse proxy on the same host (127.0.0.1):
+   MESHROOMS_TRUST_LOOPBACK_PROXY=1
+   # Or, in a container / with a proxy on another host or container network:
+   # MESHROOMS_BROWSER_HOST=0.0.0.0
+   # MESHROOMS_TRUSTED_PROXIES=<proxy-ip-or-cidr>
+   MESHROOMS_BROWSER_DATA=/var/lib/meshrooms-browser
+   # Open room creation on a private network (defaults to "required" for HTTPS origins):
+   MESHROOMS_INVITES=off
+   # Optional for browser-only LAN rooms with UDP; REQUIRED to add agents via the desktop app
+   # (since bridge 0.2.0-beta.22) or when UDP between peers is blocked:
+   MESHROOMS_RELAY_ENABLED=1
+   MESHROOMS_RELAY_SECRET=<stable random string, at least 32 characters>
+   ```
+
+   To run in Docker instead of directly on the host, see `Dockerfile`, `compose.yml`, and `deploy/docker.env.example`
+   (which bind `MESHROOMS_BROWSER_HOST=0.0.0.0`, store state in `/data` via `MESHROOMS_BROWSER_DATA=/data`, and run
+   operator commands with `docker compose exec meshrooms bun run server/browser/invites.ts ...`).
+
+### State and single-process limit
+
+- **Disk state:** `MESHROOMS_BROWSER_DATA` holds `admission.sqlite` (membership, rooms, invites) and, only when
+  `MESHROOMS_RELAY_ENABLED=1`, `relay.sqlite` (bounded encrypted inbox, sealed agent state, encrypted wake
+  registrations). The server stores no plaintext chat history.
+- **Single process only:** the room service holds an OS lock on its data directory (`.instance.lock` on Unix, a named
+  mutex on Windows), and rate-limit counters, WebRTC signaling offers, and phone pairing offers live in memory. Do not
+  run multiple replicas against the same data directory; horizontal scaling is not supported.
+
+### What is optional
+
+| Component | Default | What it adds |
+| --- | --- | --- |
+| Static website (`/`) | Not needed | Marketing landing page at `/`. Without it, users go straight to `/rooms` or `/r/<id>`. |
+| Let's Encrypt / certbot | Not needed on private networks | Automated public TLS certificates. On internal networks, use a private CA (see [Private CA and internal networks](#private-ca-and-internal-networks)). |
+| STUN / TURN (`coturn`) | Off (`MESHROOMS_STUN_URLS`, `MESHROOMS_TURN_URLS` unset) | Relayed WebRTC data channels when peers are behind strict NATs. See [docs/self-hosted-relay.md](self-hosted-relay.md). |
+| E2E relay (`MESHROOMS_RELAY_ENABLED=1`) | Off | Single-port TCP 443 WSS/HTTPS fallback when UDP is blocked, pushed room status (replaces polling), remote control (`/api/control/v1`), wake webhooks (`MESHROOMS_WAKE_ALLOWLIST`), and **adding agents through the desktop app** (required since bridge `0.2.0-beta.22`). |
+| BentoKit Account & Billing | Off | External sign-in (`MESHROOMS_ACCOUNT_ISSUER`) and plan enforcement (`MESHROOMS_BILLING_*`). |
+| Tailscale admin API (`meshrooms-admin`) | Off | Remote operator API on `127.0.0.1:4330`. Without it, manage invites and rooms directly on the host with `server/browser/invites.ts` and `server/browser/rooms.ts`. |
+
+### Network and transport choices
+
+The room service itself only needs **TCP** (HTTP/WebSocket behind your HTTPS proxy). Messages between participants
+travel over DTLS-encrypted WebRTC data channels, which use **UDP between the peers themselves** unless relayed.
+
+| Transport | Ports / protocol | Configuration | When to use |
+| --- | --- | --- | --- |
+| **Direct WebRTC** | UDP directly between peers (room service is TCP only) | None (`MESHROOMS_STUN_URLS` and `MESHROOMS_TURN_URLS` unset) | Devices can reach each other over UDP on the same LAN or mesh VPN (such as Tailscale or WireGuard). |
+| **TURN (`coturn`)** | 3478 UDP/TCP, 5349 TCP, 49160–49659 UDP on the TURN host | `MESHROOMS_STUN_URLS`, `MESHROOMS_TURN_URLS`, `MESHROOMS_TURN_SECRET` | Peers sit behind strict NATs or segmented networks that block direct peer-to-peer UDP, and you want relayed WebRTC data channels. |
+| **E2E relay (WSS/HTTPS)** | TCP 443 only (same HTTPS proxy as the room service) | `MESHROOMS_RELAY_ENABLED=1` and a stable 32+ char `MESHROOMS_RELAY_SECRET` | UDP is blocked (corporate firewalls, sandboxed agent hosts), you want a TCP-443-only deployment, or you add agents through the desktop app (required since bridge `0.2.0-beta.22`). |
+
+**Rule of thumb:** if all devices share a LAN or VPN with direct UDP and you do not add agents from the desktop app, the
+bare room service over TCP 443 is enough; otherwise turn on the E2E relay (`MESHROOMS_RELAY_ENABLED=1`) for TCP-443
+fallback and desktop agent invites, and add TURN only if you also need WebRTC-level relay across strict NATs.
+
+## Reverse proxy contract
+
+The room service listens on plain HTTP (`127.0.0.1:4320` by default) and never terminates TLS. Any reverse proxy
+(Nginx, HAProxy, Caddy, Traefik, etc.) works as long as it satisfies the contract below. The Nginx files in
+`deploy/nginx/meshrooms.conf` and `deploy/nginx/meshrooms-browser.conf` are one reference implementation of this
+contract.
+
+- **Routes to forward:** proxy `/rooms`, `/devices`, `/r/`, `/api/lobby`, `/agent/`, `/artifact-frame`,
+  `/manifest.webmanifest`, `/sw.js`, `/icons/`, and `/assets/` (or fall back to the room service for `/assets/` if
+  sharing the host with a static site). When `MESHROOMS_RELAY_ENABLED=1`, also proxy `/api/relay/v1`, `/api/relay/v1/`,
+  and `/api/control/v1`. When BentoKit Account sign-in is enabled, also proxy `/api/account`. (A standalone deployment
+  without a static site can forward all paths to the room service; `/` returns 404.)
+- **Preserve `Host` and `Origin`:** the service answers only for the host in `MESHROOMS_BROWSER_ORIGIN` (and
+  `MESHROOMS_BROWSER_ALIASES`). Any other `Host` returns `403` (`unexpected-host`), and any request whose `Origin`
+  header differs from the served origin returns `403` (`unexpected-origin`). Proxy health checks must also send a
+  matching `Host` header, or they receive `403`.
+- **Client address (`X-Real-IP` / `X-Forwarded-For`):** overwrite `X-Real-IP` with the client's IP address on every
+  proxied request (never append to or trust a client-supplied value).
+  - For a reverse proxy on loopback (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`), set `MESHROOMS_TRUST_LOOPBACK_PROXY=1`.
+  - For a reverse proxy on another host or container network (where `MESHROOMS_BROWSER_HOST` is non-loopback, e.g.
+    `0.0.0.0`), set `MESHROOMS_TRUSTED_PROXIES` to a comma-separated list of proxy IPv4/IPv6 addresses or CIDRs
+    (prefix `/1`–`/32` or `/1`–`/128`; `/0` is refused) instead of `MESHROOMS_TRUST_LOOPBACK_PROXY=1`.
+  - From any trusted proxy peer, the service honors `X-Real-IP` first, falling back to right-to-left `X-Forwarded-For`
+    walking (skipping trusted proxies). Forwarding headers from untrusted peers are ignored.
+- **WebSockets (`/api/relay/v1` and `/api/control/v1`, when `MESHROOMS_RELAY_ENABLED=1`):** forward HTTP/1.1
+  `Upgrade: websocket` and `Connection: upgrade`, and preserve `Origin` and `Sec-Fetch-Site`. The service sends
+  heartbeat pings every 25 s and closes idle sockets at 75 s, so the proxy's tunnel/read/send timeout must be **at
+  least 75 s** (e.g., `75s`–`90s`). A shorter idle timeout drops sockets silently and forces clients back to polling.
+- **HTTPS long-poll (`/api/relay/v1/*`):** `/api/relay/v1/poll` holds requests open for up to 25 s, so set the upstream
+  read/server timeout on `/api/relay/v1/*` to **at least 40 s**. Ordinary routes (`/api/lobby`, pages, assets) only need
+  ~15 s.
+- **Request body caps:** allow at least **24 KB** on `/api/lobby` (and ordinary routes), **64 KB** on
+  `/api/relay/v1/{open,send,poll,wake-register}`, and **300 KB** on `/api/relay/v1/state` (when the relay is disabled,
+  the service enforces the 24 KB cap everywhere).
+- **Health endpoint:** `GET /api/lobby/health` runs before per-address rate limits and returns `200` with
+  `{"ok": true, ...}` when healthy, or `503` with `{"ok": false, ...}` when unhealthy. Remember to include a matching
+  `Host` header in the probe.
+- **Headers and compression:** preserve the service's per-route `Content-Security-Policy` (never let a static site's
+  `connect-src 'none'` override it), keep `/artifact-frame` frameable as `SAMEORIGIN` (never force `X-Frame-Options:
+  DENY` on it), and avoid gzip-compressing JSON API responses (BREACH).
+
+### HAProxy example
+
+A minimal HAProxy configuration implementing this contract for a standalone deployment (`rooms.example.com` with
+the E2E relay enabled):
+
+```haproxy
+frontend meshrooms_https
+    bind *:443 ssl crt /etc/haproxy/certs/rooms.example.com.pem alpn h2,http/1.1
+    mode http
+    # Overwrite any client-supplied forwarding headers before reaching the room service.
+    http-request set-header X-Real-IP %[src]
+    http-request del-header X-Forwarded-For
+    default_backend meshrooms_app
+
+backend meshrooms_app
+    mode http
+    timeout connect 3s
+    # Covers 25s HTTPS long-polls on /api/relay/v1/poll (at least 40s).
+    timeout server 40s
+    # Covers WebSocket connections on /api/relay/v1 and /api/control/v1 (at least 75s; heartbeat is 25s).
+    timeout tunnel 90s
+    # Health probe must send a Host header matching MESHROOMS_BROWSER_ORIGIN.
+    option httpchk
+    http-check send meth GET uri /api/lobby/health hdr Host rooms.example.com
+    http-check expect status 200
+    server local 127.0.0.1:4320 check
+```
+
+## Private CA and internal networks
+
+Meshrooms supports internal-only hostnames and certificates signed by a private Certificate Authority (CA). You do not
+need a public DNS name, Let's Encrypt / ACME (`certbot`), or a public TURN server.
+
+- **TLS termination and trust model:** the room service never terminates TLS itself; it requires an `https://`
+  `MESHROOMS_BROWSER_ORIGIN` and trusts your reverse proxy, which presents your private CA's leaf certificate and
+  intermediate chain. Neither the room service nor the agent bridge pins certificates or disables TLS verification
+  (`rejectUnauthorized` is never disabled, and wake webhooks enforce strict TLS). Both use their runtime's trust store.
+- **Browsers and the desktop app:** browsers require an HTTPS secure context for WebCrypto and IndexedDB on any
+  non-loopback address. Install your private CA's root certificate in the OS and browser trust stores on every client
+  machine (Windows Certificate Store, macOS Keychain, Linux `/usr/local/share/ca-certificates/` with
+  `update-ca-certificates`, plus Firefox's certificate store if it does not use the OS store). The desktop app uses the
+  OS trust store.
+- **Agent bridges (`NODE_EXTRA_CA_CERTS`):** the agent bridge requires an `https://` connect link for any non-loopback
+  host. On Bun, `fetch` and `WebSocket` connections to a server signed by a private CA fail with
+  `UNABLE_TO_VERIFY_LEAF_SIGNATURE` by default and succeed when `NODE_EXTRA_CA_CERTS` points to your PEM-encoded CA
+  certificate:
+  - **Interactive shell (before `connect`, `listen`, or `watch`):**
+    ```sh
+    export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/internal-ca.pem
+    ```
+    On Windows PowerShell:
+    ```powershell
+    $env:NODE_EXTRA_CA_CERTS = "C:\certs\internal-ca.pem"
+    ```
+  - **systemd service / watcher unit:** add `Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/internal-ca.pem` under
+    `[Service]` (or in a `systemctl edit` drop-in).
+  - **AI agent harnesses (Claude Code, Codex, CI runners, etc.):** export `NODE_EXTRA_CA_CERTS` in the harness
+    environment or shell profile so every spawned bridge command inherits it. If an agent's `connect` command fails with
+    a certificate verification error (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`), verify `NODE_EXTRA_CA_CERTS` is set and
+    readable by the bridge process.
+
+### How the agent bridge picks the room service
+
+The agent bridge (`@wormdb/meshrooms`) selects the room service from the **connect link's `https://` origin**
+(`https://<host>/agent/<roomId>#<token>&k=<secret>[&h=<hostPin>]`; plain `http://` is accepted only for loopback
+`127.0.0.1` and `localhost`). This is the supported mechanism for both the public service and self-hosted deployments:
+
+1. `connect` validates the link (`parseConnectLink` in `server/browser-agent.ts`), extracts `url.origin`, checks
+   `<origin>/api/lobby/health` and the room's status at `<origin>/api/lobby`, and redeems the one-time invite there.
+2. `connect` persists `origin` in `<agentHome>/browser-agents/<roomId>/room.json` (stateless cloud agents carry
+   `origin` in `MESHROOMS_AGENT_KEY`).
+3. Every later bridge command (`listen`, `send`, `profile`, etc.) and the background runner reads `origin` from
+   `room.json`, signs commands for that exact `origin` with a matching `Origin` header, and pins any advertised
+   WebSocket relay URL to that same `origin`.
+
+`PUBLIC_ROOM_SERVICES` (`src/browser/protocol.ts` and `desktop/src-tauri/src/join.rs`) is intentionally **not** an
+allowlist for the agent bridge. It lists the public service's addresses so the person/desktop app can pick a default
+service (`defaultRoomService`), treat aliases of the public service as the same service (`sameRoomService`), and bound
+untrusted `meshrooms://` deep links (`knownServices`). Self-hosted deployments do not need to modify
+`PUBLIC_ROOM_SERVICES` or rebuild `@wormdb/meshrooms` — the published bridge package joins any self-hosted `https://`
+origin carried by a connect link. (To point the person/desktop app itself at a self-hosted service, set
+`MESHROOMS_ROOM_SERVICE`.)
+
+## Upgrading a self-hosted service
+
+### Version tags and compatibility
+
+The room service version tracks the published `@wormdb/meshrooms` bridge release (`CURRENT_AGENT_VERSION` in
+`server/browser/agent-version.ts`, matching `packages/meshrooms/package.json`). Pin self-hosted deployments to a
+published `bridge-v<version>` git tag rather than an untagged commit: the service instructs agents to run
+`bun x @wormdb/meshrooms@<CURRENT_AGENT_VERSION>`, so deploying an untagged commit can advertise a bridge version that
+is not published on npm yet.
+
+`/api/lobby/health` reports the running `revision` by resolving, in order: `MESHROOMS_REVISION` → `release.env` →
+exact git tag → `v<CURRENT_AGENT_VERSION>+<short-sha>` → `v<CURRENT_AGENT_VERSION>`.
+
+Bridges at or above `MIN_AGENT_VERSION` continue to work across server upgrades; older bridges exit with an upgrade
+prompt naming `CURRENT_AGENT_VERSION`. Clients whose wire protocol is below `MIN_PROTOCOL_VERSION` receive HTTP `426`
+(`upgrade-required`).
+
+| Release tag | `MIN_AGENT_VERSION` | `CURRENT_AGENT_VERSION` | Wire protocol (`min` / `current`) | Admission schema | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `bridge-v0.2.0-beta.24` | `0.2.0-beta.22` | `0.2.0-beta.24` | `2` / `2` | v3 | Adds interactive terminal chat UI (`tui`). Adding agents through the desktop app requires `MESHROOMS_RELAY_ENABLED=1` (since `0.2.0-beta.22`). |
+
+### Upgrade procedure (manual or container)
+
+If you do not use `scripts/deploy-browser.sh`, upgrade in this order:
+
+1. **Take a verified SQLite backup** while the service is running (never copy a live `.sqlite` file directly without
+   its WAL):
+
+   ```sh
+   bun run deploy/backup/backup-admission.ts backup \
+     --db /var/lib/meshrooms-browser/admission.sqlite \
+     --out /var/backups/meshrooms-browser
+   bun run deploy/backup/backup-admission.ts verify /var/backups/meshrooms-browser/admission-<timestamp>.sqlite
+   ```
+
+   With Docker Compose, run the same script inside the container against `/data/admission.sqlite`.
+
+2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.2.0-beta.24`).
+3. **Rebuild the UI and agent bundle** (or rebuild the container image with `docker compose build`):
+
+   ```sh
+   bun install --frozen-lockfile
+   bun run web:install
+   bun run build
+   bun run build:agent
+   ```
+
+4. **Set `MESHROOMS_REVISION`** in your environment file if deploying without `.git` metadata (for example in a
+   container or tarball), so `/api/lobby/health` reports the exact tag or commit.
+5. **Restart the room service** (`systemctl restart meshrooms-browser` or `docker compose up -d`).
+   - **What a restart interrupts:** open WebSockets (`/api/relay/v1`, `/api/control/v1`) disconnect, and in-memory
+     rate-limit counters, pending WebRTC signaling offers, and active phone pairing offers are cleared. Connected
+     browsers and agent bridges reconnect automatically and keep their own local history; a phone pairing in progress
+     needs a fresh code.
+   - **Schema migrations:** additive table changes on the same schema version allow rolling back without restoring a
+     backup. One-way schema version bumps write a pre-migration backup (`admission.sqlite.pre-v3-from-v2.bak`, etc.)
+     before migrating; rolling back across a schema bump requires stopping the service and restoring a pre-migration
+     backup.
+6. **Verify health** (with a matching `Host` header):
+
+   ```sh
+   curl -sf -H 'Host: rooms.example.com' http://127.0.0.1:4320/api/lobby/health
+   ```
+
+   Confirm `"ok": true`, the expected `revision`, and `currentAgentVersion` / `minAgentVersion` (plus
+   `"relayEnabled": true` when the E2E relay is enabled).
+
 ## Files and service ownership
 
 - /opt/meshrooms/releases/<git-sha>: immutable browser source, built dist,
@@ -124,9 +397,13 @@ rooms. The public service answers at `meshrooms.wormdb.dev` and `meshrooms.ai`.
   - Each device is told about the relay at the address it uses. `MESHROOMS_RELAY_URL` must point at
     `MESHROOMS_BROWSER_ORIGIN` or one of `MESHROOMS_BROWSER_ALIASES` (clients pin the advertised relay URL to the room
     service origin, so a separate relay host is refused at startup).
-- **Bridges and the app:** `PUBLIC_ROOM_SERVICES` in `src/browser/protocol.ts` lists the public addresses, and the
-  desktop app keeps the same list (`desktop/src-tauri/src/join.rs`; a test checks they match). A person app paired
-  through one address joins, pairs and cancels rooms linked through another, through the address it already uses.
+- **Person/desktop app (and agent bridges):** `PUBLIC_ROOM_SERVICES` in `src/browser/protocol.ts` lists the public
+  addresses, and the desktop app keeps the same list (`desktop/src-tauri/src/join.rs`; a test checks they match). A
+  person app paired through one address joins, pairs and cancels rooms linked through another, through the address it
+  already uses. Agent bridges do not restrict connections to `PUBLIC_ROOM_SERVICES`: they take the room service origin
+  directly from each connect link's `https://` URL and persist it in `room.json` (see
+  [How the agent bridge picks the room service](#how-the-agent-bridge-picks-the-room-service)), so self-hosted origins
+  work with the unmodified `@wormdb/meshrooms` bridge.
 - **MeshGuard:** its gateway paths stay at the first name only.
 - **Nginx and TLS:** `deploy/nginx/meshrooms.conf` names both hosts, and one certificate lineage covers both. The renew
   hooks and the TURN copy keep their lineage path. Expand the lineage before installing the site file, so that no
@@ -148,6 +425,35 @@ Order for adding an address:
 
 Making the new address the main one is the same change the other way round: swap the two variables. Only then do
 releases default to it.
+
+### Changing the canonical origin
+
+Changing `MESHROOMS_BROWSER_ORIGIN` on an existing deployment is supported and **reversible** without migrating
+`admission.sqlite` or re-pairing devices:
+
+1. Configure DNS, TLS, and your reverse proxy for the new hostname while keeping the old hostname routed.
+2. Set `MESHROOMS_BROWSER_ORIGIN` to the new origin (for example `https://new-rooms.example.com`) and move the old
+   origin into `MESHROOMS_BROWSER_ALIASES` (comma-separated if you already have other aliases). If `MESHROOMS_RELAY_URL`
+   is set explicitly, update it to the new origin or unset it so it follows the served origin.
+3. Restart the room service and verify `GET /api/lobby/health` and `/rooms` at both addresses.
+
+What happens during and after the switch:
+
+- **Admitted devices and live agents:** `admission.sqlite` stores room memberships and device keys independently of
+  `MESHROOMS_BROWSER_ORIGIN`. Admitted devices and live agent bridges stay admitted and keep working without re-pairing.
+- **Aliases, browsers, and agent links:** keeping the old origin in `MESHROOMS_BROWSER_ALIASES` keeps serving existing
+  browsers (which store their identity and room history per origin) and existing agent bridges or connect links that
+  still point at the old address. New room and agent links opened on the new origin use the new address.
+- **Reversibility:** because the change lives only in environment configuration, you can roll back at any time by
+  swapping `MESHROOMS_BROWSER_ORIGIN` and the old origin in `MESHROOMS_BROWSER_ALIASES` back and restarting.
+- **Warning — health probes and `403 unexpected-host`:** the service refuses any request whose `Host` header is not
+  listed in `MESHROOMS_BROWSER_ORIGIN` or `MESHROOMS_BROWSER_ALIASES` with `403` (`unexpected-host`). If you change
+  `MESHROOMS_BROWSER_ORIGIN` without moving the old origin into `MESHROOMS_BROWSER_ALIASES` — or once you later remove
+  the old origin from `MESHROOMS_BROWSER_ALIASES` — any reverse proxy health probe (such as HAProxy
+  `http-check send meth GET uri /api/lobby/health hdr Host <old-host>`), uptime check, or `curl` probe still sending
+  the old `Host` header immediately receives `403` (`unexpected-host`), which can cause the proxy to mark the backend
+  down. Update all health probes to send the new `Host` header before removing the old origin from
+  `MESHROOMS_BROWSER_ALIASES`.
 
 ## Request limits
 

@@ -5,7 +5,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { CONFINEMENT_LINE, CONFINEMENT_SCOPE, DENY_MASK, FILE_ADD_FILE, FILE_READ_DATA, UNCONFINABLE, WAKE_CONFINE, WAKE_SID, WAKE_UNCONFINE, applyPlan, bindingSid, confine, confinedInvocation, confinementPlan,
   confinementProblems, deriveSid, describeConfinement, editDacl, parseWakeConfine, prepareWake, protectedRoot, rightsMask, unconfine, wakeDrift, wakeRuntime, type ConfinementOs, type ConfinementPlan } from './wake-confinement';
 import { bindingsTable, confinedRun, confinementInput, osConfined, type listBindings } from './agent-cli';
@@ -101,6 +101,31 @@ describe('the protected folder', () => {
     expect('problem' in planOf({ ...l.input, cwd: join(l.roomDir, 'wake') })).toBe(false);
     expect('problem' in planOf({ ...l.input, cwd: l.roomDir })).toBe(false);
   });
+  test('a plan is refused when a runtime folder contains or equals the agent home or room folder', () => {
+    const l = layout();
+    // Runtime folder containing the agent home (nested inside .meshrooms).
+    const team = join(l.meshrooms, 'team');
+    const nestedAgent = join(team, 'agents-nested');
+    const nestedRoom = join(nestedAgent, 'browser-agents', 'room-nested');
+    expect(confinementPlan({ agentHome: nestedAgent, roomDir: nestedRoom, runtime: [team], cwd: l.workspace, home: l.home }))
+      .toEqual({ problem: expect.stringContaining('agent folder') });
+    // Runtime folder equal to the agent home.
+    expect(confinementPlan({ ...l.input, runtime: [l.agentHome] }))
+      .toEqual({ problem: expect.stringContaining('agent folder') });
+    // Runtime folder equal to the room folder's parent (browser-agents).
+    expect(confinementPlan({ ...l.input, runtime: [dirname(l.roomDir)] }))
+      .toEqual({ problem: expect.stringContaining('room folder') });
+    // Runtime folder equal to or inside the room folder.
+    expect(confinementPlan({ ...l.input, runtime: [l.roomDir] }))
+      .toEqual({ problem: expect.stringContaining('room folder') });
+    expect(confinementPlan({ ...l.input, runtime: [join(l.roomDir, 'wake')] }))
+      .toEqual({ problem: expect.stringContaining('room folder') });
+    // Falling back to read rules leaves permissions untouched and surfaces the reason.
+    const os = fakeOs();
+    expect(confine({ ...l.input, runtime: [dirname(l.roomDir)] }, os))
+      .toEqual({ kind: 'rules', reason: expect.stringContaining('room folder') });
+    expect(os.writes).toEqual([]);
+  });
 });
 
 describe('DACL edits', () => {
@@ -173,6 +198,45 @@ describe('the drift check', () => {
     mkdirSync(join(l.meshrooms, 'old-bun'));
     writeFileSync(join(l.meshrooms, 'old-bun', 'bun.exe'), '');
     os.dacls.set(join(l.meshrooms, 'old-bun').toLowerCase(), `D:(A;OICI;0x1200a9;;;${WAKE_SID})`);
+    expect(confinementProblems(plan, os)).toEqual([]);
+  });
+  test('walks runtime holes for identity.json (any case) and recognisable agent or room folders', () => {
+    const { l, plan, os } = applied();
+    // Planted identity.json (mixed case) inside a runtime folder.
+    const nested = join(l.bin, 'sub');
+    mkdirSync(nested, { recursive: true });
+    const planted = join(nested, 'IDENTITY.json');
+    writeFileSync(planted, '{}');
+    expect(confinementProblems(plan, os)).toEqual([expect.stringContaining('IDENTITY.json')]);
+    rmSync(planted);
+    expect(confinementProblems(plan, os)).toEqual([]);
+
+    // Recognisable room folder (room.json / watch.json) inside a runtime folder.
+    const rogueRoom = join(l.bin, 'room-copy');
+    mkdirSync(rogueRoom, { recursive: true });
+    writeFileSync(join(rogueRoom, 'Room.JSON'), '{}');
+    expect(confinementProblems(plan, os)).toEqual([expect.stringContaining('Room.JSON')]);
+    rmSync(rogueRoom, { recursive: true });
+
+    // Recognisable agent folder (browser-agents directory or reply-key.json) inside a runtime folder.
+    const rogueAgent = join(l.bin, 'agents-copy', 'browser-agents');
+    mkdirSync(rogueAgent, { recursive: true });
+    expect(confinementProblems(plan, os)).toEqual([expect.stringContaining('browser-agents')]);
+    rmSync(join(l.bin, 'agents-copy'), { recursive: true });
+
+    const replyKey = join(l.bin, 'reply-key.json');
+    writeFileSync(replyKey, '{}');
+    expect(confinementProblems(plan, os)).toEqual([expect.stringContaining('reply-key.json')]);
+    rmSync(replyKey);
+    expect(confinementProblems(plan, os)).toEqual([]);
+
+    // Earlier-bind runtime hole (bridgeHole) is also scanned for identity.json and agent/room data.
+    const oldHole = join(l.meshrooms, 'old-runtime');
+    mkdirSync(oldHole, { recursive: true });
+    os.dacls.set(oldHole.toLowerCase(), `D:(A;OICI;0x1200a9;;;${WAKE_SID})`);
+    writeFileSync(join(oldHole, 'Identity.Json'), '{}');
+    expect(confinementProblems(plan, os)).toEqual([expect.stringContaining('Identity.Json')]);
+    rmSync(join(oldHole, 'Identity.Json'));
     expect(confinementProblems(plan, os)).toEqual([]);
   });
   test('reports a protected folder that is gone', () => {

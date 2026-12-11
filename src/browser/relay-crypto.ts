@@ -97,12 +97,28 @@ export const REQUIRED_DEVICE_CAPABILITY = 1;
 export const MAX_ROSTER_TIME = 7_258_118_400_000;
 
 /**
- * A device's certification by another device (`by`). `base`, when present, is the verified host-signed roster the
- * certifier held when it signed (its version and body hash), and is covered by `sig`: such a certificate is valid only
- * against that exact roster, so it lapses as soon as the host publishes the next one (see verifyDelegatedRosterEntry).
+ * A device's certification by another device (`by`), or by a member's registered Account Delegation Key (`adk: true`,
+ * where `by` is `SHA-256(adk)`). `base`, when present, is the verified host-signed roster the certifier held when it
+ * signed (its version and body hash), and is covered by `sig`: such a certificate is valid only against that exact
+ * roster, so it lapses as soon as the host publishes the next one (see verifyDelegatedRosterEntry).
  */
-export type RosterCert = { by: string; sig: string; base?: RosterCertBase };
+export type RosterCert = { by: string; sig: string; base?: RosterCertBase; adk?: true };
 export type RosterCertBase = { version: number; hash: string };
+
+/**
+ * A member's Account Delegation Key (ADK), registered by an existing trusted human device of that member and folded
+ * into the host's signed roster. Allows a vault-authenticated new device of that member to self-certify via a
+ * `roster-delegate` certificate signed by `adk` without needing an existing device online.
+ */
+export type MemberAdk = {
+  memberId: string;
+  /** Raw uncompressed ECDSA P-256 public key (base64, 88 chars). */
+  adk: string;
+  /** Device id (SHA-256 hex) of the trusted human device of `memberId` that registered this ADK. */
+  by: string;
+  /** ECDSA signature by `by`'s signing key over `memberAdkPayload(room, memberId, adk)`. */
+  sig: string;
+};
 
 /**
  * A device a roster names as removed. From this roster format on, the host signs the member the device stood under
@@ -171,6 +187,16 @@ export type RosterBody = {
    * room service cannot strip a head the body says is there. Absent on rosters signed before heads (legacy rosters).
    */
   hv?: 1;
+  /**
+   * The transfer statement mark: 1 on a host-transfer roster signed with a compact transfer statement
+   * (SignedRoster.transfer), under the old host's signature with the rest so the room service cannot strip or attach it.
+   */
+  tv?: 1;
+  /**
+   * Registered Account Delegation Keys (ADKs) for human members, sorted by `memberId`. Omitted when empty.
+   * Each entry carries a signature from a trusted human device of that member, folded into the host's signed roster.
+   */
+  memberAdks?: MemberAdk[];
 };
 
 /**
@@ -188,6 +214,9 @@ export type MemberJoin = { id: string; at: number; left?: { version: number; at:
 /** Most members a roster records in `memberJoins`. A host keeps a new member out once it is full (roster-stamp.ts). */
 export const MAX_ROSTER_MEMBERS = 4096;
 
+/** Most removal entries a roster carries in `removed`. Once full, the host prunes oldest turned entries first (roster-bounds.ts). */
+export const MAX_ROSTER_REMOVED = 1024;
+
 export type SignedRoster = {
   body: RosterBody;
   signature: string;
@@ -197,10 +226,45 @@ export type SignedRoster = {
    * exactly when the body carries the head mark (`hv`); a legacy roster has none (roster-crypto.ts verifyRoster).
    */
   head?: string;
+  /**
+   * On a host-transfer roster (body.tv === 1), the old host's signature over `rosterTransfer(room, version, hash, newHostKey)`.
+   * Carried in roster claims for the staleness window after the transfer so devices anchored before the handoff can prove
+   * claims signed by the new host.
+   */
+  transfer?: string;
 };
 
 /** What a roster's head signs: its room, version and body hash, separated from every other signed value. */
 export const rosterHead = (roomId: string, v: number, h: string) => ({ t: 'roster-head', roomId, v, h });
+
+/**
+ * A compact host-transfer statement carried in a roster claim (peer hello or relay envelope): the transfer roster's
+ * version `v` and body hash `h`, the new host's signing public key `k`, and the old host's signature `s`.
+ */
+export type RosterTransfer = { v: number; h: string; k: string; s: string };
+/** Most transfer statements a single roster claim or relay envelope may carry (bounds wire size and signature checks). */
+export const MAX_CLAIM_TRANSFERS = 8;
+
+/** What a transfer statement signs: room, version and body hash of the transfer roster, and the new host's signing key. */
+export const rosterTransfer = (roomId: string, v: number, h: string, k: string) =>
+  ({ t: 'roster-transfer', roomId, v, h, k });
+
+export const isRosterTransfer = (value: unknown): value is RosterTransfer =>
+  isPlainObj(value)
+  && typeof value.v === 'number' && Number.isSafeInteger(value.v) && value.v >= 2
+  && typeof value.h === 'string' && HEX_64.test(value.h)
+  && typeof value.k === 'string' && value.k.length === 88
+  && typeof value.s === 'string' && value.s.length === 88;
+
+export const isValidRosterTransferList = (value: unknown, maxVersion: number): value is RosterTransfer[] => {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_CLAIM_TRANSFERS) return false;
+  let prevV = 0;
+  for (const item of value) {
+    if (!isRosterTransfer(item) || item.v <= prevV || item.v > maxVersion) return false;
+    prevV = item.v;
+  }
+  return true;
+};
 
 export type RelayLane = 'primary' | 'file';
 
@@ -215,6 +279,8 @@ export type RelayEnvelope = {
   rh?: string;
   /** The head of that roster (SignedRoster.head), which proves the claim was the host's: signed with the envelope too. */
   rs?: string;
+  /** Transfer statements within the staleness window so receivers anchored before a host transfer can prove `rs` (omitted when none). */
+  rt?: RosterTransfer[];
   lane: RelayLane;
   epk: string;
   to: Record<string, string>;
@@ -278,6 +344,8 @@ export type EncryptEnvelopeOptions = {
   rosterHash?: string;
   /** That roster's head (SignedRoster.head). */
   rosterHead?: string;
+  /** Recent host-transfer statements within the staleness window (omitted when none or when they do not fit in the frame). */
+  rosterTransfers?: RosterTransfer[];
   lane: RelayLane;
   recipients: readonly RosterEntry[];
   wake?: string[];
@@ -496,10 +564,17 @@ export async function hashRosterBody(body: RosterBody): Promise<string> {
 }
 
 /** Signs a roster, its head mark and its head (rosterHead) with the same key: the host's, or the host before it for a handoff. */
-export async function signRoster(body: RosterBody, signFn: SignFn): Promise<SignedRoster> {
-  const canonicalBody = canonicalize({ ...body, hv: 1 as const });
+export async function signRoster(body: RosterBody, signFn: SignFn, options?: { transfer?: boolean }): Promise<SignedRoster> {
+  const canonicalBody = canonicalize({ ...body, hv: 1 as const, ...(options?.transfer ? { tv: 1 as const } : {}) });
   const signature = await signFn(canonicalBody);
-  const head = await signFn(rosterHead(canonicalBody.room, canonicalBody.version, await hashRosterBody(canonicalBody)));
+  const hash = await hashRosterBody(canonicalBody);
+  const head = await signFn(rosterHead(canonicalBody.room, canonicalBody.version, hash));
+  if (options?.transfer) {
+    const newHost = canonicalBody.devices.find(d => d.id === canonicalBody.host);
+    if (!newHost) throw new Error('Transfer roster host is not present in devices');
+    const transfer = await signFn(rosterTransfer(canonicalBody.room, canonicalBody.version, hash, newHost.sign));
+    return { body: canonicalBody, signature, head, transfer };
+  }
   return { body: canonicalBody, signature, head };
 }
 
@@ -581,6 +656,7 @@ export function isValidRelayEnvelopeShape(value: unknown): value is RelayEnvelop
   if (typeof value.roster !== 'number' || !Number.isInteger(value.roster) || value.roster < 1) return false;
   if (value.rh !== undefined && (typeof value.rh !== 'string' || !HEX_64.test(value.rh))) return false;
   if (value.rs !== undefined && (typeof value.rs !== 'string' || value.rs.length !== 88)) return false;
+  if (value.rt !== undefined && (value.rh === undefined || value.rs === undefined || !isValidRosterTransferList(value.rt, value.roster))) return false;
   if (value.lane !== 'primary' && value.lane !== 'file') return false;
   if (typeof value.epk !== 'string' || value.epk.length !== 88) return false;
   if (!isPlainObj(value.to)) return false;
@@ -615,6 +691,7 @@ export function relayEnvelopeSigPayload(env: Omit<RelayEnvelope, 'sig'>): Record
     roster: env.roster,
     ...(env.rh !== undefined ? { rh: env.rh } : {}),
     ...(env.rs !== undefined ? { rs: env.rs } : {}),
+    ...(env.rt !== undefined ? { rt: env.rt } : {}),
     lane: env.lane,
     epk: env.epk,
     // Sorted so the signed bytes never depend on JSON key order after a hop through a server.
@@ -633,7 +710,7 @@ export function verifyRelayEnvelopeSig(env: RelayEnvelope, senderSignKey: string
 }
 
 export function envelopeAad(
-  env: Pick<RelayEnvelope, 'v' | 'room' | 'from' | 'id' | 'seq' | 'roster' | 'rh' | 'rs' | 'lane' | 'to' | 'wake' | 'hold'>,
+  env: Pick<RelayEnvelope, 'v' | 'room' | 'from' | 'id' | 'seq' | 'roster' | 'rh' | 'rs' | 'rt' | 'lane' | 'to' | 'wake' | 'hold'>,
 ): Uint8Array<ArrayBuffer> {
   const payload: Record<string, unknown> = {
     v: env.v,
@@ -647,6 +724,7 @@ export function envelopeAad(
   };
   if (env.rh !== undefined) payload.rh = env.rh;
   if (env.rs !== undefined) payload.rs = env.rs;
+  if (env.rt !== undefined) payload.rt = env.rt;
   if (env.wake !== undefined) payload.wake = env.wake;
   if (env.hold !== undefined) payload.hold = env.hold;
   return canonicalEncode(payload);
@@ -707,7 +785,7 @@ export async function encryptRelayEnvelope(
   plaintextPacket: unknown,
   options: EncryptEnvelopeOptions,
 ): Promise<RelayEnvelope> {
-  const { room, from, id, seq, rosterVersion, rosterHash, rosterHead: head, lane, recipients, wake, hold, sign } = options;
+  const { room, from, id, seq, rosterVersion, rosterHash, rosterHead: head, rosterTransfers, lane, recipients, wake, hold, sign } = options;
   if (typeof sign !== 'function') throw new Error('Relay envelopes must be signed by the sender');
   if (!room || !from || !id) throw new Error('Missing required relay envelope routing fields');
   if (!RELAY_ENVELOPE_ID_PATTERN.test(id)) throw new Error('Relay envelope id must be 1..128 printable ASCII characters');
@@ -715,6 +793,9 @@ export async function encryptRelayEnvelope(
   if (!Number.isInteger(rosterVersion) || rosterVersion < 1) throw new Error('Relay envelope rosterVersion must be a positive integer');
   if (rosterHash !== undefined && !HEX_64.test(rosterHash)) throw new Error('Relay envelope rosterHash must be a roster body hash');
   if (head !== undefined && (!rosterHash || head.length !== 88)) throw new Error('Invalid relay envelope rosterHead');
+  if (rosterTransfers !== undefined && rosterTransfers.length > 0 && (!rosterHash || !head || !isValidRosterTransferList(rosterTransfers, rosterVersion))) {
+    throw new Error('Invalid relay envelope rosterTransfers');
+  }
   if (lane !== 'primary' && lane !== 'file') throw new Error('Invalid relay lane');
   if (!recipients.length) throw new Error('Relay envelope requires at least one recipient');
 
@@ -754,38 +835,47 @@ export async function encryptRelayEnvelope(
   const padded = padPlaintext(utf8(jsonStr));
 
   const cleanWake = wake && wake.length > 0 ? [...wake] : undefined;
-  const header = {
-    v: RELAY_ENVELOPE_VERSION,
-    room,
-    from,
-    id,
-    seq,
-    roster: rosterVersion,
-    ...(rosterHash ? { rh: rosterHash } : {}),
-    ...(head ? { rs: head } : {}),
-    lane,
-    to,
-    ...(cleanWake ? { wake: cleanWake } : {}),
-    ...(hold ? { hold: true as const } : {}),
-  };
-  const aad = envelopeAad(header);
-  const iv = new Uint8Array(new ArrayBuffer(ENVELOPE_IV_BYTES));
-  crypto.getRandomValues(iv);
-  const ctBuf = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: aad },
-    dekKey,
-    padded,
-  );
+  const seal = async (rt: RosterTransfer[] | undefined): Promise<{ envelope: RelayEnvelope; wireBytes: number }> => {
+    const header = {
+      v: RELAY_ENVELOPE_VERSION,
+      room,
+      from,
+      id,
+      seq,
+      roster: rosterVersion,
+      ...(rosterHash ? { rh: rosterHash } : {}),
+      ...(head ? { rs: head } : {}),
+      ...(rt && rt.length > 0 ? { rt } : {}),
+      lane,
+      to,
+      ...(cleanWake ? { wake: cleanWake } : {}),
+      ...(hold ? { hold: true as const } : {}),
+    };
+    const aad = envelopeAad(header);
+    const iv = new Uint8Array(new ArrayBuffer(ENVELOPE_IV_BYTES));
+    crypto.getRandomValues(iv);
+    const ctBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad },
+      dekKey,
+      padded,
+    );
 
-  const unsigned: Omit<RelayEnvelope, 'sig'> = {
-    ...header,
-    epk,
-    iv: bytesToBase64(iv),
-    ct: bytesToBase64(new Uint8Array(ctBuf)),
+    const unsigned: Omit<RelayEnvelope, 'sig'> = {
+      ...header,
+      epk,
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ctBuf)),
+    };
+    const envelope: RelayEnvelope = { ...unsigned, sig: await sign(relayEnvelopeSigPayload(unsigned)) };
+    return { envelope, wireBytes: utf8(JSON.stringify(envelope)).byteLength };
   };
-  const envelope: RelayEnvelope = { ...unsigned, sig: await sign(relayEnvelopeSigPayload(unsigned)) };
 
-  const wireBytes = utf8(JSON.stringify(envelope)).byteLength;
+  let { envelope, wireBytes } = await seal(rosterTransfers?.length ? rosterTransfers : undefined);
+  // If transfer statements pushed a full-size envelope past the 32 KB frame ceiling (and splitting did not shrink it
+  // further), drop `rt` from this envelope rather than failing the send; hellos always carry them.
+  if (wireBytes > RELAY_MAX_FRAME_BYTES && rosterTransfers?.length) {
+    ({ envelope, wireBytes } = await seal(undefined));
+  }
   if (wireBytes > RELAY_MAX_FRAME_BYTES) {
     throw new Error(`Relay envelope size ${wireBytes} exceeds maximum ${RELAY_MAX_FRAME_BYTES} bytes`);
   }

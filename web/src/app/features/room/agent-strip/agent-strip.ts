@@ -38,7 +38,8 @@ const STRIP_ORDER: Record<AgentActivity['state'], number> = {
   working: 0,
   idle: 1,
   online: 2,
-  offline: 3,
+  relay: 3,
+  offline: 4,
 };
 
 const MAX_STACK_FACES = 5;
@@ -252,7 +253,9 @@ export class AgentStrip {
         result.set(agent.id, deriveActivity([directRecord], true, now));
         continue;
       }
-      result.set(agent.id, deriveActivity([], false, now));
+      const agentDevices = devs.filter(d => d.memberId === agent.id);
+      const onlineAtService = agentDevices.some(d => Boolean((d as { session?: string; online?: boolean }).online || (d as { session?: string }).session));
+      result.set(agent.id, deriveActivity([], false, now, onlineAtService));
     }
     return result;
   });
@@ -328,7 +331,7 @@ export class AgentStrip {
     const acts = this.activitiesByAgent();
     return this.stackAgents().map(agent => {
       const a = acts.get(agent.id) ?? { state: 'offline' as const };
-      const quiet = a.state !== 'offline' && a.state !== 'online' && a.quiet !== undefined;
+      const quiet = a.state !== 'offline' && a.state !== 'online' && a.state !== 'relay' && a.quiet !== undefined;
       return {
         id: agent.id,
         name: agent.name,
@@ -408,6 +411,7 @@ export class AgentStrip {
       working: 0,
       idle: 0,
       online: 0,
+      relay: 0,
       quiet: 0,
       stale: 0,
       offline: 0,
@@ -416,7 +420,7 @@ export class AgentStrip {
     for (const agent of stack) {
       const a = acts.get(agent.id) ?? { state: 'offline' as const };
       const kind: AgentActivityKind =
-        a.state === 'offline' || a.state === 'online'
+        a.state === 'offline' || a.state === 'online' || a.state === 'relay'
           ? a.state
           : a.quiet === undefined
             ? a.state
@@ -426,7 +430,7 @@ export class AgentStrip {
       counts[kind]++;
     }
 
-    const order: readonly AgentActivityKind[] = ['working', 'idle', 'online', 'quiet', 'stale', 'offline'];
+    const order: readonly AgentActivityKind[] = ['working', 'idle', 'online', 'relay', 'quiet', 'stale', 'offline'];
     const parts = order
       .filter(k => counts[k] > 0)
       .map(k => this.stripCopy.plural(t.states[k], counts[k]));
@@ -496,6 +500,7 @@ export class AgentStrip {
   private formatStateText(a: AgentActivity, now: number, agent?: BrowserMember): string {
     const t = this.t().activity;
     if (a.state === 'offline') return t.offline;
+    if (a.state === 'relay') return t.relay;
     if (a.state === 'online') return t.online;
     if (a.quiet !== undefined) return a.state === 'idle' ? t.notListening : t.busyNoCheckIn;
     return this.stripCopy.format(t.stateWithAge, {

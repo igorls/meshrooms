@@ -54,6 +54,8 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 export type MessageRowData = Extract<TimelineRowView, { readonly kind: 'message' }>;
 
+const EMPTY_ATTACHMENTS: readonly AttachmentView[] = [];
+
 interface ReactionButtonView {
   readonly chip: ReactionChipView;
   readonly count: number;
@@ -77,6 +79,8 @@ interface ReactionButtonView {
     '[class.is-action-active]': 'pickerOpen() || confirmingDelete()',
     '[class.is-held]': 'sheetOpen()',
     '(contextmenu)': 'onContextMenu($event)',
+    '(pointerenter)': 'revealHeaderPicker()',
+    '(focusin)': 'revealHeaderPicker()',
     // Focusable without joining the tab order: a tap on a touch screen focuses the message, which shows its actions.
     tabindex: '-1',
     '[attr.id]': 'domId()',
@@ -135,6 +139,11 @@ export class MessageRow {
 
   protected readonly pickerOpen = signal(false);
   protected readonly confirmingDelete = signal(false);
+  private readonly headerPickerRevealed = linkedSignal({
+    source: () => this.row().key,
+    computation: () => false,
+  });
+  protected readonly showHeaderPicker = computed(() => this.headerPickerRevealed() || this.pickerOpen());
 
   /** The message's actions as a sheet, opened by a long press on a touch screen. Built on the first press, not per row. */
   protected readonly sheetBuilt = signal(false);
@@ -307,6 +316,7 @@ export class MessageRow {
 
   protected readonly attachmentItems = computed<readonly AttachmentView[]>(() => {
     const r = this.row();
+    if (r.attachments.length === 0) return EMPTY_ATTACHMENTS;
     return buildAttachmentViews({
       attachments: r.attachments,
       files: this.files(),
@@ -394,6 +404,12 @@ export class MessageRow {
     });
 
     afterNextRender(() => {
+      const win = this.doc.defaultView;
+      const isCoarsePointer = Boolean(
+        win && typeof win.matchMedia === 'function' && win.matchMedia('(pointer: coarse)').matches
+      );
+      if (!isCoarsePointer) return;
+
       const row = this.host.nativeElement;
       const stamp = (): void => {
         this.lastTouchAt = performance.now();
@@ -443,6 +459,12 @@ export class MessageRow {
   }
 
   private lastPickerReaction: { emoji: ReactionEmoji; at: number } | null = null;
+
+  protected revealHeaderPicker(): void {
+    if (!this.headerPickerRevealed()) {
+      this.headerPickerRevealed.set(true);
+    }
+  }
 
   protected onPickerOpenChange(open: boolean): void {
     this.pickerOpen.set(open);

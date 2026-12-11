@@ -375,4 +375,87 @@ describe('Operator Requests (Chromium + axe light/dark)', () => {
     expect(inboxEl.textContent).toContain('Solicitações');
     expect(inboxEl.textContent).toContain('Privado · Visível apenas para você');
   });
+
+  it('scrolls long approval bodies and keeps the note box and action buttons visible even when resizing the note', async () => {
+    const fake = createBrowserFakePlane();
+    TestBed.configureTestingModule({
+      providers: [
+        provideTranslation({
+          defaultLang: 'en',
+          supportedLangs: ['en', 'pt-BR'],
+          coreNamespaces: [...BOOT_NAMESPACES],
+          loader: loadCatalog,
+          detectLanguage: false,
+        }),
+        { provide: DATA_PLANE, useValue: fake.plane },
+      ],
+    });
+
+    const i18n = TestBed.inject(TranslationService);
+    await i18n.ensureNamespaces([...BOOT_NAMESPACES, 'requests']);
+    const rooms = TestBed.inject(RoomsStore);
+    await rooms.ensureStarted();
+    const store = TestBed.inject(OperatorRequestsStore);
+    store.registerRoomContext(ROOM_A, {
+      title: 'Core Ops',
+      members: [
+        { id: OPERATOR_ID, name: 'Bob', role: 'human' },
+        { id: '99999999-9999-4999-8999-999999999999', name: 'Alice', role: 'human' },
+        { id: AGENT_ID, name: 'OpsBot', role: 'agent', operatorId: OPERATOR_ID },
+      ],
+    });
+
+    fixture = TestBed.createComponent(BrowserHost);
+    document.body.appendChild(fixture.nativeElement);
+    await fixture.whenStable();
+
+    const longReq: OperatorRequestPacket = {
+      ...makeHighRiskRequest('66666666-6666-4666-8666-000000000465'),
+      title: 'Approve multi-step rollout plan',
+      summary: Array.from(
+        { length: 40 },
+        (_, i) => `${String(i + 1)}. Verify cluster node ${String(i + 1)} health checks, drain connections, apply updated routes, and confirm zero error spike.`
+      ).join('\n'),
+      options: [
+        { id: 'approve-all', label: 'Approve all steps', tone: 'primary' },
+        { id: 'approve-canary', label: 'Approve canary only' },
+        { id: 'reject', label: 'Reject', tone: 'danger' },
+      ],
+    };
+    fake.pushSnapshot({
+      pending: [{ request: longReq, status: 'pending', receivedAt: longReq.at + 20 }],
+      history: [],
+    });
+    await fixture.whenStable();
+
+    const toast = fixture.nativeElement.querySelector('[data-operator-request-toast]') as HTMLElement;
+    (toast.querySelector('[data-operator-toast-review]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    const panel = document.querySelector<HTMLElement>('dialog[open] .mr-dialog__panel')!;
+    const body = panel.querySelector<HTMLElement>('.mr-op-req__body')!;
+    const replyInput = panel.querySelector<HTMLTextAreaElement>('[data-operator-reply-input]')!;
+    const buttons = Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-operator-option]'));
+    expect(buttons).toHaveLength(3);
+
+    // Body scrolls internally rather than pushing buttons off the bottom of the dialog.
+    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    const panelRect = panel.getBoundingClientRect();
+    expect(replyInput.getBoundingClientRect().bottom).toBeLessThanOrEqual(panelRect.bottom + 1);
+    for (const btn of buttons) {
+      const rect = btn.getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(panelRect.top - 1);
+      expect(rect.bottom).toBeLessThanOrEqual(panelRect.bottom + 1);
+    }
+
+    // Even if the user drags the textarea resize handle to an extreme height, max-block-size caps it and buttons stay visible.
+    replyInput.style.height = '600px';
+    await fixture.whenStable();
+    const panelRectAfter = panel.getBoundingClientRect();
+    expect(replyInput.getBoundingClientRect().height).toBeLessThan(300);
+    for (const btn of buttons) {
+      const rect = btn.getBoundingClientRect();
+      expect(rect.bottom).toBeLessThanOrEqual(panelRectAfter.bottom + 1);
+    }
+  });
 });

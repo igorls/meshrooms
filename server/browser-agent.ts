@@ -21,7 +21,7 @@ import { PAUSE_GAP_MS, pauseExcess, stalledTransport, type PausedBetween } from 
 import { guardNetworkInterfaces, interfacesUnavailable, withoutMdnsCandidates } from './interfaces';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, writeSync, type BigIntStats, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { RTCPeerConnection, type RTCDataChannel } from 'werift';
+import { Message as StunMessage, RTCPeerConnection, classes as stunClasses, methods as stunMethods, type RTCDataChannel } from 'werift';
 import { ROOM_CLOSED, browserProtocol, DEFAULT_ROOM_SETTINGS, keyRotationDue, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type MessageVisibility, type RoomStatus, type WakeFrom, PROTOCOL_HEADER, PROTOCOL_VERSION, type JoinRequest } from '../src/browser/protocol';
 import { serviceErrorCode } from '../src/browser/errors';
 import { LOCAL_API_CODES } from './local-api-codes';
@@ -34,7 +34,7 @@ import {
 import { cleanName, defaultName, sniff } from '../src/attachments';
 import { messageCard, type MessageCard } from '../src/browser/card';
 import { CARD_NEEDS_TEXT, cardFallbackProblem, readCardFile, type CardDraft } from './agent-card';
-import { admissible, castVote, isSteward, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionOpKey, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, validDecisionBody, validVoteBody, voteOptionIds,
+import { admissible, castVote, isDecisionId, isSteward, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionOpHash, decisionOpKey, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, selectDecisionOps, validDecisionBody, validVoteBody, voteOptionIds,
   type Decision, type DecisionBody, type DecisionMode, type DecisionPacket, type DecisionSync, type VoteBody } from '../src/browser/decisions';
 import { ACTIVITY_RESEND_MS, LISTEN_HEARTBEAT_MS, activityPacket, isActivityPacket, receiveActivity, validActivity, validActivityPacket, validNote, type Activity, type ActivityOn, type ActivityRecord } from '../src/browser/activity';
 import {
@@ -120,19 +120,25 @@ import {
   exportRawPublicKey, generateEncKeyPair, hashRosterBody, importEncPrivateJwk, parseHostPin, sealAgentState, verifyRelayEnvelopeSig,
   alteredLinkParameter, removedMemberOf, signEncBinding, signRoster, stripHostPinFromFragment, unsealAgentState, verifyEncBinding,
   type AgentKeySecret, type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry,
-  type DeviceCapability, type RosterBody, type RosterEntry, type SignedRoster,
+  type DeviceCapability, type RosterBody, type RosterEntry, type RosterTransfer, type SignedRoster,
 } from '../src/browser/relay-crypto';
 import { rosterKnown, rosterUsable, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyRoster } from '../src/browser/roster-crypto';
 import { DEFAULT_HEARTBEAT_INTERVAL_MS, RelayClient, type RelayClientOptions, type SendPacketOptions } from '../src/browser/relay-client';
 import {
-  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
+  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, isRosterClaim, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
   excludesEntry, exclusionsOf, isLocalRemoval, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
 } from '../src/browser/roster-trust';
 import { formerSigner, rosterSigner, verifiedPriorHosts, type VerifiedHostChain } from '../src/browser/roster-signer';
 import { freshAdmissionTime, hostClockWarning, nextMemberJoins, rosterSignedAt, stampAdmissions } from '../src/browser/roster-stamp';
 import { DEVICE_SHARE, deviceHasWorkspace, shareDone, shareMembers, NOT_SHARED_MESSAGE, withWorkspace, workspaceGate, workspaceView } from '../src/browser/roster-workspace';
-import { HandoffBackfillTracker, acceptDelegations, catchUpToRoster, judgePastHistory, listsDevice, planDelegatedHaveGrant, proveClaim, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember } from '../src/browser/roster-check';
+import { HandoffBackfillTracker, acceptDelegations, activeRosterTransfers, catchUpToRoster, extractRosterTransfers, judgePastHistory, listsDevice, planDelegatedHaveGrant, proveClaim, recentRosterTransfers, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember, type TimedRosterTransfer } from '../src/browser/roster-check';
+import {
+  PEER_ROSTER_CHAIN_BIND_WAIT_MS, PEER_ROSTER_CHAIN_MAX_ANSWERS, PEER_ROSTER_CHAIN_MAX_PACKET_CHARS,
+  PEER_ROSTER_CHAIN_MAX_WANT_CHARS, PeerRosterChainClient, PeerRosterChainLimiter,
+  buildPeerRosterChain, isRosterChainWant,
+} from '../src/browser/roster-peer-chain';
 import { certificateLapsed } from '../src/browser/roster-publish';
+import { MemberCertLimiter, pruneRemovedEntries } from '../src/browser/roster-bounds';
 import { RelayReplayGuard, type RelayReplayRecord } from '../src/browser/relay-replay';
 import {
   MAX_ROSTER_HISTORY,
@@ -149,7 +155,7 @@ import {
   vfsPacketRelayLane,
   type VfsHavePacket, type VfsOpsPacket, type VfsPacket,
 } from '../src/browser/vfs/wire';
-import { VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from '../src/browser/vfs/pacing';
+import { VfsKeyTurnPacer, VfsRelayBudget, VfsSyncTracker, type VfsRelayBudgetLane } from '../src/browser/vfs/pacing';
 import { VfsUnauthorizedError, type VfsAcceptOpsResult, type VfsRoomEngine, type VfsSignerInfo, type VfsSignerLookup } from '../src/browser/vfs/engine';
 import {
   CANVAS_PROTOCOL_VERSION,
@@ -509,10 +515,113 @@ type StoredOp = TaskPacket & { seq: number };
  * `sent`: when each outbox message was last sent on this connection, so an unconfirmed one isn't resent every second.
  * `queue` paces this agent's board, decisions and reactions onto the channel; `resync` answers the peer's requests for them.
  */
+/** A single ICE candidate or gathering error recorded for diagnostics (credentials stripped). */
+export type IceGatherError = {
+  url?: string;
+  errorCode?: number;
+  errorText: string;
+  reason?: string;
+};
+
+/** Per-device channel and last ICE gather state, published in `runner-alive.json` and `status --room`. */
+export type DeviceChannelStatus = {
+  deviceId: string;
+  memberId: string;
+  online: boolean;
+  state: 'open' | 'connecting' | 'none';
+  iceConnectionState?: string;
+  lastGather?: {
+    at: number;
+    relay: boolean;
+    candidates: number;
+    complete: boolean;
+    errors?: IceGatherError[];
+  };
+};
+
+/** Most recent ICE gather outcome across all peers, published in `runner-alive.json` and `status --room`. */
+export type LastGatherSummary = {
+  at: number;
+  deviceId: string;
+  relay: boolean;
+  candidates: number;
+  complete: boolean;
+  errors?: IceGatherError[];
+};
+
+/** How long a direct-first (STUN-only) peer attempt has to open before escalating that device to TURN. */
+export const DIRECT_FALLBACK_MS = 4_000;
+
+export const isTurnUrl = (url: string) => /^turns?:/i.test(url.trim());
+export const isStunUrl = (url: string) => /^stuns?:/i.test(url.trim());
+
+/** Strips any userinfo (`user:pass@`) from a STUN/TURN URL so credentials never appear in logs or status. */
+export function sanitizeIceUrl(url: string | undefined): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/?\/?)[^/@\s]+@/i, '$1');
+}
+
+/**
+ * Releases active werift TURN allocations on a peer connection by sending a Refresh with LIFETIME=0
+ * before closing. werift's `TurnProtocol.close()` closes the socket without deleting the allocation on the server,
+ * which otherwise holds room quota until the allocation expires. Bounded by `timeoutMs` and never throws.
+ */
+export async function releaseTurnAllocations(pc: RTCPeerConnection, timeoutMs = 1_000): Promise<number> {
+  const seen = new Set<unknown>();
+  const turns: { allocated?: boolean; closed?: boolean; server?: unknown; requestWithRetry?: (req: unknown, addr: unknown) => Promise<unknown> }[] = [];
+  const collect = (transport: unknown) => {
+    const conn = (transport as { connection?: { protocols?: unknown[] } } | undefined)?.connection;
+    const protocols = conn?.protocols;
+    if (!Array.isArray(protocols)) return;
+    for (const proto of protocols) {
+      const p = proto as { type?: unknown; turn?: { allocated?: boolean; closed?: boolean; server?: unknown; requestWithRetry?: (req: unknown, addr: unknown) => Promise<unknown> } } | undefined;
+      if (p?.type === 'turn' && p.turn && !seen.has(p.turn)) {
+        seen.add(p.turn);
+        if (p.turn.allocated && !p.turn.closed && typeof p.turn.requestWithRetry === 'function') {
+          turns.push(p.turn);
+        }
+      }
+    }
+  };
+  const anyPc = pc as unknown as {
+    iceTransports?: unknown[];
+    sctpTransport?: { dtlsTransport?: { iceTransport?: unknown } };
+  };
+  if (Array.isArray(anyPc.iceTransports)) {
+    for (const t of anyPc.iceTransports) collect(t);
+  }
+  if (anyPc.sctpTransport?.dtlsTransport?.iceTransport) {
+    collect(anyPc.sctpTransport.dtlsTransport.iceTransport);
+  }
+  if (!turns.length) return 0;
+  let released = 0;
+  const work = Promise.allSettled(turns.map(async turn => {
+    const req = new StunMessage(stunMethods.REFRESH, stunClasses.REQUEST).setAttribute('LIFETIME', 0);
+    await turn.requestWithRetry!(req, turn.server);
+    released++;
+  }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  return released;
+}
+
 type Peer = {
   pc: RTCPeerConnection; session: string; channel?: RTCDataChannel; fileChannel?: RTCDataChannel;
   started: number; unhealthySince?: number; openedOnce?: boolean; offerSent?: boolean;
   iceKey?: string; remoteUfrag?: string;
+  /** True when this peer was created STUN-only (direct-first) while TURN servers are also configured. */
+  directOnly?: boolean;
+  /** Candidate/gathering errors observed during this peer's ICE gathering (credentials stripped). */
+  gatherErrors: IceGatherError[];
   sent: Map<string, number>; queue?: SendQueue; resync: Resync;
   /**
    * The connection's hello (src/browser/peer-hello.ts). Until it binds, `channel` and `fileChannel` stay unset, so
@@ -520,6 +629,10 @@ type Peer = {
    * `helloChannel` is the primary channel meanwhile, read only for the connection's health.
    */
   hello?: PeerHello; bound?: boolean; bindPrimary?: () => void; bindFiles?: () => void; helloChannel?: RTCDataChannel;
+  /** Ungated send on the primary channel, used ONLY for `roster-chain-want` while held (#423). */
+  rawSend?: (text: string) => void;
+  /** One-shot listeners woken when `peer.bound` flips true. */
+  onBound?: (() => void)[];
 };
 /** Message, board, decision and optional passive VFS cursors `listen` continues from; saved in the agent's room folder. */
 export type ListenCursor = { after?: string; boardAfter: number; decisionsAfter: number; vfsAfter?: number };
@@ -593,7 +706,10 @@ export function parseRoomUrl(url: string) {
 
 /**
  * An agent connect link made by a person in the room: https://host/agent/<room>#<one-time token>&k=<link secret>[&h=<hostPin>].
- * The token is what the room service checks; the link secret (join-proof.ts) and the pin never go to it.
+ * The link's `https://` origin (or loopback `http://`) is the supported mechanism by which the agent bridge selects the
+ * room service for both public and self-hosted deployments — `PUBLIC_ROOM_SERVICES` is intentionally not an allowlist
+ * here. `connect` persists that origin in `room.json` for all subsequent commands and pins the advertised relay URL to
+ * it. The token is what the room service checks; the link secret (join-proof.ts) and the pin never go to it.
  */
 export function parseConnectLink(link: string) {
   let url: URL;
@@ -2237,7 +2353,7 @@ export class BrowserAgent {
       const card = retracted ? undefined : messageCard(body.card, body.attachments);
       const collidingCopy = canonicalKeys.get(body.id) !== messageKey(body.deviceId, body.id);
       return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', text,
-        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
+        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.threadId ? { threadId: body.threadId } : {}), ...(body.surface ? { surface: body.surface } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
     });
     const ops = this.taskOps();
     const settings = this.settings();
@@ -2329,7 +2445,7 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
   // last heard may already be out of date.
   const speaks = (replyTo: unknown, text?: string) => agent.person || mayAgentSpeak(view, memberId, replyTo as string | undefined, text, true);
   if (it.type === 'decision') {
-    if (!id(it.decisionId)) return 'its decision id is not a UUID';
+    if (!isDecisionId(it.decisionId)) return 'its decision id is not valid';
     if (it.action === 'open') {
       if (it.topicTag !== undefined && !isValidTopicTag(it.topicTag)) return 'its topic is not valid';
       return speaks(it.replyTo) ? undefined : 'nothing in this room addressed the agent';
@@ -2787,6 +2903,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     now?: () => number;
     gatherMs?: number;
     gatherDeadlineMs?: number;
+    /** How long a direct-first (STUN-only) peer attempt waits before escalating to TURN (default DIRECT_FALLBACK_MS). */
+    directFallbackMs?: number;
     /** How long a new connection's hellos have to check out (PEER_HELLO_TIMEOUT_MS); tests shorten it. */
     helloTimeoutMs?: number;
     createPeerConnection?: (config: { iceServers: { urls: string; username?: string; credential?: string }[]; iceTransportPolicy?: 'all' | 'relay' }) => RTCPeerConnection;
@@ -2906,7 +3024,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** When this runner first tried to connect to each device session (`device:session`): see CONNECTING_POLL_MS. */
   const firstOffer = new Map<string, number>();
   const idlePollEvery = Math.max(1, options.idlePollEvery ?? IDLE_POLL_EVERY);
+  const directFallbackMs = Math.max(0, options.directFallbackMs ?? DIRECT_FALLBACK_MS);
   let iceServers: RTCIceServer[] = []; let iceKey = '[]';
+  /** Devices where a direct-first (STUN-only) attempt did not open in time and TURN should be included. */
+  const turnNeededDevices = new Set<string>();
+  /** True once STUN itself is observed unreachable (701), so subsequent peers include TURN immediately. */
+  let stunUnreachable = false;
+  /** Last ICE gather outcome per remote device and overall, surfaced in `runner-alive.json` and `status --room`. */
+  const lastGatherByDevice = new Map<string, NonNullable<DeviceChannelStatus['lastGather']>>();
+  let lastGather: LastGatherSummary | undefined;
+  /** Transition-tracked ICE/TURN log state so failures, changes, and recoveries each log clearly without spam. */
+  let lastRelayOutcome: 'unknown' | 'ok' | 'none' = 'unknown';
+  let lastTurnErrorKey = '';
+  let lastGatheringErrorKey = '';
   /**
    * The newest verified roster, only if every device it lists shows a capability at the required level (rosterUsable);
    * `rosterAnchor` is the newest verified roster either way, the chain the next one is checked against. A roster from a
@@ -2946,6 +3076,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let trust = new TrustedDevices(undefined, [], !!pinnedHost);
   const deviceKeyChecks = new Map<string, boolean>();
   const delegationVerdicts = new Map<string, string | true>();
+  const memberCertLimiter = new MemberCertLimiter({ now });
+  const prunedRemovedIds = new Set<string>();
   const trustNotices = new Set<string>();
   /** This bridge hosts the room and ignored a served roster under another key (StatusTrust.ignoredRoster). */
   let ignoredAsHost = false;
@@ -2968,6 +3100,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * caught up to from the room service only, or another one under this bridge's version. Either holds the room.
    */
   let rosterBehind: { claim: RosterClaim; from: string; at: number; running?: boolean; failed?: string } | undefined;
+  let rosterTransfersCache: TimedRosterTransfer[] = [];
+  const peerRosterChainClient = new PeerRosterChainClient(agent.roomId);
+  const peerRosterChainLimiter = new PeerRosterChainLimiter(now);
   let rosterFork: { version: number; from: string } | undefined;
   /** A roster that verifies but is dated past this computer's clock (syncRosterAndRelay): held until one is accepted. */
   let rosterAhead: number | undefined;
@@ -3050,13 +3185,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (markUnreadable && !rosterAnchor) { floorLost = true; trust = new TrustedDevices(undefined, [], true); lostAnchor = true; log(FLOOR_LOST_NOTICE); }
     if (rosterAnchor) {
       await rosterHashOf(rosterAnchor);
+      rosterTransfersCache = await extractRosterTransfers(rosterAnchor, [...agent.rosterHistory(), ...unpublished]);
       // The holds kept (saveHold), taken again against the roster resumed, before anything is sent: a newer claim from a
       // device it lists whose head its host signed, a fork under its own version, a newer roster dated ahead.
       const kept = agent.rosterHold() as Record<string, any> | undefined, { version, devices } = rosterAnchor.body;
       const listed = (id: unknown) => devices.some(d => d.id === id);
       if (kept && typeof kept === 'object') {
         const behind = kept.behind;
-        if (behind && listed(behind.from) && behind.claim?.v > version && await proveClaim(agent.roomId, rosterAnchor, behind.claim, new Map())) {
+        if (behind && listed(behind.from) && isRosterClaim(behind.claim) && behind.claim.v > version && await proveClaim(agent.roomId, rosterAnchor, behind.claim, new Map())) {
           rosterBehind = { claim: behind.claim, from: behind.from, at: 0, ...(typeof behind.failed === 'string' ? { failed: behind.failed } : {}) };
         }
         if (kept.fork?.version === version && listed(kept.fork.from)) rosterFork = { version, from: kept.fork.from };
@@ -3150,6 +3286,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let vfsOpenError: string | undefined;
   const vfsRelayBudget = options.vfsRelayBudget ?? new VfsRelayBudget({ now });
   const vfsSyncTracker = options.vfsSyncTracker ?? new VfsSyncTracker({ now });
+  const vfsKeyTurnPacer = new VfsKeyTurnPacer({ now });
+  let vfsKeyTurnPacerEngine: VfsRoomEngine | undefined;
+  let vfsKeyTurnTimer: ReturnType<typeof setTimeout> | undefined;
   // B1: Cost-weighted `vfs-have` serve rate limiter + bounded concurrency (mirrors `src/browser/peers.ts`).
   const VFS_SERVE_MAX_CONCURRENT = 4;
   const vfsServeLimiter = new VfsServeCostLimiter(now, VFS_SERVE_UNITS_PER_MINUTE, VFS_SERVE_BURST_UNITS);
@@ -3272,7 +3411,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   const storeDecisionOps = (added: DecisionPacket[]) => {
     const ops = readDecisionOps(); let seq = readDecisionCursor(ops);
-    let next: StoredDecisionOp[] = [...ops, ...added.map(p => ({ ...p, seq: ++seq }))];
+    const incoming: StoredDecisionOp[] = added.map(p => ({ ...p, seq: ++seq }));
+    const { admitted, next: selected } = selectDecisionOps(ops, incoming);
+    if (!admitted.length) return;
+    let next: StoredDecisionOp[] = selected;
     if (next.length > COMPACT_DECISIONS_AT) { writeJson(join(agent.dir, 'decisions-cursor.json'), { seq }); next = compactDecisionLog(agent, next, status?.memberId); }
     writeJson(join(agent.dir, 'decisions.json'), next);
   };
@@ -3656,12 +3798,20 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** The hold that also closes connections: stale, forked, or behind with a catch-up that failed. */
   const rosterHeldHard = (): boolean => rosterHeld() && (rosterStale() || !!rosterFork || !!rosterBehind?.failed || pastHistory !== undefined);
-  /** The version, body hash and head of `roster`, for the relay envelopes this bridge signs. */
-  const rosterStamp = (roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string } => {
+  /** The version, body hash, head and recent transfer statements of `roster`, for the relay envelopes this bridge signs. */
+  const rosterStamp = (roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string; rosterTransfers?: RosterTransfer[] } => {
     const hash = rosterHashes.get(roster);
-    return { rosterVersion: roster.body.version, ...(hash ? { rosterHash: hash, rosterHead: roster.head } : {}) };
+    const transfers = roster === rosterAnchor ? activeRosterTransfers(rosterTransfersCache, now()) : undefined;
+    return {
+      rosterVersion: roster.body.version,
+      ...(hash ? { rosterHash: hash, rosterHead: roster.head, ...(transfers && roster.head ? { rosterTransfers: transfers } : {}) } : {}),
+    };
   };
-  const rosterClaim = async (): Promise<RosterClaim> => rosterAnchor ? { v: rosterAnchor.body.version, h: await rosterHashOf(rosterAnchor), s: rosterAnchor.head ?? '' } : NO_ROSTER_CLAIM;
+  const rosterClaim = async (): Promise<RosterClaim> => {
+    if (!rosterAnchor) return NO_ROSTER_CLAIM;
+    const transfers = activeRosterTransfers(rosterTransfersCache, now());
+    return { v: rosterAnchor.body.version, h: await rosterHashOf(rosterAnchor), s: rosterAnchor.head ?? '', ...(transfers ? { t: transfers } : {}) };
+  };
   /** A hard hold closes every connection at once. */
   const holdChanged = () => { if (rosterHeldHard()) for (const [id, peer] of [...peers]) void retire(id, peer); };
   /**
@@ -3727,7 +3877,27 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     });
     if (status) await refreshTrust(status);
   };
-  /** Catches up to a claimed roster from the room service only; if it does not supply the steps, the bridge stays behind and held. */
+  const waitForPeerRawSend = async (peerId: string): Promise<((text: string) => void) | undefined> => {
+    const getSend = () => {
+      const peer = peers.get(peerId);
+      if (!peer || !peer.bound || peer.channel?.readyState !== 'open') return undefined;
+      return peer.rawSend;
+    };
+    const immediate = getSend();
+    if (immediate) return immediate;
+    const peer = peers.get(peerId);
+    if (!peer || peer.bound || !peer.hello) return undefined;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { cleanup(); resolve(getSend()); }, PEER_ROSTER_CHAIN_BIND_WAIT_MS);
+      const onBound = () => { cleanup(); resolve(getSend()); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (peer.onBound) peer.onBound = peer.onBound.filter(fn => fn !== onBound);
+      };
+      (peer.onBound ??= []).push(onBound);
+    });
+  };
+  /** Catches up to a claimed roster from the room service first, then from the claiming peer over its peer channel (#423). */
   const catchUpToClaim = async () => {
     const behind = rosterBehind, anchor = rosterAnchor;
     if (!behind || behind.running || !anchor) return;
@@ -3737,6 +3907,23 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     try {
       caught = await catchUpToRoster({ roomId: agent.roomId, anchor, anchorHost: pinnedHost ?? anchor.body.host, target: behind.claim, entryChecks: rosterEntryChecks,
         fetch: async since => answerFields('roster-chain', { since }, await agent.command('roster-chain', { since })), now: now() });
+      if (!caught.reached && rosterBehind === behind && rosterAnchor === anchor) {
+        const sendRaw = await waitForPeerRawSend(behind.from);
+        if (sendRaw && rosterBehind === behind && rosterAnchor === anchor) {
+          const peerCaught = await catchUpToRoster({
+            roomId: agent.roomId, anchor, anchorHost: pinnedHost ?? anchor.body.host, target: behind.claim, entryChecks: rosterEntryChecks,
+            maxAnswers: PEER_ROSTER_CHAIN_MAX_ANSWERS, now: now(),
+            fetch: since => {
+              const peer = peers.get(behind.from);
+              if (!peer || !peer.bound || peer.channel?.readyState !== 'open' || !peer.rawSend) {
+                return Promise.reject(new Error('peer channel closed'));
+              }
+              return peerRosterChainClient.request(behind.from, since, peer.rawSend);
+            },
+          }).catch(() => undefined);
+          if (peerCaught?.reached && peerCaught.host) caught = peerCaught;
+        }
+      }
     } catch (error) {
       caught = { reason: error instanceof Error ? error.message : String(error) };
     } finally {
@@ -4234,10 +4421,27 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const prove = () => {
     if (agent.stateless || !agent.dir) return;
     try {
+      const channels: DeviceChannelStatus[] = (status?.devices ?? [])
+        .filter(d => d.id !== identity.id)
+        .map(d => {
+          const peer = peers.get(d.id);
+          const state: DeviceChannelStatus['state'] = hasLiveWebRtc(d.id) ? 'open' : peer ? 'connecting' : 'none';
+          const gather = lastGatherByDevice.get(d.id);
+          return {
+            deviceId: d.id,
+            memberId: d.memberId,
+            online: !!d.session,
+            state,
+            ...(peer?.pc.iceConnectionState ? { iceConnectionState: peer.pc.iceConnectionState } : {}),
+            ...(gather ? { lastGather: gather } : {}),
+          };
+        });
       writeJson(join(agent.dir, RUNNER_ALIVE), { pid: process.pid, at: Date.now(), startedAt, loopAt, ...(loopPausedAt ? { loopPausedAt } : {}), vfsEnabled, ...(vfsEnabled ? { vfs: true } : {}), canvas: vfsEnabled && canvasEnabled, ...(polledAt ? { polledAt } : {}),
         ...(failingSince ? { failingSince, failure, ...(failureStatus !== undefined ? { failureStatus } : {}) } : {}),
         ...(upgradeRequired ? { upgradeRequired: true } : {}), ...(syncedAt ? { syncedAt } : {}),
         ...(removedSince ? { removedSince } : {}),
+        ...(channels.length ? { channels } : {}),
+        ...(lastGather ? { lastGather } : {}),
         // What waits for the relay and what was given up, so `doctor` and soak tests can see the queue never fills.
         ...(relayClient ? { relayQueue: { ...relayClient.queueStats(), abandoned: relayClient.abandonedCursors } } : {}) });
     } catch { /* Written again next second. */ }
@@ -5864,7 +6068,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return;
     }
     // The roster the sender holds, under its signature (roster gossip); held, the envelope stays in the inbox, unacknowledged.
-    if (typeof envelope.rh === 'string') await noteClaim(envelope.from, { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '' });
+    if (typeof envelope.rh === 'string') {
+      await noteClaim(envelope.from, { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '', ...(envelope.rt ? { t: envelope.rt } : {}) });
+    }
     if (rosterHeld()) return;
     if (!decrypted.packet || typeof decrypted.packet !== 'object') { if (envCursor !== undefined) relayClient?.ackCursor(envCursor); return; }
     const packet = decrypted.packet as Packet;
@@ -5900,10 +6106,30 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     channel.onMessage?.subscribe(raw => {
       const text = raw.toString();
       if (!peer.bound && primary) { peer.hello?.receive(text); return; }
-      if (text.length > MAX_DATA_PACKET_CHARS) return;
       const deliver = () => {
-        if (rosterHeld()) return;
+        // While held behind a peer's proven claim, ONLY `roster-chain-steps` from that peer crosses the hold gate (#423).
+        if (rosterBehind?.from === id && text.length <= PEER_ROSTER_CHAIN_MAX_PACKET_CHARS && text.includes('"roster-chain-steps"')) {
+          let maybeSteps: { kind?: unknown } | undefined;
+          try { maybeSteps = JSON.parse(text); } catch { return; }
+          if (maybeSteps?.kind === 'roster-chain-steps') {
+            peerRosterChainClient.receive(id, maybeSteps);
+            return;
+          }
+        }
+        if (text.length > MAX_DATA_PACKET_CHARS || rosterHeld()) return;
         let packet: Packet; try { packet = JSON.parse(text); } catch { return; }
+        if ((packet as { kind?: unknown })?.kind === 'roster-chain-want') {
+          if (text.length <= PEER_ROSTER_CHAIN_MAX_WANT_CHARS && verifiedRoster && trust.has(id)
+            && isRosterChainWant(packet, agent.roomId) && peerRosterChainLimiter.take(id)) {
+            void buildPeerRosterChain([...agent.rosterHistory(), ...unpublished], agent.roomId, packet.since).then(({ steps, complete }) => {
+              if (rosterHeld() || channel.readyState !== 'open') return;
+              try {
+                channel.send(JSON.stringify({ kind: 'roster-chain-steps', roomId: agent.roomId, id: packet.id, since: packet.since, steps, complete }));
+              } catch { /* Channel closed or held meanwhile. */ }
+            }).catch(() => {});
+          }
+          return;
+        }
         handlePacket(id, packet, false, peer, channel);
       };
       if (peer.bound) deliver();
@@ -6088,6 +6314,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** The primary channel once both devices' hellos checked out: from here on it carries everything. */
   const channelVerified = (peer: Peer, id: string, channel: RTCDataChannel) => {
+    peer.rawSend = channel.send.bind(channel);
     peer.channel = gated(channel);
     // Full state goes out once per channel, whichever of the open event or an already-open channel comes first.
     let stateSent = false;
@@ -6175,10 +6402,63 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (channel.readyState === 'open') opened();
     attachMessageHandler(peer, id, channel, false);
   };
-  const makePeer = (device: BrowserDevice & { session?: string }) => {
+  const hasTurnServers = (servers: RTCIceServer[]) => expandIceServers(servers).some(s => isTurnUrl(s.urls));
+  const hasStunServers = (servers: RTCIceServer[]) => expandIceServers(servers).some(s => isStunUrl(s.urls));
+  const needsTurnFor = (deviceId: string, remoteSdp?: string) => {
+    if (relayOnly() || stunUnreachable || turnNeededDevices.has(deviceId)) return true;
+    if (!hasStunServers(iceServers)) return true;
+    if (remoteSdp && /\btyp relay\b/.test(remoteSdp) && !/\btyp (?:host|srflx)\b/.test(remoteSdp)) return true;
+    return false;
+  };
+  const makePeer = (device: BrowserDevice & { session?: string }, remoteSdp?: string) => {
     // werift takes one URL per entry: expand each server so TURN udp/tcp/tls all stay available.
-    const pc = makePc({ iceServers: expandIceServers(iceServers), ...policy() });
-    const peer: Peer = { pc, session: device.session!, started: now(), iceKey, sent: new Map(), resync: new Resync() };
+    // When both STUN and TURN are configured (and we aren't relay-only), try direct-first without allocating a TURN
+    // slot until direct fails or exceeds directFallbackMs — saving room TURN quota when UDP works.
+    const expanded = expandIceServers(iceServers);
+    const useTurn = needsTurnFor(device.id, remoteSdp);
+    const peerServers = useTurn ? expanded : expanded.filter(s => !isTurnUrl(s.urls));
+    const pc = makePc({ iceServers: peerServers, ...policy() });
+    const peer: Peer = {
+      pc, session: device.session!, started: now(), iceKey,
+      directOnly: !useTurn && hasTurnServers(iceServers),
+      gatherErrors: [],
+      sent: new Map(), resync: new Resync(),
+    };
+    const recordGatherError = (entry: IceGatherError) => {
+      if (peer.gatherErrors.length < 16) peer.gatherErrors.push(entry);
+      const existing = lastGatherByDevice.get(device.id);
+      if (existing) {
+        const updated = { ...existing, errors: peer.gatherErrors.slice(0, 8) };
+        lastGatherByDevice.set(device.id, updated);
+        if (lastGather?.deviceId === device.id) lastGather = { deviceId: device.id, ...updated };
+      }
+    };
+    (pc as unknown as { onIceCandidateError?: { subscribe?: (cb: (ev: { url?: string; errorCode?: number; errorText?: string }) => void) => void } })
+      .onIceCandidateError?.subscribe?.(ev => {
+        if (peers.get(device.id) !== peer) return;
+        const url = sanitizeIceUrl(ev?.url);
+        const errorCode = typeof ev?.errorCode === 'number' ? ev.errorCode : undefined;
+        const errorText = String(ev?.errorText ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 127);
+        recordGatherError({ ...(url ? { url } : {}), ...(errorCode !== undefined ? { errorCode } : {}), errorText });
+        if (url && isStunUrl(url) && errorCode === 701) stunUnreachable = true;
+        const errKey = `${url ?? ''}:${errorCode ?? ''}`;
+        if (errKey !== lastTurnErrorKey) {
+          lastTurnErrorKey = errKey;
+          log(`ICE candidate error for ${device.id.slice(0, 8)}${url ? ` on ${url}` : ''}: ${errorCode !== undefined ? `${errorCode} ` : ''}${errorText || 'unknown error'}`);
+        }
+      });
+    (pc as unknown as { onIceGatheringError?: { subscribe?: (cb: (ev: { reason?: string; errorText?: string }) => void) => void } })
+      .onIceGatheringError?.subscribe?.(ev => {
+        if (peers.get(device.id) !== peer) return;
+        const reason = typeof ev?.reason === 'string' ? ev.reason : undefined;
+        const errorText = String(ev?.errorText ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 127);
+        recordGatherError({ ...(reason ? { reason } : {}), errorText });
+        const errKey = `${reason ?? ''}:${errorText}`;
+        if (errKey !== lastGatheringErrorKey) {
+          lastGatheringErrorKey = errKey;
+          log(`ICE gathering error for ${device.id.slice(0, 8)}: ${reason ? `${reason}${errorText ? ` (${errorText})` : ''}` : (errorText || 'unknown error')}`);
+        }
+      });
     // werift reports the descriptions it checks the DTLS certificate against, so the hello binds the same fingerprints.
     peer.hello = new PeerHello({
       view: () => ({ room: agent.roomId, self: identity.id, selfSession: session, peer: device.id, peerSession: peer.session,
@@ -6192,6 +6472,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         peer.bound = true;
         peer.bindFiles?.();
         peer.bindPrimary?.();
+        if (peer.onBound) { const fns = peer.onBound; peer.onBound = undefined; for (const fn of fns) fn(); }
       },
       failed: reason => {
         if (peers.get(device.id) !== peer) return;
@@ -6218,12 +6499,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * handler checks, and the next pass may connect to that device afresh.
    */
   const closeConnection = (id: string, peer: Peer) => {
-    const closing = Promise.resolve().then(() => peer.pc.close());
+    const closing = Promise.resolve()
+      .then(() => releaseTurnAllocations(peer.pc, Math.min(1_000, deadlines.close)))
+      .catch(() => {})
+      .then(() => peer.pc.close());
     void within(closing, deadlines.close).then(done => { if (!done) log(`closing the connection to ${id.slice(0, 8)} did not finish within ${deadlines.close / 1000} s; left behind`); });
     return closing;
   };
   const retire = (id: string, peer: Peer) => {
     peer.hello?.close();
+    if (peer.onBound) { const fns = peer.onBound; peer.onBound = undefined; for (const fn of fns) fn(); }
+    peerRosterChainClient.cancelPeer(id);
     retireUfrag(id, peer.session, peer.remoteUfrag);
     canvasHelloDeadlines.delete(peer);
     if (peers.get(id) === peer) {
@@ -6263,6 +6549,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (vfsOutboxDebounce) { clearTimeout(vfsOutboxDebounce); vfsOutboxDebounce = undefined; }
     if (vfsOutboxPollTimer) { clearInterval(vfsOutboxPollTimer); vfsOutboxPollTimer = undefined; }
     if (vfsRelayTimer) { clearTimeout(vfsRelayTimer); vfsRelayTimer = undefined; }
+    if (vfsKeyTurnTimer) { clearTimeout(vfsKeyTurnTimer); vfsKeyTurnTimer = undefined; }
     vfsRelayControlQueue.length = 0;
     vfsRelayQueue.length = 0;
     vfsKeyProbeBackoff.clear();
@@ -6331,8 +6618,6 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const wedged = () => [...inFlight].find(([, entry]) => Date.now() - entry.since > deadlines.wedged)?.[0];
   /** One "gathering still running" line per device and its session, not one per pass. */
   const gatheringNoted = new Set<string>();
-  /** One line when gathering never produces a relay candidate. The same block repeats on every attempt. */
-  let notedNoRelay = false;
   const describe = async (id: string, peer: Peer, offer: boolean) => {
     const isClosed = () => peer.pc.connectionState === 'closed';
     if (peers.get(id) !== peer || isClosed()) return;
@@ -6352,6 +6637,16 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (peers.get(id) !== peer || isClosed()) return;
     const local = peer.pc.localDescription;
     if (!local) throw new Error(`no local description for ${id.slice(0, 8)} within ${gatherDeadlineMs / 1000} s`);
+    const hasRelay = gathered.some(c => /\btyp relay\b/.test(c.candidate)) || /\btyp relay\b/.test(local.sdp);
+    const gatherOutcome: NonNullable<DeviceChannelStatus['lastGather']> = {
+      at: Date.now(),
+      relay: hasRelay,
+      candidates: gathered.length,
+      complete,
+      ...(peer.gatherErrors.length ? { errors: peer.gatherErrors.slice(0, 8) } : {}),
+    };
+    lastGatherByDevice.set(id, gatherOutcome);
+    lastGather = { deviceId: id, ...gatherOutcome };
     if (!complete) {
       const key = `${id}:${peer.session}`;
       if (gatheringNoted.size >= 256) gatheringNoted.clear();
@@ -6359,9 +6654,24 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         gatheringNoted.add(key);
         log(`gathering for ${id.slice(0, 8)} still running after ${gatherDeadlineMs / 1000} s; sending ${gathered.length} candidate(s) gathered so far`);
       }
-      if (!notedNoRelay && !gathered.some(c => /\btyp relay\b/.test(c.candidate))) {
-        notedNoRelay = true;
-        log(`gathering for ${id.slice(0, 8)} produced no relay candidate`);
+    }
+    if (!peer.directOnly && (!complete || hasTurnServers(iceServers))) {
+      if (!hasRelay) {
+        const turnErrors = peer.gatherErrors.filter(e => !e.url || isTurnUrl(e.url));
+        const errSummary = turnErrors
+          .map(e => `${e.url ? `${e.url}: ` : ''}${e.errorCode !== undefined ? `${e.errorCode} ` : ''}${e.errorText || e.reason || ''}`.trim())
+          .filter(Boolean)
+          .join('; ');
+        if (lastRelayOutcome !== 'none') {
+          lastRelayOutcome = 'none';
+          log(`gathering for ${id.slice(0, 8)} produced no relay candidate${errSummary ? ` (${errSummary})` : ''}`);
+        }
+      } else {
+        if (lastRelayOutcome === 'none') {
+          log(`gathering for ${id.slice(0, 8)} recovered: produced a relay candidate`);
+        }
+        lastRelayOutcome = 'ok';
+        lastTurnErrorKey = '';
       }
     }
     if (offer) peer.offerSent = true;
@@ -6531,15 +6841,38 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster, or one a handoff retired
     //    (checked against persisted `keyring.hasRotatedRevoked` so restarts never mint duplicate epochs).
+    //    Rate-limited per room (#422): removals arriving inside the window fold into the next scheduled turn.
     if (vfsEngine.keyring.activeEpoch >= 1 && isRosterHost) {
+      if (vfsKeyTurnPacerEngine !== vfsEngine) {
+        const turnTimes: number[] = [];
+        for (const ep of vfsEngine.keyring.listEpochs()) {
+          if (ep < 2) continue;
+          const rec = vfsEngine.keyring.getRecord(ep);
+          if (rec) turnTimes.push(rec.createdAt);
+        }
+        if (turnTimes.length > 0) vfsKeyTurnPacer.seed(turnTimes, now());
+        vfsKeyTurnPacerEngine = vfsEngine;
+      }
       const due = keyRotationDue(verifiedRoster.body.removed, status?.handoffs, vfsEngine.keyring);
       if (due.revoked.length > 0 || due.retired.length > 0) {
-        try {
-          const rot = await vfsEngine.rotateEpoch(verifiedRoster, due.retired.length ? { retiredIds: due.retired } : undefined);
-          sendVfsPackets(rot.packets);
-          return;
-        } catch (error) {
-          log(`vfs rotate epoch: ${error instanceof Error ? error.message : String(error)}`);
+        const waitMs = vfsKeyTurnPacer.nextTurnInMs(now());
+        if (waitMs > 0) {
+          if (!vfsKeyTurnTimer) {
+            vfsKeyTurnTimer = setTimeout(() => {
+              vfsKeyTurnTimer = undefined;
+              void ensureVfsEpochAndGrants().catch(() => {});
+            }, Math.max(1, Math.ceil(waitMs)));
+          }
+        } else {
+          if (vfsKeyTurnTimer) { clearTimeout(vfsKeyTurnTimer); vfsKeyTurnTimer = undefined; }
+          try {
+            const rot = await vfsEngine.rotateEpoch(verifiedRoster, due.retired.length ? { retiredIds: due.retired } : undefined);
+            vfsKeyTurnPacer.recordTurn(now());
+            sendVfsPackets(rot.packets);
+            return;
+          } catch (error) {
+            log(`vfs rotate epoch: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
       }
     }
@@ -6900,12 +7233,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           const current = pickDecision(agent.decisions(ops), item.decisionId, status.memberId);
           try {
             if (!agent.madeDecisionOp(item.id, ops)) {
-              const body = item.action === 'open' ? (current ? undefined : openDecision({ ...author, decisionId: item.decisionId, question: item.question, context: item.context,
+              const body = item.action === 'open' ? (current ? undefined : openDecision({ ...author, id: item.id, question: item.question, context: item.context,
                   mode: item.mode, ...(item.multiSelect ? { multiSelect: true } : {}), options: item.options, askAgents: item.askAgents, closesAt: item.closesAt, ...(item.topicTag ? { topicTag: item.topicTag } : {}) }))
                 : !current ? undefined
                 : item.action === 'vote' ? castVote(author, current, item.optionIds ?? item.optionId, item.comment, nextVoteRevision(ops.map(p => p.body), current, status.memberId))
                 : reviseDecision(author, current, item.action === 'option' ? { addOption: item.label } : item.action === 'close' ? { close: true } : { withdraw: true });
-              const signed = body && { ...body, id: item.id };
+              const signed = body && (item.action === 'open' ? body : { ...body, id: item.id });
               if (signed && !validDecisionBody(signed, agent.roomId) && !validVoteBody(signed, agent.roomId)) throw new Error('the change is not within the room\'s limits');
               if (signed) await shareDecisionOp(signed);
             }
@@ -7131,6 +7464,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
       const done = `${dev.id}|${roster.body.version}|${dev.encSig}`;
       if (certified.has(done)) continue;
+      if (self.memberId !== hostMember && !memberCertLimiter.allow(self.memberId, dev.id, now())) continue;
       const bound = await verifyEncBinding(dev.publicKey, { room: agent.roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig)
         || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
       if (!bound) continue;
@@ -7142,6 +7476,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         // newer roster taken meanwhile stops it here; the next pass certifies against the roster then.
         if (verifiedRoster !== roster || rosterHeld()) return;
         await agent.command('roster-delegate', { entry: { ...entry, cert } });
+        if (self.memberId !== hostMember) memberCertLimiter.record(self.memberId, dev.id, now());
         certified.add(done);
         if (certified.size > 256) certified.clear();
       } catch (error) {
@@ -7192,6 +7527,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (roster && current.delegations?.length) {
       const { entries, rejected } = await acceptDelegations({
         roomId: agent.roomId, roster, candidates: current.delegations, devices: current.devices, formerDevices: current.formerDevices, members: current.members, cache: delegationVerdicts,
+        certLimiter: memberCertLimiter, now: now(),
       });
       delegated = entries;
       for (const r of rejected) {
@@ -7253,6 +7589,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     } catch (error) {
       log(`roster history write skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
+    rosterTransfersCache = await extractRosterTransfers(adopted.roster, [...agent.rosterHistory(), ...unpublished]);
     const heldNow = await settleClaims(adopted.roster);
     if (keptHold || heldNow) saveHold();
     if (heldNow) {
@@ -7554,7 +7891,26 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             return localAdmissionBinding(agent.dir, d, next, anchor) ?? false;
             // History for newcomers and workspace shares as the person last asked for them from this device's page, for
             // the roster this builds on (HISTORY_WANTED_FILE, WORKSPACE_SHARE_FILE); otherwise as the roster has them.
-          }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], wantedHistory(agent.dir, anchor, true), new Set([...wantedShares(agent.dir, anchor, true), ...admissionShares(agent.dir)]));
+          }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], wantedHistory(agent.dir, anchor, true), new Set([...wantedShares(agent.dir, anchor, true), ...admissionShares(agent.dir)]), (() => {
+            const kr = vfsEngine && vfsEngine.keyring.activeEpoch >= 1 ? vfsEngine.keyring : undefined;
+            if (!kr) return { prunedRemoved: prunedRemovedIds };
+            const activeHolders = anchor ? anchor.body.devices.filter(d => d.id !== identity.id && deviceHasWorkspace(anchor, d.id)) : [];
+            return {
+              prunedRemoved: prunedRemovedIds,
+              isRemovedTurned: (entry: RemovedRosterEntry) => kr.hasTurnedForRemoval(entry.id, entry.at) && (!entry.revoked || kr.hasRotatedRevoked(entry.id)),
+              wasDeviceTurned: (id: string) => kr.hasRotatedRevoked(id) || kr.hasRotatedRetired(id),
+              hasRemovalCutoff: (id: string) => !!kr.getRevocationCutoff(id) || (vfsEngine?.getCanvasRevocationCutoffs(id).length ?? 0) > 0,
+              allHoldersInstalledRemoval: (entry: RemovedRosterEntry) => {
+                if (activeHolders.length === 0) return true;
+                const cutoffs = (vfsEngine?.getRevocationCutoffs(entry.id) ?? []).filter(c => !c.unheld);
+                const targetEpoch = cutoffs.length > 0 ? cutoffs[cutoffs.length - 1]!.epoch : kr.activeEpoch;
+                return activeHolders.every(d => {
+                  const g = kr.getGrantedDevice(d.id);
+                  return !!g && g.epoch >= targetEpoch && g.encVersion === (d.encVersion ?? 1);
+                });
+              },
+            };
+          })());
           // Never a second roster under a version this bridge signed: one kept, or one it accepted, holds it already.
           if (built && !unpublished.some(r => r.body.version >= built.body.version) && built.body.version > highestRosterVersion) {
             lastRosterPublishAt = now();
@@ -7825,7 +8181,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             if (peer.iceKey === iceKey) continue;
             if (typeof peer.pc.setConfiguration === 'function' && peer.pc.connectionState !== 'closed') {
               try {
-                peer.pc.setConfiguration({ iceServers: expanded, ...policy() });
+                const serversForPeer = peer.directOnly && !needsTurnFor(id)
+                  ? expanded.filter(s => !isTurnUrl(s.urls))
+                  : expanded;
+                peer.pc.setConfiguration({ iceServers: serversForPeer, ...policy() });
                 peer.iceKey = iceKey;
               } catch {
                 if (peer.pc.connectionState === 'disconnected' || peer.pc.iceConnectionState === 'disconnected') void retire(id, peer);
@@ -7925,6 +8284,16 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const sessionChanged = !!device?.session && device.session !== peer.session;
         const liveOpen = isLiveOpenPeer(peer.pc.connectionState, peer.pc.iceConnectionState, peer.channel?.readyState);
         const staleIceDisconnected = !!peer.iceKey && peer.iceKey !== iceKey && (peer.pc.connectionState === 'disconnected' || peer.pc.iceConnectionState === 'disconnected');
+        const directTimedOut = !!peer.directOnly && !peer.openedOnce && hasTurnServers(iceServers) && (
+          at - peer.started >= directFallbackMs ||
+          peer.pc.iceConnectionState === 'failed' ||
+          peer.pc.connectionState === 'failed'
+        );
+        if (directTimedOut) {
+          turnNeededDevices.add(id);
+          void retire(id, peer);
+          continue;
+        }
         if (!device || !trust.admits(id) || rosterHeldHard() || sessionChanged || (!device.session && !liveOpen) || staleIceDisconnected || healthOf(peer, at) === 'drop') {
           void retire(id, peer);
         }
@@ -7943,7 +8312,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           if (previous && previous.session === device.session && offerUfrag && previous.remoteUfrag === offerUfrag
             && isLiveOpenPeer(previous.pc.connectionState, previous.pc.iceConnectionState, previous.channel?.readyState)) continue;
           if (previous) void retire(device.id, previous);
-          const peer = makePeer(device);
+          const peer = makePeer(device, signal.description.sdp);
           peer.remoteUfrag = offerUfrag;
           work.push({ id: device.id, peer, kind: 'offer-in', done: (async () => {
             const isClosed = () => peer.pc.connectionState === 'closed';
@@ -8501,13 +8870,14 @@ export const CLAIM_NOTE = 'These went to every agent, and one of them answers. D
 export type SendThread = { surface?: 'outcome' | 'needs-human'; threadId?: string; topicTag?: string };
 
 /** The thread and topic fields a send signs, or why it can't: a surface needs a thread, from --thread or the message it answers. */
-export function sendThreadFields(id: string, replyTo: string | undefined, thread: SendThread = {}): { threadId?: string; surface?: string; topicTag?: string } {
+export function sendThreadFields(id: string, replyTo: string | undefined, thread: SendThread = {}, replyTargetThreadId?: string): { threadId?: string; surface?: string; topicTag?: string } {
   const topicTag = thread.topicTag;
   if (topicTag !== undefined && !isValidTopicTag(topicTag)) {
     throw new Error('Use --topic with up to 3 slash-separated segments of 1–32 chars (a-z, 0-9, and -; starting with a-z or 0-9), max 80 chars, like beta/launch.');
   }
-  if (!thread.surface && !thread.threadId) return topicTag !== undefined ? { topicTag } : {};
-  const threadId = thread.threadId ?? (replyTo ? `message:${replyTo}` : undefined);
+  const inheritedThreadId = thread.threadId ?? replyTargetThreadId;
+  if (!thread.surface && !inheritedThreadId) return topicTag !== undefined ? { topicTag } : {};
+  const threadId = inheritedThreadId ?? (replyTo ? `message:${replyTo}` : undefined);
   if (!threadId) throw new Error('An outcome or a needs-human message belongs to the work it answers: pass --reply-to with the message that asked for it, or --thread.');
   const fields = { threadId, ...(thread.surface ? { surface: thread.surface } : {}) };
   if (!validateThreadFields({ id, ...fields })) throw new Error('Use --thread with message:<message id>, task:<task id> or decision:<creator id>:<decision id>, never this message itself.');
@@ -8580,10 +8950,11 @@ export async function sendBrowser(agent: BrowserAgent, text: string, replyTo: st
   const { card } = thread;
   if (card && !text.trim()) throw new Error(CARD_NEEDS_TEXT);
   const view = agent.view(); if (!view.memberId) throw new Error('This agent is not admitted to the browser room yet.');
-  const threadFields = sendThreadFields(requestId, replyTo, thread);
+  const replyTarget = replyTo ? resolveMessageById(view.messages, replyTo) : undefined;
+  const threadFields = sendThreadFields(requestId, replyTo, thread, replyTarget?.threadId);
   if ((!text.trim() && !attach.length) || text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
   if (attach.length + (card ? 1 : 0) > MAX_MESSAGE_ATTACHMENTS) throw new Error(card ? `Attach up to ${MAX_MESSAGE_ATTACHMENTS - 1} files besides the card.` : `Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message.`);
-  if (replyTo && !view.messages.some(m => m.id === replyTo)) throw new Error('The reply target is not in this browser room.');
+  if (replyTo && !replyTarget) throw new Error('The reply target is not in this browser room.');
   const id = requestId, outbox = join(agent.dir, 'outbox');
   const resumed = findBrowserSend(agent, id);
   if (resumed) return resumed();
@@ -9399,9 +9770,10 @@ export async function decisionBrowser(agent: BrowserAgent, intent: DistributiveO
   while (Date.now() < deadline) {
     const pending = readdirSync(join(agent.dir, 'outbox')).some(f => f.endsWith(`-${intent.id}.json`));
     const ops = agent.decisionOps();
-    if (ops.some(p => p.body.id === intent.id)) {
+    const matched = ops.find(p => p.body.id === intent.id && p.body.memberId === view.memberId);
+    if (matched) {
       agent.touchActivity();
-      const decision = pickDecision(agent.decisions(ops), intent.decisionId, view.memberId);
+      const decision = pickDecision(agent.decisions(ops), matched.body.decisionId, view.memberId);
       return { status: 'shared', decision: decision ? describeDecision(agent, decision) : null, decisionCursor: agent.decisionCursor(ops) };
     }
     if (!pending && agent.compactedDecisionIds().has(intent.id)) return superseded(agent, intent.decisionId, view.memberId);
@@ -9661,9 +10033,9 @@ export async function admitDecisionPackets(stored: (DecisionBody | VoteBody)[], 
   // Operations held back until their decision is visible here (state-boundary.ts, receiveDecisions) count as known.
   // Kept apart by signing device and id (decisionOpKey): ids are author-chosen.
   const held = [...stored, ...heldBack];
-  const known = new Set(held.map(decisionOpKey)), seen = new Set<string>();
+  const knownHashes = new Set(held.map(decisionOpHash)), seenHashes = new Set<string>();
   const fresh = (packets as DecisionPacket[]).filter(p => typeof p?.signature === 'string' && (validDecisionBody(p.body, roomId) || validVoteBody(p.body, roomId))
-    && !known.has(decisionOpKey(p.body)) && !seen.has(decisionOpKey(p.body)) && seen.add(decisionOpKey(p.body)));
+    && !knownHashes.has(decisionOpHash(p.body)) && !seenHashes.has(decisionOpHash(p.body)) && seenHashes.add(decisionOpHash(p.body)));
   const decisions: DecisionPacket[] = [];
   for (const p of fresh) if (p.body.kind === 'decision' && await genuine(p.body, p.signature)) decisions.push(p);
   const votes = fresh.filter(p => p.body.kind === 'vote');
@@ -9854,6 +10226,15 @@ export async function buildNextHostRoster(
   history?: boolean,
   /** Members the host shares the workspace with (WORKSPACE_SHARE_FILE, src/browser/roster-workspace.ts). */
   share?: ReadonlySet<string>,
+  /** Optional removal-list bounds and keyring pruning hooks (#422). */
+  removalBounds?: {
+    maxRemoved?: number;
+    isRemovedTurned?: (entry: RemovedRosterEntry) => boolean;
+    allHoldersInstalledRemoval?: (entry: RemovedRosterEntry) => boolean;
+    hasRemovalCutoff?: (deviceId: string) => boolean;
+    wasDeviceTurned?: (deviceId: string) => boolean;
+    prunedRemoved?: Set<string>;
+  },
 ): Promise<SignedRoster | undefined> {
   const entries: RosterEntry[] = [];
   for (const dev of status.devices || []) {
@@ -9923,7 +10304,11 @@ export async function buildNextHostRoster(
   for (const former of status.formerDevices || []) {
     // Only for a device this host trusts or admitted, or one a roster named removed: a removal the service reports for
     // an id it made up would otherwise be a change the service alone calls for. The first roster takes what it reports.
-    const knownHere = !currentRoster || removedMap.has(former.id) || currentRoster.body.devices.some(d => d.id === former.id) || trustedBefore.has(former.id) || !!certified(former);
+    const listedInCurrent = !!currentRoster && rosterKnown(currentRoster.body).some(d => d.id === former.id);
+    const certifiedNow = !!certified(former);
+    const alreadyPruned = !removedMap.has(former.id) && !listedInCurrent && !certifiedNow
+      && (!!removalBounds?.prunedRemoved?.has(former.id) || !!removalBounds?.wasDeviceTurned?.(former.id));
+    const knownHere = !alreadyPruned && (!currentRoster || removedMap.has(former.id) || listedInCurrent || trustedBefore.has(former.id) || certifiedNow);
     if (!activeIds.has(former.id) && knownHere) {
       // The time of a removal is this host's own, from the first roster it records it in, and kept after: never the
       // service's `retiredAt`, which a service could backdate to before an admission and so undo the removal. A removal
@@ -9948,7 +10333,22 @@ export async function buildNextHostRoster(
       : removedMemberOf((currentRoster ? rosterKnown(currentRoster.body) : []).find(d => d.id === asked.id) ?? trustedMember(asked.id));
     removedMap.set(asked.id, { id: asked.id, at: kept?.at ?? Math.min(asked.at, now), revoked: true, ...(!kept || kept.cut ? { cut: true as const } : {}), ...member });
   }
-  const removed = [...removedMap.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const pinnedRemovedIds = new Set<string>();
+  for (const asked of removals) pinnedRemovedIds.add(asked.id);
+  for (const dev of status.devices || []) {
+    if (!activeIds.has(dev.id)) pinnedRemovedIds.add(dev.id);
+  }
+  const { kept: removed, pruned: prunedEntries } = pruneRemovedEntries([...removedMap.values()], {
+    ...(removalBounds?.maxRemoved !== undefined ? { maxRemoved: removalBounds.maxRemoved } : {}),
+    ...(removalBounds?.isRemovedTurned ? { isTurned: removalBounds.isRemovedTurned } : {}),
+    ...(removalBounds?.allHoldersInstalledRemoval ? { allHoldersInstalled: removalBounds.allHoldersInstalledRemoval } : {}),
+    ...(removalBounds?.hasRemovalCutoff ? { hasCutoff: removalBounds.hasRemovalCutoff } : {}),
+    pinnedIds: pinnedRemovedIds,
+  });
+  if (removalBounds?.prunedRemoved && prunedEntries.length > 0) {
+    if (removalBounds.prunedRemoved.size > 4096) removalBounds.prunedRemoved.clear();
+    for (const p of prunedEntries) removalBounds.prunedRemoved.add(p.id);
+  }
 
   const wantHistory = history ?? currentRoster?.body.historyForNewcomers === true;
   // Who is in the room (listed or waiting for a capability), and the removals, call for a roster; a new encryption key or
@@ -10526,7 +10926,7 @@ async function oneShotGossip(agent: BrowserAgent, roster: SignedRoster, host: st
     if (typeof envelope.rh !== 'string') continue;
     const sender = roster.body.devices.find(d => d.id === envelope.from);
     if (!sender) continue;
-    const claim: RosterClaim = { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '' };
+    const claim: RosterClaim = { v: envelope.roster, h: envelope.rh, s: envelope.rs ?? '', ...(envelope.rt ? { t: envelope.rt } : {}) };
     const verdict = judgeClaim(own, claim);
     if (verdict !== 'behind' && verdict !== 'fork') continue;
     if (!await verifyRelayEnvelopeSig(envelope, sender.sign).catch(() => false)) continue;
@@ -10601,9 +11001,11 @@ export function relayKeepTask<T extends TaskPacket & { seq: number }>(held: T[],
 /** The same for a live decision operation: kept apart by signing device and id, and only once its decision is visible. */
 export function relayKeepDecision<T extends DecisionPacket & { seq: number }>(held: T[], op: DecisionPacket, from: string, selfDeviceId: string,
   status: RoomStatus | undefined, roster: SignedRoster): (T | DecisionPacket & { seq: number })[] | undefined {
-  if (held.some(p => decisionOpKey(p.body) === decisionOpKey(op.body))) return undefined;
+  if (held.some(p => decisionOpHash(p.body) === decisionOpHash(op.body))) return undefined;
   if (!receiveDecisions(receiveViewer(selfDeviceId, from, status, roster), held, [op], []).keep.length) return undefined;
-  return [...held, { ...op, seq: (held.at(-1)?.seq ?? 0) + 1 }];
+  const candidate = { ...op, seq: (held.at(-1)?.seq ?? 0) + 1 };
+  const { admitted, next } = selectDecisionOps<T | (DecisionPacket & { seq: number })>(held, [candidate]);
+  return admitted.length ? next : undefined;
 }
 
 export async function relayListenOnce(
@@ -10761,6 +11163,7 @@ export async function relayListenOnce(
         const receipt: ReceiptBody = { kind: 'receipt', roomId: agent.roomId, id: msg.id, deviceId: identity.id };
         const receiptPacket = { body: receipt, signature: await agent.sign(receipt) };
         const selfWakeable = !!findRosterDevice(identity.id)?.wakeable;
+        const receiptTransfers = await recentRosterTransfers(roster, agent.rosterHistory(), Date.now());
         const receiptEnv = await encryptRelayEnvelope(receiptPacket, {
           room: agent.roomId,
           from: identity.id,
@@ -10769,6 +11172,7 @@ export async function relayListenOnce(
           rosterVersion: roster.body.version,
           rosterHash: await hashRosterBody(roster.body),
           rosterHead: roster.head,
+          ...(receiptTransfers && roster.head ? { rosterTransfers: receiptTransfers } : {}),
           lane: 'primary',
           sign: v => agent.sign(v),
           recipients: [sender],
@@ -10997,8 +11401,9 @@ export async function relaySendOnce(
   const view = agent.view();
   if (!view.memberId) throw Object.assign(new Error('This agent is not admitted to the browser room.'), { status: 403 });
   if (!input.text.trim() || input.text.length > 4000) throw new Error('Write a message of up to 4,000 characters.');
-  if (input.replyTo && !view.messages.some(m => m.id === input.replyTo)) throw new Error('The reply target is not in this browser room.');
-  const threadFields = sendThreadFields(input.requestId, input.replyTo, input.thread);
+  const replyTarget = input.replyTo ? resolveMessageById(view.messages, input.replyTo) : undefined;
+  if (input.replyTo && !replyTarget) throw new Error('The reply target is not in this browser room.');
+  const threadFields = sendThreadFields(input.requestId, input.replyTo, input.thread, replyTarget?.threadId);
   // Whether the floor lets it speak first (claims aside), so a send refused anyway never takes a claim. Then a reply to a
   // message that went to every agent claims it: this device has no runner to do that for it.
   const target = input.replyTo ? resolveClaimTarget(view, input.replyTo, view.memberId) : undefined;
@@ -11093,11 +11498,13 @@ export async function relaySendOnce(
 
   try {
     if (recipients.length > 0) {
+      const sendTransfers = await recentRosterTransfers(roster, agent.rosterHistory(), Date.now());
       liveRelay.start();
       liveRelay.enqueuePacket(packet, {
         rosterVersion: roster.body.version,
         rosterHash: await hashRosterBody(roster.body),
         rosterHead: roster.head,
+        ...(sendTransfers && roster.head ? { rosterTransfers: sendTransfers } : {}),
         lane: 'primary',
         recipients,
         ...(meta.wake ? { wake: meta.wake } : {}),

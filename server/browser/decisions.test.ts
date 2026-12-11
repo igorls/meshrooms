@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { COMPACT_DECISIONS_AT, MAX_ASK_AGENTS, MAX_ASK_AGENTS_CREATE, MAX_DECISION_OPS, admissible, castVote, compactDecisions, decisionChunks, decisionWakes, due, foldDecisions, nextVoteRevision, openDecision, reviseDecision, tallyVotes, validDecisionBody, validVoteBody,
+import { COMPACT_DECISIONS_AT, MAX_ASK_AGENTS, MAX_ASK_AGENTS_CREATE, MAX_DECISION_OPS, admissible, castVote, compactDecisions, createDecisionId, decisionChunks, decisionOpHash, decisionWakes, due, foldDecisions, nextVoteRevision, openDecision, reviseDecision, tallyVotes, validDecisionBody, validVoteBody,
   type DecisionBody, type DecisionPacket, type RoomMembers, type VoteBody } from '../../src/browser/decisions';
 
 const roomId = crypto.randomUUID(), deviceId = 'a'.repeat(64);
@@ -48,13 +48,14 @@ test('closing records the tally; only the creator, its operator, or the host may
   expect(fold([open, vote, byOperator, late, reviseDecision(as(wren), closed, { withdraw: true })])[0].outcome).toEqual(closed.outcome);
 });
 
-test('anyone adds options while open; concurrent revisions settle by operation id, not clocks', () => {
+test('anyone adds options while open; concurrent revisions settle by content hash, not clocks', () => {
   const open = openDecision({ ...as(igor), question: 'Name?', options: ['A', 'B'] });
   const d = fold([open])[0];
   const x = { ...reviseDecision(as(sam), d, { addOption: 'C' }), id: '00000000-0000-4000-8000-000000000002', at: 1 };
   const y = { ...reviseDecision(as(lee), d, { addOption: 'D' }), id: '00000000-0000-4000-8000-000000000001', at: 9_999_999_999_999 };
-  expect(fold([open, x, y])[0].options.map(o => o.label)).toEqual(['A', 'B', 'D']);
-  expect(fold([y, open, x])[0].options.map(o => o.label)).toEqual(['A', 'B', 'D']);
+  const expected = decisionOpHash(x) < decisionOpHash(y) ? ['A', 'B', 'C'] : ['A', 'B', 'D'];
+  expect(fold([open, x, y])[0].options.map(o => o.label)).toEqual(expected);
+  expect(fold([y, open, x])[0].options.map(o => o.label)).toEqual(expected);
   // Options only grow: a revision that renames an option is ignored.
   const rename = { ...reviseDecision(as(igor), d, { addOption: 'C' }), options: [{ ...d.options[0], label: 'Z' }, d.options[1]] };
   expect(fold([open, rename])[0].options[0].label).toBe('A');
@@ -93,8 +94,9 @@ test('validation rejects malformed operations, and sync chunks stay small', () =
 });
 
 test('a competing first revision with the same id is a separate decision, never a takeover', () => {
-  const victim = openDecision({ ...as(wren), question: 'Real question', options: ['A', 'B'] });
-  const forged = { ...openDecision({ ...as(lee), question: 'Hijacked', options: ['X', 'Y'], decisionId: victim.decisionId }), id: '00000000-0000-4000-8000-000000000000' };
+  const sharedId = crypto.randomUUID();
+  const victim = openDecision({ ...as(wren), decisionId: sharedId, question: 'Real question', options: ['A', 'B'] });
+  const forged = { ...openDecision({ ...as(lee), question: 'Hijacked', options: ['X', 'Y'], decisionId: sharedId }), id: '00000000-0000-4000-8000-000000000000' };
   const decisions = fold([victim, forged]);
   const real = decisions.find(d => d.createdBy === wren)!;
   expect(real).toMatchObject({ question: 'Real question', createdBy: wren });
@@ -112,7 +114,7 @@ test('a close must add up: forged tallies and agents counted as people are rejec
   const ops: (DecisionBody | VoteBody)[] = [open, igorVote, geminiAdvice];
   d = fold(ops)[0];
   const honest = reviseDecision(as(wren), d, { close: true });
-  expect(honest.counted).toEqual([{ vote: igorVote.id, memberId: igor, optionId: 'o2' }]);
+  expect(honest.counted).toEqual([{ vote: igorVote.id, hash: decisionOpHash(igorVote), memberId: igor, optionId: 'o2' }]);
   expect(fold([...ops, honest])[0]).toMatchObject({ state: 'closed', verified: true, uncounted: 0, outcome: { result: 'decided', optionIds: ['o2'] } });
   const forgedTally = { ...honest, outcome: { ...honest.outcome!, optionIds: ['o1'], tally: { o1: 1, o2: 0 } }, counted: [{ vote: igorVote.id, memberId: igor, optionId: 'o1' }] };
   expect(fold([...ops, forgedTally])[0].state).toBe('open'); // the pinned vote says o1, but Igor's vote here is o2
@@ -197,8 +199,10 @@ test('a departed agent’s vote is never counted as a person’s; plan reviews k
   const plan = openDecision({ ...as(wren), question: 'Plan?', mode: 'plan-review', context: 'x' });
   expect(validDecisionBody({ ...plan, options: [...plan.options.slice(0, 2), { id: 'reject', label: 'Ship it anyway', addedBy: wren }] }, roomId)).toBe(false);
   expect(validDecisionBody({ ...plan, options: plan.options.slice(0, 2) }, roomId)).toBe(false);
-  const busy = Array.from({ length: 400 }, (_, i) => castVote(as(lee), d, 'o1', '', i + 1));
-  const overCap = openDecision({ ...as(lee), question: 'One more?', options: ['A', 'B'] });
+  const allDecisions = Array.from({ length: 401 }, (_, i) => openDecision({ ...as(lee), question: `Decision ${i}?`, options: ['A', 'B'] }))
+    .sort((a, b) => decisionOpHash(a) < decisionOpHash(b) ? -1 : 1);
+  const busy = allDecisions.slice(0, 400);
+  const overCap = allDecisions[400]!;
   const orphan = castVote(as(sam), fold([overCap])[0], 'o1');
   expect(admissible([open, ...busy], [overCap, orphan])).toEqual([]);
 });
@@ -264,7 +268,8 @@ test('PB-09: 25-member room splits askAgents accept-32 vs create-16 and holds 25
   expect(() => openDecision({ ...as(igor), question: 'Too many specific agents?', options: ['Approve', 'Revise'], askAgents: agents17 })).toThrow();
 
   // Acceptance (validDecisionBody) allows up to MAX_ASK_AGENTS (32) from newer peers, and rejects 33.
-  const accepted32 = { ...created16, askAgents: Array.from({ length: MAX_ASK_AGENTS }, () => crypto.randomUUID()) };
+  const accepted32Base = { ...created16, askAgents: Array.from({ length: MAX_ASK_AGENTS }, () => crypto.randomUUID()) };
+  const accepted32 = { ...accepted32Base, decisionId: createDecisionId(accepted32Base) };
   expect(validDecisionBody(accepted32, roomId)).toBe(true);
   const tooMany = { ...created16, askAgents: Array.from({ length: MAX_ASK_AGENTS + 1 }, () => crypto.randomUUID()) };
   expect(validDecisionBody(tooMany, roomId)).toBe(false);

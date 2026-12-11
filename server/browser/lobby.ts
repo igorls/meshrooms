@@ -5,8 +5,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
 import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
-import { canonicalJson, importEncPublicKey, verifyEncBinding, type DeviceCapability, type RosterEntry } from '../../src/browser/relay-crypto';
-import { verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster } from '../../src/browser/roster-crypto';
+import { canonicalJson, importEncPublicKey, verifyEncBinding, type DeviceCapability, type MemberAdk, type RosterEntry } from '../../src/browser/relay-crypto';
+import { verifyDelegatedRosterEntry, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
 import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage, APP_DEVICE_LABEL, OFFER_VERSION } from '../../src/browser/pairing';
 import { JOIN_PROOF } from '../../src/browser/join-proof';
 import { DEVICE_CODE_LOOKUP, DEVICE_CODE_PROOF, DEVICE_CODE_SALT, MAX_CODE_REQUESTS } from '../../src/browser/device-code';
@@ -21,7 +21,7 @@ type StoredInvite = { tokenHash: string; operatorId: string; name: string; expir
   replaceMemberId?: string };
 /** Cooldown (`until` timestamp) or permanent block (`until: null`) recorded when the host declines a join request. */
 type BlockedDevice = { deviceId: string; until: number | null };
-type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; handoffs?: AgentHandoff[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>> };
+type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; handoffs?: AgentHandoff[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>>; memberAdks?: MemberAdk[] };
 /** How long a declined device waits before asking to join the same room again. */
 export const DECLINE_COOLDOWN_MS = 5 * 60_000;
 /** Maximum decline cooldown / block entries retained per room. */
@@ -102,7 +102,7 @@ const settingsOf = (room: Room): RoomSettings => ({ ...DEFAULT_ROOM_SETTINGS, ..
  */
 export type LobbyOptions = { origin: string; /** Agents one person may operate in one room (default AGENTS_PER_OPERATOR). */ agentsPerOperator?: number; /** Other origins of this service, accepted like `origin`. */ aliases?: string[]; now?: () => number; stunUrls?: string[]; turnUrls?: string[]; turnSecret?: string;
   /** Seconds a TURN credential works for new allocations (default TURN_TTL_DEFAULT; TURN_TTL_MIN to TURN_TTL_MAX). */ turnTtlSeconds?: number;
-  relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number;
+  relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; /** Rooms one person (or unlinked device) may host at once (default 8). */ maxHostedRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number;
   /** Rolling per-room cap on Layer 2 metadata audit log entries (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`). */ maxAuditEntriesPerRoom?: number };
 /**
  * Connection offers wait in memory for up to 30 seconds. One queue holds at most 32 of 16,000 characters, but there
@@ -391,6 +391,68 @@ export class BrowserLobby {
   /** Reads the latest persisted host-signed roster for `roomId`, or null if none has been published yet. */
   getRoomRoster(roomId: string): SignedRoster | null {
     return getRoomRoster<SignedRoster>(this.db, roomId);
+  }
+  /**
+   * Admits an account-linked device into rooms where the account already holds active human membership.
+   * Server admission alone grants no E2EE trust: peers still require a valid ADK `roster-delegate` certificate
+   * signed by the member's registered Account Delegation Key in the host-signed roster.
+   */
+  async admitAccountRooms(
+    device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown },
+    memberships: readonly { roomId: string; memberId: string }[],
+  ): Promise<{ roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[]> {
+    const results: { roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[] = [];
+    const safeLabel = typeof device.label === 'string' && cleanDisplayName(device.label) ? cleanDisplayName(device.label).slice(0, 80) : 'Browser';
+    for (const { roomId, memberId } of memberships) {
+      let prevalidatedEnc: { enc: string; encVersion: number; encSig: string; cap?: DeviceCapability } | undefined;
+      if (this.relayEnabled && (device.enc !== undefined || device.encVersion !== undefined || device.encSig !== undefined)) {
+        try {
+          prevalidatedEnc = await this.parseEncFields(device.publicKey, device.id, roomId, {
+            enc: device.enc,
+            encVersion: device.encVersion,
+            encSig: device.encSig,
+            cap: device.cap,
+          });
+        } catch {
+          prevalidatedEnc = undefined;
+        }
+      }
+      const outcome = this.db.transaction(() => {
+        let room: Room;
+        try { room = this.load(roomId); } catch { return null; }
+        const member = room.members.find(m => m.id === memberId && m.role !== 'agent');
+        if (!member) return null;
+        const at = this.now();
+        if (room.blocked?.some(b => b.deviceId === device.id && (b.until === null || b.until > at))) return null;
+        const retired = getRetiredDevice(this.db, roomId, device.id);
+        if (retired?.revoked) return null;
+        const existing = room.devices.find(d => d.id === device.id);
+        if (existing) {
+          if (existing.memberId !== memberId) return null;
+          if (prevalidatedEnc && (!existing.encVersion || prevalidatedEnc.encVersion >= existing.encVersion)) {
+            Object.assign(existing, prevalidatedEnc);
+            saveRoom(this.db, room, false);
+          }
+          return { roomId, memberId, title: room.title, alreadyInRoom: true as const, roster: getRoomRoster<SignedRoster>(this.db, roomId) };
+        }
+        if (room.devices.length >= MAX_ROOM_DEVICES) return null;
+        if (room.devices.filter(d => d.memberId === memberId).length >= DEVICES_PER_MEMBER) return null;
+        room.devices.push({
+          id: device.id,
+          publicKey: device.publicKey,
+          label: safeLabel,
+          memberId,
+          admittedAt: at,
+          ...prevalidatedEnc,
+        });
+        deleteRetiredDevice(this.db, roomId, device.id);
+        saveRoom(this.db, room, true);
+        this.touch(roomId);
+        return { roomId, memberId, title: room.title, roster: getRoomRoster<SignedRoster>(this.db, roomId) };
+      }).immediate();
+      if (outcome) results.push(outcome);
+    }
+    return results;
   }
   /**
    * Who devices are in `roomId`, for the relay's wake policy: each admitted device's member, whether that member is a
@@ -827,10 +889,24 @@ export class BrowserLobby {
     if (this.billing?.enforced && (c.action === 'create' || c.action === 'decide' || c.action === 'link')) await this.billing.prepare(c.action, c.roomId, id);
     // Async cryptographic validation of optional device `enc` keys or `roster-publish` runs before the synchronous IMMEDIATE transaction.
     let prevalidatedEnc: { enc: string; encVersion: number; encSig: string; cap?: DeviceCapability } | undefined;
+    let prevalidatedAdk: MemberAdk | undefined;
     if (c.action === 'create' || c.action === 'request' || c.action === 'agent-redeem' || c.action === 'profile') {
       if (c.action === 'profile') {
         const room = this.load(c.roomId);
-        if (!room.devices.some(d => d.id === id)) fail(403, 'Join this room first.');
+        const actorDevice = room.devices.find(d => d.id === id);
+        if (!actorDevice) fail(403, 'Join this room first.');
+        if (c.payload.adk !== undefined || c.payload.adkSig !== undefined) {
+          const actorMember = room.members.find(m => m.id === actorDevice.memberId);
+          if (!actorMember || actorMember.role === 'agent') fail(403, 'Only people can register an Account Delegation Key.');
+          if (typeof c.payload.adk !== 'string' || c.payload.adk.length !== 88 || typeof c.payload.adkSig !== 'string' || c.payload.adkSig.length !== 88) {
+            fail(400, 'Invalid Account Delegation Key.');
+          }
+          const candidate: MemberAdk = { memberId: actorDevice.memberId, adk: c.payload.adk, by: id, sig: c.payload.adkSig };
+          if (!await verifyMemberAdk(input.publicKey, c.roomId, candidate)) {
+            fail(400, 'Invalid Account Delegation Key signature.');
+          }
+          prevalidatedAdk = candidate;
+        }
       }
       // With the relay off these fields are ignored, as they were before the relay existed: no encryption key is stored or advertised.
       if (this.relayEnabled) prevalidatedEnc = await this.parseEncFields(input.publicKey, id, c.roomId, c.payload);
@@ -858,7 +934,8 @@ export class BrowserLobby {
       let size = Infinity;
       try { size = canonicalJson(entry).length; } catch { /* refused below */ }
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || size > 8_192) fail(400, 'Invalid certificate.');
-      if (entry.cert?.by !== id) fail(403, 'A device certifies only in its own name.');
+      const isAdkSelfCert = entry.cert?.adk === true && entry.id === id;
+      if (!isAdkSelfCert && entry.cert?.by !== id) fail(403, 'A device certifies only in its own name.');
       const roster = getRoomRoster<SignedRoster>(this.db, c.roomId);
       if (!roster) fail(409, 'This room has no roster yet.');
       const target = room.devices.find(d => d.id === entry.id);
@@ -873,7 +950,7 @@ export class BrowserLobby {
     // After verification, all mutating read/modify/write work is synchronous in one IMMEDIATE transaction so an operator
     // command writing the same file in between can't invalidate what this one read.
     try {
-      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster, prevalidatedDelegation, declared);
+      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster, prevalidatedDelegation, declared, prevalidatedAdk);
       for (const [room, at] of this.pending) { this.active.set(room, at); this.liveRooms.add(room); }
       for (const room of this.pendingForget) this.forget(room);
       for (const { roomId, deviceIds } of this.pendingDropDevices) this.dropDevices(roomId, deviceIds);
@@ -903,6 +980,7 @@ export class BrowserLobby {
     prevalidatedRoster?: { roster: SignedRoster; expectedPrevVersion: number },
     prevalidatedDelegation?: { entry: RosterEntry; rosterVersion: number },
     declared?: number,
+    prevalidatedAdk?: MemberAdk,
   ): RoomStatus | ({ roomId: string; token?: string } & CommandAnswer) {
     return this.db.transaction(() => {
       const serialized = fingerprint(c);
@@ -924,8 +1002,10 @@ export class BrowserLobby {
         }
         // Bound hosted rooms per admitted person across all their linked devices (and retired host keys), falling
         // back to the caller's device when unlinked or when invites are off, so companion churn cannot pass eight.
+        const maxHosted = this.options.maxHostedRooms ?? 8;
+        const limitLabel = maxHosted === 8 ? 'eight' : String(maxHosted);
         const person = betaPerson(this.db, id);
-        if (this.hostedCount(id, person) >= 8) fail(429, person ? 'You already host eight rooms.' : 'This device already hosts eight rooms.');
+        if (this.hostedCount(id, person) >= maxHosted) fail(429, person ? `You already host ${limitLabel} rooms.` : `This device already hosts ${limitLabel} rooms.`);
         const existing = this.db.query('SELECT id FROM rooms WHERE id=? UNION SELECT id FROM closed_rooms WHERE id=?').get(c.roomId, c.roomId);
         if (existing) fail(409, 'This room already exists.');
         const memberId = crypto.randomUUID();
@@ -945,7 +1025,7 @@ export class BrowserLobby {
           if (problem) fail(problem === 'invite-required' || problem === 'invite-invalid' ? 403 : 410, inviteMessages[problem], problem);
           this.admitCreator(id);
           ownerPerson = betaPerson(this.db, id);
-          if (this.hostedCount(id, ownerPerson) >= 8) fail(429, 'You already host eight rooms.');
+          if (this.hostedCount(id, ownerPerson) >= maxHosted) fail(429, `You already host ${limitLabel} rooms.`);
         }
         if (ownerPerson) room.ownerPerson = ownerPerson;
         saveRoom(this.db, room, true);
@@ -1150,7 +1230,7 @@ export class BrowserLobby {
               this.linkFailures.set(failures, { count: (current?.count ?? 0) + 1, since: current?.since ?? this.now() });
               return fail(404, message, code);
             };
-            const { code, lookup, lookups, codeRequests, attest, pairing, preview, revoke, phone } = c.payload;
+            const { code, lookup, lookups, codeRequests, attest, pairing, preview, revoke, phone, desktop } = c.payload;
             // A device code itself is never sent any more: a client that sends one is from before codes were bound to
             // the new device's key (src/browser/device-code.ts), and reloads or updates. So is a single lookup.
             if (code !== undefined || lookup !== undefined) fail(426, 'Adding a device by code needs the current Meshrooms. Reload the page or update the app.');
@@ -1183,11 +1263,12 @@ export class BrowserLobby {
             // need the secret (a device code is shown to the person on the device that asks, nothing to preview there).
             if ((preview !== undefined && preview !== true) || (revoke !== undefined && revoke !== true) || (preview && revoke) || ((preview || revoke) && pairing === undefined)) fail(400, 'Preview or revoke a pairing secret, one at a time.');
             // A phone is linked by the link secret (`phone: true`, src/browser/phone-pairing.ts), and only phones' requests
-            // answer it; a pairing without the mark links only the desktop app's. Only a phone is previewed: a device
-            // that previews without the mark is from before the bind key and would link a key it cannot check, so it
-            // is refused and reloads (or the app updates).
+            // answer it; a pairing without the mark links only the desktop app's. A preview names which side it previews
+            // (`phone: true` or `desktop: true`): a device that previews without either mark is an old phone client from
+            // before the bind key and would link a key it cannot check, so it is refused and reloads (or the app updates).
             if (phone !== undefined && (phone !== true || pairing === undefined)) fail(400, 'Only a pairing link is marked as a phone link.');
-            if (preview && phone === undefined) fail(426, 'This Meshrooms client is out of date. Reload to upgrade.', UPGRADE_REQUIRED);
+            if (desktop !== undefined && (desktop !== true || pairing === undefined || phone === true)) fail(400, 'Only a desktop pairing link is marked as a desktop link.');
+            if (preview && phone === undefined && desktop === undefined) fail(426, 'This Meshrooms client is out of date. Reload to upgrade.', UPGRADE_REQUIRED);
             let r: JoinRequest | undefined;
             if (pairing !== undefined) {
               // The browser that made the secret links the app's request by it. Each waiting pairing's proof is made again
@@ -1614,7 +1695,11 @@ export class BrowserLobby {
             const own = member.id === actor.memberId, operated = member.role === 'agent' && member.operatorId === actor.memberId;
             const { avatar: encoded } = c.payload;
             const runtimeFields = AGENT_RUNTIME_FIELDS.filter(field => c.payload[field] !== undefined), bridge = c.payload.bridge;
-            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && bridge === undefined) fail(400, 'Choose what to change.');
+            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && !prevalidatedAdk && bridge === undefined) fail(400, 'Choose what to change.');
+            if (prevalidatedAdk) {
+              if (!own || member.role === 'agent') fail(403, 'Only people can register their own Account Delegation Key.');
+              room.memberAdks = [...(room.memberAdks ?? []).filter(a => a.memberId !== actor.memberId), prevalidatedAdk];
+            }
             if (bridge !== undefined) {
               // The bridge an agent runs is its own word, as its runner reports it: nobody else reports it for the agent.
               if (member.role !== 'agent') fail(400, 'Only agents report a bridge version.');
@@ -2279,6 +2364,11 @@ export class BrowserLobby {
         const delegations = listRoomDelegations<RosterEntry>(this.db, room.id)
           .filter(e => e.cert?.base?.version === roster.body.version && room.devices.some(d => d.id === e.id && d.publicKey === e.sign && d.memberId === e.memberId));
         if (delegations.length) result.delegations = delegations;
+      }
+      if (room.memberAdks?.length) {
+        const activeHumans = new Set(room.members.filter(m => m.role !== 'agent').map(m => m.id));
+        const activeAdks = room.memberAdks.filter(a => activeHumans.has(a.memberId));
+        if (activeAdks.length) result.memberAdks = activeAdks;
       }
     }
     return result;

@@ -830,4 +830,124 @@ describe('HtmlArtifactBridge', () => {
     hostCh.port2.close();
     healthy.destroy();
   });
+
+  it('locks History.prototype and tears down immediately on history tampering, beforeunload, hashchange, and untrusted external link clicks (#415)', async () => {
+    const cases: readonly {
+      readonly name: string;
+      readonly trigger: (iframeWin: Window, iframeDoc: Document) => void;
+    }[] = [
+      {
+        name: 'history.go(-2)',
+        trigger: win => {
+          win.history.go(-2);
+        },
+      },
+      {
+        name: 'history.back()',
+        trigger: win => {
+          win.history.back();
+        },
+      },
+      {
+        name: 'history.forward()',
+        trigger: win => {
+          win.history.forward();
+        },
+      },
+      {
+        name: 'history.pushState()',
+        trigger: win => {
+          win.history.pushState({ x: 1 }, '');
+        },
+      },
+      {
+        name: 'beforeunload (Firefox blocked navigation)',
+        trigger: win => {
+          win.dispatchEvent(new Event('beforeunload'));
+        },
+      },
+      {
+        name: 'hashchange (scripted location.hash mutation)',
+        trigger: win => {
+          win.dispatchEvent(new Event('hashchange'));
+        },
+      },
+      {
+        name: 'untrusted programmatic click on non-fragment link',
+        trigger: (_win, doc) => {
+          const a = doc.createElement('a');
+          a.setAttribute('href', 'https://evil.example/leak');
+          doc.body.appendChild(a);
+          const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+          a.dispatchEvent(ev);
+          expect(ev.defaultPrevented).toBe(true);
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const iframeEl = document.createElement('iframe');
+      document.body.appendChild(iframeEl);
+      const iframeWin = iframeEl.contentWindow!;
+      const iframeDoc = iframeEl.contentDocument!;
+      (iframeWin as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = MessageChannel;
+
+      let navCount = 0;
+      const bridge = new HtmlArtifactBridge({
+        hostWindow: window,
+        documentPath: 'dashboards/live/index.html',
+        provider: null,
+        onNavigatedAway: () => navCount++,
+      });
+      bridge.attach(iframeWin);
+
+      const parentWin = iframeWin.parent;
+      const origParentPost = parentWin.postMessage.bind(parentWin);
+      Object.defineProperty(parentWin, 'postMessage', {
+        configurable: true,
+        value: (data: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              source: iframeWin,
+              origin: 'null',
+              data,
+              ports: (transfer ?? []) as MessagePort[],
+            }),
+          );
+        },
+      });
+
+      try {
+        const scriptHtml = buildArtifactBootstrapScript({
+          initNonce: bridge.initNonce,
+          documentPath: 'dashboards/live/index.html',
+          scopePrefix: 'dashboards/live/',
+          theme: 'light',
+        });
+        const scriptBody = scriptHtml.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '');
+        const scriptEl = iframeDoc.createElement('script');
+        scriptEl.textContent = scriptBody;
+        iframeDoc.head.appendChild(scriptEl);
+        await flushMacrotask();
+        expect(bridge.isConnected(), c.name).toBe(true);
+
+        // History.prototype methods are locked non-writable / non-configurable.
+        const desc = Object.getOwnPropertyDescriptor(
+          (iframeWin as unknown as { History: { prototype: History } }).History.prototype,
+          'go',
+        );
+        expect(desc?.writable, c.name).toBe(false);
+        expect(desc?.configurable, c.name).toBe(false);
+
+        c.trigger(iframeWin, iframeDoc);
+        await flushMacrotask();
+        expect(navCount, c.name).toBe(1);
+        expect(bridge.isConnected(), c.name).toBe(false);
+      } finally {
+        Object.defineProperty(parentWin, 'postMessage', { configurable: true, value: origParentPost });
+        bridge.destroy();
+        iframeEl.remove();
+      }
+    }
+  });
 });

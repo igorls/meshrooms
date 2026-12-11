@@ -6,12 +6,13 @@ import type { BrowserDevice, BrowserMember } from './protocol';
 
 /**
  * Each agent's activity as this device sees it: the freshest report from the agent's devices it has an open channel
- * to, and offline when it has none. A record filed under the agent's own id stands in where the agent has no device
- * listed, or its id is itself connected.
+ * to, `relay` when a device is online at the room service (`online` or `session`) without an open channel from this
+ * device, and `offline` when none of its devices are online at the room service. A record filed under the agent's own
+ * id stands in where the agent has no device listed, or its id is itself connected.
  */
 export function agentActivities(
   agents: readonly Pick<BrowserMember, 'id'>[],
-  devices: readonly Pick<BrowserDevice, 'id' | 'memberId'>[],
+  devices: readonly (Pick<BrowserDevice, 'id' | 'memberId'> & { session?: string; online?: boolean })[],
   connected: readonly string[],
   activity: Readonly<Record<string, ActivityRecord>>,
   now = Date.now(),
@@ -20,30 +21,38 @@ export function agentActivities(
   for (const agent of agents) {
     const own = devices.filter(d => d.memberId === agent.id), live = own.filter(d => open.has(d.id));
     const direct = Object.hasOwn(activity, agent.id) ? activity[agent.id] : undefined;
+    const onlineAtService = own.some(d => Boolean(d.online || d.session));
     out.set(agent.id, live.length ? deriveActivity(live.map(d => activity[d.id]), true, now)
       : direct && (!own.length || open.has(agent.id)) ? deriveActivity([direct], true, now)
-        : deriveActivity([], false, now));
+        : deriveActivity([], false, now, onlineAtService));
   }
   return out;
 }
 
 /**
- * Why an agent would not answer if someone addressed it now: `offline`, no channel to any of its devices;
- * `not-listening`, connected but its session stopped waiting for the room; `no-check-in`, it was working when it last
- * touched the bridge, too long ago to still count as working. `quiet` is the time since that last check-in.
+ * Why an agent would not answer if someone addressed it now: `offline`, none of its devices are online at the room
+ * service; `relay-only`, connected to the room service with no direct channel to this device; `not-listening`,
+ * connected but its session stopped waiting for the room; `no-check-in`, it was working when it last touched the
+ * bridge, too long ago to still count as working. `quiet` is the time since that last check-in.
  */
-export type AgentTrouble = { kind: 'offline' } | { kind: 'not-listening' | 'no-check-in'; quiet: number };
+export type AgentTrouble =
+  | { kind: 'offline' }
+  | { kind: 'relay-only' }
+  | { kind: 'not-listening' | 'no-check-in'; quiet: number };
 
 /** An agent's trouble, or undefined while it would answer or nothing says it wouldn't (a bridge that reports no activity). */
 export function agentTrouble(a: AgentActivity): AgentTrouble | undefined {
   if (a.state === 'offline') return { kind: 'offline' };
+  if (a.state === 'relay') return { kind: 'relay-only' };
   if (a.state === 'online' || a.quiet === undefined) return undefined;
   return { kind: a.state === 'idle' ? 'not-listening' : 'no-check-in', quiet: a.quiet };
 }
 
-/** An agent's state as plain text, for tooltips: "Idle · 9 min", "Working · just now", "Not listening". */
+/** An agent's state as plain text, for tooltips: "Idle · 9 min", "Working · just now", "Reachable via relay", "Not listening". */
 export function stateText(a: AgentActivity, now: number): string {
-  if (a.state === 'offline' || a.state === 'online') return a.state === 'offline' ? 'Offline' : 'Online';
+  if (a.state === 'offline') return 'Offline';
+  if (a.state === 'relay') return 'Reachable via relay';
+  if (a.state === 'online') return 'Online';
   if (a.quiet !== undefined) return a.state === 'idle' ? 'Not listening' : 'Busy, no check-in';
   return `${a.state === 'idle' ? 'Idle' : 'Working'} · ${duration(now - a.since)}`;
 }
@@ -74,7 +83,9 @@ export function activityText(
     canonicalById: ReadonlyMap<string, SavedMessage>;
   },
 ): string {
-  if (a.state === 'offline' || a.state === 'online') return a.state === 'offline' ? 'Offline' : 'Online';
+  if (a.state === 'offline') return 'Offline';
+  if (a.state === 'relay') return 'Reachable via relay';
+  if (a.state === 'online') return 'Online';
   if (a.quiet !== undefined) return `${a.state === 'idle' ? 'Not listening' : 'Busy'} · no check-in for ${duration(a.quiet)}`;
   const age = ` · ${duration(options.now - a.since)}`;
   if (a.state === 'idle') return `Idle${age}`;
@@ -92,15 +103,16 @@ export function stripSummary(
   compactChrome: boolean,
 ): { label: string; text: string } {
   // The same words as each face's tooltip: a quiet idle agent is "not listening", a quiet busy one "busy, no check-in".
-  const count = { working: 0, idle: 0, online: 0, quiet: 0, stale: 0, offline: 0 };
+  const count = { working: 0, idle: 0, online: 0, relay: 0, quiet: 0, stale: 0, offline: 0 };
   for (const agent of stripStack) {
     const a = activities.get(agent.id)!;
-    count[a.state === 'offline' || a.state === 'online' ? a.state : a.quiet === undefined ? a.state : a.state === 'idle' ? 'quiet' : 'stale']++;
+    count[a.state === 'offline' || a.state === 'online' || a.state === 'relay' ? a.state : a.quiet === undefined ? a.state : a.state === 'idle' ? 'quiet' : 'stale']++;
   }
   const parts = [
     count.working && `${count.working} working`,
     count.idle && `${count.idle} idle`,
     count.online && `${count.online} online`,
+    count.relay && `${count.relay} via relay`,
     count.quiet && `${count.quiet} not listening`,
     count.stale && `${count.stale} busy, no check-in`,
     count.offline && `${count.offline} offline`,
@@ -115,9 +127,9 @@ export type RosterStateView = { text: string; quietTitle?: string; isWorking: bo
 
 /** The roster's short state beside an agent's name: "Idle · 9 min", "Working · just now", "Not listening". */
 export function rosterState(a: AgentActivity, now: number): RosterStateView {
-  if (a.state === 'offline' || a.state === 'online') {
-    return { text: a.state === 'offline' ? 'Offline' : 'Online', isWorking: false };
-  }
+  if (a.state === 'offline') return { text: 'Offline', isWorking: false };
+  if (a.state === 'relay') return { text: 'Reachable via relay', isWorking: false };
+  if (a.state === 'online') return { text: 'Online', isWorking: false };
   const quietTitle = a.quiet !== undefined ? `No check-in for ${duration(a.quiet)}` : undefined;
   const text = a.state === 'idle'
     ? quietTitle ? 'Not listening' : `Idle · ${duration(now - a.since)}`

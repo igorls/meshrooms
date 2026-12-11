@@ -7,7 +7,7 @@ fn main() {
     // notice window its own close command and nothing else).
     let commands = &[
         "home_view", "home_action", "home_window",
-        "pair_view", "pair_check", "pair_verify", "pair_confirm", "pair_reject", "pair_cancel", "pair_unpair", "pair_close", "pair_open",
+        "pair_view", "pair_confirm", "pair_reject", "pair_cancel", "pair_unpair", "pair_close", "pair_open",
         "control_view", "control_check", "control_verify", "control_confirm", "control_reject", "control_close",
         "remote_view", "remote_switch", "remote_allow", "remote_trust", "remote_revoke", "remote_close",
         "join_view", "join_confirm", "join_cancel", "join_browse",

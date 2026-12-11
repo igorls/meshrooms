@@ -308,4 +308,62 @@ setInterval(function () { report('state', { bg: getComputedStyle(document.docume
       t.done();
     }
   });
+
+  it('blocks history.pushState without a click and takes the card down (#436)', async () => {
+    const lenBefore = history.length;
+    const t = mount(`<script>
+${REPORT}
+report('ran');
+setTimeout(function () {
+  for (var i = 0; i < 25; i++) {
+    try { history.pushState({ i: i }, ''); } catch (e) {}
+  }
+}, 50);
+</script>`);
+    try {
+      t.show();
+      await waitFor(() => t.probes.some(p => p['probe'] === 'ran'));
+      await waitFor(() => t.frame() === null);
+      expect(t.el.textContent).toContain('Could not be shown.');
+      expect(history.length).toBe(lenBefore);
+    } finally {
+      t.done();
+    }
+  });
+
+  it('takes the card down on location.hash changes without a click (#436)', async () => {
+    const t = mount(`<script>
+${REPORT}
+report('ran');
+setTimeout(function () {
+  for (var i = 0; i < 10; i++) location.hash = '#h' + i;
+}, 50);
+</script>`);
+    try {
+      t.show();
+      await waitFor(() => t.probes.some(p => p['probe'] === 'ran'));
+      await waitFor(() => t.frame() === null);
+      expect(t.el.textContent).toContain('Could not be shown.');
+    } finally {
+      t.done();
+    }
+  });
+
+  it('blocks script-clicked hash links without adding history entries and takes the card down (#436)', async () => {
+    const lenBefore = history.length;
+    const t = mount(`<a id="h" href="#jump">jump</a><script>
+${REPORT}
+report('ran');
+setTimeout(function () { document.getElementById('h').click(); }, 50);
+</script>`);
+    try {
+      t.show();
+      await waitFor(() => t.probes.some(p => p['probe'] === 'ran'));
+      await waitFor(() => t.frame() === null);
+      expect(t.el.textContent).toContain('Could not be shown.');
+      expect(history.length).toBe(lenBefore);
+    } finally {
+      t.done();
+    }
+  });
 });

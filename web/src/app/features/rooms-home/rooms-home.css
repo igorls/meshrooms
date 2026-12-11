@@ -354,6 +354,16 @@
   flex-shrink: 0;
 }
 
+.mr-home__nudge--account {
+  flex-wrap: wrap;
+  padding-inline: var(--space-6);
+}
+
+.mr-home__nudge-error {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
 /* Settings live at the foot of the rail; a phone has no rail. */
 .mr-home__foot {
   display: none;

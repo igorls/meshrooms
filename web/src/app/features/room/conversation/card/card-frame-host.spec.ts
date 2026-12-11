@@ -145,4 +145,27 @@ describe('card frame host', () => {
     await delay(80);
     expect(t.counts().failed).toBe(1);
   });
+
+  it('fails when the frame fires error after delivery, and ignores error before delivery (#436)', () => {
+    const t = setup();
+    t.host.notifyError();
+    expect(t.counts().failed).toBe(0);
+    t.post({ channel: HTML_ARTIFACT_BRIDGE_CHANNEL, type: 'host-ready' }, new MessageChannel().port2);
+    t.host.notifyError();
+    expect(t.counts().failed).toBe(1);
+  });
+
+  it('closes the port and fails the card when the bootstrap reports nav or history (#436)', async () => {
+    for (const type of ['nav', 'history'] as const) {
+      const t = setup();
+      t.post({ channel: HTML_ARTIFACT_BRIDGE_CHANNEL, type: 'host-ready' }, new MessageChannel().port2);
+      const card = new MessageChannel();
+      t.post({ channel: CARD_CHANNEL, type: 'init', nonce: NONCE }, card.port2);
+      card.port1.postMessage({ type });
+      card.port1.postMessage({ type: 'height', px: 444 });
+      await settle();
+      expect(t.counts().failed, type).toBe(1);
+      expect(t.heights, type).toEqual([]);
+    }
+  });
 });

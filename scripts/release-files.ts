@@ -7,18 +7,118 @@
  * Prints one repository-relative path per line, sorted. Exits non-zero if the runtime imports a
  * package (the release ships without node_modules) or references a file that does not exist.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { builtinModules } from 'node:module';
 
 export const RUNTIME_ENTRY = 'server/browser/main.ts';
-/** The service plus the commands operators run on the host (invite codes, listing and retiring rooms). */
-export const RELEASE_ENTRIES = [RUNTIME_ENTRY, 'server/browser/invites.ts', 'server/browser/rooms.ts', 'server/browser/admin-main.ts'];
+/** The service, operator commands (invite codes, listing and retiring rooms, admin) and the backup script. */
+export const RELEASE_ENTRIES = [
+  RUNTIME_ENTRY,
+  'server/browser/invites.ts',
+  'server/browser/rooms.ts',
+  'server/browser/admin-main.ts',
+  'deploy/backup/backup-admission.ts',
+];
 const builtins = new Set(builtinModules);
 const isBuiltin = (specifier: string) => specifier.startsWith('bun:') || specifier.startsWith('node:') || builtins.has(specifier);
 // Files the runtime opens by URL relative to the module, e.g. `new URL('./agent-join.md', import.meta.url)`.
 const assetPattern = /new URL\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*import\.meta\.url\s*\)/g;
 const extensions = ['', '.ts', '.tsx', '.js', '.mjs', '/index.ts'];
+
+export type UnitScriptTarget = { unit: string; execStart: string; target: string };
+
+/**
+ * Map a script path from a systemd unit's `ExecStart=` line to its repository/tarball-relative path.
+ *   - `/opt/meshrooms/current/<path>` -> `<path>`
+ *   - `/opt/meshrooms/backup/<path>`  -> `deploy/backup/<path>` (installed by deploy-browser-remote.sh)
+ *   - relative `<path>` (under `WorkingDirectory=/opt/meshrooms/current`) -> `<path>`
+ *   - any other absolute path is returned unchanged so verification fails loudly.
+ */
+function mapUnitScriptPath(raw: string): string {
+  if (raw.startsWith('/opt/meshrooms/current/')) return raw.slice('/opt/meshrooms/current/'.length);
+  if (raw.startsWith('/opt/meshrooms/backup/')) return `deploy/backup/${raw.slice('/opt/meshrooms/backup/'.length)}`;
+  if (raw.startsWith('./')) return raw.slice(2);
+  return raw;
+}
+
+/**
+ * Parse every `deploy/systemd/*.service` unit under `root` and return the Bun script targets
+ * invoked by their `ExecStart=` directives. Non-Bun binaries (e.g. turnserver) are ignored.
+ */
+export function unitScriptTargets(root: string): UnitScriptTarget[] {
+  const systemdDir = join(root, 'deploy/systemd');
+  if (!existsSync(systemdDir)) return [];
+  const targets: UnitScriptTarget[] = [];
+  for (const name of readdirSync(systemdDir).filter(f => f.endsWith('.service')).sort()) {
+    const unit = `deploy/systemd/${name}`;
+    const content = readFileSync(join(systemdDir, name), 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('ExecStart=')) continue;
+      const command = line.slice('ExecStart='.length).trim();
+      const tokens = command.split(/\s+/).filter(Boolean);
+      if (!tokens.length) continue;
+      // Strip optional systemd ExecStart prefix characters (-, @, +, !, !!, :).
+      const bin = tokens[0].replace(/^[-@+!:]+/, '');
+      if (bin !== 'bun' && !bin.endsWith('/bun')) continue;
+      let idx = 1;
+      if (tokens[idx] === 'run') idx++;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) idx++;
+      if (idx >= tokens.length) continue;
+      targets.push({ unit, execStart: line, target: mapUnitScriptPath(tokens[idx]) });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Verify that every Bun script referenced by `deploy/systemd/*.service` is present in `files`
+ * (and exists on disk under `root`). Throws with all mismatches if any unit target is missing.
+ */
+export function verifyUnitScripts(root: string, files: Iterable<string>): UnitScriptTarget[] {
+  const included = new Set(files);
+  const targets = unitScriptTargets(root);
+  const problems: string[] = [];
+  for (const { unit, target } of targets) {
+    if (!included.has(target)) {
+      problems.push(`${unit} calls "${target}", which is not in the release file list`);
+      continue;
+    }
+    const fullPath = resolve(root, target);
+    if (!existsSync(fullPath) || !statSync(fullPath).isFile()) {
+      problems.push(`${unit} calls "${target}", which does not exist at ${fullPath}`);
+    }
+  }
+  if (problems.length) throw new Error(`Systemd unit ExecStart verification failed:\n${problems.join('\n')}`);
+  return targets;
+}
+
+/**
+ * Verify a staged release directory before tarring: every Bun script invoked by
+ * `deploy/systemd/*.service` must exist in `stageDir` along with its full runtime import closure.
+ */
+export function verifyReleaseStage(stageDir: string): UnitScriptTarget[] {
+  const targets = unitScriptTargets(stageDir);
+  if (!targets.length) return [];
+  const problems: string[] = [];
+  const existingTargets: string[] = [];
+  for (const { unit, target } of targets) {
+    if (target.startsWith('/')) {
+      problems.push(`${unit} calls unmapped absolute path "${target}"`);
+      continue;
+    }
+    const fullPath = resolve(stageDir, target);
+    if (!existsSync(fullPath) || !statSync(fullPath).isFile()) {
+      problems.push(`${unit} calls "${target}", which is missing from the release package`);
+      continue;
+    }
+    existingTargets.push(target);
+  }
+  if (problems.length) throw new Error(`Release package verification failed:\n${problems.join('\n')}`);
+  releaseFiles(stageDir, existingTargets);
+  return targets;
+}
 
 export function releaseFiles(root: string, entries: string | string[] = RELEASE_ENTRIES): string[] {
   const transpiler = new Bun.Transpiler({ loader: 'tsx' });
@@ -57,7 +157,16 @@ export function releaseFiles(root: string, entries: string | string[] = RELEASE_
 
 if (import.meta.main) {
   try {
-    console.log(releaseFiles(resolve(process.argv[2] || '.')).join('\n'));
+    if (process.argv[2] === '--verify-stage') {
+      const stageDir = process.argv[3];
+      if (!stageDir) throw new Error('Usage: bun run scripts/release-files.ts --verify-stage <stage-dir>');
+      verifyReleaseStage(resolve(stageDir));
+    } else {
+      const root = resolve(process.argv[2] || '.');
+      const files = releaseFiles(root);
+      verifyUnitScripts(root, files);
+      console.log(files.join('\n'));
+    }
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);

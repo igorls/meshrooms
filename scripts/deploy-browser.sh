@@ -171,6 +171,7 @@ mkdir -p "$stage"
 git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$full" -- "${runtime_files[@]}" website deploy .bun-version | tar -x -C "$stage"
 cp -R "$src/dist" "$stage/dist"
 printf 'MESHROOMS_REVISION=%s\n' "$full" > "$stage/release.env"
+bun "$repo/scripts/release-files.ts" --verify-stage "$stage"
 (cd "$stage" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(hash_file "$f")" "$f"; done) > "$tmp/SHA256SUMS"
 mv "$tmp/SHA256SUMS" "$stage/SHA256SUMS"
 agent_hash=$(hash_file "$stage/dist/agent/meshrooms-agent.js")
