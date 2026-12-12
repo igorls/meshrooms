@@ -1216,4 +1216,111 @@ describe('Room conversation', () => {
       else delete (document as unknown as Record<string, unknown>)['visibilityState'];
     }
   });
+
+  it('holds scroll at unread start and shows skip-to-bottom pill when desktop PWA refocuses with unread below fold', async () => {
+    const { RETURN_READ_SETTLE_MS, Transcript } = await import('./transcript');
+    const plane = TestBed.inject(DATA_PLANE);
+    const markReads: string[] = [];
+    vi.spyOn(plane, 'session').mockImplementation((async (_roomId: string, call: { kind: string; messageId?: string }) => {
+      if (call.kind === 'markRead' && call.messageId) markReads.push(call.messageId);
+      return undefined;
+    }) as DataPlane['session']);
+
+    const roomStore = TestBed.inject(RoomStore);
+    const timelineStore = TestBed.inject(TimelineStore);
+    TestBed.inject(DataBridge);
+
+    roomStore.setRoomId('room-conv');
+    timelineStore.setRoomId('room-conv');
+    roomStore.applyStatus(1, {
+      title: 'Conv Room',
+      epoch: '1',
+      hostOnline: true,
+      memberId: 'm-1',
+      ownerId: 'm-1',
+      deviceId: 'd-self',
+      requests: [],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human' },
+        { id: 'a-1', name: 'Reviewer', role: 'agent', operatorId: 'm-1' },
+      ],
+      devices: [],
+      formerDevices: [],
+      renames: [],
+      settings: DEFAULT_ROOM_SETTINGS,
+      historyForNewcomers: false,
+      repositories: [],
+      claims: [],
+      agentInvites: [],
+      expiresAt: undefined,
+      relayUrl: undefined,
+    });
+
+    const fixture = TestBed.createComponent(Conversation);
+    fixture.componentRef.setInput('roomId', 'room-conv');
+    const baseMsg = makeAllTwelveRows().find(
+      (r): r is Extract<TimelineRowView, { readonly kind: 'message' }> => r.kind === 'message' && r.id === 'm1'
+    )!;
+    timelineStore.apply({ rev: 1, ops: [{ op: 'reset', rows: [baseMsg] }], window: EMPTY_WINDOW });
+    await fixture.whenStable();
+    markReads.length = 0;
+
+    vi.useFakeTimers();
+    try {
+      // Desktop PWA loses window focus while remaining visible on screen.
+      window.dispatchEvent(new Event('blur'));
+      fixture.detectChanges();
+
+      const transcriptEl = fixture.debugElement.query(el => el.componentInstance instanceof Transcript);
+      const transcript = transcriptEl.componentInstance as {
+        timeline: () => { isAtEnd: () => boolean };
+      };
+      const tl = transcript.timeline();
+      const isAtEndSpy = vi.spyOn(tl, 'isAtEnd').mockReturnValue(false);
+
+      // Unread messages arrive below the fold while unfocused.
+      timelineStore.apply({
+        rev: 2,
+        ops: [
+          {
+            op: 'reset',
+            rows: [
+              baseMsg,
+              { kind: 'unread-divider', key: 'unread-divider', unreadCount: 5, firstUnreadKey: 'msg:d:m2', estimate: 36 },
+              { ...baseMsg, id: 'm2', key: 'msg:d:m2', text: 'New message while away' },
+            ],
+          },
+        ],
+        window: EMPTY_WINDOW,
+      });
+      fixture.detectChanges();
+      expect(markReads).toEqual([]);
+
+      // Bringing the desktop PWA back into focus must stay anchored at the unread start (no auto-scroll/markRead).
+      window.dispatchEvent(new Event('focus'));
+      fixture.detectChanges();
+      vi.advanceTimersByTime(RETURN_READ_SETTLE_MS + 500);
+      fixture.detectChanges();
+
+      expect(markReads).toEqual([]);
+      const pill = (fixture.nativeElement as HTMLElement).querySelector('.mr-transcript__new-pill');
+      expect(pill).toBeTruthy();
+      expect(pill?.textContent).toContain('5');
+
+      // With the room unfocused the last message can fit again, without another range event on return.
+      window.dispatchEvent(new Event('blur'));
+      isAtEndSpy.mockReturnValue(true);
+      window.dispatchEvent(new Event('focus'));
+      fixture.detectChanges();
+      expect(markReads).toEqual([]);
+      vi.advanceTimersByTime(RETURN_READ_SETTLE_MS + 50);
+      fixture.detectChanges();
+      expect((fixture.nativeElement as HTMLElement).querySelector('.mr-transcript__new-pill')).toBeNull();
+      expect(markReads).toEqual(['m2']);
+
+      isAtEndSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

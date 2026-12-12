@@ -97,14 +97,15 @@ test('#468: release tarball archive contains every systemd unit ExecStart target
     );
     expect(archived.status).toBe(0);
 
-    const listed = spawnSync('tar', ['-tf', tarPath], { encoding: 'utf8' });
+    // GNU tar treats the colon in a Windows drive letter as a remote host separator.
+    const listed = spawnSync('tar', ['-tf', 'release.tar'], { cwd: dir, encoding: 'utf8' });
     expect(listed.status).toBe(0);
     const tarEntries = new Set(listed.stdout.split(/\r?\n/).map(line => line.replace(/^\.\//, '').trim()).filter(Boolean));
     for (const { target } of targets) {
       expect(tarEntries.has(target)).toBe(true);
     }
 
-    const extracted = spawnSync('tar', ['-xf', tarPath, '-C', stageDir], { encoding: 'utf8' });
+    const extracted = spawnSync('tar', ['-xf', 'release.tar', '-C', 'stage'], { cwd: dir, encoding: 'utf8' });
     expect(extracted.status).toBe(0);
     expect(verifyReleaseStage(stageDir).map(t => t.target)).toEqual(targets.map(t => t.target));
   } finally { rmSync(dir, { recursive: true, force: true }); }

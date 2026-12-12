@@ -86,6 +86,18 @@ describe('RoomsStore: what needs the person in rooms they are not in', () => {
     store = TestBed.inject(RoomsStore);
   });
 
+  it('updates a room when only sync pauses or resumes, even without a new message', () => {
+    const count = { unread: 0, mentions: 0 };
+    store.applyCounts({ [ROOM_A]: count });
+    expect(store.counts()[ROOM_A].syncPaused).toBeUndefined();
+    store.applyCounts({ [ROOM_A]: { ...count, syncPaused: true } });
+    expect(store.counts()[ROOM_A].syncPaused).toBe(true);
+    store.applyCounts({ [ROOM_A]: count });
+    expect(store.counts()[ROOM_A].syncPaused).toBeUndefined();
+    store.applyCounts({ [ROOM_B]: count });
+    expect(store.counts()[ROOM_B]).toEqual(count);
+  });
+
   it("a room's badge takes its digest's number, inside the windows; rooms without a digest keep their count", () => {
     store.applyCounts({
       [ROOM_A]: { unread: 9, mentions: 4 },

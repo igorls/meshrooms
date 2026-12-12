@@ -25,11 +25,13 @@ pub struct Room {
     pub unread: u64,
     pub mentions: u64,
     pub waiting: usize,
+    pub sync_paused: bool,
 }
 
 impl Room {
     fn view(&self) -> Value {
-        json!({"id": self.id, "title": self.title, "state": self.state, "unread": self.unread, "mentions": self.mentions, "waiting": self.waiting})
+        json!({"id": self.id, "title": self.title, "state": self.state, "unread": self.unread, "mentions": self.mentions,
+            "waiting": self.waiting, "syncPaused": self.sync_paused})
     }
 }
 
@@ -49,6 +51,7 @@ pub fn rooms(value: &Value) -> Result<Vec<Room>, String> {
             id: id.into(), title: if title.is_empty() { "Untitled room".into() } else { title }, state: state.into(), unread,
             mentions: row["mentions"].as_u64().unwrap_or(0).min(unread),
             waiting: row["waiting"].as_array().map_or(0, Vec::len),
+            sync_paused: row["syncPaused"].as_bool().unwrap_or(false),
         })
     }).take(64).collect())
 }
@@ -67,6 +70,13 @@ pub struct Home {
     pub remote: Option<bool>,
     pub rooms: Option<Vec<Room>>,
     pub rooms_problem: Option<String>,
+    pub account: Option<Value>,
+    pub account_problem: Option<String>,
+    pub account_notice: Option<String>,
+    pub target_room: Option<String>,
+    pub navigate_seq: u64,
+    pub panel_seq: u64,
+    pub side_panel: Option<String>,
 }
 
 impl Default for Home {
@@ -84,6 +94,13 @@ impl Default for Home {
             remote: None,
             rooms: None,
             rooms_problem: None,
+            account: None,
+            account_problem: None,
+            account_notice: None,
+            target_room: None,
+            navigate_seq: 0,
+            panel_seq: 0,
+            side_panel: None,
         }
     }
 }
@@ -100,6 +117,8 @@ impl Home {
             "loginOn": self.login_on, "loginEnabled": self.login_enabled, "loginLabel": self.login_label,
             "approvals": self.approvals, "remote": self.remote,
             "rooms": self.rooms.as_ref().map(|rooms| rooms.iter().map(Room::view).collect::<Vec<_>>()), "roomsProblem": self.rooms_problem,
+            "account": self.account, "accountProblem": self.account_problem, "accountNotice": self.account_notice,
+            "targetRoom": self.target_room, "navigateSeq": self.navigate_seq, "drawerSeq": self.panel_seq, "drawerPanel": self.side_panel,
         })
     }
 }
@@ -149,9 +168,82 @@ pub async fn home_action(window: WebviewWindow, action: String, room: Option<Str
     }).await.map_err(|_| "The desktop action did not finish. Try again.".to_string())?
 }
 
-/// What the page's own title bar may do to its window: move it, minimize it, or close it.
+// No path, process id or command line can be supplied by the panel. Each change is tied to
+// a specific preview and rechecked by the daemon against the current device and roster.
+fn bridge_route(action: &str, id: Option<&str>) -> Option<(&'static str, String)> {
+    let base = "/api/local/app/bridges";
+    match (action, id) {
+        ("list", None) => Some(("GET", base.to_owned())),
+        ("manage" | "manage-all" | "release" | "restart" | "enable" | "disable", Some(key))
+            if key.len() == 64 && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) =>
+                Some(("POST", format!("{base}/{action}/{key}"))),
+        _ => None,
+    }
+}
+
+// Re-read the selected row from the authenticated daemon. A panel never supplies
+// an address to open, and a room link must match the room the user reviewed.
+fn recovery_target<'a>(list: &'a Value, id: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let row = list["bridges"].as_array()?.iter().find(|row| row["id"].as_str() == Some(id))?;
+    let recovery = &row["recovery"];
+    let (kind, origin, room) = (recovery["kind"].as_str()?, recovery["origin"].as_str()?, recovery["roomId"].as_str()?);
+    (row["issue"].is_string() && matches!(kind, "renew" | "join" | "verify")
+        && crate::join::PUBLIC_ROOM_SERVICES.contains(&origin) && crate::links::room_id(room)).then_some((kind, origin, room))
+}
+
+fn recovery_proof(link: &str, room: &str) -> Option<crate::links::LinkProof> {
+    if link.len() > 2048 { return None; }
+    let (address, fragment) = link.trim().split_once('#')?;
+    let origin = crate::join::PUBLIC_ROOM_SERVICES.iter().find(|o| address == format!("{o}/r/{room}"))?;
+    // Reuse the deep link parser's field validation, including duplicate and unknown keys.
+    let encoded = url::form_urlencoded::byte_serialize(origin.as_bytes()).collect::<String>();
+    let request = crate::links::parse(&format!("meshrooms://join?origin={encoded}&room={room}&{fragment}")).ok()?;
+    match request {
+        crate::links::Request::Join { proof, .. } if proof.pin.is_some() => Some(proof),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub async fn home_bridges(window: WebviewWindow, action: String, id: Option<String>, link: Option<String>) -> Result<Value, String> {
+    ours(&window)?;
+    let app = window.app_handle().clone();
+    let recover = action == "recover";
+    let (method, path) = if recover { bridge_route("list", None) } else { bridge_route(&action, id.as_deref()) }
+        .ok_or("Invalid bridge request.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (port, token) = crate::proven_endpoint()?;
+        let list = crate::loopback_http_json(port, method, &path, Some(&token))?;
+        if !recover { return Ok(list); }
+        let (kind, origin, room) = recovery_target(&list, id.as_deref().unwrap_or_default())
+            .ok_or("The bridge changed. Refresh the list and try again.")?;
+        if kind == "renew" {
+            crate::open_external(&format!("{origin}/r/{room}")).map_err(|_| "Could not open the host browser.")?;
+            return Ok(json!({"notice": "Room opened. Keep the hosting profile online while the device list renews."}));
+        }
+        let proof = recovery_proof(link.as_deref().unwrap_or_default(), room)
+            .ok_or("Use a fresh link for this room that includes the host fingerprint.")?;
+        if kind == "join" {
+            crate::join::open(&app, origin.into(), room.into(), proof);
+            return Ok(json!({"notice": "Follow the desktop join window. This bridge will be checked once you are admitted."}));
+        }
+        // Never request admission while refreshing an existing personal room.
+        // Only forward the host pin on stdin, never the invite key.
+        let rooms = crate::cli(&app, &["person", "rooms"])?;
+        if !matches!(crate::join::classify(&Value::Null, &rooms, origin, room), crate::join::Route::Open) {
+            return Err("Refresh your personal rooms before verifying this link.".into());
+        }
+        let input = format!("{}\nh={}\n", crate::pair::app_proof()?, proof.pin.as_deref().unwrap_or_default());
+        let bridge = crate::bridge(&app)?;
+        crate::bridge::cli_with_input(&bridge, &["person", "verify-host", &format!("{origin}/r/{room}")], Some(input.as_bytes()))
+            .map_err(|_| "The device list must be current and match this computer and the host. Have the host open the room, then try again.")?;
+        Ok(json!({"notice": "Host link received. Management waits for a signed device list."}))
+    }).await.map_err(|_| "Bridge request did not finish.".to_string())?
+}
+
+/// What the page's own title bar may do to its window: move it, minimize, maximize/restore, or close it.
 fn window_action(action: &str) -> bool {
-    matches!(action, "drag" | "minimize" | "close")
+    matches!(action, "drag" | "minimize" | "maximize" | "close")
 }
 
 /// The title bar's controls act on the calling window alone, and never wait for a service action in progress.
@@ -164,11 +256,161 @@ pub fn home_window(window: WebviewWindow, action: String) -> Result<(), String> 
     let done = match action.as_str() {
         "drag" => window.start_dragging(),
         "minimize" => window.minimize(),
+        "maximize" => {
+            if window.is_maximized().unwrap_or(false) {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }
         // As the system frame's close button does: the close request hides the window (main.rs) and the app stays in
         // the tray.
         _ => window.close(),
     };
     done.map_err(|error| format!("The window could not do that: {error}"))
+}
+
+#[tauri::command]
+pub async fn home_shell_url(window: WebviewWindow, room: Option<String>) -> Result<String, String> {
+    ours(&window)?;
+    if let Some(ref id) = room {
+        if !crate::links::room_id(id) {
+            return Err("Invalid room id.".into());
+        }
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::shell_local_url(&app, room.as_deref()))
+        .await
+        .map_err(|_| "Could not reach the local Meshrooms service. Try again.".to_string())?
+}
+
+/// Finishes a BentoKit Account sign-in started by this desktop app when `meshrooms://account` returns from the browser.
+pub fn complete_account(app: &tauri::AppHandle, state: Option<String>, code: Option<String>, error: Option<String>) {
+    let shell = app.state::<crate::Shell>();
+    if let Some(err) = error {
+        let mut home = crate::lock(&shell.home);
+        home.account_notice = None;
+        home.account_problem = Some(if err == "access_denied" {
+            "Sign-in was cancelled.".into()
+        } else {
+            "Sign-in didn't finish. Try again.".into()
+        });
+        drop(home);
+        crate::show_window(app);
+        return;
+    }
+    let (Some(state), Some(code)) = (state, code) else { return; };
+    {
+        let mut home = crate::lock(&shell.home);
+        home.pending += 1;
+        home.activity = "Finishing BentoKit sign-in…".into();
+        home.account_problem = None;
+        home.account_notice = None;
+    }
+    let result = crate::cli(app, &["person", "account-complete", "--state", &state, "--code", &code, "--json"]);
+    {
+        let mut home = crate::lock(&shell.home);
+        home.pending = home.pending.saturating_sub(1);
+        if home.pending == 0 { home.activity.clear(); }
+        match result {
+            Ok(account) => {
+                home.account = Some(account);
+                home.account_problem = None;
+                home.panel_seq += 1;
+            }
+            Err(err) => {
+                home.account_problem = Some(crate::text::clean(&err, 160));
+                home.panel_seq += 1;
+            }
+        }
+    }
+    crate::show_window(app);
+}
+
+#[tauri::command]
+pub async fn home_account_login(window: WebviewWindow) -> Result<(), String> {
+    ours(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shell = app.state::<crate::Shell>();
+        {
+            let mut home = crate::lock(&shell.home);
+            home.account_problem = None;
+            home.account_notice = None;
+        }
+        let answer = crate::cli(&app, &["person", "account-login", "--json"])?;
+        let url = answer["url"].as_str().ok_or("No sign-in address returned.")?;
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(url, None::<&str>).map_err(|e| format!("Could not open browser: {e}"))?;
+        crate::lock(&shell.home).account_notice = Some("Finish signing in in your browser to return here.".into());
+        Ok(())
+    }).await.map_err(|_| "Could not start sign-in. Try again.".to_string())?
+}
+
+#[tauri::command]
+pub async fn home_account_unlock(window: WebviewWindow, passphrase: String) -> Result<(), String> {
+    ours(&window)?;
+    if passphrase.trim().is_empty() {
+        return Err("Enter your recovery passphrase.".into());
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shell = app.state::<crate::Shell>();
+        {
+            let mut home = crate::lock(&shell.home);
+            home.pending += 1;
+            home.activity = "Unlocking vault and syncing rooms…".into();
+            home.account_problem = None;
+            home.account_notice = None;
+        }
+        let bridge = crate::bridge(&app);
+        let result = bridge.and_then(|b| {
+            crate::bridge::cli_with_input(
+                &b,
+                &["person", "account-sync", "--json"],
+                Some(format!("{passphrase}\n").as_bytes()),
+            )
+        });
+        let status = crate::cli(&app, &["person", "account-status", "--json"]).ok();
+        let rooms_res = crate::cli(&app, &["person", "rooms", "--json"]).and_then(|list| rooms(&list));
+        {
+            let mut home = crate::lock(&shell.home);
+            home.pending = home.pending.saturating_sub(1);
+            if home.pending == 0 { home.activity.clear(); }
+            if let Some(st) = status { home.account = Some(st); }
+            if let Ok(r) = rooms_res {
+                home.rooms = Some(r);
+                home.rooms_problem = None;
+            }
+            match &result {
+                Ok(ans) => {
+                    let count = ans["count"].as_u64().unwrap_or(0);
+                    home.account_notice = Some(format!("Vault unlocked — synced {count} room(s) to this computer."));
+                    home.target_room = None;
+                    home.navigate_seq += 1;
+                }
+                Err(err) => {
+                    home.account_problem = Some(crate::text::clean(err, 160));
+                }
+            }
+        }
+        result.map(|_| ())
+    }).await.map_err(|_| "Could not unlock vault. Try again.".to_string())?
+}
+
+#[tauri::command]
+pub async fn home_account_sign_out(window: WebviewWindow) -> Result<(), String> {
+    ours(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shell = app.state::<crate::Shell>();
+        let res = crate::cli(&app, &["person", "account-sign-out", "--json"]);
+        let mut home = crate::lock(&shell.home);
+        home.account = Some(json!({ "linked": false, "hasVault": false, "needsUnlock": false, "synced": false }));
+        home.account_problem = None;
+        home.account_notice = None;
+        res.map(|_| ())
+    }).await.map_err(|_| "Could not sign out. Try again.".to_string())?
 }
 
 #[cfg(test)]
@@ -179,7 +421,7 @@ mod tests {
     fn room_shortcuts_use_only_valid_personal_room_ids_and_inert_bounded_labels() {
         const ID: &str = "00000000-0000-4000-8000-000000000001";
         let rows = rooms(&json!([
-            {"roomId": ID, "title": "R&D\nroom", "state": "joined", "unread": 2, "mentions": 8, "waiting": [{}], "origin": "https://secret.example"},
+            {"roomId": ID, "title": "R&D\nroom", "state": "joined", "unread": 2, "mentions": 8, "waiting": [{}], "syncPaused": true, "origin": "https://secret.example"},
             {"roomId": ID, "title": "Duplicate", "state": "joined"},
             {"roomId": "https://example.com", "state": "joined"},
             {"roomId": "00000000-0000-4000-8000-000000000002", "state": "closed"},
@@ -188,6 +430,8 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].mentions, 2);
         assert_eq!(rows[0].waiting, 1);
+        assert_eq!(rows[0].view()["syncPaused"], true);
+        assert!(!rows[1].sync_paused);
         assert!(!rows[0].title.contains('\n'));
         assert_eq!(rows[1].title, "Untitled room");
         assert!(rows[0].view().get("origin").is_none());
@@ -236,10 +480,10 @@ mod tests {
         assert!(!allowed("quit"));
         assert!(!allowed("unpair"));
         assert!(!allowed("daemon start --anything"));
-        for action in ["drag", "minimize", "close"] {
+        for action in ["drag", "minimize", "maximize", "close"] {
             assert!(window_action(action), "{action}");
         }
-        for action in ["maximize", "quit", "set_position", "start_dragging", "", "Close"] {
+        for action in ["quit", "set_position", "start_dragging", "", "Close"] {
             assert!(!window_action(action), "{action}");
         }
     }
@@ -248,7 +492,37 @@ mod tests {
     fn the_home_capability_is_local_to_main_and_grants_no_other_commands() {
         let capability: Value = serde_json::from_str(include_str!("../capabilities/home.json")).unwrap();
         assert_eq!(capability["windows"], json!(["main"]));
-        assert_eq!(capability["permissions"], json!(["allow-home-view", "allow-home-action", "allow-home-window"]));
+        assert_eq!(capability["permissions"], json!(["allow-home-view", "allow-home-action", "allow-home-window", "allow-home-shell-url", "allow-home-account-login", "allow-home-account-unlock", "allow-home-account-sign-out", "allow-home-bridges"]));
         assert!(capability["remote"].is_null());
+    }
+
+    #[test]
+    fn bridge_recovery_checks_the_current_row_service_and_pinned_room() {
+        let room = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let origin = "https://meshrooms.ai";
+        let pin = "1".repeat(32);
+        let list = json!({"bridges":[{"id":"row","issue":"expired","recovery":{"kind":"renew","origin":origin,"roomId":room}}]});
+        assert_eq!(recovery_target(&list, "row"), Some(("renew", origin, room)));
+        assert!(recovery_target(&list, "other").is_none());
+        let mut invalid = list.clone();
+        invalid["bridges"][0]["recovery"]["origin"] = json!("https://meshrooms.ai.example.com");
+        assert!(recovery_target(&invalid, "row").is_none());
+        let base = format!("{origin}/r/{room}");
+        assert!(recovery_proof(&format!("{base}#k={}&h={pin}", "a".repeat(43)), room).is_some());
+        for s in [format!("{base}#h={pin}&h={pin}"), format!("{base}#k={}", "a".repeat(43)), format!("{base}b#h={pin}"),
+            format!("https://other.example/r/{room}#h={pin}"), format!("{base}?x=y#h={pin}")] {
+            assert!(recovery_proof(&s, room).is_none());
+        }
+    }
+
+    #[test]
+    fn bridge_actions_take_only_an_opaque_identifier() {
+        let key = "a".repeat(64);
+        assert_eq!(bridge_route("list", None).unwrap().0, "GET");
+        assert_eq!(bridge_route("manage", Some(&key)).unwrap().0, "POST");
+        assert!(bridge_route("release", Some("../other")).is_none());
+        assert!(bridge_route("manage-all", None).is_none());
+        assert!(bridge_route("restart", Some("123")).is_none());
+        assert!(bridge_route("run", Some(&key)).is_none());
     }
 }

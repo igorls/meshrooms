@@ -25,7 +25,7 @@ describe('DesktopPairingDialog', () => {
   const close = vi.fn();
   const storage = () => document.defaultView!.localStorage;
 
-  async function mount(data: DesktopPairingDialogData, recent: { id: string; title: string }[] = [{ id: 'room-1', title: 'Alpha' }]) {
+  async function mount(data: DesktopPairingDialogData, recent: { id: string; title: string }[] = [{ id: 'room-1', title: 'Alpha' }], lang: 'en' | 'pt-BR' = 'en') {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       return new Response(url in MANIFESTS ? JSON.stringify(MANIFESTS[url]) : 'missing', { status: url in MANIFESTS ? 200 : 404 });
@@ -36,7 +36,7 @@ describe('DesktopPairingDialog', () => {
         { provide: DIALOG_REF, useValue: { close, afterClosed: async () => undefined } },
         { provide: DIALOG_DATA, useValue: data },
         { provide: RoomsStore, useValue: { deviceId: signal(DEVICE), name: signal('Ada'), recent: signal(recent) } },
-        provideTranslation({ defaultLang: 'en', supportedLangs: ['en'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
+        provideTranslation({ defaultLang: lang, supportedLangs: ['en', 'pt-BR'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
       ],
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'pairing']);
@@ -60,17 +60,19 @@ describe('DesktopPairingDialog', () => {
     close.mockReset();
   });
 
-  it('explains the app, offers this computer’s installer first, and pairs this browser in the same place', async () => {
+  it('explains the app, offers the Windows build guide and Mac installer, and pairs this browser in the same place', async () => {
     await mount({});
     await downloadsShown();
     expect(el.querySelector('#mr-desktop-app-title')?.textContent).toContain('Use Meshrooms on this computer');
     expect(el.textContent).toContain('Meshrooms works best with the desktop app.');
     const downloads = [...el.querySelectorAll<HTMLAnchorElement>('[data-desktop-app-download]')];
-    expect(downloads.map(a => a.getAttribute('href'))).toEqual(
-      (navigator.userAgent.includes('Mac') ? ['mac', 'windows'] : ['windows', 'mac']).map(key =>
-        key === 'mac' ? `${ORIGIN}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_aarch64.dmg` : `${ORIGIN}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_x64-setup.exe`
-      )
-    );
+    expect(downloads.map(a => a.getAttribute('href'))).toEqual([`${ORIGIN}/desktop/releases/0.1.0-alpha.11/Meshrooms_0.1.0-alpha.11_aarch64.dmg`]);
+    expect(downloads[0].hasAttribute('download')).toBe(true);
+    const guide = el.querySelector<HTMLAnchorElement>('[data-desktop-app-build="windows"]')!;
+    expect(guide.href).toBe('https://meshrooms.ai/#desktop');
+    expect(guide.hasAttribute('download')).toBe(false);
+    expect(guide.target).toBe('_blank');
+    expect(guide.textContent).toContain('Build for Windows from source');
     expect(el.textContent).toContain('Version 0.1.0-alpha.11');
     expect(el.querySelector('mr-desktop-pairing')).toBeTruthy();
     // A release published before checksums has nothing to check against: no empty section.
@@ -92,7 +94,7 @@ describe('DesktopPairingDialog', () => {
   }
   const block = (key: string) => el.querySelector<HTMLElement>(`[data-desktop-app-check-for="${key}"]`);
 
-  it('checks each installer offered against its own release: version, checksum, command and checksum file together', async () => {
+  it('checks only the Mac installer even when an older Windows download has checksums', async () => {
     const winRelease = `${ORIGIN}/desktop/releases/0.1.0-alpha.12`, macRelease = `${ORIGIN}/desktop/releases/0.1.0-alpha.11`;
     const exe = 'e'.repeat(64), dmg = 'd'.repeat(64), archive = 'a'.repeat(64);
     const exeFile = 'Meshrooms_0.1.0-alpha.12_x64-setup.exe', dmgFile = 'Meshrooms_0.1.0-alpha.11_aarch64.dmg';
@@ -105,24 +107,9 @@ describe('DesktopPairingDialog', () => {
         const check = el.querySelector<HTMLDetailsElement>('[data-desktop-app-check]')!;
         expect(check.open).toBe(false);
         expect(check.querySelector('summary')?.textContent).toContain('Check the download');
-        // In the order the installers are offered: this computer's first.
-        const order = [...check.querySelectorAll('[data-desktop-app-check-for]')].map(b => b.getAttribute('data-desktop-app-check-for'));
-        expect(order).toEqual([...el.querySelectorAll('[data-desktop-app-download]')].map(a => a.getAttribute('data-desktop-app-download')));
-
-        const win = block('windows')!;
-        expect(win.querySelector('h4')?.textContent).toContain('Windows installer, version 0.1.0-alpha.12');
-        expect(win.querySelector('[data-desktop-app-sha256]')?.textContent?.trim()).toBe(exe);
-        expect(win.textContent).toContain(`SHA-256 of ${exeFile}`);
-        expect(win.querySelector<HTMLInputElement>('[data-desktop-app-check-command] input')!.value).toBe(
-          `$f = "$HOME\\Downloads\\${exeFile}"; if (Test-Path -LiteralPath $f) { (Get-FileHash -LiteralPath $f).Hash -eq '${exe}' } else { "File not found: $f" }`
-        );
-        expect(win.textContent).toContain('Check it in PowerShell');
-        // A second download is saved under another name: the tester is told to change the path.
-        expect(win.textContent).toContain(`If your browser saved it somewhere else or under another name, as it does with a second download (“Meshrooms_0.1.0-alpha.12_x64-setup (1).exe”)`);
-        expect(win.textContent).toContain('“File not found” means the path is wrong, not the file.');
-        expect(win.querySelector('[data-desktop-app-checksums]')?.getAttribute('href')).toBe(`${winRelease}/SHA256SUMS.txt`);
-        expect(win.querySelector('[data-desktop-app-checksums]')?.textContent).toContain('All checksums for version 0.1.0-alpha.12');
-
+        expect(block('windows')).toBeNull();
+        expect(el.querySelector('a[href$=".exe"]')).toBeNull();
+        expect(check.textContent).not.toContain(exe);
         const mac = block('mac')!;
         expect(mac.querySelector('h4')?.textContent).toContain('macOS disk image, version 0.1.0-alpha.11');
         // The disk image's own checksum, never the update archive's.
@@ -138,20 +125,15 @@ describe('DesktopPairingDialog', () => {
     );
   });
 
-  it('still checks one installer when the other’s release published no checksums', async () => {
-    const macRelease = `${ORIGIN}/desktop/releases/0.1.0-alpha.12`, dmg = 'd'.repeat(64);
-    await withManifests(
-      WINDOWS,
-      { version: '0.1.0-alpha.12', url: `${macRelease}/Meshrooms_0.1.0-alpha.12_aarch64.app.tar.gz`, installerSha256: dmg, checksumsUrl: `${macRelease}/SHA256SUMS.txt` },
-      async () => {
-        await mount({});
-        await downloadsShown();
-        expect(el.querySelectorAll('[data-desktop-app-download]')).toHaveLength(2);
-        expect(el.querySelector('[data-desktop-app-check]')).toBeTruthy();
-        expect(block('windows')).toBeNull();
-        expect(block('mac')?.querySelector('[data-desktop-app-sha256]')?.textContent?.trim()).toBe(dmg);
-      }
-    );
+  it('links to the Portuguese guide even without published downloads', async () => {
+    await withManifests(null, null, async () => {
+      await mount({}, [], 'pt-BR');
+      const guide = el.querySelector<HTMLAnchorElement>('[data-desktop-app-build="windows"]')!;
+      expect(guide.href).toBe('https://meshrooms.ai/pt/#desktop');
+      expect(guide.textContent).toContain('Compilar para Windows');
+      expect(el.querySelector('[data-desktop-app-download]')).toBeNull();
+      expect(el.querySelector('[data-desktop-app-check]')).toBeNull();
+    });
   });
 
   it('tells a paired browser how rooms reach the app, and can pair again', async () => {

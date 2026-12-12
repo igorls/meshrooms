@@ -167,13 +167,15 @@
     }
   </div>
 
-  <p class="mr-doc-writer__status mr-tabular" aria-live="off">
-    @for (part of stats(); track $index) {
-      <span>{{ part }}</span>
-    }
-    @if (view !== 'view') {
-      <span>{{ position() }}</span>
-    }
-    <span class="mr-doc-writer__lang">{{ formatLabel() }}</span>
-  </p>
+  @if (view !== 'view' || !hasHtmlViewer() || display() !== 'preview') {
+    <p class="mr-doc-writer__status mr-tabular" aria-live="off">
+      @for (part of stats(); track $index) {
+        <span>{{ part }}</span>
+      }
+      @if (view !== 'view') {
+        <span>{{ position() }}</span>
+      }
+      <span class="mr-doc-writer__lang">{{ formatLabel() }}</span>
+    </p>
+  }
 </div>

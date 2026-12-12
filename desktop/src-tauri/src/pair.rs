@@ -505,13 +505,13 @@ impl Pairing {
         Ok(())
     }
 
-    /// The person pressed Unpair (or Try again): the caller runs `person unpair`, with `--anyway` when the window named
-    /// rooms that would lose their host (the returned flag).
-    pub fn start_unpair(&mut self) -> Result<bool, Refused> {
+    /// The person pressed Unpair (or Try again / Unpair anyway): the caller runs `person unpair`, with `--anyway`
+    /// when `force` is set or the window named rooms that would lose their host (the returned flag).
+    pub fn start_unpair(&mut self, force: bool) -> Result<bool, Refused> {
         match &mut self.unpair {
             Some(unpair) if matches!(unpair.stage, UnpairStage::Confirm | UnpairStage::Failed(..)) => {
                 unpair.stage = UnpairStage::Working;
-                Ok(!unpair.plan.sole_host.is_empty())
+                Ok(force || !unpair.plan.sole_host.is_empty())
             }
             _ => Err(Refused::Nothing),
         }
@@ -772,10 +772,10 @@ pub fn ask_unpair(app: &AppHandle) {
     });
 }
 
-/// Unpair (or Try again), pressed in the window: `person unpair`, which leaves the rooms and only then deletes this
-/// machine's person; `--anyway` only when the window named rooms that would lose their host.
-pub fn unpair(app: &AppHandle) -> Result<(), String> {
-    let anyway = state(app).start_unpair().map_err(refusal)?;
+/// Unpair (or Try again / Unpair anyway), pressed in the window: `person unpair`, which leaves the rooms and only then
+/// deletes this machine's person; `--anyway` when forced after unreachable rooms or when rooms would lose their host.
+pub fn unpair(app: &AppHandle, force: bool) -> Result<(), String> {
+    let anyway = state(app).start_unpair(force).map_err(refusal)?;
     trace("unpairing");
     let app = app.clone();
     std::thread::spawn(move || {
@@ -838,9 +838,9 @@ pub fn pair_cancel(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn pair_unpair(window: WebviewWindow) -> Result<(), String> {
+pub fn pair_unpair(window: WebviewWindow, force: Option<bool>) -> Result<(), String> {
     ours(&window)?;
-    unpair(window.app_handle())
+    unpair(window.app_handle(), force.unwrap_or(false))
 }
 
 /// Close: the window goes; what is under way (requests sent, an unpairing) carries on, and anything still waiting for the
@@ -1099,8 +1099,8 @@ mod tests {
         pairing.ask_unpair(plan(&[]), now).unwrap();
         assert_eq!(pairing.view(now)["stage"], "unpair");
         assert_eq!(pairing.view(now)["name"], "Robin");
-        assert_eq!(pairing.start_unpair(), Ok(false), "no room loses its host: no --anyway");
-        assert_eq!(pairing.start_unpair().err(), Some(Refused::Nothing));
+        assert_eq!(pairing.start_unpair(false), Ok(false), "no room loses its host: no --anyway");
+        assert_eq!(pairing.start_unpair(false).err(), Some(Refused::Nothing));
         // While it runs, a pairing link waits its turn; closing the window doesn't drop it.
         assert_eq!(offer(&mut pairing, count(), now).err(), Some(Refused::Busy));
         pairing.reject();
@@ -1118,7 +1118,7 @@ mod tests {
         let mut pairing = Pairing::default();
         pairing.ask_unpair(plan(&["Mine"]), now).unwrap();
         assert_eq!(pairing.view(now)["listed"], json!(["Mine"]));
-        assert_eq!(pairing.start_unpair(), Ok(true));
+        assert_eq!(pairing.start_unpair(false), Ok(true));
         // Unpaired, but a room kept this device: not "unpaired", and the room is named.
         pairing.unpaired(Ok(json!({ "unpaired": true, "kept": [{ "roomId": ROOM, "title": "Mine" }], "failed": [] })));
         let view = pairing.view(now);
@@ -1127,14 +1127,14 @@ mod tests {
         // A room that couldn't be left (the network): nothing deleted, named, and Try again runs it once more.
         let mut pairing = Pairing::default();
         pairing.ask_unpair(plan(&[]), now).unwrap();
-        pairing.start_unpair().unwrap();
+        pairing.start_unpair(false).unwrap();
         pairing.unpaired(Ok(json!({ "unpaired": false, "next": "Nothing was deleted. Try again when these rooms can be reached.",
             "failed": [{ "roomId": ROOM, "title": null, "error": "The room service did not answer." }] })));
         let view = pairing.view(now);
         assert_eq!(view["stage"], "unpair-failed");
         assert_eq!(view["problem"], "Nothing was deleted. Try again when these rooms can be reached.");
         assert_eq!(view["listed"], json!(["Room 00000000"]));
-        assert_eq!(pairing.start_unpair(), Ok(false));
+        assert_eq!(pairing.start_unpair(false), Ok(false));
         assert_eq!(pairing.view(now)["stage"], "unpairing");
         // A bridge that failed outright is a failure too, never done.
         pairing.unpaired(Err("Pair and unpair from the Meshrooms app: its window asks you first.".into()));

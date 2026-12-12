@@ -51,6 +51,7 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
     await vfs.write(ROOM, 'dashboards/sales/report.html', artifactV1);
 
     const fakeRoomStore = {
+      trust: signal({ noWorkspace: false }),
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
       members: signal([
@@ -110,6 +111,21 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
       expect(el.querySelector('[data-artifact-author-self]')?.textContent).toContain('Alice');
       expect(el.querySelector('[data-artifact-self-badge]')?.textContent).toContain('You');
       expect(el.querySelector('[data-artifact-scope]')?.textContent).toContain('dashboards/sales/');
+      // A read-only preview should have one compact navigation row and no editing footer.
+      expect(el.querySelector('[data-documents-save]')).toBeNull();
+      expect(el.querySelector('.mr-doc-writer__status')).toBeNull();
+      const panel = el.querySelector<HTMLElement>('#browser-documents')!;
+      const header = el.querySelector<HTMLElement>('.mr-document-editor__top')!;
+      for (const width of ['340px', '640px']) {
+        panel.style.inlineSize = width;
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        for (const action of ['[data-documents-back]', '[data-documents-history]', '.mr-documents__close']) {
+          const rect = header.querySelector<HTMLElement>(action)!.getBoundingClientRect();
+          expect(rect.width).toBeGreaterThan(0);
+          expect(rect.bottom).toBeLessThanOrEqual(header.getBoundingClientRect().bottom + 1);
+        }
+      }
+      panel.style.removeProperty('inline-size');
       expect(el.querySelector('[data-artifact-updated-at]')?.textContent).toContain('Last updated');
 
       // 2. Toggle Source to inspect raw HTML safely without clicking Run, then return to Preview.

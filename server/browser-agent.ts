@@ -21,10 +21,11 @@ import { PAUSE_GAP_MS, pauseExcess, stalledTransport, type PausedBetween } from 
 import { guardNetworkInterfaces, interfacesUnavailable, withoutMdnsCandidates } from './interfaces';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, writeSync, type BigIntStats, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { Message as StunMessage, RTCPeerConnection, classes as stunClasses, methods as stunMethods, type RTCDataChannel } from 'werift';
+import type { RTCDataChannel, RTCPeerConnection } from 'werift';
 import { ROOM_CLOSED, browserProtocol, DEFAULT_ROOM_SETTINGS, keyRotationDue, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type MessageVisibility, type RoomStatus, type WakeFrom, PROTOCOL_HEADER, PROTOCOL_VERSION, type JoinRequest } from '../src/browser/protocol';
 import { serviceErrorCode } from '../src/browser/errors';
 import { LOCAL_API_CODES } from './local-api-codes';
+import { runnerHistory } from './runner-history';
 import { PROMPT_HARNESSES, type PromptHarness } from '../src/browser/agent-prompt';
 import { COMPACT_AT, compactBoard, foldBoard, MAX_TASK_OPS, MAX_TIME, syncChunks, taskBody, taskOpKey, validIssueLink, validTaskBody, capLiveTasks, mayAddTask, type BoardSync, type TaskChange, type TaskPacket } from '../src/browser/board';
 import {
@@ -596,6 +597,7 @@ export async function releaseTurnAllocations(pc: RTCPeerConnection, timeoutMs = 
     collect(anyPc.sctpTransport.dtlsTransport.iceTransport);
   }
   if (!turns.length) return 0;
+  const { Message: StunMessage, methods: stunMethods, classes: stunClasses } = webRtc();
   let released = 0;
   const work = Promise.allSettled(turns.map(async turn => {
     const req = new StunMessage(stunMethods.REFRESH, stunClasses.REQUEST).setAttribute('LIFETIME', 0);
@@ -2333,18 +2335,30 @@ export class BrowserAgent {
     writeJson(join(this.dir, LIVE, 'activity.json'), next); return next;
   }
 
-  /** The room as local-room shapes, so collab.ts rules apply unchanged. */
-  view() {
+  /**
+   * The room as local-room shapes, so collab.ts rules apply unchanged. A runner can supply
+   * its current transcript reader for a synchronous policy check. Only materialize that
+   * history if the rule asks for it. Ordinary callers still get an eager snapshot.
+   */
+  view(readMessages?: () => Stored[]) {
     const { memberId, members } = this.members();
     const self = this.person ? 'human' as const : 'agent' as const;
     const participants: Participant[] = members.map(m => ({ id: m.id, name: m.name, role: m.id === memberId ? self : m.role ?? 'human',
       state: m.id === memberId ? 'local' : 'remote', detail: 'Browser room member', ...(m.operatorId ? { operatorId: m.operatorId } : {}) }));
-    const stored = this.messages();
+    const ops = this.taskOps();
+    const settings = this.settings();
+    const room = { memberId, participants, floor: settings.floor, ...(settings.agentLoopGuard ? { agentLoopGuard: settings.agentLoopGuard } : {}), agentAssignmentsWake: !!settings.agentAssignmentsWake, historyForNewcomers: !!settings.historyForNewcomers, claims: settings.claims ?? [], tasks: boardTasks(ops), boardRevision: this.boardCursor(ops) };
+    if (!readMessages) return { ...room, messages: this.viewMessages(this.messages(), participants) };
+    let messages: Message[] | undefined;
+    const load = () => this.viewMessages(readMessages(), participants);
+    return { ...room, get messages() { return messages ??= load(); } };
+  }
+  private viewMessages(stored: Stored[], participants: Participant[]): Message[] {
     const canonicalKeys = canonicalMessageKeys(stored);
     // An id more than one stored message has: each of them also carries its `<deviceId>:<id>` (messageKey), which names it alone.
     const copies = new Map<string, number>();
     for (const { packet: { body } } of stored) copies.set(body.id, (copies.get(body.id) ?? 0) + 1);
-    const messages: Message[] = stored.map(({ packet: { body }, retracted }) => {
+    return stored.map(({ packet: { body }, retracted }) => {
       const author = participants.find(p => p.id === body.memberId);
       const text = retracted ? 'Message deleted' : shownText(body), mentions = mentionedIds(text, participants);
       // `kind` follows the declared type here; `attachment` re-checks it against the verified bytes.
@@ -2355,9 +2369,6 @@ export class BrowserAgent {
       return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', text,
         time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.threadId ? { threadId: body.threadId } : {}), ...(body.surface ? { surface: body.surface } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
     });
-    const ops = this.taskOps();
-    const settings = this.settings();
-    return { memberId, participants, messages, floor: settings.floor, ...(settings.agentLoopGuard ? { agentLoopGuard: settings.agentLoopGuard } : {}), agentAssignmentsWake: !!settings.agentAssignmentsWake, historyForNewcomers: !!settings.historyForNewcomers, claims: settings.claims ?? [], tasks: boardTasks(ops), boardRevision: this.boardCursor(ops) };
   }
 }
 
@@ -2434,16 +2445,15 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
  * decision, and message text within the room's limit. Task, decision and reaction bodies are also checked as peers
  * check them, once built.
  */
-export function outboxProblem(agent: BrowserAgent, memberId: string, item: unknown): string | undefined {
+export function outboxProblem(agent: BrowserAgent, memberId: string, item: unknown, readMessages?: () => Stored[]): string | undefined {
   const id = (value: unknown) => typeof value === 'string' && UUID.test(value);
   const it = item as Record<string, any>;
   if (!it || typeof it !== 'object' || !id(it.id)) return 'its id is not a UUID';
   if (it.replyTo !== undefined && !id(it.replyTo)) return 'its reply target is not a UUID';
-  const view = agent.view();
   // A person's own device: the floor is for agents, and a person's vote counts rather than advises. Claims aside: the
   // runner settles those with the room service before it signs a reply (see settleClaim), since the claims this device
   // last heard may already be out of date.
-  const speaks = (replyTo: unknown, text?: string) => agent.person || mayAgentSpeak(view, memberId, replyTo as string | undefined, text, true);
+  const speaks = (replyTo: unknown, text?: string) => agent.person || mayAgentSpeak(agent.view(readMessages), memberId, replyTo as string | undefined, text, true);
   if (it.type === 'decision') {
     if (!isDecisionId(it.decisionId)) return 'its decision id is not valid';
     if (it.action === 'open') {
@@ -2473,13 +2483,14 @@ export function outboxProblem(agent: BrowserAgent, memberId: string, item: unkno
   if (it.type === 'reaction') return id(it.messageId) ? undefined : 'its message id is not a UUID';
   if (it.type === 'retract') {
     if (!id(it.messageId)) return 'its message id is not a UUID';
-    const matches = agent.messages().filter(m => m.packet.body.id === it.messageId);
+    const matches = (readMessages ? readMessages() : agent.messages()).filter(m => m.packet.body.id === it.messageId);
     return matches.length && !matches.some(m => m.packet.body.memberId === memberId) ? 'only its author can delete a message' : undefined;
   }
   if (it.type === 'claim') {
     if (agent.person) return 'only agents claim messages';
     if (!id(it.messageId)) return 'its message id is not a UUID';
     if (it.release !== undefined && it.release !== true) return 'it is neither a claim nor a release';
+    const view = agent.view(readMessages);
     const target = resolveClaimTarget(view, it.messageId, memberId);
     if (!target || !needsClaim(view, target)) return 'it is not a message that went to every agent';
     return it.release || wakes({ ...view, claims: [] }, target, memberId) ? undefined : 'the message does not wake the agent';
@@ -2822,6 +2833,7 @@ export function retractionLog(agent: BrowserAgent, status: () => RoomStatus | un
   const readLog = () => readJsonStrict<RetractPacket[]>(join(agent.dir, 'retractions.json'), []);
   const readMessages = () => readJsonStrict<Stored[]>(join(agent.dir, 'messages.json'), []);
   const apply = (log = readLog()) => {
+    if (!log.length) return;
     const { messages, changed, released } = applyRetractions(readMessages(), log.map(op => op.body));
     if (!changed.length) return;
     save(messages);
@@ -2890,8 +2902,16 @@ export const SESSION_PROBE_MS = 5_000;
  * A werift connection with the room's ICE servers and no others. From 0.29, werift adds Google's public STUN server when
  * a configuration has no STUN server. A browser never does that, and it would tell a third party where this agent runs.
  */
-export const newPeerConnection = (config: { iceServers: { urls: string; username?: string; credential?: string }[]; iceTransportPolicy?: 'all' | 'relay' }) =>
-  new RTCPeerConnection({ ...config, iceUseDefaultStunServer: false });
+export const newPeerConnection = (config: { iceServers: { urls: string; username?: string; credential?: string }[]; iceTransportPolicy?: 'all' | 'relay' }) => {
+  const { RTCPeerConnection } = webRtc();
+  return new RTCPeerConnection({ ...config, iceUseDefaultStunServer: false });
+};
+
+// Most commands, watchers and rooms with no direct peers never need the WebRTC stack.
+// The literal path lets Bun keep it in the standalone bundle without initializing it at startup.
+function webRtc(): typeof import('./bridge-webrtc') {
+  return require('./bridge-webrtc');
+}
 export async function runBridge(agent: BrowserAgent, log: (line: string) => void = console.error,
   options: {
     deadlines?: Partial<PassDeadlines>;
@@ -3209,21 +3229,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let serial: Promise<unknown> = Promise.resolve();
   const transaction = <T>(work: () => Promise<T>) => { const next = serial.then(work); serial = next.catch(() => {}); return next; };
   const messagesFile = join(agent.dir, 'messages.json');
-  let messagesCache: { mtimeMs: number; ctimeMs: number; size: number; ino: number; value: Stored[] } | undefined;
-  const readMessages = (): Stored[] => {
-    let st: { mtimeMs: number; ctimeMs: number; size: number; ino: number };
-    try { st = statSync(messagesFile); } catch (error) {
-      if ((error as { code?: string }).code === 'ENOENT') { messagesCache = undefined; return []; }
-      throw error;
-    }
-    if (messagesCache && messagesCache.mtimeMs === st.mtimeMs && messagesCache.ctimeMs === st.ctimeMs
-      && messagesCache.size === st.size && messagesCache.ino === st.ino) {
-      return messagesCache.value;
-    }
-    const value = readJsonStrict<Stored[]>(messagesFile, []);
-    messagesCache = { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino, value };
-    return value;
-  };
+  const transcript = runnerHistory(messagesFile, identity.id, () => readJsonStrict<Stored[]>(messagesFile, []), now);
+  const readMessages = transcript.read;
   /**
    * What serving needs beyond the room service's word (history-sync.ts, ServeOptions): this device's id, so a verified
    * roster says which member it is, and whether the room has had a roster though none is verified now (a kept roster, a
@@ -3349,12 +3356,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     return pendingPrimary > vfsPrimaryQueued;
   };
   vfsRelayBudget.setChatPriorityPending(hasChatRelayPriorityPending);
-  let referencedCache: Map<string, AttachmentRef> | undefined;
   const save = (messages: Stored[]) => {
     writeJson(messagesFile, messages);
-    referencedCache = undefined;
-    try { const st = statSync(messagesFile); messagesCache = { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino, value: messages }; }
-    catch { messagesCache = undefined; }
+    transcript.saved(messages);
   };
   /** Own messages a current device has not confirmed; the window never evicts them. */
   const awaiting = (m: Stored) => awaitingDelivery(m, identity.id, status?.devices && new Set(status.devices.filter(d => trust.admits(d.id)).map(d => d.id)));
@@ -3678,7 +3682,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * Files named by verified messages, cached in memory and invalidated on every `messages.json` write so incoming
    * `file-want` packets never re-read and re-parse the message log synchronously.
    */
-  const referenced = () => referencedCache ??= new Map(agent.messages().flatMap(m => m.packet.body.attachments || []).map(ref => [ref.sha256, ref]));
+  const referenced = transcript.references;
   const fileWantLimiter = new FileWantLimiter();
   let transfersDirty = true;
   /**
@@ -4310,9 +4314,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let wanted = new Set<string>();
   const fetchWanted = () => {
     if (agent.stateless || !agent.dir) return;
-    const refs = referenced(); wanted = new Set(readdirSync(join(agent.dir, 'wants')).filter(sha => refs.has(sha)));
+    const requests = readdirSync(join(agent.dir, 'wants'));
+    const refs = requests.length ? referenced() : undefined;
+    wanted = new Set(requests.filter(sha => refs?.has(sha)));
     transfers.keep(sha => wanted.has(sha));
-    for (const sha of wanted) transfers.want(refs.get(sha)!);
+    if (refs) for (const sha of wanted) transfers.want(refs.get(sha)!);
     if (!transfersDirty) return;
     transfersDirty = false;
     writeJson(join(agent.dir, 'transfers.json'), Object.fromEntries([...wanted].map(sha => [sha, transfers.state(sha)]).filter(([, state]) => state)));
@@ -4320,12 +4326,15 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** Keep the files of the newest messages up to the room cap, as browsers do; recent files are left for `send` and `attachment`. */
   const prune = () => {
     if (agent.stateless || !agent.dir) return;
-    let held: Stored[];
-    try { held = readMessages(); } catch (error) { log(`prune: ${error instanceof Error ? error.message : String(error)}`); return; }
-    const keep = retainedFiles(held.map(m => m.packet.body.attachments), undefined, undefined, held.map(m => m.packet.body.memberId));
-    for (const name of readdirSync(join(agent.dir, 'files'))) {
-      const path = join(agent.dir, 'files', name);
-      try { if (!keep.has(name) && !wanted.has(name) && Date.now() - statSync(path).mtimeMs > FILE_GRACE_MS) unlinkSync(path); } catch { /* Raced with another prune or a write. */ }
+    const files = readdirSync(join(agent.dir, 'files'));
+    if (files.length) {
+      let held: Stored[];
+      try { held = readMessages(); } catch (error) { log(`prune: ${error instanceof Error ? error.message : String(error)}`); return; }
+      const keep = retainedFiles(held.map(m => m.packet.body.attachments), undefined, undefined, held.map(m => m.packet.body.memberId));
+      for (const name of files) {
+        const path = join(agent.dir, 'files', name);
+        try { if (!keep.has(name) && !wanted.has(name) && Date.now() - statSync(path).mtimeMs > FILE_GRACE_MS) unlinkSync(path); } catch { /* Raced with another prune or a write. */ }
+      }
     }
     try { pruneTopicCuration(); } catch (error) { log(`prune topic curation: ${error instanceof Error ? error.message : String(error)}`); }
     try {
@@ -4498,13 +4507,15 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
 
   const flush = () => {
     if (rosterHeld()) return;
-    const messages = agent.messages();
-    const at = Date.now();
     applyRemovalsNow();
+    const relayReady = relayClient?.isConnected() && verifiedRoster;
+    if (!relayReady && !peers.size) return;
+    const messages = transcript.pending();
+    const at = Date.now();
     // WebRTC-first: send directly on live open WebRTC DataChannels.
     flushOutbox(messages, identity.id, peers, log, at);
     // Relay fallback: only for verified-roster targets that do NOT have a live WebRTC channel.
-    if (relayClient?.isConnected() && verifiedRoster) {
+    if (relayReady) {
       let sent = 0;
       for (const m of messages) {
         if (sent >= 16) break;
@@ -6704,7 +6715,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         const item = readJson<Record<string, any> | null>(join(outbox, file), null);
         if (!item || typeof item !== 'object') continue;
         if (item.type === 'claim') {
-          const problem = outboxProblem(agent, memberId, item);
+          const problem = outboxProblem(agent, memberId, item, readMessages);
           let answer: { claim?: Claim | null; unsupported?: true; error?: string };
           if (problem) { log(`dropped ${file}: ${problem}`); noteDropped(outbox, String(item.id), `This was not done: ${problem}.`); rmSync(join(outbox, file), { force: true }); continue; }
           try { const claim = await claimMessage(agent, item.messageId, item.release ? { release: true } : {}, CLAIM_CALL_MS); answer = claim === undefined ? { unsupported: true } : { claim }; }
@@ -6713,10 +6724,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           rmSync(join(outbox, file), { force: true }); continue;
         }
         if (item.type !== undefined || typeof item.replyTo !== 'string' || claimVerdicts.has(item.id)) continue;
-        if (agent.messages().some(m => m.packet.body.memberId === memberId && m.packet.body.id === item.id)) continue;
+        if (readMessages().some(m => m.packet.body.memberId === memberId && m.packet.body.id === item.id)) continue;
         // A reply the outbox step will drop anyway takes no claim; it drops it.
-        if (outboxProblem(agent, memberId, item)) continue;
-        const view = agent.view(), target = resolveClaimTarget(view, item.replyTo, memberId);
+        if (outboxProblem(agent, memberId, item, readMessages)) continue;
+        const view = agent.view(readMessages), target = resolveClaimTarget(view, item.replyTo, memberId);
         if (target && needsClaim(view, target)) claimVerdicts.set(item.id, await settleClaim(agent, view, target.id, CLAIM_CALL_MS));
       } catch (error) { log(`claims: ${file}: ${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -7019,12 +7030,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         // F7: Guard `canWrite()` and view reads inside try/catch so a throwing floor check
         // writes a clean error reply, unlinks the bad item, and NEVER breaks other outbox items.
         let defaultFloorRefusal = 'Floor policy currently forbids agent VFS mutations.';
-        try { defaultFloorRefusal = speakRefusal(agent.view().floor); } catch { /* Safe fallback. */ }
+        try { defaultFloorRefusal = speakRefusal(agent.view(readMessages).floor); } catch { /* Safe fallback. */ }
 
         const reply: VfsRpcReply = await ownedVfsRuntime.handleRpcRequest(raw, {
           canWrite: (req: VfsMutationRpc) => {
             if (agent.person) return true;
-            const view = agent.view();
+            const view = agent.view(readMessages);
             return mayAgentSpeak(view, status!.memberId!, req.replyTo, undefined, true)
               ? { allowed: true }
               : { allowed: false, reason: speakRefusal(view.floor) };
@@ -7038,7 +7049,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           isReplyAddressingHuman: (replyTo: string | undefined) => {
             if (!replyTo) return false;
             try {
-              const view = agent.view();
+              const view = agent.view(readMessages);
               return view.messages.some(m => m.id === replyTo && !m.deleted && m.role === 'human' && Boolean(m.mentions?.includes(status!.memberId!)));
             } catch {
               return false;
@@ -7109,7 +7120,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (isVfsRpcOutboxItem(item)) continue;
         // Claims are settled before this, outside the lock (settleOutboxClaims).
         if ((item as { type?: string }).type === 'claim') continue;
-        const problem = outboxProblem(agent, status.memberId, item);
+        const problem = outboxProblem(agent, status.memberId, item, readMessages);
         if (problem) {
           log(`dropped ${file}: ${problem}`);
           // Told to the command waiting on it: a task change, a decision change, a claim, topic curation, operator request, or a message.
@@ -7334,7 +7345,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (!messages.some(m => m.packet.body.deviceId === identity.id && m.packet.body.id === item.id) && item.replyTo) {
           // A reply to a message that went to every agent waits for its claim (settleOutboxClaims), and is dropped when
           // another agent got there first.
-          const view = agent.view(), target = resolveClaimTarget(view, item.replyTo, status.memberId);
+          const view = agent.view(readMessages), target = resolveClaimTarget(view, item.replyTo, status.memberId);
           if (!agent.person && target && needsClaim(view, target)) {
             if (!claimVerdicts.has(item.id)) continue;
             const refused = claimVerdicts.get(item.id);
@@ -8411,6 +8422,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         log(`status: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    transcript.releaseIdle();
     sleeping = true;
     try { await pause(pollBackoff || 1000); } finally { sleeping = false; }
   }

@@ -4,12 +4,28 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   REPAIR_BACKOFF_MS, RUNNER_LOCK, probeRoomService, repairRunner, runRunner, runnerStarted, sameRunner, stopRunner, withRunnerLock, type FoundRunner,
-  type RepairDeps,
+  runnerProcess, type RepairDeps,
 } from '../agent-cli';
 import { RunnerStopped, RunnerWedged, runBridge, within } from '../browser-agent';
 import { roomId, members, tempDir, room, fakeRepairs, useTempDirs } from './bridge-runner-kit';
 
 useTempDirs();
+
+test('a failed duplicate start cannot hide the live lock holder from repair', async () => {
+  for (const person of [false, true]) {
+    const dir = tempDir(), agent = { dir, person, roomId };
+    writeFileSync(join(dir, 'runner.pid'), '71');
+    writeFileSync(join(dir, 'runner.run.lock'), '70');
+    writeFileSync(join(dir, 'runner-alive.json'), JSON.stringify({ pid: 70, at: Date.now() }));
+    const inspect = { alive: (pid: number) => pid === 70, commandLine: () => `bun meshrooms.js ${person ? 'person-run' : 'run'} --room ${roomId} --vfs --no-canvas` };
+    const f = fakeRepairs({});
+    const runner = () => runnerProcess(agent, 0, undefined, inspect);
+    expect(await repairRunner({ ...f.deps, runner })).toMatchObject({ outcome: 'kept', pid: 70 });
+    expect(f.calls).not.toContain('start');
+    expect(runnerProcess(agent, 0, undefined, { ...inspect, commandLine: () => 'other.exe' })).toBeUndefined();
+    expect(runnerProcess(agent, 0, undefined, { ...inspect, commandLine: () => '' })).toMatchObject({ pid: 70, verified: false });
+  }
+});
 
 test('commands replace a stuck runner only when they own it: never while a watcher runs, never in a wake, never on a proof alone', async () => {
   const stuck: FoundRunner = { pid: 70, verified: true, stuck: true };

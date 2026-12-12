@@ -47,6 +47,23 @@
   flex-shrink: 0;
 }
 
+:host(.has-detail) .mr-side-panel__header {
+  position: absolute;
+  padding: 0;
+  border: 0;
+}
+
+:host(.has-detail) .mr-side-panel__actions {
+  display: none;
+}
+
+@media (min-width: 761px) {
+  :host(.has-detail) .mr-side-panel__body {
+    padding-block: var(--space-2) max(var(--space-3), env(safe-area-inset-bottom, 0px));
+    padding-inline: var(--space-3);
+  }
+}
+
 .mr-side-panel__body {
   flex: 1 1 auto;
   min-block-size: 0;

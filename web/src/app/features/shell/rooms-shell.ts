@@ -72,6 +72,7 @@ import { OperatorRequestToast } from '../operator-requests/operator-requests';
     '[class.is-rail-moving]': 'railMoving()',
     '[class.is-compact]': 'compactChrome()',
     '[class.has-nav]': 'showNav()',
+    '[class.is-desktop-embedded]': 'desktopEmbedded',
     '(document:keydown)': 'onShortcut($event)',
   },
 })
@@ -102,6 +103,8 @@ export class RoomsShell {
 
   protected readonly text = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
+  /** True when the local UI is embedded inside the native Tauri desktop shell (which draws its own brand titlebar). */
+  protected readonly desktopEmbedded = this.isLocal && typeof window !== 'undefined' && window.self !== window.top;
   /** Past this many rooms the phone's header offers the quick switcher: the list no longer fits one screen. */
   protected readonly jumpFrom = 6;
 

@@ -266,15 +266,15 @@ h3 {
 .nav-row {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
   min-height: 72px;
 }
 .nav-links {
   display: flex;
-  gap: 28px;
+  gap: 16px;
   margin-left: auto;
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 0.9rem;
 }
 .nav-links a {
   text-decoration: none;
@@ -325,18 +325,14 @@ h3 {
   display: none;
 }
 @media (max-width: 1260px) {
-  .nav-row {
-    gap: 16px;
-  }
   .nav-links {
     gap: 14px;
-    font-size: 0.9rem;
   }
   .nav-actions {
     gap: 10px;
   }
 }
-@media (max-width: 1180px) {
+@media (max-width: 1210px) {
   .nav-links {
     position: absolute;
     top: 72px;

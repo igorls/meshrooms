@@ -4,7 +4,7 @@ import type { RoomStatus } from './protocol';
 import { read, write, type Fence } from './storage';
 
 /** The parts of a stored message that unread counting looks at. */
-export type UnreadBody = { id: string; memberId: string; text: string; replyTo?: string };
+export type UnreadBody = { id: string; memberId: string; text: string; replyTo?: string; at?: number };
 /**
  * Someone waiting for this person, as the room's host, to admit them: a person, their own new device, or a guest's
  * agent. `name` is the requester's own text: shown as plain text only.
@@ -14,7 +14,7 @@ export type Waiting = { id: string; name: string; kind: 'person' | 'companion' |
  * A room's badge: unread messages, how many are for this person and, in rooms they host, who is waiting to join.
  * `app`: the person's desktop app is online in the room, so it is the one that tells them about it (`appOnline`).
  */
-export type UnreadCount = { unread: number; mentions: number; waiting?: Waiting[]; app?: true };
+export type UnreadCount = { unread: number; mentions: number; waiting?: Waiting[]; app?: true; lastAt?: number; syncPaused?: true };
 export const MAX_WAITING = 32;
 const MAX_NAME = 80, MAX_REQUEST_ID = 64;
 /** Room ids as room links carry them. */
@@ -69,9 +69,11 @@ export function countUnread(bodies: UnreadBody[], position: ReadPosition, member
   let authors: Map<string, string> | undefined;
   const authorOf = (id: string) => (authors ??= new Map(bodies.map(b => [b.id, b.memberId]))).get(id);
   let unread = 0, mentions = 0;
+  const baselineAt = !position.id && position.at > 0 ? position.at : 0;
   for (let i = start; i < bodies.length; i++) {
     const body = bodies[i];
     if (body.memberId === memberId || !body.text) continue;
+    if (baselineAt > 0 && typeof body.at === 'number' && body.at <= baselineAt) continue;
     unread++;
     if (mentionsMember(body, memberId, participants, authorOf)) mentions++;
   }
@@ -148,7 +150,7 @@ const COUNT_PREFIX = 'meshrooms:unread:', LOCAL_EVENT = 'meshrooms-counts';
 const countKey = (deviceId: string, roomId: string) => `${COUNT_PREFIX}${deviceId}:${roomId}`;
 function storage(): Storage | undefined { try { return globalThis.localStorage; } catch { return undefined; } }
 
-type PublishedEntry = { json: string; waitingAt?: number; unread: number; mentions: number; hasWaiting: boolean };
+type PublishedEntry = { json: string; waitingAt?: number; unread: number; mentions: number; lastAt?: number; hasWaiting: boolean };
 const publishedCache = new WeakMap<Storage, Map<string, PublishedEntry | null>>();
 let storageListenerInstalled = false;
 
@@ -182,7 +184,16 @@ export function publishCount(deviceId: string, roomId: string, count: UnreadCoun
     const store = storage(); if (!store) return;
     const cache = cacheFor(store);
     const key = countKey(deviceId, roomId);
-    const entry = count && { unread: count.unread, mentions: count.mentions, ...(count.waiting?.length ? { waiting: count.waiting.slice(0, MAX_WAITING) } : {}), ...(count.app ? { app: true as const } : {}) };
+    const validLastAt = typeof count?.lastAt === 'number' && Number.isFinite(count.lastAt) && count.lastAt > 0
+      ? Math.floor(count.lastAt)
+      : undefined;
+    const entry = count && {
+      unread: count.unread,
+      mentions: count.mentions,
+      ...(count.waiting?.length ? { waiting: count.waiting.slice(0, MAX_WAITING) } : {}),
+      ...(count.app ? { app: true as const } : {}),
+      ...(validLastAt !== undefined ? { lastAt: validLastAt } : {}),
+    };
     const entryJson = entry ? JSON.stringify(entry) : undefined;
     if (!cache.has(key)) {
       let stored: (UnreadCount & { waitingAt?: number }) | null = null;
@@ -191,12 +202,20 @@ export function publishCount(deviceId: string, roomId: string, count: UnreadCoun
         try { stored = JSON.parse(raw); } catch { /* Damaged: replaced below. */ }
       }
       if (stored && typeof stored === 'object' && Number.isSafeInteger(stored.unread) && Number.isSafeInteger(stored.mentions)) {
-        const normalized = { unread: stored.unread, mentions: stored.mentions, ...(stored.waiting ? { waiting: stored.waiting } : {}), ...(stored.app === true ? { app: true as const } : {}) };
+        const storedLastAt = typeof stored.lastAt === 'number' && Number.isFinite(stored.lastAt) && stored.lastAt > 0 ? Math.floor(stored.lastAt) : undefined;
+        const normalized = {
+          unread: stored.unread,
+          mentions: stored.mentions,
+          ...(stored.waiting ? { waiting: stored.waiting } : {}),
+          ...(stored.app === true ? { app: true as const } : {}),
+          ...(storedLastAt !== undefined ? { lastAt: storedLastAt } : {}),
+        };
         cache.set(key, {
           json: JSON.stringify(normalized),
           waitingAt: typeof stored.waitingAt === 'number' ? stored.waitingAt : undefined,
           unread: stored.unread,
           mentions: stored.mentions,
+          lastAt: storedLastAt,
           hasWaiting: Array.isArray(stored.waiting) && stored.waiting.length > 0,
         });
       } else {
@@ -220,6 +239,7 @@ export function publishCount(deviceId: string, roomId: string, count: UnreadCoun
       waitingAt: entry.waiting ? now : undefined,
       unread: entry.unread,
       mentions: entry.mentions,
+      lastAt: entry.lastAt,
       hasWaiting: !!entry.waiting?.length,
     });
     // Other tabs hear of it through the storage event; this one through its own.
@@ -235,7 +255,7 @@ export function clearWaiting(deviceId: string, roomId: string) {
     if (cache.has(key)) {
       const cached = cache.get(key);
       if (!cached || !cached.hasWaiting) return;
-      publishCount(deviceId, roomId, { unread: cached.unread, mentions: cached.mentions });
+      publishCount(deviceId, roomId, { unread: cached.unread, mentions: cached.mentions, ...(cached.lastAt !== undefined ? { lastAt: cached.lastAt } : {}) });
       return;
     }
     const raw = store.getItem(key);
@@ -244,7 +264,8 @@ export function clearWaiting(deviceId: string, roomId: string) {
     try { value = JSON.parse(raw); } catch { return; }
     if (!value || !Number.isSafeInteger(value.unread) || !Number.isSafeInteger(value.mentions)) return;
     if (Array.isArray(value.waiting) && value.waiting.length > 0) {
-      publishCount(deviceId, roomId, { unread: value.unread, mentions: value.mentions });
+      const lastAt = typeof value.lastAt === 'number' && Number.isFinite(value.lastAt) && value.lastAt > 0 ? Math.floor(value.lastAt) : undefined;
+      publishCount(deviceId, roomId, { unread: value.unread, mentions: value.mentions, ...(lastAt !== undefined ? { lastAt } : {}) });
     }
   } catch { /* Storage unavailable. */ }
 }
@@ -265,7 +286,8 @@ export function publishedCounts(deviceId: string, now = Date.now()): Record<stri
         const waiting = (live && Array.isArray(value.waiting) ? value.waiting : [])
           .filter(w => typeof w?.id === 'string' && w.id.length > 0 && w.id.length <= MAX_REQUEST_ID && typeof w.name === 'string' && KINDS.includes(w.kind))
           .slice(0, MAX_WAITING).map(w => ({ id: w.id, name: w.name.slice(0, MAX_NAME), kind: w.kind }));
-        counts[key.slice(prefix.length)] = { unread: value.unread, mentions: value.mentions, ...(waiting.length ? { waiting } : {}), ...(value.app === true ? { app: true as const } : {}) };
+        const lastAt = typeof value.lastAt === 'number' && Number.isFinite(value.lastAt) && value.lastAt > 0 ? Math.floor(value.lastAt) : undefined;
+        counts[key.slice(prefix.length)] = { unread: value.unread, mentions: value.mentions, ...(waiting.length ? { waiting } : {}), ...(value.app === true ? { app: true as const } : {}), ...(lastAt !== undefined ? { lastAt } : {}) };
       } catch { /* A damaged entry: skipped, the others still count. */ }
     }
   } catch { /* Storage unavailable: nothing to show. */ }

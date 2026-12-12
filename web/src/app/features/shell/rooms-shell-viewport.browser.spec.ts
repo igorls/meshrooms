@@ -161,13 +161,16 @@ describe('RoomsShell outer viewport scroll lock (browser mode)', () => {
     expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(window.innerHeight);
     expect(window.scrollY).toBe(0);
 
-    // Leaving joined state restores normal outer document scrolling for standalone routes (/rooms, /devices, lobby).
+    // Leaving joined state keeps the desktop shell pinned (independent scroll on main pane while rail/Settings stay fixed).
     fixture.componentInstance.joined.set(false);
     fixture.detectChanges();
     await fixture.whenStable();
 
-    expect(document.documentElement.scrollHeight).toBeGreaterThan(window.innerHeight);
-    window.scrollTo(0, 200);
-    expect(window.scrollY).toBeGreaterThan(0);
+    const main = hostEl.querySelector<HTMLElement>('.mr-shell__main');
+    expect(main).toBeTruthy();
+    expect(main!.scrollHeight).toBeGreaterThan(main!.clientHeight);
+    main!.scrollTop = 200;
+    expect(main!.scrollTop).toBeGreaterThan(0);
+    expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(window.innerHeight);
   });
 });

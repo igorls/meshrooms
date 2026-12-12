@@ -52,8 +52,11 @@ export type AccountRoomAdmitter = (
 ) => Promise<AccountAdmitRoomResult[]>;
 
 export type AccountConfig = { issuer: string; clientId: string };
-/** What the HTTP layer sends back: JSON, or a redirect for a browser's navigation. */
-export type AccountAnswer = { status: number; body: Record<string, unknown> } | { status: 303; location: string };
+/** What the HTTP layer sends back: JSON, a redirect for a browser's navigation, or a desktop handoff page. */
+export type AccountAnswer =
+  | { status: number; body: Record<string, unknown> }
+  | { status: 303; location: string }
+  | { status: 200; html: string };
 export type AccountOptions = { now?: () => number; fetch?: typeof fetch; log?: (event: Record<string, string | number | undefined>) => void;
   /** Tests lower these (LOGINS_PER_ADDRESS, MAX_LOGINS). */ loginsPerAddress?: number; maxLogins?: number;
   /** Paid plans (billing.ts): its notices come to the same receiver, and links and deletions reach its rooms. */ billing?: AccountBilling;
@@ -103,6 +106,17 @@ const b64url = (bytes: Buffer | Uint8Array) => Buffer.from(bytes).toString('base
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 export const isAccountId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
+const escapeAttr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const MESHROOMS_MARK_SVG = '<svg class="mark" viewBox="-4 0 208 208" aria-hidden="true"><defs><path id="m" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z"/><path id="b" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 14 Q0 18 -10 14 L-10 3 Q-29 5 -29 0Z"/><mask id="k1" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#b" transform="translate(100 61) rotate(10) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#b" transform="translate(64 95) rotate(-15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#b" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="k2" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#b" transform="translate(64 95) rotate(-15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#b" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="k3" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#b" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="k4" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask></defs><g mask="url(#k1)"><g transform="translate(100 61) rotate(10) scale(1.70)"><use href="#b" fill="#FF5268"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#fff" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000" opacity=".18"/></g></g><g mask="url(#k2)"><g transform="translate(64 95) rotate(-15) scale(1.70)"><use href="#b" fill="#FFB52E"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#fff" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000" opacity=".18"/></g></g><g mask="url(#k3)"><g transform="translate(136 95) rotate(15) scale(1.70)"><use href="#b" fill="#00C7A5"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#fff" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000" opacity=".18"/></g></g><g mask="url(#k4)"><g transform="translate(100 125) rotate(2) scale(1.70)"><use href="#m" fill="#2657D7"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#fff" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 23 Q0 27 -7 23Z" fill="#000" opacity=".18"/></g></g></svg>';
+function desktopCallbackHtml(target: string, failed = false): string {
+  const safe = escapeAttr(target);
+  const heading = failed ? 'Could not finish sign-in' : 'Signed in — opening Meshrooms';
+  const lead = failed
+    ? 'Return to the Meshrooms desktop app to see what went wrong and try again.'
+    : 'Your BentoKit Account is ready. Click below if the desktop app did not come to the front.';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><meta http-equiv="refresh" content="0;url=${safe}"><title>Opening Meshrooms…</title><style nonce="__MESHROOMS_CSP_NONCE__">:root{color-scheme:dark light;--bg:#f6f8fb;--card:#ffffff;--border:rgba(15,23,42,.1);--ink:#0f172a;--muted:#526077;--accent:#2563eb;--accent-h:#1d4ed8;--shadow:0 20px 50px rgba(15,23,42,.08);--glow:rgba(37,99,235,.09)}@media(prefers-color-scheme:dark){:root{--bg:#0b111e;--card:#131b2c;--border:rgba(148,163,184,.16);--ink:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6;--accent-h:#2563eb;--shadow:0 24px 60px rgba(0,0,0,.45);--glow:rgba(59,130,246,.14)}}*{box-sizing:border-box}html,body{margin:0;min-height:100%}body{display:grid;place-items:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;background:radial-gradient(600px 320px at 50% 0%,var(--glow),transparent 70%),var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}main{width:100%;max-width:420px;padding:32px 28px 28px;border-radius:16px;background:var(--card);border:1px solid var(--border);box-shadow:var(--shadow);text-align:center}.brand{display:inline-flex;align-items:center;gap:10px;margin-bottom:20px;font-weight:700;font-size:15px;letter-spacing:-.01em;color:var(--ink)}.mark{width:34px;height:34px;display:block}h1{margin:0 0 8px;font-size:20px;font-weight:700;letter-spacing:-.02em;line-height:1.25}p{margin:0;font-size:14px;line-height:1.55;color:var(--muted)}.cta{display:inline-flex;align-items:center;justify-content:center;gap:8px;margin-top:22px;padding:10px 20px;border-radius:10px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;text-decoration:none;transition:background .15s ease}.cta:hover{background:var(--accent-h)}.hint{margin-top:16px;font-size:12.5px;opacity:.85}</style></head><body><main><div class="brand">${MESHROOMS_MARK_SVG}<span>Meshrooms</span></div><h1>${heading}</h1><p>${lead}</p><a class="cta" href="${safe}">Open Meshrooms</a><p class="hint">You can close this tab once the app opens.</p></main></body></html>`;
+}
+
 /** A token's parts, or a 400 for one that isn't a JWT. */
 export function decodeToken(token: string): Jwt {
   return decodeJwt(token) ?? fail(400, 'The token is malformed.', 'invalid_request');
@@ -142,6 +156,7 @@ export class AccountService {
     // Added after the first release: a database from it gains the column, and that release still inserts (default '').
     const columns = this.db.query('PRAGMA table_info(account_logins)').all() as { name: string }[];
     if (!columns.some(column => column.name === 'address')) this.db.exec("ALTER TABLE account_logins ADD COLUMN address TEXT NOT NULL DEFAULT ''");
+    if (!columns.some(column => column.name === 'desktop')) this.db.exec('ALTER TABLE account_logins ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0');
     this.db.exec('CREATE INDEX IF NOT EXISTS account_logins_address ON account_logins(address)');
     ensureAccountVaultTables(this.db);
   }
@@ -168,9 +183,14 @@ export class AccountService {
     }
   }
 
-  /** The account linked to the person `device` belongs to, if any. */
+  /** The account linked to this device, if any. */
   linkedAccount(device: string): string | undefined {
-    return (this.db.query('SELECT account FROM account_links WHERE person=?').get(this.personOf(device)) as { account: string } | null)?.account;
+    const direct = (this.db.query('SELECT account_id FROM account_devices WHERE device_id=? LIMIT 1').get(device) as { account_id: string } | null)?.account_id;
+    if (direct) return direct;
+    // Legacy compatibility: accounts linked before `account_devices` existed have no rows in `account_devices` yet.
+    const byPerson = (this.db.query('SELECT account FROM account_links WHERE person=?').get(this.personOf(device)) as { account: string } | null)?.account;
+    if (!byPerson) return undefined;
+    return listAccountDevices(this.db, byPerson).length === 0 ? byPerson : undefined;
   }
 
   /** A device that was never admitted is a person of its own until an invite or a linked device makes it part of one. */
@@ -193,7 +213,7 @@ export class AccountService {
     const started = performance.now();
     let status = 500;
     try {
-      const answer = action === 'account-login' ? await this.login(device, origin, address)
+      const answer = action === 'account-login' ? await this.login(device, origin, address, c!.payload)
         : action === 'account-complete' ? await this.complete(device, c!.payload)
         : action === 'account-unlink' ? this.unlink(device)
         : action === 'account-keep-room' ? this.keepRoom(device, c!.payload)
@@ -213,10 +233,11 @@ export class AccountService {
   }
 
   /** Starts a sign-in for this device: the address to send the browser to. */
-  private async login(device: string, origin: string, address: string) {
+  private async login(device: string, origin: string, address: string, payload: Record<string, unknown> = {}) {
     const at = this.now();
     const discovery = await this.endpoints();
     const state = b64url(randomBytes(32)), nonce = b64url(randomBytes(24)), verifier = b64url(randomBytes(32));
+    const desktop = payload.desktop === true ? 1 : 0;
     this.db.transaction(() => {
       this.db.query('DELETE FROM account_logins WHERE created_at < ?').run(at - LOGIN_TTL_MS);
       // A device or a network that starts again keeps only its latest few: a sign-in it abandoned is replaced, not piled up.
@@ -226,7 +247,7 @@ export class AccountService {
       keepNewest('address', address, this.loginsPerAddress);
       // The whole service: the oldest go, so a flood from many addresses never refuses everyone.
       this.db.query('DELETE FROM account_logins WHERE state IN (SELECT state FROM account_logins ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)').run(this.maxLogins - 1);
-      this.db.query('INSERT INTO account_logins (state, device, origin, nonce, verifier, created_at, address) VALUES (?,?,?,?,?,?,?)').run(sha256(state), device, origin, nonce, verifier, at, address);
+      this.db.query('INSERT INTO account_logins (state, device, origin, nonce, verifier, created_at, address, desktop) VALUES (?,?,?,?,?,?,?,?)').run(sha256(state), device, origin, nonce, verifier, at, address, desktop);
     }).immediate();
     const target = new URL(discovery.authorization_endpoint);
     target.search = new URLSearchParams({
@@ -244,6 +265,18 @@ export class AccountService {
    */
   private callback(url: URL): AccountAnswer {
     const state = url.searchParams.get('state') ?? '', code = url.searchParams.get('code') ?? '', error = url.searchParams.get('error');
+    const isDesktop = /^[A-Za-z0-9_-]{43}$/.test(state)
+      && (this.db.query('SELECT desktop FROM account_logins WHERE state=?').get(sha256(state)) as { desktop: number } | null)?.desktop === 1;
+    if (isDesktop) {
+      const hasCode = !error && /^[A-Za-z0-9_.~-]{1,512}$/.test(code);
+      const params = error
+        ? new URLSearchParams({ error: /^[a-z_]{1,40}$/.test(error) ? error : 'server_error' })
+        : hasCode
+          ? new URLSearchParams({ state, code })
+          : new URLSearchParams({ error: 'invalid_request' });
+      const target = `meshrooms://account?${params.toString()}`;
+      return { status: 200, html: desktopCallbackHtml(target, !hasCode) };
+    }
     const back = (params: Record<string, string>) => ({ status: 303 as const, location: `/rooms#${new URLSearchParams(params)}` });
     if (error) return back({ 'account-error': /^[a-z_]{1,40}$/.test(error) ? error : 'server_error' });
     if (!/^[A-Za-z0-9_-]{43}$/.test(state) || !/^[A-Za-z0-9_.~-]{1,512}$/.test(code)) return back({ 'account-error': 'invalid_request' });
@@ -429,11 +462,17 @@ export class AccountService {
     return { admitted };
   }
 
-  /** Forgets the link of this device's person. The identity service session, if any, is the person's own to end. */
+  /** Forgets this device's account link. Other signed-in devices stay linked; the person-level link is removed only when the last device signs out. */
   private unlink(device: string) {
     const account = this.linkedAccount(device);
-    if (account) removeAccountDevice(this.db, account, device);
-    this.db.query('DELETE FROM account_links WHERE person=?').run(this.personOf(device));
+    if (account) {
+      removeAccountDevice(this.db, account, device);
+      if (listAccountDevices(this.db, account).length === 0) {
+        this.db.query('DELETE FROM account_links WHERE person=?').run(this.personOf(device));
+      }
+    } else {
+      this.db.query('DELETE FROM account_links WHERE person=?').run(this.personOf(device));
+    }
     return { linked: false };
   }
 

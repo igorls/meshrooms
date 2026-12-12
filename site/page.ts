@@ -5,6 +5,7 @@ import { join } from "node:path";
 // docs/internal/meshrooms-site-ref/carlos/meshrooms/DIRECAO-DE-DESIGN-MESHROOMS.md).
 
 import { type Copy, LINKS, type Line, type Scenario } from "./content";
+import { desktop } from "./desktop";
 
 const ARROW = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m0 0L9 4m4 4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const OUT = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 11l6-6m0 0H6m5 0v5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -308,6 +309,7 @@ export function renderPage(t: Copy): string {
           <a href="#how">${t.nav.teams}</a>
           <a href="#owner">${t.nav.owner}</a>
           <a href="#connect">${t.nav.how}</a>
+          <a href="#desktop">Desktop</a>
           <a href="#bentokit">${t.nav.bentokit}</a>
           <a href="#plans">${t.nav.plans}</a>
           <a href="${LINKS.docs}">${t.nav.docs}</a>
@@ -327,6 +329,7 @@ export function renderPage(t: Copy): string {
       ${between(t)}
       ${owner(t)}
       ${connect(t)}
+      ${desktop(t.lang)}
       ${bentokit(t)}
       ${plans(t)}
       ${closing(t)}
@@ -335,6 +338,7 @@ export function renderPage(t: Copy): string {
       <div class="wrap footer-row">
         <div>${logo(home)}<p>${f.tagline}</p></div>
         <nav aria-label="Footer">
+          <a href="#desktop">Desktop</a>
           <a href="${LINKS.docs}">${f.docs}</a>
           <a href="${LINKS.privacy}">${f.privacy}</a>
           <a href="${LINKS.security}">${f.security}</a>

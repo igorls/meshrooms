@@ -12,6 +12,23 @@ import { PROTOCOL_HEADER, PROTOCOL_VERSION } from '../../src/browser/protocol';
 
 useTempDirs();
 
+test('loading the bridge leaves WebRTC unloaded until a peer connection is needed', () => {
+  // A fresh process also covers the imports shared by the daemon and quiet watchers.
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', '--no-install', '-e', `
+    import { fileURLToPath } from 'node:url';
+    const rtc = fileURLToPath(import.meta.resolve('werift'));
+    await import('./server/agent-cli.ts');
+    const loaded = () => Boolean(require.cache[rtc]);
+    const before = loaded();
+    const { newPeerConnection } = await import('./server/browser-agent.ts');
+    const pc = newPeerConnection({ iceServers: [] });
+    await pc.close();
+    console.log(JSON.stringify([before, loaded()]));
+  `], { cwd: join(import.meta.dir, '../..') });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual([false, true]);
+});
+
 test("the runner's connections use only the room's ICE servers: werift's default STUN server stays off, through a refresh", async () => {
   const pc = newPeerConnection({ iceServers: [] });
   try {

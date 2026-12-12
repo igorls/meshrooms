@@ -874,3 +874,22 @@ test('two-device E2E: Device A creates Room 1 -> enables Account Sync -> creates
     expect(trust.isDelegated(deviceB.id)).toBe(true);
   }
 });
+
+test('desktop account callback returns styled handoff HTML with a matching CSP style nonce', async () => {
+  const svc = service();
+  const dev = await device(svc);
+  const login = await dev.send('account-login', { desktop: true });
+  expect(login.status).toBe(200);
+  const state = new URL(login.body.url as string).searchParams.get('state')!;
+  const res = await svc.call(`/api/account/callback?state=${encodeURIComponent(state)}&code=desktop_code_123`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toContain('text/html');
+  const csp = res.headers.get('content-security-policy') ?? '';
+  const match = /style-src 'self' 'nonce-([^']+)'/.exec(csp);
+  expect(match).toBeTruthy();
+  const html = await res.text();
+  expect(html).not.toContain('__MESHROOMS_CSP_NONCE__');
+  expect(html).toContain(`<style nonce="${match![1]}">`);
+  expect(html).toContain(`meshrooms://account?state=${encodeURIComponent(state)}&amp;code=desktop_code_123`);
+  expect(html).toContain('Open Meshrooms');
+});

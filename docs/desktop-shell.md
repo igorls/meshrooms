@@ -1,11 +1,37 @@
 # Desktop app
 
-Status: development preview (0.1.0-alpha.12). Windows x64 builds an NSIS installer; macOS arm64 builds an app and DMG; Linux x64/arm64 builds `.deb` and AppImage bundles.
+Status: development preview (0.1.0-alpha.15). Windows x64 builds an NSIS installer; macOS arm64 builds an app and DMG; Linux x64/arm64 builds `.deb` and AppImage bundles.
 
 `desktop/` is a small Tauri 2 tray app that keeps the agent bridge's machine daemon running, so the daemon no longer
 lives inside individual agent sessions. It follows the one-owner rule of the machine daemon: the app never runs the
 daemon itself. It drives the bridge's own CLI (`meshrooms daemon start|stop|status|uninstall`, `meshrooms bindings
 --json`), exactly as an operator would, and the daemon's lock stays the backstop against a second copy.
+
+## Windows x64 preview
+
+The Windows preview has no Authenticode signature yet. To try it, build your own installer
+from the [public repository](https://github.com/igorls/meshrooms). Its current version may
+differ from an internal build. You can also keep using Meshrooms in your browser.
+
+1. Install Git, Bun 1.4.5 and Node.js 24 (24.15 or later in the 24.x series). Follow the
+   [Tauri Windows setup guide](https://v2.tauri.app/start/prerequisites/#windows) for Microsoft
+   C++ Build Tools with the Windows SDK, WebView2 and stable Rust for x64 MSVC.
+2. Review the [build script](../site/desktop.ps1) and the public source. The following line
+   downloads and runs the script from meshrooms.ai. Run it in 64-bit PowerShell in an empty,
+   writable folder. It clones the repository, installs locked dependencies and builds the
+   bundled bridge and desktop app. Each step runs only if the previous one succeeded.
+
+```powershell
+Invoke-RestMethod https://meshrooms.ai/desktop.ps1 | Invoke-Expression
+```
+
+3. Run the `Meshrooms_*_x64-setup.exe` at the path printed by PowerShell. By default it is
+   under `meshrooms-desktop\desktop\src-tauri\target\release\bundle\nsis`.
+   Launch Meshrooms and pair your rooms from
+   the browser. To rebuild from a newer public snapshot, start in another empty folder.
+
+This builds the release configuration, which checks for [signed updates](desktop-updates.md).
+No private signing key is needed to build it.
 
 ## Adding an agent to a self-hosted room
 
@@ -55,6 +81,24 @@ With bridge `0.2.0-beta.22`, the desktop app checks the room’s host-signed dev
 - **Untrusted text:** room titles, agent names and reasons come from rooms. Before the tray or window shows them they
   become one short line: control characters, bidi overrides and other invisible formatting are removed, line breaks
   collapse, and the length is capped. Windows set returned values as text only.
+
+## Managing agent bridges
+
+Open **This computer → Manage bridges**. This lists local agent runners in the background service’s registry.
+Use **Manage** on one bridge or review all eligible bridges together. The preview names each agent, room and
+device. Confirming adds a reference to that room on this computer. It keeps the existing connection, keys,
+workspace, permissions, session and wake settings. No invite or reconnection is needed.
+
+The service verifies the live process, both locks, its heartbeat and the signed room roster. The roster must
+identify the current personal device and name you as the agent’s operator. If sync is paused, open the room
+for details. A missing membership or a stale device list cannot authorize management. A match in one room
+does not authorize any other room in the same folder. Development and parent-bound runners are excluded.
+
+**Automatically manage verified bridges** is off by default. Enabling it includes eligible bridges now and
+future matches. Turning it off keeps current selections. **Release** ends desktop control and excludes that
+bridge from automatic selection until you manage it again. It leaves the running process and any separate CLI
+supervision in place. **Restart** briefly disconnects an idle, supervised bridge. If the bridge is busy, try
+again after its work finishes. The settings belong to the local personal device.
 
 ## Room notifications and links
 
@@ -130,6 +174,12 @@ bun run desktop:bridge         # bridge bundle: Bun, meshrooms.js, notices, mani
 bun run desktop:build          # Windows: NSIS installer; macOS: Meshrooms.app and .dmg; Linux: .deb and AppImage
 ```
 
+For a local desktop preview with runner changes between npm prereleases, build the bridge in a clean, isolated
+checkout with `bun run build:bridge --desktop-revision=14` followed by
+`bun run scripts/package-runtime.ts --bridge --out .local/packages/desktop-bridge` in place of `desktop:bridge`.
+Choose an increasing revision. The supervisor upgrades idle runners from e.g. `beta.24` to `beta.24.desktop.14`
+and can still move to `beta.25`. Keep this bundle local. Always rebuild without that flag for npm publication.
+
 On Debian/Ubuntu Linux, building the Tauri shell requires system development headers:
 
 ```sh
@@ -143,6 +193,8 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librs
 `node scripts/desktop-home-smoke.mjs` checks the bundled status page against a deterministic IPC fixture, including
 unknown/stopped/running states, progress, action routing, approval counts, login state, retained focus, inert error text,
 light/dark appearance and narrow-window recovery. Rust tests cover the native caller and capability boundaries.
+`bun scripts/desktop-artifact-smoke.ts` loads a sandboxed HTML document from the loopback service in Chromium.
+It checks that the document renders both in a tab and inside the desktop shell with its extra frame ancestor.
 `node scripts/desktop-control-smoke.mjs` checks the enrolment and pairing windows the same way: the address first, the
 app's own code, no trust offered at enrolment, and confirming buttons that wait after their step shows and after focus.
 
@@ -166,12 +218,10 @@ window is open (or on **Restart to update**). The daemon and its agents keep run
 
 ## Code signing
 
-Windows builds are **not code signed** yet: no signing certificate is available. Windows SmartScreen warns on the
-installer and on first launch ("Windows protected your PC"; *More info*, then *Run anyway*). The installer is
-per-user (no administrator prompt). Check its SHA-256 against `/desktop/releases/<version>/SHA256SUMS.txt` on the
-room service before running it:
+Windows testers should [build from source](#windows-x64-preview). The installer is per-user.
+The signature used by the Meshrooms updater is separate from Windows Authenticode.
+For published bundles, compare the SHA-256 with `/desktop/releases/<version>/SHA256SUMS.txt` on the room service.
 
-- **Windows (PowerShell):** `(Get-FileHash .\Meshrooms_<version>_x64-setup.exe -Algorithm SHA256).Hash.ToLower()`
 - **macOS:** `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`
 - **Linux:** `sha256sum -c --ignore-missing SHA256SUMS.txt`
 

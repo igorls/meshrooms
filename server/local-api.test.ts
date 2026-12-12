@@ -1,4 +1,5 @@
 import { companionRoster } from '../src/browser/test-companion-roster';
+import { ARTIFACT_FRAME_CSP, ARTIFACT_FRAME_HEADERS } from '../src/browser/artifact-frame';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -111,6 +112,44 @@ test('tickets live 120 s, are spent once and capped while pending; session token
   // The control token comes from the secret, so it changes with every start.
   expect(access.isControl(localControlToken(access.secret))).toBe(true);
   expect(access.isControl(localControlToken(new LocalAccess().secret))).toBe(false);
+});
+
+test('a healthy runner can have sync paused, and the room list clears the warning on recovery', async () => {
+  const { call, control, agent, home } = await served();
+  writeFileSync(join(agent.dir, 'runner-alive.json'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  const feed = new EventFeed(home);
+  feed.poll();
+  const cursor = feed.cursor;
+  const summary = async () => (await (await call('/api/local/rooms', { headers: control() })).json() as { rooms: object[] }).rooms[0];
+  runnerWrote(agent.dir, { memberId: me, trust: { stale: true } });
+  feed.poll();
+  expect(await summary()).toMatchObject({ connected: true, syncPaused: true });
+  runnerWrote(agent.dir, { memberId: me, trust: {} });
+  feed.poll();
+  expect(await summary()).not.toHaveProperty('syncPaused');
+  expect((await feed.since(cursor, 0)).events.filter(e => e.type === 'status' && e.syncChanged)).toHaveLength(2);
+});
+
+test('desktop bridge inventory and changes require native control and fixed, reviewed actions', async () => {
+  const { home } = await personWithRoom();
+  const access = new LocalAccess(), feed = new EventFeed(home), port = 4999;
+  const calls: (string | undefined)[][] = [];
+  const handler = localApiHandler({ home, access, feed, port, bridges: async (action, id) => {
+    calls.push([action, id]);
+    return { bridges: [] };
+  } });
+  const origin = 'http://127.0.0.1:4999', session = access.exchange(access.issueTicket()).token;
+  const control = localControlToken(access.secret), id = 'a'.repeat(64);
+  const call = (token: string, path = '', method = 'GET') => handler(new Request(origin + '/api/local/app/bridges' + path,
+    { method, headers: { Host: '127.0.0.1:4999', Authorization: 'Bearer ' + token, ...(token === session ? { Origin: origin } : {}) } }));
+  expect((await call(session)).status).toBe(403);
+  expect((await call(session, '/restart/' + id, 'POST')).status).toBe(403);
+  expect((await call(control, '/automatic/' + id, 'POST')).status).toBe(404);
+  expect((await call(control, '/restart/123', 'POST')).status).toBe(404);
+  expect((await call(control, '/manage/' + id)).status).toBe(404);
+  expect((await call(control)).status).toBe(200);
+  expect((await call(control, '/manage/' + id, 'POST')).status).toBe(200);
+  expect(calls).toEqual([[undefined, undefined], ['manage', id]]);
 });
 
 test('the API refuses other hosts, other origins (reads too), missing tokens, control tokens from browsers, and sets no cookie', async () => {
@@ -725,6 +764,16 @@ test('pages come only from the built UI folder, under the page CSP; without one 
   expect(/(?:^|; )(connect-src [^;]*)/.exec(csp)?.[1]).toBe("connect-src 'self' blob:");
   // Pinned: without it a sandboxed card could navigate its own frame to another site (web/e2e/specs/room/card-navigation.spec.ts).
   expect(/(?:^|; )(frame-src [^;]*)/.exec(csp)?.[1]).toBe(`frame-src http://127.0.0.1:${port}/artifact-frame http://localhost:${port}/artifact-frame`);
+  const desktop = 'http://tauri.localhost https://tauri.localhost tauri://localhost';
+  expect(csp.split('; ').find(d => d.startsWith('frame-ancestors '))).toBe('frame-ancestors ' + desktop);
+  for (const method of ['GET', 'HEAD']) {
+    const frame = await handler(new Request(`http://127.0.0.1:${port}/artifact-frame`, {
+      method, headers: { host: `127.0.0.1:${port}`, 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Site': 'same-origin' },
+    }));
+    expect(frame.status).toBe(200);
+    expect(frame.headers.get('content-security-policy')).toBe(ARTIFACT_FRAME_CSP + ' ' + desktop);
+    expect(ARTIFACT_FRAME_HEADERS['Content-Security-Policy']).toBe(ARTIFACT_FRAME_CSP);
+  }
   // A framed document may load the shell and nothing else from this origin.
   for (const dest of ['iframe', 'frame', 'embed', 'object']) {
     const framed = (path: string) => handler(new Request(`http://127.0.0.1:${port}${path}`, { headers: { host: `127.0.0.1:${port}`, 'Sec-Fetch-Dest': dest } }));

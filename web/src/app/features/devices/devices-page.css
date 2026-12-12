@@ -6,17 +6,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  max-inline-size: var(--main-max);
-  margin-inline: auto;
-  padding-block: var(--space-7) var(--space-9);
-  padding-inline: var(--room-gutter);
 }
 
 /* One machine, or one session: a single column at reading width, under the way back. */
 .mr-devices-page.is-machine,
 .mr-devices-page.is-session {
   gap: var(--space-5);
-  max-inline-size: calc(var(--measure-column) + var(--room-gutter) * 2);
+  max-inline-size: var(--measure-column);
 }
 
 /* The masthead is the rail's navy, as in the invite dialog: your machines as the mesh draws them, and the socket's
@@ -352,11 +348,10 @@
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  /* The page ends clear of the tab bar, and starts clear of the status bar. */
+  /* The shell reserves the tab bar. Keep the masthead clear of the status bar. */
   .mr-devices-page {
     gap: var(--space-7);
-    padding-block: calc(var(--space-5) + env(safe-area-inset-top, 0px))
-      calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-8));
+    padding-block: calc(var(--space-5) + env(safe-area-inset-top, 0px)) var(--space-8);
   }
 
   /* The tab bar leads back to the rooms. */

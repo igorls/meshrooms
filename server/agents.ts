@@ -421,11 +421,12 @@ export function verifiedHostOf(person: BrowserAgent): string | undefined {
  * another host, the rosters it keeps or its host's removals cannot be read, its roster is stale, or its runner says it
  * holds (PERSON_STATUS_FILE trust: lost, behind, held). Held, it adds no agent: the agent would be pinned to a host this device cannot vouch for.
  */
-export async function heldReason(person: BrowserAgent, now = Date.now()): Promise<string | undefined> {
+export async function heldReason(person: BrowserAgent, now = Date.now(), knownDeviceId?: string): Promise<string | undefined> {
   const past = relinkState(person.dir);
   if (past?.kind === 'hostChanged') return 'The room service presents this room under a different host than the one this device trusts, so it adds no agent until that is settled. Ask the host, outside the room, to read out their host fingerprint.';
   if (past?.kind === 'relink') return 'This device needs a room link from the host before it can check the room again, so it adds no agent until then.';
-  const self = await person.ensureIdentity().then(i => i.id, () => undefined);
+  // Desktop discovery supplies the current id so this check never creates or upgrades keys.
+  const self = knownDeviceId ?? await person.ensureIdentity().then(i => i.id, () => undefined);
   // Read strictly: a kept history that cannot be read is a hold, never "no roster" (which would only wait for one).
   let kept;
   try { kept = person.rosterHistory({ strict: true }).at(-1); } catch { return ROSTER_HISTORY_UNREADABLE_MESSAGE; }

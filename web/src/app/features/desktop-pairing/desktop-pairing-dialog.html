@@ -26,18 +26,21 @@
               [variant]="first ? 'primary' : 'secondary'"
               size="compact"
               [href]="offer.url"
-              [attr.data-desktop-app-download]="offer.key"
-              download
+              [attr.data-desktop-app-download]="offer.installer ? offer.key : null"
+              [attr.data-desktop-app-build]="offer.installer ? null : offer.key"
+              [attr.download]="offer.installer ? '' : null"
+              [attr.target]="offer.installer ? null : '_blank'"
+              rel="noreferrer"
             >
-              <svg mrIcon name="download" [size]="16"></svg>
+              <svg mrIcon [name]="offer.installer ? 'download' : 'terminal'" [size]="16"></svg>
               <span>{{ offer.label }}</span>
             </a>
           }
           <a class="mr-desktop-app__other" [href]="otherDownloads" target="_blank" rel="noreferrer">{{ d.otherDownloads }}</a>
         </div>
-        @if (offers()[0]; as main) {
+        @if (downloads()?.mac; as mac) {
           <p class="mr-desktop-app__hint mr-muted">
-            {{ format(d.version, { version: main.version }) }}@if (main.note) {. {{ main.note }}}
+            {{ d.macNote }} {{ format(d.version, { version: mac.version }) }}
           </p>
         }
         <p class="mr-desktop-app__hint mr-muted">{{ d.installHint }}</p>

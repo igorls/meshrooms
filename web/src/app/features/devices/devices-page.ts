@@ -6,6 +6,7 @@ import { TabTitle } from '../../boot/tab-title';
 import { DATA_PLANE } from '../../data-plane/data-plane';
 import { DevicesStore, type MachineHello } from '../../state/devices/devices-store';
 import { LocalAgentsStore } from '../../state/local/local-agents-store';
+import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { DialogService } from '../../ui/dialog/dialog';
 import { EmptyState } from '../../ui/empty-state/empty-state';
@@ -29,7 +30,7 @@ import {
 import { EnrolDialog } from './enrol-dialog';
 import { MachineRow } from './machine-row';
 import { SessionPane } from './session-pane';
-import { MobileRoomsBar } from '../shell/shell';
+import { RoomsShell } from '../shell/shell';
 
 const REMOTE_HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'hermes', 'agy'];
 
@@ -50,7 +51,7 @@ function lookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefined
   selector: 'mr-devices-page',
   imports: [
     Button,
-    MobileRoomsBar,
+    RoomsShell,
     DeviceCard,
     DevicesMesh,
     EmptyState,
@@ -69,6 +70,7 @@ export class DevicesPage implements OnInit {
   private readonly plane = inject(DATA_PLANE);
   private readonly devicesStore = inject(DevicesStore);
   private readonly localAgentsStore = inject(LocalAgentsStore);
+  private readonly rooms = inject(RoomsStore);
   private readonly dialogs = inject(DialogService);
   private readonly devicesCopy = inject(DevicesCopy);
   private readonly router = inject(Router, { optional: true });
@@ -337,6 +339,10 @@ export class DevicesPage implements OnInit {
   }
 
   ngOnInit(): void {
+    this.rooms.setOpenRoom(null, false);
+    if (typeof this.plane.start === 'function') {
+      void this.rooms.ensureStarted().catch(() => undefined);
+    }
     if (this.supported()) {
       // An app that can't do this (an older daemon under a newer page) says so on the page, not in the console.
       void this.initControl().catch((error: unknown) => {

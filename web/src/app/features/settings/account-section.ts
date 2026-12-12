@@ -28,6 +28,7 @@ import { Copy } from '../../platform/i18n/copy';
 import { ErrorCopy } from '../../platform/i18n/error-copy';
 import { AccountSignInStore } from '../../state/prefs/account-sign-in-store';
 import { PrefsStore } from '../../state/prefs/prefs-store';
+import { RoomOrderStore } from '../../state/prefs/room-order';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { Icon } from '../../ui/icon/icon';
@@ -35,6 +36,8 @@ import { Notice } from '../../ui/notice/notice';
 
 /** Who is signed in, as the identity service said once: kept on this device only, never by the room service. */
 const LABEL_PREF = 'account-label';
+/** Public ADK of the vault last created or unlocked on this browser, so we know whether this device has synced it. */
+const UNLOCKED_ADK_PREF = 'account-vault-adk';
 /** Each return from the identity service is handled once, however often this section is shown on the page. */
 const handledCallbacks = new WeakSet<AccountCallback>();
 
@@ -57,6 +60,7 @@ export class AccountSection {
   private readonly plane = inject(DATA_PLANE);
   private readonly entry = inject(ENTRY_CONTEXT, { optional: true });
   private readonly prefs = inject(PrefsStore);
+  private readonly roomOrder = inject(RoomOrderStore);
   private readonly rooms = inject(RoomsStore);
   private readonly pending = inject(AccountSignInStore);
   private readonly copy = inject(Copy);
@@ -83,6 +87,7 @@ export class AccountSection {
   protected readonly currentPassphrase = signal('');
   protected readonly cachedVault = signal<EncryptedVaultBlob | null>(null);
   private readonly label = signal<string | undefined>(this.storedLabel());
+  private readonly unlockedAdk = signal<string | undefined>(this.storedUnlockedAdk());
 
   protected readonly vaultCapable = computed(() => {
     const account = this.plane.account;
@@ -92,6 +97,13 @@ export class AccountSection {
   protected readonly hasPasskeySlot = computed(() => {
     const blob = this.cachedVault();
     return Boolean(blob?.slots.some(s => s.kind === 'passkey-prf'));
+  });
+
+  protected readonly vaultUnlockedHere = computed(() => {
+    if (!this.hasVault()) return false;
+    const blob = this.cachedVault();
+    if (!blob) return false;
+    return this.unlockedAdk() === blob.adkPublicKey;
   });
 
   protected readonly signedInLine = computed(() => {
@@ -160,7 +172,9 @@ export class AccountSection {
     try {
       await account.signOut();
       this.prefs.writeLocalPref(LABEL_PREF, undefined);
+      this.prefs.writeLocalPref(UNLOCKED_ADK_PREF, undefined);
       this.label.set(undefined);
+      this.unlockedAdk.set(undefined);
       this.linked.set(false);
       this.hasVault.set(false);
       this.vaultVersion.set(0);
@@ -267,6 +281,7 @@ export class AccountSection {
           adkPublicKey,
           adkPrivateJwk,
           rooms: currentRooms.map(r => ({ id: r.id, title: r.title })),
+          roomOrder: this.roomOrder.prefs(),
         },
         vmk,
         slots,
@@ -285,6 +300,8 @@ export class AccountSection {
       this.hasVault.set(true);
       this.vaultVersion.set(saved.version);
       this.cachedVault.set({ ...blob, version: saved.version, updatedAt: saved.updatedAt });
+      this.prefs.writeLocalPref(UNLOCKED_ADK_PREF, adkPublicKey);
+      this.unlockedAdk.set(adkPublicKey);
       this.vaultMode.set('idle');
       this.clearPassphraseFields();
       this.vaultNotice.set(passkeyFellBack ? t.accountSyncPasskeyFallback : t.accountSyncDone);
@@ -469,6 +486,22 @@ export class AccountSection {
   private async finishUnlockAndSync(account: AccountApi, blob: EncryptedVaultBlob, vmk: Uint8Array): Promise<void> {
     const payload = await unsealVault(blob, vmk);
     try {
+      const mergedOrder = this.roomOrder.applyFromVault(payload.roomOrder);
+      if (account.vaultPut && mergedOrder.updatedAt > (payload.roomOrder?.updatedAt ?? 0)) {
+        try {
+          const nextBlob = await sealVault(
+            { ...payload, roomOrder: mergedOrder },
+            vmk,
+            blob.slots,
+            blob.version + 1,
+          );
+          const saved = await account.vaultPut(blob.version, nextBlob);
+          this.vaultVersion.set(saved.version);
+          this.cachedVault.set({ ...nextBlob, version: saved.version, updatedAt: saved.updatedAt });
+        } catch {
+          // Best-effort room order writeback; local order is already preserved.
+        }
+      }
       if (account.syncRoomsFromVault) {
         const result = await account.syncRoomsFromVault(payload);
         this.rooms.applyRecent(result.synced);
@@ -481,6 +514,8 @@ export class AccountSection {
           this.copy.format(this.text().accountSyncRoomsRestored, { count: String(payload.rooms.length) }),
         );
       }
+      this.prefs.writeLocalPref(UNLOCKED_ADK_PREF, blob.adkPublicKey);
+      this.unlockedAdk.set(blob.adkPublicKey);
       this.vaultMode.set('idle');
       this.clearPassphraseFields();
     } finally {
@@ -532,8 +567,8 @@ export class AccountSection {
       }
       if (status.linked && status.hasVault && account.vaultGet) {
         await this.prefetchVault(account);
-        // On a fresh device that just finished OIDC sign-in and has an existing vault, open unlock immediately.
-        if (justSignedIn && this.rooms.recent().length === 0) {
+        // On a device that just finished OIDC sign-in and has not unlocked this vault yet, open unlock immediately.
+        if (justSignedIn && !this.vaultUnlockedHere()) {
           this.vaultMode.set('unlock');
         }
       }
@@ -580,11 +615,22 @@ export class AccountSection {
     if (err instanceof VaultError && err.code === 'wrong-passphrase') {
       return this.text().accountSyncPassphraseWrong;
     }
+    if (
+      (err instanceof VaultError && (err.code === 'prf-failed' || err.code === 'prf-unsupported')) ||
+      (err instanceof DOMException && err.name === 'NotAllowedError')
+    ) {
+      return this.text().accountSyncPasskeyNotFound;
+    }
     return this.errorCopy.messageFor(err);
   }
 
   private storedLabel(): string | undefined {
     const value = this.prefs.readLocalPref(LABEL_PREF);
+    return typeof value === 'string' && value ? value : undefined;
+  }
+
+  private storedUnlockedAdk(): string | undefined {
+    const value = this.prefs.readLocalPref(UNLOCKED_ADK_PREF);
     return typeof value === 'string' && value ? value : undefined;
   }
 }

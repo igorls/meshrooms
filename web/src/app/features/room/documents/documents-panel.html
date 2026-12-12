@@ -6,8 +6,17 @@
   [heading]="d.panelHeading"
   [closeLabel]="d.closePanel"
   [open]="open()"
+  [detail]="!!selected() && !!vfs() && !notShared()"
   (dismiss)="closed.emit()"
 >
+  <ng-container headerActions>
+    @if (vfs() && !notShared() && !selected() && !creating() && state().status === 'ready') {
+      <button mrButton variant="text" size="compact" type="button" data-documents-new (click)="startNew()">
+        <svg mrIcon name="plus" [size]="16"></svg>
+        <span>{{ d.newDocument }}</span>
+      </button>
+    }
+  </ng-container>
   @if (!vfs()) {
     <p class="mr-documents__status mr-muted">{{ d.unavailable }}</p>
   } @else if (notShared()) {
@@ -24,7 +33,11 @@
       [memberOf]="memberOf"
       (back)="back($event)"
       (created)="openDoc($event)"
-    />
+    >
+      <button mrButton variant="close" type="button" class="mr-documents__close" [attr.aria-label]="d.closePanel" (click)="closed.emit()">
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </mr-document-editor>
   } @else if (state().status === 'loading') {
     <p class="mr-documents__status mr-muted" role="status">{{ d.loading }}</p>
   } @else if (state().status === 'waiting-epoch') {
@@ -75,23 +88,10 @@
             </button>
           </div>
         </form>
-      } @else {
-        <div class="mr-documents__toolbar">
-          <button mrButton variant="secondary" size="compact" type="button" data-documents-new (click)="startNew()">
-            <svg mrIcon name="plus" [size]="16"></svg>
-            <span>{{ d.newDocument }}</span>
-          </button>
-          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
-          <label mrCheckboxRow [(checked)]="showDeleted">{{ d.showDeleted }}</label>
-        </div>
       }
 
-      @if (rows().length === 0) {
-        @if (!creating()) {
-          <mr-documents-empty [heading]="d.emptyTitle" [body]="d.emptyBody" />
-        }
-      } @else {
-        <div class="nav">
+      <div class="nav">
+        @if (rows().length > 0) {
           <div class="search">
             <svg mrIcon name="search" [size]="15" class="search-ico"></svg>
             <input
@@ -132,8 +132,18 @@
               [compact]="true"
             />
           }
-        </div>
+        }
+        @if (!creating()) {
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow [(checked)]="showDeleted">{{ d.showDeleted }}</label>
+        }
+      </div>
 
+      @if (rows().length === 0) {
+        @if (!creating()) {
+          <mr-documents-empty [heading]="d.emptyTitle" [body]="d.emptyBody" />
+        }
+      } @else {
         @if (isSearching()) {
           @if (searchMatches().length === 0) {
             <div class="empty-box" role="status" data-documents-search-empty>

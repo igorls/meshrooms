@@ -1,19 +1,15 @@
 :host {
+  position: relative;
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
-  min-block-size: 100dvh;
-  background: var(--color-page);
-  color: var(--color-text);
-  font-size: var(--text-ui);
-}
-
-:host(.is-joined) {
-  position: relative;
   grid-template-rows: minmax(0, 1fr);
   block-size: var(--vvh, 100dvh);
   margin-block-start: var(--vv-offset, 0px);
   min-block-size: 0;
   overflow: clip;
+  background: var(--color-page);
+  color: var(--color-text);
+  font-size: var(--text-ui);
 }
 
 :host(.is-rail-collapsed) {
@@ -47,32 +43,46 @@
 }
 
 .mr-shell__rail {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--space-6);
   min-inline-size: 0;
   min-block-size: 0;
   padding-block: var(--space-8) var(--space-7);
   padding-inline: var(--space-6);
-  overflow-x: clip;
+  overflow: clip;
   background: var(--color-rail);
   color: var(--color-rail-text);
 }
 
-:host(.is-joined) .mr-shell__rail {
-  position: relative;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.mr-shell__rail > mr-room-nav {
+  flex: 1 1 auto;
+  min-block-size: 0;
 }
 
 :host(.is-rail-collapsed) .mr-shell__rail {
   padding-inline: var(--space-4);
 }
 
+:host(.is-desktop-embedded) .mr-shell__rail {
+  padding-block-start: var(--space-4);
+  gap: var(--space-4);
+}
+
+:host(.is-desktop-embedded) .mr-shell__brand {
+  display: none;
+}
+
+:host(.is-desktop-embedded:not(.is-rail-collapsed)) .mr-shell__rail-top {
+  justify-content: flex-end;
+}
+
 .mr-shell__rail-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   gap: var(--space-3);
 }
 
@@ -122,6 +132,7 @@
 .mr-shell__rail-bottom {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: var(--space-5);
   margin-block-start: auto;
   min-inline-size: 0;
@@ -182,11 +193,12 @@
 
 .mr-shell__main {
   min-inline-size: 0;
+  min-block-size: 0;
   inline-size: 100%;
-  max-inline-size: var(--main-max);
-  margin-inline: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding-block: var(--space-9);
-  padding-inline: var(--room-gutter);
+  padding-inline: max(var(--room-gutter), calc((100% - var(--main-max)) / 2));
 }
 
 .mr-shell__main:focus {
@@ -198,8 +210,7 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-block-size: 0;
-  max-inline-size: none;
-  margin-inline: 0;
+  overflow: clip;
   padding: 0;
   container: room-pane / inline-size;
 }
@@ -214,11 +225,17 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :host {
     display: block;
+    block-size: auto;
+    min-block-size: 100dvh;
+    overflow: visible;
   }
 
   :host(.is-joined) {
     display: flex;
     flex-direction: column;
+    block-size: var(--vvh, 100dvh);
+    min-block-size: 0;
+    overflow: clip;
   }
 
   .mr-shell__rail {
@@ -293,13 +310,23 @@
   .mr-shell__main {
     --shell-pad-start: max(var(--space-6), env(safe-area-inset-left, 0px));
     --shell-pad-end: max(var(--space-6), env(safe-area-inset-right, 0px));
+    overflow-y: visible;
     padding-block: var(--space-6) var(--space-8);
     padding-inline: var(--shell-pad-start) var(--shell-pad-end);
   }
 
-  /* The page ends clear of the tab bar. */
-  :host(.has-nav) .mr-shell__main {
-    padding-block-end: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-8));
+  /* Keep the scrollable page above the fixed tab bar, even halfway through a list. */
+  :host(.has-nav:not(.is-joined)) {
+    display: flex;
+    flex-direction: column;
+    block-size: var(--vvh, 100dvh);
+    min-block-size: 0;
+    padding-block-end: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + 1px);
+  }
+
+  :host(.has-nav:not(.is-joined)) .mr-shell__main {
+    flex: 1 1 auto;
+    overflow-y: auto;
   }
 
   :host(.is-joined) .mr-shell__main {

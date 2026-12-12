@@ -16,6 +16,7 @@ import {
 import { signDeviceCapability } from './roster-crypto';
 import { createBrowserVfsSession, type BrowserVfsController } from './vfs-browser';
 import { VfsRoomEngine, type VfsChangeEvent } from './vfs/engine';
+import { VFS_KEY_TURN_MIN_INTERVAL_MS } from './vfs/pacing';
 import { MemoryVfsStore, type VfsStore } from './vfs/store';
 import type { VfsPacket } from './vfs/wire';
 
@@ -1301,6 +1302,8 @@ describe('PR #228 review hardening (Findings 1-5)', () => {
       { id: leaver.id, at: Date.now(), revoked: false }, { id: oldAgent.id, at: Date.now(), revoked: false },
     ]);
     const handoff: AgentHandoff = { id: crypto.randomUUID(), at: Date.now(), memberId: agentMember, by: hostMember, from: [oldAgent.id], to: newAgent.id };
+    // Model a second removal outside the coalescing window without sleeping for 30 seconds.
+    hostPeers.now = () => Date.now() + VFS_KEY_TURN_MIN_INTERVAL_MS;
     await hostPeers.update(status(roster3, [handoff]));
     await waitFor(() => engine.keyring.activeEpoch === 3 && broadcasted.length > 0);
     const recipients = broadcasted.flat().flatMap(p => p.kind === 'vfs-key-wrap' ? Object.keys(p.chunk.body.wraps) : []);

@@ -152,23 +152,23 @@ try {
   hand('--dev-join-cancel');
   assert.equal((await view()).stage, 'none');
 
-  // Pairing, through the app's window: the phrase Robin's browser shows, typed there, then the final Pair.
+  // The app reviews the rooms first. Compare the key-bound words before Robin confirms in the browser.
   await robin.goto(`${origin}/rooms`);
   await robin.getByRole('button', { name: 'Set up the desktop app', exact: true }).click();
   await robin.locator('mr-desktop-pairing-dialog').getByRole('button', { name: 'Use the desktop app', exact: true }).click();
-  const phrase = (await robin.locator('.browser-pairing-phrase').innerText()).trim();
   const pairLink = await robin.locator('a.browser-pairing-open').getAttribute('href');
   from = mark();
   hand(pairLink);
-  await heard('pairing: asking', from);
-  // Next and Pair are refused until their step has shown for links.rs ARMING (1.5 s), as a click would be.
-  await armed();
-  hand(`--dev-pair-phrase=${phrase}`);
   await heard('pairing: titles listed', from);
   await armed();
   hand('--dev-pair-confirm');
   await heard('pairing: requests sent', from, 90_000);
-  await robin.getByRole('button', { name: 'Confirm pairing', exact: true }).click();
+  await robin.locator('[data-desktop-pairing-preview]').click();
+  const phrase = (await robin.locator('.browser-pairing-phrase').innerText()).trim();
+  assert.equal(phrase.split(/\s+/).length, 4);
+  hand(`--dev-pair-check=${phrase}`);
+  await heard('pairing: words match', from);
+  await robin.locator('[data-desktop-pairing-confirm]').click();
   await robin.getByText('Paired. Open Meshrooms on this computer.').waitFor({ timeout: 45_000 });
   assert.equal(await robin.evaluate(() => localStorage.getItem('meshrooms:paired')), '1');
   await until(() => bridge('person', 'rooms').some(r => r.roomId === first && r.state === 'joined'), 'the app to be in the first room', 90_000);
@@ -262,15 +262,17 @@ try {
   assert.equal(bridge('daemon', 'status').running, true);
   assert.equal(bridge('person', 'rooms').length, 2);
   const shortcutCount = openedLines().length;
+  from = mark();
   hand(`--dev-action=room:${first}`);
-  const shortcutLink = new URL(await nextOpened(shortcutCount, 'a specific personal room from the tray'));
-  assert.equal(shortcutLink.pathname, `/r/${first}`);
-  assert.equal(shortcutLink.hostname, '127.0.0.1');
-  // A fabricated tray id can neither mint a browser ticket nor join a room.
+  await heard(`tray: selected embedded room ${first}`, from);
+  assert.equal(openedLines().length, shortcutCount, 'the tray uses the embedded workspace');
+  // A fabricated tray id cannot navigate either surface or join another room.
   from = mark();
   hand(`--dev-action=room:${crypto.randomUUID()}`);
   await heard('That room is no longer listed', from);
-  assert.equal(openedLines().length, shortcutCount + 1);
+  assert.ok(!said.slice(from).includes('tray: selected embedded room'));
+  assert.equal(openedLines().length, shortcutCount);
+  assert.equal(bridge('person', 'rooms').length, 2);
 
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, rooms: [first, second].map(id => id.slice(0, 8)), opened: openedLines().length }));

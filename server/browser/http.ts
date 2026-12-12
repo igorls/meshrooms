@@ -430,7 +430,19 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         if (!options.account) return jsonError('Not found.', 404, 'not-found');
         if (!chargeApi(addressKey(address))) return busy();
         const answer = await options.account.handle(request, url, origin, addressKey(address));
-        return 'location' in answer ? new Response(null, { status: 303, headers: { ...headers, Location: answer.location } }) : json(answer.body, answer.status);
+        if ('location' in answer) {
+          return new Response(null, { status: 303, headers: { ...headers, Location: answer.location } });
+        }
+        if ('html' in answer) {
+          const nonce = randomBytes(16).toString('base64');
+          const html = answer.html.replaceAll('__MESHROOMS_CSP_NONCE__', nonce);
+          const csp = headers['Content-Security-Policy'].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
+          return new Response(html, {
+            status: answer.status,
+            headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp },
+          });
+        }
+        return json(answer.body, answer.status);
       }
       if (url.pathname.startsWith('/api/lobby')) {
         if (!chargeApi(addressKey(address))) return busy();

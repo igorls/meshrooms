@@ -6,7 +6,7 @@ fn main() {
     // control window alone, and capabilities/approvals.json the approvals commands to the Approvals window alone, and capabilities/notice.json the
     // notice window its own close command and nothing else).
     let commands = &[
-        "home_view", "home_action", "home_window",
+        "home_view", "home_action", "home_window", "home_shell_url", "home_account_login", "home_account_unlock", "home_account_sign_out", "home_bridges",
         "pair_view", "pair_confirm", "pair_reject", "pair_cancel", "pair_unpair", "pair_close", "pair_open",
         "control_view", "control_check", "control_verify", "control_confirm", "control_reject", "control_close",
         "remote_view", "remote_switch", "remote_allow", "remote_trust", "remote_revoke", "remote_close",

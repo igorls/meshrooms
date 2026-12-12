@@ -324,6 +324,12 @@ export function keyRotationDue(
   };
 }
 export type Signal = { seq: number; from: string; session: string; targetSession: string; description: RTCSessionDescriptionInit };
+/** A running bridge may still be holding all delivery. Older versions only report the individual reasons. */
+export function roomSyncPaused(trust: unknown): boolean {
+  const t = trust as { stale?: unknown; behind?: unknown; lost?: unknown; held?: unknown; relink?: unknown; hostChanged?: unknown } | undefined;
+  return !!t && (t.held === true || t.relink === true || !!t.hostChanged || t.stale === true || t.behind === true || t.lost === true);
+}
+
 export type RoomStatus = {
   roomId: string; title: string; epoch: string; hostOnline: boolean; memberId?: string; ownerId?: string;
   deviceId: string; request?: JoinRequest; requests?: JoinRequest[];

@@ -362,6 +362,10 @@ jobs:
         run: bunx playwright install --with-deps chromium
       - name: Desktop status window layout and interaction
         run: node scripts/desktop-home-smoke.mjs
+      - name: Desktop drawer panels and bridge controls
+        run: node scripts/desktop-drawer-smoke.mjs
+      - name: Sandboxed HTML previews inside the desktop window
+        run: bun scripts/desktop-artifact-smoke.ts
       - name: Desktop enrolment and pairing windows (address, code, arming)
         run: node scripts/desktop-control-smoke.mjs
       # Join links: before and after pairing through the app's window, a room the app is in, one it isn't (Join, then
@@ -438,7 +442,7 @@ jobs:
 
   # The desktop app on Windows, on a hosted runner: its Rust tests (the Run key round trip included, on a throwaway value
   # in the runner's own HKCU), then the release NSIS installer with the bundled bridge, uploaded with its SHA-256 for the
-  # team to install. The installer is not code signed (docs/desktop-shell.md, "Code signing"). When it runs: as the
+  # team to install in private CI only. Public testers build from source while Authenticode is unavailable. When it runs: as the
   # Windows source suite, and never on tag checks.
   desktop-windows:
     needs: changes
@@ -487,7 +491,9 @@ jobs:
           $line = (Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $setup[0].Name
           [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS.txt'), "$line`n", [Text.UTF8Encoding]::new($false))
           "Windows installer: ``$line``" >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Keep the unsigned Windows installer in private CI
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: meshrooms-desktop-windows-x64
           path: |

@@ -18,7 +18,7 @@ const HEADERS = {
 };
 const notFound = () => new Response(Bun.file(join(SITE, "404.html")), { status: 404, headers: HEADERS });
 
-const V2_ROOT = new Set(["/", "/styles.css", "/main.js"]);
+const V2_ROOT = new Set(["/", "/styles.css", "/main.js", "/desktop.ps1"]);
 
 Bun.serve({
   port: PORT,
@@ -34,7 +34,8 @@ Bun.serve({
     const root = V2_ROOT.has(pathname) ? join(import.meta.dir, "../../.local/site-v2") : SITE;
     const rel = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
     const file = Bun.file(join(root, rel));
-    return (await file.exists()) ? new Response(file, { headers: HEADERS }) : notFound();
+    const headers = pathname === "/desktop.ps1" ? { ...HEADERS, "Content-Type": "text/plain" } : HEADERS;
+    return (await file.exists()) ? new Response(file, { headers }) : notFound();
   },
 });
 

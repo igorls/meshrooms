@@ -1,5 +1,6 @@
 import { base64, encode, unbase64 } from './protocol';
 import type { SignFn } from './relay-crypto';
+import { sanitizeRoomOrder, type RoomOrderPrefs } from './room-order';
 
 /**
  * Client-side zero-trust encrypted identity vault for BentoKit Account sync.
@@ -53,6 +54,7 @@ export type VaultPayload = {
   adkPublicKey: string;
   adkPrivateJwk: JsonWebKey;
   rooms: VaultRoomEntry[];
+  roomOrder?: RoomOrderPrefs;
 };
 
 export type PassphraseVaultSlot = {
@@ -391,6 +393,7 @@ export async function unsealVault(blob: EncryptedVaultBlob, vmk: Uint8Array): Pr
       rooms: parsed.rooms.filter(
         (r): r is VaultRoomEntry => !!r && typeof r === 'object' && typeof r.id === 'string' && r.id.length > 0,
       ),
+      ...(parsed.roomOrder !== undefined ? { roomOrder: sanitizeRoomOrder(parsed.roomOrder) } : {}),
     };
   } catch (err) {
     if (err instanceof VaultError) throw err;

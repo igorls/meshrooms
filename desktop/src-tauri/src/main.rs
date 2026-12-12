@@ -391,9 +391,21 @@ fn refresh_locked(app: &AppHandle) {
         Err(error) => report(app, None, &text::clean(error, 120)),
     }
     show_rooms(app, cli(app, &["bindings", "--json"]).map(|list| room_rows(&list)));
-    show_personal_rooms(app, cli(app, &["person", "rooms", "--json"]).and_then(|list| home::rooms(&list)));
+    // The shell needs summaries only. The CLI additionally looks up a process per room on Windows.
+    let summaries = proven_endpoint().and_then(|(port, token)| {
+        let result = loopback_http_json(port, "GET", "/api/local/rooms", Some(&token))?;
+        home::rooms(&result["rooms"])
+    });
+    show_personal_rooms(app, summaries.or_else(|_| cli(app, &["person", "rooms", "--json"]).and_then(|list| home::rooms(&list))));
     show_attention(app);
     show_login(app);
+    // Network account status check runs off the main refresh path so it never delays local startup.
+    let account_app = app.clone();
+    std::thread::spawn(move || {
+        if let Ok(account) = cli(&account_app, &["person", "account-status", "--json"]) {
+            lock(&account_app.state::<Shell>().home).account = Some(account);
+        }
+    });
 }
 
 /// The tray's "Approvals…" item, with the count of requests waiting.
@@ -489,13 +501,114 @@ fn open_meshrooms_at(app: &AppHandle, room: Option<String>) {
     open_meshrooms_then(app, room, |_| {});
 }
 
-/// Both the tray and bundled home can select only a cached personal room. `person open --room` then rechecks current
-/// membership, and `local_link` validates the exact loopback destination. A stale shortcut cannot join another room.
+/// Select a cached personal room in the embedded workspace. A stale tray shortcut cannot join another room.
 fn open_owned_room(app: &AppHandle, room: &str) -> Result<(), String> {
-    let known = lock(&app.state::<Shell>().home).knows_room(room);
-    if !known { return Err("That room is no longer listed. Refresh desktop status and try again.".into()); }
-    open_meshrooms_at(app, Some(room.into()));
+    let shell = app.state::<Shell>();
+    {
+        let mut home = lock(&shell.home);
+        if !home.knows_room(room) {
+            return Err("That room is no longer listed. Refresh desktop status and try again.".into());
+        }
+        home.target_room = Some(room.into());
+        home.navigate_seq += 1;
+        #[cfg(debug_assertions)]
+        if env::var_os("MESHROOMS_DEV_OPENED").is_some() {
+            eprintln!("tray: selected embedded room {room}");
+        }
+    }
+    show_window(app);
     Ok(())
+}
+
+/// Direct loopback HTTP/1.1 request to `127.0.0.1:<port>` (plain local IPC, ~2ms vs ~2,200ms spawning a Bun CLI).
+fn loopback_http_json(port: u16, method: &str, path: &str, bearer: Option<&str>) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+    let addr = std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
+        .map_err(|e| format!("Local service not reachable: {e}"))?;
+    // A bridge change can include process inspection and a guarded stop on Windows.
+    let timeout = if path.starts_with("/api/local/app/bridges") { 15 } else { 3 };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    if let Some(token) = bearer {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if method == "POST" {
+        req.push_str("Content-Length: 0\r\n");
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| format!("Write failed: {e}"))?;
+    let mut buf = Vec::with_capacity(2048);
+    stream.read_to_end(&mut buf).map_err(|e| format!("Read failed: {e}"))?;
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("Malformed local API response.")?;
+    let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(format!("Local API returned {status}."));
+    }
+    serde_json::from_str(body.trim()).map_err(|_| "Local API returned non-JSON.".to_string())
+}
+
+/// Prove the local daemon before sending the control token. Neither credential reaches a webview.
+fn proven_endpoint() -> Result<(u16, String), String> {
+    let file = runtime::home()?.join(".meshrooms").join("daemon").join("local-api.json");
+    let text = std::fs::read_to_string(&file).map_err(|_| "Local daemon endpoint not ready.".to_string())?;
+    let record: Value = serde_json::from_str(&text).map_err(|_| "Endpoint file unreadable.".to_string())?;
+    let port = record["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0).ok_or("No port in endpoint file.")?;
+    let pid = record["pid"].as_u64().ok_or("No pid in endpoint file.")?;
+    let secret = record["secret"].as_str().filter(|s| s.len() >= 32).ok_or("No secret in endpoint file.")?;
+    let mut nonce_bytes = [0u8; 24];
+    getrandom::fill(&mut nonce_bytes).map_err(|_| "RNG failed.".to_string())?;
+    let nonce = pair::encode(&nonce_bytes);
+    let hello = loopback_http_json(port, "GET", &format!("/api/local/hello?nonce={nonce}"), None)?;
+    let expected = pair::encode(&pair::hmac_sha256(secret.as_bytes(), format!("meshrooms-local-hello:{port}:{nonce}").as_bytes()));
+    if hello["pid"].as_u64() != Some(pid) || hello["proof"].as_str() != Some(expected.as_str()) {
+        return Err("Local daemon identity check failed.".into());
+    }
+    let token = pair::encode(&pair::hmac_sha256(secret.as_bytes(), b"meshrooms-local-control"));
+    Ok((port, token))
+}
+
+fn direct_local_ticket(room: Option<&str>) -> Result<String, String> {
+    let (port, token) = proven_endpoint()?;
+    let answer = loopback_http_json(port, "POST", "/api/local/ticket", Some(&token))?;
+    let raw_url = answer["url"].as_str().ok_or("No ticket URL returned.")?;
+    let mut parsed = Url::parse(raw_url).map_err(|_| "Malformed ticket URL.".to_string())?;
+    if let Some(id) = room {
+        parsed.set_path(&format!("/r/{id}"));
+    }
+    let validated = local_link(parsed.as_str(), room)?;
+    Ok(validated.to_string())
+}
+
+/// Ensures the daemon is running and obtains a validated loopback URL (`http://127.0.0.1:<port>/...#access=<ticket>`)
+/// so the native chat shell can embed the local UI with sub-10ms warm latency and no duplicate daemon starts on cold boot.
+pub(crate) fn shell_local_url(app: &AppHandle, room: Option<&str>) -> Result<String, String> {
+    let shell = app.state::<Shell>();
+    shell.held.store(false, Ordering::Relaxed);
+    // Warm path (~3ms): bypass bridge mutex and Bun subprocess completely when daemon is already up.
+    if let Ok(url) = direct_local_ticket(room) {
+        return Ok(url);
+    }
+    // Cold path: synchronize with startup refresh so only one `daemon start` runs.
+    let _guard = lock(&shell.work);
+    if let Ok(url) = direct_local_ticket(room) {
+        return Ok(url);
+    }
+    let started = cli(app, &DAEMON_START);
+    *lock(&shell.failed_start) = started.is_err().then(Instant::now);
+    started?;
+    if let Ok(url) = direct_local_ticket(room) {
+        return Ok(url);
+    }
+    let result = match room {
+        Some(room) => cli(app, &["person", "open", "--room", room])?,
+        None => cli(app, &["person", "open"])?,
+    };
+    let link = local_link(result["url"].as_str().ok_or("Meshrooms gave no link to open.")?, room)?;
+    Ok(link.to_string())
 }
 
 /// `open_meshrooms_at`, then `after` once the open is done or failed.
@@ -596,14 +709,25 @@ fn on_tray_click(app: &AppHandle, event: &TrayIconEvent) {
     }
 }
 
+pub fn open_side_panel(app: &AppHandle, panel: &str) {
+    {
+        let shell = app.state::<Shell>();
+        let mut home = lock(&shell.home);
+        home.side_panel = Some(panel.into());
+        home.panel_seq += 1;
+    }
+    show_window(app);
+}
+
 fn show_window(app: &AppHandle) {
     let window = match app.get_webview_window("main") {
         Some(window) => window,
         None => match home::frame(
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Meshrooms")
-                .inner_size(500.0, 760.0)
-                .min_inner_size(400.0, 500.0),
+                .inner_size(1240.0, 820.0)
+                .min_inner_size(720.0, 520.0)
+                .center(),
         )
         .build()
         {
@@ -675,7 +799,7 @@ fn main() {
             if let Some(id) = args.iter().find_map(|arg| arg.strip_prefix("--dev-action=")) {
                 return menu_action(app, id);
             }
-            // Development builds: `--dev-pair-phrase=<words>` types the phrase into the pairing window and presses Next,
+            // Development builds: `--dev-pair-check=<words>` compares the browser's words with the waiting window,
             // `--dev-pair-confirm` presses the final Pair, `--dev-pair-reject` presses Reject, and `--dev-unpair-confirm`
             // presses Unpair; `--dev-join-confirm`, `--dev-join-browse` and `--dev-join-cancel` press the join window's
             // Join, Open in browser and Cancel, and `--dev-join-view` prints what that window shows; the
@@ -685,8 +809,16 @@ fn main() {
             {
                 let result = if args.iter().any(|arg| arg == "--dev-pair-confirm") {
                     Some(pair::confirm(app))
+                } else if let Some(words) = args.iter().find_map(|arg| arg.strip_prefix("--dev-pair-check=")) {
+                    let view = lock(app.state::<Mutex<pair::Pairing>>().inner()).view(Instant::now());
+                    if view["words"].as_str() == Some(words) {
+                        eprintln!("pairing: words match");
+                    } else {
+                        eprintln!("pairing: words differ");
+                    }
+                    Some(Ok(()))
                 } else if args.iter().any(|arg| arg == "--dev-unpair-confirm") {
-                    Some(pair::unpair(app))
+                    Some(pair::unpair(app, false))
                 } else if args.iter().any(|arg| arg == "--dev-pair-reject") {
                     pair::closed(app);
                     Some(Ok(()))
@@ -793,7 +925,8 @@ fn main() {
         // The person's notification settings as the feed last gave them (notify.rs).
         .manage(Mutex::new(notify::Prefs::default()))
         .invoke_handler(tauri::generate_handler![
-            home::home_view, home::home_action, home::home_window,
+            home::home_view, home::home_action, home::home_window, home::home_shell_url, home::home_bridges,
+            home::home_account_login, home::home_account_unlock, home::home_account_sign_out,
             pair::pair_view, pair::pair_confirm, pair::pair_reject, pair::pair_cancel, pair::pair_unpair, pair::pair_close, pair::pair_open,
             control::control_view, control::control_check, control::control_verify, control::control_confirm, control::control_reject, control::control_close,
             remote::remote_view, remote::remote_switch, remote::remote_allow, remote::remote_trust, remote::remote_revoke, remote::remote_close,

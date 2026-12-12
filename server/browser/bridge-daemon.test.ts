@@ -37,7 +37,7 @@ afterAll(() => {
  * test ends itself. The clock moves only when the test ticks.
  */
 function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: boolean, replaceOutdated?: (pid: number) => boolean) => { outcome: string; pid?: number } | 'start';
-  release?: () => { runner: Released; watcher: Released }; launcher?: string } = {}) {
+  release?: () => { runner: Released; watcher: Released }; launcher?: string; additional?: SupervisorDeps['additional'] } = {}) {
   const clock = { now: 1_000_000 };
   const looks = new Map<string, Partial<RoomLook>>();
   const ids = [...roomIds];
@@ -61,6 +61,7 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
     now: () => clock.now,
     homes: () => ['/agents'],
     rooms: () => ids.map(ref),
+    additional: options.additional,
     look: room => ({ stamp: 'room-1', stopped: false, ...looks.get(room.roomId) }),
     repairRunner: async (room, broken, onStart, replaceOutdated) => {
       calls.repair.push({ roomId: room.roomId, broken, at: clock.now });
@@ -141,6 +142,28 @@ test('the heartbeat names what the daemon looks after before the first room\'s c
   w.calls.repair.push = (...items) => { beatsBeforeRepair ??= w.calls.heartbeats; return original(...items); };
   await w.supervisor.tick();
   expect(beatsBeforeRepair).toBe(1);
+});
+
+test('scoped desktop supervision detaches without stopping a runner or affecting other rooms', async () => {
+  const extra = [{ roomId: room2, home: '/independent', dir: '/independent/browser-agents/' + room2, scoped: true }];
+  const w = world([room1], { additional: async () => extra });
+  await w.supervisor.tick();
+  expect(w.supervisor.status()[1]).toMatchObject({ roomId: room2, scoped: true, state: 'supervised' });
+  extra.pop();
+  await w.run(90);
+  expect(w.supervisor.status().map(r => r.roomId)).toEqual([room1]);
+  expect(w.calls.release).toHaveLength(0);
+  expect(w.calls.stopRunner).toHaveLength(0);
+  expect(w.runners.get(room2)?.exit).toBeUndefined();
+});
+
+test('a quick 46-room pass publishes two snapshots and a slow pass still reports progress', async () => {
+  const w = world(Array.from({ length: 46 }, () => crypto.randomUUID()));
+  await w.supervisor.tick();
+  expect(w.calls.heartbeats).toBe(2);
+  const slow = world([room1, room2], { repair: () => { slow.clock.now += 15_000; return 'start'; } });
+  await slow.supervisor.tick();
+  expect(slow.calls.heartbeats).toBeGreaterThan(2);
 });
 
 test('a runner that exits is started again after the backoff, which doubles while it keeps failing and starts over after a good run', async () => {

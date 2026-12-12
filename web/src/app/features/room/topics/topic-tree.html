@@ -2,8 +2,18 @@
 @let list = rows();
 <section class="mr-topic-tree" [attr.aria-label]="label()">
   <div class="mr-topic-tree__head">
-    <h3 class="mr-topic-tree__heading">{{ t.railHeading }}</h3>
-    @if (list.length > 0 && !adding()) {
+    <h3 class="mr-topic-tree__heading">
+      <button
+        class="mr-topic-tree__toggle mr-focus-ring"
+        type="button"
+        [attr.aria-expanded]="!collapsed()"
+        (click)="collapsed.set(!collapsed())"
+      >
+        <svg mrIcon [name]="collapsed() ? 'chevron-right' : 'chevron-down'" [size]="12" />
+        {{ t.railHeading }}
+      </button>
+    </h3>
+    @if (list.length > 0 && !adding() && !collapsed()) {
       <button
         #addButton
         type="button"
@@ -19,8 +29,10 @@
   </div>
 
   @if (adding()) {
-    <mr-topic-add (added)="onAdded($event)" (closed)="closeAdd($event.refocus)" />
-  } @else if (list.length === 0) {
+    <div [hidden]="collapsed()">
+      <mr-topic-add (added)="onAdded($event)" (closed)="closeAdd($event.refocus)" />
+    </div>
+  } @else if (!collapsed() && list.length === 0) {
     <button
       #addButton
       type="button"
@@ -33,7 +45,7 @@
     </button>
   }
 
-  @if (list.length > 0) {
+  @if (!collapsed() && list.length > 0) {
     <ul class="mr-topic-tree__list">
       @for (row of list; track row.path) {
         <li

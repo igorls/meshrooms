@@ -160,6 +160,9 @@ Sandboxed artifacts are treated as untrusted room content (`web/src/app/features
      ```text
      sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'
      ```
+   - The loopback service also lists `http://tauri.localhost`, `https://tauri.localhost` and `tauri://localhost`
+     in `frame-ancestors`. Browsers check both the room page and the desktop window containing it.
+     Hosted previews retain `frame-ancestors 'self'`.
    - In addition, Meshrooms never splices into user markup. Every rendered `srcdoc` begins with the fixed prefix
      `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="...">`
      before `</head><body>` and the artifact's markup.

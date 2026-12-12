@@ -343,11 +343,13 @@ describe('M1 Shell components', () => {
       await fixture.whenStable();
       const currentLink = () => (fixture.nativeElement as HTMLElement)
         .querySelector<HTMLAnchorElement>('a.mr-room-nav__room[aria-current="page"]');
-      expect(currentLink()?.getAttribute('aria-label')).toBe('Current room');
+      // The expanded link takes its name from the visible title, even before the room loads.
+      expect(currentLink()?.querySelector('.mr-room-nav__label')?.textContent).toBe('Current room');
+      expect(currentLink()?.hasAttribute('aria-label')).toBe(false);
 
       fixture.componentRef.setInput('roomTitle', 'Attention Suite');
       await fixture.whenStable();
-      expect(currentLink()?.getAttribute('aria-label')).toBe('Attention Suite');
+      expect(currentLink()?.querySelector('.mr-room-nav__label')?.textContent).toBe('Attention Suite');
     });
 
     it('keeps the room list in the rail when the open room failed to load (not joined)', async () => {

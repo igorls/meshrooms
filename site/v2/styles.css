@@ -534,7 +534,7 @@ h3 {
 .nav-toggle {
   display: none;
 }
-@media (max-width: 1120px) {
+@media (max-width: 1160px) {
   .nav-row {
     gap: 16px;
   }
@@ -542,7 +542,7 @@ h3 {
     gap: 18px;
   }
 }
-@media (max-width: 1039px) {
+@media (max-width: 1080px) {
   .nav-links {
     position: absolute;
     top: 72px;

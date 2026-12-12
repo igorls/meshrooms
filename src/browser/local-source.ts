@@ -20,6 +20,14 @@ import type { TopicCurationOpBody } from './topic-curation';
 import type { AuditRoomInput, AuditVfsCommitInput } from './audit-trail';
 import { messageKey } from './history-sync';
 import type { RecentRoom } from './background';
+import {
+  ROOM_ORDER_KEY,
+  mergeRoomOrderPrefs,
+  readRoomOrder,
+  sanitizeRoomOrder,
+  saveRoomOrder,
+  type RoomOrderPrefs,
+} from './room-order';
 import type { UnreadCount, Waiting } from './unread';
 import type { AttentionDigest } from './attention';
 import type { BrowserDevice, RoomStatus, TakeNewHostError } from './protocol';
@@ -32,7 +40,7 @@ const TAKE_NEW_HOST_ERRORS: readonly TakeNewHostError[] = ['not-held', 'no-link'
 const TOKEN_KEY = 'meshrooms:local-session';
 const SIGN_IN = 'Open Meshrooms and choose Open your rooms to sign in again. Keep this tab open if you have an unsent draft.';
 /** The page's routes on the local origin; another path is never navigated to. */
-type RoomSummary = { roomId: string; origin: string; title: string | null; state: string; unread: number; mentions: number; waiting?: Waiting[]; memberId?: string; needs?: unknown };
+type RoomSummary = { roomId: string; origin: string; title: string | null; state: string; unread: number; mentions: number; waiting?: Waiting[]; memberId?: string; needs?: unknown; lastMessageAt?: string | null; syncPaused?: boolean };
 type PersonStatus = Omit<RoomStatus, 'devices' | 'signals' | 'iceServers'> & { devices?: (BrowserDevice & { online: boolean })[]; connected: string[]; activity: Record<string, ActivityRecord> };
 type View = {
   roomId: string; origin: string; title: string | null; state: 'joined' | 'waiting' | 'declined' | 'expired' | 'closed' | 'removed' | 'starting'; code?: string; reason?: string;
@@ -43,7 +51,7 @@ type View = {
 };
 type LocalEvent =
   | { type: 'message' | 'members' | 'room' | 'vfs'; roomId: string }
-  | { type: 'status'; roomId: string; waitingChanged?: boolean }
+  | { type: 'status'; roomId: string; waitingChanged?: boolean; syncChanged?: boolean }
   | { type: 'rooms'; roomIds: string[] };
 type LocalRoomStatus = { roomId: string; title: string | null; state: View['state']; reason?: string; status: PersonStatus | null };
 export type ApiFailure = Error & { status?: number };
@@ -208,7 +216,18 @@ export class LocalSource implements RoomSource {
   }
   private recent(): RecentRoom[] { return this.rooms.map(r => ({ id: r.roomId, title: r.title ?? 'Room' })); }
   private async loadRooms() {
-    this.rooms = (await this.call<{ rooms: RoomSummary[] }>('/api/local/rooms')).rooms;
+    const answer = await this.call<{ rooms: RoomSummary[]; roomOrder?: RoomOrderPrefs }>('/api/local/rooms');
+    this.rooms = answer.rooms;
+    if (answer.roomOrder) {
+      const current = readRoomOrder();
+      const merged = mergeRoomOrderPrefs(current, answer.roomOrder);
+      if (merged !== current) {
+        saveRoomOrder(merged);
+        if (typeof dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          dispatchEvent(new CustomEvent(ROOM_ORDER_KEY, { detail: merged }));
+        }
+      }
+    }
     return this.recent();
   }
 
@@ -240,7 +259,17 @@ export class LocalSource implements RoomSource {
   }
   async forget(roomId: string) { this.revokeRoomAvatars(roomId); await this.loadRooms().catch(() => {}); return this.recent().filter(r => r.id !== roomId); }
   counts() {
-    return Object.fromEntries(this.rooms.map(r => [r.roomId, { unread: r.unread, mentions: r.mentions, ...(r.waiting?.length ? { waiting: r.waiting } : {}) } satisfies UnreadCount]));
+    return Object.fromEntries(this.rooms.map(r => {
+      const parsed = r.lastMessageAt ? Date.parse(r.lastMessageAt) : NaN;
+      const lastAt = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+      return [r.roomId, {
+        unread: r.unread,
+        mentions: r.mentions,
+        ...(r.syncPaused === true ? { syncPaused: true as const } : {}),
+        ...(r.waiting?.length ? { waiting: r.waiting } : {}),
+        ...(lastAt !== undefined ? { lastAt } : {}),
+      } satisfies UnreadCount];
+    }));
   }
   /** What may need the person in each room, as the person device worked it out with the room list. Its check is fetched on first use. */
   async digests() {
@@ -288,7 +317,13 @@ export class LocalSource implements RoomSource {
       dirtyWhileHidden = false;
       refresh();
     };
+    const onRoomOrderSave = (event: Event) => {
+      const detail = (event as CustomEvent<RoomOrderPrefs>).detail;
+      if (!detail) return;
+      void this.call('/api/local/room-order', { method: 'POST', json: sanitizeRoomOrder(detail) }).catch(() => {});
+    };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    if (typeof addEventListener === 'function') addEventListener(`${ROOM_ORDER_KEY}:save`, onRoomOrderSave);
     const initialCounts = this.counts();
     lastCountsJson = JSON.stringify(initialCounts);
     on.counts(initialCounts);
@@ -296,8 +331,8 @@ export class LocalSource implements RoomSource {
     // Any room's change can change its badge: the list is read again, at most every 300 ms.
     // While hidden, defer non-message/room-list ticks until the tab is visible again.
     const stop = this.subscribe((list, reset) => {
-      if (!reset && list.every(e => e.type === 'vfs' || (e.type === 'status' && !e.waitingChanged))) return;
-      const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms' || (e.type === 'status' && e.waitingChanged));
+      if (!reset && list.every(e => e.type === 'vfs' || (e.type === 'status' && !e.waitingChanged && !e.syncChanged))) return;
+      const urgent = reset || list.some(e => e.type === 'message' || e.type === 'rooms' || (e.type === 'status' && (e.waitingChanged || e.syncChanged)));
       if (!urgent && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         dirtyWhileHidden = true;
         return;
@@ -309,6 +344,7 @@ export class LocalSource implements RoomSource {
       stopped = true;
       clearTimeout(timer);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      if (typeof removeEventListener === 'function') removeEventListener(`${ROOM_ORDER_KEY}:save`, onRoomOrderSave);
       stop();
     };
   }
@@ -613,7 +649,13 @@ export class LocalSource implements RoomSource {
         soonStatus();
       }
     };
+    const onRoomOrderSave = (event: Event) => {
+      const detail = (event as CustomEvent<RoomOrderPrefs>).detail;
+      if (!detail) return;
+      void this.call('/api/local/room-order', { method: 'POST', json: sanitizeRoomOrder(detail) }).catch(() => {});
+    };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    if (typeof addEventListener === 'function') addEventListener(`${ROOM_ORDER_KEY}:save`, onRoomOrderSave);
     const vfs = localRoomVfs(roomId, (path, init) => this.call(path, init));
     const cleanup = () => {
       if (disposed) return;
@@ -621,6 +663,7 @@ export class LocalSource implements RoomSource {
       clearTimeout(timer);
       clearTimeout(statusTimer);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      if (typeof removeEventListener === 'function') removeEventListener(`${ROOM_ORDER_KEY}:save`, onRoomOrderSave);
       stopEvents();
       vfs.dispose();
       revokeAllFiles();

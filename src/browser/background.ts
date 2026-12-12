@@ -218,7 +218,13 @@ export class BackgroundRoom {
     const memberId = this.status?.memberId;
     if (!memberId || !this.position || this.stopping || !this.engine) return;
     // In rooms this person hosts, status lists who is waiting to join: they can admit them without opening the room first.
-    publishCount(this.deviceId, this.roomId, { ...this.engine.liteUnread(), waiting: waitingOf(this.status), ...(appOnline(this.status) ? { app: true as const } : {}) });
+    const lastAt = this.engine.liteLastAt();
+    publishCount(this.deviceId, this.roomId, {
+      ...this.engine.liteUnread(),
+      waiting: waitingOf(this.status),
+      ...(appOnline(this.status) ? { app: true as const } : {}),
+      ...(lastAt !== undefined ? { lastAt } : {}),
+    });
   }
   private async run(fence: Fence) {
     const session = crypto.randomUUID();

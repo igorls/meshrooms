@@ -7,10 +7,13 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-export async function buildAgent(out: string, options: { ui?: Record<string, string> } = {}) {
+export async function buildAgent(out: string, options: { ui?: Record<string, string>; desktopVersion?: string } = {}) {
   mkdirSync(out, { recursive: true });
   const result = await Bun.build({ entrypoints: [resolve(import.meta.dir, '../server/agent-cli.ts')], target: 'bun', minify: true, outdir: out, naming: 'meshrooms-agent.js', metafile: true,
-    ...(options.ui ? { define: { __MESHROOMS_UI__: JSON.stringify(JSON.stringify(options.ui)) } } : {}) });
+    define: {
+      ...(options.ui ? { __MESHROOMS_UI__: JSON.stringify(JSON.stringify(options.ui)) } : {}),
+      ...(options.desktopVersion ? { __MESHROOMS_DESKTOP_BRIDGE__: JSON.stringify(options.desktopVersion) } : {}),
+    } });
   if (!result.success) { for (const log of result.logs) console.error(log); throw new Error('The agent bridge did not build.'); }
   const file = join(out, 'meshrooms-agent.js');
   const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');

@@ -31,11 +31,11 @@
           </ng-template>
           <ng-template mrRichSlot="download">
             <a
-              [href]="downloadUrl"
+              [href]="downloadUrl()"
               target="_blank"
               rel="noreferrer"
               class="mr-desktop-pairing__link"
-            >{{ d.downloadAppLink }}</a>
+            >{{ windows ? text().desktopApp.downloadWindows : d.downloadAppLink }}</a>
           </ng-template>
         </span>
       </p>

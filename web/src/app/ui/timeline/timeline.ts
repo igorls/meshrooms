@@ -112,6 +112,7 @@ export class Timeline<Row = unknown> {
   private hadRows = false;
   private lastNearTopSignature = '';
   private lastEmittedRange = '';
+  private lastEmittedEnd: boolean | undefined;
   private lastObservedWidth = 0;
   private lastTotalSize = -1;
   private measuring = false;
@@ -236,6 +237,18 @@ export class Timeline<Row = unknown> {
       }
       this.place();
 
+      // A tall final row can fill the viewport on both sides of the follow threshold.
+      // Report crossing it even when the virtualizer keeps exactly the same row indexes.
+      const checkEnd = (): void => {
+        if (this.destroyed || !scrollerEl.clientHeight) return;
+        const atEnd = this.isAtEnd();
+        if (this.lastEmittedEnd === atEnd) return;
+        const range = this.v.range();
+        if (range) this.reportRange(range, atEnd);
+      };
+      scrollerEl.addEventListener('scroll', checkEnd, { passive: true });
+      this.destroyRef.onDestroy(() => { scrollerEl.removeEventListener('scroll', checkEnd); });
+
       const win = scrollerEl.ownerDocument.defaultView as
         | (Window & { ResizeObserver?: typeof ResizeObserver })
         | null;
@@ -260,6 +273,7 @@ export class Timeline<Row = unknown> {
             this.cdr.markForCheck();
           }
           this.applyWidthHold();
+          checkEnd();
         });
         ro.observe(scrollerEl);
         this.destroyRef.onDestroy(() => {
@@ -318,11 +332,7 @@ export class Timeline<Row = unknown> {
       const rows = this.rows();
       if (!range) return;
 
-      const rangeSig = `${String(range.startIndex)}:${String(range.endIndex)}`;
-      if (rangeSig !== this.lastEmittedRange) {
-        this.lastEmittedRange = rangeSig;
-        this.visibleRange.emit({ startIndex: range.startIndex, endIndex: range.endIndex });
-      }
+      untracked(() => { this.reportRange(range, this.isAtEnd()); });
 
       if (this.positioned() && rows.length > 0 && range.startIndex < NEAR_TOP_THRESHOLD_INDEX) {
         const firstKey = this.keyOf()(rows[0]);
@@ -597,8 +607,17 @@ export class Timeline<Row = unknown> {
     this.instantFollowFrame = win.requestAnimationFrame(check);
   }
 
+  private reportRange({ startIndex, endIndex }: { startIndex: number; endIndex: number }, atEnd: boolean): void {
+    const signature = `${String(startIndex)}:${String(endIndex)}`;
+    if (signature === this.lastEmittedRange && atEnd === this.lastEmittedEnd) return;
+    this.lastEmittedRange = signature;
+    this.lastEmittedEnd = atEnd;
+    this.visibleRange.emit({ startIndex, endIndex });
+  }
+
   isAtEnd(threshold = SCROLL_END_THRESHOLD_PX): boolean {
-    return this.v.isAtEnd(threshold);
+    const el = this.scroller().nativeElement;
+    return el.scrollHeight - el.clientHeight - el.scrollTop <= threshold;
   }
 
   saveSnapshot(): void {

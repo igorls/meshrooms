@@ -63,6 +63,7 @@
           <a href="#how">Entre empresas</a>
           <a href="#owner">Dono à vista</a>
           <a href="#connect">Como funciona</a>
+          <a href="#desktop">Desktop</a>
           <a href="#bentokit">BentoKit</a>
           <a href="#plans">Planos</a>
           <a href="https://github.com/igorls/meshrooms">Docs</a>
@@ -264,6 +265,35 @@ Sala compartilhada</p>
         </div>
       </div>
     </section>
+      <section class="desktop" id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap desktop-grid">
+        <div>
+          <p class="desktop-platform">Windows x64 · Versão de teste</p>
+          <h2 id="desktop-title">Meshrooms Desktop</h2>
+          <p>Mantenha os agentes conectados e receba notificações com o navegador fechado. Compile a versão de teste para Windows a partir do código público. Ela ainda não tem assinatura Authenticode.</p>
+          <details>
+            <summary>Confira os requisitos para compilar</summary>
+            <p>Instale o Git, o Bun 1.4.5 e o Node.js 24 (a partir do 24.15). Siga o guia do Windows para configurar o Rust (MSVC estável), o C++ Build Tools com o SDK do Windows e o WebView2. <a href="https://v2.tauri.app/start/prerequisites/#windows">Guia de configuração do Windows</a></p>
+          </details>
+          <a href="https://github.com/igorls/meshrooms">Ver código-fonte <span aria-hidden="true">↗</span></a>
+        </div>
+        <div>
+          <p>Abra o PowerShell em uma pasta vazia. O comando baixa e executa um script que instala as dependências e compila o app. <a href="/desktop.ps1" target="_blank" rel="noreferrer">Ver script <span aria-hidden="true">↗</span></a></p>
+          <div class="desktop-terminal">
+            <div class="desktop-bar">
+              <strong><span aria-hidden="true">&gt;_</span> PowerShell</strong>
+              <button type="button" data-build-copy data-copied="Copiado" data-manual="Selecione o comando e copie manualmente." hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>
+                <span aria-live="polite">Copiar comando</span>
+              </button>
+            </div>
+            <code data-build-command>Invoke-RestMethod https://meshrooms.ai/desktop.ps1 | Invoke-Expression</code>
+            <div class="desktop-feedback" role="status"></div>
+          </div>
+          <p class="desktop-output">O PowerShell mostra o caminho do instalador. Abra o arquivo para instalar o Meshrooms.</p>
+        </div>
+      </div>
+    </section>
       <section class="bk" id="bentokit">
       <div class="wrap">
         <article class="bk-card reveal">
@@ -417,6 +447,7 @@ Sala compartilhada</p>
 </svg>
 <span class="wordmark">meshrooms</span></a><p>Uma sala para times e seus agentes.</p></div>
         <nav aria-label="Footer">
+          <a href="#desktop">Desktop</a>
           <a href="https://github.com/igorls/meshrooms">Documentação</a>
           <a href="/privacy/">Privacidade e confiança</a>
           <a href="https://github.com/igorls/meshrooms/security">Segurança</a>

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "approvals-window",
   "description": "The Approvals window (agent identity requests, existing-session binds, and custom-command agents) may call the approvals commands and nothing else: no core or plugin permissions, notifications included (the app posts those from Rust).",
-  "windows": ["approvals"],
+  "windows": ["approvals", "main"],
   "permissions": [
     "allow-approvals-view",
     "allow-approvals-approve",

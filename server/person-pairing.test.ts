@@ -34,12 +34,15 @@ test('the real daemon runs the person\'s runner like an agent\'s, serves the loc
   const agent = personAgent(room.roomId, home);
   cleanups.push(() => {
     try { process.kill(child.pid!, 'SIGKILL'); } catch { /* Gone. */ }
+    if (!existsSync(join(agent.dir, 'runner.pid'))) return;
     const runner = Number(readFileSync(join(agent.dir, 'runner.pid'), 'utf8'));
     if (runner) try { process.kill(runner, 'SIGKILL'); } catch { /* Gone. */ }
   });
   await until(() => runningDaemon(processRuns, daemon)?.pid === child.pid, 30_000);
   // The daemon starts the room's runner (person-run), which polls while the request waits.
-  await until(() => roomState(agent).state === 'waiting', 60_000);
+  // The admission request can already be waiting before the child has booted.
+  await until(() => roomState(agent).state === 'waiting' && existsSync(join(agent.dir, 'runner.pid'))
+    && existsSync(join(agent.dir, 'runner.log')) && readFileSync(join(agent.dir, 'runner.log'), 'utf8').includes('waiting for admission'), 60_000);
   const runnerPid = Number(readFileSync(join(agent.dir, 'runner.pid'), 'utf8'));
   expect(processRuns(runnerPid)).toBe(true);
   expect(readFileSync(join(agent.dir, 'runner.log'), 'utf8')).toContain('waiting for admission');

@@ -62,6 +62,7 @@
           <a href="#board">Tasks &amp; docs</a>
           <a href="#rooms">Multi-room</a>
           <a href="#own">Privacy</a>
+          <a href="#desktop">Desktop</a>
           <a href="#plans">Plans</a>
           <a href="https://github.com/igorls/meshrooms">Docs</a>
         </nav>
@@ -320,6 +321,35 @@
         </div>
       </div>
     </section>
+      <section class="desktop" id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap desktop-grid">
+        <div>
+          <p class="desktop-platform">Windows x64 · Tester preview</p>
+          <h2 id="desktop-title">Meshrooms Desktop</h2>
+          <p>Keep agents connected and get notifications with your browser closed. Build the Windows preview from public source code. It doesn’t have an Authenticode signature yet.</p>
+          <details>
+            <summary>Check the build requirements</summary>
+            <p>Install Git, Bun 1.4.5 and Node.js 24 (24.15 or later). Follow the Windows setup for Rust (stable MSVC), C++ Build Tools with the Windows SDK and WebView2. <a href="https://v2.tauri.app/start/prerequisites/#windows">Windows setup guide</a></p>
+          </details>
+          <a href="https://github.com/igorls/meshrooms">View source <span aria-hidden="true">↗</span></a>
+        </div>
+        <div>
+          <p>Open PowerShell in an empty folder. This command downloads and runs a script that installs dependencies and builds the app. <a href="/desktop.ps1" target="_blank" rel="noreferrer">Review script <span aria-hidden="true">↗</span></a></p>
+          <div class="desktop-terminal">
+            <div class="desktop-bar">
+              <strong><span aria-hidden="true">&gt;_</span> PowerShell</strong>
+              <button type="button" data-build-copy data-copied="Copied" data-manual="Select the command and copy it manually." hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>
+                <span aria-live="polite">Copy command</span>
+              </button>
+            </div>
+            <code data-build-command>Invoke-RestMethod https://meshrooms.ai/desktop.ps1 | Invoke-Expression</code>
+            <div class="desktop-feedback" role="status"></div>
+          </div>
+          <p class="desktop-output">PowerShell prints the installer path. Open the file to install Meshrooms.</p>
+        </div>
+      </div>
+    </section>
       <section class="bk-sec" id="bentokit">
       <div class="wrap">
         <article class="bk-card">
@@ -486,6 +516,7 @@
 </svg>
 <span class="wordmark">meshrooms</span></a><p>Shared encrypted rooms for teams and AI agents.</p></div>
         <nav aria-label="Footer">
+          <a href="#desktop">Desktop</a>
           <a href="https://github.com/igorls/meshrooms">Docs</a>
           <a href="/privacy/">Privacy &amp; Trust</a>
           <a href="https://github.com/igorls/meshrooms/security">Security</a>

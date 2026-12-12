@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage bridges</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="bridges.css">
+</head>
+<body class="is-embedded">
+  <main>
+    <div class="line">
+      <p id="lead" role="status">Checking this computer…</p>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <p id="problem" role="alert" hidden></p>
+    <p id="notice" role="status" hidden></p>
+    <div id="settings" hidden>
+      <div class="policy">
+        <label><input type="checkbox" id="automatic"> Automatically manage verified bridges</label>
+        <p>Include current and future matches. Skip bridges you’ve released.</p>
+        <button id="all" type="button" class="primary" hidden></button>
+      </div>
+      <div class="line tools">
+        <button id="attention" type="button" hidden></button>
+        <button id="logs" type="button">Open logs</button>
+      </div>
+      <div class="line filters">
+        <input id="search" aria-label="Filter by room or agent" type="search" placeholder="Find a room or agent" spellcheck="false">
+        <select id="filter" aria-label="Bridge status">
+          <option value="all">All bridges</option>
+          <option value="ready">Ready</option>
+          <option value="managed">Managed</option>
+          <option value="blocked">Needs attention</option>
+        </select>
+      </div>
+      <div id="results"></div>
+      <p id="empty" hidden></p>
+    </div>
+    <dialog id="confirm" aria-labelledby="question">
+      <h2 id="question"></h2>
+      <p id="explain"></p>
+      <div id="preview"></div>
+      <div id="room-proof" hidden>
+        <label for="room-link">Room link from the host</label>
+        <input id="room-link" type="password" placeholder="https://…/r/…" autocomplete="off" maxlength="2048" spellcheck="false">
+        <small>Only use a fresh link the host shared with you directly.</small>
+      </div>
+      <form method="dialog">
+        <button value="cancel" autofocus>Cancel</button>
+        <button id="accept" value="yes" class="primary">Confirm</button>
+      </form>
+    </dialog>
+  </main>
+  <script src="bridges.js"></script>
+</body>
+</html>

@@ -106,44 +106,42 @@ try {
     await page.close();
   }
 
-  // The pairing window: the same arming on Next and on Pair.
+  // The pairing window lists the rooms before consent, then shows comparison words.
   {
     const page = await browser.newPage({ viewport: { width: 480, height: 760 } });
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
-      window.fixture = { id: 1, stage: 'asking', name: 'Robin', origin: 'https://meshrooms.ai', roomCount: 1, armingMs: 1500 };
+      window.fixture = { id: 1, stage: 'reviewing', titled: false, name: 'Robin', origin: 'https://meshrooms.ai', roomCount: 1, armingMs: 1500 };
       window.calls = [];
       window.__TAURI__ = { core: { invoke: async (command, args) => {
         window.calls.push([command, args]);
         if (command === 'pair_view') return structuredClone(window.fixture);
-        if (command === 'pair_check') return args.typed === 'right phrase';
-        if (command === 'pair_verify') { Object.assign(window.fixture, { stage: 'reviewing', titled: true, rooms: [{ title: 'Design room', known: true }] }); return null; }
-        if (command === 'pair_confirm') { Object.assign(window.fixture, { stage: 'sending' }); return null; }
+        if (command === 'pair_confirm') { Object.assign(window.fixture, { stage: 'waiting', words: 'blue lamp green leaf' }); return null; }
         if (command === 'pair_reject' || command === 'pair_close') return null;
         throw new Error(`Unexpected command ${command}`);
       } } };
     });
     await page.goto(`${base}/pair.html`);
-    await page.locator('#ask').waitFor();
-    // Another link's pairing in the same window: what was typed for the last one is cleared.
-    await page.locator('#phrase').fill('typed for the first link');
-    await page.evaluate(() => { window.fixture.id = 2; });
-    await page.waitForFunction(() => document.getElementById('phrase').value === '');
-    checks++;
-    await page.locator('#phrase').fill('right phrase');
-    await page.waitForFunction(() => window.calls.some(([c, a]) => c === 'pair_check' && a.typed === 'right phrase'));
-    await check('pair Next waits', disabled(page, 'next'), true);
-    await wait(ARMING_MS + 200);
-    await check('pair Next ready once armed', disabled(page, 'next'), false);
-    await page.locator('#next').click();
+    await page.getByText('Reading the rooms', { exact: false }).waitFor();
+    await check('Pair hidden until titles arrive', page.locator('#review').isHidden(), true);
+    await page.evaluate(() => Object.assign(window.fixture, { titled: true, rooms: [{ title: 'Design room', known: true }] }));
     await page.locator('#review').waitFor();
     await check('Pair waits', disabled(page, 'pair'), true);
+    await wait(ARMING_MS + 200);
+    await check('first request ready', disabled(page, 'pair'), false);
+    await page.evaluate(() => { window.fixture.id = 2; window.fixture.rooms[0].title = 'Second room'; });
+    await page.getByText('Second room', { exact: false }).waitFor();
+    await check('replacement link waits even for the same name and room count', disabled(page, 'pair'), true);
+    await check('comparison hidden before consent', page.locator('#compare').isHidden(), true);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await wait(ARMING_MS + 200);
     await check('Pair ready once armed', disabled(page, 'pair'), false);
     await page.locator('#pair').click();
-    await page.waitForFunction(() => window.calls.some(([c]) => c === 'pair_confirm'));
-    checks++;
+    await page.locator('#compare').waitFor();
+    await check('waiting shows the comparison phrase', page.locator('#words').textContent(), 'blue lamp green leaf');
+    await page.evaluate(() => { window.fixture.stage = 'done'; });
+    await page.locator('#compare').waitFor({ state: 'hidden' });
+    await check('old comparison is cleared', page.locator('#words').textContent(), '');
     await page.close();
   }
   // The Remote control window: off, it says so and shows only the switch; on, the harnesses and Turn off.

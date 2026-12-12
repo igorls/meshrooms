@@ -74,6 +74,8 @@ export function ciSteps(lanes: ReadonlySet<Lane>, devRepo = existsSync(join(ROOT
     { name: 'desktop Rust tests', lane: 'desktop', cmd: ['cargo', 'test', '--locked'], cwd: 'desktop/src-tauri' },
     { name: 'build:bridge', lane: 'desktop', cmd: ['bun', 'run', 'build:bridge'] },
     { name: 'desktop home smoke', lane: 'desktop', cmd: ['node', 'scripts/desktop-home-smoke.mjs'], env: desktopEnv() },
+    { name: 'desktop drawer smoke', lane: 'desktop', cmd: ['node', 'scripts/desktop-drawer-smoke.mjs'], env: desktopEnv() },
+    { name: 'desktop HTML preview smoke', lane: 'desktop', cmd: ['bun', 'scripts/desktop-artifact-smoke.ts'] },
     { name: 'desktop control smoke', lane: 'desktop', cmd: ['node', 'scripts/desktop-control-smoke.mjs'], env: desktopEnv() },
     { name: 'web performance budgets', lane: 'perf', cmd: ['bun', 'run', 'web:perf', '--', '--runs=3'] },
   ];

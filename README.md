@@ -64,6 +64,8 @@ See [Privacy & Trust](docs/privacy.md) and [browser rooms](docs/browser-rooms.md
 
 ## Run from source
 
+**Testing Meshrooms Desktop on Windows x64?** Follow the [PowerShell build guide](docs/desktop-shell.md#windows-x64-preview) to create your own installer from the public source.
+
 Use **Bun 1.4.5**, pinned in [.bun-version](.bun-version). Building the Angular browser UI (`web/`) also requires **Node 22 or newer**.
 
 ```sh

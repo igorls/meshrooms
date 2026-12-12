@@ -50,6 +50,7 @@ describe('desktop-pairing & history-pairing', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     document.defaultView?.localStorage.removeItem(PAIRED_FLAG);
     document.defaultView?.localStorage.removeItem(SYNC_KEY);
@@ -304,6 +305,7 @@ describe('desktop-pairing & history-pairing', () => {
   });
 
   it('DesktopPairing renders a.browser-pairing-open first, then key-bound phrase and [data-desktop-pairing-confirm] after preview', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     const plane = createPlane();
     TestBed.configureTestingModule({
@@ -332,6 +334,8 @@ describe('desktop-pairing & history-pairing', () => {
       expect(fixture.nativeElement.querySelector('[data-desktop-pairing-preview]')).toBeTruthy();
     });
     expect(fixture.nativeElement.querySelector('a.browser-pairing-open')).toBeTruthy();
+    const build = fixture.nativeElement.querySelector('a[href="https://meshrooms.ai/#desktop"]') as HTMLAnchorElement;
+    expect(build.textContent).toContain('Build for Windows from source');
     expect(fixture.nativeElement.querySelector('code.browser-pairing-phrase')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-desktop-pairing-confirm]')).toBeNull();
 

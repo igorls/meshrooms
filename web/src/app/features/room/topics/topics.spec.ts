@@ -85,6 +85,21 @@ describe('topics', () => {
   const names = (el: HTMLElement) =>
     [...el.querySelectorAll('.mr-topic-tree__name')].map(n => n.textContent?.trim());
 
+  it('collapses all topics without losing the selected topic or a folded branch', async () => {
+    const { fixture, store, el } = await setup();
+    const toggle = el.querySelector<HTMLButtonElement>('.mr-topic-tree__toggle')!;
+    store.setActiveTopic('brand');
+    el.querySelector<HTMLButtonElement>('.mr-topic-tree__fold')!.click();
+    toggle.click();
+    await fixture.whenStable();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(names(el)).toEqual([]);
+    toggle.click();
+    await fixture.whenStable();
+    expect(names(el)).toEqual(['room-ui', 'brand']);
+    expect(el.querySelector('.mr-topic-tree__item[aria-pressed=true]')?.textContent).toContain('brand');
+  });
+
   it('shows the tree, folds a branch, and pressing a topic shows it, pressing again shows the room', async () => {
     const { fixture, store, el } = await setup();
     expect(names(el)).toEqual(['room-ui', 'spec', 'details', 'brand']);

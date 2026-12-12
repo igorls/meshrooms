@@ -357,6 +357,15 @@ export async function packageBridge(options: BridgeOptions): Promise<PackageResu
     if (lstatSync(path).isSymbolicLink() || !statSync(path).isFile()) throw new Error(`Bridge inputs must be plain files: ${path}`);
   }
 
+  // Read the stamped version as data. Packaging must never execute the input bridge.
+  const header = readFileSync(join(packageDir, 'bin', 'meshrooms.js'), 'utf8').split('\n', 2)[1] ?? '';
+  const marker = '// meshrooms-desktop-version=';
+  const stamped = header.startsWith(marker) ? header.slice(marker.length).trim() : undefined;
+  if (stamped !== undefined && (!metadata.version.includes('-') || !stamped.startsWith(`${metadata.version}.desktop.`)
+    || !/^[1-9]\d{0,8}$/.test(stamped.slice(metadata.version.length + '.desktop.'.length)))) {
+    throw new Error('Desktop bridge version does not match the source prerelease.');
+  }
+
   mkdirSync(dirname(outputDir), { recursive: true });
   mkdirSync(outputDir);
   const relativeFiles: string[] = [];
@@ -384,7 +393,7 @@ export async function packageBridge(options: BridgeOptions): Promise<PackageResu
     kind: 'bridge',
     platform: target.platform,
     arch: target.arch,
-    version: metadata.version as string,
+    version: stamped ?? metadata.version as string,
     bun: { version: bunVersion, bundled: true },
     git: getGitInfo(sourceDir),
     entry: `${target.bun} --no-env-file meshrooms.js`,

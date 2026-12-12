@@ -30,7 +30,7 @@
  * each. The connect token is used once; only its hash is kept, to recognise a retry of the same link. The bridge's own
  * code is installed in ~/.meshrooms/bin (see agent-install.ts), and background runners start from there.
  */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
@@ -65,9 +65,10 @@ import {
 import {
   DAEMON_LOCK, DAEMON_LOG, adoptAgentHome, DAEMON_OUT, DAEMON_TIMING, LEGACY_OFF, ROOM_RETIRED, ROOM_STOPPED, RUNNER_LOG, StartSkipped, WATCHER_LOG, createSupervisor, daemonDir, daemonSupervises, readBinding,
   readDaemonRecord, rotateLog, runningDaemon, locksDir, disableBinding, authorizeBinding, bindingFence, migrateLegacyBinding, withProcessLog, BUN_NO_ENV_FILE, bridgeEnv, writeDaemonRecord, type DaemonRecord, type Handle, type Released, type RoomRef, type SupervisorDeps,
-  daemonRoomOf, recordedVersion, replacementWait, signalIfIdle, type Replacement,
+  daemonRoomOf, recordedVersion, replacementWait, signalIfIdle, ReplacementDeferred, type Replacement,
 } from './agent-daemon';
 import { loginItemManager } from './startup';
+import { desktopBridges, verifyPersonalHost } from './desktop-bridges';
 import { mayAgentSpeak, messageCursorIndex, wakes } from '../src/collab';
 import { canonicalMessageKeys, messageKey } from '../src/browser/history-sync';
 import { terminalSafe } from './terminal-text';
@@ -76,7 +77,9 @@ import { MAX_WAKE_CONTEXT_BYTES, MAX_WAKE_CONTEXT_LINES, MIN_WAKE_CONTEXT_BYTES,
   contextBytes, contextDelimiter, contextLines, wakeContextText } from './wake-context';
 import { NEEDS_OWNER_CLEAR, WAKE_NEEDS_OWNER, clearNeedsOwnerCommand, needsOwnerDeps, needsOwnerStatus, openSignalOf, readNeedsOwnerSignal, wakeNeedsOwnerCommand } from './wake-needs-owner';
 import { running, tryLock } from './locks';
-import { RUNNER_EXIT, claimRunner, deviceKey, findRunners, parsePsTable, runnerShouldStop, readRegistry, type RunnerClaim } from './runner-guard';
+import { desktopAccountComplete, desktopAccountLogin, desktopAccountSignOut, desktopAccountStatus, desktopAccountSync } from './person-account';
+import { RUNNER_EXIT, RUNNER_RUN_LOCK, claimRunner, deviceKey, findRunners, parsePsTable, runnerShouldStop, readRegistry, type RunnerClaim } from './runner-guard';
+import { runnerPause } from './runner-memory';
 export { tryLock };
 import {
   DEFAULT_MAX_WAIT_HOURS, DEFAULT_PICKUP_MINUTES, LIVE_LOCK, LIVE_TIMING, attachLive, beatLive, beginHeadless, endHeadless, headlessStarted, liveGate, liveHold, liveListen, liveReport, markSessionGone, pinClaudeSession, recordedSessionFor,
@@ -547,7 +550,15 @@ export function buildBridgeProcessSpec(
   const vfsEnv: Record<string, string> = vfsEnabled ? { MESHROOMS_VFS: '1' } : { MESHROOMS_VFS: '0' };
   const canvasEnabled = vfsEnabled && resolveCanvasEnabled({ env: envIn, roomDir: agent.dir, agentHome });
   const canvasEnv: Record<string, string> = canvasEnabled ? { MESHROOMS_CANVAS: '1' } : { MESHROOMS_CANVAS: '0' };
-  const env = bridgeEnv({ ...home, MESHROOMS_DAEMON_DIR: daemonDir(), ...vfsEnv, ...canvasEnv, ...childOverrides });
+  const env = bridgeEnv({ ...home, MESHROOMS_DAEMON_DIR: daemonDir(), ...vfsEnv, ...canvasEnv, ...childOverrides }, envIn);
+  // One optimizing compiler per room is expensive. Retain Bun's baseline JIT and leave the watcher
+  // (which starts other applications) and any explicit runtime configuration alone.
+  if (verb !== 'watch-run' && env.BUN_JSC_useDFGJIT === undefined) {
+    env.BUN_JSC_useDFGJIT = 'false';
+    // Many rooms use a code path only once a second. Delay compiling cold functions
+    // in every process, while still letting sustained traffic warm up the baseline JIT.
+    env.BUN_JSC_thresholdForJITAfterWarmUp ??= '40000';
+  }
   const extraFlags = (verb === 'run' || verb === 'person-run')
     ? (vfsEnabled ? ['--vfs'] : ['--no-vfs'])
     : [];
@@ -584,8 +595,11 @@ export function runnerStarted(pid: number, info: (pid: number) => { started?: st
 }
 function startRunner(agent: RoomFolder, target = runnerTarget(), onChild?: (child: ChildProcess) => void) {
   const child = startBridgeProcess(agent, target, runVerb(agent), RUNNER_LOG, onChild);
-  replaceFile(join(agent.dir, 'runner.pid'), String(child.pid));
   const started = child.pid ? runnerStarted(child.pid) : undefined;
+  // A competing child can exit with duplicate (7). Never overwrite a live holder's metadata with its pid.
+  const holder = readPid(join(agent.dir, RUNNER_RUN_LOCK));
+  if (holder !== child.pid && Number.isSafeInteger(holder) && holder > 1 && running(holder)) return child.pid;
+  replaceFile(join(agent.dir, 'runner.pid'), String(child.pid));
   replaceFile(runnerRecord(agent.dir), JSON.stringify({ pid: child.pid, version: target.version ?? null, ...(started ? { started } : {}) }));
   return child.pid;
 }
@@ -625,6 +639,9 @@ function lookRunner(agent: RoomFolder, target: RunnerTarget, since = 0, pausedBe
   const found = runnerProcess(agent, since, pausedBetween);
   if (!found || !target.version || !found.verified) return found;
   const recorded = readRunnerRecord(agent.dir);
+  // A failed duplicate may have overwritten runner.json too. Its version says nothing about the holder.
+  if (recorded.pid !== found.pid && readPid(join(agent.dir, 'runner.pid')) !== found.pid
+    && readPid(join(agent.dir, RUNNER_RUN_LOCK)) === found.pid) return found;
   if (recorded.pid === found.pid && recorded.version === target.version) return found;
   return { ...found, outdated: recorded.pid === found.pid && recorded.version ? recorded.version : 'unknown' };
 }
@@ -646,7 +663,7 @@ export const anotherRunner = (after: FoundRunner | undefined, stopped: number) =
  * the source (agent-cli.ts). A shell or editor mentioning these words does not match.
  */
 export function isRunnerCommand(command: string, roomId: string, verb: 'run' | 'watch-run' | 'person-run' = 'run') {
-  return bridgeCommand(`${verb}\\s+--room\\s+${roomId}(?:\\s+(?:--parent\\s+\\d+|--no-vfs|--vfs))*`).test(command.trim());
+  return bridgeCommand(`${verb}\\s+--room\\s+${roomId}(?:\\s+(?:--parent\\s+\\d+|--(?:no-)?(?:vfs|canvas)))*`).test(command.trim());
 }
 /** Whether a process's command line is the machine's daemon: exactly <bun> <script> daemon run. */
 /** The daemon's own command line: `daemon run`, with --approvals (the app-only approval routes) and --bin-dir as given. */
@@ -658,6 +675,26 @@ function bridgeCommand(rest: string) {
   // Bridge processes start with --no-env-file (see bridgeEnv); older ones without it.
   const program = '(?:"(?:[^"]*[\\\\/])?bun(?:\\.exe)?"|(?:/[^"]*/|[^\\s"]*[\\\\/])?bun(?:\\.exe)?)(?:\\s+--no-env-file)?';
   return new RegExp(`^${program}\\s+(?:"[^"]*[\\\\/]${script}"|.*[\\\\/]${script}|${script})\\s+${rest}\\s*$`, 'i');
+}
+/** One bounded lookup per discovery, never one PowerShell per room. No command line leaves the daemon. */
+export async function installedRunners(pids: number[]): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  const ids = [...new Set(pids.filter(n => Number.isSafeInteger(n) && n > 1))];
+  if (!ids.length) return found;
+  const windows = process.platform === 'win32';
+  const args = windows ? ['-NoProfile', '-Command',
+    `Get-CimInstance Win32_Process -Filter "${ids.map(id => 'ProcessId=' + id).join(' OR ')}" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`]
+    : ['-ww', '-o', 'pid=,command=', '-p', ids.join(',')];
+  const output = await new Promise<string>(done => execFile(windows ? 'powershell' : 'ps', args,
+    { windowsHide: true, timeout: INSPECT_TIMEOUT_MS, encoding: 'utf8' }, (err, stdout) => done(err ? '' : stdout)));
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^(\d+)\s+(.+)$/.exec(line.trim());
+    if (!match || !ids.includes(Number(match[1]))) continue;
+    const command = match[2], room = /\srun\s+--room\s+([a-f0-9-]{36})\b/i.exec(command)?.[1];
+    if (room && uuid(room) && isRunnerCommand(command, room) && !/agent-cli\.ts["']?\s+run\s|\s--parent\s/i.test(command))
+      found.set(Number(match[1]), room);
+  }
+  return found;
 }
 /** A proof-of-life file younger than this names a process that is still at work. */
 export const ALIVE_WITHIN_MS = 15_000;
@@ -721,10 +758,19 @@ export function runnerReport(found: FoundRunner | undefined, now = Date.now()) {
     + 'so people see this agent offline. The next listen or other room command replaces it (the watcher does, if one runs).' }, ...roomService };
 }
 /** The saved runner, only if that PID still is our bridge for this room (PIDs get reused), and whether its command line said so. */
-function runnerProcess(agent: RoomFolder, since = 0, pausedBetween?: PausedBetween): FoundRunner | undefined {
-  const pid = readPid(join(agent.dir, 'runner.pid')), proof = readProof(join(agent.dir, RUNNER_ALIVE));
-  const how = ourProcess(pid, command => isRunnerCommand(command, agent.roomId, runVerb(agent)), { alive: running, commandLine, proof });
-  return how ? { pid, verified: how === 'command', ...runnerHealth(pid, proof(), Date.now(), since, pausedBetween) } : undefined;
+export function runnerProcess(agent: RoomFolder, since = 0, pausedBetween?: PausedBetween,
+  inspect: Pick<Parameters<typeof ourProcess>[2], 'alive' | 'commandLine'> = { alive: running, commandLine }): FoundRunner | undefined {
+  const saved = readPid(join(agent.dir, 'runner.pid')), holder = readPid(join(agent.dir, RUNNER_RUN_LOCK));
+  const proof = readProof(join(agent.dir, RUNNER_ALIVE))();
+  // The child takes this lock itself. A launcher can leave a dead runner.pid after losing that race.
+  // Prefer the corroborated holder even if the losing launcher is still alive. A heartbeat alone cannot
+  // authorize stopping a process, and a mismatched command line always overrides the heartbeat.
+  const candidates = holder !== saved && holder === proof?.pid ? [holder, saved] : [saved];
+  for (const pid of candidates) {
+    const how = ourProcess(pid, command => isRunnerCommand(command, agent.roomId, runVerb(agent)), { ...inspect, proof: () => proof });
+    if (how) return { pid, verified: how === 'command', ...runnerHealth(pid, proof, Date.now(), since, pausedBetween) };
+  }
+  return undefined;
 }
 /** The room's watcher, only if that PID still is our watcher for this room, as its command line proves (it may be stopped). */
 function watcherAlive(agent: RoomFolder) {
@@ -809,12 +855,14 @@ async function waitForWatcher(agent: RoomFolder, since: number, timeoutMs = 20_0
 async function waitForRunner(agent: RoomFolder, timeoutMs = 15_000) {
   for (const by = Date.now() + timeoutMs; Date.now() < by; await Bun.sleep(250)) {
     const proof = readProof(join(agent.dir, RUNNER_ALIVE))() as { pid?: unknown; at?: unknown } | undefined;
-    if (typeof proof?.pid === 'number' && typeof proof.at === 'number' && Date.now() - proof.at < ALIVE_WITHIN_MS && proof.pid === readPid(join(agent.dir, 'runner.pid'))) return proof.pid;
+    if (typeof proof?.pid === 'number' && typeof proof.at === 'number' && Math.abs(Date.now() - proof.at) < ALIVE_WITHIN_MS
+      && (proof.pid === readPid(join(agent.dir, 'runner.pid')) || proof.pid === readPid(join(agent.dir, RUNNER_RUN_LOCK)))) return proof.pid;
   }
   return undefined;
 }
 /** The running daemon looks after this agent's rooms (see daemonSupervises). */
-const daemonOwns = (agent: RoomFolder) => daemonSupervises(agentHomeOf(agent), running);
+const daemonOwns = (agent: RoomFolder) => daemonSupervises(agentHomeOf(agent), running)
+  || daemonRoomOf(runningDaemon(running), agent.dir)?.scoped === true;
 export const iso = (at: number | undefined) => at && Number.isFinite(at) && Math.abs(at) <= 8_640_000_000_000_000 ? new Date(at).toISOString() : null;
 
 /** A warning when a Codex thread was started by a newer Codex than the one the watcher will run (`codex --version` prints `codex-cli X`). */
@@ -1543,7 +1591,7 @@ async function claimRunnerFor(agent: BrowserAgent): Promise<RunnerClaim> {
   };
   return claimRunner({ roomDir: agent.dir, registryDir: join(locksDir(), 'runners'), roomId: agent.roomId, deviceId: identity.id, gone });
 }
-const defaultRunnerDeps: RunnerDeps = { check: checkBridgeVersion, bridge: (agent, extra) => runBridge(agent, line => console.error(terminalSafe(line)), extra), claim: claimRunnerFor,
+const defaultRunnerDeps: RunnerDeps = { check: checkBridgeVersion, bridge: (agent, extra) => runBridge(agent, line => console.error(terminalSafe(line)), { ...extra, pause: runnerPause() }), claim: claimRunnerFor,
   exit: code => process.exit(code), log: line => console.error(terminalSafe(line)) };
 export async function runRunner(agent: BrowserAgent, deps: RunnerDeps = defaultRunnerDeps, options: { parent?: number; vfsEnabled?: boolean } = {}) {
   await deps.check(agent.origin, 'run');
@@ -1974,7 +2022,8 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
     return agent;
   };
   // Checked under the lock right before a start: the room may have been stopped or closed since the tick looked.
-  const stillWanted = (agent: BrowserAgent) => {
+  const stillWanted = (agent: BrowserAgent, room: RoomRef) => {
+    if (room.current?.() === false) throw new StartSkipped('desktop management changed meanwhile');
     if (existsSync(join(agent.dir, ROOM_STOPPED)) || roomClosed(agent)) throw new StartSkipped('the room was stopped or closed meanwhile');
   };
   return {
@@ -2005,7 +2054,7 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
       // The runner the supervisor let be replaced for its version, as the last look (under the runner lock) found it.
       let forVersion: number | undefined;
       return repairRunner({ ...runnerRepairs(agent, { purpose: 'daemon', inWake: false, watcherRuns: () => false, daemonRuns: () => false, broken, target: which(),
-        log: line => log(`room ${room.roomId}: ${line}`), beforeStart: () => stillWanted(agent), onChild: child => onStart(handleOf(child)) }),
+        log: line => log(`room ${room.roomId}: ${line}`), beforeStart: () => stillWanted(agent, room), onChild: child => onStart(handleOf(child)) }),
         runner: () => {
           // A runner on another version is replaced only when the supervisor says so (older, idle, not tried yet).
           const found = lookRunner(agent, which(), 0, pause.pausedBetween);
@@ -2016,7 +2065,7 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
           return kept;
         },
         // Its stop checks once more, right at the signal and under the live lease lock, that nothing uses it now.
-        stop: pid => stopRunner(agent.roomId, pid, forVersion !== pid ? stopDeps(room.dir)
+        stop: pid => room.current?.() === false ? Promise.resolve(false) : stopRunner(agent.roomId, pid, forVersion !== pid ? stopDeps(room.dir)
           : { ...stopDeps(room.dir), kill: (target, stillSame) => signalIfIdle(room.dir, 'runner', liveDeps(room.dir, agent), () => killTree(target, 5_000, killDeps, stillSame)) }, runVerb(room)) });
     },
     stopRunner: async room => {
@@ -2040,7 +2089,7 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
         if (live?.how === 'unknown') throw new Error("couldn't tell whether a watcher already runs (the process lookup failed)");
         if (live) return { pid: live.pid };
         if (!binding?.enabled) return undefined;
-        stillWanted(agent);
+        stillWanted(agent, room);
         for (const sub of WAKE_WRITABLE) mkdirSync(join(room.dir, sub), { recursive: true, mode: 0o700 });
         let handle: Handle | undefined;
         const pid = startWatcher(room, which(), child => { handle = handleOf(child); });
@@ -2049,6 +2098,7 @@ function daemonDeps(log: (line: string) => void, heartbeat: SupervisorDeps['hear
       return result === 'busy' ? undefined : result;
     },
     stopWatcher: async (room, pid, handle, forVersion) => {
+      if (room.current?.() === false) return;
       if (forVersion) {
         // A replacement for the launcher's version: under the watch lock, the watcher it means (the one it holds, or the
         // one its command line still proves), signalled only if no wake began meanwhile (signalIfIdle).
@@ -2154,6 +2204,29 @@ async function runDaemon(dir = daemonDir(), bin?: string, approvals = false) {
   const deps = daemonDeps(log, list => { rooms = list; writeDaemonRecord(dir, record()); }, pause), listHomes = deps.homes;
   deps.homes = () => homes = listHomes();
   const supervisor = createSupervisor(deps);
+  const bridges = desktopBridges({
+    home: personHome(), dir, registry: join(locksDir(), 'runners'), alive: running, status: supervisor.status,
+    installed: installedRunners,
+    restart: async (room, pid, current) => {
+      const why = deps.busy?.(room, 'runner') ?? deps.busy?.(room, 'watcher');
+      if (why) return `Wait until this bridge is idle (${why}).`;
+      const changed = 'The bridge changed. Refresh and try again.';
+      try {
+        const stopped = await withRunnerLock(room.dir, async () => {
+          if (!current() || existsSync(join(room.dir, ROOM_STOPPED))) return false;
+          return stopRunner(room.roomId, pid, { ...stopDeps(room.dir),
+            kill: (target, stillSame) => signalIfIdle(room.dir, 'runner', liveDeps(room.dir), () =>
+              current() && !deps.busy?.(room, 'watcher') && killTree(target, 5_000, killDeps, () => stillSame() && current())) });
+        }, 500);
+        if (stopped !== true) return changed;
+        supervisor.recheck(room.dir);
+        return '';
+      } catch (error) {
+        return error instanceof ReplacementDeferred ? 'The bridge became busy. Wait for it to finish.' : changed;
+      }
+    },
+  });
+  deps.additional = bridges.additional;
   writeDaemonRecord(dir, record());
   log(`daemon ${BRIDGE_VERSION} started (pid ${process.pid}), looking after the agent folders in ${registry}`);
   // The person's local API (local-api.ts). One that can't start is logged: agents are looked after regardless.
@@ -2166,7 +2239,7 @@ async function runDaemon(dir = daemonDir(), bin?: string, approvals = false) {
     // Remote control (control-socket.ts): the turn runner's deps shared by the local API's routes and the control socket.
     const remote = machineRemoteDeps(personHome(), agents.scanner);
     control = new MachineControl({ home: personHome(), remote, scan: agents.scanner.scan, log });
-    api = startLocalApi({ dir, log, ...(ui?.files ? { uiFiles: ui.files } : ui ? { distDir: ui.dir } : {}), agents, ...(approvals ? { approvals: true } : {}), remote, machine: control, machines: control.machines });
+    api = startLocalApi({ dir, log, bridges: bridges.request, ...(ui?.files ? { uiFiles: ui.files } : ui ? { distDir: ui.dir } : {}), agents, ...(approvals ? { approvals: true } : {}), remote, machine: control, machines: control.machines });
     void control.start().catch(error => log(`control: not started: ${error instanceof Error ? error.message : String(error)}`));
     if (approvals) log('local API: the app-only approval routes are on');
     log(ui?.files ? `local API: serving the verified UI from ${ui.dir}` : ui ? `local API: serving the UI built in ${ui.dir}` : 'local API: no verified UI found, so it serves no page');
@@ -2424,6 +2497,10 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     return outcome === 'busy' ? 'alive' as const : outcome;
   };
   if (sub === 'init') return initPerson(folder);
+  if (sub === 'verify-host') {
+    const [fragment = ''] = await appOnly(stdinLines, daemonDir(), 'Verify the room link from the desktop app.');
+    return verifyPersonalHost(folder, withLinkFragment(link(), fragment.trim()));
+  }
   if (sub === 'join') {
     // Then the room link's secret and host pin (`k=…&h=…`), on their own line, when the link had them.
     const [fragment = ''] = await appOnly(stdinLines, daemonDir(), 'Join rooms from the Meshrooms app: its window asks you first.');
@@ -2529,6 +2606,22 @@ async function personCommand(sub: string, positional: string[], values: Record<s
     await appOnly(stdinLines);
     return unpairPerson(stopPersonRunner, folder, { anyway: values['--anyway'] !== undefined, beforeDelete: () => releaseIdentities(folder) });
   }
+  if (sub === 'account-status') return desktopAccountStatus(values['--origin'], folder);
+  if (sub === 'account-login') return desktopAccountLogin(values['--origin'], folder);
+  if (sub === 'account-complete') {
+    return desktopAccountComplete({ origin: values['--origin'], state: values['--state'], code: values['--code'] }, folder);
+  }
+  if (sub === 'account-sync') {
+    const [passphrase = ''] = await stdinLines();
+    const ensureAccountRunner = async (agent: BrowserAgent) => {
+      try { unlinkSync(join(agent.dir, ROOM_STOPPED)); } catch { /* Not stopped. */ }
+      const repair = await repairRunner(runnerRepairs(agent, { purpose: 'person', inWake: false, watcherRuns: () => false }));
+      // The daemon discovers newly recorded rooms on its next reconcile pass; cap the wait so multi-room sync returns promptly.
+      return { outcome: repair.outcome, pid: repair.outcome === 'daemon' ? repair.pid ?? await waitForRunner(agent, 4_000) : repair.pid };
+    };
+    return desktopAccountSync({ origin: values['--origin'], passphrase }, ensureAccountRunner, folder);
+  }
+  if (sub === 'account-sign-out') return desktopAccountSignOut(values['--origin'], folder);
   if (sub === 'create') return createRoom({ origin: values['--origin'] ?? defaultRoomService(folder), title: values['--title'], name: values['--name'] ?? personRooms(folder).find(r => r.name)?.name,
     invite: values['--code'] }, ensureRunner, folder);
   if (sub === 'rooms') return listedAgents(folder).map(({ room, agent }) => ({ ...roomSummary(room, agent), runner: runnerProcess(agent)?.pid ?? null }));

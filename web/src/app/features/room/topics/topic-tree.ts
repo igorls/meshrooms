@@ -44,6 +44,7 @@ export class TopicTree {
   private readonly addButton = viewChild<ElementRef<HTMLButtonElement>>('addButton');
 
   protected readonly adding = signal(false);
+  protected readonly collapsed = signal(false);
   private readonly folded = signal<ReadonlySet<string>>(new Set());
   private readonly freshPath = signal<string | null>(null);
 

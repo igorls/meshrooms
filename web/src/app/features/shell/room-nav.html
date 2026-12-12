@@ -44,24 +44,149 @@
     }
   </button>
 
-  <h2 class="mr-room-nav__heading mr-room-nav__reveal">
-    <span>{{ text().shell.yourRooms }}</span>
-    @if (attentionCount() > 0) {
-      <span
-        class="mr-room-nav__heading-count mr-tabular"
-        [mrTooltip]="tips().needsYouTip"
-        mrTooltipPlacement="end"
-      >
-        {{ attentionCount() }}
+  @if (pinnedEntries().length > 0) {
+    <h2 class="mr-room-nav__heading mr-room-nav__heading--pinned mr-room-nav__reveal">
+      <span class="mr-room-nav__heading-label">
+        <svg mrIcon name="pin" [size]="11"></svg>
+        <span>{{ text().shell.pinnedRooms }}</span>
       </span>
-    }
-  </h2>
-  @for (room of entries(); track room.id) {
-    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
-    @if (room.isOpen && roomRail() && !collapsed()) {
-      <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
+    </h2>
+    <div
+      class="mr-room-nav__list"
+      cdkDropList
+      [cdkDropListData]="pinnedEntries()"
+      [cdkDropListDisabled]="collapsed()"
+      (cdkDropListDropped)="onDrop('pinned', $event)"
+      data-room-list="pinned"
+    >
+      @for (room of pinnedEntries(); track room.id) {
+        <div
+          class="mr-room-nav__row-wrap"
+          cdkDrag
+          [cdkDragData]="room"
+          [cdkDragDisabled]="collapsed()"
+          [cdkDragStartDelay]="80"
+          [attr.data-room-id]="room.id"
+        >
+          <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+          @if (!collapsed()) {
+            <button
+              type="button"
+              class="mr-room-nav__pin-btn is-pinned mr-focus-ring"
+              [attr.aria-label]="text().shell.unpinRoom + ': ' + room.title"
+              [attr.aria-pressed]="true"
+              [mrTooltip]="text().shell.unpinRoom"
+              mrTooltipPlacement="end"
+              mrTooltipAria="none"
+              data-pin-room
+              (click)="togglePin($event, room.id)"
+            >
+              <svg mrIcon name="pin" [size]="13"></svg>
+            </button>
+          }
+          @if (room.isOpen && roomRail() && !collapsed()) {
+            <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
+          }
+        </div>
+      }
+    </div>
+    @if (collapsed() && unpinnedEntries().length > 0) {
+      <hr class="mr-room-nav__divider" aria-hidden="true" />
     }
   }
+
+  <div class="mr-room-nav__heading-row mr-room-nav__reveal">
+    <h2 class="mr-room-nav__heading">
+      <span>{{ text().shell.yourRooms }}</span>
+      @if (attentionCount() > 0) {
+        <span
+          class="mr-room-nav__heading-count mr-tabular"
+          [mrTooltip]="tips().needsYouTip"
+          mrTooltipPlacement="end"
+        >
+          {{ attentionCount() }}
+        </span>
+      }
+    </h2>
+    @if (rooms().length > 1) {
+      <div class="mr-room-nav__sort-wrap" data-room-sort-control>
+        <button
+          type="button"
+          class="mr-room-nav__sort-btn mr-focus-ring"
+          [class.is-open]="sortMenuOpen()"
+          aria-haspopup="menu"
+          [attr.aria-expanded]="sortMenuOpen()"
+          [attr.aria-label]="sortButtonTip()"
+          [mrTooltip]="sortMenuOpen() ? null : sortButtonTip()"
+          mrTooltipPlacement="end"
+          mrTooltipAria="none"
+          data-room-sort-trigger
+          (click)="toggleSortMenu($event)"
+        >
+          <svg mrIcon name="sort" [size]="13"></svg>
+        </button>
+        @if (sortMenuOpen()) {
+          <div class="mr-room-nav__sort-menu" role="menu" [attr.aria-label]="text().shell.sortRoomsLabel" data-room-sort-menu>
+            @for (mode of sortModes; track mode) {
+              <button
+                type="button"
+                role="menuitemradio"
+                class="mr-room-nav__sort-option mr-focus-ring"
+                [class.is-active]="sortMode() === mode"
+                [attr.aria-checked]="sortMode() === mode"
+                [attr.data-sort-mode]="mode"
+                (click)="selectSort(mode)"
+              >
+                <span>{{ sortModeLabel(mode) }}</span>
+                @if (sortMode() === mode) {
+                  <svg mrIcon name="check" [size]="13"></svg>
+                }
+              </button>
+            }
+          </div>
+        }
+      </div>
+    }
+  </div>
+  <div
+    class="mr-room-nav__list"
+    cdkDropList
+    [cdkDropListData]="unpinnedEntries()"
+    [cdkDropListDisabled]="collapsed()"
+    (cdkDropListDropped)="onDrop('unpinned', $event)"
+    data-room-list="unpinned"
+  >
+    @for (room of unpinnedEntries(); track room.id) {
+      <div
+        class="mr-room-nav__row-wrap"
+        cdkDrag
+        [cdkDragData]="room"
+        [cdkDragDisabled]="collapsed()"
+        [cdkDragStartDelay]="80"
+        [attr.data-room-id]="room.id"
+      >
+        <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: room }" />
+        @if (!collapsed()) {
+          <button
+            type="button"
+            class="mr-room-nav__pin-btn mr-focus-ring"
+            [attr.aria-label]="text().shell.pinRoom + ': ' + room.title"
+            [attr.aria-pressed]="false"
+            [mrTooltip]="text().shell.pinRoom"
+            mrTooltipPlacement="end"
+            mrTooltipAria="none"
+            data-pin-room
+            (click)="togglePin($event, room.id)"
+          >
+            <svg mrIcon name="pin" [size]="13"></svg>
+          </button>
+        }
+        @if (room.isOpen && roomRail() && !collapsed()) {
+          <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
+        }
+      </div>
+    }
+  </div>
 
   <button
     type="button"
@@ -113,7 +238,7 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [href]="'/r/' + room.id"
-      [attr.aria-label]="room.title"
+      [attr.aria-label]="collapsed() ? room.title : null"
       [mrTooltip]="room.tip"
       mrTooltipPlacement="end"
       mrTooltipAria="none"
@@ -128,7 +253,7 @@
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [routerLink]="['/r', room.id]"
-      [attr.aria-label]="room.title"
+      [attr.aria-label]="collapsed() ? room.title : null"
       [mrTooltip]="room.tip"
       mrTooltipPlacement="end"
       mrTooltipAria="none"

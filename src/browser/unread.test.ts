@@ -34,6 +34,13 @@ describe('unread counts', () => {
     expect(countUnread(all, { id: e.id, at: 0 }, 'me', members)).toEqual({ unread: 0, mentions: 0 });
     // Nothing read yet: every message by others counts.
     expect(countUnread(all, { at: 0 }, 'me', members)).toEqual({ unread: 3, mentions: 0 });
+    // Newly synced device with no message id yet: backfilled history at/before baseline `at` does not count as unread.
+    const backfilled: UnreadBody[] = [
+      { ...message('sam', 'old @Alex'), at: 1000 },
+      { ...message('bot', 'older'), at: 1500 },
+      { ...message('sam', 'after join @Alex'), at: 2500 },
+    ];
+    expect(countUnread(backfilled, { at: 2000 }, 'me', members)).toEqual({ unread: 1, mentions: 1 });
   });
 
   test('a deleted message holds its place as a position but is nothing to read', () => {

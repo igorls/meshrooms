@@ -48,6 +48,7 @@ function render(view) {
   // Another link's pairing: clear any prior problem text.
   if (view.id !== shownId) {
     shownId = view.id;
+    shownStep = null;
     $('after-problem').textContent = '';
   }
   // A step newly shown (the rooms once listed): its button waits again, at least as long as the app says.
@@ -64,7 +65,10 @@ function render(view) {
   $('words').textContent = view.stage === 'waiting' && typeof view.words === 'string' ? view.words : '';
   $('unpair').hidden = !['unpair', 'unpair-failed'].includes(view.stage);
   $('unpair-go').disabled = false;
+  $('unpair-go').classList.toggle('danger', view.stage !== 'unpair-failed');
   $('unpair-go').textContent = view.stage === 'unpair-failed' ? 'Try again' : view.soleHost?.length ? 'Unpair anyway' : 'Unpair';
+  $('unpair-force').hidden = view.stage !== 'unpair-failed';
+  $('unpair-force').disabled = false;
   $('unpair-cancel').textContent = view.stage === 'unpair-failed' ? 'Close' : 'Cancel';
   $('after').hidden = ['reviewing', 'unpair', 'unpair-failed', 'sending', 'cancelling', 'unpairing'].includes(view.stage);
   $('open').hidden = view.stage !== 'done' && !(view.stage === 'cancelled' && view.rooms?.some(r => r.state === 'joined'));
@@ -126,7 +130,14 @@ $('pair').addEventListener('click', async () => {
 });
 $('unpair-go').addEventListener('click', async () => {
   $('unpair-go').disabled = true;
-  try { await invoke('pair_unpair'); } catch (error) { $('after-problem').textContent = String(error); }
+  $('unpair-force').disabled = true;
+  try { await invoke('pair_unpair', { force: false }); } catch (error) { $('after-problem').textContent = String(error); }
+  refresh();
+});
+$('unpair-force').addEventListener('click', async () => {
+  $('unpair-go').disabled = true;
+  $('unpair-force').disabled = true;
+  try { await invoke('pair_unpair', { force: true }); } catch (error) { $('after-problem').textContent = String(error); }
   refresh();
 });
 $('cancel-pairing').addEventListener('click', async () => {

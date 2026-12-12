@@ -23,6 +23,8 @@ const MAX_CONTROL_LINK: usize = 4096;
 const MAX_ADD_LINK: usize = 1024;
 /// An open link: a version and a room id, or a window's name.
 const MAX_OPEN_LINK: usize = 128;
+/// An account sign-in callback link: state + code or error.
+const MAX_ACCOUNT_LINK: usize = 1024;
 /// An enrolment link's name as it comes, before cleaning: the words bind it exactly, so it is bounded, not cut.
 const MAX_RAW_NAME: usize = 256;
 const MAX_ORIGIN: usize = 512;
@@ -46,6 +48,8 @@ pub enum Request {
     Add(crate::add::Link),
     /// From one of the app's own notifications (notify.rs open_link): what the notification was about.
     Open(crate::notify::Target),
+    /// From the BentoKit OIDC callback for desktop sign-in (`meshrooms://account?state=...&code=...` or `?error=...`).
+    Account { state: Option<String>, code: Option<String>, error: Option<String> },
 }
 
 /// What a room link carries beyond its room (src/browser/join-proof.ts, relay-crypto.ts parseHostPin): `k`, the link's
@@ -113,7 +117,7 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
     // The Windows shell hands a registered scheme's link to its handler with a slash after the host: a browser's
     // `meshrooms://pair?…` arrives as `meshrooms://pair/?…`. That one slash, and nothing else, is the same link.
     let action = action.strip_suffix('/').unwrap_or(action);
-    if !matches!(action, "join" | "pair" | "control" | "add" | "open") || query.is_empty() || query.contains('#') {
+    if !matches!(action, "join" | "pair" | "control" | "add" | "open" | "account") || query.is_empty() || query.contains('#') {
         return Err(Invalid::Shape);
     }
     // Reject malformed escapes before the URL library's forgiving form decoder.
@@ -152,6 +156,45 @@ pub fn parse(raw: &str) -> Result<Request, Invalid> {
             (false, "home") => Target::Home,
             (false, _) => return Err(Invalid::Query),
         }));
+    }
+    if action == "account" {
+        if raw.len() > MAX_ACCOUNT_LINK {
+            return Err(Invalid::Length);
+        }
+        let mut state = None;
+        let mut code = None;
+        let mut error = None;
+        let parsed = Url::parse(raw).map_err(|_| Invalid::Query)?;
+        for (key, value) in parsed.query_pairs() {
+            match key.as_ref() {
+                "state" => {
+                    if state.is_some() || value.len() != 43 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                        return Err(Invalid::Query);
+                    }
+                    state = Some(value.into_owned());
+                }
+                "code" => {
+                    if code.is_some() || value.is_empty() || value.len() > 512 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')) {
+                        return Err(Invalid::Query);
+                    }
+                    code = Some(value.into_owned());
+                }
+                "error" => {
+                    if error.is_some() || value.is_empty() || value.len() > 40 || !value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                        return Err(Invalid::Query);
+                    }
+                    error = Some(value.into_owned());
+                }
+                _ => return Err(Invalid::Query),
+            }
+        }
+        if error.is_some() && state.is_none() && code.is_none() {
+            return Ok(Request::Account { state: None, code: None, error });
+        }
+        if error.is_none() && state.is_some() && code.is_some() {
+            return Ok(Request::Account { state, code, error: None });
+        }
+        return Err(Invalid::Query);
     }
     if action == "pair" {
         if raw.len() > MAX_PAIR_LINK {
@@ -456,6 +499,7 @@ impl Dispatcher {
             Incoming::Valid(Request::Control(link)) => crate::control::open(&app, link),
             Incoming::Valid(Request::Add(link)) => crate::add::run(&app, link),
             Incoming::Valid(Request::Open(target)) => crate::notify::opened(&app, target),
+            Incoming::Valid(Request::Account { state, code, error }) => crate::home::complete_account(&app, state, code, error),
             Incoming::Invalid => {
                 notice_limited(&app, "Unsupported or invalid Meshrooms link. No action was taken.");
             }

@@ -20,8 +20,9 @@ function sameCounts(
   if (keysA.length !== keysB.length) return false;
   for (const k of keysA) {
     const va = a[k];
-    const vb = b[k];
-    if (va.unread !== vb.unread || va.mentions !== vb.mentions || va.app !== vb.app) return false;
+    const vb = b[k] as UnreadCount | undefined;
+    if (!vb || va.syncPaused !== vb.syncPaused) return false;
+    if (va.unread !== vb.unread || va.mentions !== vb.mentions || va.app !== vb.app || va.lastAt !== vb.lastAt) return false;
     const wa = va.waiting ?? [];
     const wb = vb.waiting ?? [];
     if (wa.length !== wb.length) return false;

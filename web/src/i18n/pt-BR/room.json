@@ -567,6 +567,7 @@
       "other": "Conectado a {n} outros dispositivos"
     },
     "connectionWaiting": "Aguardando outro dispositivo conectar",
+    "connectionPaused": "Sincronização pausada. As mensagens aguardam aqui até que a lista de dispositivos seja verificada.",
     "connectionFirst": "Você é a primeira pessoa aqui"
   },
   "decisionForm": {

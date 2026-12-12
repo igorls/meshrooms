@@ -162,6 +162,7 @@
     }
 
     <mr-connection-line
+      [syncPaused]="syncPaused()"
       [connectedCount]="connectedCount()"
       [deviceCount]="devices().length"
       [connectionProblem]="connectionProblem()"

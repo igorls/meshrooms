@@ -69,6 +69,8 @@ export const ICONS = {
   rooms: { paths: ['M3 11.8C3 6.4 7.5 3.7 12 3.7s9 2.7 9 8.1c0 1-2 1.3-5.9.9v6.9c-2.1 1-4.1 1-6.2 0v-6.9C5 13.1 3 12.8 3 11.8z'] },
   /** A speech bubble: the conversation. */
   chat: { paths: ['M4 5h16v11H9l-5 4z'] },
+  /** Ascending/descending sort bars for ordering rooms in the sidebar. */
+  sort: { paths: ['M3 6h18', 'M6 12h12', 'M10 18h4'] },
 } as const satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

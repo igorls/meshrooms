@@ -238,6 +238,10 @@
 
 /* The desktop app is for a computer. */
 @media (pointer: coarse) {
+  .mr-settings-nav__item {
+    min-block-size: var(--target-min);
+  }
+
   .mr-settings__desktop {
     display: none;
   }

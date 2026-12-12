@@ -22,6 +22,7 @@ import { HistoryRail } from '../../../ui/history-rail/history-rail';
 import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
 import { LayoutState } from '../../../platform/layout-state';
+import { Tooltip } from '../../../ui/tooltip/tooltip';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { PaneCopy } from '../side-pane/shared/shared';
 import type { OpenDocument } from './documents-panel';
@@ -56,7 +57,7 @@ type Loaded = {
  */
 @Component({
   selector: 'mr-document-editor',
-  imports: [Avatar, Button, DocumentDiff, DocWriter, HistoryRail, HtmlArtifactFrame, Icon, NgTemplateOutlet, Notice, TimeAgo],
+  imports: [Avatar, Button, DocumentDiff, DocWriter, HistoryRail, HtmlArtifactFrame, Icon, NgTemplateOutlet, Notice, TimeAgo, Tooltip],
   // Escape in the wide sheet brings it back to the panel: the panel around it must not hear it and close too.
   host: { '(keydown.escape)': 'wide() && $event.stopPropagation()' },
   templateUrl: './document-editor.html',

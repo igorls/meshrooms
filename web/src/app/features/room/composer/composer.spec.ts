@@ -11,7 +11,7 @@ import { DecisionsStore } from '../../../state/room/decisions-store';
 import { PresenceStore } from '../../../state/room/presence-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
-import { Composer, DecisionForm, VisibilityNote } from './composer';
+import { Composer, ConnectionLine, DecisionForm, VisibilityNote } from './composer';
 import { TopicStore } from '../../../state/room/topic-store';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
@@ -76,6 +76,18 @@ describe('Room composer', () => {
     const i18n = TestBed.inject(TranslationService);
     await i18n.ensureNamespaces(['common', 'room']);
     TestBed.inject(Copy);
+  });
+
+  it('shows a paused delivery warning even when another device is connected', async () => {
+    const fixture = TestBed.createComponent(ConnectionLine);
+    fixture.componentRef.setInput('connectedCount', 2);
+    fixture.componentRef.setInput('syncPaused', true);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('Sync paused');
+    expect(fixture.nativeElement.querySelector('.is-connected')).toBeNull();
+    fixture.componentRef.setInput('syncPaused', false);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('.is-connected')).not.toBeNull();
   });
 
   it('saves draft synchronously on input and restores text + reply on send failure', async () => {

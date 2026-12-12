@@ -7,106 +7,63 @@
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  gap: var(--space-5);
+  gap: var(--space-2);
   min-block-size: 0;
 }
 
-/* The way back above the document's name; on a phone the two share one row (below). */
+/* One row keeps the filename readable even with deep folders and a narrow panel. */
 .mr-document-editor__top {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-.mr-document-editor__back {
-  align-self: flex-start;
-  margin-inline-start: calc(var(--space-3) * -1);
-}
-
-/* The document's name, its folder under it, and its kind on the tile. */
-.mr-document-editor__head {
-  display: flex;
   align-items: center;
-  gap: var(--space-5);
+  gap: var(--space-1);
   min-inline-size: 0;
 }
 
-.mr-document-editor__tile {
-  display: grid;
-  place-items: center;
+.mr-document-editor__top > button {
   flex: none;
-  inline-size: 40px;
-  block-size: 40px;
-  border: 1px solid var(--color-accent-pressed-line);
-  border-radius: var(--radius-card);
-  background: var(--color-accent-tint);
+  min-inline-size: var(--control-height-compact);
+  padding-inline: 0;
+  color: var(--color-text-muted);
+}
+
+.mr-document-editor__top > button:is(:hover, .is-active) {
   color: var(--color-accent-ink);
 }
 
-.mr-document-editor__tile[data-tone='web'] {
-  border-color: var(--color-warn-border);
-  background: var(--color-working-soft);
-  color: var(--color-working-ink);
-}
-
-.mr-document-editor__tile[data-tone='data'] {
-  border-color: var(--color-agent-line);
-  background: var(--color-agent-soft);
-  color: var(--color-agent);
-}
-
-.mr-document-editor__tile[data-tone='vector'] {
-  border-color: var(--color-phone-line);
-  background: var(--color-phone-soft);
-  color: var(--color-phone);
-}
-
-.mr-document-editor__tile[data-tone='code'] {
-  border-color: var(--color-border-control);
-  background: var(--color-surface-soft);
-  color: var(--color-text-secondary);
-}
-
-.mr-document-editor__tile[data-tone='text'] {
-  border-color: var(--color-border);
-  background: var(--color-surface-soft);
-  color: var(--color-text-muted);
-}
-
-.mr-document-editor__kind {
-  font-size: var(--text-meta);
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  line-height: 1;
+.mr-document-editor__top > .mr-document-editor__delete:hover {
+  color: var(--color-error-text);
 }
 
 .mr-document-editor__path {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 auto;
   min-inline-size: 0;
+  margin: 0;
+  gap: var(--space-1);
+  font-size: var(--text-body);
+  line-height: 1.35;
 }
 
+.mr-document-editor__folder,
 .mr-document-editor__name {
-  font-size: var(--text-title);
-  font-weight: 700;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .mr-document-editor__folder {
-  font-size: var(--text-meta);
+  flex: 0 4 auto;
+  max-inline-size: 45%;
+  color: var(--color-text-muted);
   font-weight: 500;
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
 }
 
-.mr-document-editor__head.is-deleted .mr-document-editor__tile {
-  border-color: var(--color-border);
-  background: var(--color-surface-soft);
-  color: var(--color-text-muted);
+.mr-document-editor__name {
+  font-weight: 700;
 }
 
-.mr-document-editor__head.is-deleted .mr-document-editor__name {
+.mr-document-editor__path.is-deleted .mr-document-editor__name {
   color: var(--color-text-muted);
   text-decoration: line-through;
 }
@@ -287,9 +244,12 @@
 /* Wide: the page over the room, in the top layer, as large as the window allows. */
 .mr-document-editor__sheet {
   inline-size: min(1280px, calc(100vw - 2 * var(--space-8)));
-  max-inline-size: none;
+  min-inline-size: min(360px, calc(100vw - 2 * var(--space-8)));
+  max-inline-size: calc(100vw - 2 * var(--space-8));
   block-size: calc(100dvh - 2 * var(--space-8));
-  max-block-size: none;
+  min-block-size: min(360px, calc(100dvh - 2 * var(--space-8)));
+  max-block-size: calc(100dvh - 2 * var(--space-8));
+  resize: both;
   padding-block: var(--space-6);
   padding-inline: var(--space-7);
   border: 1px solid var(--color-border);
@@ -325,50 +285,20 @@
   }
 }
 
-/* Phone: the panel is the whole screen, so the room's views row above already says where this is. The way back is a
-   chevron at the start of the name's row, its words kept for screen readers, and the text gets the height that freed. */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mr-document-editor {
-    gap: var(--space-4);
-  }
-
-  .mr-document-editor__top {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-1);
-  }
-
-  .mr-document-editor__back {
-    flex: none;
-    align-self: center;
-    justify-content: center;
+@media (max-width: 760px), (pointer: coarse) {
+  .mr-document-editor__top > button {
     min-inline-size: var(--target-min);
     min-block-size: var(--target-min);
-    padding-inline: 0;
-    /* The chevron lines up with the panel's text edge; the target reaches past it. */
-    margin-inline-start: calc((var(--target-min) - 16px) / -2);
   }
 
-  .mr-document-editor__back-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .mr-document-editor__head {
-    flex: 1 1 auto;
-    gap: var(--space-4);
+  .mr-document-editor__path {
+    display: grid;
+    gap: 0;
   }
 
   .mr-document-editor__folder {
-    line-height: 1.2;
-  }
-
-  .mr-document-editor__name {
-    line-height: 1.25;
+    max-inline-size: 100%;
+    font-size: var(--text-meta);
   }
 }
 
@@ -384,11 +314,6 @@
   padding-inline: var(--space-6);
   border-block-start: 1px solid var(--color-border);
   background: var(--color-surface-soft);
-}
-
-/* Delete waits on the draft anyway, so on a phone it steps out of the bar and the state and Save share one row. */
-:host-context(.mr-room-workspace.is-phone) .mr-document-editor__bar.is-pending .mr-document-editor__delete {
-  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,7 +5,8 @@
 // custom-command form makes an agent whose command runs on this computer: Review shows the command exactly as the app
 // read it back, with the program and each argument a wake runs, and Make this agent (as deliberate as Approve) makes
 // exactly that. Everything from the app is shown as text, never as markup.
-const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+const invoke = (command, args) => (window.__TAURI__ || window.parent.__TAURI__).core.invoke(command, args);
+if (new URLSearchParams(location.search).get('embedded') === '1') document.body.classList.add('is-embedded');
 const $ = id => document.getElementById(id);
 /** How long Approve waits after a request (as it now reads) first shows, so a click meant for something else can't land on it. */
 const SETTLE_MS = 1500;

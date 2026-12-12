@@ -3,29 +3,41 @@
 
 <ng-template #page>
 <div class="mr-document-editor" [class.has-history]="historyOpen()" [class.is-wide]="wide()">
-  <!-- The way back, then the document's name; on a phone the two share one row. -->
   <div class="mr-document-editor__top">
-    <button mrButton variant="text" size="compact" type="button" class="mr-document-editor__back" data-documents-back (click)="leave()">
-      <svg mrIcon name="chevron-left" [size]="16"></svg>
-      <span class="mr-document-editor__back-label">{{ d.back }}</span>
+    <button
+      mrButton variant="text" size="compact" type="button" class="mr-document-editor__back"
+      data-documents-back [attr.aria-label]="d.back" [mrTooltip]="d.back" mrTooltipAria="none" (click)="leave()"
+    >
+      <svg mrIcon name="chevron-left" [size]="18"></svg>
     </button>
-    @if (doc) {
-      @let p = parts();
-      <header class="mr-document-editor__head" [class.is-deleted]="doc.deleted">
-        <span class="mr-document-editor__tile" [attr.data-tone]="p.tone" aria-hidden="true">
-          @if (p.kind) {
-            <span class="mr-document-editor__kind">{{ p.kind }}</span>
-          } @else {
-            <svg mrIcon name="file" [size]="18"></svg>
-          }
-        </span>
-        <h3 class="mr-document-editor__path" dir="auto" [attr.title]="doc.path">
-          @if (p.folder) {
-            <span class="mr-document-editor__folder">{{ p.folder }}</span>
-          }
-          <span class="mr-document-editor__name">{{ p.name }}</span>
-        </h3>
-      </header>
+    <h3 class="mr-document-editor__path" [class.is-deleted]="doc?.deleted" [attr.title]="doc?.path" dir="auto">
+      @if (doc) {
+        @let p = parts();
+        @if (p.folder) {
+          <span class="mr-document-editor__folder">{{ p.folder }}</span>
+        }
+        <span class="mr-document-editor__name">{{ p.name }}</span>
+      }
+    </h3>
+    @if (doc && !doc.deleted && !isNew()) {
+      <button
+        mrButton variant="text" size="compact" type="button" class="mr-document-editor__delete"
+        data-documents-delete [disabled]="dirty()" [attr.aria-label]="d.delete"
+        [mrTooltip]="d.delete" mrTooltipAria="none" (click)="remove()"
+      >
+        <svg mrIcon name="trash" [size]="16"></svg>
+      </button>
+      @let historyLabel = historyOpen() ? d.hideHistory : d.history;
+      <button
+        mrButton variant="text" size="compact" type="button" data-documents-history
+        [attr.aria-label]="historyLabel" [mrTooltip]="historyLabel" mrTooltipAria="none"
+        [class.is-active]="historyOpen()" [attr.aria-expanded]="historyOpen()" (click)="toggleHistory()"
+      >
+        <svg mrIcon name="clock" [size]="16"></svg>
+      </button>
+    }
+    @if (!wide()) {
+      <ng-content />
     }
   </div>
 
@@ -114,74 +126,48 @@
         </div>
       </mr-doc-writer>
 
-      <div class="mr-document-editor__bar" [class.is-pending]="status() === 'dirty' || status() === 'new'">
-        <span class="mr-document-editor__state" role="status">
-          @switch (status()) {
-            @case ('saved') {
-              <span class="mr-document-editor__chip mr-document-editor__chip--saved">
-                <svg class="mr-document-editor__tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20 6 9 17l-5-5" />
-                </svg>
-                <span>{{ d.saved }}</span>
-              </span>
+      @if (mode() !== 'view' || isNew() || dirty() || saving()) {
+        <div class="mr-document-editor__bar" [class.is-pending]="status() === 'dirty' || status() === 'new'">
+          <span class="mr-document-editor__state" role="status">
+            @switch (status()) {
+              @case ('saved') {
+                <span class="mr-document-editor__chip mr-document-editor__chip--saved">
+                  <svg class="mr-document-editor__tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                  <span>{{ d.saved }}</span>
+                </span>
+              }
+              @case ('dirty') {
+                <span class="mr-document-editor__chip mr-document-editor__chip--dirty">
+                  <span class="mr-document-editor__dot" aria-hidden="true"></span>
+                  <span>{{ d.unsaved }}</span>
+                </span>
+              }
+              @case ('new') {
+                <span class="mr-document-editor__chip mr-document-editor__chip--new">
+                  <span class="mr-document-editor__dot" aria-hidden="true"></span>
+                  <span>{{ d.newUnsaved }}</span>
+                </span>
+              }
             }
-            @case ('dirty') {
-              <span class="mr-document-editor__chip mr-document-editor__chip--dirty">
-                <span class="mr-document-editor__dot" aria-hidden="true"></span>
-                <span>{{ d.unsaved }}</span>
-              </span>
-            }
-            @case ('new') {
-              <span class="mr-document-editor__chip mr-document-editor__chip--new">
-                <span class="mr-document-editor__dot" aria-hidden="true"></span>
-                <span>{{ d.newUnsaved }}</span>
-              </span>
-            }
-          }
-        </span>
-        <div class="mr-document-editor__actions">
-          @if (!isNew()) {
+          </span>
+          <div class="mr-document-editor__actions">
             <button
               mrButton
-              variant="text"
+              variant="primary"
               size="compact"
               type="button"
-              class="mr-document-editor__delete"
-              data-documents-delete
-              [disabled]="dirty()"
-              (click)="remove()"
+              data-documents-save
+              [busy]="saving()"
+              [disabled]="saving() || (!dirty() && !isNew())"
+              (click)="save()"
             >
-              <svg mrIcon name="trash" [size]="16"></svg>
-              <span>{{ d.delete }}</span>
+              {{ saving() ? d.saving : d.save }}
             </button>
-            <button
-              mrButton
-              variant="secondary"
-              size="compact"
-              type="button"
-              data-documents-history
-              [class.is-active]="historyOpen()"
-              [attr.aria-expanded]="historyOpen()"
-              (click)="toggleHistory()"
-            >
-              <svg mrIcon name="clock" [size]="16"></svg>
-              <span>{{ historyOpen() ? d.hideHistory : d.history }}</span>
-            </button>
-          }
-          <button
-            mrButton
-            variant="primary"
-            size="compact"
-            type="button"
-            data-documents-save
-            [busy]="saving()"
-            [disabled]="saving() || (!dirty() && !isNew())"
-            (click)="save()"
-          >
-            {{ saving() ? d.saving : d.save }}
-          </button>
+          </div>
         </div>
-      </div>
+      }
     }
 
     @if (historyOpen()) {

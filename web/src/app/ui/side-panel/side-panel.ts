@@ -23,6 +23,7 @@ import { Icon } from '../icon/icon';
     class: 'mr-side-panel',
     '[attr.aria-label]': 'heading()',
     '[hidden]': '!open()',
+    '[class.has-detail]': 'detail()',
     '(keydown.escape)': 'onEscape($event)',
   },
 })
@@ -35,6 +36,8 @@ export class SidePanel {
   readonly heading = input.required<string>();
   readonly closeLabel = input.required<string>();
   readonly open = input<boolean>(true);
+  /** The detail view provides its own title and close action in the body. */
+  readonly detail = input(false);
   readonly dismiss = output();
 
   private restoreFocus: (() => void) | null = null;

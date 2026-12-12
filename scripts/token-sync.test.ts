@@ -38,6 +38,8 @@ describe('Web tokens, desktop/ui, and DESIGN.md front-matter sync', () => {
   const tokens = parseLightTokens(tokensCss);
   const desktopStyle = readFileSync(desktopStylePath, 'utf8');
   const desktopHome = readFileSync(desktopHomePath, 'utf8');
+  const desktopDialogs = readFileSync(resolve(root, 'desktop/ui/pair.css'), 'utf8');
+  const desktopTokens = parseLightTokens(desktopStyle);
   const desktopApprovals = readFileSync(desktopApprovalsPath, 'utf8');
   const designMd = readFileSync(designMdPath, 'utf8');
 
@@ -52,12 +54,16 @@ describe('Web tokens, desktop/ui, and DESIGN.md front-matter sync', () => {
 
     // Control height & radius parity: 44px primary target, 8px control radius, 12px surface radius
     expect(tokens.get('--control-height')).toBe('44px');
-    expect(desktopHome).toContain('min-height: 44px');
+    expect(desktopTokens.get('--control-height')).toBe(tokens.get('--control-height'));
+    expect(desktopDialogs).toMatch(/button\.primary\s*\{[^}]*min-height: var\(--control-height\)/);
     expect(tokens.get('--radius-control')).toBe('8px');
-    expect(desktopHome).toContain('border-radius: 8px');
-    expect(desktopApprovals).toContain('border-radius: 8px');
+    expect(desktopTokens.get('--radius-control')).toBe(tokens.get('--radius-control'));
+    expect(desktopHome).toContain('border-radius: var(--radius-control)');
+    expect(desktopDialogs).toContain('border-radius: var(--radius-control)');
     expect(tokens.get('--radius-surface')).toBe('12px');
-    expect(desktopHome).toContain('border-radius: 12px');
+    expect(desktopTokens.get('--radius-surface')).toBe(tokens.get('--radius-surface'));
+    expect(desktopHome).toContain('border-radius: var(--radius-surface)');
+    expect(desktopApprovals).toContain('border-radius: var(--radius-surface)');
   });
 
   test('DESIGN.md front matter matches web/src/styles/tokens.css and uses page instead of canvas', () => {

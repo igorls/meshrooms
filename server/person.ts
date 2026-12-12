@@ -33,7 +33,7 @@ import { countUnread, mentionable } from '../src/browser/unread';
 import { digestOf, type DigestItem } from '../src/browser/attention';
 import { digestMessages } from '../src/browser/attention-digest';
 import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairBindKey, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
-import { PUBLIC_ROOM_SERVICE, PUBLIC_ROOM_SERVICES, sameRoomService } from '../src/browser/protocol';
+import { PUBLIC_ROOM_SERVICE, PUBLIC_ROOM_SERVICES, roomSyncPaused, sameRoomService } from '../src/browser/protocol';
 import { validateThreadFields } from '../src/browser/work-threads';
 import { isValidTopicTag } from '../src/browser/work-topics';
 import {
@@ -713,7 +713,9 @@ export async function unpairPerson(stop: (agent: BrowserAgent) => Promise<StopOu
       rooms.push({ roomId: room.roomId, title, state: 'left' });
     } catch (error) {
       if (roomGone(error) && byRoster) soleHost();
-      else rooms.push(roomGone(error) ? { roomId: room.roomId, title, state: 'left' } : { roomId: room.roomId, title, state: 'failed', error: message(error) });
+      else if (roomGone(error)) rooms.push({ roomId: room.roomId, title, state: 'left' });
+      else if (options.anyway) rooms.push({ roomId: room.roomId, title, state: 'kept' });
+      else rooms.push({ roomId: room.roomId, title, state: 'failed', error: message(error) });
     }
   }
   const kept = rooms.filter(r => r.state === 'kept').map(({ roomId, title }) => ({ roomId, title }));
@@ -856,6 +858,7 @@ export function roomSummary(room: PersonRoom, agent: BrowserAgent, now = Date.no
   } catch { needs = undefined; }
   return { roomId: room.roomId, origin: room.origin, kind: room.kind, title: title ?? null, ...state,
     connected: typeof proof?.at === 'number' && now - proof.at < 15_000,
+    ...(roomSyncPaused(status?.trust) ? { syncPaused: true } : {}),
     unread: counted.unread, mentions: counted.mentions, ...(waiting.length ? { waiting } : {}),
     ...(memberId && needs ? { memberId, needs } : {}),
     lastMessageAt: messages.length ? safeIso(latest) : null,

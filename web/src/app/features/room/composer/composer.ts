@@ -25,6 +25,7 @@ import {
 } from '@domain/browser/files';
 import { MAX_MESSAGE_OFFERS } from '@domain/browser/direct';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
+import { roomSyncPaused } from '@domain/browser/protocol';
 import type { DirectSend } from '../../../data-plane/protocol.model';
 import { DirectFiles } from '../direct/direct';
 import { Copy } from '../../../platform/i18n/copy';
@@ -160,6 +161,7 @@ export class Composer {
   protected readonly devices = this.roomStore.devices;
   protected readonly historyForNewcomers = this.roomStore.historyForNewcomers;
   protected readonly connectedCount = this.presenceStore.connectedCount;
+  protected readonly syncPaused = computed(() => roomSyncPaused(this.roomStore.trust()));
   protected readonly roomBusy = this.roomStore.busy;
 
   protected readonly agentsCount = computed(
@@ -274,6 +276,7 @@ export class Composer {
       !this.draftSaveFailed() &&
       !this.filesNote() &&
       !this.connectionProblem() &&
+      !this.syncPaused() &&
       !this.upgradeRequired() &&
       !this.signInRequired() &&
       this.connectedCount() > 0

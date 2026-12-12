@@ -2,9 +2,10 @@
 import { expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { listenNotes, repairRunner, roomServiceReport, runnerHealth, runnerReport } from '../agent-cli';
+import { buildBridgeProcessSpec, listenNotes, repairRunner, roomServiceReport, runnerHealth, runnerReport } from '../agent-cli';
+import { runnerMemoryCheck } from '../runner-memory';
 import {
-  PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, RUNNER_STUCK_MS, RunnerWedged, SESSION_PROBE_MS, STALL_POLL_BACKOFF_MAX_MS, runBridge, runnerStopped,
+  PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, RUNNER_STUCK_MS, RunnerWedged, SESSION_PROBE_MS, STALL_POLL_BACKOFF_MAX_MS, outboxProblem, runBridge, runnerStopped,
   runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
 } from '../browser-agent';
 import { PAUSE_GAP_MS, PAUSE_WALL_BACKSTOP_MS, createPauseGrace, pauseExcess, stalledTransport } from '../pause-clock';
@@ -12,6 +13,79 @@ import { mentionedIds } from '../../src/collab';
 import { roomId, alex, wren, members, room, fakeRepairs, useTempDirs, deviceKey } from './bridge-runner-kit';
 
 useTempDirs();
+
+test('an idle runner never asks the uncached reader for the transcript just to check deliveries', async () => {
+  const r = room();
+  const stop = new AbortController();
+  let passes = 0, reads = 0;
+  const messages = r.agent.messages.bind(r.agent);
+  r.agent.messages = () => { reads++; return messages(); };
+  const queued = r.queue('one newly signed message');
+  await runBridge(r.agent, () => {}, {
+    signal: stop.signal, relay: false, bridgeVersions: async () => undefined,
+    pause: async () => { if (++passes >= 10) stop.abort(); },
+  });
+  expect(messages().some(m => m.packet.body.id === queued)).toBe(true);
+  expect(reads).toBe(0);
+});
+
+test('runner checks use the latest floor and load the transcript only when the rule needs it', () => {
+  const { agent } = room();
+  const settings = join(agent.dir, 'settings.json');
+  const item = { id: crypto.randomUUID(), text: 'reply' };
+  const body = { kind: 'message' as const, id: crypto.randomUUID(), roomId, memberId: alex, deviceId: 'a'.repeat(64), text: '@Wren please check', at: 1 };
+  const stored = [{ packet: { body, signature: 'x' }, targets: [], receipts: [] }];
+  let reads = 0;
+  const read = () => { reads++; return stored; };
+  writeFileSync(settings, JSON.stringify({ floor: 'open' }));
+  expect(outboxProblem(agent, wren, item, read)).toBeUndefined();
+  expect(reads).toBe(0);
+  writeFileSync(settings, JSON.stringify({ floor: 'humans-first' }));
+  expect(outboxProblem(agent, wren, item, read)).toContain('nothing in this room addressed');
+  expect(outboxProblem(agent, wren, { ...item, replyTo: body.id }, read)).toBeUndefined();
+  expect(reads).toBe(1);
+  expect(outboxProblem(agent, wren, { ...item, replyTo: body.id }, () => [])).toContain('nothing in this room addressed');
+  writeFileSync(join(agent.dir, 'messages.json'), JSON.stringify(stored));
+  expect(agent.view(read).messages).toEqual(agent.view().messages);
+});
+
+test('room runners keep the baseline compiler and respect an explicit operator preference', () => {
+  const { agent } = room();
+  const target = { script: '/bin/meshrooms.js' };
+  const spec = (verb: 'run' | 'person-run' | 'watch-run', env = {}) => buildBridgeProcessSpec(agent, target, verb, env);
+  for (const verb of ['run', 'person-run'] as const) {
+    expect(spec(verb).env.BUN_JSC_useDFGJIT).toBe('false');
+    expect(spec(verb).env.BUN_JSC_thresholdForJITAfterWarmUp).toBe('40000');
+    expect(spec(verb, { BUN_JSC_thresholdForJITAfterWarmUp: '800' }).env.BUN_JSC_thresholdForJITAfterWarmUp).toBe('800');
+    expect(spec(verb).env.BUN_JSC_useJIT).toBeUndefined();
+    expect(spec(verb, { BUN_JSC_useDFGJIT: 'true' }).env.BUN_JSC_useDFGJIT).toBe('true');
+    expect(spec(verb, { BUN_JSC_useDFGJIT: 'true' }).env.BUN_JSC_thresholdForJITAfterWarmUp).toBeUndefined();
+  }
+  expect(spec('watch-run').env.BUN_JSC_useDFGJIT).toBeUndefined();
+  expect(spec('watch-run').env.BUN_JSC_thresholdForJITAfterWarmUp).toBeUndefined();
+});
+
+test('memory checks between passes skip busy and small heaps, back off and adapt to retained room state', () => {
+  const mib = 1024 * 1024;
+  let at = 0, heap = 8, cpu = 0, collections = 0;
+  const check = runnerMemoryCheck({
+    now: () => at, cpuMs: () => cpu, bytes: () => heap * mib,
+    collect: () => { collections++; heap = 40; },
+  });
+  check();
+  at += 20_000; check();
+  expect(collections).toBe(0);
+  heap = 90; cpu += 15_000; at += 20_000; check();
+  expect(collections).toBe(0);
+  at += 20_000; check();
+  expect(collections).toBe(1);
+  heap = 100; at += 30_000; check();
+  expect(collections).toBe(1);
+  heap = 43; at += 150_000; check();
+  expect(collections).toBe(1);
+  heap = 90; at += 20_000; check();
+  expect(collections).toBe(2);
+});
 
 test('a bounded wait says whether work settled in time, without cancelling it or leaving a late rejection unhandled', async () => {
   expect(await within(Promise.resolve(), 1_000)).toBe(true);

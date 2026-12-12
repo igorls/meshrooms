@@ -202,6 +202,25 @@ describe('mr-timeline (M2 virtualized transcript)', () => {
     expect((renderCounts.get(targetKey) ?? 0) - (before.get(targetKey) ?? 0)).toBe(1);
   });
 
+  it('reports leaving and reaching the bottom within the same tall final message', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.seed(1);
+    fixture.componentInstance.patchRow('msg-0', { text: 'Long message '.repeat(450) });
+    await fixture.whenStable();
+    await settleLayout();
+    const timeline = fixture.debugElement.children[0].children[0].componentInstance as Timeline<string>;
+    const scroller = fixture.nativeElement.querySelector('.mr-timeline__scroller') as HTMLElement;
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    expect(bottom).toBeGreaterThan(240);
+    const positions: boolean[] = [];
+    timeline.visibleRange.subscribe(() => positions.push(timeline.isAtEnd()));
+    for (const offset of [180, 140, 0]) {
+      scroller.scrollTop = bottom - offset;
+      await settleLayout();
+    }
+    expect(positions).toEqual([false, true]);
+  });
+
   it('follows appends only when atLiveEnd is true and preserves anchor on prepend', async () => {
     const fixture = TestBed.createComponent(TimelineHost);
     fixture.componentInstance.seed(120);

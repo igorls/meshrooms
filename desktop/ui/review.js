@@ -2,7 +2,8 @@
 // listening, paused (and why), waiting, starting or failed, with Pause or Resume. An agent whose watcher holds its wakes
 // (a broken confinement, an approval wall, a halt) has no Pause, and Resume asks first, naming why waking stopped.
 // Everything from the app is shown as text, never as markup.
-const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+const invoke = (command, args) => (window.__TAURI__ || window.parent.__TAURI__).core.invoke(command, args);
+if (new URLSearchParams(location.search).get('embedded') === '1') document.body.classList.add('is-embedded');
 const $ = id => document.getElementById(id);
 const STATES = { live: 'Live and listening', starting: 'Starting', waiting: 'Waiting for the host', paused: 'Paused', failed: 'Did not come back' };
 let shown = '';

@@ -32,6 +32,7 @@ serve({
       return new Response('Not Found', { status: 404 });
     }
 
+    if (pathname === '/desktop.ps1') return new Response(targetFile, { headers: { 'Content-Type': 'text/plain' } });
     return new Response(targetFile);
   }
 });

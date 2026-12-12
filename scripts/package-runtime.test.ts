@@ -374,6 +374,19 @@ describeBridge('Desktop bridge packaging (packageBridge)', () => {
     expect(manifest.entry).toBe(`${bunName} --no-env-file meshrooms.js`);
   });
 
+  it('carries a desktop-only revision of the source prerelease and rejects stale builds', async () => {
+    const root = makeDir('desktop-revision'), source = bridgeSource(root), out = join(root, 'out');
+    const stamp = (version: string) => writeFileSync(join(source, 'packages', 'meshrooms', 'bin', 'meshrooms.js'),
+      `#!/usr/bin/env bun\n// meshrooms-desktop-version=${version}\nthrow new Error("do not run");\n`);
+    for (const invalid of ['0.2.0-beta.8.desktop.14', '0.2.0-beta.9.desktop.01', '0.2.0-beta.9.desktop.14.extra']) {
+      stamp(invalid);
+      await expect(packageBridge({ sourceDir: source, outputDir: out })).rejects.toThrow(/version does not match/);
+    }
+    stamp('0.2.0-beta.9.desktop.14');
+    const result = await packageBridge({ sourceDir: source, outputDir: out });
+    expect(JSON.parse(readFileSync(result.manifestPath, 'utf8')).version).toBe('0.2.0-beta.9.desktop.14');
+  });
+
   it('refuses an unbuilt bridge and an existing output', async () => {
     const root = makeDir('bridge-refuse'), source = bridgeSource(root), out = join(root, 'out');
     rmSync(join(source, 'packages', 'meshrooms', 'bin', 'meshrooms.js'));

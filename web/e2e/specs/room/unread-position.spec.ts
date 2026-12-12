@@ -4,6 +4,7 @@ import { attachGuards } from '../../fixtures/guards';
 import { seedRoomHistory } from '../../fixtures/history';
 import { ComposerPage } from '../../pages/composer.page';
 import { LobbyPage } from '../../pages/lobby.page';
+import { NeedsYouPageObject } from '../../pages/needs-you.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
@@ -124,10 +125,26 @@ test.describe('M2 detached new-messages pill & unread divider position @F10 @F11
     expect(distance).toBeGreaterThan(120);
     await expect(guestTranscript.messageByText(/Warmup message 1$/)).toBeVisible({ timeout: 10_000 });
 
-    await hostComposer.sendMessage('Latest while scrolled away');
+    await hostComposer.sendMessage('@Grace Latest while scrolled away');
     await expect(guestTranscript.newMessagesPill()).toBeVisible({ timeout: 15_000 });
     await expect(guestTranscript.newMessagesPill()).toContainText(/1 new message/);
 
+    // Both controls float above the composer on phones. Neither may cover the other.
+    const attention = new NeedsYouPageObject(guest.page);
+    await expect(attention.chips().first()).toBeVisible();
+    for (const width of [390, 320, 360]) {
+      await guest.page.setViewportSize({ width, height: 740 });
+      await expect(guest.page.locator('.mr-room-workspace.is-phone')).toBeVisible();
+      await expect.poll(async () => {
+        const pill = await guestTranscript.newMessagesPill().boundingBox();
+        const bar = await attention.root().locator('.mr-needs-you').boundingBox();
+        return pill && bar && bar.y - (pill.y + pill.height);
+      }).toBeGreaterThan(0);
+      await attention.chips().first().click({ trial: true });
+      await guestTranscript.newMessagesPill().click({ trial: true });
+    }
+    await attention.clearAll();
+    await expect(attention.chips()).toHaveCount(0);
     await guestTranscript.newMessagesPill().click();
     await expect(guestTranscript.newMessagesPill()).toBeHidden();
     await expect(guestTranscript.messageByText('Latest while scrolled away')).toBeVisible();

@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 pub const WINDOW: &str = "review";
 /// How often the list is read again while the window is open.
@@ -109,19 +109,9 @@ fn read(app: &AppHandle) -> bool {
     }
 }
 
-/// Shows the window, and reads the list again every `REFRESH` while it is open.
+/// Opens Review agents inside the main desktop shell's drawer and refreshes while it stays open.
 pub fn show(app: &AppHandle) {
-    let window = match app.get_webview_window(WINDOW) {
-        Some(window) => window,
-        None => match WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("review.html".into())).title("Meshrooms: your agents").inner_size(560.0, 520.0).build() {
-            Ok(window) => window,
-            Err(_) => return,
-        },
-    };
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    let _ = window.show();
-    let _ = window.set_focus();
+    crate::open_side_panel(app, WINDOW);
     // A new refresher for this show; one from an earlier show ends at its next turn, so reopening never adds one.
     let generation = {
         let mut reviewing = state(app);
@@ -195,7 +185,7 @@ pub fn change(app: &AppHandle, room: String, member: String, resume: bool, confi
 }
 
 pub fn ours_label(label: &str) -> Result<(), String> {
-    if label == WINDOW { Ok(()) } else { Err("Not available here.".into()) }
+    if matches!(label, WINDOW | "main") { Ok(()) } else { Err("Not available here.".into()) }
 }
 fn ours(window: &WebviewWindow) -> Result<(), String> {
     ours_label(window.label())
@@ -224,7 +214,9 @@ pub fn review_resume(window: WebviewWindow, room: String, member: String, confir
 pub fn review_close(window: WebviewWindow) -> Result<(), String> {
     ours(&window)?;
     closed(window.app_handle());
-    let _ = window.close();
+    if window.label() == WINDOW {
+        let _ = window.close();
+    }
     Ok(())
 }
 
@@ -308,7 +300,7 @@ mod tests {
             let permissions: Vec<&str> = capability["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
             assert!(permissions.iter().all(|p| p.starts_with("allow-") && !p.contains(':') && !p.contains("notification")), "{name}: {permissions:?}");
             if name == "review" {
-                assert_eq!(capability["windows"], json!(["review"]));
+                assert_eq!(capability["windows"], json!(["review", "main"]));
                 assert_eq!(permissions, ["allow-review-view", "allow-review-pause", "allow-review-resume", "allow-review-close"]);
             }
         }
@@ -317,7 +309,8 @@ mod tests {
     #[test]
     fn only_the_review_window_may_use_its_commands() {
         assert!(ours_label(WINDOW).is_ok());
-        for other in ["main", "pair", "join", "notice-1", ""] {
+        assert!(ours_label("main").is_ok());
+        for other in ["pair", "join", "notice-1", ""] {
             assert!(ours_label(other).is_err(), "{other}");
         }
     }

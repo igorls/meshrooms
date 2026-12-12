@@ -3,6 +3,9 @@ export const PANE_BESIDE = '(min-width: 1151px)';
 export const PANE_OVER = '(max-width: 1150px)';
 /** A narrow window alone, whatever its height: what a dialog goes by to become a bottom sheet. */
 export const NARROW_VIEWPORT = '(max-width: 760px)';
+export const WIDE_VIEWPORT = '(min-width: 761px)';
+/** The document editor also keeps large targets on wide touch screens. */
+export const NARROW_OR_COARSE = '(max-width: 760px), (pointer: coarse)';
 export const SHORT_VIEWPORT = '(max-height: 500px)';
 /** A CSS query only (the agent strip's one-row form): a short and narrow window, which the phone layout already covers. */
 export const SHORT_LANDSCAPE = '(max-height: 600px) and (max-width: 760px)';

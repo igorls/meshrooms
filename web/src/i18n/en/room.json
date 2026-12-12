@@ -543,6 +543,7 @@
       "other": "Connected to {n} other devices"
     },
     "connectionWaiting": "Waiting for another device to connect",
+    "connectionPaused": "Sync paused. Messages wait here until the device list is verified.",
     "connectionFirst": "You’re the first one here"
   },
   "decisionForm": {

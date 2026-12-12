@@ -1,10 +1,18 @@
+import { CdkDrag, CdkDropList, type CdkDragDrop } from '@angular/cdk/drag-drop';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject, input, output, type TemplateRef } from '@angular/core';
+import { Component, computed, inject, input, output, signal, type TemplateRef } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
+import {
+  ROOM_SORT_MODES,
+  sortRoomList,
+  type RoomSortMeta,
+  type RoomSortMode,
+} from '@domain/browser/room-order';
 import type { UnreadCount } from '@domain/browser/unread';
 import { Copy } from '../../platform/i18n/copy';
 import { DraftStore } from '../../state/prefs/draft-store';
+import { RoomOrderStore } from '../../state/prefs/room-order';
 import { RoomTones } from '../../state/prefs/room-tones';
 import { Icon } from '../../ui/icon/icon';
 import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
@@ -23,6 +31,7 @@ export interface NavRoomEntry {
   readonly title: string;
   readonly mono: string;
   readonly tone: number;
+  readonly pinned: boolean;
   readonly count: UnreadCount | undefined;
   readonly isOpen: boolean;
   readonly unread: boolean;
@@ -44,17 +53,20 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
 
 @Component({
   selector: 'mr-room-nav',
-  imports: [NgTemplateOutlet, RouterLink, Icon, RoomBadges, RoomGlyph, Tooltip],
+  imports: [CdkDrag, CdkDropList, NgTemplateOutlet, RouterLink, Icon, RoomBadges, RoomGlyph, Tooltip],
   templateUrl: './room-nav.html',
   styleUrl: './room-nav.css',
   host: {
     class: 'mr-room-nav mr-scrollbar-slim',
     '[class.is-collapsed]': 'collapsed()',
+    '(document:click)': 'onDocumentClick($event)',
+    '(document:keydown.escape)': 'closeSortMenu()',
   },
 })
 export class RoomNav {
   private readonly copy = inject(Copy);
   private readonly drafts = inject(DraftStore);
+  private readonly order = inject(RoomOrderStore);
   private readonly tones = inject(RoomTones);
 
   constructor() {
@@ -66,6 +78,10 @@ export class RoomNav {
   protected readonly tips = this.copy.select('inbox');
   protected readonly fullPageRooms =
     (globalThis as { MR_FULL_PAGE_ROOMS?: boolean }).MR_FULL_PAGE_ROOMS === true;
+
+  protected readonly sortModes = ROOM_SORT_MODES;
+  protected readonly sortMode = this.order.sort;
+  protected readonly sortMenuOpen = signal(false);
 
   readonly rooms = input.required<readonly NavRoomItem[]>();
   readonly openRoomId = input<string | null>(null);
@@ -96,48 +112,100 @@ export class RoomNav {
     return this.collapsed() ? t.requests : null;
   });
 
+  protected readonly sortButtonTip = computed(() => {
+    const t = this.text().shell;
+    return `${t.sortRoomsLabel} · ${this.sortModeLabel(this.sortMode())}`;
+  });
+
   readonly jumpRequested = output();
   /** Create a room was pressed: the shell opens its dialog. */
   readonly createRequested = output();
   /** Operator Requests inbox was pressed: the shell opens the lazy Requests inbox dialog. */
   readonly requestsRequested = output();
 
-  protected readonly entries = computed<readonly NavRoomEntry[]>(() => {
-    const openId = this.openRoomId();
+  private readonly sortedSections = computed(() => {
+    const rooms = this.rooms();
+    const prefs = this.order.prefs();
     const counts = this.counts();
-    const dev = this.deviceId();
-    const collapsed = this.collapsed();
-    const t = this.text().shell;
-    return this.rooms().map(room => {
-      const isOpen = room.id === openId;
-      const count = isOpen ? undefined : counts[room.id];
-      const draft = Boolean(dev && !isOpen && this.drafts.has(dev, room.id));
-      const waiting = count?.waiting?.length ?? 0;
-      const mentions = count?.mentions ?? 0;
-      const unread = count?.unread ?? 0;
-      const parts: string[] = [];
-      if (waiting > 0) parts.push(this.copy.plural(t.joinRequestCount, waiting));
-      if (mentions > 0) parts.push(this.copy.format(t.mentionShort, { n: mentions }));
-      if (parts.length === 0 && unread > 0) parts.push(this.copy.plural(t.unreadCount, unread));
-      return {
-        id: room.id,
-        title: room.title,
-        mono: roomMonogram(room.title),
-        tone: this.tones.tone(room.id),
-        count,
-        isOpen,
-        unread: unread > 0,
-        attention: needsAttention(count),
-        draft,
-        status: parts.length > 0 ? parts.join(' \u00b7 ') : null,
-        tip: this.rowTip(room.title, count, collapsed),
+    const openId = this.openRoomId();
+    const meta: Record<string, RoomSortMeta> = {};
+    for (const room of rooms) {
+      const raw = counts[room.id] as UnreadCount | undefined;
+      const badge = room.id === openId ? undefined : raw;
+      meta[room.id] = {
+        lastAt: raw?.lastAt,
+        unread: badge?.unread ?? 0,
+        attention: needsAttention(badge),
       };
-    });
+    }
+    return sortRoomList(rooms, prefs, meta);
   });
+
+  protected readonly pinnedEntries = computed<readonly NavRoomEntry[]>(() =>
+    this.buildEntries(this.sortedSections().pinned, true)
+  );
+
+  protected readonly unpinnedEntries = computed<readonly NavRoomEntry[]>(() =>
+    this.buildEntries(this.sortedSections().unpinned, false)
+  );
+
+  protected readonly entries = computed<readonly NavRoomEntry[]>(() => [
+    ...this.pinnedEntries(),
+    ...this.unpinnedEntries(),
+  ]);
 
   protected readonly attentionCount = computed(() =>
     this.entries().reduce((sum, entry) => sum + (entry.attention ? 1 : 0), 0)
   );
+
+  protected sortModeLabel(mode: RoomSortMode): string {
+    const s = this.text().shell;
+    switch (mode) {
+      case 'recent': return s.sortRecent;
+      case 'unread': return s.sortUnread;
+      case 'alpha': return s.sortAlpha;
+      case 'custom': return s.sortCustom;
+    }
+  }
+
+  protected toggleSortMenu(event: Event): void {
+    event.stopPropagation();
+    this.sortMenuOpen.update(open => !open);
+  }
+
+  protected closeSortMenu(): void {
+    if (this.sortMenuOpen()) this.sortMenuOpen.set(false);
+  }
+
+  protected onDocumentClick(event: Event): void {
+    if (!this.sortMenuOpen()) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('[data-room-sort-control]')) {
+      this.sortMenuOpen.set(false);
+    }
+  }
+
+  protected selectSort(mode: RoomSortMode): void {
+    this.order.setSort(mode);
+    this.sortMenuOpen.set(false);
+  }
+
+  protected togglePin(event: Event, roomId: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.order.togglePin(roomId);
+  }
+
+  protected onDrop(section: 'pinned' | 'unpinned', event: CdkDragDrop<readonly NavRoomEntry[]>): void {
+    if (event.previousIndex === event.currentIndex) return;
+    const list = section === 'pinned' ? this.pinnedEntries() : this.unpinnedEntries();
+    this.order.reorder(
+      list.map(entry => entry.id),
+      event.previousIndex,
+      event.currentIndex,
+      section
+    );
+  }
 
   protected requestJump(): void {
     this.jumpRequested.emit();
@@ -151,13 +219,50 @@ export class RoomNav {
     this.requestsRequested.emit();
   }
 
+  private buildEntries(list: readonly NavRoomItem[], pinned: boolean): readonly NavRoomEntry[] {
+    const openId = this.openRoomId();
+    const counts = this.counts();
+    const dev = this.deviceId();
+    const collapsed = this.collapsed();
+    const t = this.text().shell;
+    return list.map(room => {
+      const isOpen = room.id === openId;
+      const raw = counts[room.id] as UnreadCount | undefined;
+      const count = isOpen ? undefined : raw;
+      const draft = Boolean(dev && !isOpen && this.drafts.has(dev, room.id));
+      const waiting = count?.waiting?.length ?? 0;
+      const mentions = count?.mentions ?? 0;
+      const unread = count?.unread ?? 0;
+      const parts: string[] = [];
+      if (waiting > 0) parts.push(this.copy.plural(t.joinRequestCount, waiting));
+      if (mentions > 0) parts.push(this.copy.format(t.mentionShort, { n: mentions }));
+      if (parts.length === 0 && unread > 0) parts.push(this.copy.plural(t.unreadCount, unread));
+      if (raw?.syncPaused) parts.unshift(t.syncPaused);
+      return {
+        id: room.id,
+        title: room.title,
+        mono: roomMonogram(room.title),
+        tone: this.tones.tone(room.id),
+        pinned,
+        count,
+        isOpen,
+        unread: unread > 0,
+        attention: needsAttention(count),
+        draft,
+        status: parts.length > 0 ? parts.join(' \u00b7 ') : null,
+        tip: this.rowTip(room.title, count, collapsed, !!raw?.syncPaused),
+      };
+    });
+  }
+
   /** Whole sentences, so the badge's number and the status line are spelled out: "87 unread messages. 3 of them\u2026". */
-  private rowTip(title: string, count: UnreadCount | undefined, collapsed: boolean): string | null {
+  private rowTip(title: string, count: UnreadCount | undefined, collapsed: boolean, syncPaused: boolean): string | null {
     const tips = this.tips();
     const unread = count?.unread ?? 0;
     const mentions = count?.mentions ?? 0;
     const waiting = count?.waiting?.length ?? 0;
     const sentences: string[] = [];
+    if (syncPaused) sentences.push(this.text().shell.syncPaused);
     if (unread > 0) sentences.push(this.copy.plural(tips.unreadTip, unread));
     if (mentions > 0) sentences.push(this.copy.plural(tips.forYouTip, mentions));
     if (waiting > 0) sentences.push(this.copy.plural(tips.joinRequestTip, waiting));

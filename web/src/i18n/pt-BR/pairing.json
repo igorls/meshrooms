@@ -207,7 +207,7 @@
       "resultTerminal": "Ele mostra o caminho do arquivo e OK quando o arquivo confere. FAILED quer dizer que não confere: não abra o arquivo, baixe-o de novo. “File not found” quer dizer que o caminho está errado, não o arquivo.",
       "allChecksums": "Todos os checksums da versão {version}"
     },
-    "downloadWindows": "Baixar para Windows",
+    "downloadWindows": "Compilar para Windows",
     "downloadMac": "Baixar para macOS",
     "macNote": "Para Macs com Apple silicon.",
     "otherDownloads": "Outros downloads",

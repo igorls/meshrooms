@@ -21,12 +21,8 @@
   margin-block-start: var(--space-3);
 }
 
-.mr-documents__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+:host-context(.mr-room-workspace.is-phone) .mr-documents__close {
+  display: none;
 }
 
 .mr-documents__actions,

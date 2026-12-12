@@ -145,9 +145,9 @@ fn workdir() -> Result<PathBuf, String> {
 fn limit(args: &[&str]) -> Duration {
     match args {
         ["daemon", "start" | "stop" | "install" | "uninstall", ..] => Duration::from_secs(60),
-        // Pairing asks in up to 64 rooms, then waits for their runners; creating or joining a room waits for the room
-        // service, then for the room's runner.
-        ["person", "pair" | "create" | "join", ..] => Duration::from_secs(180),
+        // Pairing and account-sync admit and certify multiple rooms, then start their runners; creating or joining waits
+        // for the room service and the room's runner.
+        ["person", "pair" | "create" | "join" | "account-sync", ..] => Duration::from_secs(180),
         // Enrolling a browser adds it and opens the control socket at its service; the Remote control window's first read
         // runs each harness to see which are here.
         ["person", "control-enrol", ..] | ["person", "remote-status", "--harnesses", ..] => Duration::from_secs(60),
@@ -377,6 +377,7 @@ mod tests {
         assert_eq!(limit(&["person", "pair", "--origin", "https://rooms.example"]), Duration::from_secs(180));
         assert_eq!(limit(&["person", "join", "https://rooms.example/r/00000000-0000-4000-8000-000000000001"]), Duration::from_secs(180));
         assert_eq!(limit(&["person", "create", "--title", "x"]), Duration::from_secs(180));
+        assert_eq!(limit(&["person", "account-sync", "--json"]), Duration::from_secs(180));
         assert_eq!(limit(&["person", "rooms"]), Duration::from_secs(30));
         assert_eq!(limit(&["person", "notifications", "--after", "abcd0123.1", "--wait", "20"]), Duration::from_secs(60));
         assert_eq!(limit(&["person", "open", "--room", "00000000-0000-4000-8000-000000000001"]), Duration::from_secs(30));

@@ -5,6 +5,7 @@
 // Inside the site's Content-Security-Policy, like the current page: no inline style attributes, no <style>, no inline
 // scripts, nothing from another host. Order and state travel as classes and data attributes.
 
+import { desktop } from "../desktop";
 import {
   type BoardActor,
   type BoardCard,
@@ -437,6 +438,7 @@ export function renderPage(t: Copy): string {
           <a href="#board">${t.nav.board}</a>
           <a href="#rooms">${t.nav.rooms}</a>
           <a href="#own">${t.nav.own}</a>
+          <a href="#desktop">Desktop</a>
           <a href="#plans">${t.nav.plans}</a>
           <a href="${LINKS.docs}">${t.nav.docs}</a>
         </nav>
@@ -455,6 +457,7 @@ export function renderPage(t: Copy): string {
       ${rooms(t)}
       ${own(t)}
       ${start(t)}
+      ${desktop("en")}
       ${bentokit(t)}
       ${plans(t)}
       ${closing(t)}
@@ -463,6 +466,7 @@ export function renderPage(t: Copy): string {
       <div class="wrap footer-row">
         <div>${brand(t.path)}<p>${f.tagline}</p></div>
         <nav aria-label="${f.label}">
+          <a href="#desktop">Desktop</a>
           <a href="${LINKS.docs}">${f.docs}</a>
           <a href="${LINKS.privacy}">${f.privacy}</a>
           <a href="${LINKS.security}">${f.security}</a>

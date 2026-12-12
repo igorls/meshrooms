@@ -45,16 +45,23 @@ function licenseText(dir: string) {
   return file ? readFileSync(join(dir, file), 'utf8').trim() : undefined;
 }
 
-export async function buildBridgePackage(out = join(root, 'dist', 'agent')) {
-  const ui = await buildUi();
-  const built = await buildAgent(out, { ui });
+export async function buildBridgePackage(out = join(root, 'dist', 'agent'), revisionFlag?: string) {
   const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+  const revision = revisionFlag?.match(/^--desktop-revision=([1-9]\d{0,8})$/)?.[1];
+  if (revisionFlag !== undefined && (!revision || !manifest.version.includes('-'))) {
+    throw new Error('Use --desktop-revision=<positive integer> only on a prerelease bridge.');
+  }
+  const desktopVersion = revision && `${manifest.version}.desktop.${revision}`;
+  const version = desktopVersion ?? manifest.version;
+  const ui = await buildUi();
+  const built = await buildAgent(out, { ui, desktopVersion });
   const bin = join(packageDir, 'bin', 'meshrooms.js');
   mkdirSync(join(packageDir, 'bin'), { recursive: true });
-  writeFileSync(bin, `#!/usr/bin/env bun\n${readFileSync(built.file, 'utf8')}`);
+  const header = desktopVersion ? `// meshrooms-desktop-version=${desktopVersion}\n` : '';
+  writeFileSync(bin, `#!/usr/bin/env bun\n${header}${readFileSync(built.file, 'utf8')}`);
   if (process.platform !== 'win32') chmodSync(bin, 0o755);
 
-  const notices = [`Third-party software bundled into bin/meshrooms.js (meshrooms ${manifest.version}).`,
+  const notices = [`Third-party software bundled into bin/meshrooms.js (meshrooms ${version}).`,
     'Meshrooms itself is MIT licensed (see LICENSE). Each component below keeps its own license.', ''];
   const packages = bundledPackages(built.inputs);
   for (const { name, dir } of packages) {
@@ -71,11 +78,11 @@ export async function buildBridgePackage(out = join(root, 'dist', 'agent')) {
   }
   writeFileSync(join(packageDir, 'THIRD_PARTY_LICENSES.txt'), notices.join('\n'));
   writeFileSync(join(packageDir, 'LICENSE'), readFileSync(join(root, 'LICENSE')));
-  return { version: manifest.version as string, bin, bytes: readFileSync(bin).length,
+  return { version: version as string, bin, bytes: readFileSync(bin).length,
     sha256: createHash('sha256').update(readFileSync(bin)).digest('hex'), bundled: packages.map(p => p.name), uiFiles: Object.keys(ui).length };
 }
 
 if (import.meta.main) {
-  try { const { bundled, ...result } = await buildBridgePackage(process.argv[2] ? resolve(process.argv[2]) : undefined); console.log(JSON.stringify({ ...result, bundledPackages: bundled.length })); }
+  try { const { bundled, ...result } = await buildBridgePackage(process.argv[2] ? resolve(process.argv[2]) : undefined, process.argv[3]); console.log(JSON.stringify({ ...result, bundledPackages: bundled.length })); }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
 }

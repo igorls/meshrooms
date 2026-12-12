@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { flushOutbox } from '../browser-agent';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { flushOutbox, replaceFile, type Stored } from '../browser-agent';
+import { runnerHistory } from '../runner-history';
+import { testDirectory } from '../test-directory';
 import {
   CONNECT_TIMEOUT_MS, UNHEALTHY_GRACE_MS, answerMatchesOffer, dedupeSignals, evaluatePeerHealth, nextPollBackoff, parseRetryAfter,
 } from '../../src/browser/pacer';
@@ -10,6 +14,64 @@ const own = (i: number, targets = [peer], receipts: string[] = []) => ({
   packet: { body: { kind: 'message' as const, roomId, id: crypto.randomUUID(), deviceId: self, memberId: me, text: `mine ${i}`, at: i + 1 }, signature: 'x' }, targets, receipts });
 
 describe('bridge outbox (SYNC-2, AGT-4)', () => {
+  test('quiet delivery retries and attachment lookups do not pin or reload the transcript', () => {
+    const tmp = testDirectory('runner-delivery-cache');
+    try {
+      const path = join(tmp.path, 'messages.json');
+      const ref = { id: crypto.randomUUID(), name: 'report', type: 'text/plain', size: 1, sha256: 'd'.repeat(64) };
+      const incoming: Stored = own(1);
+      incoming.packet.body.deviceId = gone;
+      incoming.packet.body.attachments = [ref];
+      const pending = own(2, [gone, peer], [gone]);
+      const log = [incoming, pending, own(3, [peer], [peer]), own(4, [])];
+      replaceFile(path, JSON.stringify(log));
+      let reads = 0, time = 0;
+      const history = runnerHistory(path, self, () => { reads++; return JSON.parse(readFileSync(path, 'utf8')); }, () => time);
+      expect(history.pending()).toEqual([pending]);
+      expect(history.references().get(ref.sha256)).toEqual(ref);
+      const sent: string[] = [];
+      const channel = { readyState: 'open', bufferedAmount: 0, send: (text: string) => { sent.push(text); } };
+      const peers = new Map([[peer, { channel, sent: new Map<string, number>() }]]);
+      for (time = 10_000; time < 70_000; time += 1000) {
+        history.releaseIdle();
+        flushOutbox(history.pending(), self, peers, () => {}, time);
+        expect(history.references().has(ref.sha256)).toBe(true);
+      }
+      expect(sent).toEqual(Array(12).fill(JSON.stringify(pending.packet)));
+      expect(reads).toBe(1);
+      expect(history.read()).toEqual(log);
+      expect(reads).toBe(2); // The full transcript was released even while retries continued.
+      const received = [{ ...pending, receipts: [gone, peer] }];
+      replaceFile(path, JSON.stringify(received));
+      history.saved(received);
+      expect(history.pending()).toEqual([]);
+      expect(history.references().size).toBe(0);
+      expect(reads).toBe(2);
+    } finally { tmp.cleanup(); }
+  });
+
+  test('same-size replacements, corrupt history and removal cannot replay a cached send', () => {
+    const tmp = testDirectory('runner-delivery-refresh');
+    try {
+      const path = join(tmp.path, 'messages.json');
+      const history = runnerHistory(path, self, () => JSON.parse(readFileSync(path, 'utf8')));
+      const first = own(1), second = own(2);
+      expect(history.pending()).toEqual([]);
+      replaceFile(path, JSON.stringify([first]));
+      expect(history.pending()).toEqual([first]);
+      replaceFile(path, JSON.stringify([second]));
+      expect(history.pending()).toEqual([second]);
+      replaceFile(path, '{');
+      expect(() => history.pending()).toThrow();
+      expect(() => history.read()).toThrow();
+      replaceFile(path, JSON.stringify([first]));
+      expect(history.pending()).toEqual([first]);
+      unlinkSync(path);
+      expect(history.pending()).toEqual([]);
+      expect(history.read()).toEqual([]);
+    } finally { tmp.cleanup(); }
+  });
+
   test('flush sends at most 16 per peer per tick, waits for a full send buffer, and survives a failing channel', () => {
     const messages = Array.from({ length: 40 }, (_, i) => own(i));
     const sent: string[] = [], logs: string[] = [];

@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 pub const WINDOW: &str = "approvals";
 /// How often the list is read again while the window is open.
@@ -404,9 +404,9 @@ fn read_problem(error: &str) -> String {
     }
 }
 
-/// Only the Approvals window may use these commands; any other window is refused.
+/// Only the Approvals panel (standalone or embedded in the main desktop shell) may use these commands.
 pub fn ours_label(label: &str) -> Result<(), String> {
-    if label == WINDOW { Ok(()) } else { Err("Not available here.".into()) }
+    if matches!(label, WINDOW | "main") { Ok(()) } else { Err("Not available here.".into()) }
 }
 
 // The window and the bridge.
@@ -459,19 +459,9 @@ fn read(app: &AppHandle) -> bool {
     waiting.is_some()
 }
 
-/// Shows the window, and reads the list again every `REFRESH` while it is open.
+/// Opens Approvals inside the main desktop shell's drawer and refreshes while it stays open.
 pub fn show(app: &AppHandle) {
-    let window = match app.get_webview_window(WINDOW) {
-        Some(window) => window,
-        None => match WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("approvals.html".into())).title("Meshrooms: approvals").inner_size(600.0, 640.0).build() {
-            Ok(window) => window,
-            Err(_) => return,
-        },
-    };
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    let _ = window.show();
-    let _ = window.set_focus();
+    crate::open_side_panel(app, WINDOW);
     // A new refresher for this show; one from an earlier show ends at its next turn, so reopening never adds one.
     let generation = {
         let mut approving = state(app);
@@ -734,7 +724,9 @@ pub fn approvals_custom_edit(window: WebviewWindow) -> Result<(), String> {
 pub fn approvals_close(window: WebviewWindow) -> Result<(), String> {
     ours(&window)?;
     closed(window.app_handle());
-    let _ = window.close();
+    if window.label() == WINDOW {
+        let _ = window.close();
+    }
     Ok(())
 }
 
@@ -823,7 +815,8 @@ mod tests {
     #[test]
     fn only_the_approvals_window_may_use_its_commands() {
         assert!(ours_label(WINDOW).is_ok());
-        for other in ["main", "pair", "join", "review", "notice-1", "approvals2", ""] {
+        assert!(ours_label("main").is_ok());
+        for other in ["pair", "join", "review", "notice-1", "approvals2", ""] {
             assert!(ours_label(other).is_err(), "{other}");
         }
     }
@@ -831,7 +824,7 @@ mod tests {
     #[test]
     fn its_capability_grants_its_commands_to_its_window_only() {
         let capability: Value = serde_json::from_str(include_str!("../capabilities/approvals.json")).unwrap();
-        assert_eq!(capability["windows"], json!(["approvals"]));
+        assert_eq!(capability["windows"], json!(["approvals", "main"]));
         assert_eq!(capability["permissions"], json!(["allow-approvals-view", "allow-approvals-approve", "allow-approvals-reject", "allow-approvals-custom-check",
             "allow-approvals-custom-make", "allow-approvals-custom-edit", "allow-approvals-close"]));
         // No other window's capability grants any of them.

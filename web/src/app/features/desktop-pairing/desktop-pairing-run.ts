@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
-import { DOWNLOAD_URL, PAIRED_FLAG, desktopLinkMiss, saveDesktopSync } from '@domain/browser/desktop-join';
+import { DOWNLOAD_URL, PAIRED_FLAG, desktopLinkMiss, desktopPlatform, saveDesktopSync } from '@domain/browser/desktop-join';
 import { linkedInClosedRoom } from '@domain/browser/errors';
 import {
   PAIRING_MAX_ROOMS,
@@ -65,7 +65,8 @@ export class DesktopPairingRun {
     return !!current && !current.outcome;
   });
 
-  readonly downloadUrl = DOWNLOAD_URL;
+  readonly windows = desktopPlatform(this.doc.defaultView?.navigator) === 'windows';
+  readonly downloadUrl = computed(() => this.windows ? this.copy.windowsBuildUrl() : DOWNLOAD_URL);
 
   private pairing: ActiveSecret | undefined;
   private sleepResolve: (() => void) | undefined;

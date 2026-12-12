@@ -125,6 +125,12 @@ mr-room-header.is-phone .mr-room-title__text {
   min-block-size: var(--control-height);
 }
 
+/* The host stays mounted after dismissal. Reserve the floating row and its two borders
+   only while the actual attention bar is present, without moving the transcript. */
+.mr-room-workspace.is-phone mr-needs-you:has(> .mr-needs-you) ~ mr-conversation .mr-transcript__new-pill {
+  inset-block-end: calc(var(--space-3) + var(--control-height) + 2px + var(--space-3));
+}
+
 @keyframes mr-needs-you-float {
   from {
     opacity: 0;

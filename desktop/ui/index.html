@@ -7,40 +7,193 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="home.css">
 </head>
-<body class="home">
-  <div class="home-titlebar" data-drag hidden>
-    <button type="button" class="home-caption" data-window="minimize" aria-label="Minimize" title="Minimize"><span aria-hidden="true">&#xE921;</span></button>
-    <button type="button" class="home-caption home-caption-close" data-window="close" aria-label="Close" title="Close (Meshrooms stays in the tray)"><span aria-hidden="true">&#xE8BB;</span></button>
-  </div>
-  <main aria-labelledby="title">
-    <header class="home-brand" data-drag><svg class="mark" viewBox="-4 0 208 208" aria-hidden="true"><defs><path id="mr-m" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z"/><path id="mr-mb" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 14 Q0 18 -10 14 L-10 3 Q-29 5 -29 0Z"/><mask id="mr-k1" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(100 61) rotate(10) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(64 95) rotate(-15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k2" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(64 95) rotate(-15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k3" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="#000" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k4" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask></defs><g mask="url(#mr-k1)"><g transform="translate(100 61) rotate(10) scale(1.70)"><use href="#mr-mb" fill="#FF5268"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k2)"><g transform="translate(64 95) rotate(-15) scale(1.70)"><use href="#mr-mb" fill="#FFB52E"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k3)"><g transform="translate(136 95) rotate(15) scale(1.70)"><use href="#mr-mb" fill="#00C7A5"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k4)"><g transform="translate(100 125) rotate(2) scale(1.70)"><use href="#mr-m" fill="#2657D7"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 23 Q0 27 -7 23Z" fill="#000000" opacity=".18"/></g></g></svg><div><strong>Meshrooms</strong><span>by WormDB</span></div></header>
-    <section id="home-status" class="home-status" aria-labelledby="connection-title">
-      <h1 class="home-kicker" id="title">On this computer</h1>
-      <h2 id="connection-title"><span id="status-dot" aria-hidden="true"></span><span id="connection" aria-live="polite">Checking background service…</span></h2>
-      <p id="detail">Reading this computer’s status.</p>
-    </section>
-    <p id="problem" class="home-problem" role="alert" hidden></p>
-    <button id="open" class="home-primary" data-action="open" disabled><span id="open-label">Open your rooms</span><span class="home-arrow" aria-hidden="true">↗</span></button>
-    <p class="home-browser-note">Conversations open in your default browser.</p>
-    <section id="your-rooms" class="home-rooms" aria-labelledby="rooms-heading" hidden>
-      <h2 id="rooms-heading">Your rooms</h2>
-      <p id="rooms-problem" role="status" hidden></p>
-      <ul id="rooms-list"></ul>
-      <p id="rooms-hint" hidden>Missing a room? Open it in your browser and press <strong>Add to desktop app</strong>.</p>
-    </section>
-    <div class="home-tools" aria-label="Agent controls">
-      <button data-action="review">Review agents<span>Check sessions, pause or resume</span></button>
-      <button data-action="remote">Remote control<span id="remote-detail">Browsers that can prompt your agents</span></button>
-      <button id="approvals" data-action="approvals">Approvals<span id="approvals-detail">Review requests before they run</span></button>
+<body class="shell">
+  <!-- Slim native top bar (draggable on Windows; native titlebar on macOS/Linux) -->
+  <header class="shell-bar" data-drag>
+    <div class="shell-brand" data-drag>
+      <svg class="shell-mark" viewBox="-4 0 208 208" aria-hidden="true"><defs><path id="mr-m" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z"/><path id="mr-mb" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 14 Q0 18 -10 14 L-10 3 Q-29 5 -29 0Z"/><mask id="mr-k1" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(100 61) rotate(10) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(64 95) rotate(-15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k2" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(64 95) rotate(-15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k3" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-mb" transform="translate(136 95) rotate(15) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask><mask id="mr-k4" maskUnits="userSpaceOnUse" x="-40" y="-40" width="280" height="280"><rect x="-40" y="-40" width="280" height="280" fill="#fff"/><use href="#mr-m" transform="translate(100 125) rotate(2) scale(1.70)" fill="none" stroke="#000" stroke-width="4.5" stroke-linejoin="round"/></mask></defs><g mask="url(#mr-k1)"><g transform="translate(100 61) rotate(10) scale(1.70)"><use href="#mr-mb" fill="#FF5268"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k2)"><g transform="translate(64 95) rotate(-15) scale(1.70)"><use href="#mr-mb" fill="#FFB52E"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k3)"><g transform="translate(136 95) rotate(15) scale(1.70)"><use href="#mr-mb" fill="#00C7A5"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 13 Q0 16 -7 13Z" fill="#000000" opacity=".18"/></g></g><g mask="url(#mr-k4)"><g transform="translate(100 125) rotate(2) scale(1.70)"><use href="#mr-m" fill="#2657D7"/><path d="M-26 -2 C-26 -22 -5 -29 12 -22 C-5 -19 -13 -9 -12 2 Q-22 3 -26 -2Z" fill="#FFFFFF" opacity=".18"/><path d="M-7 4 Q0 6 7 4 L7 23 Q0 27 -7 23Z" fill="#000000" opacity=".18"/></g></g></svg>
+      <strong>Meshrooms</strong>
+      <span class="shell-tag">Desktop</span>
     </div>
-    <div class="home-settings">
-      <label class="home-login"><input id="login" type="checkbox" disabled><span>Start at login<small id="login-detail">Checking login settings…</small></span></label>
-      <div class="home-update" id="update-row" hidden><span><strong id="update-title">Meshrooms</strong><small id="update-detail" aria-live="polite"></small></span><button id="update" data-action="update" disabled>Check for updates</button></div>
-      <div class="home-service"><button id="service" data-action="start" disabled>Start background service</button><button data-action="refresh">Refresh status</button><button data-action="logs">Open logs</button></div>
+
+    <div class="shell-controls">
+      <button id="bar-account" type="button" class="shell-chip" aria-label="BentoKit Account">
+        <span id="bar-account-dot" class="shell-dot" hidden></span>
+        <span id="bar-account-label">Sign in</span>
+      </button>
+
+      <button id="bar-machine" type="button" class="shell-chip" aria-expanded="false" aria-controls="shell-drawer">
+        <span id="bar-status-dot" class="shell-dot is-checking" aria-hidden="true"></span>
+        <span id="bar-machine-label">This computer</span>
+        <span id="bar-approvals-badge" class="shell-badge" hidden></span>
+      </button>
+
+      <button id="bar-reload" type="button" class="shell-icon-btn" title="Reload workspace" aria-label="Reload workspace">&#x21BB;</button>
+      <button id="open" type="button" class="shell-ghost-btn" data-action="open" title="Open in default browser" disabled>
+        <span id="open-label">Browser</span>
+        <span aria-hidden="true">&#x2197;</span>
+      </button>
+
+      <div class="shell-captions" hidden>
+        <button type="button" class="shell-caption" data-window="minimize" aria-label="Minimize" title="Minimize"><span aria-hidden="true">&#xE921;</span></button>
+        <button type="button" class="shell-caption" data-window="maximize" aria-label="Maximize" title="Maximize"><span aria-hidden="true">&#xE922;</span></button>
+        <button type="button" class="shell-caption shell-caption-close" data-window="close" aria-label="Close" title="Close (Meshrooms stays in the tray)"><span aria-hidden="true">&#xE8BB;</span></button>
+      </div>
     </div>
-    <p id="activity" class="home-activity" role="status" aria-live="polite"></p>
-    <footer>Closing this window keeps Meshrooms in the tray.<br>Quitting the app leaves the background service running.</footer>
+  </header>
+
+  <!-- Main full-bleed chat workspace -->
+  <main class="shell-stage">
+    <iframe id="chat-frame" class="shell-frame" title="Meshrooms" referrerpolicy="origin" allow="clipboard-read; clipboard-write" hidden></iframe>
+
+    <div id="shell-placeholder" class="shell-placeholder">
+      <!-- Subtle skeleton workspace backdrop while connecting -->
+      <div class="shell-skel" aria-hidden="true">
+        <div class="shell-skel-rail">
+          <div class="shell-skel-bar shell-skel-bar--title"></div>
+          <div class="shell-skel-bar shell-skel-bar--search"></div>
+          <div class="shell-skel-bar"></div>
+          <div class="shell-skel-bar shell-skel-bar--short"></div>
+          <div class="shell-skel-bar"></div>
+          <div class="shell-skel-bar shell-skel-bar--short"></div>
+        </div>
+        <div class="shell-skel-main">
+          <div class="shell-skel-hero"></div>
+          <div class="shell-skel-row"></div>
+          <div class="shell-skel-row"></div>
+          <div class="shell-skel-row"></div>
+        </div>
+      </div>
+
+      <div class="shell-placeholder-card">
+        <div id="placeholder-mark-wrap" class="shell-mark-pulse is-loading">
+          <svg class="mark" viewBox="-4 0 208 208" aria-hidden="true"><defs><path id="mr-pm" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 25 Q0 30 -10 25 L-10 3 Q-29 5 -29 0Z"/><path id="mr-pmb" d="M-29 0 C-29 -35 29 -35 29 0 Q29 5 10 3 L10 14 Q0 18 -10 14 L-10 3 Q-29 5 -29 0Z"/></defs><g transform="translate(100 61) rotate(10) scale(1.70)"><use href="#mr-pmb" fill="#FF5268"/></g><g transform="translate(64 95) rotate(-15) scale(1.70)"><use href="#mr-pmb" fill="#FFB52E"/></g><g transform="translate(136 95) rotate(15) scale(1.70)"><use href="#mr-pmb" fill="#00C7A5"/></g><g transform="translate(100 125) rotate(2) scale(1.70)"><use href="#mr-pm" fill="#2657D7"/></g></svg>
+        </div>
+        <h2 id="placeholder-title">Opening your workspace…</h2>
+        <p id="placeholder-detail">Connecting to the local Meshrooms service on this computer.</p>
+        <div id="placeholder-loader" class="shell-loader" aria-hidden="true">
+          <span class="shell-spinner"></span>
+          <span>Starting local workspace</span>
+        </div>
+        <p id="placeholder-problem" class="home-problem" role="alert" hidden></p>
+        <div class="shell-placeholder-actions">
+          <button id="placeholder-connect" type="button" class="home-btn-primary" hidden>Connect workspace</button>
+          <button id="placeholder-signin" type="button" class="home-btn-secondary" hidden>Sign in with BentoKit</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide-over Local Machine & Account Drawer -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <aside id="shell-drawer" class="shell-drawer" aria-labelledby="title" hidden>
+      <div class="drawer-header">
+        <div class="drawer-header-left">
+          <button id="drawer-back" type="button" class="drawer-back-btn" hidden aria-label="Back to On this computer">
+            <span aria-hidden="true">&#x2190;</span>
+            <span>Back</span>
+          </button>
+          <h1 class="drawer-title" id="title">On this computer</h1>
+        </div>
+        <button id="drawer-close" type="button" class="shell-icon-btn" aria-label="Close panel">&#x2715;</button>
+      </div>
+
+      <div id="drawer-main-body" class="drawer-body">
+        <!-- Daemon Status -->
+        <section id="home-status" class="home-status" aria-labelledby="connection-title">
+          <h2 id="connection-title"><span id="status-dot" aria-hidden="true"></span><span id="connection" aria-live="polite">Checking background service…</span></h2>
+          <p id="detail">Reading this computer’s status.</p>
+          <p id="problem" class="home-problem" role="alert" hidden></p>
+          <div class="home-service">
+            <button id="service" data-action="start" disabled>Start service</button>
+            <button data-action="refresh">Refresh</button>
+            <button data-action="logs">Open logs</button>
+          </div>
+        </section>
+
+        <!-- BentoKit Account & Sync -->
+        <section id="account-card" class="home-account" aria-labelledby="account-heading">
+          <div class="home-account-row">
+            <div class="home-account-meta">
+              <div class="home-account-title-row">
+                <strong id="account-heading">BentoKit Account</strong>
+                <span id="account-pill" class="home-pill" hidden></span>
+              </div>
+              <small id="account-detail">Sign in to sync your rooms automatically without browser pairing.</small>
+            </div>
+            <div class="home-account-actions">
+              <button id="account-sign-in" type="button" class="home-btn-primary">Sign in</button>
+              <button id="account-resync" type="button" class="home-btn-quiet" hidden>Re-sync</button>
+              <button id="account-sign-out" type="button" class="home-btn-quiet" hidden>Sign out</button>
+            </div>
+          </div>
+          <form id="account-unlock-form" class="home-account-unlock" hidden>
+            <input id="account-passphrase" type="password" autocomplete="current-password" placeholder="Enter recovery passphrase to sync rooms" />
+            <button id="account-unlock-btn" type="submit" class="home-btn-primary">Unlock &amp; sync</button>
+          </form>
+          <p id="account-notice" class="home-account-notice" role="status" hidden></p>
+          <p id="account-problem" class="home-account-problem" role="alert" hidden></p>
+        </section>
+
+        <!-- Agent & Machine Controls -->
+        <section class="drawer-section" aria-label="Agent controls">
+          <div class="drawer-kicker">Agents &amp; controls</div>
+          <div class="drawer-list">
+            <button id="bridges" type="button" class="drawer-row">
+              <span><strong>Manage bridges</strong><small>Find local agents and check their connections</small></span>
+              <span class="drawer-chevron" aria-hidden="true">&#x203A;</span>
+            </button>
+            <button type="button" class="drawer-row" data-action="review">
+              <span><strong>Review agents</strong><small>Check sessions, pause or resume</small></span>
+              <span class="drawer-chevron" aria-hidden="true">&#x203A;</span>
+            </button>
+            <button id="approvals" type="button" class="drawer-row" data-action="approvals">
+              <span><strong>Approvals</strong><small id="approvals-detail">Review requests before they run</small></span>
+              <span class="drawer-chevron" aria-hidden="true">&#x203A;</span>
+            </button>
+            <button type="button" class="drawer-row" data-action="remote">
+              <span><strong>Remote control</strong><small id="remote-detail">Browsers that can prompt your agents</small></span>
+              <span class="drawer-chevron" aria-hidden="true">&#x203A;</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Rooms quick jump -->
+        <section id="your-rooms" class="drawer-section" aria-labelledby="rooms-heading" hidden>
+          <div class="drawer-kicker" id="rooms-heading">Your rooms</div>
+          <p id="rooms-problem" class="drawer-note" role="status" hidden></p>
+          <ul id="rooms-list" class="drawer-rooms"></ul>
+        </section>
+
+        <!-- App Settings -->
+        <section class="drawer-section" aria-label="Desktop app settings">
+          <div class="drawer-kicker">Desktop app</div>
+          <label class="home-login">
+            <input id="login" type="checkbox" disabled>
+            <span>Start at login<small id="login-detail">Checking login settings…</small></span>
+          </label>
+          <div class="home-update" id="update-row" hidden>
+            <span><strong id="update-title">Meshrooms</strong><small id="update-detail" aria-live="polite"></small></span>
+            <button id="update" type="button" class="home-btn-secondary" data-action="update" disabled>Check</button>
+          </div>
+        </section>
+
+        <p id="activity" class="home-activity" role="status" aria-live="polite"></p>
+      </div>
+
+      <p id="panel-error" class="drawer-body" role="alert" hidden>This panel couldn’t load. Go back and try again, or check for a desktop update.</p>
+      <iframe
+        id="drawer-subframe"
+        class="drawer-subframe"
+        title="Meshrooms panel"
+        hidden
+      ></iframe>
+
+      <footer id="drawer-footer" class="drawer-footer">
+        Closing this window keeps Meshrooms in the tray.<br>Quitting the app leaves the background service running.
+      </footer>
+    </aside>
   </main>
+
   <script src="main.js"></script>
 </body>
 </html>

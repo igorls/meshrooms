@@ -279,7 +279,7 @@ test('LocalSource auto-fetches only raster images and fetches non-images on dema
   }
 });
 
-test('LocalSource routes status-only events to /status without refetching /view, refreshes /rooms only on waitingChanged, and clears network notice on 304', async () => {
+test('LocalSource routes status to /status, refreshes /rooms for waiting or sync changes, and clears network notice on 304', async () => {
   session('test-session');
   const roomId = crypto.randomUUID();
   let viewCalls = 0, statusCalls = 0, roomsCalls = 0, failNextView = false, seq = 0;
@@ -294,7 +294,7 @@ test('LocalSource routes status-only events to /status without refetching /view,
     }
     if (url.endsWith('/api/local/rooms')) {
       roomsCalls++;
-      return Response.json({ rooms: [{ roomId, title: 'Room', state: 'joined', connected: true, unread: 0, mentions: 0, waiting: [] }] });
+      return Response.json({ rooms: [{ roomId, title: 'Room', state: 'joined', connected: true, syncPaused: roomsCalls === 3, unread: 0, mentions: 0, waiting: [] }] });
     }
     if (url.endsWith(`/api/local/rooms/${roomId}/status`)) {
       statusCalls++;
@@ -346,6 +346,12 @@ test('LocalSource routes status-only events to /status without refetching /view,
     const push2 = deliver!; deliver = undefined;
     push2([{ type: 'status', roomId, waitingChanged: true }]);
     await until(() => statusCalls === 2 && roomsCalls === 2);
+    expect(viewCalls).toBe(viewsBeforeStatus);
+
+    await until(() => !!deliver);
+    const pause = deliver!; deliver = undefined;
+    pause([{ type: 'status', roomId, syncChanged: true }]);
+    await until(() => source.counts()[roomId]?.syncPaused);
     expect(viewCalls).toBe(viewsBeforeStatus);
 
     // 3. Transient /view failure sets network notice, then subsequent 304 clears it.

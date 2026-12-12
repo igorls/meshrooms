@@ -5,7 +5,8 @@
 //
 // Lists are rebuilt only when what they show changed (focus and clicks survive the refresh), and always from the app's
 // view, so a change that failed shows things as they are, not as clicked; the failure stays shown until the next change.
-const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+const invoke = (command, args) => (window.__TAURI__ || window.parent.__TAURI__).core.invoke(command, args);
+if (new URLSearchParams(location.search).get('embedded') === '1') document.body.classList.add('is-embedded');
 const $ = id => document.getElementById(id);
 let shownHarnesses = '', shownBrowsers = '', asking = '', localError = '';
 

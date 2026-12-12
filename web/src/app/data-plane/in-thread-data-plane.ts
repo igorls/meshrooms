@@ -1362,7 +1362,16 @@ export class InThreadDataPlane implements DataPlane {
           [...state.status.members]
         )
       : { unread: 0, mentions: 0 };
-    const next: UnreadCount = { ...unread, ...(waiting?.length ? { waiting } : {}), ...(app ? { app: true as const } : {}) };
+    let latestAt = 0;
+    for (const m of state.messages) {
+      if (Number.isFinite(m.packet.body.at) && m.packet.body.at > latestAt) latestAt = m.packet.body.at;
+    }
+    const next: UnreadCount = {
+      ...unread,
+      ...(waiting?.length ? { waiting } : {}),
+      ...(app ? { app: true as const } : {}),
+      ...(latestAt > 0 ? { lastAt: latestAt } : {}),
+    };
     if (deepEqual(state.lastPublishedCount, next)) return;
     state.lastPublishedCount = next;
     state.session.publishCount(next);

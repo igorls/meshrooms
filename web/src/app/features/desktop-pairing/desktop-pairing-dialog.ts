@@ -69,13 +69,12 @@ export class DesktopPairingDialog {
   protected readonly platform = desktopPlatform(this.doc.defaultView?.navigator);
   protected readonly otherDownloads = DOWNLOAD_URL;
 
-  /** This computer's installer first, then the other one. */
+  /** The Windows preview is source-only, even when an older updater manifest still exists. */
   protected readonly offers = computed(() => {
-    const found = this.downloads(), t = this.t();
-    if (!found) return [];
-    const windows = found.windows ? [{ key: 'windows', label: t.downloadWindows, note: null, ...found.windows }] : [];
-    const mac = found.mac ? [{ key: 'mac', label: t.downloadMac, note: t.macNote, ...found.mac }] : [];
-    return this.platform === 'mac' ? [...mac, ...windows] : [...windows, ...mac];
+    const dmg = this.downloads()?.mac, t = this.t();
+    const windows = { key: 'windows', label: t.downloadWindows, url: this.copy.windowsBuildUrl(), installer: null };
+    const mac = dmg ? [{ key: 'mac', label: t.downloadMac, url: dmg.url, installer: dmg }] : [];
+    return this.platform === 'mac' ? [...mac, windows] : [windows, ...mac];
   });
 
   /**
@@ -85,6 +84,7 @@ export class DesktopPairingDialog {
    */
   protected readonly checks = computed(() =>
     this.offers()
+      .flatMap(({ key, installer }) => installer ? [{ key, ...installer }] : [])
       .filter(offer => offer.sha256 || offer.checksumsUrl)
       .map(offer => ({
         key: offer.key,

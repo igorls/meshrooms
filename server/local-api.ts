@@ -60,6 +60,8 @@
  *                                                         signs the fixed audit JSONL footer shape with this device key
  *                                                         (attests that this device's holder signed the hash; content-blind)
  *   GET    /api/local/notifications?after=<cursor>        (control token only) the app's notification feed, see Notifier
+ *   GET    /api/local/app/bridges                         (control token only) local bridge inventory
+ *   POST   /api/local/app/bridges/:action/:preview        (control token only) change a reviewed selection
  *   GET    /api/local/app/review                          (control token only) the bound agents, for the app's start notice
  *   POST   /api/local/app/rooms/:id/agents/:member/pause|resume   (control token only) the app's Review window
  *   GET    /api/local/control                             the other computers this person device controls: the service,
@@ -91,7 +93,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ADMISSION_UPGRADING_MESSAGE, NotOnRoster, PERSON_STATUS_FILE, REMOVALS_UNREADABLE_REFUSAL, ROSTER_HISTORY_UNREADABLE_MESSAGE, RemovalsUnreadable, VFS_CHANGED_FILE, admissionsPaused, hostsRoster, mayWantHistory, ownRosterMember, recordAgentLink, recordLocalAdmission, recordLocalRemoval, replaceFile, wantShare, writeWantedHistory, readRunnerTrust, roomServiceRefusal } from './browser-agent';
 import { JOIN_KEY, joinProof, newJoinKey, verifyJoinProof } from '../src/browser/join-proof';
 import { canonicalize, type SignedRoster } from '../src/browser/relay-crypto';
-import { type JoinRequest, deviceId as keyDeviceId, type RoomStatus } from '../src/browser/protocol';
+import { type JoinRequest, deviceId as keyDeviceId, roomSyncPaused as heldIn, type RoomStatus } from '../src/browser/protocol';
 import { type MemberBinding, isMemberBinding } from '../src/browser/roster-trust';
 import { DEVICE_CODE, DEVICE_CODE_NOT_FOUND, DEVICE_CODE_UNVERIFIED, TooManyCodeRequests, linkCandidates, linkedByCode, type CodeLink } from '../src/browser/device-code';
 import { answerFields } from '../src/browser/answer-fields';
@@ -99,8 +101,10 @@ import { signCompanionAttestation } from '../src/browser/companion-attest';
 import { verifiedPhoneLink } from '../src/browser/phone-pairing';
 import { isVersion } from '../src/browser/versions';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
-import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../src/browser/artifact-frame';
+import { ARTIFACT_FRAME_CSP, ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../src/browser/artifact-frame';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
+import { sanitizeRoomOrder } from '../src/browser/room-order';
+import { readPersonRoomOrder, writePersonRoomOrder } from './person-account';
 import { sniff } from '../src/attachments';
 import {
   HOST_LINK_FILE, VIEW_LIMIT, companionCodeRequest, forgetCompanionCode, hostLinkOf, listedAgents, localMessages, markReadUpTo, messagePage, personRoomStatus, queueDecision, queueMessage, queueReaction, queueRetract, queueTask, queueTopicCuration, roomMembers, roomState, roomSummary, roomView,
@@ -275,7 +279,7 @@ type EventBody =
   /** Anything else of the room the page shows changed: its board, decisions, reactions, files, read position or a message deleted. */
   | { type: 'room'; roomId: string }
   /** Lightweight room status / agent activity update (PERSON_STATUS_FILE): client refreshes `/status`, never the full `/view`. */
-  | { type: 'status'; roomId: string; waitingChanged?: boolean }
+  | { type: 'status'; roomId: string; waitingChanged?: boolean; syncChanged?: boolean }
   /** The room's shared documents changed, or were opened (VFS_CHANGED_FILE): the page asks for the changes (local-vfs.ts). */
   | { type: 'vfs'; roomId: string };
 export type LocalEvent = { seq: number; at: string } & EventBody;
@@ -293,7 +297,7 @@ export class EventFeed {
   readonly epoch = randomUUID().slice(0, 8);
   private seq = 0;
   private events: LocalEvent[] = [];
-  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string; status: string; waitingKey: string; vfs: string }>();
+  private rooms = new Map<string, { messages: string; ids: Set<string>; deleted: number; members: string; shown: string; rest: string; status: string; waitingKey: string; syncPaused: boolean; vfs: string }>();
   private roomList = '';
   /** Waiting long polls, each with whose they are (a hash of its session token), so one token can't take every slot. */
   private waiters = new Map<() => void, string>();
@@ -321,13 +325,16 @@ export class EventFeed {
       const hostLinkStamp = stamp(join(agent.dir, HOST_LINK_FILE));
       const rest = ROOM_FILES.map(f => stamp(join(agent.dir, f))).join('|'), statusStamp = `${stamp(join(agent.dir, PERSON_STATUS_FILE))}|${hostLinkStamp}${hostLinkStamp ? `:${freshHostLink(hostLinkOf(agent), this.now())}` : ''}`, vfs = stamp(join(agent.dir, VFS_CHANGED_FILE));
       if (known && known.messages === messages && known.members === members && known.rest === rest && known.status === statusStamp && known.vfs === vfs) continue;
-      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', status: '', waitingKey: '', vfs: '' };
+      const entry = known ?? { messages: '', ids: new Set<string>(), deleted: 0, members: '', shown: '', rest: '', status: '', waitingKey: '', syncPaused: false, vfs: '' };
       if (known && known.rest !== rest) this.push({ type: 'room', roomId: room.roomId });
       if (known && known.vfs !== vfs) this.push({ type: 'vfs', roomId: room.roomId });
       if (!known || known.status !== statusStamp) {
         const ps = personRoomStatus(agent, this.now());
         const waitingKey = JSON.stringify((ps?.requests ?? []).filter(r => r.state === 'pending').map(r => r.id));
-        if (known) this.push({ type: 'status', roomId: room.roomId, ...(waitingKey !== entry.waitingKey ? { waitingChanged: true } : {}) });
+        const syncPaused = heldIn(ps?.trust);
+        if (known) this.push({ type: 'status', roomId: room.roomId, ...(waitingKey !== entry.waitingKey ? { waitingChanged: true } : {}),
+          ...(syncPaused !== entry.syncPaused ? { syncChanged: true } : {}) });
+        entry.syncPaused = syncPaused;
         entry.waitingKey = waitingKey;
         entry.status = statusStamp;
       }
@@ -379,9 +386,16 @@ export class EventFeed {
 
 const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
-/** The page's policy, as the old local node's: its own scripts, styles and images (plus data/blob images for isolated previews), never framed. */
+const DESKTOP_ORIGINS = ['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'];
+const desktopAncestors = DESKTOP_ORIGINS.join(' ');
+// Browsers check every ancestor: the same-origin room page AND its native
+// desktop shell. Only loopback previews have that extra ancestor.
+const LOCAL_ARTIFACT_HEADERS = {
+  ...ARTIFACT_FRAME_HEADERS,
+  'Content-Security-Policy': ARTIFACT_FRAME_CSP.replace("frame-ancestors 'self'", `frame-ancestors 'self' ${desktopAncestors}`),
+};
 /** frame-src is what keeps a sandboxed card or document frame from navigating itself to another site: the frame's own policy and sandbox do not. /artifact-frame is only safe inside a page that sends it. */
-export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; frame-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+export const PAGE_CSP = `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; frame-src 'self'; font-src 'self'; frame-ancestors ${desktopAncestors}; base-uri 'none'; form-action 'self'`;
 /** The page policy as this server sends it: PAGE_CSP with frame-src naming the shell's exact address on the two names the page loads under. */
 export const pageCsp = (port: number) => PAGE_CSP.replace("frame-src 'self'", artifactFrameSrc([`http://127.0.0.1:${port}`, `http://localhost:${port}`]));
 const MAX_BODY = 32_768, MAX_WAIT_SECONDS = 30, CONTROL_SEND_BODY = 96 * 1024;
@@ -471,6 +485,7 @@ async function upload(request: Request) {
 export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFeed; home?: string; distDir?: string; uiFiles?: Map<string, Uint8Array>;
   /** The agent routes' deps (local-agents.ts); without them those routes answer 503. `approvals`: the app-only approval routes exist. */
   agents?: AgentServices; approvals?: boolean;
+  bridges?: (action?: string, id?: string) => Promise<unknown>;
   /** The app's notification feed (notifications.ts); without it /api/local/notifications answers 503. */
   notifications?: NotificationWatch;
   /** When the daemon started, so the app's start notice counts an agent whose runner is still starting as starting. */
@@ -487,7 +502,7 @@ export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFe
   newHostWaitMs?: number };
 /** What the handler may ask of the server it runs in: a longer idle timeout for one request (a remote turn). */
 export type RequestTimeouts = { timeout(request: Request, seconds: number): void };
-export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc, newHostWaitMs: newHostWait }: LocalApiOptions) {
+export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, bridges, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc, newHostWaitMs: newHostWait }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
   const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
@@ -499,11 +514,19 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     try {
       const url = new URL(request.url);
       if (!hosts.has(request.headers.get('host') ?? '')) fail(403, 'Use the local address of Meshrooms.', 'unexpected-host');
-      // The app frames nothing but the /artifact-frame shell: anything else asked for a frame is a framed document reaching for this origin.
-      if (isRefusedFramedRequest(request, url)) fail(403, 'This address does not load in a frame.', 'framed-request');
+      const referer = request.headers.get('referer') ?? '';
+      const fromDesktopShell = DESKTOP_ORIGINS.some(origin => referer === origin + '/');
+      const desktopShellFrame =
+        fromDesktopShell &&
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        PAGE_ROUTES.test(url.pathname) &&
+        request.headers.get('sec-fetch-dest') === 'iframe';
+      // The app frames nothing but the /artifact-frame shell and the desktop app's native shell embedding a local page
+      // (whose response enforces `frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost`).
+      if (!desktopShellFrame && isRefusedFramedRequest(request, url)) fail(403, 'This address does not load in a frame.', 'framed-request');
       const origin = request.headers.get('origin'), site = request.headers.get('sec-fetch-site');
       // Another localhost port is the same site, so same-site is refused like cross-site.
-      if ((origin !== null && origin !== pageOrigin) || site === 'cross-site' || site === 'same-site') fail(403, 'Meshrooms does not accept requests from other sites.', 'forbidden-origin');
+      if ((origin !== null && origin !== pageOrigin) || (!desktopShellFrame && (site === 'cross-site' || site === 'same-site'))) fail(403, 'Meshrooms does not accept requests from other sites.', 'forbidden-origin');
       if (!url.pathname.startsWith('/api/')) return await page(url, request);
       if (url.pathname === '/api/local/hello' && request.method === 'GET') {
         const nonce = url.searchParams.get('nonce') ?? '';
@@ -531,7 +554,14 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (!control && !(token !== undefined && access.session(token))) fail(401, 'Open Meshrooms from the app to sign in on this browser.', 'session-required');
       if (url.pathname === '/api/local/session' && request.method === 'DELETE') return json({ ended: !control && access.revoke(token!) });
       if (url.pathname === '/api/local/health' && request.method === 'GET') return json({ ok: true, rooms: listedAgents(home).length, cursor: feed.cursor });
-      if (url.pathname === '/api/local/rooms' && request.method === 'GET') return json({ rooms: listedAgents(home).map(({ room, agent }) => roomSummary(room, agent)) });
+      if (url.pathname === '/api/local/rooms' && request.method === 'GET') {
+        const roomOrder = readPersonRoomOrder(home);
+        return json({ rooms: listedAgents(home).map(({ room, agent }) => roomSummary(room, agent)), ...(roomOrder ? { roomOrder } : {}) });
+      }
+      if (url.pathname === '/api/local/room-order' && request.method === 'POST') {
+        const input = await body(request);
+        return json({ roomOrder: writePersonRoomOrder(sanitizeRoomOrder(input), home) });
+      }
       if (url.pathname === '/api/local/service' && request.method === 'GET') return json(await service());
       if (url.pathname === '/api/local/rooms' && request.method === 'POST') {
         const input = await body(request);
@@ -563,6 +593,14 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (url.pathname === '/api/local/notify/viewing' && request.method === 'POST') {
         notifications?.viewing(control ? 'control' : createHash('sha256').update(token!).digest('hex'), (await body(request)).roomId);
         return json({ ok: true });
+      }
+      if (url.pathname.startsWith('/api/local/app/bridges')) {
+        if (!control) return fail(403, 'This is for the Meshrooms app only.', 'control-token-required');
+        if (!bridges) return fail(503, 'Update the desktop background service.', 'agents-unavailable');
+        if (request.method === 'GET' && url.pathname === '/api/local/app/bridges') return json(await bridges());
+        const change = /^\/api\/local\/app\/bridges\/(manage|manage-all|release|restart|enable|disable)\/([a-f0-9]{64})$/.exec(url.pathname);
+        if (request.method === 'POST' && change) return json(await bridges(change[1], change[2]));
+        return fail(404, 'Unknown bridge action.', 'not-found');
       }
       // The app's own: its notification feed, the bound agents for its start notice, and its Review window's Pause and
       // Resume. A local program's control token only, never the page's session token (local-agents.ts says why).
@@ -1084,7 +1122,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
   async function page(url: URL, request: Request) {
     if (request.method !== 'GET' && request.method !== 'HEAD') fail(405, 'Use GET for pages.', 'method-not-allowed');
     if (url.pathname === ARTIFACT_FRAME_PATH) {
-      return new Response(request.method === 'HEAD' ? null : ARTIFACT_FRAME_HTML, { headers: ARTIFACT_FRAME_HEADERS });
+      return new Response(request.method === 'HEAD' ? null : ARTIFACT_FRAME_HTML, { headers: LOCAL_ARTIFACT_HEADERS });
     }
     if (uiFiles) return fromMemory(url, request, uiFiles);
     if (!distDir || !existsSync(join(distDir, 'index.html'))) fail(404, 'This version of Meshrooms serves no local page yet.', 'ui-not-built');
@@ -1120,15 +1158,6 @@ const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-
  * proves itself with. `preferred`: the port it wanted, when it had to take another.
  */
 export type LocalApiRecord = { url: string; port: number; pid: number; startedAt: number; secret: string; preferred?: number };
-/**
- * Whether a status's trust says the runner holds the room: held for any reason (`held`, browser-agent.ts rosterHeld),
- * among them a room link needed from the host (`relink`) or another host presented (`hostChanged`); or stale, behind or
- * lost, as a runner from before `held` says it.
- */
-function heldIn(trust: unknown): boolean {
-  const t = trust as { stale?: unknown; behind?: unknown; lost?: unknown; held?: unknown; relink?: unknown; hostChanged?: unknown } | undefined;
-  return !!t && (t.held === true || t.relink === true || !!t.hostChanged || t.stale === true || t.behind === true || t.lost === true);
-}
 export function readLocalApi(dir: string): LocalApiRecord | undefined {
   try {
     const record = JSON.parse(readFileSync(join(dir, LOCAL_API_FILE), 'utf8'));
@@ -1150,6 +1179,7 @@ export function preferredPort(env: Record<string, string | undefined> = process.
  * looks at the rooms once a second meanwhile.
  */
 export function startLocalApi(options: { dir: string; home?: string; port?: number; log: (line: string) => void; distDir?: string; uiFiles?: Map<string, Uint8Array>; agents?: AgentServices; approvals?: boolean;
+  bridges?: LocalApiOptions['bridges'];
   remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc; newHostWaitMs?: number }) {
   const { dir, home = personHome(), log } = options, preferred = options.port ?? preferredPort();
   const access = new LocalAccess(), feed = new EventFeed(home), notifications = new NotificationWatch(home), startedAt = Date.now();
@@ -1171,6 +1201,7 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   }
   const port = server.port!;
   handler = localApiHandler({ access, port, feed, home, ...(options.distDir ? { distDir: options.distDir } : {}), ...(options.uiFiles ? { uiFiles: options.uiFiles } : {}),
+    bridges: options.bridges,
     ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}), ...(options.machines ? { machines: options.machines } : {}),
     ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), ...(options.newHostWaitMs !== undefined ? { newHostWaitMs: options.newHostWaitMs } : {}), notifications, startedAt });
   const ticker = setInterval(() => {

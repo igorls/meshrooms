@@ -32,6 +32,25 @@
   text-transform: uppercase;
 }
 
+.mr-topic-tree__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--space-7);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.mr-topic-tree__toggle:hover {
+  color: var(--color-rail-text);
+}
+
 .mr-topic-tree__add,
 .mr-topic-tree__fold {
   display: inline-grid;

@@ -855,6 +855,9 @@ export class BrowserPeers {
   private liteUnreadIds = new Map<string, boolean>();
   private liteUnreadCount = 0;
   private liteMentionCount = 0;
+  private liteLastMessageAt = 0;
+  /** When a newly synced device has no read-position message id yet, ignore backfilled history older than this timestamp. */
+  private liteReadBaselineAt = 0;
   private bufferedMessages: SavedMessage[] = [];
   private bufferedReceiptUpdates = new Map<string, Set<string>>();
   private bufferedRelayReplays: Array<{ from: string; id: string }> = [];
@@ -1885,6 +1888,10 @@ export class BrowserPeers {
     this.foldPendingUnread();
     return { unread: this.liteUnreadCount, mentions: this.liteMentionCount };
   }
+  /** Timestamp (ms) of the latest stored or live message observed in lite mode, if any. */
+  liteLastAt(): number | undefined {
+    return this.liteLastMessageAt > 0 ? this.liteLastMessageAt : undefined;
+  }
   private foldPendingUnread() {
     if (!this.lite || !this.pendingUnreadBodies || !this.status?.memberId) return;
     const memberId = this.status.memberId;
@@ -1907,6 +1914,9 @@ export class BrowserPeers {
   }
   private trackLiteLoadedMessage(m: SavedMessage) {
     const b = m.packet.body;
+    if (typeof b.at === 'number' && Number.isFinite(b.at) && b.at > this.liteLastMessageAt) {
+      this.liteLastMessageAt = b.at;
+    }
     this.knownMessageKeys.add(messageKey(b.deviceId, b.id));
     this.trackKnownAuthor(b.id, b.memberId);
     if (typeof b.seq === 'number' && b.seq > (this.maxSeqByDevice.get(b.deviceId) ?? 0)) {
@@ -2019,10 +2029,15 @@ export class BrowserPeers {
       this.liteUnreadIds.clear();
       this.liteUnreadCount = 0;
       this.liteMentionCount = 0;
+      this.liteLastMessageAt = 0;
+      this.liteReadBaselineAt = 0;
       this.pendingUnreadBodies = undefined;
       this.lastStoredMessageId = stored.at(-1)?.packet.body.id;
       for (const m of stored) this.trackLiteLoadedMessage(m);
       const storedPos = await loadReadPosition(this.deviceId, this.roomId);
+      this.liteReadBaselineAt = storedPos
+        ? (!storedPos.id && storedPos.at > 0 ? storedPos.at : 0)
+        : (stored.length === 0 ? this.now() : 0);
       if (storedPos) {
         let start = 0;
         if (storedPos.id) {
@@ -2036,6 +2051,7 @@ export class BrowserPeers {
             const m = stored[i]!;
             if (isRetracted(m) || !m.packet.body.text) continue;
             const b = m.packet.body;
+            if (this.liteReadBaselineAt > 0 && typeof b.at === 'number' && b.at <= this.liteReadBaselineAt) continue;
             pending.push({ id: b.id, memberId: b.memberId, text: b.text, ...(b.replyTo ? { replyTo: b.replyTo } : {}) });
           }
           if (pending.length) this.pendingUnreadBodies = pending;
@@ -3943,11 +3959,14 @@ export class BrowserPeers {
           const rawSaved: SavedMessage = { packet: packet as SavedMessage['packet'], targets: [], receipts: [], receivedAt: this.now() };
           const saved = this.retractOps.some(op => mayRetract(op.body, b)) ? retractedStub(rawSaved) : rawSaved;
           this.knownMessageKeys.add(msgKey);
+          if (typeof b.at === 'number' && Number.isFinite(b.at) && b.at > this.liteLastMessageAt) {
+            this.liteLastMessageAt = b.at;
+          }
           this.trackKnownAuthor(b.id, b.memberId);
           if (typeof b.seq === 'number' && b.seq > (this.maxSeqByDevice.get(b.deviceId) ?? 0)) {
             this.maxSeqByDevice.set(b.deviceId, b.seq);
           }
-          if (!isRetracted(saved) && b.text) {
+          if (!isRetracted(saved) && b.text && !(this.liteReadBaselineAt > 0 && typeof b.at === 'number' && b.at <= this.liteReadBaselineAt)) {
             if (this.status?.memberId) {
               this.foldPendingUnread();
               if (b.memberId !== this.status.memberId && !this.liteUnreadIds.has(b.id)) {

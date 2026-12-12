@@ -71,7 +71,8 @@ describe('decision operations are kept apart by signing device and id (review ro
   test('a member’s operation carrying another’s creation id does not shadow it', async () => {
     const opened = { ...openDecision({ roomId, deviceId: dev(A), memberId: A, question: 'Ship v2?', options: ['Yes', 'No'] }), at: 500, ...BEFORE };
     const d = foldDecisions([opened], members)[0]!;
-    const planted = { ...openDecision({ roomId, deviceId: dev(E), memberId: E, question: 'decoy', options: ['a', 'b'] }), id: opened.id, at: 1100, ...AFTER };
+    // The operation id is part of the decision hash. Create the second valid decision with the reused id.
+    const planted = { ...openDecision({ roomId, deviceId: dev(E), memberId: E, question: 'decoy', options: ['a', 'b'], id: opened.id }), at: 1100, ...AFTER };
     const touch = { ...castVote({ roomId, deviceId: dev(A), memberId: A }, d, 'o1', ''), at: 1500, ...AFTER };
     const served = stateFor({ messages: [], tasks: [], decisions: [opened, touch].map(body => ({ body, signature: 's' })), reactions: [], retractions: [], curation: [] },
       dev(N), status(), A, roster(), { selfDeviceId: dev(A) }).decisions;

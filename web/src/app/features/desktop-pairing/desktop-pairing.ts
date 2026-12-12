@@ -46,6 +46,7 @@ export class DesktopPairing {
   protected readonly text = this.copy.text;
   protected readonly run = this.service.run;
   protected readonly downloadUrl = this.service.downloadUrl;
+  protected readonly windows = this.service.windows;
   private readonly confirmLabel = confirmDeviceLabel();
 
   /**

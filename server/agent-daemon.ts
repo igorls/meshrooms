@@ -290,7 +290,9 @@ export const restartDelay = (failures: number, timing: Pick<DaemonTiming, 'resta
   Math.min(timing.restartMaxMs, timing.restartBaseMs * 2 ** Math.max(0, failures - 1));
 
 /** `person`: a room of the machine's person device (person.ts), whose runner is `person-run`, not an agent's. */
-export type RoomRef = { home: string; roomId: string; dir: string; person?: boolean };
+export type RoomRef = { home: string; roomId: string; dir: string; person?: boolean; scoped?: boolean;
+  /** A desktop selection can be released or lose its proof during a slow pass. Never serialized. */
+  current?: () => boolean };
 /** A process the daemon started and still holds: `exit` is filled in when it ends, so no process lookup is needed. */
 export type Handle = { pid: number; exit?: { at: number; code: number | null; signal?: string | null } };
 /** What a room's files say, read every tick (no process lookups). */
@@ -318,6 +320,7 @@ export type SupervisorDeps = {
   now(): number;
   homes(): string[];
   rooms(home: string): RoomRef[];
+  additional?(homes: string[]): Promise<RoomRef[]>;
   look(room: RoomRef, since: number): RoomLook;
   /**
    * repairRunner for the room, with the daemon as the owner; `onStart` receives a runner it starts. A runner that runs
@@ -360,7 +363,7 @@ export type SupervisorDeps = {
   busy?(room: RoomRef, what: 'runner' | 'watcher'): string | undefined;
   rotateLogs(room: RoomRef): void;
   log(line: string): void;
-  /** The daemon's heartbeat, with what it supervises; written after every room, so a slow tick never looks like a dead daemon. */
+  /** Publish discovery and final status, with additional heartbeats on slow passes. */
   heartbeat(rooms: DaemonRoom[]): void;
 };
 
@@ -401,7 +404,7 @@ export type ProcStatus = { pid: number | null; restarts: number; lastRestartAt: 
   /** The version it recorded when it started, when the daemon can tell. */
   version?: string | null; replacement?: Replacement };
 /** One room as `daemon status` reports it. */
-export type DaemonRoom = { roomId: string; home: string; state: RoomState; reason?: string; runner: ProcStatus; watcher: ProcStatus & { wakes: 'on' | 'off' | 'unbound' } };
+export type DaemonRoom = { roomId: string; home: string; scoped?: boolean; state: RoomState; reason?: string; runner: ProcStatus; watcher: ProcStatus & { wakes: 'on' | 'off' | 'unbound' } };
 
 const iso = (at: number | undefined) => at === undefined ? null : new Date(at).toISOString();
 const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
@@ -623,6 +626,7 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
   }
 
   async function supervise(room: Supervised, lookup: () => boolean) {
+    if (room.ref.current?.() === false) return;
     const now = deps.now();
     let look = deps.look(room.ref, room.since);
     if (look.binding?.legacy) {
@@ -653,6 +657,7 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     if (room.state === 'stopped') { say(room, 'in use again: supervising it again'); room.since = now; room.lastFull = 0; }
     room.state = 'supervised';
     await runner(room, look, now, lookup);
+    if (room.ref.current?.() === false) return;
     await watcher(room, look, now, lookup);
   }
 
@@ -663,42 +668,65 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     ...(p.version !== undefined ? { version: p.version } : {}),
     ...(p.lag ? { replacement: { to: p.lag.to, state: p.lag.state, ...(p.lag.waitingFor ? { waitingFor: p.lag.waitingFor } : {}), since: iso(p.lag.since)! } } : {}) });
   const status = (): DaemonRoom[] => [...rooms.values()].map(room => ({ roomId: room.ref.roomId, home: room.ref.home, state: room.state, ...(room.reason ? { reason: room.reason } : {}),
+    ...(room.ref.scoped ? { scoped: true } : {}),
     runner: procStatus(room.runner, join(room.ref.dir, RUNNER_LOG)),
     watcher: { ...procStatus(room.watcher, join(room.ref.dir, WATCHER_LOG)), wakes: room.wakes } }));
 
   return {
     status,
+    recheck(dir: string) {
+      const room = rooms.get(foldKey(dir));
+      // An intentional stop is not a crash. Forget the old handle before its exit
+      // callback can add a failure and leave this restart waiting in backoff.
+      if (room) { room.lastFull = 0; forget(room.runner); }
+    },
     async tick() {
+      // A snapshot serializes every room. Writing one per room made a pass quadratic.
+      let lastBeat = deps.now();
+      const progress = () => {
+        if (Math.abs(deps.now() - lastBeat) < 10_000) return;
+        deps.heartbeat(status());
+        lastBeat = deps.now();
+      };
       const seen = new Set<string>();
-      for (const home of deps.homes()) for (const ref of deps.rooms(home)) {
+      const homes = deps.homes(), refs = homes.flatMap(home => deps.rooms(home));
+      if (deps.additional) {
+        try { refs.push(...await deps.additional(homes)); }
+        catch { log('Desktop bridge list unavailable. Skipping extra rooms this pass.'); }
+      }
+      for (const ref of refs) {
         const key = foldKey(ref.dir);
         if (seen.has(key)) continue;
         seen.add(key);
         const known = rooms.get(key);
+        if (known) known.ref = ref;
         if (!known) { rooms.set(key, { ref, state: 'starting', since: deps.now(), lastFull: 0, runner: proc(), watcher: proc(), wakes: 'unbound' }); log(`room ${ref.roomId}: supervising it (agent folder ${ref.home})`); }
         else if (known.missingSince !== undefined) { known.missingSince = undefined; say(known, 'its folder is back: supervising it again'); }
       }
       for (const [key, room] of [...rooms]) {
         if (seen.has(key)) continue;
+        // Removing a desktop reference (or losing operator proof) releases control only.
+        if (room.ref.scoped) { rooms.delete(key); continue; }
         const now = deps.now();
         if (room.missingSince === undefined) { room.missingSince = now; say(room, 'its folder or agent folder is missing: not supervised while it is'); }
         if (now - room.missingSince < timing.missingGraceMs) continue;
         rooms.delete(key);
         say(room, 'its folder or agent folder is gone: no longer supervised');
         await release(room);
-        deps.heartbeat(status());
+        progress();
       }
       // What it looks after is known now: say so before the first room's checks, which can take seconds (starting a
       // runner, looking up processes on Windows). Until then the record named no folders, so a command run meanwhile
       // didn't defer to this daemon for a room it was about to look after.
       deps.heartbeat(status());
+      lastBeat = deps.now();
       let lookups = timing.lookupsPerTick;
       const lookup = () => lookups-- > 0;
       // The room checked longest ago goes first, so a slow tick still comes round to every room.
       for (const room of [...rooms.values()].filter(r => r.missingSince === undefined).sort((a, b) => a.lastFull - b.lastFull)) {
         try { await supervise(room, lookup); } catch (error) { say(room, error instanceof Error ? error.message : String(error)); }
         try { deps.rotateLogs(room.ref); } catch { /* Logs never stop supervision. */ }
-        deps.heartbeat(status());
+        progress();
       }
       deps.heartbeat(status());
     },

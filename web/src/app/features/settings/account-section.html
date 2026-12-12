@@ -5,9 +5,9 @@
       <div class="mr-account__who-text">
         <div class="mr-account__name-row">
           <span class="mr-account__name">{{ accountDisplayName() }}</span>
-          <span class="mr-account__pill" [class.is-synced]="hasVault()">
+          <span class="mr-account__pill" [class.is-synced]="vaultUnlockedHere()" [class.is-locked]="hasVault() && !vaultUnlockedHere()">
             <span class="mr-account__pill-dot" aria-hidden="true"></span>
-            <span>{{ hasVault() ? text().accountSyncedBadge : text().accountLinkedBadge }}</span>
+            <span>{{ vaultUnlockedHere() ? text().accountSyncedBadge : hasVault() ? text().accountUnlockNeededBadge : text().accountLinkedBadge }}</span>
           </span>
         </div>
         <p class="mr-account__sub mr-muted" data-account-signed-in>{{ signedInLine() }}</p>
@@ -237,7 +237,29 @@
           </div>
         </div>
       } @else {
-        <p class="mr-account__vault-status mr-muted" data-vault-enabled>{{ text().accountSyncEnabled }}</p>
+        @if (!vaultUnlockedHere()) {
+          <div class="mr-account__locked-banner" data-vault-locked-banner>
+            <div class="mr-account__row-meta">
+              <div class="mr-account__locked-title">{{ text().accountVaultLockedTitle }}</div>
+              <p class="mr-account__row-desc mr-muted">{{ text().accountVaultLockedHint }}</p>
+            </div>
+            <div class="mr-account__row-action">
+              <button
+                mrButton
+                variant="primary"
+                size="compact"
+                type="button"
+                [disabled]="busy()"
+                data-vault-open-unlock
+                (click)="openVaultMode('unlock')"
+              >
+                {{ text().accountVaultUnlockAction }}
+              </button>
+            </div>
+          </div>
+        } @else {
+          <p class="mr-account__vault-status mr-muted" data-vault-enabled>{{ text().accountSyncEnabled }}</p>
+        }
 
         <div class="mr-account__rows">
           @if (passkeyAvailable) {
@@ -288,28 +310,30 @@
             </div>
           </div>
 
-          <div class="mr-account__row">
-            <div class="mr-account__row-lead">
-              <svg mrIcon name="devices" [size]="15" class="mr-account__row-icon" />
-              <div class="mr-account__row-meta">
-                <div class="mr-account__row-title">{{ text().accountSyncResyncTitle }}</div>
-                <p class="mr-account__row-desc mr-muted">{{ text().accountSyncResyncHint }}</p>
+          @if (vaultUnlockedHere()) {
+            <div class="mr-account__row">
+              <div class="mr-account__row-lead">
+                <svg mrIcon name="devices" [size]="15" class="mr-account__row-icon" />
+                <div class="mr-account__row-meta">
+                  <div class="mr-account__row-title">{{ text().accountSyncResyncTitle }}</div>
+                  <p class="mr-account__row-desc mr-muted">{{ text().accountSyncResyncHint }}</p>
+                </div>
+              </div>
+              <div class="mr-account__row-action">
+                <button
+                  mrButton
+                  variant="quiet"
+                  size="compact"
+                  type="button"
+                  [disabled]="busy()"
+                  data-vault-open-unlock
+                  (click)="openVaultMode('unlock')"
+                >
+                  {{ text().accountSyncUnlockPassphrase }}
+                </button>
               </div>
             </div>
-            <div class="mr-account__row-action">
-              <button
-                mrButton
-                variant="quiet"
-                size="compact"
-                type="button"
-                [disabled]="busy()"
-                data-vault-open-unlock
-                (click)="openVaultMode('unlock')"
-              >
-                {{ text().accountSyncUnlockPassphrase }}
-              </button>
-            </div>
-          </div>
+          }
         </div>
       }
     }

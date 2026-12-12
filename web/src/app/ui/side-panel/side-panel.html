@@ -1,9 +1,9 @@
-<header class="mr-side-panel__header">
+<header class="mr-side-panel__header" [class.sr-only]="detail()">
   <div class="mr-side-panel__title-slot">
     <ng-content select="[heading]" />
     <h2 #headingEl class="mr-side-panel__heading" tabindex="-1">{{ heading() }}</h2>
   </div>
-  <div class="mr-side-panel__actions">
+  <div class="mr-side-panel__actions" [hidden]="detail()">
     <ng-content select="[headerActions]" />
     <button
       mrButton

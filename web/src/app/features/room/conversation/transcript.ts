@@ -173,6 +173,8 @@ export class Transcript {
   private readonly following = signal(true);
   private readonly detachedNewCount = signal(0);
   private readonly pageVisible = signal(this.doc.visibilityState === 'visible');
+  private readonly windowFocused = signal(true);
+  private readonly pageActive = computed(() => this.pageVisible() && this.windowFocused());
   private lastMarkedReadId: string | null = null;
   private activeRoomId = '';
   private boundRoomId = '';
@@ -339,7 +341,7 @@ export class Transcript {
   }
 
   protected readonly atLiveEnd = this.timelineStore.atLiveEnd;
-  protected readonly followLiveEnd = computed(() => this.atLiveEnd() && this.pageVisible() && !this.catchUpHold());
+  protected readonly followLiveEnd = computed(() => this.atLiveEnd() && this.pageActive() && !this.catchUpHold());
   protected readonly loadingOlder = this.timelineStore.loadingOlder;
   protected readonly windowState = this.timelineStore.window;
 
@@ -456,27 +458,59 @@ export class Transcript {
       })
     );
 
-    const onVisibilityChange = (): void => {
-      const visible = this.doc.visibilityState === 'visible';
-      this.pageVisible.set(visible);
+    const syncActivity = (): void => {
+      const active = this.pageActive();
       this.cancelReturnSettle?.();
       this.cancelReturnSettle = undefined;
-      if (!visible) {
+      if (!active) {
         this.catchUpHold.set(true);
         return;
       }
-      if (this.catchUpHold()) {
-        this.cancelReturnSettle = this.delays.after(RETURN_READ_SETTLE_MS, () => {
-          this.cancelReturnSettle = undefined;
-          if (this.pageVisible()) {
-            this.catchUpHold.set(false);
-          }
-        });
+      if (!this.catchUpHold()) return;
+      // If unread messages arrived below the fold while away, stay parked at the unread start until the user
+      // manually scrolls to the bottom or clicks the skip-to-bottom pill.
+      const hasUnreadBelow =
+        (this.detachedNewCount() > 0 || this.computedRows().unreadDividerCount > 0) &&
+        !this.timeline().isAtEnd();
+      if (hasUnreadBelow) {
+        this.following.set(false);
+        return;
       }
+      this.cancelReturnSettle = this.delays.after(RETURN_READ_SETTLE_MS, () => {
+        this.cancelReturnSettle = undefined;
+        if (!this.pageActive()) return;
+        const stillUnreadBelow =
+          (this.detachedNewCount() > 0 || this.computedRows().unreadDividerCount > 0) &&
+          !this.timeline().isAtEnd();
+        if (stillUnreadBelow) {
+          this.following.set(false);
+          return;
+        }
+        this.catchUpHold.set(false);
+        // Scroll and layout changes while unfocused or settling can be the last events we get.
+        this.onVisibleRange();
+      });
     };
+    const onVisibilityChange = (): void => {
+      this.pageVisible.set(this.doc.visibilityState === 'visible');
+      syncActivity();
+    };
+    const onWindowBlur = (): void => {
+      this.windowFocused.set(false);
+      syncActivity();
+    };
+    const onWindowFocus = (): void => {
+      this.windowFocused.set(true);
+      syncActivity();
+    };
+    const win = this.doc.defaultView;
     this.doc.addEventListener('visibilitychange', onVisibilityChange);
+    win?.addEventListener('blur', onWindowBlur);
+    win?.addEventListener('focus', onWindowFocus);
     this.destroyRef.onDestroy(() => {
       this.doc.removeEventListener('visibilitychange', onVisibilityChange);
+      win?.removeEventListener('blur', onWindowBlur);
+      win?.removeEventListener('focus', onWindowFocus);
       this.cancelReturnSettle?.();
       this.cancelReturnSettle = undefined;
     });
@@ -510,9 +544,9 @@ export class Transcript {
       }
     });
 
-    // Mark newest message as read while visible, admitted, live, and following.
+    // Mark newest message as read while active, admitted, live, and following.
     effect(() => {
-      const visible = this.pageVisible();
+      const active = this.pageActive();
       const hold = this.catchUpHold();
       const admitted = this.admitted();
       const closed = this.closed();
@@ -521,7 +555,7 @@ export class Transcript {
       const lastId = this.computedRows().lastMessageId;
       const roomId = this.roomId();
 
-      if (!roomId || !visible || hold || !admitted || closed !== null || !atLiveEnd || !following || !lastId) {
+      if (!roomId || !active || hold || !admitted || closed !== null || !atLiveEnd || !following || !lastId) {
         return;
       }
       if (lastId === this.lastMarkedReadId) return;
@@ -569,8 +603,13 @@ export class Transcript {
 
   protected onVisibleRange(): void {
     const atBottom = this.atLiveEnd() && this.timeline().isAtEnd();
+    if (!this.pageActive() || this.cancelReturnSettle !== undefined) {
+      if (!atBottom) this.following.set(false);
+      return;
+    }
     this.following.set(atBottom);
     if (atBottom) {
+      this.catchUpHold.set(false);
       this.detachedNewCount.set(0);
     }
   }
@@ -655,7 +694,7 @@ export class Transcript {
     for (const event of events) {
       if (event.t !== 'announce' || event.roomId !== currentRoom) continue;
       this.applyAnnounce(event);
-      if (!this.atLiveEnd() || !this.timeline().isAtEnd()) {
+      if (!this.atLiveEnd() || !this.pageActive() || this.catchUpHold() || !this.timeline().isAtEnd()) {
         this.following.set(false);
         this.detachedNewCount.update(c => c + 1);
       }

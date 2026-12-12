@@ -14,8 +14,9 @@ import { version as packageVersion } from '../packages/meshrooms/package.json';
 import { bundledUiManifest, uiFolders, verifiedUi, type UiManifest } from './local-ui';
 import { compareVersions, isVersion } from '../src/browser/versions';
 
-/** The version of this bridge: the npm package's version, inlined when the bundle is built. */
-export const BRIDGE_VERSION: string = packageVersion;
+/** Desktop-only prerelease builds can advance runners independently between npm releases. */
+declare const __MESHROOMS_DESKTOP_BRIDGE__: string | undefined;
+export const BRIDGE_VERSION: string = typeof __MESHROOMS_DESKTOP_BRIDGE__ === 'string' ? __MESHROOMS_DESKTOP_BRIDGE__ : packageVersion;
 /** The oldest Bun the bridge is tested on (the repository's pinned Bun); packages/meshrooms declares the same in engines. */
 export const MIN_BUN_VERSION = '1.4.5';
 export const LAUNCHER = 'meshrooms.js';

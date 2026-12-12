@@ -16,7 +16,7 @@ import { withAdmission } from '../../src/browser/roster-publish';
 import { DEVICE_SHARE, shareMembers } from '../../src/browser/roster-workspace';
 import { taskBody } from '../../src/browser/board';
 import { MAX_ROSTER_HISTORY } from '../../src/browser/audit-trail';
-import { castVote, foldDecisions, openDecision, type DecisionBody, type VoteBody } from '../../src/browser/decisions';
+import { castVote, decisionOpHash, foldDecisions, openDecision, type DecisionBody, type VoteBody } from '../../src/browser/decisions';
 import { rosterKnown, signDelegatedEntry, signDeviceCapability, verifyDelegatedRosterEntry, verifyRoster } from '../../src/browser/roster-crypto';
 import { VfsRoomEngine } from '../../src/browser/vfs/engine';
 import { MemoryVfsStore } from '../../src/browser/vfs/store';
@@ -1717,7 +1717,7 @@ test('re-close bound: a member reusing a counted voteâ€™s id leaves the bridgeâ€
   await until(() => run.polls() >= later + 15, 'more passes');
   expect(closes()).toHaveLength(2);
   expect(bridge.decisions().find(d => d.id === asked.decisionId)).toMatchObject({ state: 'closed', verified: true, uncounted: 0 });
-  expect((closes().at(-1)!.body as DecisionBody).counted).toContainEqual({ vote: changed.id, memberId: hostMember, optionId: 'o2' });
+  expect((closes().at(-1)!.body as DecisionBody).counted).toContainEqual({ vote: changed.id, hash: decisionOpHash(changed), memberId: hostMember, optionId: 'o2' });
 }, 60_000);
 
 test('a bridge closes the decisions of the member its verified roster gives it, whatever member the room service names', async () => {
